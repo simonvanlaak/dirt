@@ -17,22 +17,34 @@ make bootstrap
 # 2. Verify 3-stage bit-for-bit fixpoint (bootstrap/dirt.c == stage2.c == stage3.c, identical ELF hashes)
 make verify-fixpoint
 
-# 3. Compile and run the 57-case test suite written in Dirt itself (tests/suite.dirt)
+# 3. Compile and run the 62-case test suite written in Dirt itself (tests/suite.dirt)
 make test
 
 # 4. Run GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
 make asan
 
-# Or run everything at once:
+# 5. Initialize local Dirt VCS database (dirt.db) with auto-mirror to GitHub on `dirt merge`
+make db-init
+
+# Or run full local verification at once:
 make all
 ```
 
+## Dirt-VCS-First Workflow (Built-in CI Gate + Automatic Git Backup)
+
+Dirt uses its own SQLite VCS (`dirt.db`) as the primary CI gate — no GitHub Actions required:
+
+1. `main` in `dirt.db` is structurally protected (`ProtectedBranch`).
+2. Edits happen on feature branches (`dirt tee-batch dirt.db feat ...` or `dirt tee ...`).
+3. `dirt merge dirt.db feat` runs the full type, affine, termination, capability, and Z3 proof gate (`UnverifiedMerge` blocks unverified code).
+4. Once `main` is verified & merged, if a Git mirror is configured (`dirt mirror dirt.db src/dirt.dirt origin main`), `dirt merge` automatically exports `main` to `src/dirt.dirt`, creates a Git commit, and pushes `origin/main` as a GitHub backup (use `--no-push` for offline/local merges, and `dirt push dirt.db` to sync later).
+
 ## Architecture & Repo Layout
 
-- **[src/dirt.dirt](src/dirt.dirt)** — The entire Dirt compiler, semantic/soundness checker, Z3 SMT prover, `WeakLaw` mutation gate, C99/WASM32 backend (with `goto _tco;` tail-call loops & eager RC release), SQLite DB VCS CLI, and native JSON-RPC 2.0 MCP server — written in pure, comment-free, affine-checked, Z3-verified Dirt.
-- **[bootstrap/dirt.c](bootstrap/dirt.c)** — Deterministic, bit-identical C99 bootstrap seed generated directly by `src/dirt.dirt` compiling itself (verified on every CI run by `make verify-fixpoint`). After editing `src/dirt.dirt`, run `make promote-seed` to self-compile and update the seed with zero external compiler.
-- **[tests/suite.dirt](tests/suite.dirt)** — 57-case end-to-end verification suite written in Dirt and compiled/executed by `./bin/dirt`.
-- **[Makefile](Makefile)** & **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Zero-Rust build, fixpoint check, Dirt test suite, and ASan+LSan+UBSan gate.
+- **[src/dirt.dirt](src/dirt.dirt)** — The entire Dirt compiler, semantic/soundness checker, Z3 SMT prover, `WeakLaw` mutation gate, C99/WASM32 backend (with `goto _tco;` tail-call loops & eager RC release), SQLite DB VCS CLI (with automatic Git backup mirror on `merge`), and native JSON-RPC 2.0 MCP server — written in pure, comment-free, affine-checked, Z3-verified Dirt.
+- **[bootstrap/dirt.c](bootstrap/dirt.c)** — Deterministic, bit-identical C99 bootstrap seed generated directly by `src/dirt.dirt` compiling itself (`make verify-fixpoint`). After editing `src/dirt.dirt`, run `make promote-seed` to self-compile and update the seed with zero external compiler.
+- **[tests/suite.dirt](tests/suite.dirt)** — 62-case end-to-end verification suite written in Dirt and compiled/executed by `./bin/dirt`.
+- **[Makefile](Makefile)** — Zero-Rust build, 3-stage fixpoint check, Dirt test suite, ASan+LSan+UBSan gate, and `make db-init` Dirt VCS setup.
 
 *(The original Stage 0–4 Rust bootstrap compiler is preserved in git history at commit `0f3cea7`.)*
 

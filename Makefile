@@ -1,4 +1,4 @@
-.PHONY: all bootstrap verify-fixpoint test asan clean
+.PHONY: all bootstrap verify-fixpoint test asan db-init promote-seed clean
 
 CC := clang
 GCC := gcc
@@ -29,10 +29,20 @@ verify-fixpoint: bootstrap
 
 # Compile and run the test suite written in Dirt itself using bin/dirt (ZERO Rust!)
 test: bootstrap
-	@rm -f /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
+	@rm -rf /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
 	./bin/dirt tests/suite.dirt /tmp/dirt_suite_bin
 	/tmp/dirt_suite_bin
-	@rm -f /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
+	@rm -rf /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
+
+# Initialize local Dirt VCS database (dirt.db) from src/dirt.dirt and wire automatic
+# GitHub backup mirror on `dirt merge dirt.db <branch>` -> exports src/dirt.dirt & pushes origin/main!
+db-init: bootstrap
+	@rm -f dirt.db dirt.db-wal dirt.db-shm
+	./bin/dirt init dirt.db
+	./bin/dirt tee-batch dirt.db bootstrap src/dirt.dirt
+	./bin/dirt merge dirt.db bootstrap --no-push
+	./bin/dirt mirror dirt.db src/dirt.dirt origin main
+	@echo "DIRT VCS READY: edit on branches, then run ./bin/dirt merge dirt.db <branch> to Z3-verify & auto-push origin/main"
 
 # Compile bootstrap/dirt.c under GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
 # and run a real self-hosted compilation + Z3 check with zero errors and zero leaks!

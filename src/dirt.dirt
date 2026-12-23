@@ -8,6 +8,7 @@ effect Process {
     fn compile_wasm(c_path: String, out_path: String) -> I64;
     fn run_z3(smt_path: String) -> String;
     fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> String;
+    fn git_mirror(path: String, msg: String, remote: String, branch: String) -> I64;
 }
 
 effect Sqlite {
@@ -34,6 +35,7 @@ extern layer RealProcess : Process {
     fn compile_wasm(c_path: String, out_path: String) -> I64;
     fn run_z3(smt_path: String) -> String;
     fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> String;
+    fn git_mirror(path: String, msg: String, remote: String, branch: String) -> I64;
 }
 
 extern layer RealSqlite : Sqlite {
@@ -1318,6 +1320,8 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_run_bin_out"
     } else if lname == "RealProcess" && mname == "run_bin_stdin" {
         "dirt_host_run_bin_stdin"
+    } else if lname == "RealProcess" && mname == "git_mirror" {
+        "dirt_host_git_mirror"
     } else if lname == "RealSqlite" && mname == "exec" {
         "dirt_host_sqlite_exec"
     } else if lname == "RealArgs" && mname == "arg" {
@@ -2684,8 +2688,9 @@ fn emit_c_runtime() -> String {
     let +p14 = "static bool dirt_host_fs_write(const char* path, const char* content) { FILE* f = fopen(path, \"wb\"); if (!f) return false; size_t len = strlen(content); bool ok = fwrite(content, 1, len, f) == len; fclose(f); return ok; }\nstatic int64_t dirt_host_compile_c(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O3\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_wasm(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"--target=wasm32\", \"-O3\", \"-Wno-parentheses-equality\", \"-nostdlib\", \"-Wl,--no-entry\", \"-Wl,--export-all\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\n";
     let +p15 = "static const char* dirt_host_run_z3(const char* smt_path) { if (!smt_path) return \"error\"; int pfd[2]; if (pipe(pfd) != 0) return \"error\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"error\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); close(pfd[0]); close(pfd[1]); execlp(\"z3\", \"z3\", \"-T:1\", smt_path, (char*)NULL); _exit(127); } close(pfd[1]); char buf[256]; size_t total = 0; ssize_t n = 0; while (total + 1 < sizeof(buf) && (n = read(pfd[0], buf + total, sizeof(buf) - 1 - total)) > 0) total += (size_t)n; close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); buf[total] = '\\0'; size_t ll = 0; while (ll < total && buf[ll] != '\\n' && buf[ll] != '\\r') ll++; char* r = dirt_str_alloc(ll + 1); if (ll) memcpy(r, buf, ll); r[ll] = '\\0'; return r; }\n";
     let +p16 = "static const char* dirt_host_run_bin_out(const char* bin, const char* a1, const char* a2, const char* a3, const char* a4, const char* a5) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); char* argv[7]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; if (a3 && a3[0]) argv[k++] = (char*)a3; if (a4 && a4[0]) argv[k++] = (char*)a4; if (a5 && a5[0]) argv[k++] = (char*)a5; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\nstatic const char* dirt_host_run_bin_stdin(const char* bin, const char* a1, const char* a2, const char* inp) { if (!bin) return \"127\\n\"; int in_p[2], out_p[2]; if (pipe(in_p) != 0) return \"127\\n\"; if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return \"127\\n\"; } pid_t pid = fork(); if (pid < 0) { close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); return \"127\\n\"; } if (pid == 0) { dup2(in_p[0], STDIN_FILENO); dup2(out_p[1], STDOUT_FILENO); dup2(out_p[1], STDERR_FILENO); close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); char* argv[4]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(in_p[0]); close(out_p[1]); if (inp && inp[0]) { size_t il = strlen(inp); ssize_t _w = write(in_p[1], inp, il); (void)_w; } close(in_p[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(out_p[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(out_p[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\n";
+    let +p16b = "static int dirt_exec_argv(char* const argv[]) { pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execvp(argv[0], argv); _exit(127); } int st = 0; if (waitpid(pid, &st, 0) < 0) return 1; return WIFEXITED(st) ? WEXITSTATUS(st) : 1; }\nstatic int64_t dirt_host_git_mirror(const char* path, const char* msg, const char* remote, const char* branch) { if (!path || !path[0] || !remote || !remote[0] || !branch || !branch[0]) return 1; const char* sl = strrchr(path, '/'); const char* dir = \".\"; const char* file = path; char* dbuf = NULL; if (sl) { size_t dl = (size_t)(sl - path); dbuf = (char*)malloc(dl + 2); if (!dbuf) return 1; if (dl == 0) { dbuf[0] = '/'; dbuf[1] = '\\0'; } else { memcpy(dbuf, path, dl); dbuf[dl] = '\\0'; } dir = dbuf; file = sl + 1; } char* a1[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"add\", (char*)\"--\", (char*)file, NULL }; if (dirt_exec_argv(a1) != 0) { free(dbuf); return 2; } char* a2[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"diff\", (char*)\"--cached\", (char*)\"--quiet\", (char*)\"--\", (char*)file, NULL }; int drc = dirt_exec_argv(a2); if (drc == 1) { char* a3[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"commit\", (char*)\"-m\", (char*)(msg && msg[0] ? msg : \"dirt: merge main\"), (char*)\"--\", (char*)file, NULL }; if (dirt_exec_argv(a3) != 0) { free(dbuf); return 3; } } else if (drc != 0) { free(dbuf); return 3; } size_t bl = strlen(branch); char* refspec = (char*)malloc(bl + 16); if (!refspec) { free(dbuf); return 4; } snprintf(refspec, bl + 16, \"HEAD:%s\", branch); char* a4[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"push\", (char*)remote, refspec, NULL }; int prc = dirt_exec_argv(a4); free(refspec); free(dbuf); return prc == 0 ? 0 : 4; }\n";
     let +p17 = "static const char* dirt_host_sqlite_exec(const char* db_path, const char* sql, const char* p1, const char* p2, const char* p3) { if (!db_path || !sql) return \"ERROR\"; static void* sq_lib = NULL; if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so.0\", RTLD_LAZY); if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so\", RTLD_LAZY); if (!sq_lib) return \"ERROR\"; typedef int (*fn_open)(const char*, void**); typedef int (*fn_close)(void*); typedef int (*fn_prep)(void*, const char*, int, void**, const char**); typedef int (*fn_bcount)(void*); typedef int (*fn_btext)(void*, int, const char*, int, void(*)(void*)); typedef int (*fn_step)(void*); typedef int (*fn_ccount)(void*); typedef const unsigned char* (*fn_ctext)(void*, int); typedef int (*fn_fin)(void*); fn_open s_open = (fn_open)dlsym(sq_lib, \"sqlite3_open\"); fn_close s_close = (fn_close)dlsym(sq_lib, \"sqlite3_close\"); fn_prep s_prep = (fn_prep)dlsym(sq_lib, \"sqlite3_prepare_v2\"); fn_bcount s_bcount = (fn_bcount)dlsym(sq_lib, \"sqlite3_bind_parameter_count\"); fn_btext s_btext = (fn_btext)dlsym(sq_lib, \"sqlite3_bind_text\"); fn_step s_step = (fn_step)dlsym(sq_lib, \"sqlite3_step\"); fn_ccount s_ccount = (fn_ccount)dlsym(sq_lib, \"sqlite3_column_count\"); fn_ctext s_ctext = (fn_ctext)dlsym(sq_lib, \"sqlite3_column_text\"); fn_fin s_fin = (fn_fin)dlsym(sq_lib, \"sqlite3_finalize\"); if (!s_open || !s_close || !s_prep || !s_bcount || !s_btext || !s_step || !s_ccount || !s_ctext || !s_fin) return \"ERROR\"; void* db = NULL; if (s_open(db_path, &db) != 0) { if (db) s_close(db); return \"ERROR\"; } void* stmt = NULL; if (s_prep(db, sql, -1, &stmt, NULL) != 0) { s_close(db); return \"ERROR\"; } int bc = s_bcount(stmt); const char* ps[3] = { p1 ? p1 : \"\", p2 ? p2 : \"\", p3 ? p3 : \"\" }; for (int i = 1; i <= bc && i <= 3; i++) s_btext(stmt, i, ps[i - 1], -1, NULL); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; int rc = 0; int rows = 0; while ((rc = s_step(stmt)) == 100) { int cc = s_ccount(stmt); if (rows > 0) { if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } acc[len++] = '\\n'; } for (int c = 0; c < cc; c++) { const char* t = (const char*)s_ctext(stmt, c); if (!t) t = \"\"; size_t tl = strlen(t); while (len + tl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } if (c > 0) acc[len++] = '\\t'; memcpy(acc + len, t, tl); len += tl; } acc[len] = '\\0'; rows++; } s_fin(stmt); s_close(db); if (rc != 101) { free(acc); return \"ERROR\"; } if (rows == 0) { free(acc); return \"OK\"; } char* out = dirt_str_alloc(len + 1); memcpy(out, acc, len + 1); free(acc); return out; }\n\n";
-    p1.concat(p2).concat(p3).concat(p4).concat(p5).concat(p6).concat(p7).concat(p8).concat(p9).concat(p10).concat(p11).concat(p12).concat(p13).concat(p14).concat(p15).concat(p16).concat(p17)
+    p1.concat(p2).concat(p3).concat(p4).concat(p5).concat(p6).concat(p7).concat(p8).concat(p9).concat(p10).concat(p11).concat(p12).concat(p13).concat(p14).concat(p15).concat(p16).concat(p16b).concat(p17)
 }
 
 fn compile_dirt_source(+src: String) -> CompileRes {
@@ -2966,8 +2971,9 @@ fn db_init(+db: String) -> U64 needs { Sqlite, Io } {
     let +r2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
     let +r3 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
     let +r4 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
+    let +r4b = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
     let +r5 = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r5.starts_with("ERROR") {
+    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r4b.starts_with("ERROR") || r5.starts_with("ERROR") {
         let _e = Io.println("error: DbInitFailed");
         3
     } else {
@@ -3126,12 +3132,68 @@ fn db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io
     }
 }
 
-fn db_merge(+db: String, +src_branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn db_export(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
+    let +src = db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if Fs.write_file(out_path, src.concat("\n")) {
+        let _p = Io.println("exported: ".concat(branch).concat(" -> ").concat(out_path));
+        0
+    } else {
+        let _e = Io.println("error: IoFailed");
+        3
+    }
+}
+
+fn db_remote_set(+db: String, +export_path: String, +git_remote: String, +git_branch: String) -> U64 needs { Sqlite, Io } {
+    let _c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
+    let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, ?2, ?3)", export_path, git_remote, git_branch);
+    if r.starts_with("ERROR") {
+        let _e = Io.println("error: DbWriteFailed");
+        3
+    } else {
+        let _p = Io.println("remote_set: main -> ".concat(export_path).concat(" (").concat(git_remote).concat("/").concat(git_branch).concat(")"));
+        0
+    }
+}
+
+fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +exp_path = Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
+        0
+    } else {
+        let +grem = Sqlite.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
+        let +gbr = Sqlite.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
+        let +src = db_load_branch_src(db, "main");
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if Fs.write_file(exp_path, src.concat("\n")) == false {
+            let _e = Io.println("error: IoFailed");
+            3
+        } else {
+            let +rc = Process.git_mirror(exp_path, commit_msg, grem, gbr);
+            if rc == 0 {
+                let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", grem.concat("/").concat(gbr), "", "");
+                let _p = Io.println("mirrored: ".concat(exp_path).concat(" -> ").concat(grem).concat("/").concat(gbr));
+                0
+            } else {
+                let _e = Io.println("error: GitPushFailed");
+                8
+            }
+        }
+    }
+}
+
+fn db_merge(+db: String, +src_branch: String, do_push: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +crc = db_check(db, src_branch);
     if crc != 0 {
         let _e = Io.println("error: UnverifiedMerge");
         crc
     } else {
+        let _dm = Sqlite.exec(db, "DELETE FROM defs WHERE branch = 'main'", "", "", "");
+        let _dd = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = 'main'", "", "", "");
         let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1", src_branch, "", "");
         let _rd = Sqlite.exec(db, "INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1", src_branch, "", "");
         let _rv = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1", src_branch, "", "");
@@ -3141,7 +3203,11 @@ fn db_merge(+db: String, +src_branch: String) -> U64 needs { Fs, Process, Sqlite
             3
         } else {
             let _p = Io.println("merged: ".concat(src_branch).concat(" -> main"));
-            0
+            if do_push {
+                db_push_mirror(db, "dirt: merge ".concat(src_branch).concat(" -> main"))
+            } else {
+                0
+            }
         }
     }
 }
@@ -3548,7 +3614,7 @@ fn mcp_loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
 
 fn print_guide() -> U64 needs { Io } {
     let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, Z3 laws, static capabilities)");
-    let _2 = Io.println("cli: init|branch|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|check|mutate|merge|build|build-wasm|mcp|guide");
+    let _2 = Io.println("cli: init|branch|remote|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|export|check|mutate|merge|push|build|build-wasm|mcp|guide");
     let _3 = Io.println("syntax: fn name(+x: T) -> R needs { Eff } { ... } | law f(x: T) -> { lhs == rhs }");
     let _4 = Io.println("rules: no // or /* comments | +x for reusable non-copy | sat_sub(k>=1) recursion | main protected");
     0
@@ -3582,6 +3648,47 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
                 0
             } else {
                 1
+            }
+        } else if cmd == "mirror" && argc >= 3 {
+            let +db = Args.arg(2);
+            if argc == 3 {
+                let +rows = Sqlite.exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", "");
+                let _p = Io.println(rows);
+                0
+            } else if argc == 4 && Args.arg(3) == "--rm" {
+                let _r = Sqlite.exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
+                let _p = Io.println("remote_removed: main");
+                0
+            } else if argc >= 6 {
+                db_remote_set(db, Args.arg(3), Args.arg(4), Args.arg(5))
+            } else {
+                1
+            }
+        } else if cmd == "remote" && argc >= 4 {
+            let +sub = Args.arg(2);
+            let +db = Args.arg(3);
+            if sub == "list" {
+                let +rows = Sqlite.exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", "");
+                let _p = Io.println(rows);
+                0
+            } else if sub == "rm" {
+                let _r = Sqlite.exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
+                let _p = Io.println("remote_removed: main");
+                0
+            } else if sub == "set" && argc >= 7 {
+                db_remote_set(db, Args.arg(4), Args.arg(5), Args.arg(6))
+            } else {
+                1
+            }
+        } else if cmd == "export" && argc >= 5 {
+            db_export(Args.arg(2), Args.arg(3), Args.arg(4))
+        } else if cmd == "push" && argc >= 3 {
+            let +exp = Sqlite.exec(Args.arg(2), "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+            if exp == "" || exp == "OK" || exp.starts_with("ERROR") {
+                let _e = Io.println("error: NoRemoteConfigured");
+                7
+            } else {
+                db_push_mirror(Args.arg(2), "dirt: push main")
             }
         } else if cmd == "tee" && argc >= 6 {
             db_tee(Args.arg(2), Args.arg(3), Args.arg(4), Args.arg(5))
@@ -3628,7 +3735,8 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
         } else if cmd == "mutate" && argc >= 5 {
             db_mutate(Args.arg(2), Args.arg(3), Args.arg(4))
         } else if cmd == "merge" && argc >= 4 {
-            db_merge(Args.arg(2), Args.arg(3))
+            let +do_push = if argc >= 5 && Args.arg(4) == "--no-push" { false } else { true };
+            db_merge(Args.arg(2), Args.arg(3), do_push)
         } else if cmd == "build" && argc >= 5 {
             db_build(Args.arg(2), Args.arg(3), Args.arg(4))
         } else if cmd == "build-wasm" && argc >= 5 {
