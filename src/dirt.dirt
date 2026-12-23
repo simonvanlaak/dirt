@@ -4227,6 +4227,7 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
             let +r2 = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
             let +r2b = Sqlite.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
             let +r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", src, branch, name);
+            let _ih = db_record_iface(db, branch, name, src, h);
             let +nset = db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, empty_u64_map());
             let _rx = reindex_mentions_loop(2, db, branch, empty_strs().push(name), 0, nset, 0);
@@ -4373,6 +4374,7 @@ fn store_split_defs_loop(
         let _r2a = Sqlite.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
         let _r2b = Sqlite.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
         let _r3 = Sqlite.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
+        let _ih = db_record_iface(db, branch, dname, dsrc, dh);
         let +t0 = sr.tstarts.get_u64(idx);
         let +t1 = sr.tends.get_u64(idx);
         let +full_set = db_load_branch_names_map(db, branch);
@@ -6452,7 +6454,7 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             } else {
                 let +a4 = if argc >= 5 { av.get_str(4) } else { "" };
                 let +b2 = if a4 == "" || a4.starts_with("--") { "main" } else { a4 };
-                if cli_has_flag(av, "--src") { db_diff_src(av.get_str(2), av.get_str(3), b2) } else { db_diff(av.get_str(2), av.get_str(3), b2) }
+                if cli_has_flag(av, "--contracts") { db_diff_contracts(av.get_str(2), av.get_str(3), b2) } else if cli_has_flag(av, "--src") { db_diff_src(av.get_str(2), av.get_str(3), b2) } else { db_diff(av.get_str(2), av.get_str(3), b2) }
             }
         } else if cmd == "log" {
             if argc < 3 {
@@ -10423,6 +10425,105 @@ fn db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, 
     }
 }
 
+fn find_body_brace_loop(rem: U64, +ts: TokStream, idx: U64, pdepth: U64, after_needs: Bool) -> U64 {
+    if rem == 0 || idx >= ts.kinds.len() {
+        ts.kinds.len()
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +t = ts.texts.get_str(idx);
+        if k == 4 {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.wrap_add(1), after_needs)
+        } else if k == 5 {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.sat_sub(1), after_needs)
+        } else if pdepth == 0 && t == "needs" {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
+        } else if pdepth == 0 && k == 6 && after_needs {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
+        } else if pdepth == 0 && k == 7 && after_needs {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, false)
+        } else if pdepth == 0 && k == 6 && after_needs == false {
+            idx
+        } else {
+            find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, after_needs)
+        }
+    }
+}
+
+fn join_tok_range_loop(rem: U64, +ts: TokStream, idx: U64, end_i: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= end_i || idx >= ts.kinds.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(" ") } else { acc };
+        join_tok_range_loop(rem.sat_sub(1), ts, idx.wrap_add(1), end_i, a1.push(ts.texts.get_str(idx)))
+    }
+}
+
+fn extract_contract_sig(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    if ts.kinds.len() == 0 {
+        ""
+    } else {
+        let +t0 = ts.texts.get_str(0);
+        if t0 == "fn" || t0 == "extern" {
+            let +bi = find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, false);
+            join_tok_range_loop(bi.wrap_add(1), ts, 0, bi, StrBuf::new())
+        } else {
+            canon_decl_norm(src)
+        }
+    }
+}
+
+fn iface_hash_of(+src: String) -> String {
+    content_hash("iface-v1\n".concat(extract_contract_sig(src)))
+}
+
+fn db_record_iface(+db: String, +branch: String, +name: String, +src: String, +impl_h: String) -> String needs { Sqlite } {
+    let _ti = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +tr = src.trim();
+    let +ih = if tr.starts_with("fn ") || tr.starts_with("extern ") {
+        iface_hash_of(src)
+    } else {
+        content_hash("iface-v1\n".concat(impl_h))
+    };
+    let _u1 = Sqlite.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES (?1, ?2, ?3, '')", branch, name, ih);
+    Sqlite.exec(db, "UPDATE def_iface SET impl_hash = ?1 WHERE branch = ?2 AND name = ?3", impl_h, branch, name)
+}
+
+fn db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64, cutoffs: U64, shifts: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        let _s = Io.println(f"summary: early_cutoff=${cutoffs.to_str()} contract_shifted=${shifts.to_str()}");
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+        let +ih1 = iface_hash_of(s1);
+        let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { iface_hash_of(s2r) };
+        if ih1 == ih2 {
+            let _p = Io.println(f"early_cutoff\t${nm}\t${ih1.slice(0, 12)}");
+            db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
+        } else {
+            let +h2s = if ih2 == "MISSING" { "MISSING" } else { ih2.slice(0, 12) };
+            let _p = Io.println(f"contract_shifted\t${nm}\t${ih1.slice(0, 12)}\t${h2s}");
+            db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
+        }
+    }
+}
+
+fn db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
+    if raw.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if raw == "OK" || raw == "" {
+        let _p = Io.println("summary: early_cutoff=0 contract_shifted=0");
+        0
+    } else {
+        let +ns = raw.split("\n");
+        db_diff_contracts_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0, 0, 0)
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -10985,5 +11086,23 @@ host_test selftest_review_tools() {
         let +r_cov = db_covers(db, "foo");
         assert_eq(r_diff, 0, "diff --src").wrap_add(assert_eq(r_hist, 0, "history")).wrap_add(assert_eq(r_cov, 0, "covers"))
     } } } }
+}
+
+host_test selftest_early_cutoff_interface_hash() {
+    let +f_v1 = "fn inc(x: U64) -> U64 { x.wrap_add(1) }";
+    let +f_v2 = "fn inc(x: U64) -> U64 { let +y = x.wrap_add(2); y.sat_sub(1) }";
+    let +f_cap = "fn inc(x: U64) -> U64 needs { Fs } { x.wrap_add(1) }";
+    let +f_ret = "fn inc(x: U64) -> U32 { 1 }";
+    let +l_v1 = "law inc_gt(x: U8) -> { inc(x) == inc(x) }";
+    let +l_v2 = "law inc_gt(x: U8) -> { inc(x) > 0 }";
+    let +ih1 = iface_hash_of(f_v1);
+    let +ih2 = iface_hash_of(f_v2);
+    let +im1 = content_hash(canon_decl_norm(f_v1));
+    let +im2 = content_hash(canon_decl_norm(f_v2));
+    assert_eq(ih1, ih2, "body refactor preserves iface_hash")
+        .wrap_add(assert(im1 != im2, "body refactor changes impl_hash"))
+        .wrap_add(assert(ih1 != iface_hash_of(f_cap), "capability shift changes iface_hash"))
+        .wrap_add(assert(ih1 != iface_hash_of(f_ret), "return type shift changes iface_hash"))
+        .wrap_add(assert(iface_hash_of(l_v1) != iface_hash_of(l_v2), "law change shifts iface_hash"))
 }
 
