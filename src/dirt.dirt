@@ -173,6 +173,11 @@ struct CompileRes {
     err: String,
 }
 
+struct DtGen {
+    e: String,
+    s: U64,
+}
+
 struct FsChain {
     end_tok: U64,
     end_off: U64,
@@ -5951,7 +5956,7 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 
         let _e = Io.println("error: DbReadFailed");
         3
     } else if conflicts != "OK" && conflicts != "" {
-        let _e = Io.println(f"error: MergeConflict (${conflicts}) | hint: both main and ${src_branch} modified the same definition");
+        let _e = Io.println(f"error: MergeConflict (${conflicts}) | hint: both main and ${src_branch} modified the same definition | run `dirt rebase` (and `dirt reset <def>` for conflicts)");
         9
     } else {
         let +st = "_m_".concat(src_branch);
@@ -7539,6 +7544,14 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             if argc < 4 { let _p = Io.println("usage: dirt reindex <db> <branch>"); 1 } else { db_reindex(av.get_str(2), av.get_str(3)) }
         } else if cmd == "refactor" {
             if argc < 6 || av.get_str(4) != "fstrings" { let _p = Io.println("usage: dirt refactor [db] [branch] fstrings <def|--all>"); 1 } else { db_refactor_fstrings(av.get_str(2), av.get_str(3), av.get_str(5)) }
+        } else if cmd == "rebase" {
+            db_rebase(av.get_str(2), av.get_str(3))
+        } else if cmd == "reset" {
+            if argc < 5 { let _p = Io.println("usage: dirt reset [db] [branch] <def>"); 1 } else { db_reset_def(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        } else if cmd == "diff-test" {
+            let +n = if cli_flag_value(av, "--n") != "" { str_to_u64(cli_flag_value(av, "--n")) } else { 64 };
+            let +seed = if cli_flag_value(av, "--seed") != "" { str_to_u64(cli_flag_value(av, "--seed")) } else { 1 };
+            run_diff_test(n, seed)
         } else if cmd == "quote" {
             let +qs = read_stdin_all();
             let _p = Io.println(dirt_quote(qs));
@@ -7866,7 +7879,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" {
         1
@@ -9072,6 +9085,10 @@ fn emit_main_c(+main_ret: String, +ht_csv: String) -> String {
     }
 }
 
+fn dt_next(s: U64) -> U64 {
+    s.wrap_add(11400714819323198485)
+}
+
 fn split_has_host_tests(+src: String) -> Bool {
     let +ts = lex_source(src);
     if ts.err != "" { false } else {
@@ -9080,9 +9097,25 @@ fn split_has_host_tests(+src: String) -> Bool {
     }
 }
 
+fn dt_mix(s: U64) -> U64 {
+    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
+    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
+    z2.bit_xor(z2.shr(31))
+}
+
 fn cov_mark_c(+name: String) -> String {
     r#"  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
 "#)
+}
+
+fn dt_max(+ty: String) -> String {
+    if ty == "U8" { "255" } else if ty == "U32" { "4294967295" } else { "18446744073709551615" }
+}
+
+fn dt_lit(s: U64, +ty: String) -> String {
+    let +r = dt_mix(s);
+    let +k = r.wrap_rem(5);
+    if k == 0 { "0" } else if k == 1 { "1" } else if k == 2 { dt_max(ty) } else if ty == "U8" { r.shr(8).wrap_rem(256).to_str() } else if ty == "U32" { r.shr(8).wrap_rem(4294967296).to_str() } else { r.shr(3).to_str() }
 }
 
 fn record_cov_loop(rem: U64, +db: String, +branch: String, +lines: Array<String>, idx: U64, n: U64) -> U64 needs { Sqlite } {
@@ -9101,6 +9134,10 @@ fn record_cov_loop(rem: U64, +db: String, +branch: String, +lines: Array<String>
     }
 }
 
+fn dt_method(k: U64) -> String {
+    if k == 0 { "wrap_add" } else if k == 1 { "wrap_sub" } else if k == 2 { "wrap_mul" } else if k == 3 { "sat_add" } else if k == 4 { "sat_sub" } else if k == 5 { "wrap_div" } else { "wrap_rem" }
+}
+
 fn bad_escape_loop(rem: U64, +s: String, i: U64) -> String {
     if rem == 0 || i.wrap_add(1) >= s.len() {
         ""
@@ -9113,6 +9150,49 @@ fn bad_escape_loop(rem: U64, +s: String, i: U64) -> String {
         }
     } else {
         bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
+}
+
+fn dt_gen(depth: U64, s: U64, +ty: String, recv: Bool) -> DtGen {
+    let +r = dt_mix(s);
+    let +s1 = dt_next(s);
+    if depth == 0 || r.wrap_rem(10) < 2 {
+        let +v = if r.shr(4).wrap_rem(2) == 0 { "x" } else { "y" };
+        let +e = if recv || r.shr(5).wrap_rem(3) != 0 { v } else { dt_lit(s1, ty) };
+        DtGen { e: e, s: dt_next(s1) }
+    } else if r.shr(8).wrap_rem(8) == 7 && recv == false {
+        let +a = dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = dt_gen(depth.sat_sub(1), a.s, ty, false);
+        let +c = dt_gen(depth.sat_sub(1), b.s, ty, false);
+        let +d = dt_gen(depth.sat_sub(1), c.s, ty, false);
+        DtGen { e: "if ".concat(a.e).concat(" > ").concat(b.e).concat(" { ").concat(c.e).concat(" } else { ").concat(d.e).concat(" }"), s: d.s }
+    } else {
+        let +a = dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = dt_gen(depth.sat_sub(1), a.s, ty, false);
+        DtGen { e: a.e.concat(".").concat(dt_method(r.shr(8).wrap_rem(7))).concat("(").concat(b.e).concat(")"), s: b.s }
+    }
+}
+
+fn dt_ty(s: U64) -> String {
+    let +k = dt_mix(s).wrap_rem(3);
+    if k == 0 { "U8" } else if k == 1 { "U32" } else { "U64" }
+}
+
+fn dt_cases_loop(rem: U64, i: U64, n: U64, s: U64, +fns: StrBuf, +calls: StrBuf, +args: Array<String>) -> String {
+    if rem == 0 || i >= n {
+        fns.push("@@DT@@").push(calls.finish()).push("@@DT@@").push(dt_join_lines(args.len().wrap_add(1), args, 0, StrBuf::new())).finish()
+    } else {
+        let +ty = dt_ty(s);
+        let +g = dt_gen(4, dt_next(s), ty, false);
+        let +a = dt_lit(g.s, ty);
+        let +b = dt_lit(dt_next(g.s), ty);
+        let +fname = "dt_f".concat(i.to_str());
+        let +fdef = "fn ".concat(fname).concat("(x: ").concat(ty).concat(", y: ").concat(ty).concat(") -> ").concat(ty).concat(" { ").concat(g.e).concat(" }\n");
+        let +call = fname.concat("(").concat(a).concat(", ").concat(b).concat(")");
+        let +sep = if i == 0 { "" } else { ".concat(\",\").concat(" };
+        let +close = if i == 0 { "" } else { ")" };
+        let +ncalls = if i == 0 { calls.push(call).push(".to_str()") } else { calls.push(sep).push(call).push(".to_str()").push(close) };
+        dt_cases_loop(rem.sat_sub(1), i.wrap_add(1), n, dt_next(dt_next(g.s)), fns.push(fdef), ncalls, args.push(call))
     }
 }
 
@@ -9153,11 +9233,51 @@ fn ts_tok(+acc: TokStream, k: U64, +t: String, line: U64, col: U64, off: U64) ->
     TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
 }
 
+fn run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +packed = dt_cases_loop(n.wrap_add(1), 0, n, dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), empty_strs());
+    let +parts = packed.split("@@DT@@");
+    let +fns = parts.get_str(0);
+    let +calls_expr = parts.get_str(1);
+    let +calls = parts.get_str(2).split("\n");
+    let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
+    let +cr = compile_dirt_source(cprog);
+    let +bin = f"/tmp/dirt_dt_${content_hash(cprog)}";
+    if cr.err != "" {
+        let _e = Io.println(f"error: DiffTestGenFailed (${cr.err})\n${cprog}");
+        5
+    } else if Fs.write_file(f"${bin}.c", cr.c_code) == false || Process.run_bin_out("clang", "-w", f"${bin}.c", "-lpthread", "-o", bin).starts_with("0\n") == false {
+        let _e = Io.println("error: DiffTestCompileFailed");
+        4
+    } else {
+        let +out = Process.run_bin_out(bin, "", "", "", "", "");
+        let +nl = find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+        let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
+        let +fdefs = dt_calls_from(fns, n);
+        let +rp = dt_check_cases(n.wrap_add(1), 0, fdefs, calls, vals, 0, 0, StrBuf::new()).split("|");
+        let +agree = str_to_u64(rp.get_str(0));
+        let +skipped = str_to_u64(rp.get_str(1));
+        let +report = rp.get_str(2);
+        let +div = n.sat_sub(agree).sat_sub(skipped);
+        let _r = if report != "" { Io.println(report.trim()) } else { true };
+        let _p = Io.println(f"diff_test: seed ${seed} | cases ${n} | agree ${agree} | diverge ${div} | smt_unsupported ${skipped}");
+        if div == 0 { 0 } else { 6 }
+    }
+}
+
 fn ts_append_sub(rem: U64, +acc: TokStream, +sub: TokStream, i: U64, line: U64, col: U64, off: U64) -> TokStream {
     if rem == 0 || i >= sub.kinds.len() || sub.kinds.get_u64(i) == 0 {
         acc
     } else {
         ts_append_sub(rem.sat_sub(1), ts_tok(acc, sub.kinds.get_u64(i), sub.texts.get_str(i), line, col, off), sub, i.wrap_add(1), line, col, off)
+    }
+}
+
+fn dt_calls_loop(rem: U64, +lines: Array<String>, i: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(i);
+        dt_calls_loop(rem.sat_sub(1), lines, i.wrap_add(1), if ln.starts_with("fn dt_f") { acc.push(ln) } else { acc })
     }
 }
 
@@ -9179,6 +9299,10 @@ fn fstr_emit(rem: U64, +acc: TokStream, +parts: Array<String>, idx: U64, raw: Bo
         let +a3 = if sub.err != "" { TokStream { kinds: a2.kinds, texts: a2.texts, lines: a2.lines, cols: a2.cols, offsets: a2.offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: in f-string interpolation: ${sub.err}" } } else { a2 };
         fstr_emit(rem.sat_sub(1), a3, parts, idx.wrap_add(1), raw, line, col, off)
     }
+}
+
+fn dt_calls_from(+fns: String, n: U64) -> Array<String> {
+    dt_calls_loop(n.wrap_add(1), fns.split("\n"), 0, empty_strs())
 }
 
 fn expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
@@ -9362,6 +9486,70 @@ fn run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, Process, S
 fn seed_is_stale(+db: String) -> Bool needs { Sqlite } {
     let +sh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
     sh && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", "") != content_hash(db_load_branch_src(db, "main"))
+}
+
+fn db_rebase(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
+        if conflicts.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if conflicts != "" && conflicts != "OK" {
+            let _e = Io.println(fr#"error: RebaseConflict (${conflicts.replace("\n", ", ")}) | hint: main and ${branch} both changed these; dirt reset <def> to take main's version, then rebase and re-apply your change"#);
+            9
+        } else {
+            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
+            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
+            let +r = Sqlite.exec(db, tx, branch, "", "");
+            if r.starts_with("ERROR") {
+                let _e = Io.println("error: DbWriteFailed");
+                3
+            } else {
+                let +ks = if keep == "" || keep == "OK" { empty_strs() } else { keep.split("\n") };
+                let _rx = reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, db_load_branch_names_map(db, branch), 0);
+                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
+                0
+            }
+        }
+    }
+}
+
+fn db_reset_def(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name = ?2; INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name = ?2; INSERT OR REPLACE INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main' AND name = ?2;", branch, name, "");
+        if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
+    }
+}
+
+fn dt_join_lines(rem: U64, +a: Array<String>, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= a.len() { buf.finish() } else {
+        let +nb = if i == 0 { buf.push(a.get_str(i)) } else { buf.push("\n").push(a.get_str(i)) };
+        dt_join_lines(rem.sat_sub(1), a, i.wrap_add(1), nb)
+    }
+}
+
+fn dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>, +vals: Array<String>, agree: U64, skipped: U64, +report: StrBuf) -> String needs { Fs, Process, Sqlite } {
+    if rem == 0 || i >= calls.len() || i >= vals.len() || i >= fdefs.len() {
+        f"${agree}|${skipped}|${report.finish()}"
+    } else {
+        let +prog = f"${fdefs.get_str(i)}\nlaw dt_agree(z: U8) -> { ${calls.get_str(i)} == ${vals.get_str(i)} }\nfn main() -> U64 { 0 }\n";
+        let +lr = compile_dirt_source(prog);
+        if lr.err.contains("SmtUnsupported") || lr.law_smts.len() == 0 {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped.wrap_add(1), report)
+        } else if lr.err != "" {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"GEN_ERROR: ${calls.get_str(i)} => ${lr.err}\n"))
+        } else if verify_laws_quiet_loop(1, 0, lr.law_names, lr.law_smts, "/tmp/dirt_dt", "", "") == 0 {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree.wrap_add(1), skipped, report)
+        } else {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"DIVERGENCE: ${calls.get_str(i)} => c99=${vals.get_str(i)} but Z3 disagrees | ${fdefs.get_str(i)}\n"))
+        }
+    }
 }
 
 law digit_not_ws(b: U64) -> {
@@ -9782,6 +9970,10 @@ host_test selftest_invalid_escape() {
     if r.err.contains("InvalidEscape") && r.err.contains("\\u") && ok.err == "" { 0 } else { 1 }
 }
 
+host_test selftest_diff_test_c99_vs_z3() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { run_diff_test(24, 7) } } } }
+}
+
 host_test selftest_fstrings() {
     let +r = compile_dirt_source("fn main() -> String { let +n = 42; let +s = \"w\"; let +a = f\"a${n}b${s}c\"; let +b = fr#\"{${a}}=${s.concat(\"!\")}\"#; b }\n");
     let +bad = compile_dirt_source("fn main() -> String { f\"x${1 +}\" }\n");
@@ -9803,4 +9995,9 @@ host_test selftest_fstring_rewrite() {
 host_test selftest_tuple_value_not_type() {
     let +r = compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
     if r.err == "" && r.c_code.contains("Tuple___") == false { 0 } else { 1 }
+}
+
+host_test selftest_rebase_sql_compiles() {
+    let +r = compile_dirt_source("fn main() -> String { let +c = \"a\nb\"; fr#\"x (${c.replace(\"\n\", \", \")})\"# }\n");
+    if r.err == "" { 0 } else { 1 }
 }
