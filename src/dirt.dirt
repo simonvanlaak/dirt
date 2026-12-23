@@ -192,6 +192,12 @@ struct RecInfo {
     p0s: Map<String, String>,
 }
 
+struct CommentStripRes {
+    src: String,
+    dropped: U64,
+    lifted_msg: String,
+}
+
 layer SelftestArgs : Args {
     fn arg_count() -> U64 { 3 }
     fn arg(idx: U64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
@@ -619,13 +625,20 @@ fn lex_loop(
                 else if b == 37 { 32 }
                 else { 99 };
                 if k == 99 {
+                    let +cmsg = if b == 38 {
+                        f"SyntaxError at ${line.to_str()}:${col.to_str()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
+                    } else if b == 39 {
+                        f"SyntaxError at ${line.to_str()}:${col.to_str()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"
+                    } else {
+                        f"SyntaxError at ${line.to_str()}:${col.to_str()}: unexpected character"
+                    };
                     TokStream {
                         kinds: kinds,
                         texts: texts,
                         lines: lines,
                         cols: cols,
                         offsets: offsets,
-                        err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: unexpected character",
+                        err: cmsg,
                     }
                 } else {
                     let +ch = src.slice(pos, pos.wrap_add(1));
@@ -4209,31 +4222,36 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
     if branch == "main" {
         "error: ProtectedBranch"
     } else {
-        let +ts = lex_source(src);
+        let +cs = strip_comments(src);
+        let +clean_src = cs.src;
+        let +eff_msg = if msg != "" { msg } else { cs.lifted_msg };
+        let +ts = lex_source(clean_src);
         if ts.err.starts_with("CommentsForbidden") {
             "error: ".concat(ts.err)
         } else if ts.err != "" {
             "error: ".concat(ts.err)
         } else {
-            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
-            let +h = content_hash(canon_decl_norm(src));
+            let +h = content_hash(canon_decl_norm(clean_src));
             let +ord_s = db_next_or_keep_ord(db, branch, name);
             let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
             let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
             let +r = Sqlite.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, name, dkind);
             let +r2 = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
             let +r2b = Sqlite.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
-            let +r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", src, branch, name);
-            let _ih = db_record_iface(db, branch, name, src, h);
+            let +r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", clean_src, branch, name);
+            let _ih = db_record_iface(db, branch, name, clean_src, h);
             let +nset = db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, empty_u64_map());
             let _rx = reindex_mentions_loop(2, db, branch, empty_strs().push(name), 0, nset, 0);
-            let _rm = if msg != "" { Sqlite.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, msg) } else { "OK" };
-            let +det = if msg == "" { name } else { f"${name} | ${msg}" };
+            let _rm = if eff_msg != "" { Sqlite.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, eff_msg) } else { "OK" };
+            let +det = if eff_msg == "" { name } else { f"${name} | ${eff_msg}" };
             let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
             if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
                 "error: DbWriteFailed"
+            } else if cs.dropped > 0 {
+                f"stored: ${branch}/${name}\nwarn(A2): dropped ${cs.dropped.to_str()} comment(s); pass rationale via --msg"
             } else {
                 f"stored: ${branch}/${name}"
             }
@@ -10925,6 +10943,10 @@ fn hallucination_hint(+name: String) -> String {
         "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)"
     } else if name == "pub" || name == "impl" || name == "trait" || name == "mod" || name == "use" {
         "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use"
+    } else if name == "import" || name == "export" || name == "from" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export statements"
+    } else if name == "try" || name == "catch" || name == "throw" {
+        "Dirt uses Result<T, E> and '?' propagation instead of try/catch/throw"
     } else if name == "async" || name == "await" {
         "Dirt uses explicit capabilities (needs { ... }), not async/await"
     } else if name == "null" || name == "nil" || name == "undefined" || name == "None" {
@@ -11033,6 +11055,65 @@ fn todo_example(x: U64) -> U64 { ?impl_me }
 0=ok  1=usage/not-found  2=syntax/comments  3=io/db  4=compile  5=type/cap  6=law/test-fail  7=protected/budget/toolchain  9=merge-conflict
 "#;
     ebnf.concat(body)
+}
+
+fn skip_str_lit_loop(rem: U64, +s: String, pos: U64, acc: StrBuf) -> (U64, StrBuf) {
+    if rem == 0 || pos >= s.len() {
+        (pos, acc)
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 92 && pos.wrap_add(1) < s.len() {
+            skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(2), acc.push(s.slice(pos, pos.wrap_add(2))))
+        } else if c == 34 {
+            (pos.wrap_add(1), acc.push("\""))
+        } else {
+            skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.push(s.slice(pos, pos.wrap_add(1))))
+        }
+    }
+}
+
+fn skip_block_comment_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else if s.byte_at(pos) == 42 && pos.wrap_add(1) < s.len() && s.byte_at(pos.wrap_add(1)) == 47 {
+        pos.wrap_add(2)
+    } else {
+        skip_block_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+    }
+}
+
+fn strip_comments_loop(rem: U64, +s: String, pos: U64, acc: StrBuf, dropped: U64, +lifted: String) -> CommentStripRes {
+    if rem == 0 || pos >= s.len() {
+        CommentStripRes { src: acc.finish(), dropped: dropped, lifted_msg: lifted }
+    } else {
+        let +c = s.byte_at(pos);
+        let +c2 = if pos.wrap_add(1) < s.len() { s.byte_at(pos.wrap_add(1)) } else { 0 };
+        if c == 34 {
+            let +sr = skip_str_lit_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), acc.push("\""));
+            let (np, na) = sr;
+            strip_comments_loop(rem.sat_sub(1), s, np, na, dropped, lifted)
+        } else if c == 47 && c2 == 47 {
+            let +nl = find_sub_loop(s.len().sat_sub(pos).wrap_add(1), s, "\n", pos);
+            let +body = s.slice(pos.wrap_add(2), nl).trim();
+            let +nlift = if lifted == "" && body != "" { body } else { lifted };
+            strip_comments_loop(rem.sat_sub(1), s, nl, acc, dropped.wrap_add(1), nlift)
+        } else if c == 47 && c2 == 42 {
+            let +end_c = skip_block_comment_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(2));
+            let +body = s.slice(pos.wrap_add(2), end_c.sat_sub(2)).trim();
+            let +nlift = if lifted == "" && body != "" { body } else { lifted };
+            strip_comments_loop(rem.sat_sub(1), s, end_c, acc, dropped.wrap_add(1), nlift)
+        } else {
+            strip_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.push(s.slice(pos, pos.wrap_add(1))), dropped, lifted)
+        }
+    }
+}
+
+fn strip_comments(+src: String) -> CommentStripRes {
+    if src.contains("//") == false && src.contains("/*") == false {
+        CommentStripRes { src: src, dropped: 0, lifted_msg: "" }
+    } else {
+        strip_comments_loop(src.len().wrap_add(1), src, 0, StrBuf::new(), 0, "")
+    }
 }
 
 law digit_not_ws(b: U64) -> {
@@ -11682,5 +11763,19 @@ host_test selftest_dirt_skill_budget() {
         .wrap_add(assert(bad_unwrap.err.contains("forbids .unwrap()"), "anti-hallucination unwrap hint"))
         .wrap_add(assert(bad_mut.err.contains("let +x"), "anti-hallucination let mut hint"))
         .wrap_add(assert(bad_println.err.contains("Io.println"), "anti-hallucination println hint"))
+}
+
+host_test selftest_comment_strip_and_hints() {
+    let +cs = strip_comments("// lift me\nfn f(x: U64) -> String { /* inline */ \"http://keep.me\" }\n");
+    let +bad_ref = compile_dirt_source("fn f(x: &mut U64) -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+    let +bad_lt = compile_dirt_source("fn f<'a>(x: U64) -> U64 { x }\nfn main() -> U64 { 0 }\n");
+    let +bad_imp = compile_dirt_source("fn f() -> U64 { import }\nfn main() -> U64 { 0 }\n");
+    assert_eq(cs.dropped, 2, "dropped 2 comments")
+        .wrap_add(assert_eq(cs.lifted_msg, "lift me", "lifted leading comment"))
+        .wrap_add(assert(cs.src.contains("http://keep.me"), "preserved // inside string literal"))
+        .wrap_add(assert(cs.src.contains("lift me") == false, "stripped // comment"))
+        .wrap_add(assert(bad_ref.err.contains("Perceus value semantics"), "&mut hint"))
+        .wrap_add(assert(bad_lt.err.contains("lifetimes ('a)"), "lifetime hint"))
+        .wrap_add(assert(bad_imp.err.contains("no import/export"), "import hint"))
 }
 

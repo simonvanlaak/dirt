@@ -221,6 +221,7 @@ typedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;
 typedef struct { const char* _0; const char* _1; } Tuple__String__String;
 typedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;
 typedef struct { DirtArray* _0; bool _1; } Tuple__Array_String___Bool;
+typedef struct { uint64_t _0; DirtStrBuf* _1; } Tuple__U64__StrBuf;
 typedef struct {
   uint64_t pos;
   uint64_t uses;
@@ -346,6 +347,12 @@ typedef struct {
   DirtMap* guards;
   DirtMap* p0s;
 } RecInfo;
+
+typedef struct {
+  const char* src;
+  uint64_t dropped;
+  const char* lifted_msg;
+} CommentStripRes;
 
 static const char* (*eff__Fs__read_file)(const char*) = NULL;
 static bool (*eff__Fs__write_file)(const char*, const char*) = NULL;
@@ -841,6 +848,10 @@ static const char* fn_u__hallucination_hint(const char* name);
 static const char* fn_u__method_hallucination_hint(const char* mname, const char* lhs_ty);
 static const char* fn_u__dirt_ebnf_text();
 static const char* fn_u__dirt_skill_text();
+static Tuple__U64__StrBuf fn_u__skip_str_lit_loop(uint64_t rem, const char* s, uint64_t pos, DirtStrBuf* acc);
+static uint64_t fn_u__skip_block_comment_loop(uint64_t rem, const char* s, uint64_t pos);
+static CommentStripRes fn_u__strip_comments_loop(uint64_t rem, const char* s, uint64_t pos, DirtStrBuf* acc, uint64_t dropped, const char* lifted);
+static CommentStripRes fn_u__strip_comments(const char* src);
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -951,6 +962,7 @@ static uint64_t fn_u__selftest_toolchain_contract();
 static uint64_t fn_u__selftest_fast_path_solver();
 static uint64_t fn_u__selftest_low_entropy_outputs();
 static uint64_t fn_u__selftest_dirt_skill_budget();
+static uint64_t fn_u__selftest_comment_strip_and_hints();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -1568,7 +1580,7 @@ _tco:;
 static TokStream fn_u__lex_loop(uint64_t rem, const char* src, uint64_t pos, uint64_t line, uint64_t col, DirtArray* kinds, DirtArray* texts, DirtArray* lines, DirtArray* cols, DirtArray* offsets) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("lex_loop"); } }
 _tco:;
-  TokStream _if326 = {0};
+  TokStream _if328 = {0};
   if ((rem == 0ULL)) {
   TokStream _st1 = {0};
   _st1.kinds = dirt_array_push(kinds, (uint64_t)(uintptr_t)(0ULL));
@@ -1577,10 +1589,10 @@ _tco:;
   _st1.cols = dirt_array_push(cols, (uint64_t)(uintptr_t)(col));
   _st1.offsets = dirt_array_push(offsets, (uint64_t)(uintptr_t)(pos));
   _st1.err = "";
-    _if326 = _st1;
+    _if328 = _st1;
   } else {
   __auto_type b = dirt_str_byte_at(src, pos);
-  TokStream _if325 = {0};
+  TokStream _if327 = {0};
   if ((b == 0ULL)) {
   TokStream _st2 = {0};
   _st2.kinds = dirt_array_push(kinds, (uint64_t)(uintptr_t)(0ULL));
@@ -1589,9 +1601,9 @@ _tco:;
   _st2.cols = dirt_array_push(cols, (uint64_t)(uintptr_t)(col));
   _st2.offsets = dirt_array_push(offsets, (uint64_t)(uintptr_t)(pos));
   _st2.err = "";
-    _if325 = _st2;
+    _if327 = _st2;
   } else {
-  TokStream _if324 = {0};
+  TokStream _if326 = {0};
   if (fn_u__is_ws(b)) {
   __auto_type wr = fn_u__scan_ws(rem, src, pos, line, col);
   uint64_t _sa3 = (uint64_t)(rem);
@@ -1617,9 +1629,9 @@ _tco:;
   cols = _ta13;
   offsets = _ta14;
   goto _tco;
-    _if324 = (TokStream){0};
+    _if326 = (TokStream){0};
   } else {
-  TokStream _if323 = {0};
+  TokStream _if325 = {0};
   if ((b == 47ULL)) {
   __auto_type b2 = dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   TokStream _if28 = {0};
@@ -1658,9 +1670,9 @@ _tco:;
   goto _tco;
     _if28 = (TokStream){0};
   }
-    _if323 = _if28;
+    _if325 = _if28;
   } else {
-  TokStream _if322 = {0};
+  TokStream _if324 = {0};
   if ((b == 34ULL)) {
   __auto_type end = fn_u__scan_str(rem, src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), false);
   TokStream _if46 = {0};
@@ -1716,9 +1728,9 @@ _tco:;
   }
     _if46 = _if45;
   }
-    _if322 = _if46;
+    _if324 = _if46;
   } else {
-  TokStream _if321 = {0};
+  TokStream _if323 = {0};
   if (fn_u__is_digit(b)) {
   __auto_type end = fn_u__scan_int(rem, src, pos);
   TokStream _if75 = {0};
@@ -1780,9 +1792,9 @@ _tco:;
   goto _tco;
     _if75 = (TokStream){0};
   }
-    _if321 = _if75;
+    _if323 = _if75;
   } else {
-  TokStream _if320 = {0};
+  TokStream _if322 = {0};
   if (((b == 102ULL) && (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 34ULL))) {
   __auto_type end = fn_u__scan_str(rem, src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), false);
   TokStream _if93 = {0};
@@ -1826,9 +1838,9 @@ _tco:;
   goto _tco;
     _if93 = (TokStream){0};
   }
-    _if320 = _if93;
+    _if322 = _if93;
   } else {
-  TokStream _if319 = {0};
+  TokStream _if321 = {0};
   if ((((b == 102ULL) && (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 114ULL)) && (((dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 34ULL) || (((dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 35ULL) && (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(3ULL)))) == 34ULL))))))) {
   __auto_type hashed = (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 35ULL);
   uint64_t _if94 = {0};
@@ -1900,9 +1912,9 @@ _tco:;
   goto _tco;
     _if116 = (TokStream){0};
   }
-    _if319 = _if116;
+    _if321 = _if116;
   } else {
-  TokStream _if318 = {0};
+  TokStream _if320 = {0};
   if (((b == 114ULL) && (((dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 34ULL) || (((dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 35ULL) && (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 34ULL))))))) {
   __auto_type hashed = (dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 35ULL);
   uint64_t _if117 = {0};
@@ -1974,9 +1986,9 @@ _tco:;
   goto _tco;
     _if139 = (TokStream){0};
   }
-    _if318 = _if139;
+    _if320 = _if139;
   } else {
-  TokStream _if317 = {0};
+  TokStream _if319 = {0};
   if (fn_u__is_ident_start(b)) {
   __auto_type end = fn_u__scan_ident(rem, src, pos);
   __auto_type id = dirt_str_slice(src, pos, end);
@@ -2005,10 +2017,10 @@ _tco:;
   cols = _ta152;
   offsets = _ta153;
   goto _tco;
-    _if317 = (TokStream){0};
+    _if319 = (TokStream){0};
   } else {
   __auto_type b2 = dirt_str_byte_at(src, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
-  TokStream _if316 = {0};
+  TokStream _if318 = {0};
   if (((b == 58ULL) && (b2 == 58ULL))) {
   uint64_t _sa154 = (uint64_t)(rem);
   uint64_t _sb155 = (uint64_t)(1ULL);
@@ -2033,9 +2045,9 @@ _tco:;
   cols = _ta164;
   offsets = _ta165;
   goto _tco;
-    _if316 = (TokStream){0};
+    _if318 = (TokStream){0};
   } else {
-  TokStream _if315 = {0};
+  TokStream _if317 = {0};
   if (((b == 46ULL) && (b2 == 46ULL))) {
   uint64_t _sa166 = (uint64_t)(rem);
   uint64_t _sb167 = (uint64_t)(1ULL);
@@ -2060,9 +2072,9 @@ _tco:;
   cols = _ta176;
   offsets = _ta177;
   goto _tco;
-    _if315 = (TokStream){0};
+    _if317 = (TokStream){0};
   } else {
-  TokStream _if314 = {0};
+  TokStream _if316 = {0};
   if (((b == 45ULL) && (b2 == 62ULL))) {
   uint64_t _sa178 = (uint64_t)(rem);
   uint64_t _sb179 = (uint64_t)(1ULL);
@@ -2087,9 +2099,9 @@ _tco:;
   cols = _ta188;
   offsets = _ta189;
   goto _tco;
-    _if314 = (TokStream){0};
+    _if316 = (TokStream){0};
   } else {
-  TokStream _if313 = {0};
+  TokStream _if315 = {0};
   if (((b == 61ULL) && (b2 == 62ULL))) {
   uint64_t _sa190 = (uint64_t)(rem);
   uint64_t _sb191 = (uint64_t)(1ULL);
@@ -2114,9 +2126,9 @@ _tco:;
   cols = _ta200;
   offsets = _ta201;
   goto _tco;
-    _if313 = (TokStream){0};
+    _if315 = (TokStream){0};
   } else {
-  TokStream _if312 = {0};
+  TokStream _if314 = {0};
   if (((b == 61ULL) && (b2 == 61ULL))) {
   uint64_t _sa202 = (uint64_t)(rem);
   uint64_t _sb203 = (uint64_t)(1ULL);
@@ -2141,9 +2153,9 @@ _tco:;
   cols = _ta212;
   offsets = _ta213;
   goto _tco;
-    _if312 = (TokStream){0};
+    _if314 = (TokStream){0};
   } else {
-  TokStream _if311 = {0};
+  TokStream _if313 = {0};
   if (((b == 33ULL) && (b2 == 61ULL))) {
   uint64_t _sa214 = (uint64_t)(rem);
   uint64_t _sb215 = (uint64_t)(1ULL);
@@ -2168,9 +2180,9 @@ _tco:;
   cols = _ta224;
   offsets = _ta225;
   goto _tco;
-    _if311 = (TokStream){0};
+    _if313 = (TokStream){0};
   } else {
-  TokStream _if310 = {0};
+  TokStream _if312 = {0};
   if (((b == 60ULL) && (b2 == 61ULL))) {
   uint64_t _sa226 = (uint64_t)(rem);
   uint64_t _sb227 = (uint64_t)(1ULL);
@@ -2195,9 +2207,9 @@ _tco:;
   cols = _ta236;
   offsets = _ta237;
   goto _tco;
-    _if310 = (TokStream){0};
+    _if312 = (TokStream){0};
   } else {
-  TokStream _if309 = {0};
+  TokStream _if311 = {0};
   if (((b == 62ULL) && (b2 == 61ULL))) {
   uint64_t _sa238 = (uint64_t)(rem);
   uint64_t _sb239 = (uint64_t)(1ULL);
@@ -2222,9 +2234,9 @@ _tco:;
   cols = _ta248;
   offsets = _ta249;
   goto _tco;
-    _if309 = (TokStream){0};
+    _if311 = (TokStream){0};
   } else {
-  TokStream _if308 = {0};
+  TokStream _if310 = {0};
   if (((b == 38ULL) && (b2 == 38ULL))) {
   uint64_t _sa250 = (uint64_t)(rem);
   uint64_t _sb251 = (uint64_t)(1ULL);
@@ -2249,9 +2261,9 @@ _tco:;
   cols = _ta260;
   offsets = _ta261;
   goto _tco;
-    _if308 = (TokStream){0};
+    _if310 = (TokStream){0};
   } else {
-  TokStream _if307 = {0};
+  TokStream _if309 = {0};
   if (((b == 124ULL) && (b2 == 124ULL))) {
   uint64_t _sa262 = (uint64_t)(rem);
   uint64_t _sb263 = (uint64_t)(1ULL);
@@ -2276,7 +2288,7 @@ _tco:;
   cols = _ta272;
   offsets = _ta273;
   goto _tco;
-    _if307 = (TokStream){0};
+    _if309 = (TokStream){0};
   } else {
   uint64_t _if292 = {0};
   if ((b == 40ULL)) {
@@ -2393,46 +2405,55 @@ _tco:;
     _if292 = _if291;
   }
   __auto_type k = _if292;
-  TokStream _if306 = {0};
+  TokStream _if308 = {0};
   if ((k == 99ULL)) {
-  TokStream _st293 = {0};
-  _st293.kinds = kinds;
-  _st293.texts = texts;
-  _st293.lines = lines;
-  _st293.cols = cols;
-  _st293.offsets = offsets;
-  _st293.err = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("SyntaxError at ", (dirt_u64_to_str((uint64_t)(line)))), ":"), (dirt_u64_to_str((uint64_t)(col)))), ": unexpected character"));
-    _if306 = _st293;
+  const char* _if294 = {0};
+  if ((b == 38ULL)) {
+    _if294 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("SyntaxError at ", (dirt_u64_to_str((uint64_t)(line)))), ":"), (dirt_u64_to_str((uint64_t)(col)))), ": references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"));
+  } else {
+  const char* _if293 = {0};
+  if ((b == 39ULL)) {
+    _if293 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("SyntaxError at ", (dirt_u64_to_str((uint64_t)(line)))), ":"), (dirt_u64_to_str((uint64_t)(col)))), ": lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"));
+  } else {
+    _if293 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("SyntaxError at ", (dirt_u64_to_str((uint64_t)(line)))), ":"), (dirt_u64_to_str((uint64_t)(col)))), ": unexpected character"));
+  }
+    _if294 = _if293;
+  }
+  __auto_type cmsg = _if294;
+  TokStream _st295 = {0};
+  _st295.kinds = kinds;
+  _st295.texts = texts;
+  _st295.lines = lines;
+  _st295.cols = cols;
+  _st295.offsets = offsets;
+  _st295.err = cmsg;
+    _if308 = _st295;
   } else {
   __auto_type ch = dirt_str_slice(src, pos, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
-  uint64_t _sa294 = (uint64_t)(rem);
-  uint64_t _sb295 = (uint64_t)(1ULL);
-  __auto_type _ta296 = ((_sa294 < _sb295) ? (uint64_t)0 : (uint64_t)(_sa294 - _sb295));
-  __auto_type _ta297 = src;
-  __auto_type _ta298 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  __auto_type _ta299 = line;
-  __auto_type _ta300 = ((uint64_t)((uint64_t)(col) + (uint64_t)(1ULL)));
-  __auto_type _ta301 = dirt_array_push(kinds, (uint64_t)(uintptr_t)(k));
-  __auto_type _ta302 = dirt_array_push(texts, (uint64_t)(uintptr_t)(ch));
-  __auto_type _ta303 = dirt_array_push(lines, (uint64_t)(uintptr_t)(line));
-  __auto_type _ta304 = dirt_array_push(cols, (uint64_t)(uintptr_t)(col));
-  __auto_type _ta305 = dirt_array_push(offsets, (uint64_t)(uintptr_t)(pos));
-  rem = _ta296;
-  src = _ta297;
-  pos = _ta298;
-  line = _ta299;
-  col = _ta300;
-  kinds = _ta301;
-  texts = _ta302;
-  lines = _ta303;
-  cols = _ta304;
-  offsets = _ta305;
+  uint64_t _sa296 = (uint64_t)(rem);
+  uint64_t _sb297 = (uint64_t)(1ULL);
+  __auto_type _ta298 = ((_sa296 < _sb297) ? (uint64_t)0 : (uint64_t)(_sa296 - _sb297));
+  __auto_type _ta299 = src;
+  __auto_type _ta300 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  __auto_type _ta301 = line;
+  __auto_type _ta302 = ((uint64_t)((uint64_t)(col) + (uint64_t)(1ULL)));
+  __auto_type _ta303 = dirt_array_push(kinds, (uint64_t)(uintptr_t)(k));
+  __auto_type _ta304 = dirt_array_push(texts, (uint64_t)(uintptr_t)(ch));
+  __auto_type _ta305 = dirt_array_push(lines, (uint64_t)(uintptr_t)(line));
+  __auto_type _ta306 = dirt_array_push(cols, (uint64_t)(uintptr_t)(col));
+  __auto_type _ta307 = dirt_array_push(offsets, (uint64_t)(uintptr_t)(pos));
+  rem = _ta298;
+  src = _ta299;
+  pos = _ta300;
+  line = _ta301;
+  col = _ta302;
+  kinds = _ta303;
+  texts = _ta304;
+  lines = _ta305;
+  cols = _ta306;
+  offsets = _ta307;
   goto _tco;
-    _if306 = (TokStream){0};
-  }
-    _if307 = _if306;
-  }
-    _if308 = _if307;
+    _if308 = (TokStream){0};
   }
     _if309 = _if308;
   }
@@ -2470,7 +2491,11 @@ _tco:;
   }
     _if326 = _if325;
   }
-  return _if326;
+    _if327 = _if326;
+  }
+    _if328 = _if327;
+  }
+  return _if328;
 }
 
 static TokStream fn_u__lex_source(const char* src) {
@@ -12199,28 +12224,37 @@ static const char* fn_u__db_next_or_keep_ord(const char* db, const char* branch,
 
 static const char* fn_u__db_tee_src_core(const char* db, const char* branch, const char* name, const char* src, const char* msg) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_tee_src_core"); } }
-  const char* _if7 = {0};
+  const char* _if9 = {0};
   if (dirt_str_eq(branch, "main")) {
-    _if7 = "error: ProtectedBranch";
+    _if9 = "error: ProtectedBranch";
   } else {
-  __auto_type ts = fn_u__lex_source(src);
-  const char* _if6 = {0};
-  if (dirt_str_starts_with((ts).err, "CommentsForbidden")) {
-    _if6 = dirt_str_concat("error: ", (ts).err);
-  } else {
-  const char* _if5 = {0};
-  if ((!dirt_str_eq((ts).err, ""))) {
-    _if5 = dirt_str_concat("error: ", (ts).err);
-  } else {
-  __auto_type sr = fn_u__split_decls_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(2ULL))), src, ts, 0ULL, 0ULL, false, fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_u64s(), fn_u__empty_u64s(), fn_u__empty_u64_map());
+  __auto_type cs = fn_u__strip_comments(src);
+  __auto_type clean_src = (cs).src;
   const char* _if1 = {0};
-  if ((dirt_str_eq((sr).err, "") && (dirt_array_len((sr).kinds) == 1ULL))) {
-    _if1 = dirt_array_get_str((sr).kinds, 0ULL);
+  if ((!dirt_str_eq(msg, ""))) {
+    _if1 = msg;
   } else {
-    _if1 = "module";
+    _if1 = (cs).lifted_msg;
   }
-  __auto_type dkind = _if1;
-  __auto_type h = fn_u__content_hash(fn_u__canon_decl_norm(src));
+  __auto_type eff_msg = _if1;
+  __auto_type ts = fn_u__lex_source(clean_src);
+  const char* _if8 = {0};
+  if (dirt_str_starts_with((ts).err, "CommentsForbidden")) {
+    _if8 = dirt_str_concat("error: ", (ts).err);
+  } else {
+  const char* _if7 = {0};
+  if ((!dirt_str_eq((ts).err, ""))) {
+    _if7 = dirt_str_concat("error: ", (ts).err);
+  } else {
+  __auto_type sr = fn_u__split_decls_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(2ULL))), clean_src, ts, 0ULL, 0ULL, false, fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_u64s(), fn_u__empty_u64s(), fn_u__empty_u64_map());
+  const char* _if2 = {0};
+  if ((dirt_str_eq((sr).err, "") && (dirt_array_len((sr).kinds) == 1ULL))) {
+    _if2 = dirt_array_get_str((sr).kinds, 0ULL);
+  } else {
+    _if2 = "module";
+  }
+  __auto_type dkind = _if2;
+  __auto_type h = fn_u__content_hash(fn_u__canon_decl_norm(clean_src));
   __auto_type ord_s = fn_u__db_next_or_keep_ord(db, branch, name);
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _rt = eff__Sqlite__exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
@@ -12233,42 +12267,48 @@ static const char* fn_u__db_tee_src_core(const char* db, const char* branch, con
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type r2b = eff__Sqlite__exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type r3 = eff__Sqlite__exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", src, branch, name);
-  __auto_type _ih = fn_u__db_record_iface(db, branch, name, src, h);
+  __auto_type r3 = eff__Sqlite__exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", clean_src, branch, name);
+  __auto_type _ih = fn_u__db_record_iface(db, branch, name, clean_src, h);
   __auto_type nset = dirt_map_insert(fn_u__db_load_branch_names_map(db, branch), name, (uint64_t)(uintptr_t)(1ULL));
   dirt_rc_retain(nset);
   __auto_type _ix = fn_u__index_def_deps_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(1ULL))), db, branch, name, ts, 0ULL, dirt_array_len((ts).kinds), nset, fn_u__empty_u64_map());
   __auto_type _rx = fn_u__reindex_mentions_loop(2ULL, db, branch, dirt_array_push(fn_u__empty_strs(), (uint64_t)(uintptr_t)(name)), 0ULL, nset, 0ULL);
-  const char* _if2 = {0};
-  if ((!dirt_str_eq(msg, ""))) {
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if2 = eff__Sqlite__exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, msg);
-  } else {
-    _if2 = "OK";
-  }
-  __auto_type _rm = _if2;
   const char* _if3 = {0};
-  if (dirt_str_eq(msg, "")) {
-    _if3 = name;
+  if ((!dirt_str_eq(eff_msg, ""))) {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if3 = eff__Sqlite__exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, eff_msg);
   } else {
-    _if3 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (name)), " | "), (msg)), ""));
+    _if3 = "OK";
   }
-  __auto_type det = _if3;
+  __auto_type _rm = _if3;
+  const char* _if4 = {0};
+  if (dirt_str_eq(eff_msg, "")) {
+    _if4 = name;
+  } else {
+    _if4 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (name)), " | "), (eff_msg)), ""));
+  }
+  __auto_type det = _if4;
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _s = eff__Sqlite__exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
-  const char* _if4 = {0};
+  const char* _if6 = {0};
   if ((((dirt_str_starts_with(r, "ERROR") || dirt_str_starts_with(r2, "ERROR")) || dirt_str_starts_with(r2b, "ERROR")) || dirt_str_starts_with(r3, "ERROR"))) {
-    _if4 = "error: DbWriteFailed";
+    _if6 = "error: DbWriteFailed";
   } else {
-    _if4 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("stored: ", (branch)), "/"), (name)), ""));
-  }
-    _if5 = _if4;
+  const char* _if5 = {0};
+  if (((cs).dropped > 0ULL)) {
+    _if5 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("stored: ", (branch)), "/"), (name)), "\nwarn(A2): dropped "), (dirt_u64_to_str((uint64_t)((cs).dropped)))), " comment(s); pass rationale via --msg"));
+  } else {
+    _if5 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("stored: ", (branch)), "/"), (name)), ""));
   }
     _if6 = _if5;
   }
     _if7 = _if6;
   }
-  return _if7;
+    _if8 = _if7;
+  }
+    _if9 = _if8;
+  }
+  return _if9;
 }
 
 static const char* fn_u__db_patch_core(const char* db, const char* branch, const char* name, const char* old_s, const char* new_s, const char* msg, bool allow_multi) {
@@ -29337,21 +29377,29 @@ static bool fn_u__fast_prove_smt(const char* smt) {
 
 static const char* fn_u__hallucination_hint(const char* name) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("hallucination_hint"); } }
-  const char* _if9 = {0};
+  const char* _if11 = {0};
   if (dirt_str_eq(name, "mut")) {
-    _if9 = "Dirt has no 'mut' or '&mut'; use 'let +x = ...' (Perceus value semantics)";
+    _if11 = "Dirt has no 'mut' or '&mut'; use 'let +x = ...' (Perceus value semantics)";
+  } else {
+  const char* _if10 = {0};
+  if (((dirt_str_eq(name, "println") || dirt_str_eq(name, "print")) || dirt_str_eq(name, "eprintln"))) {
+    _if10 = "Dirt has no println! macro; use Io.println(f\"...\") with 'needs { Io }'";
+  } else {
+  const char* _if9 = {0};
+  if ((dirt_str_eq(name, "format") || dirt_str_eq(name, "vec"))) {
+    _if9 = "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)";
   } else {
   const char* _if8 = {0};
-  if (((dirt_str_eq(name, "println") || dirt_str_eq(name, "print")) || dirt_str_eq(name, "eprintln"))) {
-    _if8 = "Dirt has no println! macro; use Io.println(f\"...\") with 'needs { Io }'";
+  if (((((dirt_str_eq(name, "pub") || dirt_str_eq(name, "impl")) || dirt_str_eq(name, "trait")) || dirt_str_eq(name, "mod")) || dirt_str_eq(name, "use"))) {
+    _if8 = "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use";
   } else {
   const char* _if7 = {0};
-  if ((dirt_str_eq(name, "format") || dirt_str_eq(name, "vec"))) {
-    _if7 = "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)";
+  if (((dirt_str_eq(name, "import") || dirt_str_eq(name, "export")) || dirt_str_eq(name, "from"))) {
+    _if7 = "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export statements";
   } else {
   const char* _if6 = {0};
-  if (((((dirt_str_eq(name, "pub") || dirt_str_eq(name, "impl")) || dirt_str_eq(name, "trait")) || dirt_str_eq(name, "mod")) || dirt_str_eq(name, "use"))) {
-    _if6 = "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use";
+  if (((dirt_str_eq(name, "try") || dirt_str_eq(name, "catch")) || dirt_str_eq(name, "throw"))) {
+    _if6 = "Dirt uses Result<T, E> and '?' propagation instead of try/catch/throw";
   } else {
   const char* _if5 = {0};
   if ((dirt_str_eq(name, "async") || dirt_str_eq(name, "await"))) {
@@ -29391,7 +29439,11 @@ static const char* fn_u__hallucination_hint(const char* name) {
   }
     _if9 = _if8;
   }
-  return _if9;
+    _if10 = _if9;
+  }
+    _if11 = _if10;
+  }
+  return _if11;
 }
 
 static const char* fn_u__method_hallucination_hint(const char* mname, const char* lhs_ty) {
@@ -29451,6 +29503,229 @@ static const char* fn_u__dirt_skill_text() {
   __auto_type ebnf = fn_u__dirt_ebnf_text();
   __auto_type body = "\n# Canonical Examples\nfn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }\nlaw clamp_monotone(x: U8, y: U8) -> { clamp_add(x, y) >= x }\n\nerror BadInput { code: U64 }\nfn parse_pos(x: U64) -> Result<U64, BadInput> {\n    if x == 0 { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x) }\n}\nfn use_pos(x: U64) -> Result<U64, BadInput> { let +v = parse_pos(x)?; Result::Ok(v.wrap_add(1)) }\n\neffect Clock { fn now() -> U64; }\nlayer FixedClock for Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw ts_is_42(x: U8) -> { provide { FixedClock } { read_ts() } == 42 }\n\nfn todo_example(x: U64) -> U64 { ?impl_me }\n\n# NOT Rust / NOT TypeScript (Top Traps)\n- ZERO COMMENTS: // and /* */ are compile errors (CommentsForbidden). Store rationale via --msg \"...\".\n- NO & / &mut / lifetimes / .clone(): Perceus value semantics; mark reusable bindings/params with '+x'.\n- NO .unwrap() / .expect(): handle Result/Option with exhaustive match or propagate with '?'.\n- NO bare + - * / on ints: use .wrap_add/.sat_add/.checked_add/.wrap_sub/.sat_sub/.wrap_mul/.wrap_div.\n- NO macros (println!/format!/vec!): use Io.println(f\"...${x}...\") and Array::new().push(...).\n- NO pub/impl/trait/mod/use/async/await/null/return/for: DB-native dot namespaces (fn Auth.check); bounded recursion with U64 measure.\n- ALL recursion must terminate: pass decreasing first U64 param (rem.sat_sub(1)) with 'if rem == 0' base case.\n- ALL effects explicit: declare 'needs { Fs, Process, Sqlite, Io, ... }' or wrap in 'provide { Real... } { ... }'.\n\n# DB-First Agent Loop (NEVER edit .dirt files directly)\n1. dirt switch <branch>\n2. dirt grep <pat> | dirt cat <def> --lines 1..50\n3. dirt patch <def> - --msg \"why\"   (stdin: <<<OLD\\n...\\n===NEW\\n...\\n>>>END; --dry-run to preview)\n   OR dirt batch --msg \"why\"        (atomic @@tee / @@patch / @@rm)\n4. dirt check [--budgets] [--strict]\n5. dirt merge                       (runs Z3 + coverage-selected host_tests + budgets + auto-promote + push)\n\n# Semantic Exit Codes\n0=ok  1=usage/not-found  2=syntax/comments  3=io/db  4=compile  5=type/cap  6=law/test-fail  7=protected/budget/toolchain  9=merge-conflict\n";
   return dirt_str_concat(ebnf, body);
+}
+
+static Tuple__U64__StrBuf fn_u__skip_str_lit_loop(uint64_t rem, const char* s, uint64_t pos, DirtStrBuf* acc) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("skip_str_lit_loop"); } }
+_tco:;
+  Tuple__U64__StrBuf _if17 = {0};
+  if (((rem == 0ULL) || (pos >= dirt_str_len(s)))) {
+  Tuple__U64__StrBuf _tup1 = { ._0 = pos, ._1 = acc };
+    _if17 = _tup1;
+  } else {
+  __auto_type c = dirt_str_byte_at(s, pos);
+  Tuple__U64__StrBuf _if16 = {0};
+  if (((c == 92ULL) && (((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))) < dirt_str_len(s)))) {
+  uint64_t _sa2 = (uint64_t)(rem);
+  uint64_t _sb3 = (uint64_t)(1ULL);
+  __auto_type _ta4 = ((_sa2 < _sb3) ? (uint64_t)0 : (uint64_t)(_sa2 - _sb3));
+  __auto_type _ta5 = s;
+  __auto_type _ta6 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
+  __auto_type _ta7 = dirt_strbuf_push(acc, dirt_str_slice(s, pos, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))));
+  rem = _ta4;
+  s = _ta5;
+  pos = _ta6;
+  acc = _ta7;
+  goto _tco;
+    _if16 = (Tuple__U64__StrBuf){0};
+  } else {
+  Tuple__U64__StrBuf _if15 = {0};
+  if ((c == 34ULL)) {
+  Tuple__U64__StrBuf _tup8 = { ._0 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), ._1 = dirt_strbuf_push(acc, "\"") };
+    _if15 = _tup8;
+  } else {
+  uint64_t _sa9 = (uint64_t)(rem);
+  uint64_t _sb10 = (uint64_t)(1ULL);
+  __auto_type _ta11 = ((_sa9 < _sb10) ? (uint64_t)0 : (uint64_t)(_sa9 - _sb10));
+  __auto_type _ta12 = s;
+  __auto_type _ta13 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  __auto_type _ta14 = dirt_strbuf_push(acc, dirt_str_slice(s, pos, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))));
+  rem = _ta11;
+  s = _ta12;
+  pos = _ta13;
+  acc = _ta14;
+  goto _tco;
+    _if15 = (Tuple__U64__StrBuf){0};
+  }
+    _if16 = _if15;
+  }
+    _if17 = _if16;
+  }
+  return _if17;
+}
+
+static uint64_t fn_u__skip_block_comment_loop(uint64_t rem, const char* s, uint64_t pos) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("skip_block_comment_loop"); } }
+_tco:;
+  uint64_t _if7 = {0};
+  if (((rem == 0ULL) || (pos >= dirt_str_len(s)))) {
+    _if7 = pos;
+  } else {
+  uint64_t _if6 = {0};
+  if ((((dirt_str_byte_at(s, pos) == 42ULL) && (((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))) < dirt_str_len(s))) && (dirt_str_byte_at(s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))) == 47ULL))) {
+    _if6 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
+  } else {
+  uint64_t _sa1 = (uint64_t)(rem);
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  __auto_type _ta3 = ((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2));
+  __auto_type _ta4 = s;
+  __auto_type _ta5 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  rem = _ta3;
+  s = _ta4;
+  pos = _ta5;
+  goto _tco;
+    _if6 = (uint64_t){0};
+  }
+    _if7 = _if6;
+  }
+  return _if7;
+}
+
+static CommentStripRes fn_u__strip_comments_loop(uint64_t rem, const char* s, uint64_t pos, DirtStrBuf* acc, uint64_t dropped, const char* lifted) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("strip_comments_loop"); } }
+_tco:;
+  CommentStripRes _if49 = {0};
+  if (((rem == 0ULL) || (pos >= dirt_str_len(s)))) {
+  CommentStripRes _st1 = {0};
+  _st1.src = dirt_strbuf_finish(acc);
+  _st1.dropped = dropped;
+  _st1.lifted_msg = lifted;
+    _if49 = _st1;
+  } else {
+  __auto_type c = dirt_str_byte_at(s, pos);
+  uint64_t _if2 = {0};
+  if ((((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))) < dirt_str_len(s))) {
+    _if2 = dirt_str_byte_at(s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
+  } else {
+    _if2 = 0ULL;
+  }
+  __auto_type c2 = _if2;
+  CommentStripRes _if48 = {0};
+  if ((c == 34ULL)) {
+  uint64_t _sa3 = (uint64_t)(dirt_str_len(s));
+  uint64_t _sb4 = (uint64_t)(pos);
+  __auto_type sr = fn_u__skip_str_lit_loop(((uint64_t)((uint64_t)(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4))) + (uint64_t)(1ULL))), s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), dirt_strbuf_push(acc, "\""));
+  __auto_type _td5 = sr;
+  __auto_type np = _td5._0;
+  __auto_type na = _td5._1;
+  uint64_t _sa6 = (uint64_t)(rem);
+  uint64_t _sb7 = (uint64_t)(1ULL);
+  __auto_type _ta8 = ((_sa6 < _sb7) ? (uint64_t)0 : (uint64_t)(_sa6 - _sb7));
+  __auto_type _ta9 = s;
+  __auto_type _ta10 = np;
+  __auto_type _ta11 = na;
+  __auto_type _ta12 = dropped;
+  __auto_type _ta13 = lifted;
+  rem = _ta8;
+  s = _ta9;
+  pos = _ta10;
+  acc = _ta11;
+  dropped = _ta12;
+  lifted = _ta13;
+  goto _tco;
+    _if48 = (CommentStripRes){0};
+  } else {
+  CommentStripRes _if47 = {0};
+  if (((c == 47ULL) && (c2 == 47ULL))) {
+  uint64_t _sa14 = (uint64_t)(dirt_str_len(s));
+  uint64_t _sb15 = (uint64_t)(pos);
+  __auto_type nl = fn_u__find_sub_loop(((uint64_t)((uint64_t)(((_sa14 < _sb15) ? (uint64_t)0 : (uint64_t)(_sa14 - _sb15))) + (uint64_t)(1ULL))), s, "\n", pos);
+  __auto_type body = dirt_str_trim(dirt_str_slice(s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), nl));
+  const char* _if16 = {0};
+  if ((dirt_str_eq(lifted, "") && (!dirt_str_eq(body, "")))) {
+    _if16 = body;
+  } else {
+    _if16 = lifted;
+  }
+  __auto_type nlift = _if16;
+  uint64_t _sa17 = (uint64_t)(rem);
+  uint64_t _sb18 = (uint64_t)(1ULL);
+  __auto_type _ta19 = ((_sa17 < _sb18) ? (uint64_t)0 : (uint64_t)(_sa17 - _sb18));
+  __auto_type _ta20 = s;
+  __auto_type _ta21 = nl;
+  __auto_type _ta22 = acc;
+  __auto_type _ta23 = ((uint64_t)((uint64_t)(dropped) + (uint64_t)(1ULL)));
+  __auto_type _ta24 = nlift;
+  rem = _ta19;
+  s = _ta20;
+  pos = _ta21;
+  acc = _ta22;
+  dropped = _ta23;
+  lifted = _ta24;
+  goto _tco;
+    _if47 = (CommentStripRes){0};
+  } else {
+  CommentStripRes _if46 = {0};
+  if (((c == 47ULL) && (c2 == 42ULL))) {
+  uint64_t _sa25 = (uint64_t)(dirt_str_len(s));
+  uint64_t _sb26 = (uint64_t)(pos);
+  __auto_type end_c = fn_u__skip_block_comment_loop(((uint64_t)((uint64_t)(((_sa25 < _sb26) ? (uint64_t)0 : (uint64_t)(_sa25 - _sb26))) + (uint64_t)(1ULL))), s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))));
+  uint64_t _sa27 = (uint64_t)(end_c);
+  uint64_t _sb28 = (uint64_t)(2ULL);
+  __auto_type body = dirt_str_trim(dirt_str_slice(s, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), ((_sa27 < _sb28) ? (uint64_t)0 : (uint64_t)(_sa27 - _sb28))));
+  const char* _if29 = {0};
+  if ((dirt_str_eq(lifted, "") && (!dirt_str_eq(body, "")))) {
+    _if29 = body;
+  } else {
+    _if29 = lifted;
+  }
+  __auto_type nlift = _if29;
+  uint64_t _sa30 = (uint64_t)(rem);
+  uint64_t _sb31 = (uint64_t)(1ULL);
+  __auto_type _ta32 = ((_sa30 < _sb31) ? (uint64_t)0 : (uint64_t)(_sa30 - _sb31));
+  __auto_type _ta33 = s;
+  __auto_type _ta34 = end_c;
+  __auto_type _ta35 = acc;
+  __auto_type _ta36 = ((uint64_t)((uint64_t)(dropped) + (uint64_t)(1ULL)));
+  __auto_type _ta37 = nlift;
+  rem = _ta32;
+  s = _ta33;
+  pos = _ta34;
+  acc = _ta35;
+  dropped = _ta36;
+  lifted = _ta37;
+  goto _tco;
+    _if46 = (CommentStripRes){0};
+  } else {
+  uint64_t _sa38 = (uint64_t)(rem);
+  uint64_t _sb39 = (uint64_t)(1ULL);
+  __auto_type _ta40 = ((_sa38 < _sb39) ? (uint64_t)0 : (uint64_t)(_sa38 - _sb39));
+  __auto_type _ta41 = s;
+  __auto_type _ta42 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  __auto_type _ta43 = dirt_strbuf_push(acc, dirt_str_slice(s, pos, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))));
+  __auto_type _ta44 = dropped;
+  __auto_type _ta45 = lifted;
+  rem = _ta40;
+  s = _ta41;
+  pos = _ta42;
+  acc = _ta43;
+  dropped = _ta44;
+  lifted = _ta45;
+  goto _tco;
+    _if46 = (CommentStripRes){0};
+  }
+    _if47 = _if46;
+  }
+    _if48 = _if47;
+  }
+    _if49 = _if48;
+  }
+  return _if49;
+}
+
+static CommentStripRes fn_u__strip_comments(const char* src) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("strip_comments"); } }
+  CommentStripRes _if2 = {0};
+  if (((dirt_str_contains(src, "//") == false) && (dirt_str_contains(src, "/*") == false))) {
+  CommentStripRes _st1 = {0};
+  _st1.src = src;
+  _st1.dropped = 0ULL;
+  _st1.lifted_msg = "";
+    _if2 = _st1;
+  } else {
+    _if2 = fn_u__strip_comments_loop(((uint64_t)((uint64_t)(dirt_str_len(src)) + (uint64_t)(1ULL))), src, 0ULL, dirt_strbuf_new(), 0ULL, "");
+  }
+  return _if2;
 }
 
 static uint64_t fn_u__selftest_quote() {
@@ -33984,11 +34259,27 @@ static uint64_t fn_u__selftest_dirt_skill_budget() {
   return ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_as1) + (uint64_t)(_as2)))) + (uint64_t)(_as3)))) + (uint64_t)(_as4)))) + (uint64_t)(_ae5)))) + (uint64_t)(_as6)))) + (uint64_t)(_as7)))) + (uint64_t)(_as8)));
 }
 
+static uint64_t fn_u__selftest_comment_strip_and_hints() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_comment_strip_and_hints"); } }
+  __auto_type cs = fn_u__strip_comments("// lift me\nfn f(x: U64) -> String { /* inline */ \"http://keep.me\" }\n");
+  __auto_type bad_ref = fn_u__compile_dirt_source("fn f(x: &mut U64) -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_lt = fn_u__compile_dirt_source("fn f<'a>(x: U64) -> U64 { x }\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_imp = fn_u__compile_dirt_source("fn f() -> U64 { import }\nfn main() -> U64 { 0 }\n");
+  unsigned long long _aa1 = (unsigned long long)((cs).dropped); unsigned long long _ab1 = (unsigned long long)(2ULL); uint64_t _ae1 = 0; if (_aa1 != _ab1) { _ae1 = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", "dropped 2 comments", _aa1, _ab1); }
+  const char* _aa2 = (cs).lifted_msg; const char* _ab2 = "lift me"; uint64_t _ae2 = 0; if (!dirt_str_eq(_aa2, _ab2)) { _ae2 = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", "lifted leading comment", _aa2, _ab2); }
+  uint64_t _as3 = 0; if (!(dirt_str_contains((cs).src, "http://keep.me"))) { _as3 = 1; printf("assert failed: %s\n", "preserved // inside string literal"); }
+  uint64_t _as4 = 0; if (!((dirt_str_contains((cs).src, "lift me") == false))) { _as4 = 1; printf("assert failed: %s\n", "stripped // comment"); }
+  uint64_t _as5 = 0; if (!(dirt_str_contains((bad_ref).err, "Perceus value semantics"))) { _as5 = 1; printf("assert failed: %s\n", "&mut hint"); }
+  uint64_t _as6 = 0; if (!(dirt_str_contains((bad_lt).err, "lifetimes ('a)"))) { _as6 = 1; printf("assert failed: %s\n", "lifetime hint"); }
+  uint64_t _as7 = 0; if (!(dirt_str_contains((bad_imp).err, "no import/export"))) { _as7 = 1; printf("assert failed: %s\n", "import hint"); }
+  return ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_ae1) + (uint64_t)(_ae2)))) + (uint64_t)(_as3)))) + (uint64_t)(_as4)))) + (uint64_t)(_as5)))) + (uint64_t)(_as6)))) + (uint64_t)(_as7)));
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget" };
-  _fails = dirt_ht_run(_htf, _htn, 110);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints" };
+  _fails = dirt_ht_run(_htf, _htn, 111);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }
