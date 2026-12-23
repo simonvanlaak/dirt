@@ -4650,7 +4650,7 @@ fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, 
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
-        } else if Fs.write_file(exp_path, src.concat("\n")) == false {
+        } else if mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println("error: IoFailed");
             3
         } else {
@@ -5695,10 +5695,12 @@ fn mcp_handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlit
             let +t6 = "{\"name\":\"dirt_sql\",\"description\":\"Read-only SQL query over Dirt DB\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}";
             let +t7 = "{\"name\":\"dirt_grep\",\"description\":\"Search defs on a branch by substring\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}}}}";
             let +t8 = "{\"name\":\"dirt_branch_create\",\"description\":\"Create a branch from main\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
-            let +t9 = "{\"name\":\"dirt_tee\",\"description\":\"Create or replace a def on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t10 = "{\"name\":\"dirt_patch\",\"description\":\"Surgically patch a def on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"old_str\":{\"type\":\"string\"},\"new_str\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t11 = "{\"name\":\"dirt_propose\",\"description\":\"Open a merge proposal for a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11}]}}"
+            let +t9 = "{\"name\":\"dirt_tee\",\"description\":\"Create or replace a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t10 = "{\"name\":\"dirt_patch\",\"description\":\"Surgically patch a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"old_str\":{\"type\":\"string\"},\"new_str\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t11 = "{\"name\":\"dirt_put\",\"description\":\"Canonicalize, store, verify, and echo a def in dirt.db (NEVER edit .dirt mirror files)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t12 = "{\"name\":\"dirt_fill\",\"description\":\"Fill a ?hole in a def in dirt.db and return canonicalized output\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"hole\":{\"type\":\"string\"},\"expr\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t13 = "{\"name\":\"dirt_propose\",\"description\":\"Open a merge proposal for a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13}]}}"
         } else if method == "tools/call" {
             let +out = mcp_tool_call(db, line);
             f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"${out.json_escape()}\"}]}}"
@@ -6572,8 +6574,10 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             } else if cli_has_flag(av, "--budgets") {
                 db_check_budgets(av.get_str(2), av.get_str(3), cli_has_flag(av, "--json"))
             } else {
-                let +tcr = db_toolchain_check(av.get_str(2), cli_has_flag(av, "--strict"));
-                if tcr != 0 { tcr } else { db_check(av.get_str(2), av.get_str(3)) }
+                let +st = cli_has_flag(av, "--strict");
+                let +tcr = db_toolchain_check(av.get_str(2), st);
+                let +mgr = if tcr == 0 { db_check_mirror_guard(av.get_str(2), st) } else { tcr };
+                if mgr != 0 { mgr } else { db_check(av.get_str(2), av.get_str(3)) }
             }
         } else if cmd == "falsify" {
             if argc < 3 {
@@ -6796,11 +6800,12 @@ fn db_switch(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     }
 }
 
-fn db_status(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+fn db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
     let +changed = Sqlite.exec(db, "SELECT COUNT(*) FROM defs a LEFT JOIN defs m ON m.branch = 'main' AND m.name = a.name WHERE a.branch = ?1 AND a.hash != COALESCE(m.hash, '')", b, "", "");
     let +props = Sqlite.exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", b, "", "");
     let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}");
     let _sd = if seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
+    let _mg = db_check_mirror_guard(db, false);
     if b == "main" { 0 } else { db_diff(db, b, "main") }
 }
 
@@ -6842,13 +6847,13 @@ fn run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, P
     }
 }
 
-fn db_write_mirror_local(+db: String) -> U64 needs { Fs, Sqlite, Io } {
+fn db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +exp_path = resolve_rel_to_db(db, Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
         0
     } else {
         let +src = db_load_branch_src(db, "main");
-        if src.starts_with("ERROR") || Fs.write_file(exp_path, src.concat("\n")) == false {
+        if src.starts_with("ERROR") || mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
             3
         } else {
@@ -8883,7 +8888,7 @@ fn promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +sr
             3
         } else {
             let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", content_hash(src), "", "") } else { "OK" };
-            let _sync = if from_db { Fs.write_file(resolve_rel_to_db(db_arg, "src/dirt.dirt"), src) } else { true };
+            let _sync = if from_db { mirror_write_guarded(db_arg, resolve_rel_to_db(db_arg, "src/dirt.dirt"), src.concat("\n")) } else { true };
             let +rc = compile_c_cached(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s, resolve_rel_to_db(db_arg, "bin/dirt"));
             if rc == 0 {
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
@@ -11187,6 +11192,42 @@ fn db_fill_cli(+db: String, +branch: String, +name: String, +hole: String, +repl
     if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") { 7 } else { 5 }
 }
 
+fn mirror_write_guarded(+db: String, +exp_path: String, +content: String) -> Bool needs { Fs, Process, Sqlite } {
+    let _uw = Process.run_bin_out("chmod", "u+w", exp_path, "", "", "");
+    let +ok = Fs.write_file(exp_path, content);
+    if ok {
+        let _ro = Process.run_bin_out("chmod", "444", exp_path, "", "", "");
+        let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+        let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', ?1)", content_hash(content), "", "");
+        true
+    } else {
+        false
+    }
+}
+
+fn db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, Sqlite, Io } {
+    let +exp_raw = Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +exp_path = resolve_rel_to_db(db, exp_raw);
+    let +mh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mirror_hash'", "", "", "");
+    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") || mh == "" || mh == "OK" || mh.starts_with("ERROR") {
+        0
+    } else {
+        let +disk = Fs.read_file(exp_path);
+        if disk == "" || content_hash(disk) == mh {
+            0
+        } else {
+            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt push' to restore mirror)";
+            if strict {
+                let _e = Io.println(f"error: ${msg}");
+                7
+            } else {
+                let _w = Io.println(f"warn: ${msg}");
+                0
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -11864,6 +11905,26 @@ host_test selftest_surgical_put_and_fill() {
             .wrap_add(assert(r2.contains("verify: ok"), "fill verifies ok"))
             .wrap_add(assert(r2.contains("x.wrap_mul(2)"), "fill echoes canonical src"))
             .wrap_add(assert(r3.contains("HoleNotFound"), "missing hole fails cleanly"))
+    } } } }
+}
+
+host_test selftest_readonly_mirror_guard() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_ro_mirror.db";
+        let +mp = "/tmp/dt_ro_mirror.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, mp, "", "");
+        let _i = db_init(db);
+        let _r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, 'origin', 'main')", mp, "", "");
+        let +w1 = mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
+        let +g_ok = db_check_mirror_guard(db, true);
+        let _uw = Process.run_bin_out("chmod", "u+w", mp, "", "", "");
+        let _tamper = Fs.write_file(mp, "fn tampered() -> U64 { 999 }\n");
+        let +g_drift = db_check_mirror_guard(db, true);
+        let +g_warn = db_check_mirror_guard(db, false);
+        assert(w1, "mirror_write_guarded ok")
+            .wrap_add(assert_eq(g_ok, 0, "untouched mirror passes guard"))
+            .wrap_add(assert_eq(g_drift, 7, "out-of-band edit fails strict guard"))
+            .wrap_add(assert_eq(g_warn, 0, "out-of-band edit warns in non-strict mode"))
     } } } }
 }
 
