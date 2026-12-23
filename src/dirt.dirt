@@ -5316,42 +5316,25 @@ fn cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
         1
     } else {
         let _mk = Process.run_bin_out("mkdir", "-p", "/tmp/dirt_dp_s1", "/tmp/dirt_dp_s2", "/tmp/dirt_dp_s3", "");
-        let +src_path = if from_db { "/tmp/dirt_dp_s1/src_main.dirt" } else { "src/dirt.dirt" };
-        let _ws = if from_db { Fs.write_file(src_path, src) } else { true };
-        let +c1 = compile_file(src, "/tmp/dirt_dp_s1/dirt");
-        if c1 != 0 {
-            c1
+        let +h = content_hash(src);
+        let +cs2 = f"/tmp/dirt_sh2_${h}";
+        let +cc2 = f"/tmp/dirt_sh2_${h}.c";
+        let +csp = f"/tmp/dirt_sh_${h}.dirt";
+        if from_db && Process.run_bin_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Fs.read_file(cc2) != "" && Fs.read_file(csp) != "" {
+            promote_finish(db_arg, from_db, src, cs2, csp, cc2, true)
         } else {
-            let +r2 = Process.run_bin_out("/tmp/dirt_dp_s1/dirt", src_path, "/tmp/dirt_dp_s2/dirt", "", "", "");
-            if r2.starts_with("0\n") == false {
-                let _e = Io.println("error: Stage2Failed => ".concat(r2));
-                4
+            let +src_path = if from_db { "/tmp/dirt_dp_s1/src_main.dirt" } else { "src/dirt.dirt" };
+            let _ws = if from_db { Fs.write_file(src_path, src) } else { true };
+            let +c1 = compile_file(src, "/tmp/dirt_dp_s1/dirt");
+            if c1 != 0 {
+                c1
             } else {
-                let +r3 = Process.run_bin_out("/tmp/dirt_dp_s2/dirt", src_path, "/tmp/dirt_dp_s3/dirt", "", "", "");
-                if r3.starts_with("0\n") == false {
-                    let _e = Io.println("error: Stage3Failed => ".concat(r3));
+                let +r2 = Process.run_bin_out("/tmp/dirt_dp_s1/dirt", src_path, "/tmp/dirt_dp_s2/dirt", "", "", "");
+                if r2.starts_with("0\n") == false {
+                    let _e = Io.println(f"error: Stage2Failed => ${r2}");
                     4
                 } else {
-                    let +c2s = Fs.read_file("/tmp/dirt_dp_s2/dirt.c");
-                    let +c3s = Fs.read_file("/tmp/dirt_dp_s3/dirt.c");
-                    if c2s == "" || c2s != c3s {
-                        let _e = Io.println("error: FixpointDiverged");
-                        4
-                    } else if Fs.write_file(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s) == false {
-                        let _e = Io.println("error: IoFailed");
-                        3
-                    } else {
-                        let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", content_hash(src), "", "") } else { "OK" };
-                        let _sync = if from_db { Fs.write_file(resolve_rel_to_db(db_arg, "src/dirt.dirt"), src) } else { true };
-                        let +rc = compile_c_cached(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s, resolve_rel_to_db(db_arg, "bin/dirt"));
-                        if rc == 0 {
-                            let _ok = Io.println(if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" });
-                            0
-                        } else {
-                            let _e = Io.println("error: CompileError");
-                            4
-                        }
-                    }
+                    promote_finish(db_arg, from_db, src, "/tmp/dirt_dp_s2/dirt", src_path, "/tmp/dirt_dp_s2/dirt.c", false)
                 }
             }
         }
@@ -5851,9 +5834,9 @@ fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, 
         } else {
             let _wy = db_export_why(db, "main", exp_path);
             let _pr = if seed_is_stale(db) { cmd_promote(db) } else { 0 };
-            let +rc0w = Process.git_mirror(exp_path, commit_msg, grem, gbr);
-            let +rc0 = if rc0w == 0 && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { Process.git_mirror(f"${exp_path}.why", f"${commit_msg} (rationale)", grem, gbr) } else { rc0w };
-            let +rc = if rc0 == 0 && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on" { Process.git_mirror(resolve_rel_to_db(db, "bootstrap/dirt.c"), f"${commit_msg} (seed)", grem, gbr) } else { rc0 };
+            let +why_p = if Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
+            let +seed_p = if Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on" { resolve_rel_to_db(db, "bootstrap/dirt.c") } else { "" };
+            let +rc = git_mirror_batch(exp_path, why_p, seed_p, commit_msg, grem, gbr);
             if rc == 0 {
                 let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                 let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
@@ -5990,6 +5973,7 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 
                 } else {
                     let _p = Io.println(f"merged: ${src_branch} -> main");
                     let _dr = if keep || src_branch == "main" { 0 } else { db_drop_branch_quiet(db, src_branch) };
+                    let _pr = if seed_is_stale(db) { cmd_promote(db) } else { 0 };
                     if do_push {
                         db_push_mirror(db, f"dirt: merge ${src_branch} -> main")
                     } else {
@@ -9976,6 +9960,66 @@ fn emit_assert_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtyp
     }
 }
 
+fn git_mirror_batch(+f1: String, +f2: String, +f3: String, +msg: String, +remote: String, +branch: String) -> U64 needs { Process } {
+    if f1 == "" || remote == "" || branch == "" {
+        1
+    } else {
+        let +d0 = path_dir(f1);
+        let +dir = if d0 == "" { "." } else { d0 };
+        let +a1 = Process.run_bin_out("git", "-C", dir, "add", "--", f1);
+        if a1.starts_with("0\n") == false {
+            2
+        } else {
+            let +a2 = if f2 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f2) } else { "0\n" };
+            let +a3 = if f3 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f3) } else { "0\n" };
+            if a2.starts_with("0\n") == false || a3.starts_with("0\n") == false {
+                2
+            } else {
+                let +dq = Process.run_bin_out("git", "-C", dir, "diff", "--cached", "--quiet");
+                let +m = if msg != "" { msg } else { "dirt: merge main" };
+                let +cr = if dq.starts_with("1\n") { Process.run_bin_out("git", "-C", dir, "commit", "-m", m) } else if dq.starts_with("0\n") { "0\n" } else { "1\n" };
+                if cr.starts_with("0\n") == false {
+                    3
+                } else {
+                    let +pr = Process.run_bin_out("git", "-C", dir, "push", remote, f"HEAD:${branch}");
+                    if pr.starts_with("0\n") { 0 } else { 4 }
+                }
+            }
+        }
+    }
+}
+
+fn promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +r3 = Process.run_bin_out(s2, src_path, "/tmp/dirt_dp_s3/dirt", "", "", "");
+    if r3.starts_with("0\n") == false {
+        let _e = Io.println(f"error: Stage3Failed => ${r3}");
+        4
+    } else {
+        let +c2s = Fs.read_file(c2_path);
+        let +c3s = Fs.read_file("/tmp/dirt_dp_s3/dirt.c");
+        if c2s == "" || c2s != c3s {
+            let _e = Io.println("error: FixpointDiverged");
+            4
+        } else if Fs.write_file(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s) == false {
+            let _e = Io.println("error: IoFailed");
+            3
+        } else {
+            let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", content_hash(src), "", "") } else { "OK" };
+            let _sync = if from_db { Fs.write_file(resolve_rel_to_db(db_arg, "src/dirt.dirt"), src) } else { true };
+            let +rc = compile_c_cached(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s, resolve_rel_to_db(db_arg, "bin/dirt"));
+            if rc == 0 {
+                let +tag = if reused { " (reused merge stage-2)" } else { "" };
+                let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
+                let _ok = Io.println(f"${base}${tag}");
+                0
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -10469,3 +10513,19 @@ host_test selftest_safe_edit_helpers() {
     if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("assert_eq failed") && ae.c_code.contains("assert failed") { 0 } else { 1 }
 }
 
+host_test selftest_git_mirror_batch() {
+    provide { RealFs } { provide { RealProcess } {
+        let +base = "/tmp/dt_gmb_test";
+        let _rm = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", f"${base}/work", f"${base}/bare.git", "", "");
+        let _i1 = Process.run_bin_out("git", "init", "--bare", f"${base}/bare.git", "", "");
+        let _i2 = Process.run_bin_out("git", "init", f"${base}/work", "", "", "");
+        let _c1 = Process.run_bin_out("git", "-C", f"${base}/work", "config", "user.email", "t@t");
+        let _c2 = Process.run_bin_out("git", "-C", f"${base}/work", "config", "user.name", "T");
+        let _w1 = Fs.write_file(f"${base}/work/a.dirt", "fn a() -> U64 { 1 }\n");
+        let _w2 = Fs.write_file(f"${base}/work/a.dirt.why", "a: init\n");
+        let +rc = git_mirror_batch(f"${base}/work/a.dirt", f"${base}/work/a.dirt.why", "", "single commit", f"${base}/bare.git", "main");
+        let +cnt = Process.run_bin_out("git", f"--git-dir=${base}/bare.git", "rev-list", "--count", "main", "");
+        assert_eq(rc, 0, "git_mirror_batch rc").wrap_add(assert_eq(cnt.trim(), "0\n1", "single commit count"))
+    } }
+}
