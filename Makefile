@@ -1,4 +1,4 @@
-.PHONY: all bootstrap verify-fixpoint test asan db-init promote-seed clean
+.PHONY: all bootstrap verify-fixpoint test asan db-init promote-seed install clean
 
 CC := clang
 GCC := gcc
@@ -27,9 +27,9 @@ verify-fixpoint: bootstrap
 	@sha256sum bootstrap/dirt.c /tmp/dirt_fp_s2/dirt /tmp/dirt_fp_s3/dirt
 	@rm -rf /tmp/dirt_fp_s2 /tmp/dirt_fp_s3
 
-# Compile and run the 143-case test suite written in Dirt itself using bin/dirt (ZERO Rust!)
+# Run every host_test (compiler selftests + the integration suite) from the exported source, in parallel
 test: bootstrap
-	./bin/dirt test tests/suite.dirt
+	./bin/dirt test src/dirt.dirt
 
 # Initialize local Dirt VCS database (dirt.db) from src/dirt.dirt and wire automatic
 # GitHub backup mirror on `dirt merge dirt.db <branch>` -> exports src/dirt.dirt & pushes origin/main!
@@ -55,6 +55,12 @@ asan:
 # Regenerate bootstrap/dirt.c after editing src/dirt.dirt (2-stage self-promotion, zero Rust!)
 promote-seed:
 	./bin/dirt promote
+
+# Put `dirt` on PATH (symlink, so every promote is picked up automatically)
+install: bootstrap
+	@mkdir -p $(HOME)/.local/bin
+	ln -sf $(CURDIR)/bin/dirt $(HOME)/.local/bin/dirt
+	@echo "installed: $(HOME)/.local/bin/dirt -> $(CURDIR)/bin/dirt"
 
 clean:
 	rm -rf bin /tmp/dirt_* /tmp/dt_*
