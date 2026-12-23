@@ -1,34 +1,45 @@
 # Dirt
 
-> **MVP Hypothesis:** A definition-addressed, agent-first language combining **Bend 2**'s formal verification, **Z3** SMT automation, **Blood**'s static capabilities & mutation gates, and **Unison**'s content-addressed DB storage — targeting lean native & WASM modules (`@export`) that embed directly into existing apps.
+> **100% Self-Hosted, Zero-Rust, Formally Verified, DB-Native Programming Language** (`dirtlang.org`, `dirtlang.dev`, `github.com/dirt-lang`)
 
-See [SPEC.md](SPEC.md) for the full specification, working axioms, and MVP roadmap.
+Dirt combines **Bend 2**'s affine ownership & termination discipline, **Z3** SMT auto-proving, **Blood**'s static capabilities (`needs`/`provide`), and **Unison**'s content-addressed DB storage into a self-hosted compiler written entirely in Dirt ([src/dirt.dirt](src/dirt.dirt)) — compiling to lean native ELF binaries and WASM32 (`@export`) modules with **zero Rust required**.
 
-## MVP Goal (Vertical Slice First)
+See [SPEC.md](SPEC.md) for the language specification and axioms.
 
-Instead of building a full general-purpose language + self-hosting compiler upfront, Dirt's MVP targets **one real stateful backend component** (e.g. a Plow job/credit state machine `transition(state, event) -> Result<State, TransitionError>`):
+## Quick Start (Zero Rust!)
 
-1. Store and query definitions as content-addressed ASTs in **SQLite** (`.dirt.db`) with deterministic **`dirt export` / `dirt import`** text round-tripping from M2.
-2. Verify `law`s via **50ms falsifier → Z3 auto-prover (1s timeout) → manual `proof` fallback**, plus automatic **mutation gates** (`WeakLaw`) to ensure laws actually catch bugs.
-3. Compile to lean **native C & WASM** via `clang` with **`@export`** so existing TypeScript/Rust apps can embed verified Dirt cores immediately.
-4. Benchmark coding agents maintaining that component through real requirement changes vs. TypeScript/Rust + tests before investing in post-MVP features (Perceus reuse, Postgres multi-agent sync, `Tasks` concurrency, flight recorder, self-hosting).
+Prerequisites: `clang`, `lld`, `z3`, `libsqlite3.so.0` (and `gcc` for ASan/UBSan).
 
-## Key Design Decisions
+```bash
+# 1. Bootstrap bin/dirt from bootstrap/dirt.c -> compiles src/dirt.dirt (proving all laws via Z3)
+make bootstrap
 
-- **Rust-familiar surface syntax** (`fn`, `struct`, `enum`, `match`, `if/else` desugaring to `match`, `?`) + `law`, `proof`, `needs`, `provide`, `error`, `?hole`, `host_test`, `@export`.
-- **Zero code comments** (`//`, `/* */` banned); *"why"* rationale lives in commit messages (`snapshots.message`, surfaced via `dirt log` / `dirt cat --why`).
-- **Static capabilities (`needs` / `provide`)** + adversarial pure models (`PureDb`, `PureMemFs`) with honest verification labels (`proved(z3)`, `proved(manual)`, `proved_under(PureDb)`).
-- **Structured errors & Error Return Traces:** No bare `String` errors; canonical root kinds + reusable error unions + compiler-attached `(def, ver, node, args)` traces with `@secret` redaction.
-- **Agent-native CLI:** Linux (`ls`, `cat`, `tee`, `mv`, `rm`, `find`, `tree`), Git (`branch`, `diff`, `log`, `propose`, `merge`), and read-only `sql` verbs with token-efficient **TOON/YAML** output and hidden `BLAKE3` hashes.
+# 2. Verify 3-stage bit-for-bit fixpoint (bootstrap/dirt.c == stage2.c == stage3.c, identical ELF hashes)
+make verify-fixpoint
 
-## Status
+# 3. Compile and run the 28-case test suite written in Dirt itself (tests/suite.dirt)
+make test
 
-- **All Stages (Stage 0 → Stage 5) + 3-Stage Self-Hosting DB-Native Bootstrap Verified (`cargo test` 19/19 passing, 0 warnings, `cargo build --release` green, GCC ASan+LSan+UBSan green):**
-  - **Self-Hosting Compiler & DB-Native CLI ([selfhost/dirtc.dirt](selfhost/dirtc.dirt)):** Escape-aware lexer, semantic checker (return/binary/condition types, `needs`/`provide` capability gates, match exhaustiveness, `ClosedLaw` rejection), live Z3 SMT law prover (`Process.run_z3`), SQLite DB VCS CLI (`init`, protected-`main` `tee`, `ls`, `cat`, `check`, proof-gated `merge`, `build` via parameterized `dlopen("libsqlite3.so.0")`), C99 codegen with `DirtDropFn` RC runtime, and shell-free `fork`/`execlp("clang", ...)` runner. Verified across a **3-stage bootstrap fixpoint** ([tests/stage2_real_selfhost_bootstrap.rs](tests/stage2_real_selfhost_bootstrap.rs)) AND **zero-Rust SQLite dogfooding + ASan/LSan/UBSan** ([tests/stage5_selfhost_checker_z3_db_e2e.rs](tests/stage5_selfhost_checker_z3_db_e2e.rs)): `stage2.c == stage3.c`, `blake3(stage2) == blake3(stage3) == blake3(db_built_dirtc)`.
-  - **Unified Typed Core IR & Safe C99 Runtime ([src/core_ir.rs](src/core_ir.rs), [src/prover.rs](src/prover.rs), [src/eval.rs](src/eval.rs), [src/codegen.rs](src/codegen.rs)):** Z3 SMT lowering, reference evaluation, and C99/WASM codegen all consume a single type-directed, width-annotated, shadowing-safe `CoreExpr`. C99 emits eager Perceus RC `dirt_rc_release` + `DirtDropFn` destructors, LIFO `provide`+`?` effect-pointer unwinding, and passes GCC ASan+LSan+UBSan ([tests/stage5_coreir_rc_asan_unwind.rs](tests/stage5_coreir_rc_asan_unwind.rs)).
-  - **Stage 0–4:** SQLite DB VCS, protected `main` (`branch` → `propose [--refactor]` → proof-gated `merge`), Linux/Git/read-only SQL CLI, Rust surface syntax (no comments), canonical binary AST (`BLAKE3`, `CODEC_VERSION = 2`), hygienic Z3 auto-prover + `WeakLaw` mutation gate, reference interpreter (`eval`/`trace`, `?` early return, Error Return Traces, `@secret` taint & redaction), C99/WASM `@export`, `host_test` + `Tape`, strict typed `record`/`replay`/`diff-run`, `.dirt.bundle` sync, generics, `Box`/`Array`/`Map`/`Bytes`/`String`, `Tasks.Deterministic`, `Rewrite`, `dirt sync`, `dirt diff --pr`, live `dirt lsp`/`dirt mcp`, and capability-audited `dirt pkg publish`/`install`.
-  - **Audited 4 times by GPT-6.3 Astra (High) + GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)).**
+# 4. Run GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
+make asan
 
-## Identity
+# Or run everything at once:
+make all
+```
 
-- **Name:** **Dirt** (permanent name locked in; `dirtlang.org`, `dirtlang.dev`, `github.com/dirt-lang`).
+## Architecture & Repo Layout
+
+- **[src/dirt.dirt](src/dirt.dirt)** — The entire Dirt compiler, semantic/soundness checker, Z3 SMT prover, C99/WASM32 backend, and SQLite DB VCS CLI — written in pure, comment-free, affine-checked, Z3-verified Dirt.
+- **[bootstrap/dirt.c](bootstrap/dirt.c)** — Deterministic, bit-identical C99 bootstrap seed generated directly by `src/dirt.dirt` compiling itself (verified on every CI run by `make verify-fixpoint`). After editing `src/dirt.dirt`, run `make promote-seed` to self-compile and update the seed with zero external compiler.
+- **[tests/suite.dirt](tests/suite.dirt)** — End-to-end verification suite written in Dirt and compiled/executed by `./bin/dirt`.
+- **[Makefile](Makefile)** & **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Zero-Rust build, fixpoint check, Dirt test suite, and ASan+LSan+UBSan gate.
+
+*(The original Stage 0–4 Rust bootstrap compiler is preserved in git history at commit `0f3cea7`.)*
+
+## What the Self-Hosted Compiler Enforces
+
+- **Zero code comments:** `//` and `/* */` are lex-time errors (`CommentsForbidden`).
+- **Soundness checks:** return/branch/operator type checking (`TypeMismatch`), affine move checking (`AffineMoveError`), unsigned `sat_sub(k >= 1)` termination checking (`NonTerminatingRecursion`), strict generic collection typing (`Array<T>`, `Map<K, V>`), match exhaustiveness (`NonExhaustiveMatch`), and closed-law rejection (`ClosedLaw`).
+- **Static capabilities & pure layers:** `needs { ... }` / `provide { ... }` checked statically (`MissingCapability`), with pure `layer`s compiled to C99 and lowered to Z3, and host I/O fenced in `extern layer`s (`RealFs`, `RealProcess`, `RealSqlite`, `RealArgs`, `RealIo`).
+- **Live Z3 SMT proving:** every `law` is lowered to SMT-LIB2 and verified via shell-free `fork`/`execlp("z3", "-T:1", ...)` (`LawFalsified` exits `6`).
+- **SQLite DB-native VCS CLI:** `dirt init`, `branch`, protected-`main` `tee`/`mv`/`rm`, `ls`, `cat`, `diff`, `log`, read-only `sql`, `dump`, `guide`, `check` (persisting Z3 verdicts), proof-gated `merge`, `build` (native ELF), and `build-wasm` (`--target=wasm32` `@export`).
