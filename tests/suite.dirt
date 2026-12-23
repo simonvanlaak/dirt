@@ -355,6 +355,51 @@ fn run_suite() -> U64 needs { Fs, Process, Io } {
     let _wfok = Fs.write_file("/tmp/dt_fok.dirt", fok_src);
     let +f121 = check_out("phase_e_falsifier_passes_true_law", Process.run_bin_out(dirt, "test", "/tmp/dt_fok.dirt", "--replay", "99", ""), "0\n", "falsifier: ok (ok_u8, seed=99");
 
+    let +f122 = run_negative_case(dirt, "phase_f_reject_while_without_diverge", "/tmp/dt_wbad.dirt", "fn main() -> U64 { while false { 0 }; 0 }\n", "5\n", "MissingCapability");
+    let +div_src = "effect Diverge { fn tick() -> U64; }\nlayer HostDiverge : Diverge { fn tick() -> U64 { 1 } }\nfn run_loop() -> U64 needs { Diverge } {\n    let _u = while false { 0 };\n    42\n}\nfn main() -> U64 { provide { HostDiverge } { run_loop() } }\n";
+    let _wdiv = Fs.write_file("/tmp/dt_wgood.dirt", div_src);
+    let +f123 = check_out("phase_f_while_with_diverge_runs_42", Process.run_bin_out(dirt, "test", "/tmp/dt_wgood.dirt", "", "", ""), "42\n", "");
+
+    let +std_src = "effect Env { fn get(key: String) -> String; }\neffect Crypto { fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }\neffect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> String; }\neffect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealEnv : Env { fn get(key: String) -> String; }\nextern layer RealCrypto : Crypto { fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }\nextern layer RealPg : Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> String; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn main() -> U64 {\n    provide { RealEnv } {\n        provide { RealCrypto } {\n            provide { RealPg } {\n                provide { RealTasks } {\n                    let +sh = Crypto.sha256(\"abc\");\n                    let +hm = Crypto.hmac_sha256(\"key\", \"The quick brown fox jumps over the lazy dog\");\n                    let +rn = Crypto.random_u64();\n                    let +ev = Env.get(\"PATH\");\n                    let +pg = Pg.exec(\"\", \"SELECT 1\", \"\", \"\", \"\");\n                    let +ch = Tasks.chan_new();\n                    let _sp = Tasks.spawn_exec(ch, \"echo\", \"concurrent_ok\", \"\");\n                    let +rx = Tasks.chan_recv(ch);\n                    let +ok_sh = sh == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\";\n                    let +ok_hm = hm == \"f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\";\n                    if ok_sh && ok_hm && rn != 0 && ev != \"\" && pg.starts_with(\"ERROR:\") && rx.contains(\"concurrent_ok\") { 42 } else { 1 }\n                }\n            }\n        }\n    }\n}\n";
+    let _wstd = Fs.write_file("/tmp/dt_stdlib.dirt", std_src);
+    let +f124 = check_out("phase_f_stdlib_crypto_env_pg_tasks_pthread_42", Process.run_bin_out(dirt, "test", "/tmp/dt_stdlib.dirt", "", "", ""), "42\n", "");
+
+    let +http_srv = "effect Http { fn serve_once(port: U64, body: String) -> String; }\nextern layer RealHttp : Http { fn serve_once(port: U64, body: String) -> String; }\nfn main() -> String { provide { RealHttp } { Http.serve_once(18942, \"hello_from_dirt_http\") } }\n";
+    let _whs = Fs.write_file("/tmp/dt_hsrv.dirt", http_srv);
+    let _chs = Process.run_bin_out(dirt, "/tmp/dt_hsrv.dirt", "/tmp/dt_hsrv.bin", "", "", "");
+    let +http_cli = "effect Http { fn get(url: String) -> String; }\neffect Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealHttp : Http { fn get(url: String) -> String; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn retry_get(rem: U64) -> String needs { Http } {\n    if rem == 0 { \"FAIL\" } else {\n        let +r = Http.get(\"http://127.0.0.1:18942/ping\");\n        if r.starts_with(\"ERROR:\") { retry_get(rem.sat_sub(1)) } else { r }\n    }\n}\nfn main() -> String {\n    provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv.bin\", \"\", \"\");\n            let +body = retry_get(50);\n            let +req = Tasks.chan_recv(ch);\n            body.concat(\"|\").concat(req)\n        }\n    }\n}\n";
+    let _whc = Fs.write_file("/tmp/dt_hcli.dirt", http_cli);
+    let +f125 = check_out("phase_f_real_http_client_server_roundtrip", Process.run_bin_out(dirt, "test", "/tmp/dt_hcli.dirt", "", "", ""), "0\n", "hello_from_dirt_http");
+
+    let +fdb = "/tmp/dt_flight.dirt.db";
+    let _fcl = Process.run_bin_out("rm", "-rf", fdb, "/tmp/dt_flight.trace", "", "");
+    let _fi = Process.run_bin_out(dirt, "init", fdb, "", "", "");
+    let +fl_src = "effect Clock { fn now() -> U64; }\nextern layer RealClock : Clock { fn now() -> U64; }\nfn main() -> String { provide { RealClock } { Clock.now().to_str() } }\n";
+    let _wfl = Fs.write_file("/tmp/dt_fl.dirt", fl_src);
+    let _ft1 = Process.run_bin_out(dirt, "tee-batch", fdb, "v1", "/tmp/dt_fl.dirt", "");
+    let +rec_out = Process.run_bin_out(dirt, "record", fdb, "v1", "/tmp/dt_flight.trace", "");
+    let +rep_out = Process.run_bin_out(dirt, "replay", fdb, "v1", "/tmp/dt_flight.trace", "");
+    let +f126 = if rec_out == rep_out && rec_out.starts_with("0\n") {
+        let _ok = Io.println("PASS: phase_f_flight_recorder_replay_exact");
+        0
+    } else {
+        let _fl = Io.println("FAIL: phase_f_flight_recorder_replay_exact => ".concat(rec_out).concat(" vs ").concat(rep_out));
+        1
+    };
+    let _ft2 = Process.run_bin_out(dirt, "tee-batch", fdb, "v2_same", "/tmp/dt_fl.dirt", "");
+    let +f127 = check_out("phase_f_diff_run_identical", Process.run_bin_out(dirt, "diff-run", fdb, "v1", "v2_same", "/tmp/dt_flight.trace"), "0\n", "diff-run: identical");
+    let +fl_src2 = "effect Clock { fn now() -> U64; }\nextern layer RealClock : Clock { fn now() -> U64; }\nfn main() -> String { provide { RealClock } { Clock.now().wrap_add(1).to_str() } }\n";
+    let _wfl2 = Fs.write_file("/tmp/dt_fl2.dirt", fl_src2);
+    let _ft3 = Process.run_bin_out(dirt, "tee-batch", fdb, "v3_diff", "/tmp/dt_fl2.dirt", "");
+    let +f128 = check_out("phase_f_diff_run_diverged", Process.run_bin_out(dirt, "diff-run", fdb, "v1", "v3_diff", "/tmp/dt_flight.trace"), "6\n", "diff-run: diverged");
+
+    let +tcdb = "/tmp/dt_tcache.dirt.db";
+    let _tccl = Process.run_bin_out("rm", "-rf", tcdb, "", "", "");
+    let _tci = Process.run_bin_out(dirt, "init", tcdb, "", "", "");
+    let _tct = Process.run_bin_out(dirt, "tee-batch", tcdb, "dev", "/tmp/dt_ht.dirt", "");
+    let +f129 = check_out("phase_f_db_test_first_runs", Process.run_bin_out(dirt, "test", tcdb, "dev", "", ""), "0\n", "host_test_pass: check_helper");
+    let +f130 = check_out("phase_f_db_test_second_hits_cache", Process.run_bin_out(dirt, "test", tcdb, "dev", "", ""), "0\n", "test_cached: dev (pass)");
+
     let +sum1 = f0.wrap_add(f1).wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9);
     let +sum2 = f10.wrap_add(f11).wrap_add(f12).wrap_add(f13).wrap_add(f14).wrap_add(f15).wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19);
     let +sum3 = f20.wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26).wrap_add(f27).wrap_add(f28).wrap_add(f29);
@@ -367,10 +412,11 @@ fn run_suite() -> U64 needs { Fs, Process, Io } {
     let +sum10 = f90.wrap_add(f91).wrap_add(f92).wrap_add(f93).wrap_add(f94).wrap_add(f95).wrap_add(f96).wrap_add(f97).wrap_add(f98).wrap_add(f99);
     let +sum11 = f100.wrap_add(f101).wrap_add(f102).wrap_add(f103).wrap_add(f104).wrap_add(f105).wrap_add(f106).wrap_add(f107).wrap_add(f108).wrap_add(f109);
     let +sum12 = f110.wrap_add(f111).wrap_add(f112).wrap_add(f113).wrap_add(f114).wrap_add(f115).wrap_add(f116).wrap_add(f117).wrap_add(f118).wrap_add(f119);
-    let +sum13 = f120.wrap_add(f121);
-    let +total_fail = sum1.wrap_add(sum2).wrap_add(sum3).wrap_add(sum4).wrap_add(sum5).wrap_add(sum6).wrap_add(sum7).wrap_add(sum8).wrap_add(sum9).wrap_add(sum10).wrap_add(sum11).wrap_add(sum12).wrap_add(sum13);
+    let +sum13 = f120.wrap_add(f121).wrap_add(f122).wrap_add(f123).wrap_add(f124).wrap_add(f125).wrap_add(f126).wrap_add(f127).wrap_add(f128).wrap_add(f129);
+    let +sum14 = f130;
+    let +total_fail = sum1.wrap_add(sum2).wrap_add(sum3).wrap_add(sum4).wrap_add(sum5).wrap_add(sum6).wrap_add(sum7).wrap_add(sum8).wrap_add(sum9).wrap_add(sum10).wrap_add(sum11).wrap_add(sum12).wrap_add(sum13).wrap_add(sum14);
     if total_fail == 0 {
-        let _done = Io.println("ALL 122 ZERO-RUST SELF-HOSTED DIRT TESTS PASSED!");
+        let _done = Io.println("ALL 131 ZERO-RUST SELF-HOSTED DIRT TESTS PASSED!");
         0
     } else {
         let _bad = Io.println("FAILED_TESTS: ".concat(total_fail.to_str()));
