@@ -491,7 +491,7 @@ fn lex_loop(
                     lines: lines,
                     cols: cols,
                     offsets: offsets,
-                    err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2)",
+                    err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg",
                 }
             } else {
                 lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(31), texts.push("/"), lines.push(line), cols.push(col), offsets.push(pos))
@@ -6242,7 +6242,11 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
         print_guide_topic("")
     } else {
         let +cmd = av.get_str(1);
-        if cmd == "guide" || cmd == "--help" || cmd == "-h" || cmd == "help" {
+        if cmd == "skill" {
+            let +out = if cli_has_flag(av, "--ebnf") { dirt_ebnf_text() } else { dirt_skill_text() };
+            let _p = Io.println(out);
+            0
+        } else if cmd == "guide" || cmd == "--help" || cmd == "-h" || cmd == "help" {
             let +topic = if argc >= 3 { av.get_str(2) } else { "" };
             print_guide_topic(topic)
         } else if cmd == "init" {
@@ -9136,6 +9140,9 @@ fn emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes:
             let +is_pub = is_pub0 || is_pub1;
             let +is_sec = (is_s0 || is_s1) && is_pub == false;
             let +vname = ts.texts.get_str(p_name);
+            if vname == "mut" {
+                ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("SyntaxError", ts, p_name, "'let mut' is not valid Dirt syntax", "use 'let +x = ...' (Perceus value semantics; no &mut or lifetimes)") }
+            } else {
             let +rhs_tok = ts.texts.get_str(p_name.wrap_add(2));
             let +rhs_sec = is_sec || vtypes.contains("$secret:".concat(rhs_tok));
             let +rhs_pub = is_pub && rhs_sec == false;
@@ -9197,6 +9204,7 @@ fn emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes:
                     }
                 }
                 }
+            }
             }
             }
         } else {
@@ -9583,7 +9591,7 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                             ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"integer method '${mname}' requires integer receiver, got '${lhs_ty}'", "") }
                         }
                     } else {
-                        ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", "") }
+                        ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", method_hallucination_hint(mname, lhs_ty)) }
                     }
                 }
             } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1") {
@@ -10236,7 +10244,11 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         }
                     }
                 } else {
-                    if txt == "assert_eq" || txt == "assert" { emit_assert_call(fuel, ts, pos, syms, vtypes, counter, txt == "assert_eq") } else { ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", "test helpers are assert_eq(left, right, label) and assert(cond, label)") } }
+                    if txt == "assert_eq" || txt == "assert" { emit_assert_call(fuel, ts, pos, syms, vtypes, counter, txt == "assert_eq") } else {
+                        let +hh = hallucination_hint(txt);
+                        let +fh = if hh != "" { hh } else { "test helpers are assert_eq(left, right, label) and assert(cond, label)" };
+                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", fh) }
+                    }
                 }
             } else if k1 == 8 && syms.struct_fields.contains("$gstruct_pos:".concat(txt)) {
                 let +tr = parse_type_ref(ts, pos);
@@ -10319,7 +10331,7 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
             } else if syms.struct_fields.contains("$const:".concat(txt)) {
                 ExprRes { pos: pos.wrap_add(1), stmts: "", expr: "const__".concat(txt), ty: syms.struct_fields.get_str("$const:".concat(txt)), counter: counter, err: "" }
             } else {
-                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownVar", ts, pos, f"undefined variable '${txt}'", "") }
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownVar", ts, pos, f"undefined variable '${txt}'", hallucination_hint(txt)) }
             }
         } else {
             ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("SyntaxError", ts, pos, "unexpected token in expression", "") }
@@ -10902,6 +10914,125 @@ fn fast_prove_smt(+smt: String) -> Bool {
             }
         }
     }
+}
+
+fn hallucination_hint(+name: String) -> String {
+    if name == "mut" {
+        "Dirt has no 'mut' or '&mut'; use 'let +x = ...' (Perceus value semantics)"
+    } else if name == "println" || name == "print" || name == "eprintln" {
+        "Dirt has no println! macro; use Io.println(f\"...\") with 'needs { Io }'"
+    } else if name == "format" || name == "vec" {
+        "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)"
+    } else if name == "pub" || name == "impl" || name == "trait" || name == "mod" || name == "use" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use"
+    } else if name == "async" || name == "await" {
+        "Dirt uses explicit capabilities (needs { ... }), not async/await"
+    } else if name == "null" || name == "nil" || name == "undefined" || name == "None" {
+        "use Option::None / Option::Some(v) (no null/nil/undefined)"
+    } else if name == "return" {
+        "Dirt is expression-oriented; the last expression in a block is its return value"
+    } else if name == "for" {
+        "use bounded tail recursion with a decreasing U64 measure (or .map/.filter/.fold)"
+    } else if name == "function" || name == "const" || name == "var" || name == "class" {
+        "use 'fn', 'let +x = ...', 'struct', 'enum' (not JS/TS keywords)"
+    } else {
+        ""
+    }
+}
+
+fn method_hallucination_hint(+mname: String, +lhs_ty: String) -> String {
+    if mname == "unwrap" || mname == "expect" {
+        "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
+    } else if mname == "clone" || mname == "to_owned" || mname == "as_str" {
+        "Dirt uses Perceus value semantics; pass '+x' instead of .clone()/.as_str()"
+    } else if mname == "push_str" {
+        "use .push(...) on StrBuf/Array or .concat(...) / f\"...${x}...\" on String"
+    } else if mname == "to_string" {
+        "use .to_str() instead of .to_string()"
+    } else if mname == "is_empty" {
+        "use .len() == 0 instead of .is_empty()"
+    } else if mname == "ends_with" {
+        "use s.len() >= k && s.slice(s.len().sat_sub(k), s.len()) == suffix"
+    } else if lhs_ty == "String" && mname == "format" {
+        "use f\"...${x}...\" interpolated strings"
+    } else {
+        ""
+    }
+}
+
+fn dirt_ebnf_text() -> String {
+    r#"# Dirt Grammar (EBNF)
+program   := decl*
+decl      := fn_decl | law_decl | host_test | struct_decl | enum_decl | error_decl | effect_decl | layer_decl | const_decl | type_decl
+fn_decl   := 'fn' QIdent generics? '(' params ')' '->' type needs? block
+law_decl  := 'law' QIdent '(' params ')' '->' '{' expr '}' ('proof' block)?
+host_test := 'host_test' QIdent '(' ')' block
+struct_decl := 'struct' Ident generics? '{' (Ident ':' type (',' | ';')?)* '}'
+enum_decl   := 'enum' Ident generics? '{' (Ident ('(' type ')')? ','?)* '}'
+error_decl  := 'error' Ident '{' (Ident ':' type ','?)* '}'
+effect_decl := 'effect' Ident '{' ('fn' Ident '(' params ')' '->' type ';')* '}'
+layer_decl  := 'extern'? 'layer' Ident 'for' Ident '{' fn_decl* '}'
+needs     := 'needs' '{' Ident (',' Ident)* '}'
+params    := (param (',' param)*)? ; param := '+'? Ident ':' type
+type      := 'U8'|'U32'|'U64'|'I64'|'F64'|'Bool'|'String'|'Unit'|'Bytes'|'StrBuf'
+           | 'Array<' type '>' | 'Map<' type ',' type '>' | 'Option<' type '>' | 'Result<' type ',' type '>'
+           | '(' type ',' type ')' | Ident generics?
+expr      := 'let' '+'? Ident '=' expr ';' expr
+           | 'let' '(' Ident ',' Ident ')' '=' expr ';' expr
+           | 'if' expr block ('else' ('if' expr block | block))
+           | 'match' expr '{' (pat '=>' expr ','?)* '}'
+           | 'provide' '{' Ident '}' block
+           | 'while' expr block  (requires needs { Diverge })
+           | '?' Ident           (typed hole; forbidden in laws)
+           | expr '?'            (Result propagation)
+           | expr '.' Ident ('(' args ')')?
+           | expr ('=='|'!='|'<'|'<='|'>'|'>='|'&&'|'||') expr
+           | IntLit | F64Lit | StrLit | r"..." | f"...${expr}..." | 'true' | 'false' | QIdent ('(' args ')')?
+"#
+}
+
+fn dirt_skill_text() -> String {
+    let +ebnf = dirt_ebnf_text();
+    let +body = r#"
+# Canonical Examples
+fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }
+law clamp_monotone(x: U8, y: U8) -> { clamp_add(x, y) >= x }
+
+error BadInput { code: U64 }
+fn parse_pos(x: U64) -> Result<U64, BadInput> {
+    if x == 0 { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x) }
+}
+fn use_pos(x: U64) -> Result<U64, BadInput> { let +v = parse_pos(x)?; Result::Ok(v.wrap_add(1)) }
+
+effect Clock { fn now() -> U64; }
+layer FixedClock for Clock { fn now() -> U64 { 42 } }
+fn read_ts() -> U64 needs { Clock } { Clock.now() }
+law ts_is_42(x: U8) -> { provide { FixedClock } { read_ts() } == 42 }
+
+fn todo_example(x: U64) -> U64 { ?impl_me }
+
+# NOT Rust / NOT TypeScript (Top Traps)
+- ZERO COMMENTS: // and /* */ are compile errors (CommentsForbidden). Store rationale via --msg "...".
+- NO & / &mut / lifetimes / .clone(): Perceus value semantics; mark reusable bindings/params with '+x'.
+- NO .unwrap() / .expect(): handle Result/Option with exhaustive match or propagate with '?'.
+- NO bare + - * / on ints: use .wrap_add/.sat_add/.checked_add/.wrap_sub/.sat_sub/.wrap_mul/.wrap_div.
+- NO macros (println!/format!/vec!): use Io.println(f"...${x}...") and Array::new().push(...).
+- NO pub/impl/trait/mod/use/async/await/null/return/for: DB-native dot namespaces (fn Auth.check); bounded recursion with U64 measure.
+- ALL recursion must terminate: pass decreasing first U64 param (rem.sat_sub(1)) with 'if rem == 0' base case.
+- ALL effects explicit: declare 'needs { Fs, Process, Sqlite, Io, ... }' or wrap in 'provide { Real... } { ... }'.
+
+# DB-First Agent Loop (NEVER edit .dirt files directly)
+1. dirt switch <branch>
+2. dirt grep <pat> | dirt cat <def> --lines 1..50
+3. dirt patch <def> - --msg "why"   (stdin: <<<OLD\n...\n===NEW\n...\n>>>END; --dry-run to preview)
+   OR dirt batch --msg "why"        (atomic @@tee / @@patch / @@rm)
+4. dirt check [--budgets] [--strict]
+5. dirt merge                       (runs Z3 + coverage-selected host_tests + budgets + auto-promote + push)
+
+# Semantic Exit Codes
+0=ok  1=usage/not-found  2=syntax/comments  3=io/db  4=compile  5=type/cap  6=law/test-fail  7=protected/budget/toolchain  9=merge-conflict
+"#;
+    ebnf.concat(body)
 }
 
 law digit_not_ws(b: U64) -> {
@@ -11534,5 +11665,22 @@ host_test selftest_low_entropy_outputs() {
         assert_eq(r1, "stored: dev/f1", "tee output has no hash")
             .wrap_add(assert_eq(r2, "patched: dev/f1", "patch output has no hash"))
     } } } }
+}
+
+host_test selftest_dirt_skill_budget() {
+    let +sk = dirt_skill_text();
+    let +ebnf = dirt_ebnf_text();
+    let +c_ex = compile_dirt_source("fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }\nlaw clamp_monotone(x: U8, y: U8) -> { clamp_add(x, y) >= x }\nfn main() -> U64 { 0 }\n");
+    let +bad_unwrap = compile_dirt_source("fn f(x: Option<U64>) -> U64 { x.unwrap() }\nfn main() -> U64 { 0 }\n");
+    let +bad_mut = compile_dirt_source("fn f() -> U64 { let mut x = 1; x }\nfn main() -> U64 { 0 }\n");
+    let +bad_println = compile_dirt_source("fn f() -> U64 { println(\"hi\") }\nfn main() -> U64 { 0 }\n");
+    assert(sk.len() <= 8000, "dirt skill under 8000 bytes (~2000 tokens)")
+        .wrap_add(assert(sk.len() >= 1500, "dirt skill non-trivial"))
+        .wrap_add(assert(ebnf.contains("program   := decl*"), "ebnf present"))
+        .wrap_add(assert(sk.contains("NOT Rust / NOT TypeScript"), "negative constraints present"))
+        .wrap_add(assert_eq(c_ex.err, "", "skill canonical example compiles"))
+        .wrap_add(assert(bad_unwrap.err.contains("forbids .unwrap()"), "anti-hallucination unwrap hint"))
+        .wrap_add(assert(bad_mut.err.contains("let +x"), "anti-hallucination let mut hint"))
+        .wrap_add(assert(bad_println.err.contains("Io.println"), "anti-hallucination println hint"))
 }
 
