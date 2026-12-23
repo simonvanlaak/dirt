@@ -94,7 +94,7 @@ pub fn emit_c_for_target(env: &ModuleEnv, target: &str) -> Result<String, DirtEr
     }
     out.push_str("#include <stdint.h>\n#include <stdbool.h>\n");
     if target != "wasm" {
-        out.push_str("#include <stdlib.h>\n#include <string.h>\n#include <stdio.h>\n#include <time.h>\n#include <unistd.h>\n#include <sys/wait.h>\n");
+        out.push_str("#include <stdlib.h>\n#include <string.h>\n#include <stdio.h>\n#include <time.h>\n#include <unistd.h>\n#include <sys/wait.h>\n#include <dlfcn.h>\n");
     }
     out.push_str("\n#define DIRT_EXPORT __attribute__((visibility(\"default\")))\n\n");
     out.push_str(
@@ -420,6 +420,103 @@ static int64_t dirt_host_compile_c(const char* c_path, const char* out_path) {
   int status = 0;
   if (waitpid(pid, &status, 0) < 0) return 1;
   return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1;
+}
+// Shell-free Z3 solver invocation via pipe/fork/execlp/waitpid
+static const char* dirt_host_run_z3(const char* smt_path) {
+  if (!smt_path) return "error";
+  int pfd[2];
+  if (pipe(pfd) != 0) return "error";
+  pid_t pid = fork();
+  if (pid < 0) { close(pfd[0]); close(pfd[1]); return "error"; }
+  if (pid == 0) {
+    dup2(pfd[1], STDOUT_FILENO);
+    close(pfd[0]); close(pfd[1]);
+    execlp("z3", "z3", "-T:1", smt_path, (char*)NULL);
+    _exit(127);
+  }
+  close(pfd[1]);
+  char buf[256];
+  size_t total = 0;
+  ssize_t n = 0;
+  while (total + 1 < sizeof(buf) && (n = read(pfd[0], buf + total, sizeof(buf) - 1 - total)) > 0) {
+    total += (size_t)n;
+  }
+  close(pfd[0]);
+  int status = 0;
+  (void)waitpid(pid, &status, 0);
+  buf[total] = '\0';
+  size_t line_len = 0;
+  while (line_len < total && buf[line_len] != '\n' && buf[line_len] != '\r') line_len++;
+  char* r = dirt_str_alloc(line_len + 1);
+  if (line_len) memcpy(r, buf, line_len);
+  r[line_len] = '\0';
+  return r;
+}
+// Parameterized SQLite3 via dlopen("libsqlite3.so.0") — ZERO shell, ZERO SQL injection!
+static const char* dirt_host_sqlite_exec(const char* db_path, const char* sql, const char* p1, const char* p2, const char* p3) {
+  if (!db_path || !sql) return "ERROR";
+  static void* sq_lib = NULL;
+  if (!sq_lib) sq_lib = dlopen("libsqlite3.so.0", RTLD_LAZY);
+  if (!sq_lib) sq_lib = dlopen("libsqlite3.so", RTLD_LAZY);
+  if (!sq_lib) return "ERROR:no_libsqlite3";
+  typedef int (*fn_open)(const char*, void**);
+  typedef int (*fn_close)(void*);
+  typedef int (*fn_prep)(void*, const char*, int, void**, const char**);
+  typedef int (*fn_bcount)(void*);
+  typedef int (*fn_btext)(void*, int, const char*, int, void(*)(void*));
+  typedef int (*fn_step)(void*);
+  typedef int (*fn_ccount)(void*);
+  typedef const unsigned char* (*fn_ctext)(void*, int);
+  typedef int (*fn_fin)(void*);
+  fn_open s_open = (fn_open)dlsym(sq_lib, "sqlite3_open");
+  fn_close s_close = (fn_close)dlsym(sq_lib, "sqlite3_close");
+  fn_prep s_prep = (fn_prep)dlsym(sq_lib, "sqlite3_prepare_v2");
+  fn_bcount s_bcount = (fn_bcount)dlsym(sq_lib, "sqlite3_bind_parameter_count");
+  fn_btext s_btext = (fn_btext)dlsym(sq_lib, "sqlite3_bind_text");
+  fn_step s_step = (fn_step)dlsym(sq_lib, "sqlite3_step");
+  fn_ccount s_ccount = (fn_ccount)dlsym(sq_lib, "sqlite3_column_count");
+  fn_ctext s_ctext = (fn_ctext)dlsym(sq_lib, "sqlite3_column_text");
+  fn_fin s_fin = (fn_fin)dlsym(sq_lib, "sqlite3_finalize");
+  if (!s_open || !s_close || !s_prep || !s_bcount || !s_btext || !s_step || !s_ccount || !s_ctext || !s_fin) return "ERROR:dlsym";
+  void* db = NULL;
+  if (s_open(db_path, &db) != 0) { if (db) s_close(db); return "ERROR:open"; }
+  void* stmt = NULL;
+  if (s_prep(db, sql, -1, &stmt, NULL) != 0) { s_close(db); return "ERROR:prepare"; }
+  int bc = s_bcount(stmt);
+  const char* ps[3] = { p1 ? p1 : "", p2 ? p2 : "", p3 ? p3 : "" };
+  for (int i = 1; i <= bc && i <= 3; i++) { s_btext(stmt, i, ps[i - 1], -1, NULL); }
+  size_t cap = 4096, len = 0;
+  char* acc = (char*)malloc(cap);
+  if (!acc) { s_fin(stmt); s_close(db); return "ERROR:oom"; }
+  acc[0] = '\0';
+  int rc = 0;
+  int rows = 0;
+  while ((rc = s_step(stmt)) == 100) {
+    int cc = s_ccount(stmt);
+    if (rows > 0) {
+      if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); }
+      acc[len++] = '\n';
+    }
+    for (int c = 0; c < cc; c++) {
+      const char* t = (const char*)s_ctext(stmt, c);
+      if (!t) t = "";
+      size_t tl = strlen(t);
+      while (len + tl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); }
+      if (c > 0) acc[len++] = '\t';
+      memcpy(acc + len, t, tl);
+      len += tl;
+    }
+    acc[len] = '\0';
+    rows++;
+  }
+  s_fin(stmt);
+  s_close(db);
+  if (rc != 101) { free(acc); return "ERROR:step"; }
+  if (rows == 0) { free(acc); return "OK"; }
+  char* out = dirt_str_alloc(len + 1);
+  memcpy(out, acc, len + 1);
+  free(acc);
+  return out;
 }
 static const char* dirt_str_strip_quoted(const char* s) {
   if (!s) return "";
@@ -1510,6 +1607,8 @@ fn emit_expr_c(
                         ("RealFs", "write_file") => "dirt_host_fs_write".to_string(),
                         ("RealClock", "now") => "dirt_host_clock_now".to_string(),
                         ("RealProcess", "compile_c") => "dirt_host_compile_c".to_string(),
+                        ("RealProcess", "run_z3") => "dirt_host_run_z3".to_string(),
+                        ("RealSqlite", "exec") => "dirt_host_sqlite_exec".to_string(),
                         ("RealArgs", "arg") => "dirt_host_arg".to_string(),
                         ("RealArgs", "arg_count") => "dirt_host_arg_count".to_string(),
                         ("RealIo", "println") => "dirt_host_println".to_string(),

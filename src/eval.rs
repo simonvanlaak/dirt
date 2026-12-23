@@ -924,6 +924,90 @@ fn eval_extern_layer_op(layer_qual: &str, method: &str, args: &[Value]) -> Resul
                 .unwrap_or(1);
             Ok(Value::I64(st))
         }
+        ("RealProcess", "run_z3") => {
+            let Some(Value::Str(smt_path)) = args.first().map(Value::unwrap_secret) else {
+                return Err(DirtError::new("EvalError", "RealProcess.run_z3 expects (String)", None));
+            };
+            let out = std::process::Command::new("z3")
+                .args(["-T:1", smt_path.as_str()])
+                .output()
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .next()
+                        .unwrap_or("error")
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_else(|_| "error".to_string());
+            Ok(Value::Str(out))
+        }
+        ("RealSqlite", "exec") => {
+            let (Some(Value::Str(db_path)), Some(Value::Str(sql))) = (
+                args.first().map(Value::unwrap_secret),
+                args.get(1).map(Value::unwrap_secret),
+            ) else {
+                return Err(DirtError::new("EvalError", "RealSqlite.exec expects (String, String, ...)", None));
+            };
+            let p1 = match args.get(2).map(Value::unwrap_secret) {
+                Some(Value::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let p2 = match args.get(3).map(Value::unwrap_secret) {
+                Some(Value::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let p3 = match args.get(4).map(Value::unwrap_secret) {
+                Some(Value::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let Ok(conn) = rusqlite::Connection::open(db_path) else {
+                return Ok(Value::Str("ERROR:open".into()));
+            };
+            let Ok(mut stmt) = conn.prepare(sql) else {
+                return Ok(Value::Str("ERROR:prepare".into()));
+            };
+            let pcount = stmt.parameter_count();
+            let col_count = stmt.column_count();
+            if col_count > 0 {
+                let mut rows_out = Vec::new();
+                let res = match pcount {
+                    0 => stmt.query([]),
+                    1 => stmt.query([&p1]),
+                    2 => stmt.query([&p1, &p2]),
+                    _ => stmt.query([&p1, &p2, &p3]),
+                };
+                match res {
+                    Ok(mut rows) => {
+                        while let Ok(Some(row)) = rows.next() {
+                            let mut cols = Vec::new();
+                            for c in 0..col_count {
+                                let v: String = row.get(c).unwrap_or_default();
+                                cols.push(v);
+                            }
+                            rows_out.push(cols.join("\t"));
+                        }
+                        if rows_out.is_empty() {
+                            Ok(Value::Str("OK".into()))
+                        } else {
+                            Ok(Value::Str(rows_out.join("\n")))
+                        }
+                    }
+                    Err(_) => Ok(Value::Str("ERROR:step".into())),
+                }
+            } else {
+                let res = match pcount {
+                    0 => stmt.execute([]),
+                    1 => stmt.execute([&p1]),
+                    2 => stmt.execute([&p1, &p2]),
+                    _ => stmt.execute([&p1, &p2, &p3]),
+                };
+                match res {
+                    Ok(_) => Ok(Value::Str("OK".into())),
+                    Err(_) => Ok(Value::Str("ERROR:step".into())),
+                }
+            }
+        }
         ("DeterministicTasks", "run_schedule") => {
             let seed = args.first().and_then(|v| uint_val(v).ok()).unwrap_or(0);
             let mut sched = crate::tasks::DeterministicScheduler::new(seed);
