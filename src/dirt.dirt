@@ -5337,7 +5337,7 @@ fn cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
                     } else {
                         let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", content_hash(src), "", "") } else { "OK" };
                         let _sync = if from_db { Fs.write_file(resolve_rel_to_db(db_arg, "src/dirt.dirt"), src) } else { true };
-                        let +rc = Process.compile_c(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), resolve_rel_to_db(db_arg, "bin/dirt"));
+                        let +rc = compile_c_cached(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s, resolve_rel_to_db(db_arg, "bin/dirt"));
                         if rc == 0 {
                             let _ok = Io.println(if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" });
                             0
@@ -6442,7 +6442,7 @@ fn db_build(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, 
             } else {
                 let +c_path = out_path.concat(".c");
                 if Fs.write_file(c_path, cr.c_code) {
-                    let +rc = Process.compile_c(c_path, out_path);
+                    let +rc = compile_c_cached(c_path, cr.c_code, out_path);
                     if rc == 0 {
                         let _ok = Io.println("compiled_by_dirtc: ok");
                         0
@@ -9319,9 +9319,9 @@ fn expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> To
     } else if ts.kinds.get_u64(i) == 35 {
         let +t = ts.texts.get_str(i);
         let +raw = t.starts_with("R");
-        let +content = t.slice(1, t.len());
+        let +content = if raw { t.slice(1, t.len()) } else { dirt_unescape(t.slice(1, t.len())) };
         let +parts = fstr_parts_loop(content.len().wrap_add(2), content, 0, empty_strs());
-        let +a = fstr_emit(parts.len().wrap_add(2), acc, parts, 0, raw, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
+        let +a = fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
         expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
     } else {
         expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
@@ -9555,6 +9555,35 @@ fn dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>
         } else {
             dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"DIVERGENCE: ${calls.get_str(i)} => c99=${vals.get_str(i)} but Z3 disagrees | ${fdefs.get_str(i)}\n"))
         }
+    }
+}
+
+fn dirt_unescape_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() {
+        buf.finish()
+    } else if s.byte_at(i) == 92 && i.wrap_add(1) < s.len() {
+        let +c = s.byte_at(i.wrap_add(1));
+        let +rep = if c == 110 { "\n" } else if c == 116 { "\t" } else if c == 114 { "\r" } else if c == 92 { "\\" } else if c == 34 { "\"" } else if c == 39 { "'" } else { s.slice(i, i.wrap_add(2)) };
+        dirt_unescape_loop(rem.sat_sub(1), s, i.wrap_add(2), buf.push(rep))
+    } else {
+        dirt_unescape_loop(rem.sat_sub(1), s, i.wrap_add(1), buf.push(s.slice(i, i.wrap_add(1))))
+    }
+}
+
+fn dirt_unescape(+s: String) -> String {
+    dirt_unescape_loop(s.len().wrap_add(1), s, 0, StrBuf::new())
+}
+
+fn compile_c_cached(+c_path: String, +c_code: String, +out_path: String) -> I64 needs { Fs, Process, Io } {
+    let +h = content_hash(f"dirt-build-O3-v1\n${c_code}");
+    let +cached = f"/var/tmp/dirt_build_cache/${h}";
+    if Process.run_bin_out("test", "-f", cached, "", "", "").starts_with("0\n") && Process.run_bin_out("cp", cached, out_path, "", "", "").starts_with("0\n") {
+        let _p = Io.println(f"build_cache: hit (${h.slice(0, 12)})");
+        0
+    } else {
+        let +rc = Process.compile_c(c_path, out_path);
+        let _s = if rc == 0 { Process.run_bin_out("mkdir", "-p", "/var/tmp/dirt_build_cache", "", "", "").concat(Process.run_bin_out("cp", out_path, cached, "", "", "")) } else { "" };
+        rc
     }
 }
 
@@ -10006,4 +10035,9 @@ host_test selftest_tuple_value_not_type() {
 host_test selftest_rebase_sql_compiles() {
     let +r = compile_dirt_source("fn main() -> String { let +c = \"a\nb\"; fr#\"x (${c.replace(\"\n\", \", \")})\"# }\n");
     if r.err == "" { 0 } else { 1 }
+}
+
+host_test selftest_fstring_inner_literals() {
+    let +r = compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
+    if r.err == "" && dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
 }
