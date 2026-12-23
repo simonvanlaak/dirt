@@ -5776,7 +5776,7 @@ fn db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io
     } else {
         let +cr = compile_dirt_source(src);
         if cr.err != "" {
-            let _e = Io.println("error: ".concat(cr.err));
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
             5
         } else {
             let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
@@ -6095,7 +6095,7 @@ fn db_eval(+db: String, +branch: String, +expr_str: String) -> U64 needs { Fs, P
             let +wrap_s = f"${base}\nfn main() -> String { ${expr_str} }\n";
             let +cr2 = compile_dirt_source(wrap_s);
             if cr2.err != "" {
-                let _e = Io.println("error: ".concat(cr.err));
+                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
                 5
             } else if Fs.write_file(out_bin.concat(".c"), cr2.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
                 let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
@@ -6333,7 +6333,7 @@ fn db_record_or_replay(+db: String, +branch: String, +trace_path: String, is_rec
     } else {
         let +cr = compile_dirt_source(src);
         if cr.err != "" {
-            let _e = Io.println("error: ".concat(cr.err));
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
             5
         } else {
             let +bin = "/tmp/dirt_fl_".concat(content_hash(src));
@@ -6434,7 +6434,7 @@ fn db_build(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, 
     } else {
         let +cr = compile_dirt_source(src);
         if cr.err != "" {
-            let _e = Io.println("error: ".concat(cr.err));
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
             5
         } else {
             let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
@@ -6468,7 +6468,7 @@ fn db_build_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs {
     } else {
         let +cr = compile_dirt_source(src);
         if cr.err != "" {
-            let _e = Io.println("error: ".concat(cr.err));
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
             5
         } else {
             let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
@@ -7706,7 +7706,7 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 } else {
                     let +cr = compile_dirt_source(src);
                     if cr.err != "" {
-                        let _e = Io.println("error: ".concat(cr.err));
+                        let _e = Io.println("error: ".concat(db_explain_err(av.get_str(2), av.get_str(3), cr.err)));
                         5
                     } else {
                         let _p = Io.println(cr.c_code);
@@ -9588,6 +9588,54 @@ fn compile_c_cached(+c_path: String, +c_code: String, +out_path: String) -> I64 
     }
 }
 
+fn defs_line_counts(+db: String, +branch: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "SELECT name || char(9) || (LENGTH(src) - LENGTH(REPLACE(src, char(10), ''))) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+}
+
+fn locate_line_loop(rem: U64, +rows: Array<String>, i: U64, start: U64, line: U64) -> String {
+    if rem == 0 || i >= rows.len() {
+        ""
+    } else {
+        let +r = rows.get_str(i);
+        let +tab = find_sub_loop(r.len().wrap_add(1), r, "\t", 0);
+        let +nl = str_to_u64(r.slice(tab.wrap_add(1), r.len()));
+        let +next = start.wrap_add(nl).wrap_add(2);
+        if line < next {
+            f"${r.slice(0, tab)}:${line.sat_sub(start).wrap_add(1)}"
+        } else {
+            locate_line_loop(rem.sat_sub(1), rows, i.wrap_add(1), next, line)
+        }
+    }
+}
+
+fn digits_end(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() || is_digit(s.byte_at(i)) == false { i } else { digits_end(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+fn db_explain_err(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
+    let +at = find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
+    let +p = at.wrap_add(4);
+    if at >= err.len() || p >= err.len() || is_digit(err.byte_at(p)) == false {
+        err
+    } else {
+        let +le = digits_end(err.len().wrap_add(1), err, p);
+        let +line = str_to_u64(err.slice(p, le));
+        let +rows = defs_line_counts(db, branch).split("\n");
+        let +loc = locate_line_loop(rows.len().wrap_add(1), rows, 0, 1, line);
+        if loc == "" {
+            err
+        } else {
+            let +colon = find_sub_loop(loc.len().wrap_add(1), loc, ":", 0);
+            let +dname = loc.slice(0, colon);
+            let +lno = str_to_u64(loc.slice(colon.wrap_add(1), loc.len()));
+            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +ls = src.split("\n");
+            let +snippet = if lno >= 1 && lno <= ls.len() { ls.get_str(lno.sat_sub(1)).trim() } else { "" };
+            f"${err.slice(0, p)}${loc}${err.slice(le, err.len())}\n  --> ${dname} line ${lno}: ${snippet}"
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -10041,4 +10089,22 @@ host_test selftest_rebase_sql_compiles() {
 host_test selftest_fstring_inner_literals() {
     let +r = compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
     if r.err == "" && dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
+}
+
+host_test selftest_locate_line() {
+    let +rows = "a\t2\nb\t0\nc\t4".split("\n");
+    if locate_line_loop(5, rows, 0, 1, 1) == "a:1" && locate_line_loop(5, rows, 0, 1, 3) == "a:3" && locate_line_loop(5, rows, 0, 1, 5) == "b:1" && locate_line_loop(5, rows, 0, 1, 8) == "c:2" && digits_end(9, "12ab", 0) == 2 { 0 } else { 1 }
+}
+
+host_test selftest_db_error_points_at_def() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_diag.dirt.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _w = Fs.write_file("/tmp/dt_diag.dirt", "fn ok_one(x: U64) -> U64 { x.wrap_add(1) }\nfn broken(x: U64) -> U64 {\n    let +y = x.wrap_add(1);\n    true\n}\n");
+        let _t = db_tee_batch(db, "feat", "/tmp/dt_diag.dirt", "");
+        let +cr = compile_dirt_source(db_load_branch_src(db, "feat"));
+        let +e = db_explain_err(db, "feat", cr.err);
+        if e.contains("broken:") && e.contains("--> broken line") { 0 } else { let _p = Io.println(e); 1 }
+    } } } }
 }
