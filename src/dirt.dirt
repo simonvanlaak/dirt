@@ -4247,7 +4247,7 @@ fn emit_expr(
                         }
                     }
                 } else {
-                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", "") }
+                    if txt == "assert_eq" || txt == "assert" { emit_assert_call(fuel, ts, pos, syms, vtypes, counter, txt == "assert_eq") } else { ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", "test helpers are assert_eq(left, right, label) and assert(cond, label)") } }
                 }
             } else if k1 == 8 && syms.struct_fields.contains("$gstruct_pos:".concat(txt)) {
                 let +tr = parse_type_ref(ts, pos);
@@ -5780,7 +5780,8 @@ fn db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +cr = compile_dirt_source(src);
+        let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+        let +cr = compile_dirt_source(if selfhost { blank_host_tests(src) } else { src });
         if cr.err != "" {
             let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
             5
@@ -7570,27 +7571,16 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             let _p = Io.println(dirt_quote(qs));
             0
         } else if cmd == "patch" {
-            if argc < 6 {
-                let _p = Io.println("usage: dirt patch <db> <branch> <def> (<old> <new> | -) [--msg <why>] [--all]");
+            if argc < 6 || (av.get_str(5) != "-" && argc < 7) {
+                let _p = Io.println("usage: dirt patch [db] [branch] <def> (<old> <new> | -) [--msg <why>] [--all] [--dry-run]");
                 1
             } else if av.get_str(5) == "-" {
-                let +a6 = if argc >= 7 { av.get_str(6) } else { "" };
-                let +a7 = if argc >= 8 { av.get_str(7) } else { "" };
-                let +a8 = if argc >= 9 { av.get_str(8) } else { "" };
-                let +msg = if a6 == "--msg" { a7 } else if a7 == "--msg" { a8 } else { "" };
-                let +am = a6 == "--all" || a7 == "--all" || a8 == "--all";
-                db_patch(av.get_str(2), av.get_str(3), av.get_str(4), "-", "", msg, am)
-            } else if argc < 7 {
-                let _p = Io.println("usage: dirt patch <db> <branch> <def> (<old> <new> | -) [--msg <why>] [--all]");
-                1
+                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), "-", "", cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"))
             } else {
-                let +a7 = if argc >= 8 { av.get_str(7) } else { "" };
-                let +a8 = if argc >= 9 { av.get_str(8) } else { "" };
-                let +a9 = if argc >= 10 { av.get_str(9) } else { "" };
-                let +msg = if a7 == "--msg" { a8 } else if a8 == "--msg" { a9 } else { "" };
-                let +am = a7 == "--all" || a8 == "--all" || a9 == "--all";
-                db_patch(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), msg, am)
+                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"))
             }
+        } else if cmd == "batch" {
+            db_batch(av.get_str(2), av.get_str(3), cli_flag_value(av, "--msg"), cli_has_flag(av, "--dry-run"))
         } else if cmd == "grep" {
             if argc < 5 {
                 let _p = Io.println("usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)");
@@ -7892,7 +7882,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" {
         1
@@ -9475,7 +9465,7 @@ fn run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, Process, S
     let +s1 = f"/tmp/dirt_sh1_${h}";
     let +s2 = f"/tmp/dirt_sh2_${h}";
     let _w = Fs.write_file(sp, full);
-    let +c1 = compile_file(full, s1);
+    let +c1 = compile_file(blank_host_tests(full), s1);
     if c1 != 0 {
         let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
         c1
@@ -9642,6 +9632,24 @@ fn db_explain_err(+db: String, +branch: String, +err: String) -> String needs { 
     }
 }
 
+fn parse_patch_block(+raw: String) -> (String, String) {
+    let +sep = "\n===NEW\n";
+    let +sp = find_sub_loop(raw.len().wrap_add(1), raw, sep, 0);
+    if sp >= raw.len() {
+        ("", "")
+    } else {
+        let +p0 = if raw.starts_with("<<<OLD\n") { 7 } else { 0 };
+        let +after = sp.wrap_add(sep.len());
+        let +ep = find_sub_loop(raw.len().sat_sub(after).wrap_add(1), raw, "\n>>>END", after);
+        let +end_i = if ep < raw.len() { ep } else { raw.len() };
+        (raw.slice(p0, sp), raw.slice(after, end_i))
+    }
+}
+
+fn first_nonempty_line(rem: U64, +ls: Array<String>, i: U64) -> String {
+    if rem == 0 || i >= ls.len() { "" } else if ls.get_str(i).trim() != "" { ls.get_str(i).trim() } else { first_nonempty_line(rem.sat_sub(1), ls, i.wrap_add(1)) }
+}
+
 fn rec_first_arg_class(+ts: TokStream, i: U64, +p0: String) -> String {
     let +a = i.wrap_add(1);
     let +ka = ts.kinds.get_u64(a);
@@ -9653,6 +9661,21 @@ fn rec_first_arg_class(+ts: TokStream, i: U64, +p0: String) -> String {
 
 fn rec_worse(+a: String, +b: String) -> String {
     if a == "bad" || b == "bad" { "bad" } else if a == "eq" || b == "eq" { "eq" } else { "dec" }
+}
+
+fn word_overlap_loop(rem: U64, +words: Array<String>, i: U64, +line: String, acc: U64) -> U64 {
+    if rem == 0 || i >= words.len() { acc } else {
+        let +w = words.get_str(i);
+        let +hit = w.len() > 1 && line.contains(w);
+        word_overlap_loop(rem.sat_sub(1), words, i.wrap_add(1), line, if hit { acc.wrap_add(1) } else { acc })
+    }
+}
+
+fn closest_line_loop(rem: U64, +ls: Array<String>, i: U64, +words: Array<String>, best_i: U64, best_s: U64) -> U64 {
+    if rem == 0 || i >= ls.len() { best_i } else {
+        let +s = word_overlap_loop(words.len().wrap_add(1), words, 0, ls.get_str(i), 0);
+        if s > best_s { closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, i, s) } else { closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, best_i, best_s) }
+    }
 }
 
 fn rec_scan_body(rem: U64, +ts: TokStream, pos: U64, end: U64, +f: String, +p0: String, +fnset: Map<String, String>, +acc: Map<String, String>) -> Map<String, String> {
@@ -9670,6 +9693,16 @@ fn rec_scan_body(rem: U64, +ts: TokStream, pos: U64, end: U64, +f: String, +p0: 
             rec_scan_body(rem.sat_sub(1), ts, pos.wrap_add(1), end, f, p0, fnset, acc)
         }
     }
+}
+
+fn patch_miss_hint(+db: String, +branch: String, +name: String, +cur: String, +old_s: String) -> String needs { Sqlite } {
+    let +target = first_nonempty_line(old_s.split("\n").len().wrap_add(1), old_s.split("\n"), 0);
+    let +ls = cur.split("\n");
+    let +bi = closest_line_loop(ls.len().wrap_add(1), ls, 0, target.split(" "), 0, 0);
+    let +main_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", name, "", "");
+    let +on_main = if main_src.contains(old_s) && branch != "main" { " | note: the target text exists on main; this branch's version differs (rebase or re-read with dirt cat)" } else { "" };
+    let +ws = if cur.replace(" ", "").replace("\n", "").contains(old_s.replace(" ", "").replace("\n", "")) { " | note: matches if whitespace is ignored; copy exact indentation from dirt cat --lines" } else { "" };
+    f"closest: ${name} line ${bi.wrap_add(1)}: ${ls.get_str(bi).trim()}${ws}${on_main}"
 }
 
 fn rec_collect(rem: U64, +ts: TokStream, pos: U64, +fnset: Map<String, String>, +info: RecInfo) -> RecInfo {
@@ -9691,6 +9724,18 @@ fn rec_collect(rem: U64, +ts: TokStream, pos: U64, +fnset: Map<String, String>, 
     }
 }
 
+fn line_diff(+name: String, +a: String, +b: String) -> String {
+    let +al = a.split("\n");
+    let +bl = b.split("\n");
+    let +pre = common_prefix_lines(al.len().wrap_add(1), al, bl, 0);
+    let +suf = common_suffix_lines(al.len().wrap_add(1), al, bl, 0, pre);
+    let +ae = al.len().sat_sub(suf);
+    let +be = bl.len().sat_sub(suf);
+    let +minus = prefixed_lines(ae.wrap_add(1), al, pre, ae, "- ", StrBuf::new());
+    let +plus = prefixed_lines(be.wrap_add(1), bl, pre, be, "+ ", StrBuf::new());
+    f"@@ ${name} line ${pre.wrap_add(1)}\n${minus}${plus}"
+}
+
 fn rec_eq_graph_loop(rem: U64, +csv: String, i: U64, +f: String, +info: RecInfo, +acc: String) -> String {
     if rem == 0 || i >= csv.len() { acc } else {
         let +e = scan_csv_item(csv.len().wrap_add(1), csv, i);
@@ -9701,6 +9746,10 @@ fn rec_eq_graph_loop(rem: U64, +csv: String, i: U64, +f: String, +info: RecInfo,
     }
 }
 
+fn common_prefix_lines(rem: U64, +a: Array<String>, +b: Array<String>, i: U64) -> U64 {
+    if rem == 0 || i >= a.len() || i >= b.len() || a.get_str(i) != b.get_str(i) { i } else { common_prefix_lines(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+}
+
 fn rec_build_eq_cg(rem: U64, +ts: TokStream, pos: U64, +cg: Map<String, String>, +info: RecInfo, +acc: Map<String, String>) -> Map<String, String> {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 { acc } else if ts.texts.get_str(pos) == "fn" {
         let +f = ts.texts.get_str(pos.wrap_add(1));
@@ -9709,6 +9758,10 @@ fn rec_build_eq_cg(rem: U64, +ts: TokStream, pos: U64, +cg: Map<String, String>,
     } else {
         rec_build_eq_cg(rem.sat_sub(1), ts, pos.wrap_add(1), cg, info, acc)
     }
+}
+
+fn common_suffix_lines(rem: U64, +a: Array<String>, +b: Array<String>, n: U64, pre: U64) -> U64 {
+    if rem == 0 || n.wrap_add(pre) >= a.len() || n.wrap_add(pre) >= b.len() || a.get_str(a.len().sat_sub(n).sat_sub(1)) != b.get_str(b.len().sat_sub(n).sat_sub(1)) { n } else { common_suffix_lines(rem.sat_sub(1), a, b, n.wrap_add(1), pre) }
 }
 
 fn rec_check_edges(rem: U64, +csv: String, i: U64, +f: String, +cg: Map<String, String>, +info: RecInfo) -> String {
@@ -9727,6 +9780,10 @@ fn rec_check_edges(rem: U64, +csv: String, i: U64, +f: String, +cg: Map<String, 
             rec_check_edges(rem.sat_sub(1), csv, ni, f, cg, info)
         }
     }
+}
+
+fn prefixed_lines(rem: U64, +ls: Array<String>, i: U64, end: U64, +pfx: String, +buf: StrBuf) -> String {
+    if rem == 0 || i >= end || i >= ls.len() { buf.finish() } else { prefixed_lines(rem.sat_sub(1), ls, i.wrap_add(1), end, pfx, buf.push(pfx).push(ls.get_str(i)).push("\n")) }
 }
 
 fn rec_check_loop(rem: U64, +ts: TokStream, pos: U64, +cg: Map<String, String>, +eqcg: Map<String, String>, +info: RecInfo) -> String {
@@ -9755,6 +9812,168 @@ fn check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fnset: Map<Stri
     let +info = rec_collect(ts.kinds.len().wrap_add(2), ts, 0, fnset, RecInfo { edges: empty_str_map(), guards: empty_u64_map(), p0s: empty_str_map() });
     let +eqcg = rec_build_eq_cg(ts.kinds.len().wrap_add(2), ts, 0, cg, info, empty_str_map());
     rec_check_loop(ts.kinds.len().wrap_add(2), ts, 0, cg, eqcg, info)
+}
+
+fn db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool) -> U64 needs { Sqlite, Io } {
+    let +pair = if old_arg == "-" { parse_patch_block(read_stdin_all()) } else { (old_arg, new_arg) };
+    let (old_s, new_s) = pair;
+    if old_s == "" {
+        let _e = Io.println("error: InvalidPatchFormat (expected <<<OLD\\n...\\n===NEW\\n...\\n>>>END)");
+        5
+    } else {
+        let +cur = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +cnt = if cur == "" || cur == "OK" || cur.starts_with("ERROR") { 0 } else { count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0) };
+        if cnt == 0 && cur != "" && cur != "OK" && cur.starts_with("ERROR") == false {
+            let _e = Io.println(f"error: PatchTargetNotFound (${name})\n  ${patch_miss_hint(db, branch, name, cur, old_s)}");
+            5
+        } else if dry {
+            if cnt > 1 && allow_multi == false {
+                let _e = Io.println(f"error: PatchTargetAmbiguous (${cnt} matches in ${name} | pass --all or add context)");
+                5
+            } else {
+                let _p = Io.println(line_diff(name, cur, cur.replace(old_s, new_s)));
+                let _q = Io.println("dry-run: nothing written");
+                0
+            }
+        } else {
+            let +res = db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
+            let _p = Io.println(res);
+            if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
+        }
+    }
+}
+
+fn batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<String>, i: U64, +msg: String, +log: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || i >= secs.len() {
+        f"ok\n${log.finish()}"
+    } else {
+        let +sec = secs.get_str(i);
+        let +nl = find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
+        let +header = if nl < sec.len() { sec.slice(0, nl).trim() } else { sec.trim() };
+        let +body = if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" };
+        let +hp = header.split(" ");
+        let +op = hp.get_str(0);
+        let +arg = if hp.len() > 1 { hp.get_str(1) } else { "" };
+        let +res = if header == "" {
+            "skip"
+        } else if op == "patch" {
+            let +pr = parse_patch_block(body);
+            let (o, n) = pr;
+            if o == "" { "error: InvalidPatchFormat" } else { db_patch_core(db, tmp, arg, o, n, msg, header.contains("--all")) }
+        } else if op == "tee" {
+            batch_tee(db, tmp, body, msg)
+        } else if op == "rm" {
+            let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2);", tmp, arg, "");
+            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${arg}" }
+        } else {
+            f"error: UnknownBatchOp (${op}) | ops: patch <def> [--all], tee, rm <def>"
+        };
+        if res.starts_with("error:") {
+            f"error: BatchAborted at op ${i.wrap_add(1)} (${header}): ${res}\n${log.finish()}"
+        } else {
+            batch_apply_loop(rem.sat_sub(1), db, tmp, secs, i.wrap_add(1), msg, if res == "skip" { log } else { log.push(f"  ${i.wrap_add(1)}. ${res}\n") })
+        }
+    }
+}
+
+fn batch_tee(+db: String, +branch: String, +src: String, +msg: String) -> String needs { Sqlite } {
+    let +ts = lex_source(src);
+    if ts.err != "" { f"error: ${ts.err}" } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        if sr.err != "" { f"error: ${sr.err}" } else {
+            let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+            let _rx = reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, db_load_branch_names_map(db, branch), 0);
+            let _rm = store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
+            f"stored: ${sr.names.len()} defs"
+        }
+    }
+}
+
+fn db_batch(+db: String, +branch: String, +msg: String, dry: Bool) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +raw = "\n".concat(read_stdin_all());
+        let +secs = raw.split("\n@@");
+        let +tmp = f"_batch_${branch}";
+        let +cp = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2;", tmp, branch, "");
+        let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
+        let +ok = res.starts_with("ok\n");
+        let _sw = if ok && dry == false { Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
+        let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1;", tmp, "", "");
+        let _p = Io.println(if ok { if dry { f"batch: dry-run ok, nothing written\n${res.slice(3, res.len())}" } else { f"batch: applied\n${res.slice(3, res.len())}" } } else { f"${res}\nbatch: nothing applied" });
+        if ok { 0 } else { 5 }
+    }
+}
+
+fn blank_text_keep_lines(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() { buf.finish() } else {
+        let +nl = find_sub_loop(s.len().sat_sub(i).wrap_add(1), s, "\n", i);
+        if nl >= s.len() { buf.finish() } else { blank_text_keep_lines(rem.sat_sub(1), s, nl.wrap_add(1), buf.push("\n")) }
+    }
+}
+
+fn blank_host_tests_loop(rem: U64, +src: String, +ts: TokStream, +sr: SplitRes, i: U64, copied: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= sr.names.len() {
+        buf.push(src.slice(copied, src.len())).finish()
+    } else if sr.kinds.get_str(i) == "host_test" {
+        let +a = ts.offsets.get_u64(sr.tstarts.get_u64(i));
+        let +b0 = ts.offsets.get_u64(sr.tends.get_u64(i));
+        let +b = if b0 > src.len() || b0 < a { src.len() } else { b0 };
+        let +nb = buf.push(src.slice(copied, a)).push(blank_text_keep_lines(b.sat_sub(a).wrap_add(1), src.slice(a, b), 0, StrBuf::new()));
+        blank_host_tests_loop(rem.sat_sub(1), src, ts, sr, i.wrap_add(1), b, nb)
+    } else {
+        blank_host_tests_loop(rem.sat_sub(1), src, ts, sr, i.wrap_add(1), copied, buf)
+    }
+}
+
+fn blank_host_tests(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    if ts.err != "" { src } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        if sr.err != "" { src } else { blank_host_tests_loop(sr.names.len().wrap_add(1), src, ts, sr, 0, 0, StrBuf::new()) }
+    }
+}
+
+fn emit_assert_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, is_eq: Bool) -> ExprRes {
+    let +vt = vtypes.insert("$tail", "0");
+    let +a = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(2), syms, vt, counter, "", "", "", "");
+    if a.err != "" { a } else {
+        let +p1 = if ts.kinds.get_u64(a.pos) == 10 { a.pos.wrap_add(1) } else { a.pos };
+        let +b = emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, vt, a.counter, "", "", "", "");
+        if b.err != "" { b } else if is_eq == false {
+            if ts.kinds.get_u64(b.pos) != 5 {
+                ExprRes { pos: b.pos, stmts: "", expr: "0", ty: "U64", counter: b.counter, err: fmt_diag("SyntaxError", ts, b.pos, "assert(cond, label) takes 2 arguments", "") }
+            } else {
+                let +rv = f"_as${b.counter}";
+                let +st = a.stmts.concat(b.stmts).concat(fr#"  uint64_t ${rv} = 0; if (!(${a.expr})) { ${rv} = 1; printf("assert failed: %s\n", ${b.expr}); }
+"#);
+                ExprRes { pos: b.pos.wrap_add(1), stmts: st, expr: rv, ty: "U64", counter: b.counter.wrap_add(1), err: "" }
+            }
+        } else {
+            let +p2 = if ts.kinds.get_u64(b.pos) == 10 { b.pos.wrap_add(1) } else { b.pos };
+            let +l = emit_expr(fuel.sat_sub(1), 1, ts, p2, syms, vt, b.counter, "", "", "", "");
+            let +ta = resolve_concrete_ty(a.ty);
+            let +tb = resolve_concrete_ty(b.ty);
+            if l.err != "" { l } else if ts.kinds.get_u64(l.pos) != 5 {
+                ExprRes { pos: l.pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: fmt_diag("SyntaxError", ts, l.pos, "assert_eq(left, right, label) takes 3 arguments", "") }
+            } else if (ta == "String") != (tb == "String") {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: fmt_diag("TypeMismatch", ts, pos, f"assert_eq compares '${ta}' with '${tb}'", "compare values of the same type") }
+            } else {
+                let +c = l.counter;
+                let +rv = f"_ae${c}";
+                let +cmp_print = if ta == "String" {
+                    fr#"  const char* _aa${c} = ${a.expr}; const char* _ab${c} = ${b.expr}; uint64_t ${rv} = 0; if (!dirt_str_eq(_aa${c}, _ab${c})) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", ${l.expr}, _aa${c}, _ab${c}); }
+"#
+                } else {
+                    fr#"  unsigned long long _aa${c} = (unsigned long long)(${a.expr}); unsigned long long _ab${c} = (unsigned long long)(${b.expr}); uint64_t ${rv} = 0; if (_aa${c} != _ab${c}) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", ${l.expr}, _aa${c}, _ab${c}); }
+"#
+                };
+                ExprRes { pos: l.pos.wrap_add(1), stmts: a.stmts.concat(b.stmts).concat(l.stmts).concat(cmp_print), expr: rv, ty: "U64", counter: c.wrap_add(1), err: "" }
+            }
+        }
+    }
 }
 
 law digit_not_ws(b: U64) -> {
@@ -10238,4 +10457,14 @@ host_test selftest_mutual_recursion_measures() {
     let +eqloop = compile_dirt_source("fn p(n: U64) -> U64 { if n == 0 { 0 } else { q(n) } }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
     let +r = ok.err == "" && eq_ok.err == "" && bad.err.contains("MutualRecursionUnproven") && noguard.err.contains("base case") && eqloop.err.contains("never decreases");
     if r { 0 } else { let _p = provide { RealIo } { Io.println(f"ok=${ok.err} | eq_ok=${eq_ok.err} | bad=${bad.err} | noguard=${noguard.err} | eqloop=${eqloop.err}") }; 1 }
+}
+
+host_test selftest_safe_edit_helpers() {
+    let +pr = parse_patch_block("<<<OLD\na\nb\n===NEW\nc\n>>>END");
+    let (o, n) = pr;
+    let +d = line_diff("f", "x\ny\nz", "x\nY\nz");
+    let +ls = "fn f() {\n    let +total = a.wrap_add(b);\n}".split("\n");
+    let +bi = closest_line_loop(ls.len().wrap_add(1), ls, 0, "let +totl = a.wrap_add(b);".split(" "), 0, 0);
+    let +ae = compile_dirt_source("host_test t() { assert_eq(1, 1, \"eq\").wrap_add(assert(true, \"ok\")) }\nfn main() -> U64 { 0 }\n");
+    if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("assert_eq failed") && ae.c_code.contains("assert failed") { 0 } else { 1 }
 }
