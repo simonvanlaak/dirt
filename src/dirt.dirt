@@ -4230,12 +4230,12 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
             let _ix = index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, empty_u64_map());
             let _rx = reindex_mentions_loop(2, db, branch, empty_strs().push(name), 0, nset, 0);
             let _rm = if msg != "" { Sqlite.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, msg) } else { "OK" };
-            let +det = if msg == "" { f"${name}@${h}" } else { f"${name}@${h} | ${msg}" };
+            let +det = if msg == "" { name } else { f"${name} | ${msg}" };
             let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
             if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
                 "error: DbWriteFailed"
             } else {
-                f"stored: ${branch}/${name} (${h})"
+                f"stored: ${branch}/${name}"
             }
         }
     }
@@ -4860,7 +4860,7 @@ fn db_merge_entry(+db: String, +target_or_prop: String, do_push: Bool, keep: Boo
 }
 
 fn db_diff(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +sql = "SELECT a.name, CASE WHEN a.kind = 'law' OR COALESCE(b.kind, '') = 'law' THEN 'law_changed' ELSE a.kind END, a.hash, COALESCE(b.hash, 'MISSING') FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name";
+    let +sql = "SELECT a.name, CASE WHEN a.kind = 'law' OR COALESCE(b.kind, '') = 'law' THEN 'law_changed' ELSE a.kind END, CASE WHEN b.name IS NULL THEN 'added' ELSE 'modified' END FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name";
     print_sql_rows(Sqlite.exec(db, sql, br1, br2, ""))
 }
 
@@ -4876,7 +4876,7 @@ fn db_find(+db: String, +branch: String, +flag: String, +val: String) -> U64 nee
     } else if flag == "--unproved" {
         print_sql_rows(Sqlite.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", ""))
     } else {
-        print_sql_rows(Sqlite.exec(db, "SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY name", branch, "", ""))
+        print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", ""))
     }
 }
 
@@ -5584,7 +5584,7 @@ fn mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqli
     let +br = if br0 == "" { "main" } else { br0 };
     let +dname = extract_json_str(line, "def_name");
     if tname == "dirt_ls" {
-        Sqlite.exec(db, "SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+        Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
     } else if tname == "dirt_cat" {
         Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
     } else if tname == "dirt_deps" {
@@ -10507,11 +10507,11 @@ fn db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: String, +na
         let +ih1 = iface_hash_of(s1);
         let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { iface_hash_of(s2r) };
         if ih1 == ih2 {
-            let _p = Io.println(f"early_cutoff\t${nm}\t${ih1.slice(0, 12)}");
+            let _p = Io.println(f"early_cutoff\t${nm}");
             db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
         } else {
-            let +h2s = if ih2 == "MISSING" { "MISSING" } else { ih2.slice(0, 12) };
-            let _p = Io.println(f"contract_shifted\t${nm}\t${ih1.slice(0, 12)}\t${h2s}");
+            let +st = if ih2 == "MISSING" { "added" } else { "modified" };
+            let _p = Io.println(f"contract_shifted\t${nm}\t${st}");
             db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
         }
     }
@@ -11522,5 +11522,17 @@ host_test selftest_fast_path_solver() {
         .wrap_add(assert(fast_prove_smt(ok_taut), "excluded middle discharged"))
         .wrap_add(assert(fast_prove_smt(bad_wrap) == false, "u8 wrap overflow NOT falsely proved"))
         .wrap_add(assert(fast_prove_smt(bad_eq) == false, "unequal vars NOT falsely proved"))
+}
+
+host_test selftest_low_entropy_outputs() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_low_ent.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let +r1 = db_tee_src_core(db, "dev", "f1", "fn f1(x: U64) -> U64 { x }", "init");
+        let +r2 = db_patch_core(db, "dev", "f1", "{ x }", "{ x.wrap_add(1) }", "inc", false);
+        assert_eq(r1, "stored: dev/f1", "tee output has no hash")
+            .wrap_add(assert_eq(r2, "patched: dev/f1", "patch output has no hash"))
+    } } } }
 }
 
