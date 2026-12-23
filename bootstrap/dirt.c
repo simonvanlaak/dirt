@@ -20932,7 +20932,13 @@ static uint64_t fn_u__print_guide_topic(const char* topic) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _5 = eff__Io__println("errors: error E : Root { ... } | Result::Ok(v) | Result::Err(e) | expr? (auto-trace + LIFO provide unwind) | res.ctx(msg) | err.trace()");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _6 = eff__Io__println("attrs: @export (C/WASM ABI) | @budget(N) (max AST tokens) | @secret (redacted in traces) | ?hole (compile-time goal)");
+  __auto_type _6 = eff__Io__println("attrs: @export (C/WASM ABI) | @budget(N) (max AST tokens) | @secret (redacted in traces) | @ffi(\"lib.so\") extern layer | ?hole (compile-time goal)");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _6b = eff__Io__println("strings: \"esc \\n \\t \\\" \\\\\" | r#\"raw, no escapes, may span lines\"# | f\"x=${n} s=${name}\" (ints auto to_str) | fr#\"static ${cty} ${name}(void) {\"# (braces literal, only ${..} interpolates)");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _6c = eff__Io__println("namespaces: fn Auth.Token.check(..) | law Billing.tax_ok(..) | calls Auth.Token.check(x) | dirt ls Auth. | dirt cat Auth.* | dirt mv Auth. Identity. | dirt export dir/ (one file per namespace)");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _6d = eff__Io__println("data: struct S { f: T } | enum E<T> { A { v: T }, B } | fn id<T>(x: T) -> T | (A, B) tuples, let (a, b) = t; t.0 | type Port = U64 where self >= 1 && self <= 65535; Port::new(v) -> Option<Port> | arr.map(|x| ..).filter(|x| ..).fold(init, |acc, x| ..)");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _7 = eff__Io__println(dirt_str_concat("example (verified by dirt guide --verify):\n", fn_u__guide_example_syntax()));
     _if8 = 0ULL;
@@ -21028,7 +21034,11 @@ static uint64_t fn_u__print_guide_topic(const char* topic) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _4 = eff__Io__println("AffineMoveError -> mark non-copy binding reusable with let +x or +param");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _4b = eff__Io__println("UnknownLayer | UnknownExternOp -> fix the layer name, declare the layer, or bind custom C symbols with @ffi");
+  __auto_type _4b = eff__Io__println("UnknownLayer | UnknownExternOp | UnknownEffectOp -> fix the layer/op name, declare it, or bind custom C symbols with @ffi");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _4c = eff__Io__println("InvalidEscape -> use \\n \\t \\r \\\\ \\\" \\' \\0 or a raw string | SmtUnsupported -> the law uses a construct Z3 lowering lacks; simplify or add a manual proof | CompileError -> dirt codegen bug; message shows clang's first lines");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _4d = eff__Io__println("MergeConflict | RebaseConflict -> dirt rebase; dirt reset <def> to take main's version | HostTestFailed -> only failing tests' output is shown; DIRT_TEST_VERBOSE=1 for all");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _5 = eff__Io__println("NonTerminatingRecursion | MutualRecursionForbidden -> guard p0 with p0 == 0 / p0 > 0 and shrink via p0.sat_sub(1), ADT subterm, or needs { Diverge }");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
@@ -21046,13 +21056,15 @@ static uint64_t fn_u__print_guide_topic(const char* topic) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _1 = eff__Io__println("guide/cli");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _2 = eff__Io__println("vcs: init <db|postgres://> | config <db> <key> [val] | branch list|create | ls | cat [--why] | log | propose [--refactor] | merge <br|pN> [--no-push] | diff");
+  __auto_type _1b = eff__Io__println("defaults: db = $DIRT_DB or the nearest dirt.db up the tree; branch = $DIRT_BRANCH, else `dirt switch` head, else main (parallel agents: one DIRT_BRANCH each)");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _3 = eff__Io__println("edit: tee|tee-batch|import [--msg <why>] | mv <old> <new> | rm | fmt <file> [--check]");
+  __auto_type _2 = eff__Io__println("vcs: init | switch <br> | status | branch list|create|rm | ls [Ns.] | cat <def|Ns.*> [--why|--lines a..b] | log | diff [br2=main] | propose [--refactor] | merge [br|pN] [--no-push] [--keep] (auto-deletes merged branch) | rebase | reset <def>");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _4 = eff__Io__println("verify: check | mutate <fn> | falsify [--replay <seed>] | test <file|db br> | record|replay|diff-run <trace>");
+  __auto_type _3 = eff__Io__println("edit: tee [name] <file|-> | tee-batch <file|-> [--msg <why>] | patch <def> <old> <new> | patch <def> - (stdin <<<OLD..===NEW..>>>END) [--all] | grep <pat> [-A N -B N -C N --def D] | mv <old|Ns.> <new|Ns.> | rm | refactor fstrings <def|--all> | quote (stdin -> literal) | fmt <file> [--check]");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _5 = eff__Io__println("query: find [--kind|--needs|--dup|--complex|--unproved] | tree <def> [--reverse] | deps|callers | eval | sql <SELECT...>");
+  __auto_type _4 = eff__Io__println("verify: check | test [<file>|-] (host_tests in parallel, coverage-selected; DIRT_TEST_VERBOSE, DIRT_TEST_TIMEOUT, DIRT_TEST_JOBS) | diff-test [--n N --seed S] (C99 vs Z3) | mutate <fn> | falsify | record|replay|diff-run <trace>");
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _5 = eff__Io__println("query: find [--kind|--needs|--dup|--complex|--unproved] | tree <def> [--reverse] | deps|callers | eval <expr> | sql <SELECT...> | reindex");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _6 = eff__Io__println("ship: dump [--ast|--norm|--c] | bundle|pull | pkg audit|install | build|build-wasm | export | mirror | push | promote | mcp | lsp");
     _if2 = 0ULL;
@@ -21327,7 +21339,7 @@ static uint64_t fn_u__db_branch_rm(const char* db, const char* b) {
   __auto_type _e = eff__Io__println("error: ProtectedBranch");
     _if2 = 7ULL;
   } else {
-  __auto_type tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;";
+  __auto_type tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type r = eff__Sqlite__exec(db, tx, b, "", "");
   uint64_t _if1 = {0};
@@ -22989,7 +23001,7 @@ static const char* fn_u__cli_current_branch(const char* db) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type h = eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
   const char* _if1 = {0};
-  if (((dirt_str_eq(h, "") || dirt_str_eq(h, "OK")) || dirt_str_starts_with(h, "ERROR"))) {
+  if ((((dirt_str_eq(h, "") || dirt_str_eq(h, "OK")) || dirt_str_starts_with(h, "ERROR")) || (fn_u__cli_branch_exists(db, h) == false))) {
     _if1 = "main";
   } else {
     _if1 = h;
