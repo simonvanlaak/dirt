@@ -27153,8 +27153,9 @@ static int64_t fn_u__compile_c_cached(const char* c_path, const char* c_code, co
   __auto_type cached = (dirt_str_concat(dirt_str_concat("/var/tmp/dirt_build_cache/", (h)), ""));
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   int64_t _if2 = {0};
-  if ((dirt_str_starts_with(eff__Process__run_bin_out("test", "-f", cached, "", "", ""), "0\n") && dirt_str_starts_with(eff__Process__run_bin_out("cp", cached, out_path, "", "", ""), "0\n"))) {
+  if (((dirt_str_starts_with(eff__Process__run_bin_out("test", "-f", cached, "", "", ""), "0\n") && dirt_str_starts_with(eff__Process__run_bin_out("cp", cached, (dirt_str_concat(dirt_str_concat("", (out_path)), ".cache_tmp")), "", "", ""), "0\n")) && dirt_str_starts_with(eff__Process__run_bin_out("mv", "-f", (dirt_str_concat(dirt_str_concat("", (out_path)), ".cache_tmp")), out_path, "", ""), "0\n"))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat("build_cache: hit (", (dirt_str_slice(h, 0ULL, 12ULL))), ")")));
     _if2 = 0ULL;
