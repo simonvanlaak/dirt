@@ -5918,9 +5918,13 @@ fn db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, 
         } else {
             Sqlite.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
         };
+        let +brc = if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false { 0 } else { db_check_budgets(db, st, false) };
         if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false {
             let _e = Io.println("error: UncoveredDef (".concat(uncov.replace("\n", ", ")).concat(") | hint: cover every changed fn with a law or host_test (or dirt config <db> coverage_policy off)"));
             6
+        } else if brc != 0 {
+            let _e = Io.println("error: BudgetExceeded");
+            brc
         } else {
             let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
             if mut_pol == "off" {
@@ -7697,8 +7701,22 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
         } else if cmd == "promote" {
             let +db_arg = if argc >= 3 { av.get_str(2) } else { "" };
             cmd_promote(db_arg)
+        } else if cmd == "budget" {
+            if argc < 4 {
+                let _p = Io.println("usage: dirt budget list | dirt budget set <ns|*> <metric> <val> | dirt budget rm <ns|*>");
+                1
+            } else {
+                db_budget_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))
+            }
         } else if cmd == "check" {
-            if argc < 4 { let _p = Io.println("usage: dirt check <db> <branch>"); 1 } else { db_check(av.get_str(2), av.get_str(3)) }
+            if argc < 4 {
+                let _p = Io.println("usage: dirt check [db] [branch] [--budgets] [--json]");
+                1
+            } else if cli_has_flag(av, "--budgets") {
+                db_check_budgets(av.get_str(2), av.get_str(3), cli_has_flag(av, "--json"))
+            } else {
+                db_check(av.get_str(2), av.get_str(3))
+            }
         } else if cmd == "falsify" {
             if argc < 3 {
                 let _p = Io.println("usage: dirt falsify <file.dirt> [--replay <seed>] | dirt falsify <db> <branch> [--replay <seed>]");
@@ -7870,7 +7888,7 @@ fn cli_cmd_class(+cmd: String) -> U64 {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" {
         1
-    } else if cmd == "branch" || cmd == "remote" {
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" {
         3
     } else if cmd == "test" || cmd == "falsify" {
         4
@@ -9964,8 +9982,7 @@ fn git_mirror_batch(+f1: String, +f2: String, +f3: String, +msg: String, +remote
     if f1 == "" || remote == "" || branch == "" {
         1
     } else {
-        let +d0 = path_dir(f1);
-        let +dir = if d0 == "" { "." } else { d0 };
+        let +dir = if f1.starts_with("/") { path_dir(f1) } else { "." };
         let +a1 = Process.run_bin_out("git", "-C", dir, "add", "--", f1);
         if a1.starts_with("0\n") == false {
             2
@@ -10017,6 +10034,252 @@ fn promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +sr
                 4
             }
         }
+    }
+}
+
+fn budget_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS budgets (namespace TEXT PRIMARY KEY, max_defs INTEGER NOT NULL DEFAULT -1, max_depth INTEGER NOT NULL DEFAULT -1, max_tokens INTEGER NOT NULL DEFAULT -1, max_cone INTEGER NOT NULL DEFAULT -1, max_effect_ratio INTEGER NOT NULL DEFAULT -1, mode TEXT NOT NULL DEFAULT 'warn')", "", "", "")
+}
+
+fn db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
+    let _t = budget_ensure_table(db);
+    if sub == "list" {
+        let +rows = Sqlite.exec(db, "SELECT namespace || '  max_defs=' || max_defs || '  max_depth=' || max_depth || '  max_tokens=' || max_tokens || '  max_cone=' || max_cone || '  max_effect_ratio=' || max_effect_ratio || '  mode=' || mode FROM budgets ORDER BY namespace", "", "", "");
+        if rows == "OK" || rows == "" {
+            let _p = Io.println("budgets: (none configured)");
+            0
+        } else {
+            let _p = Io.println(rows);
+            0
+        }
+    } else if sub == "rm" {
+        if a1 == "" {
+            let _e = Io.println("usage: dirt budget rm [db] <namespace|*>");
+            1
+        } else {
+            let _d = Sqlite.exec(db, "DELETE FROM budgets WHERE namespace = ?1", a1, "", "");
+            let _p = Io.println(f"budget_removed: ${a1}");
+            0
+        }
+    } else if sub == "set" {
+        if a1 == "" || a2 == "" || a3 == "" {
+            let _e = Io.println("usage: dirt budget set [db] <namespace|*> <max_defs|max_depth|max_tokens|max_cone|max_effect_ratio|mode> <val>");
+            1
+        } else {
+            let _ins = Sqlite.exec(db, "INSERT OR IGNORE INTO budgets(namespace) VALUES (?1)", a1, "", "");
+            let +ok = if a2 == "max_defs" {
+                Sqlite.exec(db, "UPDATE budgets SET max_defs = CAST(?2 AS INTEGER) WHERE namespace = ?1", a1, a3, "")
+            } else if a2 == "max_depth" {
+                Sqlite.exec(db, "UPDATE budgets SET max_depth = CAST(?2 AS INTEGER) WHERE namespace = ?1", a1, a3, "")
+            } else if a2 == "max_tokens" {
+                Sqlite.exec(db, "UPDATE budgets SET max_tokens = CAST(?2 AS INTEGER) WHERE namespace = ?1", a1, a3, "")
+            } else if a2 == "max_cone" {
+                Sqlite.exec(db, "UPDATE budgets SET max_cone = CAST(?2 AS INTEGER) WHERE namespace = ?1", a1, a3, "")
+            } else if a2 == "max_effect_ratio" {
+                Sqlite.exec(db, "UPDATE budgets SET max_effect_ratio = CAST(?2 AS INTEGER) WHERE namespace = ?1", a1, a3, "")
+            } else if a2 == "mode" && (a3 == "warn" || a3 == "block") {
+                Sqlite.exec(db, "UPDATE budgets SET mode = ?2 WHERE namespace = ?1", a1, a3, "")
+            } else {
+                "ERROR: bad metric"
+            };
+            if ok.starts_with("ERROR") {
+                let _e = Io.println(f"error: InvalidBudgetMetric (${a2}=${a3})");
+                1
+            } else {
+                let _p = Io.println(f"budget_set: ${a1}.${a2} = ${a3}");
+                0
+            }
+        }
+    } else {
+        let _e = Io.println("usage: dirt budget list | dirt budget set <ns|*> <metric> <val> | dirt budget rm <ns|*>");
+        1
+    }
+}
+
+fn ns_depth(+name: String) -> U64 {
+    let +parts = name.split(".");
+    if parts.len() <= 1 { 0 } else { parts.len().sat_sub(1) }
+}
+
+fn src_has_host_effect(+src: String) -> Bool {
+    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net"))
+}
+
+fn budget_cfg_val(+cfg: Map<String, String>, +ns: String, +metric: String) -> String {
+    let +k1 = f"${ns}|${metric}";
+    let +v1 = if cfg.contains(k1) { cfg.get_str(k1) } else { "-1" };
+    if v1 != "-1" && v1 != "" {
+        v1
+    } else {
+        let +k2 = f"*|${metric}";
+        if cfg.contains(k2) { cfg.get_str(k2) } else { "-1" }
+    }
+}
+
+fn budget_cfg_mode(+cfg: Map<String, String>, +ns: String) -> String {
+    let +k1 = f"${ns}|mode";
+    if cfg.contains(k1) && cfg.get_str(k1) != "" {
+        cfg.get_str(k1)
+    } else if cfg.contains("*|mode") && cfg.get_str("*|mode") != "" {
+        cfg.get_str("*|mode")
+    } else {
+        "warn"
+    }
+}
+
+fn budget_load_cfg_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +r = rows.get_str(idx);
+        let +ps = r.split("\t");
+        let +next = if ps.len() >= 7 {
+            let +ns = ps.get_str(0);
+            acc.insert(f"${ns}|max_defs", ps.get_str(1))
+               .insert(f"${ns}|max_depth", ps.get_str(2))
+               .insert(f"${ns}|max_tokens", ps.get_str(3))
+               .insert(f"${ns}|max_cone", ps.get_str(4))
+               .insert(f"${ns}|max_effect_ratio", ps.get_str(5))
+               .insert(f"${ns}|mode", ps.get_str(6))
+        } else {
+            acc
+        };
+        budget_load_cfg_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
+    }
+}
+
+fn budget_load_cone_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +ps = rows.get_str(idx).split("\t");
+        let +next = if ps.len() >= 2 { acc.insert(ps.get_str(0), ps.get_str(1)) } else { acc };
+        budget_load_cone_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
+    }
+}
+
+fn budget_fmt_viol(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64) -> String {
+    if as_json {
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()}}"
+    } else {
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()})"
+    }
+}
+
+fn budget_scan_defs_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    idx: U64,
+    +cfg: Map<String, String>,
+    +cones: Map<String, String>,
+    as_json: Bool,
+    +ns_counts: Map<String, String>,
+    +ns_effs: Map<String, String>,
+    +ns_list: Array<String>,
+    +viols: Array<String>,
+    has_block: Bool,
+) -> (Array<String>, Bool) needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        budget_scan_ns_loop(ns_list.len().wrap_add(1), ns_list, 0, cfg, as_json, ns_counts, ns_effs, viols, has_block)
+    } else {
+        let +nm = names.get_str(idx);
+        let +ns0 = ns_of(nm);
+        let +ns = if ns0 == "" { "(root)" } else { ns0 };
+        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +prev_c = if ns_counts.contains(ns) { str_to_u64(ns_counts.get_str(ns)) } else { 0 };
+        let +nlist = if prev_c == 0 { ns_list.push(ns) } else { ns_list };
+        let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_str());
+        let +prev_e = if ns_effs.contains(ns) { str_to_u64(ns_effs.get_str(ns)) } else { 0 };
+        let +ne = if src_has_host_effect(src) { ns_effs.insert(ns, prev_e.wrap_add(1).to_str()) } else { ns_effs };
+        let +mode = budget_cfg_mode(cfg, ns);
+        let +md = budget_cfg_val(cfg, ns, "max_depth");
+        let +d = ns_depth(nm);
+        let +v1 = if md != "-1" && d > str_to_u64(md) { viols.push(budget_fmt_viol(as_json, mode, "max_depth", nm, d, str_to_u64(md))) } else { viols };
+        let +b1 = has_block || (md != "-1" && d > str_to_u64(md) && mode == "block");
+        let +mt = budget_cfg_val(cfg, ns, "max_tokens");
+        let +toks = if mt != "-1" { lex_source_unexpanded(src).kinds.len() } else { 0 };
+        let +v2 = if mt != "-1" && toks > str_to_u64(mt) { v1.push(budget_fmt_viol(as_json, mode, "max_tokens", nm, toks, str_to_u64(mt))) } else { v1 };
+        let +b2 = b1 || (mt != "-1" && toks > str_to_u64(mt) && mode == "block");
+        let +mc = budget_cfg_val(cfg, ns, "max_cone");
+        let +cone = if cones.contains(nm) { str_to_u64(cones.get_str(nm)) } else { 0 };
+        let +v3 = if mc != "-1" && cone > str_to_u64(mc) { v2.push(budget_fmt_viol(as_json, mode, "max_cone", nm, cone, str_to_u64(mc))) } else { v2 };
+        let +b3 = b2 || (mc != "-1" && cone > str_to_u64(mc) && mode == "block");
+        budget_scan_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), cfg, cones, as_json, nc, ne, nlist, v3, b3)
+    }
+}
+
+fn budget_scan_ns_loop(
+    rem: U64,
+    +ns_list: Array<String>,
+    idx: U64,
+    +cfg: Map<String, String>,
+    as_json: Bool,
+    +ns_counts: Map<String, String>,
+    +ns_effs: Map<String, String>,
+    +viols: Array<String>,
+    has_block: Bool,
+) -> (Array<String>, Bool) {
+    if rem == 0 || idx >= ns_list.len() {
+        (viols, has_block)
+    } else {
+        let +ns = ns_list.get_str(idx);
+        let +cnt = str_to_u64(ns_counts.get_str(ns));
+        let +eff = if ns_effs.contains(ns) { str_to_u64(ns_effs.get_str(ns)) } else { 0 };
+        let +mode = budget_cfg_mode(cfg, ns);
+        let +md = budget_cfg_val(cfg, ns, "max_defs");
+        let +v1 = if md != "-1" && cnt > str_to_u64(md) { viols.push(budget_fmt_viol(as_json, mode, "max_defs", ns, cnt, str_to_u64(md))) } else { viols };
+        let +b1 = has_block || (md != "-1" && cnt > str_to_u64(md) && mode == "block");
+        let +me = budget_cfg_val(cfg, ns, "max_effect_ratio");
+        let +ratio = if cnt > 0 { eff.wrap_mul(100).wrap_div(cnt) } else { 0 };
+        let +v2 = if me != "-1" && ratio > str_to_u64(me) { v1.push(budget_fmt_viol(as_json, mode, "max_effect_ratio", ns, ratio, str_to_u64(me))) } else { v1 };
+        let +b2 = b1 || (me != "-1" && ratio > str_to_u64(me) && mode == "block");
+        budget_scan_ns_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), cfg, as_json, ns_counts, ns_effs, v2, b2)
+    }
+}
+
+fn db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
+    let _t = budget_ensure_table(db);
+    let +cfg_raw = Sqlite.exec(db, "SELECT namespace, max_defs, max_depth, max_tokens, max_cone, max_effect_ratio, mode FROM budgets ORDER BY namespace", "", "", "");
+    if cfg_raw == "OK" || cfg_raw == "" || cfg_raw.starts_with("ERROR") {
+        let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"ok\",\"violations\":[]}") } else { true };
+        0
+    } else {
+        let +cfg = budget_load_cfg_loop(cfg_raw.split("\n").len().wrap_add(1), cfg_raw.split("\n"), 0, Map::new());
+        let +cone_raw = Sqlite.exec(db, "WITH RECURSIVE cone(root, dep) AS (SELECT def_name, dep_name FROM def_deps WHERE branch = ?1 UNION SELECT c.root, d.dep_name FROM cone c JOIN def_deps d ON d.branch = ?1 AND d.def_name = c.dep) SELECT root, COUNT(DISTINCT dep) FROM cone GROUP BY root", branch, "", "");
+        let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
+            budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
+        } else {
+            Map::new()
+        };
+        let +names_raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        let +names = if names_raw == "OK" || names_raw == "" { Array::new() } else { names_raw.split("\n") };
+        let +res = budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
+        let (viols, has_block) = res;
+        let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
+        let +bh = content_hash(cfg_raw.concat("\n").concat(names_raw));
+        let _v = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$budgets', ?2, ?3)", branch, bh, status);
+        if as_json {
+            let +j = join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
+            let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"violations\":[${j}]}");
+            if has_block { 7 } else { 0 }
+        } else if viols.len() == 0 {
+            0
+        } else {
+            let +out = join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
+            let _p = Io.println(out);
+            if has_block { 7 } else { 0 }
+        }
+    }
+}
+
+fn join_lines_loop(rem: U64, +arr: Array<String>, idx: U64, acc: StrBuf, +sep: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(sep) } else { acc };
+        join_lines_loop(rem.sat_sub(1), arr, idx.wrap_add(1), a1.push(arr.get_str(idx)), sep)
     }
 }
 
@@ -10529,3 +10792,26 @@ host_test selftest_git_mirror_batch() {
         assert_eq(rc, 0, "git_mirror_batch rc").wrap_add(assert_eq(cnt.trim(), "0\n1", "single commit count"))
     } }
 }
+
+host_test selftest_namespace_budgets() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_budget_test.db";
+        let +srcf = "/tmp/dt_budget_test.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _s1 = db_budget_cli(db, "set", "*", "max_defs", "1");
+        let _s2 = db_budget_cli(db, "set", "*", "max_depth", "1");
+        let _s3 = db_budget_cli(db, "set", "*", "max_tokens", "25");
+        let _s4 = db_budget_cli(db, "set", "*", "max_cone", "0");
+        let _s5 = db_budget_cli(db, "set", "*", "max_effect_ratio", "0");
+        let _s6 = db_budget_cli(db, "set", "*", "mode", "block");
+        let _w = Fs.write_file(srcf, "fn Auth.a(x: U64) -> U64 { x }\nfn Auth.b(x: U64) -> U64 { Auth.a(x) }\nfn Auth.Deep.c(x: U64) -> U64 needs { Fs } { let _r = Fs.read_file(\"x\"); x }\n");
+        let _t = db_tee_batch(db, "dev", srcf, "test");
+        let +rc_block = db_check_budgets(db, "dev", true);
+        let +vstat = Sqlite.exec(db, "SELECT status FROM verdicts WHERE branch = 'dev' AND law_name = '$budgets'", "", "", "");
+        let _s7 = db_budget_cli(db, "set", "*", "mode", "warn");
+        let +rc_warn = db_check_budgets(db, "dev", false);
+        assert_eq(rc_block, 7, "block mode rc").wrap_add(assert_eq(vstat, "fail", "verdict fail")).wrap_add(assert_eq(rc_warn, 0, "warn mode rc"))
+    } } } }
+}
+
