@@ -1645,7 +1645,7 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                 fn_ret: syms.fn_ret.insert(fname, tr.bty),
                 fn_needs: syms.fn_needs.insert(fname, nr.expr),
                 fn_export: syms.fn_export.insert(fname, pending_exp),
-                struct_fields: syms.struct_fields.insert("$fn_ptys:".concat(fname), pr.vtypes.get_str("$ptys")).insert("$host_tests", next_ht).insert("$pending_budget", ""),
+                struct_fields: syms.struct_fields.insert("$fn_ptys:".concat(fname), pr.vtypes.get_str("$ptys")).insert("$fn_bpos:".concat(fname), b_start.to_str()).insert("$host_tests", next_ht).insert("$pending_budget", ""),
                 enum_set: syms.enum_set,
                 c_types: syms.c_types,
                 c_effs: syms.c_effs,
@@ -2590,6 +2590,14 @@ fn emit_smt_expr(
                 let +ar = emit_smt_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "");
                 if ar.err != "" {
                     ar
+                } else if syms.fn_needs.get_str(txt) != "" && ar.expr == "" && syms.struct_fields.contains("$fn_bpos:".concat(txt)) {
+                    let +bpos = str_to_u64(syms.struct_fields.get_str("$fn_bpos:".concat(txt)));
+                    let +ir = emit_smt_expr(fuel.sat_sub(1), 0, ts, bpos, syms, vtypes, ar.counter, "", "", "");
+                    if ir.err != "" {
+                        ir
+                    } else {
+                        ExprRes { pos: ar.pos, stmts: "", expr: ir.expr, ty: syms.fn_ret.get_str(txt), counter: ir.counter, err: "" }
+                    }
                 } else {
                     let +rty = syms.fn_ret.get_str(txt);
                     let +e = if ar.expr == "" { "fn__".concat(txt) } else { "(fn__".concat(txt).concat(" ").concat(ar.expr).concat(")") };
@@ -3655,7 +3663,7 @@ fn emit_expr(
                     let +st = fr.stmts.concat("  ").concat(tr.cty).concat(" ").concat(sv).concat(" = {0};\n").concat(fr.expr);
                     ExprRes { pos: fr.pos, stmts: st, expr: sv, ty: tr.bty, counter: fr.counter, err: "" }
                 }
-            } else if k1 == 6 && is_upper(txt.byte_at(0)) {
+            } else if k1 == 6 && is_upper(txt.byte_at(0)) && syms.struct_fields.contains("$const:".concat(txt)) == false {
                 let +sv = "_st".concat(counter.to_str());
                 let +fr = emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(2), syms, vtypes, counter.wrap_add(1), "", "", "", sv);
                 if fr.err != "" {
@@ -6165,25 +6173,133 @@ fn lsp_loop(rem: U64, +db: String) -> U64 needs { Sqlite, Io } {
     }
 }
 
-fn print_guide() -> U64 needs { Io } {
-    let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, Z3 laws, BLAKE3 De Bruijn AST, static capabilities)");
-    let _2 = Io.println("vcs: init <db|postgres://> | branch list|create | ls | cat [--why] | log | propose [--refactor] | merge <br|pN> | diff");
-    let _3 = Io.println("edit: tee|tee-batch|import [--msg <why>] | mv <old> <new> | rm | fmt <file> [--check]");
-    let _4 = Io.println("verify: check | mutate <fn> | falsify [--replay <seed>] | test <file|db br> | record|replay|diff-run <trace>");
-    let _5 = Io.println("query: find [--kind|--needs|--dup|--complex|--unproved] | tree <def> [--reverse] | deps|callers | eval | sql <SELECT...>");
-    let _6 = Io.println("ship: dump [--ast|--norm|--c] | bundle|pull | pkg audit|install | build|build-wasm | export | mirror | push | promote | mcp | lsp");
-    let _7 = Io.println("rules: no // or /* comments | +x for reusable non-copy | explicit wrap_*/sat_*/checked_* | sat_sub(k>=1) with nonzero guard | @budget(N) | main protected");
-    0
+fn guide_example_syntax() -> String {
+    "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
+}
+
+fn guide_example_laws() -> String {
+    "fn inc_sat(x: U8) -> U8 { x.sat_add(1) }\nlaw inc_sat_monotone(x: U8) -> { inc_sat(x) >= x }\nfn main() -> U64 { inc_sat(41).to_u64() }\n"
+}
+
+fn guide_example_effects() -> String {
+    "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
+}
+
+fn verify_one_guide_example(+label: String, +src: String, +expect_code: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +bin = "/tmp/dirt_gex_".concat(content_hash(src));
+    let +crc = compile_file(src, bin);
+    if crc != 0 {
+        let _e = Io.println("guide_verify_fail: ".concat(label).concat(" (compile/z3 failed)"));
+        1
+    } else {
+        let +res = Process.run_bin_out(bin, "", "", "", "", "");
+        if res.starts_with(expect_code) {
+            let _ok = Io.println("guide_verify_pass: ".concat(label));
+            0
+        } else {
+            let _e = Io.println("guide_verify_fail: ".concat(label).concat(" => ").concat(res));
+            1
+        }
+    }
+}
+
+fn print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if topic == "--verify" {
+        let +e1 = verify_one_guide_example("syntax", guide_example_syntax(), "20\n");
+        let +e2 = verify_one_guide_example("laws", guide_example_laws(), "42\n");
+        let +e3 = verify_one_guide_example("effects", guide_example_effects(), "42\n");
+        if e1.wrap_add(e2).wrap_add(e3) == 0 {
+            let _p = Io.println("guide_verify: 3/3 examples compiled, Z3-proved, and executed ok");
+            0
+        } else {
+            1
+        }
+    } else if topic == "syntax" {
+        let _1 = Io.println("guide/syntax (zero comments: // and /* */ are CommentsForbidden; rationale lives in --msg / cat --why)");
+        let _2 = Io.println("casing: PascalCase (struct/enum/error/effect/layer) | snake_case (fn/law/proof/host_test/var/field) | SCREAMING_SNAKE (const) | _ignored");
+        let _3 = Io.println("bindings: let x = expr; (affine: use <=1 across control-flow branches) | let +x = expr; (reusable) | let @secret x = ...");
+        let _4 = Io.println("control: if c { a } else { b } (desugars to Match) | match v { Pat => expr, _ => expr } | for acc = init; i in a..b { ... } | for acc = init; x in arr { ... } | while c { ... } (needs { Diverge })");
+        let _5 = Io.println("errors: error E : Root { ... } | Result::Ok(v) | Result::Err(e) | expr? (auto-trace + LIFO provide unwind) | res.ctx(msg) | err.trace()");
+        let _6 = Io.println("attrs: @export (C/WASM ABI) | @budget(N) (max AST tokens) | @secret (redacted in traces) | ?hole (compile-time goal)");
+        let _7 = Io.println("example (verified by dirt guide --verify):\n".concat(guide_example_syntax()));
+        0
+    } else if topic == "types" {
+        let _1 = Io.println("guide/types (strict integer widths; no implicit narrowing or signed/unsigned mixing)");
+        let _2 = Io.println("copy: Bool | Unit | U8 | U32 | U64 | I64 | Nat (unbounded, bare + allowed) | F64 (use .eq_bits in laws)");
+        let _3 = Io.println("literals: positive int -> IntLit (coerces to any int width, defaults U64 on let) | negative -> I64 | float -> F64");
+        let _4 = Io.println("heap/affine: String (UTF-8) | Bytes | Array<T> | Map<K, V> | StrBuf | Tape | Box<T>");
+        let _5 = Io.println("algebraic: Option<T> (Some/None) | Result<T, E> (Ok/Err; String forbidden as E) | struct Name<A, B> | enum Name { V, V2 { f: T } }");
+        let _6 = Io.println("error roots: NotFound | AlreadyExists | InvalidInput | PermissionDenied | Unauthenticated | Conflict | Exhausted | Timeout | Unavailable | IoFailed | Corrupted | Root");
+        0
+    } else if topic == "methods" {
+        let _1 = Io.println("guide/methods");
+        let _2 = Io.println("ints: wrap_add|wrap_sub|wrap_mul|wrap_div|wrap_rem | sat_add|sat_sub | checked_add|checked_sub|checked_mul|checked_div|checked_rem (-> Option<T>)");
+        let _3 = Io.println("ints/bits: bit_xor|bit_and|bit_or|shl|shr | to_u8|to_u32|to_u64|to_i64|to_nat|to_str");
+        let _4 = Io.println("F64: add|sub|mul|div|eq_bits|to_str");
+        let _5 = Io.println("String: len|byte_at|concat|slice (UTF-8 safe)|contains|starts_with|is_valid_utf8|blake3|json_escape|escape_c|strip_quoted|is_uint|extract_between");
+        let _6 = Io.println("Array<T>: Array::new() | push|set|len|get_u64|get_str|get_opt_u64 (-> Option<U64>)|get_opt_str (-> Option<String>)");
+        let _7 = Io.println("Map<K,V>: Map::new() | insert|contains|len|get_u64|get_str|get_opt_u64|get_opt_str");
+        let _8 = Io.println("other: StrBuf::new().push(s).finish() | Tape::new(seed).next_u64/next_bool/next_u8 | Box::new(v).unbox() | MemStats::reuse_count/free_count/alloc_count");
+        0
+    } else if topic == "laws" {
+        let _1 = Io.println("guide/laws (quantified propositions; closed laws rejected with ClosedLaw)");
+        let _2 = Io.println("syntax: law name(x: T, ...) -> { bool_expr } | proof name(x: T, ...) -> { {==} } | host_test name() { 0_for_pass }");
+        let _3 = Io.println("prover: Z3 deterministic rlimit=500000 (manual proof: rlimit=2000000 or definitional {==}); sat emits concrete (get-model) counterexample");
+        let _4 = Io.println("labels: proved(z3) (pure) | proved_under(<Layer>) (layer-dependent) | proved(manual+z3) | proved(refl)");
+        let _5 = Io.println("falsifier: dirt falsify <file|db br> [--replay <seed>] (Tape PRNG + ShortLex shrinking for String/U8/U64 laws)");
+        let _6 = Io.println("merge gates: 100% laws + 100% host_tests + changed-fn coverage (UncoveredDef) + anti-vacuity mutation gate (WeakLaw)");
+        let _7 = Io.println("example (verified by dirt guide --verify):\n".concat(guide_example_laws()));
+        0
+    } else if topic == "effects" {
+        let _1 = Io.println("guide/effects (static capabilities: pure code cannot perform I/O or diverge)");
+        let _2 = Io.println("syntax: effect E { fn op(a: T) -> R; } | layer PureE : E { ... } | extern layer RealE : E { ... } | fn f() -> R needs { E } | provide { PureE } { ... }");
+        let _3 = Io.println("Diverge: required for while loops and non-decreasing recursion; forbidden in pure fns, laws, and proofs");
+        let _4 = Io.println("host extern layers: RealFs (read_file, write_file) | RealIo (println, read_line) | RealArgs (arg_count, arg) | RealClock (now) | RealEnv (get)");
+        let _5 = Io.println("host stdlib: RealCrypto (blake3, sha256, hmac_sha256, random_u64) | RealHttp (get, serve_once) | RealTasks (chan_new/send/recv, spawn_exec)");
+        let _6 = Io.println("host db/proc: RealSqlite (exec) | RealPg (exec via libpq.so.5) | RealProcess (compile_c, compile_c_fast, compile_wasm, run_z3, run_bin_out, run_bin_env, run_bin_stdin, git_mirror)");
+        let _7 = Io.println("example (verified by dirt guide --verify):\n".concat(guide_example_effects()));
+        0
+    } else if topic == "errors" {
+        let _1 = Io.println("guide/errors (diagnostic code -> fix)");
+        let _2 = Io.println("CommentsForbidden -> remove // or /* */; store rationale via --msg");
+        let _3 = Io.println("TypeMismatch | ArityMismatch -> match exact int width (.to_u8/.to_u32/.to_u64/.to_i64) or use wrap_*/sat_*/checked_* instead of bare +");
+        let _4 = Io.println("AffineMoveError -> mark non-copy binding reusable with let +x or +param");
+        let _5 = Io.println("NonTerminatingRecursion | MutualRecursionForbidden -> guard p0 with p0 == 0 / p0 > 0 and shrink via p0.sat_sub(1), ADT subterm, or needs { Diverge }");
+        let _6 = Io.println("MissingCapability -> add needs { Eff } or wrap call in provide { Layer } { ... }");
+        let _7 = Io.println("NonExhaustiveMatch | DroppedResult | StringErrorForbidden | UnknownErrorRoot | NamingViolation | BudgetExceeded | FloatEqInLaw");
+        let _8 = Io.println("ClosedLaw | LawFalsified | ProofUnverified | CircularProof | HoleGoal | HoleInLaw");
+        let _9 = Io.println("ProtectedBranch | ReadOnlySql | MergeConflict | UncoveredDef | WeakLaw | HostTestFailed | RefactorLawChanged | BundleIntegrityError");
+        0
+    } else if topic == "cli" {
+        let _1 = Io.println("guide/cli");
+        let _2 = Io.println("vcs: init <db|postgres://> | config <db> <key> [val] | branch list|create | ls | cat [--why] | log | propose [--refactor] | merge <br|pN> [--no-push] | diff");
+        let _3 = Io.println("edit: tee|tee-batch|import [--msg <why>] | mv <old> <new> | rm | fmt <file> [--check]");
+        let _4 = Io.println("verify: check | mutate <fn> | falsify [--replay <seed>] | test <file|db br> | record|replay|diff-run <trace>");
+        let _5 = Io.println("query: find [--kind|--needs|--dup|--complex|--unproved] | tree <def> [--reverse] | deps|callers | eval | sql <SELECT...>");
+        let _6 = Io.println("ship: dump [--ast|--norm|--c] | bundle|pull | pkg audit|install | build|build-wasm | export | mirror | push | promote | mcp | lsp");
+        0
+    } else {
+        let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, Z3 laws, BLAKE3 De Bruijn AST, static capabilities)");
+        let _2 = Io.println("topics: dirt guide [syntax | types | methods | laws | effects | errors | cli | --verify]");
+        let _3 = Io.println("vcs: init <db|postgres://> | config | branch list|create | ls | cat [--why] | log | propose [--refactor] | merge <br|pN> | diff");
+        let _4 = Io.println("edit: tee|tee-batch|import [--msg <why>] | mv <old> <new> | rm | fmt <file> [--check]");
+        let _5 = Io.println("verify: check | mutate <fn> | falsify [--replay <seed>] | test <file|db br> | record|replay|diff-run <trace>");
+        let _6 = Io.println("query: find [--kind|--needs|--dup|--complex|--unproved] | tree <def> [--reverse] | deps|callers | eval | sql <SELECT...>");
+        let _7 = Io.println("ship: dump [--ast|--norm|--c] | bundle|pull | pkg audit|install | build|build-wasm | export | mirror | push | promote | mcp | lsp");
+        let _8 = Io.println("rules: no // or /* comments | +x for reusable non-copy | explicit wrap_*/sat_*/checked_* | sat_sub(k>=1) with nonzero guard | @budget(N) | main protected");
+        0
+    }
 }
 
 fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
     let +argc = Args.arg_count();
     if argc < 2 {
-        print_guide()
+        print_guide_topic("")
     } else {
         let +cmd = Args.arg(1);
         if cmd == "guide" || cmd == "--help" || cmd == "-h" || cmd == "help" {
-            print_guide()
+            let +topic = if argc >= 3 { Args.arg(2) } else { "" };
+            print_guide_topic(topic)
         } else if cmd == "init" {
             if argc < 3 { let _p = Io.println("usage: dirt init <db>"); 1 } else { db_init(Args.arg(2)) }
         } else if cmd == "config" {
