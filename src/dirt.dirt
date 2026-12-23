@@ -259,8 +259,7 @@ fn fnv1a_loop(rem: U64, +s: String, idx: U64, h: U64) -> U64 {
 }
 
 fn content_hash(+src: String) -> String {
-    let +h = fnv1a_loop(src.len().wrap_add(1), src, 0, 14695981039346656037);
-    u64_to_hex_loop(16, h, 60, "")
+    src.blake3()
 }
 
 fn is_int_type(+t: String) -> Bool {
@@ -2685,6 +2684,9 @@ fn emit_expr(
                     } else if mname == "is_valid_utf8" && lhs_ty == "String" {
                         let +call = "dirt_str_is_valid_utf8(".concat(lhs_expr).concat(")");
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                    } else if mname == "blake3" && lhs_ty == "String" {
+                        let +call = "dirt_blake3_hex(".concat(lhs_expr).concat(")");
+                        emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
                     } else if is_int_type(lhs_ty) && (mname == "to_u8" || mname == "to_u32" || mname == "to_u64" || mname == "to_i64" || mname == "to_nat") {
                         if mname == "to_u8" {
                             emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, "((uint8_t)(".concat(lhs_expr).concat("))"), "U8", st, "")
@@ -3813,6 +3815,7 @@ fn emit_c_runtime() -> String {
     let +p9 = "static DirtMapEntry* dirt_map_find(DirtMap* m, const char* k) { if (!m || m->cap == 0) return NULL; uint64_t h = dirt_str_hash(k); uint64_t mask = m->cap - 1; uint64_t idx = h & mask; while (m->entries[idx].key) { if (m->entries[idx].hash == h && dirt_str_eq(m->entries[idx].key, k)) return &m->entries[idx]; idx = (idx + 1) & mask; } return NULL; }\nstatic bool dirt_map_contains(DirtMap* m, const char* k) { return dirt_map_find(m, k) != NULL; }\nstatic uint64_t dirt_map_len(DirtMap* m) { return m ? m->len : 0; }\nstatic uint64_t dirt_map_get_u64(DirtMap* m, const char* k) { DirtMapEntry* e = dirt_map_find(m, k); return e ? e->val : 0; }\nstatic const char* dirt_map_get_str(DirtMap* m, const char* k) { DirtMapEntry* e = dirt_map_find(m, k); return (e && e->val) ? (const char*)(uintptr_t)e->val : \"\"; }\n";
     let +p10 = "static DirtBytes* dirt_bytes_from_str(const char* s) { size_t l = s ? strlen(s) : 0; DirtBytes* b = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop); b->len = (uint64_t)l; b->data = (uint8_t*)malloc(l + 1); if (l) memcpy(b->data, s, l); b->data[l] = 0; return b; }\nstatic uint64_t dirt_bytes_len(DirtBytes* b) { return b ? b->len : 0; }\ntypedef struct { uint64_t state; } DirtTape;\nstatic DirtTape* dirt_tape_new(uint64_t seed) { DirtTape* t = (DirtTape*)dirt_rc_alloc_drop(sizeof(DirtTape), NULL); t->state = seed ? seed : 0x9e3779b97f4a7c15ULL; return t; }\nstatic uint64_t dirt_tape_next_u64(DirtTape* t) { if (!t) return 0; uint64_t z = (t->state += 0x9e3779b97f4a7c15ULL); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31); }\nstatic bool dirt_tape_next_bool(DirtTape* t) { return (dirt_tape_next_u64(t) & 1ULL) != 0; }\nstatic uint8_t dirt_tape_next_u8(DirtTape* t) { return (uint8_t)(dirt_tape_next_u64(t) & 255ULL); }\ntypedef struct { const char* ptr; size_t len; } DirtStrLenCache;\nstatic DirtStrLenCache g_dirt_slen_cache[8];\nstatic uint64_t dirt_str_len(const char* s) { if (!s) return 0; size_t slot = (((uintptr_t)s) >> 4) & 7U; if (g_dirt_slen_cache[slot].ptr == s) return (uint64_t)g_dirt_slen_cache[slot].len; size_t l = strlen(s); g_dirt_slen_cache[slot].ptr = s; g_dirt_slen_cache[slot].len = l; return (uint64_t)l; }\nstatic uint64_t dirt_str_byte_at(const char* s, uint64_t i) { if (!s) return 0; uint64_t l = dirt_str_len(s); return i < l ? (uint64_t)(unsigned char)s[i] : 0; }\n";
     let +p11 = "static const char* dirt_u64_to_str(uint64_t n) { char* buf = dirt_str_alloc(32); snprintf(buf, 32, \"%llu\", (unsigned long long)n); return buf; }\nstatic bool dirt_f64_eq_bits(double a, double b) { uint64_t ba = 0, bb = 0; memcpy(&ba, &a, 8); memcpy(&bb, &b, 8); return ba == bb; }\nstatic const char* dirt_f64_to_str(double d) { char* buf = dirt_str_alloc(64); snprintf(buf, 64, \"%.17g\", d); return buf; }\nstatic const char* dirt_str_concat(const char* a, const char* b) { size_t la = a ? (size_t)dirt_str_len(a) : 0, lb = b ? (size_t)dirt_str_len(b) : 0; char* r = dirt_str_alloc(la + lb + 1); if (la) memcpy(r, a, la); if (lb) memcpy(r + la, b, lb); r[la + lb] = '\\0'; return r; }\nstatic const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) { size_t l = s ? (size_t)dirt_str_len(s) : 0; if (start > l) start = l; if (end > l) end = l; while (start > 0 && start < l && (((unsigned char)s[start]) & 0xC0) == 0x80) start--; while (end > start && end < l && (((unsigned char)s[end]) & 0xC0) == 0x80) end--; if (end < start) end = start; size_t n = (size_t)(end - start); char* r = dirt_str_alloc(n + 1); if (n) memcpy(r, s + start, n); r[n] = '\\0'; return r; }\n";
+    let +p11b = "static inline uint32_t dirt_rotr32(uint32_t x, unsigned n) { return (x >> n) | (x << (32U - n)); }\nstatic void dirt_b3_g(uint32_t s[16], int a, int b, int c, int d, uint32_t mx, uint32_t my) { s[a] += s[b] + mx; s[d] = dirt_rotr32(s[d] ^ s[a], 16); s[c] += s[d]; s[b] = dirt_rotr32(s[b] ^ s[c], 12); s[a] += s[b] + my; s[d] = dirt_rotr32(s[d] ^ s[a], 8); s[c] += s[d]; s[b] = dirt_rotr32(s[b] ^ s[c], 7); }\nstatic void dirt_b3_compress(const uint32_t cv[8], const uint8_t block[64], uint8_t blen, uint64_t ctr, uint32_t flags, uint32_t out[16]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; static const uint8_t P[16] = {2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8}; uint32_t m[16]; for (int i=0;i<16;i++) m[i] = (uint32_t)block[4*i] | ((uint32_t)block[4*i+1]<<8) | ((uint32_t)block[4*i+2]<<16) | ((uint32_t)block[4*i+3]<<24); uint32_t s[16] = {cv[0],cv[1],cv[2],cv[3],cv[4],cv[5],cv[6],cv[7],IV[0],IV[1],IV[2],IV[3],(uint32_t)ctr,(uint32_t)(ctr>>32),(uint32_t)blen,flags}; for (int r=0;r<7;r++) { dirt_b3_g(s,0,4,8,12,m[0],m[1]); dirt_b3_g(s,1,5,9,13,m[2],m[3]); dirt_b3_g(s,2,6,10,14,m[4],m[5]); dirt_b3_g(s,3,7,11,15,m[6],m[7]); dirt_b3_g(s,0,5,10,15,m[8],m[9]); dirt_b3_g(s,1,6,11,12,m[10],m[11]); dirt_b3_g(s,2,7,8,13,m[12],m[13]); dirt_b3_g(s,3,4,9,14,m[14],m[15]); uint32_t nm[16]; for (int i=0;i<16;i++) nm[i] = m[P[i]]; memcpy(m, nm, sizeof(m)); } for (int i=0;i<8;i++) { out[i] = s[i] ^ s[i+8]; out[i+8] = s[i+8] ^ cv[i]; } }\nstatic void dirt_b3_chunk(const uint8_t* data, size_t len, uint64_t cidx, uint32_t root_flag, uint32_t cv_out[8]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; uint32_t cv[8]; memcpy(cv, IV, sizeof(cv)); size_t off = 0; int bidx = 0; do { uint8_t blk[64]; memset(blk, 0, 64); size_t take = len - off; if (take > 64) take = 64; if (take) memcpy(blk, data + off, take); uint32_t fl = (bidx == 0 ? 1U : 0U) | (off + take >= len ? (2U | root_flag) : 0U); uint32_t out[16]; dirt_b3_compress(cv, blk, (uint8_t)take, cidx, fl, out); memcpy(cv, out, 32); off += take; bidx++; } while (off < len); memcpy(cv_out, cv, 32); }\nstatic void dirt_b3_parent(const uint32_t l[8], const uint32_t r[8], uint32_t root_flag, uint32_t out_cv[8]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; uint8_t blk[64]; for (int i=0;i<8;i++) { blk[4*i]=(uint8_t)l[i]; blk[4*i+1]=(uint8_t)(l[i]>>8); blk[4*i+2]=(uint8_t)(l[i]>>16); blk[4*i+3]=(uint8_t)(l[i]>>24); blk[32+4*i]=(uint8_t)r[i]; blk[32+4*i+1]=(uint8_t)(r[i]>>8); blk[32+4*i+2]=(uint8_t)(r[i]>>16); blk[32+4*i+3]=(uint8_t)(r[i]>>24); } uint32_t out[16]; dirt_b3_compress(IV, blk, 64, 0, 4U | root_flag, out); memcpy(out_cv, out, 32); }\nstatic const char* dirt_blake3_hex(const char* s) { const uint8_t* data = (const uint8_t*)(s ? s : \"\"); size_t len = s ? (size_t)dirt_str_len(s) : 0; uint32_t root_cv[8]; if (len <= 1024) { dirt_b3_chunk(data, len, 0, 8U, root_cv); } else { uint32_t stack[54][8]; int sp = 0; uint64_t cidx = 0; size_t off = 0; while (off < len) { size_t clen = len - off; if (clen > 1024) clen = 1024; uint32_t cv[8]; dirt_b3_chunk(data + off, clen, cidx, 0U, cv); off += clen; cidx++; uint64_t total = cidx; while ((total & 1ULL) == 0ULL && sp > 0 && off < len) { dirt_b3_parent(stack[sp - 1], cv, 0U, cv); sp--; total >>= 1; } if (off < len) { memcpy(stack[sp], cv, 32); sp++; } else { while (sp > 1) { dirt_b3_parent(stack[sp - 1], cv, 0U, cv); sp--; } dirt_b3_parent(stack[0], cv, 8U, root_cv); } } } static const char* H = \"0123456789abcdef\"; char* hex = dirt_str_alloc(65); for (int i=0;i<8;i++) { for (int b=0;b<4;b++) { uint8_t v = (uint8_t)(root_cv[i] >> (8 * b)); hex[(i*4+b)*2] = H[v >> 4]; hex[(i*4+b)*2+1] = H[v & 15]; } } hex[64] = '\\0'; return hex; }\n";
     let +p12 = "static bool dirt_str_contains(const char* s, const char* sub) { return s && sub && strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && strncmp(s, pre, strlen(pre)) == 0; }\nstatic const char* dirt_str_json_escape(const char* s) { if (!s) return \"\"; size_t l = strlen(s); char* r = dirt_str_alloc(l * 2 + 2); size_t j = 0; for (size_t i = 0; i < l; i++) { unsigned char c = (unsigned char)s[i]; if (c == '\"') { r[j++] = '\\\\'; r[j++] = '\"'; } else if (c == '\\\\') { r[j++] = '\\\\'; r[j++] = '\\\\'; } else if (c == '\\n') { r[j++] = '\\\\'; r[j++] = 'n'; } else if (c == '\\r') { r[j++] = '\\\\'; r[j++] = 'r'; } else if (c == '\\t') { r[j++] = '\\\\'; r[j++] = 't'; } else if (c >= 32) { r[j++] = (char)c; } } r[j] = '\\0'; return r; }\ntypedef struct { uint32_t prev; const char* def; uint32_t line; const char* ctx; } DirtTraceEntry;\nstatic DirtTraceEntry g_dirt_trace_ring[256];\nstatic uint32_t g_dirt_trace_next = 1;\nstatic uint32_t dirt_trace_push(uint32_t prev, const char* def, uint32_t line, const char* ctx) { uint32_t id = g_dirt_trace_next++; if (id == 0) id = g_dirt_trace_next++; uint32_t slot = id & 255U; g_dirt_trace_ring[slot].prev = prev; g_dirt_trace_ring[slot].def = def ? def : \"\"; g_dirt_trace_ring[slot].line = line; g_dirt_trace_ring[slot].ctx = ctx ? ctx : \"\"; return id; }\nstatic const char* dirt_trace_format(uint32_t id) { char* out = dirt_str_alloc(2048); out[0] = '\\0'; uint32_t cur = id; for (int step = 0; step < 32 && cur != 0; step++) { DirtTraceEntry* e = &g_dirt_trace_ring[cur & 255U]; char lb[256]; if (e->ctx && e->ctx[0]) snprintf(lb, sizeof(lb), \"%s@%s:%u(%s)\", step > 0 ? \" <- \" : \"\", e->def, e->line, e->ctx); else snprintf(lb, sizeof(lb), \"%s@%s:%u\", step > 0 ? \" <- \" : \"\", e->def, e->line); if (strlen(out) + strlen(lb) + 1 < 2048) strcat(out, lb); cur = e->prev; } return out; }\nstatic int g_dirt_argc = 0;\nstatic char** g_dirt_argv = NULL;\nstatic uint64_t dirt_host_arg_count(void) { return (uint64_t)g_dirt_argc; }\nstatic const char* dirt_host_arg(uint64_t idx) { return (idx < (uint64_t)g_dirt_argc && g_dirt_argv) ? g_dirt_argv[idx] : \"\"; }\nstatic bool dirt_host_println(const char* s) { printf(\"%s\\n\", s ? s : \"\"); fflush(stdout); return true; }\nstatic const char* dirt_host_read_line(void) { size_t cap = 4096, len = 0; char* buf = (char*)malloc(cap); if (!buf) abort(); int c = 0; while ((c = fgetc(stdin)) != EOF) { if (c == '\\n') break; if (len + 2 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); if (!buf) abort(); } buf[len++] = (char)c; } if (c == EOF && len == 0) { free(buf); return \"__EOF__\"; } while (len > 0 && buf[len - 1] == '\\r') len--; buf[len] = '\\0'; char* r = dirt_str_alloc(len + 1); memcpy(r, buf, len + 1); free(buf); return r; }\n";
     let +p13 = "static uint64_t dirt_host_clock_now(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL); }\nstatic const char* dirt_host_fs_read(const char* path) { FILE* f = fopen(path, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1); if (sz > 0) { size_t _rd = fread(buf, 1, (size_t)sz, f); (void)_rd; } buf[sz > 0 ? sz : 0] = '\\0'; fclose(f); return buf; }\n";
     let +p14 = "static bool dirt_host_fs_write(const char* path, const char* content) { FILE* f = fopen(path, \"wb\"); if (!f) return false; size_t len = strlen(content); bool ok = fwrite(content, 1, len, f) == len; fclose(f); return ok; }\nstatic int64_t dirt_host_compile_c(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O3\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_wasm(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"--target=wasm32\", \"-O3\", \"-Wno-parentheses-equality\", \"-nostdlib\", \"-Wl,--no-entry\", \"-Wl,--export-all\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\n";
@@ -3820,7 +3823,7 @@ fn emit_c_runtime() -> String {
     let +p16 = "static const char* dirt_host_run_bin_out(const char* bin, const char* a1, const char* a2, const char* a3, const char* a4, const char* a5) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); char* argv[7]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; if (a3 && a3[0]) argv[k++] = (char*)a3; if (a4 && a4[0]) argv[k++] = (char*)a4; if (a5 && a5[0]) argv[k++] = (char*)a5; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\nstatic const char* dirt_host_run_bin_stdin(const char* bin, const char* a1, const char* a2, const char* inp) { if (!bin) return \"127\\n\"; int in_p[2], out_p[2]; if (pipe(in_p) != 0) return \"127\\n\"; if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return \"127\\n\"; } pid_t pid = fork(); if (pid < 0) { close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); return \"127\\n\"; } if (pid == 0) { dup2(in_p[0], STDIN_FILENO); dup2(out_p[1], STDOUT_FILENO); dup2(out_p[1], STDERR_FILENO); close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); char* argv[4]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(in_p[0]); close(out_p[1]); if (inp && inp[0]) { size_t il = strlen(inp); ssize_t _w = write(in_p[1], inp, il); (void)_w; } close(in_p[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(out_p[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(out_p[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\n";
     let +p16b = "static int dirt_exec_argv(char* const argv[]) { pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execvp(argv[0], argv); _exit(127); } int st = 0; if (waitpid(pid, &st, 0) < 0) return 1; return WIFEXITED(st) ? WEXITSTATUS(st) : 1; }\nstatic int64_t dirt_host_git_mirror(const char* path, const char* msg, const char* remote, const char* branch) { if (!path || !path[0] || !remote || !remote[0] || !branch || !branch[0]) return 1; const char* sl = strrchr(path, '/'); const char* dir = \".\"; const char* file = path; char* dbuf = NULL; if (sl) { size_t dl = (size_t)(sl - path); dbuf = (char*)malloc(dl + 2); if (!dbuf) return 1; if (dl == 0) { dbuf[0] = '/'; dbuf[1] = '\\0'; } else { memcpy(dbuf, path, dl); dbuf[dl] = '\\0'; } dir = dbuf; file = sl + 1; } size_t lplen = strlen(dir) + 32; char* lpath = (char*)malloc(lplen); int lfd = -1; if (lpath) { snprintf(lpath, lplen, \"%s/.git/dirt-mirror.lock\", dir); lfd = open(lpath, O_CREAT | O_RDWR, 0600); if (lfd >= 0) (void)flock(lfd, LOCK_EX); free(lpath); } int64_t out_rc = 0; char* a1[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"add\", (char*)\"--\", (char*)file, NULL }; if (dirt_exec_argv(a1) != 0) { out_rc = 2; } else { char* a2[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"diff\", (char*)\"--cached\", (char*)\"--quiet\", (char*)\"--\", (char*)file, NULL }; int drc = dirt_exec_argv(a2); if (drc == 1) { char* a3[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"commit\", (char*)\"-m\", (char*)(msg && msg[0] ? msg : \"dirt: merge main\"), (char*)\"--\", (char*)file, NULL }; if (dirt_exec_argv(a3) != 0) out_rc = 3; } else if (drc != 0) { out_rc = 3; } if (out_rc == 0) { size_t bl = strlen(branch); char* refspec = (char*)malloc(bl + 16); if (!refspec) { out_rc = 4; } else { snprintf(refspec, bl + 16, \"HEAD:%s\", branch); char* a4[] = { (char*)\"git\", (char*)\"-C\", (char*)dir, (char*)\"push\", (char*)remote, refspec, NULL }; int prc = dirt_exec_argv(a4); free(refspec); if (prc != 0) out_rc = 4; } } } if (lfd >= 0) { (void)flock(lfd, LOCK_UN); close(lfd); } free(dbuf); return out_rc; }\n";
     let +p17 = "static const char* dirt_host_sqlite_exec(const char* db_path, const char* sql, const char* p1, const char* p2, const char* p3) { if (!db_path || !sql) return \"ERROR\"; static void* sq_lib = NULL; if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so.0\", RTLD_LAZY); if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so\", RTLD_LAZY); if (!sq_lib) return \"ERROR\"; typedef int (*fn_open)(const char*, void**); typedef int (*fn_open_v2)(const char*, void**, int, const char*); typedef int (*fn_close)(void*); typedef int (*fn_busy)(void*, int); typedef int (*fn_exec)(void*, const char*, void*, void*, char**); typedef int (*fn_prep)(void*, const char*, int, void**, const char**); typedef int (*fn_ro)(void*); typedef int (*fn_bcount)(void*); typedef int (*fn_btext)(void*, int, const char*, int, void(*)(void*)); typedef int (*fn_step)(void*); typedef int (*fn_ccount)(void*); typedef const unsigned char* (*fn_ctext)(void*, int); typedef int (*fn_fin)(void*); fn_open s_open = (fn_open)dlsym(sq_lib, \"sqlite3_open\"); fn_open_v2 s_open_v2 = (fn_open_v2)dlsym(sq_lib, \"sqlite3_open_v2\"); fn_close s_close = (fn_close)dlsym(sq_lib, \"sqlite3_close\"); fn_busy s_busy = (fn_busy)dlsym(sq_lib, \"sqlite3_busy_timeout\"); fn_exec s_exec = (fn_exec)dlsym(sq_lib, \"sqlite3_exec\"); fn_prep s_prep = (fn_prep)dlsym(sq_lib, \"sqlite3_prepare_v2\"); fn_ro s_ro = (fn_ro)dlsym(sq_lib, \"sqlite3_stmt_readonly\"); fn_bcount s_bcount = (fn_bcount)dlsym(sq_lib, \"sqlite3_bind_parameter_count\"); fn_btext s_btext = (fn_btext)dlsym(sq_lib, \"sqlite3_bind_text\"); fn_step s_step = (fn_step)dlsym(sq_lib, \"sqlite3_step\"); fn_ccount s_ccount = (fn_ccount)dlsym(sq_lib, \"sqlite3_column_count\"); fn_ctext s_ctext = (fn_ctext)dlsym(sq_lib, \"sqlite3_column_text\"); fn_fin s_fin = (fn_fin)dlsym(sq_lib, \"sqlite3_finalize\"); if (!s_open || !s_close || !s_prep || !s_bcount || !s_btext || !s_step || !s_ccount || !s_ctext || !s_fin) return \"ERROR\"; bool is_ro = (strncmp(sql, \"RO:\", 3) == 0); if (is_ro) sql += 3; void* db = NULL; if (is_ro) { if (!s_open_v2 || s_open_v2(db_path, &db, 1, NULL) != 0) { if (db) s_close(db); return \"ERROR\"; } if (s_exec && s_exec(db, \"PRAGMA query_only = ON;\", NULL, NULL, NULL) != 0) { s_close(db); return \"ERROR\"; } } else { if (s_open(db_path, &db) != 0) { if (db) s_close(db); return \"ERROR\"; } } if (s_busy) s_busy(db, 5000); const char* ps[3] = { p1 ? p1 : \"\", p2 ? p2 : \"\", p3 ? p3 : \"\" }; if (!is_ro && strncmp(sql, \"TX:\", 3) == 0) { if (!s_exec || s_exec(db, \"BEGIN IMMEDIATE;\", NULL, NULL, NULL) != 0) { s_close(db); return \"ERROR\"; } const char* cur = sql + 3; bool tx_ok = true; while (*cur && tx_ok) { while (*cur == ' ' || *cur == '\\n' || *cur == '\\t' || *cur == ';') cur++; if (!*cur) break; const char* semi = strchr(cur, ';'); size_t slen = semi ? (size_t)(semi - cur) : strlen(cur); char* one = (char*)malloc(slen + 1); memcpy(one, cur, slen); one[slen] = '\\0'; void* st = NULL; if (s_prep(db, one, -1, &st, NULL) != 0) { free(one); tx_ok = false; break; } int bc = s_bcount(st); for (int i = 1; i <= bc && i <= 3; i++) s_btext(st, i, ps[i - 1], -1, NULL); int r = 0; while ((r = s_step(st)) == 100) {} s_fin(st); free(one); if (r != 101) { tx_ok = false; break; } cur = semi ? semi + 1 : cur + slen; } if (tx_ok) { if (s_exec(db, \"COMMIT;\", NULL, NULL, NULL) != 0) { (void)s_exec(db, \"ROLLBACK;\", NULL, NULL, NULL); tx_ok = false; } } else { (void)s_exec(db, \"ROLLBACK;\", NULL, NULL, NULL); } s_close(db); return tx_ok ? \"OK\" : \"ERROR\"; } void* stmt = NULL; const char* tail = NULL; if (s_prep(db, sql, -1, &stmt, &tail) != 0) { s_close(db); return \"ERROR\"; } if (is_ro) { if (!s_ro || !s_ro(stmt)) { s_fin(stmt); s_close(db); return \"ERROR\"; } if (tail) { while (*tail == ' ' || *tail == '\\t' || *tail == '\\n' || *tail == '\\r' || *tail == ';') tail++; if (*tail != '\\0') { s_fin(stmt); s_close(db); return \"ERROR\"; } } } int bc = s_bcount(stmt); for (int i = 1; i <= bc && i <= 3; i++) s_btext(stmt, i, ps[i - 1], -1, NULL); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; int rc = 0; int rows = 0; while ((rc = s_step(stmt)) == 100) { int cc = s_ccount(stmt); if (rows > 0) { if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } acc[len++] = '\\n'; } for (int c = 0; c < cc; c++) { const char* t = (const char*)s_ctext(stmt, c); if (!t) t = \"\"; size_t tl = strlen(t); while (len + tl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } if (c > 0) acc[len++] = '\\t'; memcpy(acc + len, t, tl); len += tl; } acc[len] = '\\0'; rows++; } s_fin(stmt); s_close(db); if (rc != 101) { free(acc); return \"ERROR\"; } if (rows == 0) { free(acc); return \"OK\"; } char* out = dirt_str_alloc(len + 1); memcpy(out, acc, len + 1); free(acc); return out; }\n\n";
-    p1.concat(p2).concat(p3).concat(p4).concat(p5).concat(p6).concat(p7).concat(p8).concat(p9).concat(p10).concat(p11).concat(p12).concat(p13).concat(p14).concat(p15).concat(p16).concat(p16b).concat(p17)
+    p1.concat(p2).concat(p3).concat(p4).concat(p5).concat(p6).concat(p7).concat(p8).concat(p9).concat(p10).concat(p11).concat(p11b).concat(p12).concat(p13).concat(p14).concat(p15).concat(p16).concat(p16b).concat(p17)
 }
 
 fn compile_dirt_source(+src: String) -> CompileRes {
@@ -4138,6 +4141,355 @@ fn index_def_deps_loop(
     }
 }
 
+fn str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
+    if rem == 0 {
+        false
+    } else if idx >= a.len() {
+        idx < b.len()
+    } else if idx >= b.len() {
+        false
+    } else {
+        let +ba = a.byte_at(idx);
+        let +bb = b.byte_at(idx);
+        if ba < bb {
+            true
+        } else if ba > bb {
+            false
+        } else {
+            str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1))
+        }
+    }
+}
+
+fn str_lt(+a: String, +b: String) -> Bool {
+    str_lt_loop(a.len().wrap_add(b.len()).wrap_add(1), a, b, 0)
+}
+
+fn insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= arr.len() {
+        if placed { out } else { out.push(item) }
+    } else {
+        let +cur = arr.get_str(idx);
+        if placed == false && str_lt(item, cur) {
+            insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, true, out.push(item).push(cur))
+        } else {
+            insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, placed, out.push(cur))
+        }
+    }
+}
+
+fn sort_csv_loop(rem: U64, +csv: String, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= csv.len() {
+        acc
+    } else {
+        let +end = scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +item = csv.slice(idx, end);
+        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +nacc = insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, item, false, empty_strs());
+        sort_csv_loop(rem.sat_sub(1), csv, ni, nacc)
+    }
+}
+
+fn join_strs_loop(rem: U64, +arr: Array<String>, idx: U64, +sep: String, +acc: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc
+    } else {
+        let +s = if idx == 0 { "" } else { sep };
+        join_strs_loop(rem.sat_sub(1), arr, idx.wrap_add(1), sep, acc.concat(s).concat(arr.get_str(idx)))
+    }
+}
+
+fn canon_sort_csv(+csv: String) -> String {
+    if csv == "" {
+        ""
+    } else {
+        let +sorted = sort_csv_loop(csv.len().wrap_add(1), csv, 0, empty_strs());
+        join_strs_loop(sorted.len().wrap_add(1), sorted, 0, ",", "")
+    }
+}
+
+fn canon_params_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    depth: U64,
+    +bmap: Map<String, U64>,
+    +sig_acc: String,
+) -> PatRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        PatRes { pos: pos.wrap_add(1), stmts: sig_acc, vtypes: empty_str_map().insert("$depth", depth.to_str()) }
+    } else {
+        let +is_s0 = ts.kinds.get_u64(pos) == 26 && ts.texts.get_str(pos.wrap_add(1)) == "secret";
+        let +pa = if is_s0 { pos.wrap_add(2) } else { pos };
+        let +is_r = ts.kinds.get_u64(pa) == 24;
+        let +pb = if is_r || ts.kinds.get_u64(pa) == 25 { pa.wrap_add(1) } else { pa };
+        let +is_s1 = ts.kinds.get_u64(pb) == 26 && ts.texts.get_str(pb.wrap_add(1)) == "secret";
+        let +p0 = if is_s1 { pb.wrap_add(2) } else { pb };
+        let +is_sec = is_s0 || is_s1;
+        let +pname = ts.texts.get_str(p0);
+        let +tr = parse_type_ref(ts, p0.wrap_add(2));
+        let +qtag = if is_r { "+" } else { "1" };
+        let +stag = if is_sec { "@secret " } else { "" };
+        let +sep = if sig_acc == "" { "" } else { "," };
+        let +nsig = sig_acc.concat(sep).concat(stag).concat(qtag).concat(":").concat(tr.bty);
+        let +pafter = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        let +res = canon_params_loop(rem.sat_sub(1), ts, pafter, depth.wrap_add(1), bmap.insert(pname, depth), nsig);
+        PatRes { pos: res.pos, stmts: res.stmts, vtypes: res.vtypes.insert(pname, depth.to_str()) }
+    }
+}
+
+fn canon_expr_loop(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +self_name: String,
+    depth: U64,
+    +bmap: Map<String, String>,
+    +acc: String,
+) -> String {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if txt == "let" {
+            let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
+            let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
+            let +is_r = ts.kinds.get_u64(p_r) == 24;
+            let +p_s1 = if is_r { p_r.wrap_add(1) } else { p_r };
+            let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
+            let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
+            let +is_sec = is_s0 || is_s1;
+            let +bname = ts.texts.get_str(p_n);
+            let +rhs_start = p_n.wrap_add(2);
+            let +semi_p = skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
+            let +rhs_c = canon_expr_loop(fuel.sat_sub(1), ts, rhs_start, semi_p, self_name, depth, bmap, "");
+            let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
+            let +nbmap = bmap.insert(bname, depth.to_str());
+            let +body_c = canon_expr_loop(fuel.sat_sub(1), ts, next_p, end_pos, self_name, depth.wrap_add(1), nbmap, "");
+            let +qtag = if is_r { "+" } else { "1" };
+            let +stag = if is_sec { "S" } else { "" };
+            acc.concat("(let ").concat(stag).concat(qtag).concat(" ").concat(rhs_c).concat(" ").concat(body_c).concat(")")
+        } else if txt == "if" {
+            let +tb = skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+            let +cc = canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), tb, self_name, depth, bmap, "");
+            let +t_end = skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+            let +tc = canon_expr_loop(fuel.sat_sub(1), ts, tb.wrap_add(1), t_end.sat_sub(1), self_name, depth, bmap, "");
+            if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+                let +p_ae = t_end.wrap_add(1);
+                if ts.texts.get_str(p_ae) == "if" {
+                    let +e_end = skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
+                    let +ec = canon_expr_loop(fuel.sat_sub(1), ts, p_ae, e_end, self_name, depth, bmap, "");
+                    let +desug = "(Match ".concat(cc).concat(" (true ").concat(tc).concat(") (false ").concat(ec).concat("))");
+                    canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+                } else {
+                    let +e_end = skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
+                    let +ec = canon_expr_loop(fuel.sat_sub(1), ts, p_ae.wrap_add(1), e_end.sat_sub(1), self_name, depth, bmap, "");
+                    let +desug = "(Match ".concat(cc).concat(" (true ").concat(tc).concat(") (false ").concat(ec).concat("))");
+                    canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+                }
+            } else {
+                let +desug = "(Match ".concat(cc).concat(" (true ").concat(tc).concat("))");
+                canon_expr_loop(fuel.sat_sub(1), ts, t_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+            }
+        } else if k == 6 {
+            let +b_end = skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
+            let +bc = canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), b_end.sat_sub(1), self_name, depth, bmap, "");
+            canon_expr_loop(fuel.sat_sub(1), ts, b_end, end_pos, self_name, depth, bmap, acc.concat("{").concat(bc).concat("}"))
+        } else if k == 1 {
+            let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+            let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+            let +tok_c = if prev_k != 14 && next_k != 11 && txt == self_name {
+                "@self"
+            } else if prev_k != 14 && next_k != 11 && bmap.contains(txt) {
+                let +bd = str_to_u64(bmap.get_str(txt));
+                let +idx = depth.sat_sub(bd.wrap_add(1));
+                "@db(".concat(idx.to_str()).concat(")")
+            } else {
+                txt
+            };
+            let +sep = if acc == "" { "" } else { " " };
+            canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, acc.concat(sep).concat(tok_c))
+        } else {
+            let +sep = if acc == "" { "" } else { " " };
+            canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, acc.concat(sep).concat(txt))
+        }
+    }
+}
+
+fn canon_decl_norm(+dsrc: String) -> String {
+    let +ts = lex_source(dsrc);
+    if ts.err != "" || ts.kinds.len() == 0 {
+        "v1|raw|".concat(dsrc)
+    } else {
+        let +has_attr = ts.texts.get_str(0) == "@";
+        let +attr_tag = if has_attr { "@".concat(ts.texts.get_str(1)).concat("|") } else { "" };
+        let +p0 = if has_attr {
+            if ts.kinds.get_u64(2) == 4 { 5 } else { 2 }
+        } else {
+            0
+        };
+        let +kw = ts.texts.get_str(p0);
+        if kw == "fn" {
+            let +fname = ts.texts.get_str(p0.wrap_add(1));
+            let +cpr = canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, empty_u64_map(), "");
+            let +depth = str_to_u64(cpr.vtypes.get_str("$depth"));
+            let +tr = parse_type_ref(ts, cpr.pos.wrap_add(1));
+            let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+                parse_needs_csv(ts.kinds.len().wrap_add(1), ts, tr.pos.wrap_add(2), "")
+            } else {
+                ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+            };
+            let +b_start = nr.pos.wrap_add(1);
+            let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, b_start, 1).sat_sub(1);
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, b_start, b_end, fname, depth, cpr.vtypes, "");
+            "v1|fn|".concat(attr_tag).concat("(").concat(cpr.stmts).concat(")->").concat(tr.bty).concat("|needs{").concat(canon_sort_csv(nr.expr)).concat("}|").concat(bc)
+        } else if kw == "law" || kw == "proof" {
+            let +lname = ts.texts.get_str(p0.wrap_add(1));
+            let +cpr = canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, empty_u64_map(), "");
+            let +depth = str_to_u64(cpr.vtypes.get_str("$depth"));
+            let +p_brace = if ts.kinds.get_u64(cpr.pos) == 15 { cpr.pos.wrap_add(2) } else { cpr.pos.wrap_add(1) };
+            let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p_brace, b_end, lname, depth, cpr.vtypes, "");
+            "v1|".concat(kw).concat("|(").concat(cpr.stmts).concat(")|").concat(bc)
+        } else {
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p0, ts.kinds.len(), "", 0, empty_str_map(), "");
+            "v1|".concat(kw).concat("|").concat(attr_tag).concat(bc)
+        }
+    }
+}
+
+fn dump_norm_loop(rem: U64, idx: U64, +sr: SplitRes, mode_ast: Bool, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +norm = canon_decl_norm(dsrc);
+        let +h = content_hash(norm);
+        let +line = if mode_ast {
+            "(CoreDecl ".concat(dkind).concat(" ").concat(dname).concat(" ").concat(norm).concat(")\n")
+        } else {
+            dname.concat("\t").concat(h).concat("\t").concat(norm).concat("\n")
+        };
+        dump_norm_loop(rem.sat_sub(1), idx.wrap_add(1), sr, mode_ast, acc.concat(line))
+    }
+}
+
+fn rewrite_ident_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    +old_name: String,
+    +new_name: String,
+    last_off: U64,
+    +acc: String,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        acc.concat(src.slice(last_off, src.len()))
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        if k == 1 && txt == old_name && prev_k != 14 {
+            let +o0 = ts.offsets.get_u64(pos);
+            let +o1 = o0.wrap_add(txt.len());
+            let +nacc = acc.concat(src.slice(last_off, o0)).concat(new_name);
+            rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, o1, nacc)
+        } else {
+            rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, last_off, acc)
+        }
+    }
+}
+
+fn rewrite_ident_in_src(+src: String, +old_name: String, +new_name: String) -> String {
+    let +ts = lex_source(src);
+    if ts.err != "" {
+        src
+    } else {
+        rewrite_ident_loop(ts.kinds.len().wrap_add(1), src, ts, 0, old_name, new_name, 0, "")
+    }
+}
+
+fn db_mv_callers_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +rows: String,
+    idx: U64,
+    +old_name: String,
+    +new_name: String,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rows.len() {
+        0
+    } else {
+        let +nl = find_sub_loop(rows.len().sat_sub(idx).wrap_add(1), rows, "\n", idx);
+        let +cname = if nl <= rows.len() { rows.slice(idx, nl) } else { rows.slice(idx, rows.len()) };
+        let +_u = if cname != "" && cname != "OK" {
+            let +csrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, cname, "");
+            if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
+                let +rew = rewrite_ident_in_src(csrc, old_name, new_name);
+                let _w = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", rew, branch, cname);
+                0
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let +next_i = if nl < rows.len() { nl.wrap_add(1) } else { rows.len() };
+        db_mv_callers_loop(rem.sat_sub(1), db, branch, rows, next_i, old_name, new_name)
+    }
+}
+
+fn cmd_promote() -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Fs.read_file("src/dirt.dirt");
+    if src == "" {
+        let _e = Io.println("error: FileNotFound (src/dirt.dirt)");
+        1
+    } else {
+        let _mk = Process.run_bin_out("mkdir", "-p", "/tmp/dirt_dp_s1", "/tmp/dirt_dp_s2", "/tmp/dirt_dp_s3", "");
+        let +c1 = compile_file(src, "/tmp/dirt_dp_s1/dirt");
+        if c1 != 0 {
+            c1
+        } else {
+            let +r2 = Process.run_bin_out("/tmp/dirt_dp_s1/dirt", "src/dirt.dirt", "/tmp/dirt_dp_s2/dirt", "", "", "");
+            if r2.starts_with("0\n") == false {
+                let _e = Io.println("error: Stage2Failed => ".concat(r2));
+                4
+            } else {
+                let +r3 = Process.run_bin_out("/tmp/dirt_dp_s2/dirt", "src/dirt.dirt", "/tmp/dirt_dp_s3/dirt", "", "", "");
+                if r3.starts_with("0\n") == false {
+                    let _e = Io.println("error: Stage3Failed => ".concat(r3));
+                    4
+                } else {
+                    let +c2s = Fs.read_file("/tmp/dirt_dp_s2/dirt.c");
+                    let +c3s = Fs.read_file("/tmp/dirt_dp_s3/dirt.c");
+                    if c2s == "" || c2s != c3s {
+                        let _e = Io.println("error: FixpointDiverged");
+                        4
+                    } else if Fs.write_file("bootstrap/dirt.c", c3s) == false {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    } else {
+                        let +rc = Process.compile_c("bootstrap/dirt.c", "bin/dirt");
+                        if rc == 0 {
+                            let _ok = Io.println("SEED PROMOTED AND VERIFIED BIT-IDENTICAL");
+                            0
+                        } else {
+                            let _e = Io.println("error: CompileError");
+                            4
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn store_split_defs_loop(
     rem: U64,
     idx: U64,
@@ -4152,7 +4504,7 @@ fn store_split_defs_loop(
         let +dname = sr.names.get_str(idx);
         let +dkind = sr.kinds.get_str(idx);
         let +dsrc = sr.srcs.get_str(idx);
-        let +dh = content_hash(dsrc);
+        let +dh = content_hash(canon_decl_norm(dsrc));
         let _r1 = Sqlite.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
         let _r2a = Sqlite.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
         let _r2b = Sqlite.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", idx.to_str(), branch, dname);
@@ -4247,7 +4599,24 @@ fn db_mv(+db: String, +branch: String, +old_name: String, +new_name: String) -> 
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
+        let +osrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, old_name, "");
+        let +nsrc = if osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false {
+            rewrite_ident_in_src(osrc, old_name, new_name)
+        } else {
+            osrc
+        };
+        let +callers = Sqlite.exec(db, "SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2", branch, old_name, "");
         let +r = Sqlite.exec(db, "UPDATE defs SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
+        let _rs = if nsrc != "" && nsrc != "OK" && nsrc.starts_with("ERROR") == false {
+            Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", nsrc, branch, new_name)
+        } else {
+            "OK"
+        };
+        let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false {
+            db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
+        } else {
+            0
+        };
         let _d1 = Sqlite.exec(db, "UPDATE def_deps SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
         let _d2 = Sqlite.exec(db, "UPDATE def_deps SET dep_name = ?1 WHERE branch = ?2 AND dep_name = ?3", new_name, branch, old_name);
         let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'mv', ?2)", branch, old_name.concat("->").concat(new_name), "");
@@ -5015,13 +5384,30 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
             if argc < 4 { let _p = Io.println("usage: dirt sql <db> <SELECT ...>"); 1 } else { db_sql(Args.arg(2), Args.arg(3)) }
         } else if cmd == "dump" {
             if argc < 4 {
-                let _p = Io.println("usage: dirt dump <db> <branch>");
+                let _p = Io.println("usage: dirt dump <db> <branch> [--ast|--norm|--c]");
                 1
             } else {
                 let +src = db_load_branch_src(Args.arg(2), Args.arg(3));
+                let +flag = if argc >= 5 { Args.arg(4) } else { "--c" };
                 if src.starts_with("ERROR") {
                     let _e = Io.println("error: DbReadFailed");
                     3
+                } else if flag == "--ast" || flag == "--norm" {
+                    let +ts = lex_source(src);
+                    if ts.err != "" {
+                        let _e = Io.println("error: ".concat(ts.err));
+                        5
+                    } else {
+                        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+                        if sr.err != "" {
+                            let _e = Io.println("error: ".concat(sr.err));
+                            5
+                        } else {
+                            let +out = dump_norm_loop(sr.names.len().wrap_add(1), 0, sr, flag == "--ast", "");
+                            let _p = Io.println(out);
+                            0
+                        }
+                    }
                 } else {
                     let +cr = compile_dirt_source(src);
                     if cr.err != "" {
@@ -5033,6 +5419,8 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
                     }
                 }
             }
+        } else if cmd == "promote" {
+            cmd_promote()
         } else if cmd == "check" {
             if argc < 4 { let _p = Io.println("usage: dirt check <db> <branch>"); 1 } else { db_check(Args.arg(2), Args.arg(3)) }
         } else if cmd == "test" {
