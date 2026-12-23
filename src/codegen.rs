@@ -1,10 +1,13 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::ast::{BinOp, Decl, Expr, ExprKind, Pattern, TypeExpr};
+use crate::ast::{BinOp, Decl, Pattern, TypeExpr};
 use crate::check::ModuleEnv;
+use crate::core_ir::{
+    CoreExpr, CoreExprKind, elaborate_fn, elaborate_layer_method, is_unknown_ty,
+};
 use crate::validate::DirtError;
 
 fn c_ident(s: &str) -> String {
@@ -27,12 +30,23 @@ fn c_type(ty: &TypeExpr, env: &ModuleEnv, ns: Option<&str>) -> String {
             "Box" => "void*".into(),
             "Option" if args.len() == 1 => format!("Opt__{}", c_type_tag(&args[0], env, ns)),
             "Result" if args.len() == 2 => {
-                format!("Res__{}__{}", c_type_tag(&args[0], env, ns), c_type_tag(&args[1], env, ns))
+                format!(
+                    "Res__{}__{}",
+                    c_type_tag(&args[0], env, ns),
+                    c_type_tag(&args[1], env, ns)
+                )
             }
             _ => c_ident(&env.resolve_name(name, ns)),
         },
         TypeExpr::ErrorUnion(_) => "uint32_t".into(),
     }
+}
+
+fn is_rc_heap_ty(ty: &TypeExpr) -> bool {
+    matches!(
+        ty,
+        TypeExpr::Named { name, .. } if matches!(name.as_str(), "Array" | "Map" | "Bytes")
+    )
 }
 
 fn c_type_tag(ty: &TypeExpr, env: &ModuleEnv, ns: Option<&str>) -> String {
@@ -67,16 +81,15 @@ fn collect_res_opt(
     }
 }
 
-/// Emit standalone, zero-GC C99 for all pure defs in `env`.
+/// Emit standalone, zero-GC C99 for all pure/effectful defs in `env` from unified Core IR.
 /// Proofs and laws are 100% erased (0 bytes emitted — Axiom A7).
 pub fn emit_c(env: &ModuleEnv) -> Result<String, DirtError> {
-    emit_c_for_target(env, "wasm")
+    emit_c_for_target(env, "cpu")
 }
 
 pub fn emit_c_for_target(env: &ModuleEnv, target: &str) -> Result<String, DirtError> {
     let mut out = String::new();
     if target != "wasm" {
-        // P1 #8: Explicit POSIX feature macro for strict C99 portability
         out.push_str("#define _POSIX_C_SOURCE 200809L\n");
     }
     out.push_str("#include <stdint.h>\n#include <stdbool.h>\n");
@@ -89,18 +102,72 @@ pub fn emit_c_for_target(env: &ModuleEnv, target: &str) -> Result<String, DirtEr
     );
 
     if target != "wasm" {
-        // Stage 1.3 + Stage 3.2: Checked RC Heap Runtime with Perceus in-place reuse + safe POSIX host bindings!
-        out.push_str(r#"typedef struct { uint64_t rc; uint64_t size; } DirtRcHeader;
+        // Checked RC Heap Runtime with Perceus in-place reuse, recursive DirtDropFn destructors,
+        // doubly-linked live tracking + atexit cleanup (zero leaks under ASan/LSan/UBSan).
+        out.push_str(r#"typedef void (*DirtDropFn)(void*);
+typedef struct DirtRcHeader {
+  uint64_t rc;
+  uint64_t size;
+  DirtDropFn drop;
+  struct DirtRcHeader* prev;
+  struct DirtRcHeader* next;
+} DirtRcHeader;
+typedef struct DirtStrNode {
+  struct DirtStrNode* next;
+} DirtStrNode;
+
+static DirtRcHeader* g_dirt_rc_head = NULL;
+static DirtStrNode* g_dirt_str_head = NULL;
+static bool g_dirt_cleanup_registered = false;
 static uint64_t dirt_alloc_count = 0;
 static uint64_t dirt_reuse_count = 0;
+static uint64_t dirt_free_count = 0;
 
-static void* dirt_rc_alloc(size_t size) {
+static void dirt_rt_cleanup(void) {
+  while (g_dirt_rc_head) {
+    DirtRcHeader* h = g_dirt_rc_head;
+    g_dirt_rc_head = h->next;
+    if (h->drop) h->drop((void*)(h + 1));
+    free(h);
+    dirt_free_count++;
+  }
+  while (g_dirt_str_head) {
+    DirtStrNode* s = g_dirt_str_head;
+    g_dirt_str_head = s->next;
+    free(s);
+  }
+}
+
+static void dirt_ensure_cleanup(void) {
+  if (!g_dirt_cleanup_registered) {
+    g_dirt_cleanup_registered = true;
+    atexit(dirt_rt_cleanup);
+  }
+}
+
+static char* dirt_str_alloc(size_t size) {
+  dirt_ensure_cleanup();
+  if (size > SIZE_MAX - sizeof(DirtStrNode)) { fprintf(stderr, "error: AllocOverflow\n"); abort(); }
+  DirtStrNode* n = (DirtStrNode*)calloc(1, sizeof(DirtStrNode) + size);
+  if (!n) { fprintf(stderr, "error: OutOfMemory\n"); abort(); }
+  n->next = g_dirt_str_head;
+  g_dirt_str_head = n;
+  return (char*)(n + 1);
+}
+
+static void* dirt_rc_alloc_drop(size_t size, DirtDropFn drop) {
+  dirt_ensure_cleanup();
   if (size > SIZE_MAX - sizeof(DirtRcHeader)) { fprintf(stderr, "error: AllocOverflow\n"); abort(); }
   DirtRcHeader* h = (DirtRcHeader*)calloc(1, sizeof(DirtRcHeader) + size);
   if (!h) { fprintf(stderr, "error: OutOfMemory\n"); abort(); }
   dirt_alloc_count++;
   h->rc = 1;
   h->size = (uint64_t)size;
+  h->drop = drop;
+  h->prev = NULL;
+  h->next = g_dirt_rc_head;
+  if (g_dirt_rc_head) g_dirt_rc_head->prev = h;
+  g_dirt_rc_head = h;
   return (void*)(h + 1);
 }
 static inline void dirt_rc_retain(void* p) {
@@ -113,25 +180,46 @@ static inline bool dirt_rc_is_unique(void* p) {
 static inline void dirt_rc_release(void* p) {
   if (!p) return;
   DirtRcHeader* h = (DirtRcHeader*)p - 1;
-  if (--h->rc == 0) free(h);
+  if (h->rc == 0) return;
+  if (--h->rc == 0) {
+    if (h->prev) h->prev->next = h->next;
+    else g_dirt_rc_head = h->next;
+    if (h->next) h->next->prev = h->prev;
+    if (h->drop) h->drop(p);
+    free(h);
+    dirt_free_count++;
+  }
 }
 DIRT_EXPORT uint64_t dirt_rt_alloc_count(void) { return dirt_alloc_count; }
 DIRT_EXPORT uint64_t dirt_rt_reuse_count(void) { return dirt_reuse_count; }
+DIRT_EXPORT uint64_t dirt_rt_free_count(void) { return dirt_free_count; }
 
 typedef struct { uint64_t len; uint64_t cap; uint64_t* data; } DirtArray;
 typedef struct { uint64_t len; uint8_t* data; } DirtBytes;
 typedef struct { const char* key; uint64_t val; } DirtMapEntry;
 typedef struct { uint64_t len; uint64_t cap; DirtMapEntry* entries; } DirtMap;
 
+static void dirt_array_drop(void* p) {
+  DirtArray* a = (DirtArray*)p;
+  if (a && a->data) { free(a->data); a->data = NULL; }
+}
+static void dirt_bytes_drop(void* p) {
+  DirtBytes* b = (DirtBytes*)p;
+  if (b && b->data) { free(b->data); b->data = NULL; }
+}
+static void dirt_map_drop(void* p) {
+  DirtMap* m = (DirtMap*)p;
+  if (m && m->entries) { free(m->entries); m->entries = NULL; }
+}
+
 static DirtArray* dirt_array_new(void) {
-  DirtArray* a = (DirtArray*)dirt_rc_alloc(sizeof(DirtArray));
+  DirtArray* a = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), dirt_array_drop);
   a->len = 0; a->cap = 4;
   a->data = (uint64_t*)calloc(4, sizeof(uint64_t));
   return a;
 }
 static DirtArray* dirt_array_push(DirtArray* a, uint64_t val) {
   if (dirt_rc_is_unique(a)) {
-    // Perceus in-place reuse: zero new DirtArray allocation when uniquely owned!
     dirt_reuse_count++;
     if (a->len >= a->cap) {
       a->cap = a->cap ? a->cap * 2 : 4;
@@ -140,12 +228,13 @@ static DirtArray* dirt_array_push(DirtArray* a, uint64_t val) {
     a->data[a->len++] = val;
     return a;
   }
-  DirtArray* n = (DirtArray*)dirt_rc_alloc(sizeof(DirtArray));
-  n->cap = a->len + 4;
-  n->len = a->len + 1;
+  DirtArray* n = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), dirt_array_drop);
+  n->cap = (a ? a->len : 0) + 4;
+  n->len = (a ? a->len : 0) + 1;
   n->data = (uint64_t*)malloc(n->cap * sizeof(uint64_t));
-  if (a->len > 0) memcpy(n->data, a->data, a->len * sizeof(uint64_t));
-  n->data[a->len] = val;
+  if (a && a->len > 0) memcpy(n->data, a->data, a->len * sizeof(uint64_t));
+  n->data[n->len - 1] = val;
+  dirt_rc_release(a);
   return n;
 }
 static uint64_t dirt_array_len(DirtArray* a) { return a ? a->len : 0; }
@@ -172,14 +261,14 @@ static uint64_t dirt_str_byte_at(const char* s, uint64_t i) {
   return i < l ? (uint64_t)(unsigned char)s[i] : 0;
 }
 static const char* dirt_u64_to_str(uint64_t n) {
-  char* buf = (char*)dirt_rc_alloc(32);
+  char* buf = dirt_str_alloc(32);
   snprintf(buf, 32, "%llu", (unsigned long long)n);
   return buf;
 }
 static const char* dirt_str_escape_c(const char* s) {
   if (!s) return "\"\"";
   size_t l = strlen(s);
-  char* r = (char*)dirt_rc_alloc(l * 2 + 4);
+  char* r = dirt_str_alloc(l * 2 + 4);
   size_t j = 0;
   r[j++] = '"';
   for (size_t i = 0; i < l; i++) {
@@ -202,15 +291,16 @@ static DirtArray* dirt_array_set(DirtArray* a, uint64_t i, uint64_t v) {
     if (i < a->len) a->data[i] = v;
     return a;
   }
-  DirtArray* n = (DirtArray*)dirt_rc_alloc(sizeof(DirtArray));
+  DirtArray* n = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), dirt_array_drop);
   n->len = a->len; n->cap = a->cap;
   n->data = (uint64_t*)malloc(n->cap * sizeof(uint64_t));
   if (a->len > 0) memcpy(n->data, a->data, a->len * sizeof(uint64_t));
   if (i < n->len) n->data[i] = v;
+  dirt_rc_release(a);
   return n;
 }
 static DirtMap* dirt_map_new(void) {
-  DirtMap* m = (DirtMap*)dirt_rc_alloc(sizeof(DirtMap));
+  DirtMap* m = (DirtMap*)dirt_rc_alloc_drop(sizeof(DirtMap), dirt_map_drop);
   m->len = 0; m->cap = 8;
   m->entries = (DirtMapEntry*)calloc(8, sizeof(DirtMapEntry));
   return m;
@@ -228,14 +318,15 @@ static DirtMap* dirt_map_insert(DirtMap* m, const char* k, uint64_t v) {
     m->entries[m->len].key = k; m->entries[m->len].val = v; m->len++;
     return m;
   }
-  DirtMap* n = (DirtMap*)dirt_rc_alloc(sizeof(DirtMap));
-  n->cap = m->len + 8; n->len = m->len;
+  DirtMap* n = (DirtMap*)dirt_rc_alloc_drop(sizeof(DirtMap), dirt_map_drop);
+  n->cap = (m ? m->len : 0) + 8; n->len = m ? m->len : 0;
   n->entries = (DirtMapEntry*)malloc(n->cap * sizeof(DirtMapEntry));
-  if (m->len > 0) memcpy(n->entries, m->entries, m->len * sizeof(DirtMapEntry));
+  if (m && m->len > 0) memcpy(n->entries, m->entries, m->len * sizeof(DirtMapEntry));
   for (uint64_t i = 0; i < n->len; i++) {
-    if (dirt_str_eq(n->entries[i].key, k)) { n->entries[i].val = v; return n; }
+    if (dirt_str_eq(n->entries[i].key, k)) { n->entries[i].val = v; dirt_rc_release(m); return n; }
   }
   n->entries[n->len].key = k; n->entries[n->len].val = v; n->len++;
+  dirt_rc_release(m);
   return n;
 }
 static bool dirt_map_contains(DirtMap* m, const char* k) {
@@ -246,7 +337,7 @@ static bool dirt_map_contains(DirtMap* m, const char* k) {
 static uint64_t dirt_map_len(DirtMap* m) { return m ? m->len : 0; }
 static DirtBytes* dirt_bytes_from_str(const char* s) {
   size_t l = s ? strlen(s) : 0;
-  DirtBytes* b = (DirtBytes*)dirt_rc_alloc(sizeof(DirtBytes));
+  DirtBytes* b = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop);
   b->len = (uint64_t)l;
   b->data = (uint8_t*)malloc(l + 1);
   if (l) memcpy(b->data, s, l);
@@ -257,7 +348,7 @@ static uint64_t dirt_bytes_len(DirtBytes* b) { return b ? b->len : 0; }
 static uint64_t dirt_str_len(const char* s) { return s ? (uint64_t)strlen(s) : 0; }
 static const char* dirt_str_concat(const char* a, const char* b) {
   size_t la = a ? strlen(a) : 0, lb = b ? strlen(b) : 0;
-  char* r = (char*)dirt_rc_alloc(la + lb + 1);
+  char* r = dirt_str_alloc(la + lb + 1);
   if (la) memcpy(r, a, la);
   if (lb) memcpy(r + la, b, lb);
   r[la + lb] = '\0';
@@ -269,7 +360,7 @@ static const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) {
   if (end > l) end = l;
   if (end < start) end = start;
   size_t n = (size_t)(end - start);
-  char* r = (char*)dirt_rc_alloc(n + 1);
+  char* r = dirt_str_alloc(n + 1);
   if (n) memcpy(r, s + start, n);
   r[n] = '\0';
   return r;
@@ -291,7 +382,7 @@ static bool dirt_host_println(const char* s) {
   return true;
 }
 
-// Stage 2.1: Fenced extern layer host bindings
+// Fenced extern layer host bindings
 static uint64_t dirt_host_clock_now(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
@@ -303,7 +394,7 @@ static const char* dirt_host_fs_read(const char* path) {
   fseek(f, 0, SEEK_END);
   long sz = ftell(f);
   fseek(f, 0, SEEK_SET);
-  char* buf = (char*)dirt_rc_alloc((size_t)(sz > 0 ? sz : 0) + 1);
+  char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1);
   if (sz > 0) (void)fread(buf, 1, (size_t)sz, f);
   buf[sz > 0 ? sz : 0] = '\0';
   fclose(f);
@@ -317,7 +408,7 @@ static bool dirt_host_fs_write(const char* path, const char* content) {
   fclose(f);
   return ok;
 }
-// P0 #1 (Self-Host Audit): Typed argv exec via fork/execlp/waitpid — ZERO shell injection!
+// Typed argv exec via fork/execlp/waitpid — ZERO shell injection!
 static int64_t dirt_host_compile_c(const char* c_path, const char* out_path) {
   if (!c_path || !out_path) return 1;
   pid_t pid = fork();
@@ -330,11 +421,10 @@ static int64_t dirt_host_compile_c(const char* c_path, const char* out_path) {
   if (waitpid(pid, &status, 0) < 0) return 1;
   return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1;
 }
-// P1 #6: Escape-aware string literal stripper for accurate comment scanning!
 static const char* dirt_str_strip_quoted(const char* s) {
   if (!s) return "";
   size_t l = strlen(s);
-  char* r = (char*)dirt_rc_alloc(l + 1);
+  char* r = dirt_str_alloc(l + 1);
   size_t j = 0;
   bool in_str = false;
   bool escaped = false;
@@ -372,7 +462,7 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
   while (a < b && (*a == ' ' || *a == '\t' || *a == '\n' || *a == '\r')) a++;
   while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\n' || b[-1] == '\r')) b--;
   size_t n = (size_t)(b - a);
-  char* r = (char*)dirt_rc_alloc(n + 1);
+  char* r = dirt_str_alloc(n + 1);
   if (n) memcpy(r, a, n);
   r[n] = '\0';
   return r;
@@ -388,7 +478,7 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
         }
         let id = c_ident(q);
         let ns = q.rsplit_once('.').map(|(p, _)| p);
-        out.push_str(&format!("typedef enum {{\n"));
+        out.push_str("typedef enum {\n");
         for (i, v) in variants.iter().enumerate() {
             out.push_str(&format!("  {}__{} = {},\n", id, v.name, i));
         }
@@ -474,16 +564,31 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
             for sig in sigs {
                 let ret_c = c_type(&sig.ret, env, e_ns);
                 let ps: Vec<String> = sig.params.iter().map(|p| c_type(&p.ty, env, e_ns)).collect();
-                let ps_str = if ps.is_empty() { "void".to_string() } else { ps.join(", ") };
-                out.push_str(&format!("static {} (*eff__{}__{})({}) = NULL;\n", ret_c, eid, sig.name, ps_str));
+                let ps_str = if ps.is_empty() {
+                    "void".to_string()
+                } else {
+                    ps.join(", ")
+                };
+                out.push_str(&format!(
+                    "static {} (*eff__{}__{})({}) = NULL;\n",
+                    ret_c, eid, sig.name, ps_str
+                ));
             }
         }
         out.push('\n');
     }
 
-    // 5a. Forward declarations for all functions (enables recursion & any call order)
+    // 5a. Forward declarations for all functions
     for (q, fdecl) in &env.fns {
-        if let Decl::Fn { export, type_params, params, ret, effects, .. } = fdecl {
+        if let Decl::Fn {
+            export,
+            type_params,
+            params,
+            ret,
+            effects,
+            ..
+        } = fdecl
+        {
             if !type_params.is_empty() || (target == "wasm" && !effects.is_empty()) {
                 continue;
             }
@@ -500,7 +605,7 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
     }
     out.push('\n');
 
-    // 5a2. Emit pure layer method bodies for cpu/exe targets
+    // 5a2. Emit pure layer method bodies via unified Core IR
     let mut counter = 0u32;
     if target != "wasm" {
         for (lq, (_, methods)) in &env.layers {
@@ -510,57 +615,106 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
             let l_ns = lq.rsplit_once('.').map(|(p, _)| p);
             let lid = c_ident(lq);
             for m in methods {
-                let ret_c = c_type(&m.ret, env, l_ns);
-                let ps: Vec<String> = m
+                let core_m = elaborate_layer_method(lq, m, env);
+                let ret_c = c_type(&core_m.ret, env, l_ns);
+                let ps: Vec<String> = core_m
                     .params
                     .iter()
-                    .map(|p| format!("{} {}", c_type(&p.ty, env, l_ns), p.name))
+                    .map(|(pname, pty, _)| format!("{} {}", c_type(pty, env, l_ns), pname))
                     .collect();
-                let mut var_types = HashMap::new();
-                for p in &m.params {
-                    var_types.insert(p.name.clone(), p.ty.clone());
+                let mut c_env = HashMap::new();
+                for (pname, _, _) in &core_m.params {
+                    c_env.insert(pname.clone(), pname.clone());
                 }
+                let mut ctx = EmitCtx::new(target != "wasm");
                 let mut body_stmts = String::new();
-                if let Ok(res_var) = emit_expr_c(&m.body, Some(&m.ret), env, l_ns, &var_types, &mut body_stmts, &mut counter) {
-                    out.push_str(&format!("static {} layer__{}__{}({}) {{\n{}  return {};\n}}\n\n", ret_c, lid, m.name, ps.join(", "), body_stmts, res_var));
+                if let Ok(res_var) = emit_expr_c(
+                    &core_m.body,
+                    env,
+                    l_ns,
+                    &c_env,
+                    &mut ctx,
+                    &mut body_stmts,
+                    &mut counter,
+                ) {
+                    out.push_str(&format!(
+                        "static {} layer__{}__{}({}) {{\n{}  return {};\n}}\n\n",
+                        ret_c,
+                        lid,
+                        core_m.name,
+                        ps.join(", "),
+                        body_stmts,
+                        res_var
+                    ));
                 }
             }
         }
     }
 
-    // 5b. Functions (laws & proofs completely erased!)
+    // 5b. Functions via unified Core IR (laws & proofs completely erased!)
     let mut main_entry: Option<(String, String)> = None;
     for (q, fdecl) in &env.fns {
-        if let Decl::Fn { export, type_params, params, ret, body, effects, .. } = fdecl {
-            if !type_params.is_empty() || (target == "wasm" && !effects.is_empty()) {
-                continue;
-            }
-            let ns = q.rsplit_once('.').map(|(p, _)| p);
-            let id = c_ident(q);
-            let ret_c = c_type(ret, env, ns);
-            if params.is_empty() && (q == "main" || q.ends_with(".main")) {
-                main_entry = Some((id.clone(), ret_c.clone()));
-            }
-            let ps: Vec<String> = params
-                .iter()
-                .map(|p| format!("{} {}", c_type(&p.ty, env, ns), p.name))
-                .collect();
-            let vis = if *export { "DIRT_EXPORT " } else { "static " };
-            out.push_str(&format!("{}{} {}({}) {{\n", vis, ret_c, id, ps.join(", ")));
+        let Some(core_fn) = elaborate_fn(q, fdecl, env) else {
+            continue;
+        };
+        if !core_fn.type_params.is_empty()
+            || (target == "wasm" && !core_fn.resolved_effects.is_empty())
+        {
+            continue;
+        }
+        let ns = q.rsplit_once('.').map(|(p, _)| p);
+        let id = c_ident(q);
+        let ret_c = c_type(&core_fn.ret, env, ns);
+        if core_fn.params.is_empty() && (q == "main" || q.ends_with(".main")) {
+            main_entry = Some((id.clone(), ret_c.clone()));
+        }
+        let ps: Vec<String> = core_fn
+            .params
+            .iter()
+            .map(|(pname, pty, _)| format!("{} {}", c_type(pty, env, ns), pname))
+            .collect();
+        let vis = if core_fn.export {
+            "DIRT_EXPORT "
+        } else {
+            "static "
+        };
+        out.push_str(&format!(
+            "{}{} {}({}) {{\n",
+            vis,
+            ret_c,
+            id,
+            ps.join(", ")
+        ));
 
-            let mut var_types = HashMap::new();
-            for p in params {
-                var_types.insert(p.name.clone(), p.ty.clone());
-            }
-            let mut body_stmts = String::new();
-            let res_var = emit_expr_c(body, Some(ret), env, ns, &var_types, &mut body_stmts, &mut counter)?;
-            out.push_str(&body_stmts);
-            out.push_str(&format!("  return {};\n}}\n\n", res_var));
+        let mut c_env = HashMap::new();
+        for (pname, _, _) in &core_fn.params {
+            c_env.insert(pname.clone(), pname.clone());
+        }
+        let mut ctx = EmitCtx::new(target != "wasm");
+        let mut body_stmts = String::new();
+        let res_var = emit_expr_c(
+            &core_fn.body,
+            env,
+            ns,
+            &c_env,
+            &mut ctx,
+            &mut body_stmts,
+            &mut counter,
+        )?;
+        // If returning a borrowed heap parameter directly, retain so caller owns a fresh refcount!
+        if ctx.rc_enabled
+            && is_rc_heap_ty(&core_fn.ret)
+            && core_fn.params.iter().any(|(pn, _, _)| pn == &res_var)
+        {
+            body_stmts.push_str(&format!("  dirt_rc_retain({});\n", res_var));
+        }
+        out.push_str(&body_stmts);
+        out.push_str(&format!("  return {};\n}}\n\n", res_var));
 
-            // Emit flat scalar WASM/C ABI bridge for @export functions taking/returning tagged enums/Results!
-            if *export {
-                emit_flat_wasm_bridge(&mut out, q, params, ret, env, ns);
-            }
+        if core_fn.export
+            && let Decl::Fn { params, ret, .. } = fdecl
+        {
+            emit_flat_wasm_bridge(&mut out, q, params, ret, env, ns);
         }
     }
 
@@ -568,21 +722,62 @@ static const char* dirt_str_extract_between(const char* s, const char* start_d, 
         && let Some((main_id, ret_c)) = main_entry
     {
         if ret_c == "const char*" {
-            out.push_str(&format!("int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; printf(\"%s\", {}()); return 0; }}\n", main_id));
+            out.push_str(&format!(
+                "int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; printf(\"%s\", {}()); return 0; }}\n",
+                main_id
+            ));
         } else if ret_c == "uint64_t" {
-            // P0 #2: Propagate main() U64 return value as the real OS exit code!
-            out.push_str(&format!("int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; return (int){}(); }}\n", main_id));
+            out.push_str(&format!(
+                "int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; return (int){}(); }}\n",
+                main_id
+            ));
         } else {
-            out.push_str(&format!("int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; (void){}(); return 0; }}\n", main_id));
+            out.push_str(&format!(
+                "int main(int argc, char** argv) {{ g_dirt_argc = argc; g_dirt_argv = argv; (void){}(); return 0; }}\n",
+                main_id
+            ));
         }
     }
 
     Ok(out)
 }
 
+struct EmitCtx {
+    rc_enabled: bool,
+    /// Enclosing `provide` (ptr_name, saved_var) stack for LIFO restoration on `?` early return!
+    active_provides: Vec<(String, String)>,
+    /// Currently live owned heap C variables (Array/Map/Bytes) in the active straight-line scope.
+    live_owned: Vec<String>,
+    /// C variables bound with `let +x` (reusable — never mutated in place by consuming ops).
+    reusable_c_vars: HashSet<String>,
+}
+
+impl EmitCtx {
+    fn new(rc_enabled: bool) -> Self {
+        Self {
+            rc_enabled,
+            active_provides: Vec::new(),
+            live_owned: Vec::new(),
+            reusable_c_vars: HashSet::new(),
+        }
+    }
+
+    fn is_live_owned(&self, c_var: &str) -> bool {
+        self.live_owned.iter().any(|v| v == c_var)
+    }
+
+    fn take_owned(&mut self, c_var: &str) -> bool {
+        if let Some(pos) = self.live_owned.iter().rposition(|v| v == c_var) {
+            self.live_owned.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Emit a flat scalar WASM-callable wrapper for `@export` state-machine functions:
 /// e.g. `dirt_export_Plow__transition_tag(uint32_t state_tag, uint32_t event_tag) -> int32_t`
-/// Returns `>= 0` (Ok variant tag) or `-1` (Err)!
 fn emit_flat_wasm_bridge(
     out: &mut String,
     qual: &str,
@@ -595,7 +790,8 @@ fn emit_flat_wasm_bridge(
     let all_enums = params.iter().all(|p| {
         matches!(&p.ty, TypeExpr::Named { name, args } if args.is_empty() && env.enums.contains_key(&env.resolve_name(name, ns)))
     });
-    let ret_is_res_enum = matches!(ret, TypeExpr::Named { name, args } if name == "Result" && args.len() == 2);
+    let ret_is_res_enum =
+        matches!(ret, TypeExpr::Named { name, args } if name == "Result" && args.len() == 2);
 
     if all_enums && ret_is_res_enum {
         let mut sig_args = Vec::new();
@@ -604,7 +800,10 @@ fn emit_flat_wasm_bridge(
         for p in params {
             let p_c = c_type(&p.ty, env, ns);
             sig_args.push(format!("uint32_t {}_tag", p.name));
-            init_stmts.push_str(&format!("  {} {} = {{0}}; {}.tag = ({}__Tag){}_tag;\n", p_c, p.name, p.name, p_c, p.name));
+            init_stmts.push_str(&format!(
+                "  {} {} = {{0}}; {}.tag = ({}__Tag){}_tag;\n",
+                p_c, p.name, p.name, p_c, p.name
+            ));
             call_args.push(p.name.clone());
         }
         let ret_c = c_type(ret, env, ns);
@@ -625,126 +824,55 @@ fn fresh_var(counter: &mut u32, prefix: &str) -> String {
     format!("_{}{}", prefix, *counter)
 }
 
-fn infer_expr_type_c(
-    expr: &Expr,
-    var_types: &HashMap<String, TypeExpr>,
-    env: &ModuleEnv,
-    ns: Option<&str>,
-) -> Option<TypeExpr> {
-    match &expr.kind {
-        ExprKind::Var(v) => var_types.get(v).cloned(),
-        ExprKind::LitStr(_) => Some(TypeExpr::Named { name: "String".into(), args: vec![] }),
-        ExprKind::LitBool(_) => Some(TypeExpr::Named { name: "Bool".into(), args: vec![] }),
-        ExprKind::LitU64(_) => Some(TypeExpr::Named { name: "U64".into(), args: vec![] }),
-        ExprKind::LitI64(_) => Some(TypeExpr::Named { name: "I64".into(), args: vec![] }),
-        ExprKind::BinOp { op, .. } => {
-            if *op == BinOp::Add {
-                Some(TypeExpr::Named { name: "U64".into(), args: vec![] })
-            } else {
-                Some(TypeExpr::Named { name: "Bool".into(), args: vec![] })
-            }
-        }
-        ExprKind::Call { callee, .. } => {
-            if let Some((eff_part, mname)) = callee.rsplit_once('.') {
-                let eq = env.resolve_name(eff_part, ns);
-                if let Some(sigs) = env.effects.get(&eq)
-                    && let Some(sig) = sigs.iter().find(|s| s.name == mname)
-                {
-                    return Some(sig.ret.clone());
-                }
-            }
-            let q = env.resolve_name(callee, ns);
-            if let Some(Decl::Fn { ret, .. }) = env.fns.get(&q) {
-                Some(ret.clone())
-            } else {
-                None
-            }
-        }
-        ExprKind::Ctor { ty, .. } => Some(TypeExpr::Named { name: ty.clone(), args: vec![] }),
-        ExprKind::MethodCall { recv, method, .. } => {
-            let rty = infer_expr_type_c(recv, var_types, env, ns);
-            match method.as_str() {
-                "wrap_add" | "wrap_sub" | "wrap_mul" | "sat_add" | "sat_sub" | "sat_mul"
-                | "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "push" | "set" | "insert" => rty,
-                "concat" | "slice" | "strip_quoted" | "extract_between" | "get_str" | "escape_c" | "to_str" => {
-                    Some(TypeExpr::Named { name: "String".into(), args: vec![] })
-                }
-                "len" | "byte_at" | "get_u64" => Some(TypeExpr::Named { name: "U64".into(), args: vec![] }),
-                "contains" | "starts_with" | "is_uint" => Some(TypeExpr::Named { name: "Bool".into(), args: vec![] }),
-                _ => None,
-            }
-        }
-        ExprKind::FieldAccess { base, field } => {
-            if let Some(TypeExpr::Named { name, .. }) = infer_expr_type_c(base, var_types, env, ns) {
-                let q = env.resolve_name(&name, ns);
-                if let Some(fs) = env.structs.get(&q)
-                    && let Some((_, fty)) = fs.iter().find(|(f, _)| f == field)
-                {
-                    return Some(fty.clone());
-                }
-            }
-            None
-        }
-        ExprKind::Let { name, value, body, .. } => {
-            let mut next_vars = var_types.clone();
-            if let Some(vty) = infer_expr_type_c(value, var_types, env, ns) {
-                next_vars.insert(name.clone(), vty);
-            }
-            infer_expr_type_c(body, &next_vars, env, ns)
-        }
-        ExprKind::Match { arms, .. } => arms.first().and_then(|a| infer_expr_type_c(&a.body, var_types, env, ns)),
-        ExprKind::Provide { body, .. } | ExprKind::Rewrite { body, .. } => {
-            infer_expr_type_c(body, var_types, env, ns)
-        }
-        _ => None,
-    }
-}
-
+/// Emit C99 directly from unified, type-annotated `CoreExpr`.
 fn emit_expr_c(
-    expr: &Expr,
-    expected: Option<&TypeExpr>,
+    expr: &CoreExpr,
     env: &ModuleEnv,
     ns: Option<&str>,
-    var_types: &HashMap<String, TypeExpr>,
+    c_env: &HashMap<String, String>,
+    ctx: &mut EmitCtx,
     stmts: &mut String,
     counter: &mut u32,
 ) -> Result<String, DirtError> {
     match &expr.kind {
-        ExprKind::Var(v) => Ok(v.clone()),
-        ExprKind::LitBool(b) => Ok(if *b { "true".into() } else { "false".into() }),
-        ExprKind::LitU64(n) => Ok(format!("{}ULL", n)),
-        ExprKind::LitI64(n) => Ok(format!("{}LL", n)),
-        ExprKind::LitStr(s) => Ok(format!("{:?}", s)),
-        ExprKind::LitUnit => Ok("0".into()),
-        ExprKind::BinOp { op, lhs, rhs } => {
-            let l = emit_expr_c(lhs, None, env, ns, var_types, stmts, counter)?;
-            let r = emit_expr_c(rhs, None, env, ns, var_types, stmts, counter)?;
-            let is_str = matches!(
-                infer_expr_type_c(lhs, var_types, env, ns),
-                Some(TypeExpr::Named { ref name, .. }) if name == "String"
-            ) || matches!(
-                infer_expr_type_c(rhs, var_types, env, ns),
-                Some(TypeExpr::Named { ref name, .. }) if name == "String"
-            );
+        CoreExprKind::Var(v) => Ok(c_env.get(v).cloned().unwrap_or_else(|| v.clone())),
+        CoreExprKind::LitBool(b) => Ok(if *b { "true".into() } else { "false".into() }),
+        CoreExprKind::LitU8(n) => Ok(format!("{}ULL", n)),
+        CoreExprKind::LitU32(n) => Ok(format!("{}ULL", n)),
+        CoreExprKind::LitU64(n) => Ok(format!("{}ULL", n)),
+        CoreExprKind::LitI64(n) => Ok(format!("{}LL", n)),
+        CoreExprKind::LitStr(s) => Ok(format!("{:?}", s)),
+        CoreExprKind::LitUnit => Ok("0".into()),
+        CoreExprKind::BinOp { op, lhs, rhs } => {
+            let l = emit_expr_c(lhs, env, ns, c_env, ctx, stmts, counter)?;
+            let r = emit_expr_c(rhs, env, ns, c_env, ctx, stmts, counter)?;
+            let is_str = matches!(&lhs.ty, TypeExpr::Named { name, .. } if name == "String")
+                || matches!(&rhs.ty, TypeExpr::Named { name, .. } if name == "String");
             if is_str {
                 return match op {
                     BinOp::Eq => Ok(format!("dirt_str_eq({}, {})", l, r)),
                     BinOp::Ne => Ok(format!("(!dirt_str_eq({}, {}))", l, r)),
-                    _ => Err(DirtError::new("CodegenUnsupported", "unsupported string comparison op in C", None)),
+                    _ => Err(DirtError::new(
+                        "CodegenUnsupported",
+                        "unsupported string comparison op in C",
+                        None,
+                    )),
                 };
             }
             if matches!(op, BinOp::Eq | BinOp::Ne)
-                && let Some(TypeExpr::Named { name, .. }) = infer_expr_type_c(lhs, var_types, env, ns)
-                && let Some(variants) = env.enums.get(&env.resolve_name(&name, ns))
+                && let TypeExpr::Named { name, .. } = &lhs.ty
+                && let Some(variants) = env.enums.get(&env.resolve_name(name, ns))
             {
-                // P1 #11: Only use tag-only equality for payload-free enums!
                 if variants.iter().all(|v| v.fields.is_empty()) {
                     let cmp = if *op == BinOp::Eq { "==" } else { "!=" };
                     return Ok(format!("(({}).tag {} ({}).tag)", l, cmp, r));
                 }
                 return Err(DirtError::new(
                     "CodegenUnsupported",
-                    format!("structural equality on payload-bearing enum '{}' not yet supported in C", name),
+                    format!(
+                        "structural equality on payload-bearing enum '{}' not yet supported in C",
+                        name
+                    ),
                     None,
                 ));
             }
@@ -761,261 +889,450 @@ fn emit_expr_c(
             };
             Ok(format!("({} {} {})", l, sym, r))
         }
-        ExprKind::MethodCall { recv, method, args } => {
-            // P1 #10: Preserve concrete integer width (uint8_t/uint32_t/uint64_t) so Clang NEVER
-            // widens uint8_t arithmetic to signed int and miscompiles wrap_add(1) == 0!
-            let rty = infer_expr_type_c(recv, var_types, env, ns);
-            let (cty, max_lit) = match rty.as_ref() {
-                Some(TypeExpr::Named { name, .. }) if name == "U8" => ("uint8_t", "UINT8_MAX"),
-                Some(TypeExpr::Named { name, .. }) if name == "U32" => ("uint32_t", "UINT32_MAX"),
+        CoreExprKind::MethodCall { recv, method, args } => {
+            let rty = &recv.ty;
+            let (cty, max_lit) = match rty {
+                TypeExpr::Named { name, .. } if name == "U8" => ("uint8_t", "UINT8_MAX"),
+                TypeExpr::Named { name, .. } if name == "U32" => ("uint32_t", "UINT32_MAX"),
                 _ => ("uint64_t", "UINT64_MAX"),
             };
-            let l = emit_expr_c(recv, rty.as_ref(), env, ns, var_types, stmts, counter)?;
-            match method.as_str() {
+
+            // Consuming RC methods (`push`, `set`, `insert`):
+            // - If receiver is a non-reusable live-owned local Var: MOVE it (Perceus in-place reuse!).
+            // - If receiver is a reusable (`+x`) or borrowed Var/Field: retain first so callee clones + releases retain!
+            // - If receiver is a fresh temp expr: already uniquely owned by this expression!
+            if matches!(method.as_str(), "push" | "set" | "insert") {
+                let l = emit_expr_c(recv, env, ns, c_env, ctx, stmts, counter)?;
+                if ctx.rc_enabled && is_rc_heap_ty(rty) {
+                    if let CoreExprKind::Var(_) = &recv.kind {
+                        if !ctx.reusable_c_vars.contains(&l) && ctx.take_owned(&l) {
+                            // Moved! Callee owns `l` (enables Perceus in-place reuse when rc == 1).
+                        } else {
+                            stmts.push_str(&format!("  dirt_rc_retain({});\n", l));
+                        }
+                    } else if matches!(recv.kind, CoreExprKind::FieldAccess { .. }) {
+                        stmts.push_str(&format!("  dirt_rc_retain({});\n", l));
+                    }
+                }
+                return match method.as_str() {
+                    "push" => {
+                        let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                        if ctx.rc_enabled && is_rc_heap_ty(&args[0].ty) {
+                            stmts.push_str(&format!("  dirt_rc_retain({});\n", arg0));
+                        }
+                        Ok(format!(
+                            "dirt_array_push({}, (uint64_t)(uintptr_t)({}))",
+                            l, arg0
+                        ))
+                    }
+                    "set" => {
+                        let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                        let arg1 = emit_expr_c(&args[1], env, ns, c_env, ctx, stmts, counter)?;
+                        if ctx.rc_enabled && is_rc_heap_ty(&args[1].ty) {
+                            stmts.push_str(&format!("  dirt_rc_retain({});\n", arg1));
+                        }
+                        Ok(format!(
+                            "dirt_array_set({}, {}, (uint64_t)(uintptr_t)({}))",
+                            l, arg0, arg1
+                        ))
+                    }
+                    "insert" => {
+                        let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                        let arg1 = emit_expr_c(&args[1], env, ns, c_env, ctx, stmts, counter)?;
+                        if ctx.rc_enabled && is_rc_heap_ty(&args[1].ty) {
+                            stmts.push_str(&format!("  dirt_rc_retain({});\n", arg1));
+                        }
+                        Ok(format!(
+                            "dirt_map_insert({}, {}, (uint64_t)(uintptr_t)({}))",
+                            l, arg0, arg1
+                        ))
+                    }
+                    _ => unreachable!(),
+                };
+            }
+
+            // Borrowing RC methods (`len`, `get_u64`, `get_str`, `contains`):
+            // If receiver is an un-bound temporary heap allocation (e.g. `Array::new().push(1).len()`),
+            // materialize into `_rcN`, call method, and eagerly release `_rcN`!
+            let is_borrowing_heap_temp = ctx.rc_enabled
+                && is_rc_heap_ty(rty)
+                && matches!(method.as_str(), "len" | "get_u64" | "get_str" | "contains")
+                && !matches!(recv.kind, CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. });
+
+            let l_raw = emit_expr_c(recv, env, ns, c_env, ctx, stmts, counter)?;
+            let (l, temp_to_release) = if is_borrowing_heap_temp {
+                let tmp = fresh_var(counter, "rc");
+                let r_cty = c_type(rty, env, ns);
+                stmts.push_str(&format!("  {} {} = {};\n", r_cty, tmp, l_raw));
+                (tmp.clone(), Some(tmp))
+            } else {
+                (l_raw, None)
+            };
+
+            let call_res: Result<String, DirtError> = match method.as_str() {
                 "len" => {
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "String") {
-                        return Ok(format!("dirt_str_len({})", l));
+                    if matches!(rty, TypeExpr::Named { name, .. } if name == "String") {
+                        Ok(format!("dirt_str_len({})", l))
+                    } else if matches!(rty, TypeExpr::Named { name, .. } if name == "Map") {
+                        Ok(format!("dirt_map_len({})", l))
+                    } else if matches!(rty, TypeExpr::Named { name, .. } if name == "Bytes") {
+                        Ok(format!("dirt_bytes_len({})", l))
+                    } else {
+                        Ok(format!("dirt_array_len({})", l))
                     }
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "Map") {
-                        return Ok(format!("dirt_map_len({})", l));
-                    }
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "Bytes") {
-                        return Ok(format!("dirt_bytes_len({})", l));
-                    }
-                    return Ok(format!("dirt_array_len({})", l));
-                }
-                "push" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_array_push({}, (uint64_t)(uintptr_t)({}))", l, arg0));
-                }
-                "set" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    let arg1 = emit_expr_c(&args[1], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_array_set({}, {}, (uint64_t)(uintptr_t)({}))", l, arg0, arg1));
-                }
-                "insert" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    let arg1 = emit_expr_c(&args[1], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_map_insert({}, {}, (uint64_t)(uintptr_t)({}))", l, arg0, arg1));
                 }
                 "get_u64" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "Map") {
-                        return Ok(format!("dirt_map_get_u64({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    if matches!(rty, TypeExpr::Named { name, .. } if name == "Map") {
+                        Ok(format!("dirt_map_get_u64({}, {})", l, arg0))
+                    } else {
+                        Ok(format!("dirt_array_get_u64({}, {})", l, arg0))
                     }
-                    return Ok(format!("dirt_array_get_u64({}, {})", l, arg0));
                 }
                 "get_str" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "Map") {
-                        return Ok(format!("dirt_map_get_str({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    if matches!(rty, TypeExpr::Named { name, .. } if name == "Map") {
+                        Ok(format!("dirt_map_get_str({}, {})", l, arg0))
+                    } else {
+                        Ok(format!("dirt_array_get_str({}, {})", l, arg0))
                     }
-                    return Ok(format!("dirt_array_get_str({}, {})", l, arg0));
                 }
                 "byte_at" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_str_byte_at({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    Ok(format!("dirt_str_byte_at({}, {})", l, arg0))
                 }
-                "escape_c" => {
-                    return Ok(format!("dirt_str_escape_c({})", l));
-                }
-                "to_str" => {
-                    return Ok(format!("dirt_u64_to_str((uint64_t)({}))", l));
-                }
+                "escape_c" => Ok(format!("dirt_str_escape_c({})", l)),
+                "to_str" => Ok(format!("dirt_u64_to_str((uint64_t)({}))", l)),
                 "slice" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    let arg1 = emit_expr_c(&args[1], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_str_slice({}, {}, {})", l, arg0, arg1));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    let arg1 = emit_expr_c(&args[1], env, ns, c_env, ctx, stmts, counter)?;
+                    Ok(format!("dirt_str_slice({}, {}, {})", l, arg0, arg1))
                 }
                 "concat" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_str_concat({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    Ok(format!("dirt_str_concat({}, {})", l, arg0))
                 }
                 "contains" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    if matches!(rty.as_ref(), Some(TypeExpr::Named { name, .. }) if name == "Map") {
-                        return Ok(format!("dirt_map_contains({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    if matches!(rty, TypeExpr::Named { name, .. } if name == "Map") {
+                        Ok(format!("dirt_map_contains({}, {})", l, arg0))
+                    } else {
+                        Ok(format!("dirt_str_contains({}, {})", l, arg0))
                     }
-                    return Ok(format!("dirt_str_contains({}, {})", l, arg0));
                 }
                 "starts_with" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_str_starts_with({}, {})", l, arg0));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    Ok(format!("dirt_str_starts_with({}, {})", l, arg0))
                 }
-                "strip_quoted" => {
-                    return Ok(format!("dirt_str_strip_quoted({})", l));
-                }
-                "is_uint" => {
-                    return Ok(format!("dirt_str_is_uint({})", l));
-                }
+                "strip_quoted" => Ok(format!("dirt_str_strip_quoted({})", l)),
+                "is_uint" => Ok(format!("dirt_str_is_uint({})", l)),
                 "extract_between" => {
-                    let arg0 = emit_expr_c(&args[0], None, env, ns, var_types, stmts, counter)?;
-                    let arg1 = emit_expr_c(&args[1], None, env, ns, var_types, stmts, counter)?;
-                    return Ok(format!("dirt_str_extract_between({}, {}, {})", l, arg0, arg1));
+                    let arg0 = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    let arg1 = emit_expr_c(&args[1], env, ns, c_env, ctx, stmts, counter)?;
+                    Ok(format!("dirt_str_extract_between({}, {}, {})", l, arg0, arg1))
                 }
-                _ => {}
-            }
-            let r = emit_expr_c(&args[0], rty.as_ref(), env, ns, var_types, stmts, counter)?;
-            // P1 #7: Mask shift counts by concrete bit width (C99 §6.5.7 UB prevention)!
-            let shift_mask = match cty {
-                "uint8_t" => "7U",
-                "uint32_t" => "31U",
-                _ => "63U",
+                _ => {
+                    let r = emit_expr_c(&args[0], env, ns, c_env, ctx, stmts, counter)?;
+                    let shift_mask = match cty {
+                        "uint8_t" => "7U",
+                        "uint32_t" => "31U",
+                        _ => "63U",
+                    };
+                    match method.as_str() {
+                        "wrap_add" => Ok(format!("(({cty})(({cty})({l}) + ({cty})({r})))")),
+                        "wrap_sub" => Ok(format!("(({cty})(({cty})({l}) - ({cty})({r})))")),
+                        "wrap_mul" => Ok(format!("(({cty})(({cty})({l}) * ({cty})({r})))")),
+                        "sat_add" => {
+                            let lt = fresh_var(counter, "sa");
+                            let rt = fresh_var(counter, "sb");
+                            stmts.push_str(&format!(
+                                "  {cty} {lt} = ({cty})({l});\n  {cty} {rt} = ({cty})({r});\n"
+                            ));
+                            Ok(format!(
+                                "(({lt} > ({cty})({max_lit} - {rt})) ? ({cty}){max_lit} : ({cty})({lt} + {rt}))"
+                            ))
+                        }
+                        "sat_sub" => {
+                            let lt = fresh_var(counter, "sa");
+                            let rt = fresh_var(counter, "sb");
+                            stmts.push_str(&format!(
+                                "  {cty} {lt} = ({cty})({l});\n  {cty} {rt} = ({cty})({r});\n"
+                            ));
+                            Ok(format!("(({lt} < {rt}) ? ({cty})0 : ({cty})({lt} - {rt}))"))
+                        }
+                        "bit_and" => Ok(format!("(({cty})(({cty})({l}) & ({cty})({r})))")),
+                        "bit_or" => Ok(format!("(({cty})(({cty})({l}) | ({cty})({r})))")),
+                        "bit_xor" => Ok(format!("(({cty})(({cty})({l}) ^ ({cty})({r})))")),
+                        "shl" => Ok(format!(
+                            "(({cty})(({cty})({l}) << (({r}) & {shift_mask})))"
+                        )),
+                        "shr" => Ok(format!(
+                            "(({cty})(({cty})({l}) >> (({r}) & {shift_mask})))"
+                        )),
+                        other => Err(DirtError::new(
+                            "CodegenUnsupported",
+                            format!("method '{}' not yet in C codegen", other),
+                            None,
+                        )),
+                    }
+                }
             };
-            match method.as_str() {
-                "wrap_add" => Ok(format!("(({cty})(({cty})({l}) + ({cty})({r})))")),
-                "wrap_sub" => Ok(format!("(({cty})(({cty})({l}) - ({cty})({r})))")),
-                "wrap_mul" => Ok(format!("(({cty})(({cty})({l}) * ({cty})({r})))")),
-                "sat_add" => {
-                    // P1 #11: Materialize operands ONCE so side-effecting expressions never execute twice!
-                    let lt = fresh_var(counter, "sa");
-                    let rt = fresh_var(counter, "sb");
-                    stmts.push_str(&format!("  {cty} {lt} = ({cty})({l});\n  {cty} {rt} = ({cty})({r});\n"));
-                    Ok(format!("(({lt} > ({cty})({max_lit} - {rt})) ? ({cty}){max_lit} : ({cty})({lt} + {rt}))"))
-                }
-                "sat_sub" => {
-                    let lt = fresh_var(counter, "sa");
-                    let rt = fresh_var(counter, "sb");
-                    stmts.push_str(&format!("  {cty} {lt} = ({cty})({l});\n  {cty} {rt} = ({cty})({r});\n"));
-                    Ok(format!("(({lt} < {rt}) ? ({cty})0 : ({cty})({lt} - {rt}))"))
-                }
-                "bit_and" => Ok(format!("(({cty})(({cty})({l}) & ({cty})({r})))")),
-                "bit_or" => Ok(format!("(({cty})(({cty})({l}) | ({cty})({r})))")),
-                "bit_xor" => Ok(format!("(({cty})(({cty})({l}) ^ ({cty})({r})))")),
-                "shl" => Ok(format!("(({cty})(({cty})({l}) << (({r}) & {shift_mask})))")),
-                "shr" => Ok(format!("(({cty})(({cty})({l}) >> (({r}) & {shift_mask})))")),
-                other => Err(DirtError::new("CodegenUnsupported", format!("method '{}' not yet in C codegen", other), None)),
+
+            let res = call_res?;
+            if let Some(tmp) = temp_to_release {
+                let rv = fresh_var(counter, "br");
+                let r_cty = if is_unknown_ty(&expr.ty) {
+                    "uint64_t".to_string()
+                } else {
+                    c_type(&expr.ty, env, ns)
+                };
+                stmts.push_str(&format!("  {} {} = {};\n", r_cty, rv, res));
+                stmts.push_str(&format!("  dirt_rc_release({});\n", tmp));
+                Ok(rv)
+            } else {
+                Ok(res)
             }
         }
-        ExprKind::Call { callee, args } => {
+        CoreExprKind::Call {
+            resolved_callee,
+            is_effect_op,
+            args,
+        } => {
             let mut cargs = Vec::new();
+            let mut temp_heap_args = Vec::new();
             for a in args {
-                cargs.push(emit_expr_c(a, None, env, ns, var_types, stmts, counter)?);
-            }
-            if let Some((eff_part, mname)) = callee.rsplit_once('.') {
-                let eq = env.resolve_name(eff_part, ns);
-                if env.effects.contains_key(&eq) {
-                    // P0 #3: Guard against NULL effect provider before calling!
-                    let ptr = format!("eff__{}__{}", c_ident(&eq), mname);
-                    stmts.push_str(&format!(
-                        "  if (!{}) {{ fprintf(stderr, \"error: MissingProvider ({}.{})\\n\"); exit(1); }}\n",
-                        ptr, eq, mname
-                    ));
-                    return Ok(format!("{}({})", ptr, cargs.join(", ")));
+                let ca = emit_expr_c(a, env, ns, c_env, ctx, stmts, counter)?;
+                // Callee borrows heap parameters: if caller passes a fresh temp allocation,
+                // materialize it and eagerly release it after the call!
+                if ctx.rc_enabled
+                    && is_rc_heap_ty(&a.ty)
+                    && !matches!(a.kind, CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. })
+                {
+                    let tmp = fresh_var(counter, "arg");
+                    stmts.push_str(&format!("  {} {} = {};\n", c_type(&a.ty, env, ns), tmp, ca));
+                    temp_heap_args.push(tmp.clone());
+                    cargs.push(tmp);
+                } else {
+                    cargs.push(ca);
                 }
             }
-            let q = env.resolve_name(callee, ns);
-            Ok(format!("{}({})", c_ident(&q), cargs.join(", ")))
+            let call_expr = if *is_effect_op
+                && let Some((eq, mname)) = resolved_callee.rsplit_once('.')
+            {
+                let ptr = format!("eff__{}__{}", c_ident(eq), mname);
+                stmts.push_str(&format!(
+                    "  if (!{}) {{ fprintf(stderr, \"error: MissingProvider ({}.{})\\n\"); exit(1); }}\n",
+                    ptr, eq, mname
+                ));
+                format!("{}({})", ptr, cargs.join(", "))
+            } else {
+                format!("{}({})", c_ident(resolved_callee), cargs.join(", "))
+            };
+            if !temp_heap_args.is_empty() {
+                let rv = fresh_var(counter, "call");
+                let r_cty = if is_unknown_ty(&expr.ty) {
+                    "__auto_type".to_string()
+                } else {
+                    c_type(&expr.ty, env, ns)
+                };
+                stmts.push_str(&format!("  {} {} = {};\n", r_cty, rv, call_expr));
+                for t in temp_heap_args {
+                    stmts.push_str(&format!("  dirt_rc_release({});\n", t));
+                }
+                Ok(rv)
+            } else {
+                Ok(call_expr)
+            }
         }
-        ExprKind::Ctor { ty, variant, fields } => {
-            if ty == "Array" && variant.as_deref() == Some("new") {
+        CoreExprKind::Ctor {
+            resolved_ty,
+            variant,
+            fields,
+        } => {
+            if resolved_ty == "Array" && variant.as_deref() == Some("new") {
                 return Ok("dirt_array_new()".into());
             }
-            if ty == "Map" && variant.as_deref() == Some("new") {
+            if resolved_ty == "Map" && variant.as_deref() == Some("new") {
                 return Ok("dirt_map_new()".into());
             }
-            if ty == "Bytes" && variant.as_deref() == Some("from_str") {
-                let s = emit_expr_c(&fields[0].1, None, env, ns, var_types, stmts, counter)?;
+            if resolved_ty == "Bytes" && variant.as_deref() == Some("from_str") {
+                let s = emit_expr_c(&fields[0].1, env, ns, c_env, ctx, stmts, counter)?;
                 return Ok(format!("dirt_bytes_from_str({})", s));
             }
-            if ty == "Option" {
+            if resolved_ty == "Option" {
                 let v = variant.as_deref().unwrap_or("");
-                let Some(exp) = expected else {
-                    return Err(DirtError::new("CodegenError", "Option ctor requires expected type", None));
-                };
+                let octy = c_type(&expr.ty, env, ns);
                 let tmp = fresh_var(counter, "opt");
-                let octy = c_type(exp, env, ns);
                 stmts.push_str(&format!("  {} {} = {{0}};\n", octy, tmp));
                 if v == "Some" {
-                    let inner = emit_expr_c(&fields[0].1, None, env, ns, var_types, stmts, counter)?;
-                    stmts.push_str(&format!("  {}.is_some = 1;\n  {}.val = {};\n", tmp, tmp, inner));
+                    let inner = emit_expr_c(&fields[0].1, env, ns, c_env, ctx, stmts, counter)?;
+                    if ctx.rc_enabled
+                        && is_rc_heap_ty(&fields[0].1.ty)
+                        && matches!(fields[0].1.kind, CoreExprKind::Var(_))
+                    {
+                        stmts.push_str(&format!("  dirt_rc_retain({});\n", inner));
+                    }
+                    stmts.push_str(&format!(
+                        "  {}.is_some = 1;\n  {}.val = {};\n",
+                        tmp, tmp, inner
+                    ));
                 } else {
                     stmts.push_str(&format!("  {}.is_some = 0;\n", tmp));
                 }
                 return Ok(tmp);
             }
-            if ty == "Result" {
+            if resolved_ty == "Result" {
                 let v = variant.as_deref().unwrap_or("");
-                let Some(exp) = expected else {
-                    return Err(DirtError::new("CodegenError", "Result ctor requires expected type", None));
-                };
-                let (ok_ty, err_ty) = match exp {
-                    TypeExpr::Named { name, args } if name == "Result" && args.len() == 2 => (&args[0], &args[1]),
-                    _ => return Err(DirtError::new("CodegenError", "expected Result<T, E>", None)),
-                };
-                let inner_exp = if v == "Ok" { Some(ok_ty) } else { Some(err_ty) };
-                let inner = emit_expr_c(&fields[0].1, inner_exp, env, ns, var_types, stmts, counter)?;
+                let rcty = c_type(&expr.ty, env, ns);
+                let inner = emit_expr_c(&fields[0].1, env, ns, c_env, ctx, stmts, counter)?;
+                if ctx.rc_enabled
+                    && is_rc_heap_ty(&fields[0].1.ty)
+                    && matches!(fields[0].1.kind, CoreExprKind::Var(_))
+                {
+                    stmts.push_str(&format!("  dirt_rc_retain({});\n", inner));
+                }
                 let tmp = fresh_var(counter, "res");
-                let rcty = c_type(exp, env, ns);
                 stmts.push_str(&format!("  {} {} = {{0}};\n", rcty, tmp));
                 if v == "Ok" {
-                    stmts.push_str(&format!("  {}.is_ok = 1;\n  {}.data.ok = {};\n", tmp, tmp, inner));
+                    stmts.push_str(&format!(
+                        "  {}.is_ok = 1;\n  {}.data.ok = {};\n",
+                        tmp, tmp, inner
+                    ));
                 } else {
-                    stmts.push_str(&format!("  {}.is_ok = 0;\n  {}.data.err = {};\n", tmp, tmp, inner));
+                    stmts.push_str(&format!(
+                        "  {}.is_ok = 0;\n  {}.data.err = {};\n",
+                        tmp, tmp, inner
+                    ));
                 }
                 return Ok(tmp);
             }
-            let q = env.resolve_name(ty, ns);
-            let id = c_ident(&q);
+            let id = c_ident(resolved_ty);
             let tmp = fresh_var(counter, "val");
             stmts.push_str(&format!("  {} {} = {{0}};\n", id, tmp));
             if let Some(vname) = variant {
                 stmts.push_str(&format!("  {}.tag = {}__{};\n", tmp, id, vname));
                 for (fname, fexpr) in fields {
-                    let fv = emit_expr_c(fexpr, None, env, ns, var_types, stmts, counter)?;
+                    let fv = emit_expr_c(fexpr, env, ns, c_env, ctx, stmts, counter)?;
+                    if ctx.rc_enabled
+                        && is_rc_heap_ty(&fexpr.ty)
+                        && matches!(fexpr.kind, CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. })
+                    {
+                        stmts.push_str(&format!("  dirt_rc_retain({});\n", fv));
+                    }
                     stmts.push_str(&format!("  {}.data.{}.{} = {};\n", tmp, vname, fname, fv));
                 }
             } else {
-                if env.errors.contains_key(&q) {
+                if env.errors.contains_key(resolved_ty) {
                     stmts.push_str(&format!("  {}._trace_node = {};\n", tmp, expr.node_id));
                 }
                 for (fname, fexpr) in fields {
-                    let fv = emit_expr_c(fexpr, None, env, ns, var_types, stmts, counter)?;
+                    let fv = emit_expr_c(fexpr, env, ns, c_env, ctx, stmts, counter)?;
+                    if ctx.rc_enabled
+                        && is_rc_heap_ty(&fexpr.ty)
+                        && matches!(fexpr.kind, CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. })
+                    {
+                        stmts.push_str(&format!("  dirt_rc_retain({});\n", fv));
+                    }
                     stmts.push_str(&format!("  {}.{} = {};\n", tmp, fname, fv));
                 }
             }
             Ok(tmp)
         }
-        ExprKind::FieldAccess { base, field } => {
-            let b = emit_expr_c(base, None, env, ns, var_types, stmts, counter)?;
+        CoreExprKind::FieldAccess { base, field } => {
+            let b = emit_expr_c(base, env, ns, c_env, ctx, stmts, counter)?;
             Ok(format!("{}.{}", b, field))
         }
-        ExprKind::Let { name, reusable, value, body } => {
-            let v = emit_expr_c(value, None, env, ns, var_types, stmts, counter)?;
-            stmts.push_str(&format!("  __auto_type {} = {};\n", name, v));
-            // P0 #5: Retain when aliasing an existing heap Var (or reusable let!) so Perceus never mutates shared values in place!
-            let vty_opt = infer_expr_type_c(value, var_types, env, ns);
-            if (*reusable || matches!(value.kind, ExprKind::Var(_)))
-                && matches!(vty_opt.as_ref(), Some(TypeExpr::Named { name: tn, .. }) if matches!(tn.as_str(), "Array" | "Map" | "Bytes"))
-            {
-                stmts.push_str(&format!("  dirt_rc_retain({});\n", name));
+        CoreExprKind::Let {
+            name,
+            reusable,
+            value,
+            body,
+        } => {
+            let v = emit_expr_c(value, env, ns, c_env, ctx, stmts, counter)?;
+            let c_name = if c_env.contains_key(name) || c_env.values().any(|cv| cv == name) {
+                fresh_var(counter, name)
+            } else {
+                name.clone()
+            };
+            let decl_ty = if is_unknown_ty(&value.ty) {
+                "__auto_type".to_string()
+            } else {
+                c_type(&value.ty, env, ns)
+            };
+            stmts.push_str(&format!("  {} {} = {};\n", decl_ty, c_name, v));
+
+            let heap_owned = ctx.rc_enabled && is_rc_heap_ty(&value.ty);
+            if heap_owned {
+                // If aliasing an existing Var or struct field, retain so this binding owns 1 refcount!
+                if matches!(
+                    value.kind,
+                    CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. }
+                ) {
+                    stmts.push_str(&format!("  dirt_rc_retain({});\n", c_name));
+                }
+                ctx.live_owned.push(c_name.clone());
+                if *reusable {
+                    ctx.reusable_c_vars.insert(c_name.clone());
+                }
             }
-            // P0 #1: Preserve concrete width/type of `let` bindings so `U8.wrap_add(1)` NEVER widens to U64!
-            let mut next_vars = var_types.clone();
-            if let Some(vty) = vty_opt {
-                next_vars.insert(name.clone(), vty);
+
+            let mut next_c_env = c_env.clone();
+            next_c_env.insert(name.clone(), c_name.clone());
+            let body_res = emit_expr_c(body, env, ns, &next_c_env, ctx, stmts, counter)?;
+
+            if heap_owned {
+                ctx.reusable_c_vars.remove(&c_name);
+                if ctx.is_live_owned(&c_name) {
+                    if body_res == c_name {
+                        // Returning `c_name` directly: transfer ownership out of this Let!
+                        ctx.take_owned(&c_name);
+                    } else {
+                        // Materialize body result BEFORE eagerly releasing `c_name`!
+                        let lr = fresh_var(counter, "let");
+                        let lr_ty = if is_unknown_ty(&body.ty) {
+                            "__auto_type".to_string()
+                        } else {
+                            c_type(&body.ty, env, ns)
+                        };
+                        stmts.push_str(&format!("  {} {} = {};\n", lr_ty, lr, body_res));
+                        ctx.take_owned(&c_name);
+                        stmts.push_str(&format!("  dirt_rc_release({});\n", c_name));
+                        return Ok(lr);
+                    }
+                }
             }
-            emit_expr_c(body, expected, env, ns, &next_vars, stmts, counter)
+            Ok(body_res)
         }
-        ExprKind::Match { scrutinee, arms } => {
-            // P0 #4: Materialize scrutinee ONCE into a temporary so effects never re-execute!
-            let scr_raw = emit_expr_c(scrutinee, None, env, ns, var_types, stmts, counter)?;
+        CoreExprKind::Match { scrutinee, arms } => {
+            // Materialize scrutinee ONCE into a temporary so effects never re-execute!
+            let scr_raw = emit_expr_c(scrutinee, env, ns, c_env, ctx, stmts, counter)?;
             let scr = fresh_var(counter, "scr");
-            stmts.push_str(&format!("  __auto_type {} = {};\n", scr, scr_raw));
+            let scr_ty = if is_unknown_ty(&scrutinee.ty) {
+                "__auto_type".to_string()
+            } else {
+                c_type(&scrutinee.ty, env, ns)
+            };
+            stmts.push_str(&format!("  {} {} = {};\n", scr_ty, scr, scr_raw));
+            let scr_temp_heap = ctx.rc_enabled
+                && is_rc_heap_ty(&scrutinee.ty)
+                && !matches!(
+                    scrutinee.kind,
+                    CoreExprKind::Var(_) | CoreExprKind::FieldAccess { .. }
+                );
+
             let out_var = fresh_var(counter, "m");
-            let out_ty = expected
-                .map(|t| c_type(t, env, ns))
-                .or_else(|| {
-                    arms.first()
-                        .and_then(|a| infer_expr_type_c(&a.body, var_types, env, ns))
-                        .map(|t| c_type(&t, env, ns))
-                })
-                .unwrap_or_else(|| "uint64_t".into());
+            let out_ty = if is_unknown_ty(&expr.ty) {
+                "uint64_t".to_string()
+            } else {
+                c_type(&expr.ty, env, ns)
+            };
             stmts.push_str(&format!("  {} {} = {{0}};\n", out_ty, out_var));
 
+            // Treat outer live_owned as borrowed inside arms so branches never conditionally double-free!
+            let outer_owned = std::mem::take(&mut ctx.live_owned);
             for (i, arm) in arms.iter().enumerate() {
                 let prefix = if i == 0 { "if" } else { "else if" };
-                let mut next_vars = var_types.clone();
+                let mut next_c_env = c_env.clone();
                 let mut arm_stmts = String::new();
                 match &arm.pat {
                     Pattern::Wildcard => {
@@ -1031,76 +1348,157 @@ fn emit_expr_c(
                         } else {
                             stmts.push_str("  else {\n");
                         }
-                        arm_stmts.push_str(&format!("    __auto_type {} = {};\n", v, scr));
+                        let cv = if c_env.contains_key(v) {
+                            fresh_var(counter, v)
+                        } else {
+                            v.clone()
+                        };
+                        arm_stmts.push_str(&format!("    {} {} = {};\n", scr_ty, cv, scr));
+                        next_c_env.insert(v.clone(), cv);
                     }
                     Pattern::LitBool(b) => {
-                        let cond = if *b { scr.clone() } else { format!("!({})", scr) };
+                        let cond = if *b {
+                            scr.clone()
+                        } else {
+                            format!("!({})", scr)
+                        };
                         stmts.push_str(&format!("  {} ({}) {{\n", prefix, cond));
                     }
                     Pattern::LitU64(n) => {
                         stmts.push_str(&format!("  {} ({} == {}ULL) {{\n", prefix, scr, n));
                     }
-                    Pattern::Ctor { ty, variant, fields } => {
+                    Pattern::Ctor {
+                        ty,
+                        variant,
+                        fields,
+                    } => {
                         let vname = variant.as_deref().unwrap_or("");
                         if ty == "Option" {
-                            let cond = if vname == "Some" { format!("{}.is_some", scr) } else { format!("!{}.is_some", scr) };
+                            let cond = if vname == "Some" {
+                                format!("{}.is_some", scr)
+                            } else {
+                                format!("!{}.is_some", scr)
+                            };
                             stmts.push_str(&format!("  {} ({}) {{\n", prefix, cond));
-                            if vname == "Some" && let Some((_, bind)) = fields.first() && bind != "_" {
-                                arm_stmts.push_str(&format!("    __auto_type {} = {}.val;\n", bind, scr));
+                            if vname == "Some"
+                                && let Some((_, bind)) = fields.first()
+                                && bind != "_"
+                            {
+                                let cv = if c_env.contains_key(bind) {
+                                    fresh_var(counter, bind)
+                                } else {
+                                    bind.clone()
+                                };
+                                arm_stmts.push_str(&format!(
+                                    "    __auto_type {} = {}.val;\n",
+                                    cv, scr
+                                ));
+                                next_c_env.insert(bind.clone(), cv);
                             }
                         } else if ty == "Result" {
-                            let cond = if vname == "Ok" { format!("{}.is_ok", scr) } else { format!("!{}.is_ok", scr) };
+                            let cond = if vname == "Ok" {
+                                format!("{}.is_ok", scr)
+                            } else {
+                                format!("!{}.is_ok", scr)
+                            };
                             stmts.push_str(&format!("  {} ({}) {{\n", prefix, cond));
-                            if let Some((_, bind)) = fields.first() && bind != "_" {
+                            if let Some((_, bind)) = fields.first()
+                                && bind != "_"
+                            {
+                                let cv = if c_env.contains_key(bind) {
+                                    fresh_var(counter, bind)
+                                } else {
+                                    bind.clone()
+                                };
                                 let acc = if vname == "Ok" { "ok" } else { "err" };
-                                arm_stmts.push_str(&format!("    __auto_type {} = {}.data.{};\n", bind, scr, acc));
+                                arm_stmts.push_str(&format!(
+                                    "    __auto_type {} = {}.data.{};\n",
+                                    cv, scr, acc
+                                ));
+                                next_c_env.insert(bind.clone(), cv);
                             }
                         } else {
                             let q = env.resolve_name(ty, ns);
                             let id = c_ident(&q);
-                            stmts.push_str(&format!("  {} ({}.tag == {}__{}) {{\n", prefix, scr, id, vname));
-                            if let Some(variants) = env.enums.get(&q)
-                                && let Some(vdef) = variants.iter().find(|v| v.name == vname)
-                            {
-                                for (fname, bind) in fields {
-                                    if let Some((_, fty)) = vdef.fields.iter().find(|(f, _)| f == fname)
-                                        && bind != "_"
-                                    {
-                                        arm_stmts.push_str(&format!(
-                                            "    {} {} = {}.data.{}.{};\n",
-                                            c_type(fty, env, ns),
-                                            bind,
-                                            scr,
-                                            vname,
-                                            fname
-                                        ));
-                                        next_vars.insert(bind.clone(), fty.clone());
-                                    }
+                            stmts.push_str(&format!(
+                                "  {} ({}.tag == {}__{}) {{\n",
+                                prefix, scr, id, vname
+                            ));
+                            for (fname, bind) in fields {
+                                if bind != "_"
+                                    && let Some((_, fty)) =
+                                        arm.bindings.iter().find(|(b, _)| b == bind)
+                                {
+                                    let cv = if c_env.contains_key(bind) {
+                                        fresh_var(counter, bind)
+                                    } else {
+                                        bind.clone()
+                                    };
+                                    arm_stmts.push_str(&format!(
+                                        "    {} {} = {}.data.{}.{};\n",
+                                        c_type(fty, env, ns),
+                                        cv,
+                                        scr,
+                                        vname,
+                                        fname
+                                    ));
+                                    next_c_env.insert(bind.clone(), cv);
                                 }
                             }
                         }
                     }
                 }
-                let arm_val = emit_expr_c(&arm.body, expected, env, ns, &next_vars, &mut arm_stmts, counter)?;
+                let arm_val = emit_expr_c(
+                    &arm.body,
+                    env,
+                    ns,
+                    &next_c_env,
+                    ctx,
+                    &mut arm_stmts,
+                    counter,
+                )?;
+                // If an arm returns a borrowed outer heap Var directly, retain so Match result owns 1 refcount!
+                if ctx.rc_enabled
+                    && is_rc_heap_ty(&expr.ty)
+                    && matches!(arm.body.kind, CoreExprKind::Var(_))
+                    && !ctx.take_owned(&arm_val)
+                {
+                    arm_stmts.push_str(&format!("    dirt_rc_retain({});\n", arm_val));
+                }
+                // Release any arm-local owned heap vars left alive
+                let rem_arm_owned = std::mem::take(&mut ctx.live_owned);
+                for v in rem_arm_owned.into_iter().rev() {
+                    if v != arm_val {
+                        arm_stmts.push_str(&format!("    dirt_rc_release({});\n", v));
+                    }
+                }
                 stmts.push_str(&arm_stmts);
                 stmts.push_str(&format!("    {} = {};\n  }}\n", out_var, arm_val));
             }
+            ctx.live_owned = outer_owned;
+            if scr_temp_heap {
+                stmts.push_str(&format!("  dirt_rc_release({});\n", scr));
+            }
             Ok(out_var)
         }
-        ExprKind::Rewrite { body, .. } => {
-            emit_expr_c(body, expected, env, ns, var_types, stmts, counter)
+        CoreExprKind::Rewrite { body, .. } => {
+            emit_expr_c(body, env, ns, c_env, ctx, stmts, counter)
         }
-        ExprKind::Provide { layer, body } => {
-            let lq = env.resolve_name(layer, ns);
-            let Some((eff_name, methods)) = env.layers.get(&lq) else {
-                return emit_expr_c(body, expected, env, ns, var_types, stmts, counter);
+        CoreExprKind::Provide {
+            resolved_layer,
+            resolved_effect,
+            body,
+        } => {
+            let Some((_, methods)) = env.layers.get(resolved_layer) else {
+                return emit_expr_c(body, env, ns, c_env, ctx, stmts, counter);
             };
-            let l_ns = lq.rsplit_once('.').map(|(p, _)| p);
-            let eq = env.resolve_name(eff_name, l_ns);
-            let eid = c_ident(&eq);
-            let lid = c_ident(&lq);
-            let leaf = lq.rsplit('.').next().unwrap_or(&lq);
-            let is_extern = env.extern_layers.contains(&lq);
+            let eid = c_ident(resolved_effect);
+            let lid = c_ident(resolved_layer);
+            let leaf = resolved_layer
+                .rsplit('.')
+                .next()
+                .unwrap_or(resolved_layer);
+            let is_extern = env.extern_layers.contains(resolved_layer);
             let mut saved = Vec::new();
             for m in methods {
                 let ptr = format!("eff__{}__{}", eid, m.name);
@@ -1121,25 +1519,46 @@ fn emit_expr_c(
                     format!("layer__{}__{}", lid, m.name)
                 };
                 stmts.push_str(&format!("  {} = {};\n", ptr, target_fn));
-                saved.push((ptr, sav));
+                saved.push((ptr.clone(), sav.clone()));
+                ctx.active_provides.push((ptr, sav));
             }
-            let res = emit_expr_c(body, expected, env, ns, var_types, stmts, counter)?;
+            let res = emit_expr_c(body, env, ns, c_env, ctx, stmts, counter)?;
             let pv = fresh_var(counter, "prov");
-            stmts.push_str(&format!("  __auto_type {} = {};\n", pv, res));
-            for (ptr, sav) in saved {
+            let pv_ty = if is_unknown_ty(&body.ty) {
+                "__auto_type".to_string()
+            } else {
+                c_type(&body.ty, env, ns)
+            };
+            stmts.push_str(&format!("  {} {} = {};\n", pv_ty, pv, res));
+            for (ptr, sav) in saved.into_iter().rev() {
+                ctx.active_provides.pop();
                 stmts.push_str(&format!("  {} = {};\n", ptr, sav));
             }
             Ok(pv)
         }
-        ExprKind::Try(inner) => {
-            // P0 #4: Materialize `?` operand ONCE so effects never execute twice!
-            let iv_raw = emit_expr_c(inner, None, env, ns, var_types, stmts, counter)?;
+        CoreExprKind::Try(inner) => {
+            // Materialize `?` operand ONCE; on Err, unwind ALL enclosing `provide` pointers LIFO
+            // and release ALL live owned locals before returning!
+            let iv_raw = emit_expr_c(inner, env, ns, c_env, ctx, stmts, counter)?;
             let iv = fresh_var(counter, "try");
             stmts.push_str(&format!("  __auto_type {} = {};\n", iv, iv_raw));
-            stmts.push_str(&format!("  if (!{}.is_ok) {{ return {}; }}\n", iv, iv));
+            stmts.push_str(&format!("  if (!{}.is_ok) {{\n", iv));
+            for (ptr, sav) in ctx.active_provides.iter().rev() {
+                stmts.push_str(&format!("    {} = {};\n", ptr, sav));
+            }
+            if ctx.rc_enabled {
+                for v in ctx.live_owned.iter().rev() {
+                    stmts.push_str(&format!("    dirt_rc_release({});\n", v));
+                }
+            }
+            stmts.push_str(&format!("    return {};\n  }}\n", iv));
             Ok(format!("{}.data.ok", iv))
         }
-        _ => Err(DirtError::new("CodegenUnsupported", "expression not yet supported in C codegen", None)),
+        _ => Err(DirtError::new(
+            "CodegenUnsupported",
+            "expression not yet supported in C codegen",
+            None,
+        )),
     }
 }
 
@@ -1175,9 +1594,9 @@ pub fn compile_c(c_source: &str, target: &str, out_path: &Path) -> Result<usize,
     }
     cmd.arg(&c_path).arg("-o").arg(out_path);
 
-    let output = cmd
-        .output()
-        .map_err(|e| DirtError::new("ToolMissing", format!("failed to run clang: {}", e), None))?;
+    let output = cmd.output().map_err(|e| {
+        DirtError::new("ToolMissing", format!("failed to run clang: {}", e), None)
+    })?;
     let _ = fs::remove_file(&c_path);
 
     if !output.status.success() {
@@ -1188,6 +1607,8 @@ pub fn compile_c(c_source: &str, target: &str, out_path: &Path) -> Result<usize,
         ));
     }
 
-    let bytes = fs::metadata(out_path).map(|m| m.len() as usize).unwrap_or(0);
+    let bytes = fs::metadata(out_path)
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
     Ok(bytes)
 }

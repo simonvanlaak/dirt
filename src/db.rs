@@ -19,7 +19,7 @@ use crate::prover::{ProofOutcome, prove_law, run_mutation_gate};
 use crate::schema::SCHEMA_SQL;
 use crate::validate::{DirtError, canonicalize_csv, reject_comments, validate_def_name};
 
-const CHECKER_VERSION: &str = "dirt-m3-z3-v5";
+const CHECKER_VERSION: &str = "dirt-coreir-z3-v6";
 
 pub struct DirtDb {
     path: PathBuf,

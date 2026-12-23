@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ast::{BinOp, Decl, Expr, ExprKind, Pattern};
+use crate::ast::{BinOp, Expr, Pattern};
 use crate::check::ModuleEnv;
+use crate::core_ir::{
+    CoreExpr, CoreExprKind, elaborate_expr, elaborate_fn, elaborate_layer_method,
+};
 use crate::validate::DirtError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,28 +257,28 @@ pub fn eval_fn_ctx(
         .fns
         .get(qual)
         .ok_or_else(|| DirtError::new("UnknownFn", format!("fn '{}' not found", qual), None))?;
-    let Decl::Fn { params, budget, body, .. } = fdecl else {
+    let Some(core_fn) = elaborate_fn(qual, fdecl, env) else {
         return Err(DirtError::new("TypeError", format!("'{}' is not a fn", qual), None));
     };
-    if params.len() != args.len() {
+    if core_fn.params.len() != args.len() {
         return Err(DirtError::new("ArityError", "argument count mismatch", None));
     }
     let ns = qual.rsplit_once('.').map(|(p, _)| p);
     let mut locals = HashMap::new();
-    for (p, v) in params.iter().zip(args.iter()) {
-        locals.insert(p.name.clone(), coerce_param_val(v.clone(), &p.ty));
+    for ((pname, pty, _), v) in core_fn.params.iter().zip(args.iter()) {
+        locals.insert(pname.clone(), coerce_param_val(v.clone(), pty));
     }
-    // P1 #10: Cumulative budget accounting — NEVER reset steps across nested calls!
+    // Cumulative budget accounting — NEVER reset steps across nested calls!
     let prev_budget = ctx.step_budget;
-    if let Some(b) = *budget {
+    if let Some(b) = core_fn.budget {
         let limit = ctx.steps.saturating_add(b);
         ctx.step_budget = Some(match prev_budget {
             Some(outer) => outer.min(limit),
             None => limit,
         });
     }
-    // P1 #11: Catch EarlyReturn from `?` at the function boundary!
-    let res = match eval_expr_inner(body, &locals, env, ns, qual, 0, ctx) {
+    // Catch EarlyReturn from `?` at the function boundary!
+    let res = match eval_expr_inner(&core_fn.body, &locals, env, ns, qual, 0, ctx) {
         Ok(v) => v,
         Err(EvalFlow::EarlyReturn(v)) => v,
         Err(EvalFlow::Error(e)) => {
@@ -289,7 +292,7 @@ pub fn eval_fn_ctx(
         ctx.trace.push(TraceStep {
             step,
             def_name: qual.to_string(),
-            node_id: body.node_id,
+            node_id: core_fn.body.node_id,
             result: res.display(),
         });
     }
@@ -317,7 +320,9 @@ pub fn eval_expr_ctx(
     depth: usize,
     ctx: &mut EvalCtx,
 ) -> Result<Value, DirtError> {
-    match eval_expr_inner(expr, locals, env, ns, cur_fn, depth, ctx) {
+    let var_types = HashMap::new();
+    let core = elaborate_expr(expr, None, &var_types, env, ns);
+    match eval_expr_inner(&core, locals, env, ns, cur_fn, depth, ctx) {
         Ok(v) => Ok(v),
         Err(EvalFlow::EarlyReturn(v)) => Ok(v),
         Err(EvalFlow::Error(e)) => Err(e),
@@ -325,7 +330,7 @@ pub fn eval_expr_ctx(
 }
 
 fn eval_expr_inner(
-    expr: &Expr,
+    expr: &CoreExpr,
     locals: &HashMap<String, Value>,
     env: &ModuleEnv,
     ns: Option<&str>,
@@ -347,31 +352,31 @@ fn eval_expr_inner(
         ).into());
     }
     match &expr.kind {
-        ExprKind::Var(v) => locals
+        CoreExprKind::Var(v) => locals
             .get(v)
             .cloned()
             .ok_or_else(|| DirtError::new("UnknownVar", format!("undefined var '{}'", v), None).into()),
-        ExprKind::LitBool(b) => Ok(Value::Bool(*b)),
-        ExprKind::LitU64(n) => Ok(Value::U64(*n)),
-        ExprKind::LitI64(n) => Ok(Value::I64(*n)),
-        ExprKind::LitStr(s) => Ok(Value::Str(s.clone())),
-        ExprKind::LitUnit | ExprKind::Refl => Ok(Value::Unit),
-        ExprKind::Provide { layer, body } => {
-            let lq = env.resolve_name(layer, ns);
-            let (eff_name, _) = env.layers.get(&lq).ok_or_else(|| {
-                DirtError::new("UnknownLayer", format!("unknown layer '{}'", layer), None)
-            })?;
-            let l_ns = lq.rsplit_once('.').map(|(p, _)| p);
-            let eff_q = env.resolve_name(eff_name, l_ns);
-            let prev = ctx.layers.insert(eff_q.clone(), lq);
+        CoreExprKind::LitBool(b) => Ok(Value::Bool(*b)),
+        CoreExprKind::LitU8(n) => Ok(Value::U8(*n)),
+        CoreExprKind::LitU32(n) => Ok(Value::U32(*n)),
+        CoreExprKind::LitU64(n) => Ok(Value::U64(*n)),
+        CoreExprKind::LitI64(n) => Ok(Value::I64(*n)),
+        CoreExprKind::LitF64(bits) => Ok(Value::U64(*bits)),
+        CoreExprKind::LitStr(s) => Ok(Value::Str(s.clone())),
+        CoreExprKind::LitUnit | CoreExprKind::Refl => Ok(Value::Unit),
+        CoreExprKind::Provide { resolved_layer, resolved_effect, body } => {
+            if !env.layers.contains_key(resolved_layer) {
+                return Err(DirtError::new("UnknownLayer", format!("unknown layer '{}'", resolved_layer), None).into());
+            }
+            let prev = ctx.layers.insert(resolved_effect.clone(), resolved_layer.clone());
             let res = eval_expr_inner(body, locals, env, ns, cur_fn, depth + 1, ctx);
             match prev {
-                Some(old) => { ctx.layers.insert(eff_q, old); }
-                None => { ctx.layers.remove(&eff_q); }
+                Some(old) => { ctx.layers.insert(resolved_effect.clone(), old); }
+                None => { ctx.layers.remove(resolved_effect); }
             }
             res
         }
-        ExprKind::Assert { cond, rest } => {
+        CoreExprKind::Assert { cond, rest } => {
             let cv = eval_expr_inner(cond, locals, env, ns, cur_fn, depth + 1, ctx)?;
             if *cv.unwrap_secret() != Value::Bool(true) {
                 return Err(DirtError::new(
@@ -382,7 +387,7 @@ fn eval_expr_inner(
             }
             eval_expr_inner(rest, locals, env, ns, cur_fn, depth + 1, ctx)
         }
-        ExprKind::BinOp { op, lhs, rhs } => {
+        CoreExprKind::BinOp { op, lhs, rhs } => {
             let l = eval_expr_inner(lhs, locals, env, ns, cur_fn, depth + 1, ctx)?;
             let r = eval_expr_inner(rhs, locals, env, ns, cur_fn, depth + 1, ctx)?;
             let tainted = l.is_secret() || r.is_secret();
@@ -402,7 +407,7 @@ fn eval_expr_inner(
             };
             Ok(if tainted { Value::Secret(Box::new(res)) } else { res })
         }
-        ExprKind::MethodCall { recv, method, args } => {
+        CoreExprKind::MethodCall { recv, method, args } => {
             let rv = eval_expr_inner(recv, locals, env, ns, cur_fn, depth + 1, ctx)?;
             if matches!(rv.unwrap_secret(), Value::Tape(_)) {
                 return match method.as_str() {
@@ -692,72 +697,67 @@ fn eval_expr_inner(
             };
             Ok(if tainted { Value::Secret(Box::new(res)) } else { res })
         }
-        ExprKind::Call { callee, args } => {
+        CoreExprKind::Call { resolved_callee, is_effect_op, args } => {
             let mut evaled = Vec::with_capacity(args.len());
             for a in args {
                 evaled.push(eval_expr_inner(a, locals, env, ns, cur_fn, depth + 1, ctx)?);
             }
-            // Check effect call `Eff.method(...)`
-            if let Some((eff_part, method_name)) = callee.rsplit_once('.') {
-                let eq = env.resolve_name(eff_part, ns);
-                if env.effects.contains_key(&eq) {
-                    let qual_op = format!("{}.{}", eq, method_name);
-                    let arg_strs: Vec<String> = evaled.iter().map(|v| v.display()).collect();
-                    // P1 #9: Strict replay validation — NEVER fall back to live provider on exhaustion!
-                    if let Some(ref mut replay_q) = ctx.replay_effects {
-                        let Some((rec_op, rec_args, rec_val)) = replay_q.pop_front() else {
-                            return Err(DirtError::new(
-                                "ReplayDiverged",
-                                format!("replay log exhausted before effect call '{}'", qual_op),
-                                None,
-                            ).into());
-                        };
-                        if rec_op != qual_op || rec_args != arg_strs {
-                            return Err(DirtError::new(
-                                "ReplayDiverged",
-                                format!(
-                                    "replay mismatch: expected {}({:?}), got {}({:?})",
-                                    rec_op, rec_args, qual_op, arg_strs
-                                ),
-                                None,
-                            ).into());
-                        }
-                        return Ok(Value::decode_replay(&rec_val)?);
+            if *is_effect_op
+                && let Some((eq, method_name)) = resolved_callee.rsplit_once('.')
+            {
+                let qual_op = resolved_callee.clone();
+                let arg_strs: Vec<String> = evaled.iter().map(|v| v.display()).collect();
+                if let Some(ref mut replay_q) = ctx.replay_effects {
+                    let Some((rec_op, rec_args, rec_val)) = replay_q.pop_front() else {
+                        return Err(DirtError::new(
+                            "ReplayDiverged",
+                            format!("replay log exhausted before effect call '{}'", qual_op),
+                            None,
+                        ).into());
+                    };
+                    if rec_op != qual_op || rec_args != arg_strs {
+                        return Err(DirtError::new(
+                            "ReplayDiverged",
+                            format!(
+                                "replay mismatch: expected {}({:?}), got {}({:?})",
+                                rec_op, rec_args, qual_op, arg_strs
+                            ),
+                            None,
+                        ).into());
                     }
-                    let lq = ctx.layers.get(&eq).cloned().ok_or_else(|| {
-                        DirtError::new("MissingProvider", format!("no layer provided for effect '{}'", eff_part), None)
-                    })?;
-                    // Stage 2.1: Fenced extern layer host dispatch!
-                    if env.extern_layers.contains(&lq) {
-                        let res = eval_extern_layer_op(&lq, method_name, &evaled)?;
-                        if evaled.iter().any(Value::is_secret) || res.is_secret() {
-                            ctx.recorded_effects.push((qual_op, arg_strs, "SECRET".into()));
-                        } else if let Ok(enc) = res.encode_replay() {
-                            ctx.recorded_effects.push((qual_op, arg_strs, enc));
-                        }
-                        return Ok(res);
-                    }
-                    let (_, methods) = env.layers.get(&lq).unwrap();
-                    let imp = methods.iter().find(|m| m.name == method_name).unwrap();
-                    let l_ns = lq.rsplit_once('.').map(|(p, _)| p);
-                    let mut mlocals = HashMap::new();
-                    for (p, v) in imp.params.iter().zip(evaled.iter()) {
-                        mlocals.insert(p.name.clone(), coerce_param_val(v.clone(), &p.ty));
-                    }
-                    let res = eval_expr_inner(&imp.body, &mlocals, env, l_ns, &format!("{}.{}", lq, method_name), depth + 1, ctx)?;
+                    return Ok(Value::decode_replay(&rec_val)?);
+                }
+                let lq = ctx.layers.get(eq).cloned().ok_or_else(|| {
+                    DirtError::new("MissingProvider", format!("no layer provided for effect '{}'", eq), None)
+                })?;
+                if env.extern_layers.contains(&lq) {
+                    let res = eval_extern_layer_op(&lq, method_name, &evaled)?;
                     if evaled.iter().any(Value::is_secret) || res.is_secret() {
-                        // Record marker so record_run refuses to persist secret values
                         ctx.recorded_effects.push((qual_op, arg_strs, "SECRET".into()));
                     } else if let Ok(enc) = res.encode_replay() {
                         ctx.recorded_effects.push((qual_op, arg_strs, enc));
                     }
                     return Ok(res);
                 }
+                let (_, methods) = env.layers.get(&lq).unwrap();
+                let imp = methods.iter().find(|m| m.name == method_name).unwrap();
+                let core_m = elaborate_layer_method(&lq, imp, env);
+                let l_ns = lq.rsplit_once('.').map(|(p, _)| p);
+                let mut mlocals = HashMap::new();
+                for ((pname, pty, _), v) in core_m.params.iter().zip(evaled.iter()) {
+                    mlocals.insert(pname.clone(), coerce_param_val(v.clone(), pty));
+                }
+                let res = eval_expr_inner(&core_m.body, &mlocals, env, l_ns, &format!("{}.{}", lq, method_name), depth + 1, ctx)?;
+                if evaled.iter().any(Value::is_secret) || res.is_secret() {
+                    ctx.recorded_effects.push((qual_op, arg_strs, "SECRET".into()));
+                } else if let Ok(enc) = res.encode_replay() {
+                    ctx.recorded_effects.push((qual_op, arg_strs, enc));
+                }
+                return Ok(res);
             }
-            let q = env.resolve_name(callee, ns);
-            eval_fn_ctx(&q, &evaled, env, ctx).map_err(EvalFlow::Error)
+            eval_fn_ctx(resolved_callee, &evaled, env, ctx).map_err(EvalFlow::Error)
         }
-        ExprKind::Ctor { ty, variant, fields } => {
+        CoreExprKind::Ctor { resolved_ty: ty, variant, fields } => {
             if ty == "Result" {
                 let v = variant.as_deref().unwrap_or("");
                 let inner = eval_expr_inner(&fields[0].1, locals, env, ns, cur_fn, depth + 1, ctx)?;
@@ -796,26 +796,24 @@ fn eval_expr_inner(
                     Ok(Value::Some(Box::new(inner)))
                 };
             }
-            let q = env.resolve_name(ty, ns);
-            let secret = env.secret_structs.contains(&q);
+            let secret = env.secret_structs.contains(ty);
             let mut map = BTreeMap::new();
             for (fname, fexpr) in fields {
                 map.insert(fname.clone(), eval_expr_inner(fexpr, locals, env, ns, cur_fn, depth + 1, ctx)?);
             }
             Ok(Value::Ctor {
-                ty: q,
+                ty: ty.clone(),
                 variant: variant.clone(),
                 fields: map,
                 secret,
             })
         }
-        ExprKind::FieldAccess { base, field } => {
+        CoreExprKind::FieldAccess { base, field } => {
             let bv = eval_expr_inner(base, locals, env, ns, cur_fn, depth + 1, ctx)?;
             let parent_secret = bv.is_secret();
             if let Value::Ctor { fields, .. } = bv.unwrap_secret()
                 && let Some(v) = fields.get(field)
             {
-                // P1 #8: Propagate @secret taint through field projections!
                 return if parent_secret && !v.is_secret() {
                     Ok(Value::Secret(Box::new(v.clone())))
                 } else {
@@ -824,13 +822,13 @@ fn eval_expr_inner(
             }
             Err(DirtError::new("EvalError", format!("missing field '.{}'", field), None).into())
         }
-        ExprKind::Let { name, value, body, .. } => {
+        CoreExprKind::Let { name, value, body, .. } => {
             let vv = eval_expr_inner(value, locals, env, ns, cur_fn, depth + 1, ctx)?;
             let mut next = locals.clone();
             next.insert(name.clone(), vv);
             eval_expr_inner(body, &next, env, ns, cur_fn, depth + 1, ctx)
         }
-        ExprKind::Match { scrutinee, arms } => {
+        CoreExprKind::Match { scrutinee, arms } => {
             let sv = eval_expr_inner(scrutinee, locals, env, ns, cur_fn, depth + 1, ctx)?;
             let tainted = sv.is_secret();
             for arm in arms {
@@ -849,8 +847,7 @@ fn eval_expr_inner(
             }
             Err(DirtError::new("EvalError", "non-exhaustive match at runtime", None).into())
         }
-        ExprKind::Try(inner) => {
-            // P1 #11: `?` short-circuits via EvalFlow::EarlyReturn to the enclosing fn boundary!
+        CoreExprKind::Try(inner) => {
             let iv = eval_expr_inner(inner, locals, env, ns, cur_fn, depth + 1, ctx)?;
             match iv {
                 Value::Ok(v) => Ok(*v),
@@ -861,12 +858,10 @@ fn eval_expr_inner(
                 _ => Err(DirtError::new("EvalError", "'?' on non-Result", None).into()),
             }
         }
-        ExprKind::Rewrite { body, .. } => {
-            // Proof witness is erased at runtime (Axiom A7)
+        CoreExprKind::Rewrite { body, .. } => {
             eval_expr_inner(body, locals, env, ns, cur_fn, depth + 1, ctx)
         }
-        ExprKind::Hole(h) => Err(DirtError::new("EvalError", format!("cannot evaluate ?{}", h), None).into()),
-        ExprKind::SelfRef => Err(DirtError::new("EvalError", "bare SelfRef", None).into()),
+        CoreExprKind::Hole(h) => Err(DirtError::new("EvalError", format!("cannot evaluate ?{}", h), None).into()),
     }
 }
 
@@ -986,6 +981,8 @@ fn match_pat(
         }
         (Pattern::LitBool(a), Value::Bool(b)) if a == b => Some(HashMap::new()),
         (Pattern::LitU64(a), Value::U64(b)) if a == b => Some(HashMap::new()),
+        (Pattern::LitU64(a), Value::U32(b)) if *a == (*b as u64) => Some(HashMap::new()),
+        (Pattern::LitU64(a), Value::U8(b)) if *a == (*b as u64) => Some(HashMap::new()),
         (Pattern::Ctor { ty, variant, fields }, Value::Ok(v)) if ty == "Result" && variant.as_deref() == Some("Ok") => {
             let mut m = HashMap::new();
             if let Some((_, bind)) = fields.first() && bind != "_" {
