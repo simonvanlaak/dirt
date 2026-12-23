@@ -5634,6 +5634,15 @@ fn mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqli
         let +src = extract_json_str(line, "src");
         let +msg = extract_json_str(line, "msg");
         db_tee_src_core(db, br, dname, src, msg)
+    } else if tname == "dirt_put" {
+        let +src = extract_json_str(line, "src");
+        let +msg = extract_json_str(line, "msg");
+        db_put_core(db, br, dname, src, msg)
+    } else if tname == "dirt_fill" {
+        let +hole = extract_json_str(line, "hole");
+        let +repl = extract_json_str(line, "expr");
+        let +msg = extract_json_str(line, "msg");
+        db_fill_core(db, br, dname, hole, repl, msg)
     } else if tname == "dirt_patch" {
         let +old_s = extract_json_str(line, "old_str");
         let +new_s = extract_json_str(line, "new_str");
@@ -6389,6 +6398,20 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             } else {
                 db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"))
             }
+        } else if cmd == "put" {
+            if argc < 6 {
+                let _p = Io.println("usage: dirt put [db] [branch] <def> <file|-> [--msg <why>]");
+                1
+            } else {
+                db_put_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), cli_flag_value(av, "--msg"))
+            }
+        } else if cmd == "fill" {
+            if argc < 7 {
+                let _p = Io.println("usage: dirt fill [db] [branch] <def> <hole> <expr> [--msg <why>]");
+                1
+            } else {
+                db_fill_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"))
+            }
         } else if cmd == "batch" {
             db_batch(av.get_str(2), av.get_str(3), cli_flag_value(av, "--msg"), cli_has_flag(av, "--dry-run"))
         } else if cmd == "grep" {
@@ -6722,7 +6745,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" {
         1
@@ -11116,6 +11139,54 @@ fn strip_comments(+src: String) -> CommentStripRes {
     }
 }
 
+fn db_put_core(+db: String, +branch: String, +name: String, +src: String, +msg: String) -> String needs { Fs, Process, Sqlite } {
+    let +res = db_tee_src_core(db, branch, name, src, msg);
+    if res.starts_with("stored:") == false {
+        res
+    } else {
+        let +stored_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +h = Sqlite.exec(db, "SELECT substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +bsrc = db_load_branch_src(db, branch);
+        let +cr = compile_dirt_source(bsrc);
+        let +vstat = if cr.err == "" { "ok" } else { db_explain_err(db, branch, cr.err) };
+        f"${res} (hash=${h})\nverify: ${vstat}\n---\n${stored_src}"
+    }
+}
+
+fn db_fill_core(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> String needs { Fs, Process, Sqlite } {
+    let +cur = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+    if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
+        f"error: DefNotFound (${branch}/${name})"
+    } else {
+        let +pat = if hole.starts_with("?") { hole } else { "?".concat(hole) };
+        if cur.contains(pat) == false {
+            f"error: HoleNotFound (${pat} in ${branch}/${name})"
+        } else {
+            let +next_src = cur.replace(pat, repl);
+            let +eff_msg = if msg != "" { msg } else { f"fill ${pat}" };
+            db_put_core(db, branch, name, next_src, eff_msg)
+        }
+    }
+}
+
+fn db_put_cli(+db: String, +branch: String, +name: String, +file_path: String, +msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
+    if src == "" {
+        let _e = Io.println(f"error: FileNotFound (${file_path})");
+        1
+    } else {
+        let +out = db_put_core(db, branch, name, src, msg);
+        let _p = Io.println(out);
+        if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") { 7 } else { 5 }
+    }
+}
+
+fn db_fill_cli(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +out = db_fill_core(db, branch, name, hole, repl, msg);
+    let _p = Io.println(out);
+    if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") { 7 } else { 5 }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -11777,5 +11848,22 @@ host_test selftest_comment_strip_and_hints() {
         .wrap_add(assert(bad_ref.err.contains("Perceus value semantics"), "&mut hint"))
         .wrap_add(assert(bad_lt.err.contains("lifetimes ('a)"), "lifetime hint"))
         .wrap_add(assert(bad_imp.err.contains("no import/export"), "import hint"))
+}
+
+host_test selftest_surgical_put_and_fill() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_put_fill.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let +r1 = db_put_core(db, "dev", "double_x", "// doubles x\nfn double_x(x: U64) -> U64 { ?body }", "");
+        let +r2 = db_fill_core(db, "dev", "double_x", "body", "x.wrap_mul(2)", "implement double");
+        let +r3 = db_fill_core(db, "dev", "double_x", "missing", "0", "");
+        assert(r1.starts_with("stored: dev/double_x"), "put stored")
+            .wrap_add(assert(r1.contains("warn(A2): dropped 1 comment"), "put stripped comment with warn"))
+            .wrap_add(assert(r1.contains("HoleGoal"), "put reports hole goal"))
+            .wrap_add(assert(r2.contains("verify: ok"), "fill verifies ok"))
+            .wrap_add(assert(r2.contains("x.wrap_mul(2)"), "fill echoes canonical src"))
+            .wrap_add(assert(r3.contains("HoleNotFound"), "missing hole fails cleanly"))
+    } } } }
 }
 
