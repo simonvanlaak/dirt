@@ -3592,7 +3592,7 @@ fn verify_laws_loop(
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
         let +lbl = law_labels.get_str(idx);
-        let +sh = content_hash("dirt-v2\n".concat(smt));
+        let +sh = z3_verdict_key(smt, probe_z3_version(), "500000");
         let +cached = if db_path != "" {
             Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
         } else {
@@ -5194,7 +5194,8 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
         let _e = Io.println("error: DbReadFailed");
         3
     } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
-        let +th = content_hash("dirt-test-v3\n".concat(full));
+        let +hfp = probe_host_fp(probe_target_triple(), probe_clang_version());
+        let +th = content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
         let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_test' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
             let _p = Io.println(f"test_cached: ${branch} (pass)");
@@ -6507,6 +6508,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
         } else if cmd == "promote" {
             let +db_arg = if argc >= 3 { av.get_str(2) } else { "" };
             cmd_promote(db_arg)
+        } else if cmd == "toolchain" {
+            if argc < 4 {
+                let _p = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+                1
+            } else {
+                db_toolchain_cli(av.get_str(3), av.get_str(2))
+            }
         } else if cmd == "budget" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt budget list | dirt budget set <ns|*> <metric> <val> | dirt budget rm <ns|*>");
@@ -6516,12 +6524,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             }
         } else if cmd == "check" {
             if argc < 4 {
-                let _p = Io.println("usage: dirt check [db] [branch] [--budgets] [--json]");
+                let _p = Io.println("usage: dirt check [db] [branch] [--budgets] [--json] [--strict]");
                 1
             } else if cli_has_flag(av, "--budgets") {
                 db_check_budgets(av.get_str(2), av.get_str(3), cli_has_flag(av, "--json"))
             } else {
-                db_check(av.get_str(2), av.get_str(3))
+                let +tcr = db_toolchain_check(av.get_str(2), cli_has_flag(av, "--strict"));
+                if tcr != 0 { tcr } else { db_check(av.get_str(2), av.get_str(3)) }
             }
         } else if cmd == "falsify" {
             if argc < 3 {
@@ -6697,7 +6706,7 @@ fn cli_cmd_class(+cmd: String) -> U64 {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" {
         1
-    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" {
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" {
         3
     } else if cmd == "test" || cmd == "falsify" {
         4
@@ -10524,6 +10533,112 @@ fn db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 needs { Sql
     }
 }
 
+fn first_out_line(+raw: String) -> String {
+    let +nl = find_sub_loop(raw.len().wrap_add(1), raw, "\n", 0);
+    let +body = if nl < raw.len() { raw.slice(nl.wrap_add(1), raw.len()) } else { "" };
+    let +nl2 = find_sub_loop(body.len().wrap_add(1), body, "\n", 0);
+    body.slice(0, nl2).trim()
+}
+
+fn probe_z3_version() -> String needs { Process } {
+    let +v = first_out_line(Process.run_bin_out("z3", "--version", "", "", "", ""));
+    if v == "" { "unknown" } else { v }
+}
+
+fn probe_clang_version() -> String needs { Process } {
+    let +v = first_out_line(Process.run_bin_out("clang", "--version", "", "", "", ""));
+    if v != "" { v } else {
+        let +g = first_out_line(Process.run_bin_out("cc", "--version", "", "", "", ""));
+        if g == "" { "unknown" } else { g }
+    }
+}
+
+fn probe_target_triple() -> String needs { Process } {
+    let +t = first_out_line(Process.run_bin_out("clang", "-dumpmachine", "", "", "", ""));
+    if t != "" { t } else {
+        let +u = first_out_line(Process.run_bin_out("uname", "-sm", "", "", "", ""));
+        if u == "" { "unknown" } else { u }
+    }
+}
+
+fn host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String) -> String {
+    content_hash(f"host-fp-v1\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}")
+}
+
+fn probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
+    let +lsq = first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
+    let +lpq = first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
+    host_fp_of(triple, clang_v, lsq, lpq)
+}
+
+fn z3_verdict_key(+smt: String, +z3_v: String, +rlimit: String) -> String {
+    content_hash(f"dirt-v3|z3=${z3_v}|rlimit=${rlimit}\n${smt}")
+}
+
+fn toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL)", "", "", "")
+}
+
+fn db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
+    let _t = toolchain_ensure_table(db);
+    let +z3v = probe_z3_version();
+    let +clv = probe_clang_version();
+    let +tri = probe_target_triple();
+    let +hfp = probe_host_fp(tri, clv);
+    let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
+    let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
+    let _p = Io.println(f"toolchain_pinned: z3='${z3v}' rlimit=500000 target='${tri}' host_fp=${hfp.slice(0, 12)}");
+    0
+}
+
+fn db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
+    let _t = toolchain_ensure_table(db);
+    let +pin_z3 = Sqlite.exec(db, "SELECT z3_version FROM toolchain WHERE id = 1", "", "", "");
+    let +z3v = probe_z3_version();
+    let +clv = probe_clang_version();
+    let +tri = probe_target_triple();
+    let +hfp = probe_host_fp(tri, clv);
+    if pin_z3 == "" || pin_z3 == "OK" || pin_z3.starts_with("ERROR") {
+        let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
+        let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
+        0
+    } else {
+        let +pin_fp = Sqlite.exec(db, "SELECT host_fp FROM toolchain WHERE id = 1", "", "", "");
+        let +z3_diff = pin_z3 != z3v;
+        let +fp_diff = pin_fp != "" && pin_fp != "OK" && pin_fp != hfp;
+        if z3_diff || fp_diff {
+            let +msg = f"toolchain_mismatch: pinned(z3='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(z3='${z3v}', fp=${hfp.slice(0, 12)})";
+            if strict {
+                let _e = Io.println(f"error: ToolchainMismatch (${msg})");
+                7
+            } else {
+                let _w = Io.println(f"warn: ${msg} (cache isolated)");
+                0
+            }
+        } else {
+            0
+        }
+    }
+}
+
+fn db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sqlite, Io } {
+    let _t = toolchain_ensure_table(db);
+    if sub == "pin" {
+        db_toolchain_pin(db)
+    } else if sub == "status" || sub == "" {
+        let +row = Sqlite.exec(db, "SELECT 'z3=' || z3_version || '  rlimit=' || z3_rlimit || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12) FROM toolchain WHERE id = 1", "", "", "");
+        let _p = if row == "OK" || row == "" {
+            Io.println("toolchain: (not pinned; run `dirt toolchain pin`)")
+        } else {
+            Io.println(f"toolchain: ${row}")
+        };
+        db_toolchain_check(db, false)
+    } else {
+        let _e = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+        1
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -11104,5 +11219,28 @@ host_test selftest_early_cutoff_interface_hash() {
         .wrap_add(assert(ih1 != iface_hash_of(f_cap), "capability shift changes iface_hash"))
         .wrap_add(assert(ih1 != iface_hash_of(f_ret), "return type shift changes iface_hash"))
         .wrap_add(assert(iface_hash_of(l_v1) != iface_hash_of(l_v2), "law change shifts iface_hash"))
+}
+
+host_test selftest_toolchain_contract() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_tc_test.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let +k1 = z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000");
+        let +k2 = z3_verdict_key("(check-sat)", "Z3 4.13.0", "500000");
+        let +fp1 = host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3.so.0.8.6", "libpq.so.5.16");
+        let +fp2 = host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3.so.0.9.0", "libpq.so.5.16");
+        let +rc_pin = db_toolchain_pin(db);
+        let +rc_ok = db_toolchain_check(db, true);
+        let _m = Sqlite.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
+        let +rc_strict = db_toolchain_check(db, true);
+        let +rc_warn = db_toolchain_check(db, false);
+        assert(k1 != k2, "z3 upgrade invalidates verdict key")
+            .wrap_add(assert(fp1 != fp2, "libsqlite3 upgrade invalidates host_fp"))
+            .wrap_add(assert_eq(rc_pin, 0, "toolchain pin"))
+            .wrap_add(assert_eq(rc_ok, 0, "strict check passes when matching"))
+            .wrap_add(assert_eq(rc_strict, 7, "strict check fails on mismatch"))
+            .wrap_add(assert_eq(rc_warn, 0, "non-strict check warns and isolates"))
+    } } } }
 }
 
