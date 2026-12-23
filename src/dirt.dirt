@@ -6441,13 +6441,18 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             if argc < 6 { let _p = Io.println("usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.>"); 1 } else if av.get_str(4).slice(av.get_str(4).len().sat_sub(1), av.get_str(4).len()) == "." && av.get_str(5).slice(av.get_str(5).len().sat_sub(1), av.get_str(5).len()) == "." { db_mv_prefix(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5)) } else { db_mv(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5)) }
         } else if cmd == "rm" {
             if argc < 5 { let _p = Io.println("usage: dirt rm <db> <branch> <def>"); 1 } else { db_rm(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        } else if cmd == "history" || cmd == "blame" {
+            if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        } else if cmd == "covers" {
+            if argc < 4 { let _p = Io.println("usage: dirt covers [db] <def>"); 1 } else { db_covers(av.get_str(2), av.get_str(3)) }
         } else if cmd == "diff" {
             if argc < 4 {
-                let _p = Io.println("usage: dirt diff <db> <branch1> [branch2=main]");
+                let _p = Io.println("usage: dirt diff [db] [branch1] [branch2=main] [--src]");
                 1
             } else {
-                let +b2 = if argc >= 5 { av.get_str(4) } else { "main" };
-                db_diff(av.get_str(2), av.get_str(3), b2)
+                let +a4 = if argc >= 5 { av.get_str(4) } else { "" };
+                let +b2 = if a4 == "" || a4.starts_with("--") { "main" } else { a4 };
+                if cli_has_flag(av, "--src") { db_diff_src(av.get_str(2), av.get_str(3), b2) } else { db_diff(av.get_str(2), av.get_str(3), b2) }
             }
         } else if cmd == "log" {
             if argc < 3 {
@@ -6556,9 +6561,12 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 let +seed = if argc >= 5 { av.get_str(4) } else { "42" };
                 if src == "" { let _e = Io.println("error: FileNotFound"); 1 } else { run_falsifier_src(src, seed) }
             } else if argc >= 4 {
+                let +only = cli_flag_value(av, "--only");
                 if argc >= 6 && av.get_str(4) == "--replay" {
                     let +src = db_load_branch_src(av.get_str(2), av.get_str(3));
                     if src.starts_with("ERROR") { let _e = Io.println("error: DbReadFailed"); 3 } else { run_falsifier_src(src, av.get_str(5)) }
+                } else if only != "" {
+                    db_test_only(av.get_str(2), av.get_str(3), only)
                 } else {
                     db_test_cached(av.get_str(2), av.get_str(3))
                 }
@@ -6683,9 +6691,9 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
-    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" {
+    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" {
         1
     } else if cmd == "branch" || cmd == "remote" || cmd == "budget" {
         3
@@ -10336,6 +10344,85 @@ fn eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
     0
 }
 
+fn db_diff_src_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+        let +s2 = if s2r == "OK" || s2r.starts_with("ERROR") { "" } else { s2r };
+        let _p = Io.println(line_diff(nm, s2, s1));
+        db_diff_src_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1))
+    }
+}
+
+fn db_diff_src(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
+    if raw.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if raw == "OK" || raw == "" {
+        0
+    } else {
+        let +ns = raw.split("\n");
+        db_diff_src_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0)
+    }
+}
+
+fn db_history(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let +rat = Sqlite.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
+    let +cur = Sqlite.exec(db, "SELECT kind || '  hash=' || substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    let _p0 = if cur != "OK" && cur != "" && cur.starts_with("ERROR") == false {
+        Io.println(f"def: ${branch}/${def_name}  (${cur})")
+    } else {
+        Io.println(f"def: ${branch}/${def_name}  (not present on ${branch})")
+    };
+    let _p1 = if rat != "OK" && rat != "" && rat.starts_with("ERROR") == false {
+        Io.println(f"why: ${rat}")
+    } else {
+        true
+    };
+    let +snaps = Sqlite.exec(db, "SELECT id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail FROM snapshots WHERE detail LIKE ?1 || '@%' OR detail LIKE '% ' || ?1 || ' %' ORDER BY id DESC LIMIT 20", def_name, "", "");
+    if snaps != "OK" && snaps != "" && snaps.starts_with("ERROR") == false {
+        let _p2 = Io.println(snaps);
+        0
+    } else {
+        let _p2 = Io.println("history: (no snapshots recorded)");
+        0
+    }
+}
+
+fn db_covers(+db: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
+    let +rows = Sqlite.exec(db, "SELECT DISTINCT test FROM test_cov WHERE def = ?1 ORDER BY test", def_name, "", "");
+    if rows.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if rows == "OK" || rows == "" {
+        let _p = Io.println(f"covers: (no recorded host_tests exercise ${def_name})");
+        0
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+
+fn db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +full = db_load_branch_src(db, branch);
+    if full.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+        if selfhost {
+            run_test_selfhost(full, f"|${only}")
+        } else {
+            run_test_src_env(full, "DIRT_HOST_TESTS", f"|${only}")
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -10882,6 +10969,21 @@ host_test selftest_fast_eval_slice() {
             .wrap_add(assert(sl.contains("fn helper("), "includes transitive helper"))
             .wrap_add(assert(sl.contains("fn unrelated(") == false, "excludes unrelated"))
             .wrap_add(assert_eq(rc, 0, "db_eval rc"))
+    } } } }
+}
+
+host_test selftest_review_tools() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_rev_tools.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _t1 = db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
+        let +r_diff = db_diff_src(db, "dev", "main");
+        let +r_hist = db_history(db, "dev", "foo");
+        let _cov = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
+        let _ins = Sqlite.exec(db, "INSERT OR REPLACE INTO test_cov(test, def, hash) VALUES ('test_foo', 'foo', 'h1')", "", "", "");
+        let +r_cov = db_covers(db, "foo");
+        assert_eq(r_diff, 0, "diff --src").wrap_add(assert_eq(r_hist, 0, "history")).wrap_add(assert_eq(r_cov, 0, "covers"))
     } } } }
 }
 
