@@ -21,6 +21,7 @@ effect Args {
 
 effect Io {
     fn println(msg: String) -> Bool;
+    fn read_line() -> String;
 }
 
 extern layer RealFs : Fs {
@@ -46,6 +47,7 @@ extern layer RealArgs : Args {
 
 extern layer RealIo : Io {
     fn println(msg: String) -> Bool;
+    fn read_line() -> String;
 }
 
 enum TypeTag {
@@ -1314,6 +1316,8 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_run_z3"
     } else if lname == "RealProcess" && mname == "run_bin_out" {
         "dirt_host_run_bin_out"
+    } else if lname == "RealProcess" && mname == "run_bin_stdin" {
+        "dirt_host_run_bin_stdin"
     } else if lname == "RealSqlite" && mname == "exec" {
         "dirt_host_sqlite_exec"
     } else if lname == "RealArgs" && mname == "arg" {
@@ -1322,6 +1326,8 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_arg_count"
     } else if lname == "RealIo" && mname == "println" {
         "dirt_host_println"
+    } else if lname == "RealIo" && mname == "read_line" {
+        "dirt_host_read_line"
     } else if lname == "RealClock" && mname == "now" {
         "dirt_host_clock_now"
     } else {
@@ -1947,6 +1953,9 @@ fn emit_expr(
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U64", st, "")
                     } else if mname == "escape_c" {
                         let +call = "dirt_str_escape_c(".concat(lhs_expr).concat(")");
+                        emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "json_escape" {
+                        let +call = "dirt_str_json_escape(".concat(lhs_expr).concat(")");
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
                     } else if mname == "to_str" {
                         let +call = "dirt_u64_to_str((uint64_t)(".concat(lhs_expr).concat("))");
@@ -2670,11 +2679,11 @@ fn emit_c_runtime() -> String {
     let +p9 = "static bool dirt_map_contains(DirtMap* m, const char* k) { if (!m) return false; for (uint64_t i = 0; i < m->len; i++) { if (dirt_str_eq(m->entries[i].key, k)) return true; } return false; }\nstatic uint64_t dirt_map_len(DirtMap* m) { return m ? m->len : 0; }\nstatic uint64_t dirt_map_get_u64(DirtMap* m, const char* k) { if (!m) return 0; for (uint64_t i = 0; i < m->len; i++) { if (dirt_str_eq(m->entries[i].key, k)) return m->entries[i].val; } return 0; }\nstatic const char* dirt_map_get_str(DirtMap* m, const char* k) { if (!m) return \"\"; for (uint64_t i = 0; i < m->len; i++) { if (dirt_str_eq(m->entries[i].key, k) && m->entries[i].val) return (const char*)(uintptr_t)m->entries[i].val; } return \"\"; }\n";
     let +p10 = "static DirtBytes* dirt_bytes_from_str(const char* s) { size_t l = s ? strlen(s) : 0; DirtBytes* b = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop); b->len = (uint64_t)l; b->data = (uint8_t*)malloc(l + 1); if (l) memcpy(b->data, s, l); b->data[l] = 0; return b; }\nstatic uint64_t dirt_bytes_len(DirtBytes* b) { return b ? b->len : 0; }\nstatic uint64_t dirt_str_len(const char* s) { return s ? (uint64_t)strlen(s) : 0; }\nstatic uint64_t dirt_str_byte_at(const char* s, uint64_t i) { if (!s) return 0; size_t l = strlen(s); return i < l ? (uint64_t)(unsigned char)s[i] : 0; }\n";
     let +p11 = "static const char* dirt_u64_to_str(uint64_t n) { char* buf = dirt_str_alloc(32); snprintf(buf, 32, \"%llu\", (unsigned long long)n); return buf; }\nstatic const char* dirt_str_concat(const char* a, const char* b) { size_t la = a ? strlen(a) : 0, lb = b ? strlen(b) : 0; char* r = dirt_str_alloc(la + lb + 1); if (la) memcpy(r, a, la); if (lb) memcpy(r + la, b, lb); r[la + lb] = '\\0'; return r; }\nstatic const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) { size_t l = s ? strlen(s) : 0; if (start > l) start = l; if (end > l) end = l; if (end < start) end = start; size_t n = (size_t)(end - start); char* r = dirt_str_alloc(n + 1); if (n) memcpy(r, s + start, n); r[n] = '\\0'; return r; }\n";
-    let +p12 = "static bool dirt_str_contains(const char* s, const char* sub) { return s && sub && strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && strncmp(s, pre, strlen(pre)) == 0; }\nstatic int g_dirt_argc = 0;\nstatic char** g_dirt_argv = NULL;\nstatic uint64_t dirt_host_arg_count(void) { return (uint64_t)g_dirt_argc; }\nstatic const char* dirt_host_arg(uint64_t idx) { return (idx < (uint64_t)g_dirt_argc && g_dirt_argv) ? g_dirt_argv[idx] : \"\"; }\nstatic bool dirt_host_println(const char* s) { printf(\"%s\\n\", s ? s : \"\"); return true; }\n";
+    let +p12 = "static bool dirt_str_contains(const char* s, const char* sub) { return s && sub && strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && strncmp(s, pre, strlen(pre)) == 0; }\nstatic const char* dirt_str_json_escape(const char* s) { if (!s) return \"\"; size_t l = strlen(s); char* r = dirt_str_alloc(l * 2 + 2); size_t j = 0; for (size_t i = 0; i < l; i++) { unsigned char c = (unsigned char)s[i]; if (c == '\"') { r[j++] = '\\\\'; r[j++] = '\"'; } else if (c == '\\\\') { r[j++] = '\\\\'; r[j++] = '\\\\'; } else if (c == '\\n') { r[j++] = '\\\\'; r[j++] = 'n'; } else if (c == '\\r') { r[j++] = '\\\\'; r[j++] = 'r'; } else if (c == '\\t') { r[j++] = '\\\\'; r[j++] = 't'; } else if (c >= 32) { r[j++] = (char)c; } } r[j] = '\\0'; return r; }\nstatic int g_dirt_argc = 0;\nstatic char** g_dirt_argv = NULL;\nstatic uint64_t dirt_host_arg_count(void) { return (uint64_t)g_dirt_argc; }\nstatic const char* dirt_host_arg(uint64_t idx) { return (idx < (uint64_t)g_dirt_argc && g_dirt_argv) ? g_dirt_argv[idx] : \"\"; }\nstatic bool dirt_host_println(const char* s) { printf(\"%s\\n\", s ? s : \"\"); fflush(stdout); return true; }\nstatic const char* dirt_host_read_line(void) { size_t cap = 4096, len = 0; char* buf = (char*)malloc(cap); if (!buf) abort(); int c = 0; while ((c = fgetc(stdin)) != EOF) { if (c == '\\n') break; if (len + 2 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); if (!buf) abort(); } buf[len++] = (char)c; } if (c == EOF && len == 0) { free(buf); return \"__EOF__\"; } while (len > 0 && buf[len - 1] == '\\r') len--; buf[len] = '\\0'; char* r = dirt_str_alloc(len + 1); memcpy(r, buf, len + 1); free(buf); return r; }\n";
     let +p13 = "static uint64_t dirt_host_clock_now(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL); }\nstatic const char* dirt_host_fs_read(const char* path) { FILE* f = fopen(path, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1); if (sz > 0) { size_t _rd = fread(buf, 1, (size_t)sz, f); (void)_rd; } buf[sz > 0 ? sz : 0] = '\\0'; fclose(f); return buf; }\n";
     let +p14 = "static bool dirt_host_fs_write(const char* path, const char* content) { FILE* f = fopen(path, \"wb\"); if (!f) return false; size_t len = strlen(content); bool ok = fwrite(content, 1, len, f) == len; fclose(f); return ok; }\nstatic int64_t dirt_host_compile_c(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O3\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_wasm(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"--target=wasm32\", \"-O3\", \"-Wno-parentheses-equality\", \"-nostdlib\", \"-Wl,--no-entry\", \"-Wl,--export-all\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\n";
     let +p15 = "static const char* dirt_host_run_z3(const char* smt_path) { if (!smt_path) return \"error\"; int pfd[2]; if (pipe(pfd) != 0) return \"error\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"error\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); close(pfd[0]); close(pfd[1]); execlp(\"z3\", \"z3\", \"-T:1\", smt_path, (char*)NULL); _exit(127); } close(pfd[1]); char buf[256]; size_t total = 0; ssize_t n = 0; while (total + 1 < sizeof(buf) && (n = read(pfd[0], buf + total, sizeof(buf) - 1 - total)) > 0) total += (size_t)n; close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); buf[total] = '\\0'; size_t ll = 0; while (ll < total && buf[ll] != '\\n' && buf[ll] != '\\r') ll++; char* r = dirt_str_alloc(ll + 1); if (ll) memcpy(r, buf, ll); r[ll] = '\\0'; return r; }\n";
-    let +p16 = "static const char* dirt_host_run_bin_out(const char* bin, const char* a1, const char* a2, const char* a3, const char* a4, const char* a5) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); char* argv[7]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; if (a3 && a3[0]) argv[k++] = (char*)a3; if (a4 && a4[0]) argv[k++] = (char*)a4; if (a5 && a5[0]) argv[k++] = (char*)a5; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\n";
+    let +p16 = "static const char* dirt_host_run_bin_out(const char* bin, const char* a1, const char* a2, const char* a3, const char* a4, const char* a5) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); char* argv[7]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; if (a3 && a3[0]) argv[k++] = (char*)a3; if (a4 && a4[0]) argv[k++] = (char*)a4; if (a5 && a5[0]) argv[k++] = (char*)a5; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\nstatic const char* dirt_host_run_bin_stdin(const char* bin, const char* a1, const char* a2, const char* inp) { if (!bin) return \"127\\n\"; int in_p[2], out_p[2]; if (pipe(in_p) != 0) return \"127\\n\"; if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return \"127\\n\"; } pid_t pid = fork(); if (pid < 0) { close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); return \"127\\n\"; } if (pid == 0) { dup2(in_p[0], STDIN_FILENO); dup2(out_p[1], STDOUT_FILENO); dup2(out_p[1], STDERR_FILENO); close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); char* argv[4]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(in_p[0]); close(out_p[1]); if (inp && inp[0]) { size_t il = strlen(inp); ssize_t _w = write(in_p[1], inp, il); (void)_w; } close(in_p[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(out_p[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(out_p[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\n";
     let +p17 = "static const char* dirt_host_sqlite_exec(const char* db_path, const char* sql, const char* p1, const char* p2, const char* p3) { if (!db_path || !sql) return \"ERROR\"; static void* sq_lib = NULL; if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so.0\", RTLD_LAZY); if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so\", RTLD_LAZY); if (!sq_lib) return \"ERROR\"; typedef int (*fn_open)(const char*, void**); typedef int (*fn_close)(void*); typedef int (*fn_prep)(void*, const char*, int, void**, const char**); typedef int (*fn_bcount)(void*); typedef int (*fn_btext)(void*, int, const char*, int, void(*)(void*)); typedef int (*fn_step)(void*); typedef int (*fn_ccount)(void*); typedef const unsigned char* (*fn_ctext)(void*, int); typedef int (*fn_fin)(void*); fn_open s_open = (fn_open)dlsym(sq_lib, \"sqlite3_open\"); fn_close s_close = (fn_close)dlsym(sq_lib, \"sqlite3_close\"); fn_prep s_prep = (fn_prep)dlsym(sq_lib, \"sqlite3_prepare_v2\"); fn_bcount s_bcount = (fn_bcount)dlsym(sq_lib, \"sqlite3_bind_parameter_count\"); fn_btext s_btext = (fn_btext)dlsym(sq_lib, \"sqlite3_bind_text\"); fn_step s_step = (fn_step)dlsym(sq_lib, \"sqlite3_step\"); fn_ccount s_ccount = (fn_ccount)dlsym(sq_lib, \"sqlite3_column_count\"); fn_ctext s_ctext = (fn_ctext)dlsym(sq_lib, \"sqlite3_column_text\"); fn_fin s_fin = (fn_fin)dlsym(sq_lib, \"sqlite3_finalize\"); if (!s_open || !s_close || !s_prep || !s_bcount || !s_btext || !s_step || !s_ccount || !s_ctext || !s_fin) return \"ERROR\"; void* db = NULL; if (s_open(db_path, &db) != 0) { if (db) s_close(db); return \"ERROR\"; } void* stmt = NULL; if (s_prep(db, sql, -1, &stmt, NULL) != 0) { s_close(db); return \"ERROR\"; } int bc = s_bcount(stmt); const char* ps[3] = { p1 ? p1 : \"\", p2 ? p2 : \"\", p3 ? p3 : \"\" }; for (int i = 1; i <= bc && i <= 3; i++) s_btext(stmt, i, ps[i - 1], -1, NULL); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; int rc = 0; int rows = 0; while ((rc = s_step(stmt)) == 100) { int cc = s_ccount(stmt); if (rows > 0) { if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } acc[len++] = '\\n'; } for (int c = 0; c < cc; c++) { const char* t = (const char*)s_ctext(stmt, c); if (!t) t = \"\"; size_t tl = strlen(t); while (len + tl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } if (c > 0) acc[len++] = '\\t'; memcpy(acc + len, t, tl); len += tl; } acc[len] = '\\0'; rows++; } s_fin(stmt); s_close(db); if (rc != 101) { free(acc); return \"ERROR\"; } if (rows == 0) { free(acc); return \"OK\"; } char* out = dirt_str_alloc(len + 1); memcpy(out, acc, len + 1); free(acc); return out; }\n\n";
     p1.concat(p2).concat(p3).concat(p4).concat(p5).concat(p6).concat(p7).concat(p8).concat(p9).concat(p10).concat(p11).concat(p12).concat(p13).concat(p14).concat(p15).concat(p16).concat(p17)
 }
@@ -3348,9 +3357,198 @@ fn db_mutate(+db: String, +branch: String, +fn_name: String) -> U64 needs { Fs, 
     }
 }
 
+fn skip_json_ws(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 || b == 9 || b == 13 || b == 10 {
+            skip_json_ws(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            idx
+        }
+    }
+}
+
+fn find_sub_loop(rem: U64, +s: String, +pat: String, idx: U64) -> U64 {
+    let +plen = pat.len();
+    let +slen = s.len();
+    if rem == 0 || idx.wrap_add(plen) > slen {
+        slen.wrap_add(1)
+    } else if s.slice(idx, idx.wrap_add(plen)) == pat {
+        idx
+    } else {
+        find_sub_loop(rem.sat_sub(1), s, pat, idx.wrap_add(1))
+    }
+}
+
+fn find_json_val_start(+line: String, +key: String) -> U64 {
+    let +pat = "\"".concat(key).concat("\"");
+    let +slen = line.len();
+    let +p0 = find_sub_loop(slen.wrap_add(1), line, pat, 0);
+    if p0 > slen {
+        slen.wrap_add(1)
+    } else {
+        let +p1 = skip_json_ws(slen.wrap_add(1), line, p0.wrap_add(pat.len()));
+        if line.byte_at(p1) != 58 {
+            slen.wrap_add(1)
+        } else {
+            skip_json_ws(slen.wrap_add(1), line, p1.wrap_add(1))
+        }
+    }
+}
+
+fn extract_json_id(+line: String) -> String {
+    let +slen = line.len();
+    let +v0 = find_json_val_start(line, "id");
+    if v0 >= slen {
+        ""
+    } else {
+        let +b = line.byte_at(v0);
+        if b == 34 {
+            let +end = scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+            if end == 0 { "" } else { line.slice(v0, end) }
+        } else if is_digit(b) || b == 45 {
+            let +p_dig = if b == 45 { v0.wrap_add(1) } else { v0 };
+            let +end = scan_int(slen.wrap_add(1), line, p_dig);
+            line.slice(v0, end)
+        } else {
+            ""
+        }
+    }
+}
+
+fn extract_json_str(+line: String, +key: String) -> String {
+    let +slen = line.len();
+    let +v0 = find_json_val_start(line, key);
+    if v0 >= slen || line.byte_at(v0) != 34 {
+        ""
+    } else {
+        let +end = scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+        if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
+    }
+}
+
+fn verify_laws_quiet_loop(
+    rem: U64,
+    idx: U64,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +tmp_prefix: String,
+    +db_path: String,
+    +branch: String,
+) -> U64 needs { Fs, Process, Sqlite } {
+    if rem == 0 || idx >= law_names.len() {
+        0
+    } else {
+        let +lname = law_names.get_str(idx);
+        let +smt = law_smts.get_str(idx);
+        let +sh = content_hash(smt);
+        let +cached = Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2 AND hash = ?3", branch, lname, sh);
+        if cached == "pass" {
+            verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
+        } else {
+            let +smt_path = tmp_prefix.concat("_").concat(idx.to_str()).concat(".smt2");
+            if Fs.write_file(smt_path, smt) == false {
+                3
+            } else {
+                let +res = Process.run_z3(smt_path);
+                if res == "unsat" {
+                    let _u = Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh);
+                    verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
+                } else {
+                    let _u = Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh);
+                    6
+                }
+            }
+        }
+    }
+}
+
+fn mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
+    let +tname = extract_json_str(line, "name");
+    let +br0 = extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    let +dname = extract_json_str(line, "def_name");
+    if tname == "dirt_ls" {
+        Sqlite.exec(db, "SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+    } else if tname == "dirt_cat" {
+        Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
+    } else if tname == "dirt_deps" {
+        Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
+    } else if tname == "dirt_callers" {
+        Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
+    } else if tname == "dirt_sql" {
+        let +q = extract_json_str(line, "query");
+        if (q.starts_with("SELECT ") || q.starts_with("select ") || q.starts_with("WITH ") || q.starts_with("with ")) && q.contains(";") == false {
+            Sqlite.exec(db, q, "", "", "")
+        } else {
+            "error: ReadOnlySql"
+        }
+    } else if tname == "dirt_check" {
+        let +src = db_load_branch_src(db, br);
+        if src.starts_with("ERROR") {
+            "error: DbReadFailed"
+        } else {
+            let +cr = compile_dirt_source(src);
+            if cr.err != "" {
+                "error: ".concat(cr.err)
+            } else {
+                let +vrc = verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db.concat(".mcpchk"), db, br);
+                if vrc == 0 { "check: ok" } else { "error: LawFalsified" }
+            }
+        }
+    } else {
+        "error: UnknownTool"
+    }
+}
+
+fn mcp_handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +id = extract_json_id(line);
+    if id == "" {
+        0
+    } else {
+        let +method = extract_json_str(line, "method");
+        let +resp = if method == "initialize" {
+            "{\"jsonrpc\":\"2.0\",\"id\":".concat(id).concat(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dirt\",\"version\":\"0.2.0\"}}}")
+        } else if method == "ping" {
+            "{\"jsonrpc\":\"2.0\",\"id\":".concat(id).concat(",\"result\":{}}")
+        } else if method == "tools/list" {
+            let +t1 = "{\"name\":\"dirt_ls\",\"description\":\"List defs on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t2 = "{\"name\":\"dirt_cat\",\"description\":\"Read source of one def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t3 = "{\"name\":\"dirt_deps\",\"description\":\"Transitive dependencies of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t4 = "{\"name\":\"dirt_callers\",\"description\":\"Transitive blast-radius callers of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t5 = "{\"name\":\"dirt_check\",\"description\":\"Type-check and Z3-verify a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t6 = "{\"name\":\"dirt_sql\",\"description\":\"Read-only SQL query over Dirt DB\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}";
+            "{\"jsonrpc\":\"2.0\",\"id\":".concat(id).concat(",\"result\":{\"tools\":[").concat(t1).concat(",").concat(t2).concat(",").concat(t3).concat(",").concat(t4).concat(",").concat(t5).concat(",").concat(t6).concat("]}}")
+        } else if method == "tools/call" {
+            let +out = mcp_tool_call(db, line);
+            "{\"jsonrpc\":\"2.0\",\"id\":".concat(id).concat(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"").concat(out.json_escape()).concat("\"}]}}")
+        } else {
+            "{\"jsonrpc\":\"2.0\",\"id\":".concat(id).concat(",\"error\":{\"code\":-32601,\"message\":\"method not found\"}}")
+        };
+        let _p = Io.println(resp);
+        0
+    }
+}
+
+fn mcp_loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else {
+            let _h = if line != "" { mcp_handle_line(db, line) } else { 0 };
+            mcp_loop(rem.sat_sub(1), db)
+        }
+    }
+}
+
 fn print_guide() -> U64 needs { Io } {
     let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, Z3 laws, static capabilities)");
-    let _2 = Io.println("cli: init|branch|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|check|mutate|merge|build|build-wasm|guide");
+    let _2 = Io.println("cli: init|branch|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|check|mutate|merge|build|build-wasm|mcp|guide");
     let _3 = Io.println("syntax: fn name(+x: T) -> R needs { Eff } { ... } | law f(x: T) -> { lhs == rhs }");
     let _4 = Io.println("rules: no // or /* comments | +x for reusable non-copy | sat_sub(k>=1) recursion | main protected");
     0
@@ -3435,6 +3633,8 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
             db_build(Args.arg(2), Args.arg(3), Args.arg(4))
         } else if cmd == "build-wasm" && argc >= 5 {
             db_build_wasm(Args.arg(2), Args.arg(3), Args.arg(4))
+        } else if cmd == "mcp" && argc >= 3 {
+            mcp_loop(1000000, Args.arg(2))
         } else {
             let +in_path = Args.arg(1);
             let +out_path = Args.arg(2);
