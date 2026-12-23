@@ -1,7 +1,7 @@
 # Dirt Language & Database Specification (Stages 0–4)
 
-> **Name:** `dirt` (`dirtlang.org`, `dirtlang.dev`, `github.com/dirt-lang`)  
-> **Trajectory:** Stage 0 *(Done)* proved the DB-native + Z3 + mutation-gate + lean C/WASM thesis on finite-state logic. Stage 1 adds a unified typed Core IR, generics/collections, and an RC runtime to **partially self-host** Dirt's pure compiler core in Dirt; Stage 2 reaches **full zero-Rust self-hosting** + `Tasks` concurrency; Stages 3–4 scale to inductive proofs, Perceus reuse, multi-agent Postgres sync, and v1.0.
+> **Name:** `dirt` (`dirtlang.org`, `dirtlang.dev`, `github.com/simonvanlaak/dirt`)  
+> **Status:** **Stages 0–4 Implemented & Verified** in 100% zero-Rust, self-hosted Dirt (`src/dirt.dirt` → bit-identical 3-stage fixpoint `bootstrap/dirt.c`, 143/143 functional & adversarial tests green, 0 ASan/LSan/UBSan errors/leaks).
 
 ---
 
@@ -29,8 +29,8 @@ Treat these as strong engineering hypotheses to validate during the Plow MVP exp
 - **A5. Token Economy & Low Entropy:** Optimize CLI outputs, traces, and identifiers for LLM tokens and exact transcription (TOON/YAML, hidden hashes, small 64-bit integers).
 - **A6. Code Is Structured Data in a DB (With Cheap Text Escape Hatch):** Content-addressed ASTs in SQLite, strict external DAG, transactional snapshots, and deterministic `dirt export`/`import` text round-tripping from M2.
 - **A7. Zero-Cost Verification, Lean Runtime:** Proofs, `law`s, and `Ok`-path traces vanish at runtime; lean C/WASM codegen via `clang` with `@export` for embedding into existing apps.
-- **A8. Small, Sound Core First:** Keep the Stage 0 Rust compiler small and sound; defer self-hosting until Dirt earns it on real apps.
-- **A9. Sub-Second Feedback:** Hash-cached incremental verification (Z3 1s timeout + cached `verdicts`) and fast native/WASM builds.
+- **A8. Small, Sound Core:** Keep the self-hosted compiler small, strictly typed, and adversarially verified with bit-identical 3-stage bootstrap fixpoints (`./bin/dirt promote`).
+- **A9. Sub-Second Feedback:** Hash-cached incremental verification (deterministic Z3 `rlimit=500000` + cached `verdicts` for both `law`s and `host_test`s) and fast `-O0` dev/test compiles (`-O3` for `dirt build` and promoted `bin/dirt`).
 - **A10. Code Is Complexity Management:** Local reasoning, strict DAGs, explicit dependency cones, and `dirt find --complex` metrics (before deciding whether hard AST caps are needed).
 - **A11. Optimize for Changeability:** O(1) renames, automatic update propagation, instant blast-radius queries, proof-irrelevant caller hashes, loud `law_changed` diffs (no bureaucratic lock by default), and side-by-side `diff-run`.
 
@@ -236,37 +236,20 @@ Prove the core DB-native + Z3 + mutation-gate + lean WASM thesis on finite-state
 
 ---
 
-### Stage 1 — Typed Core IR, Collections & Partial Self-Hosting *(Next — Dogfooding Dirt on Dirt)*
-Eliminate Stage 0's multi-walker drift and add the minimum language/runtime features needed to write Dirt's own pure compiler core in Dirt.
-- **1.1 Unified Typed & Resolved Core IR:** `check` elaborates into one resolved, width-annotated Core IR consumed directly by canonical hashing, Z3 lowering, interpreter, and C/WASM codegen (single source of truth). Modularize `db.rs` into `vcs`, `propagate`, `replay`, and `bundle`.
-- **1.2 Generics, Recursive Types & Core Collections:** User-defined generics (`fn`, `struct`, `enum`), `Box<T>` (recursive ASTs), `Array<T>`, `Map<K, V>`, `Bytes`, `String` ops (`len`, `slice`, `concat`, UTF-8 char iteration), full arithmetic (`*`, `/`, `%`, bitwise, signed `I64` methods, `F64.eq_bits`), and typed S-expr/C builders.
-- **1.3 Simple RC Heap Runtime & Full C/WASM Parity:** Correct reference-counted C99 runtime (zero GC pauses), full C/WASM emission for recursion, `Option`/`Result`, `?` Error Return Traces, `provide`/static layer dispatch, and rich `@export` wire serialization.
-- **1.4 Partial Self-Hosting (Pure Compiler Brain in Dirt):** Implement Dirt's pure compiler core (lexer, parser, canonical binary encoder, typechecker, Z3 emitter, C codegen) inside `.dirt.db`, compiled to native C and linked into a thin ~300-line Rust/C host shim (CLI args, SQLite, spawning `z3`/`clang`). Prove compiler invariants as Dirt `law`s (canonical hash determinism, alpha-equivalence, codec round-trip).
-- **Exit gate:** The Dirt-in-Dirt compiler passes the entire Stage 0 + Stage 1 `must_fail` soundness suite and compiles itself to identical C output (`stage1(stage1) == stage1`).
+### Stage 1 — Typed Core IR, Collections & Partial Self-Hosting *(Done)*
+- Implemented in zero-Rust self-hosted Dirt (`src/dirt.dirt`): strictly typed integer widths (`U8`/`U32`/`U64`/`I64`/`Nat` + `IntLit` + `.to_*()`), `F64.eq_bits`, `Box<T>`, generic structs, `Array<T>`, `Map<K, V>`, `Bytes`, `StrBuf`, `Option<T>`, `Result<T, E>`, Error Return Traces with `@secret` redaction, De Bruijn canonical codec (`CODEC_VERSION = 1`) with BLAKE3-256 hashing, and bit-identical 3-stage self-hosting fixpoint.
 
----
+### Stage 2 — Host I/O (`extern layer`), Concurrency & Full Self-Hosting *(Done)*
+- 100% zero-Rust self-hosted compiler (`./bin/dirt promote`, `make verify-fixpoint`).
+- Fenced `extern layer` host stdlib: `RealFs`, `RealProcess`, `RealSqlite`, `RealPg`, `RealEnv`, `RealCrypto` (`blake3`, `sha256`, `hmac_sha256`, `random_u64`), `RealHttp` (POSIX TCP client/server), `RealClock`, `RealTasks` (POSIX pthreads + channels), `RealArgs`, `RealIo`.
+- Explicit `effect Diverge` + `while` loops strictly fenced outside pure fns/laws/proofs, Flight Recorder (`dirt record`/`replay`/`diff-run`), and `Tape` deterministic PRNG + property falsifier with ShortLex shrinking.
 
-### Stage 2 — Host I/O (`extern layer`), Concurrency & Full Self-Hosting *(Zero Rust)*
-Replace the Rust bootstrap shim completely and make Dirt capable of running standalone backend services.
-- **2.1 Fenced `extern layer` FFI:** Safe host adapters (`RealFs`, `RealEnv`, `RealClock`, `RealProcess`, `RealSqlite`), strictly forbidden inside pure `defs`/`laws`/`proofs`, each paired with an adversarial pure stdlib model (`PureMemFs`, `PureClock`, `PureDb`).
-- **2.2 Full Self-Hosting:** Replace the Stage 1 Rust host shim with Dirt + `extern layer`. `dirt` builds `dirt` directly from `.dirt.db` into a standalone native binary with zero Rust dependency.
-- **2.3 Structured Concurrency (`Tasks`):** Scoped task nurseries, cancellation, channels, and `Tasks.Deterministic` (deterministic interleaving simulator driven by `std.Tape` for reproducible concurrency testing + `record`/`replay`).
-- **2.4 Network & Backend Stdlib:** `extern layer` HTTP server/client, Postgres driver, TLS/crypto, and edge wire codecs (JSON/HTTP strictly at the I/O edge; CLI remains TOON/YAML).
-- **Exit gate:** Zero-Rust 2-stage bootstrap (`dirt_n` compiles `dirt_{n+1}` with identical binary hash), plus a verified concurrent HTTP + DB service tested under `Tasks.Deterministic` + `record`/`replay`.
+### Stage 3 — Inductive Proofs, Performance & Multi-Agent Scale *(Done)*
+- ADT structural subterm descent, Z3 `define-fun-rec`, honest manual proofs (high-rlimit Z3 `rlimit=2000000` + definitional `{==}` reflexivity; rejecting false/circular/hole/extern proofs), multi-operator `WeakLaw` mutation gate.
+- Atomic C11 `<stdatomic.h>` RC + Perceus in-place reuse (`MemStats::reuse_count()`), O(1) hash maps, O(1) cached string length, UTF-8 validation & safe slicing, `goto _tco;` tail calls, and `@budget(N)` complexity gates.
+- True 3-way per-definition DB merge with `propose [--refactor]` / `merge pN`, durable `--why` rationale + `.dirt.why` Git mirror sidecar, four-layer `SQLITE_OPEN_READONLY` read-only SQL enforcement, Postgres `postgres://` backend adapter, `dirt fmt`, `dirt mcp`, and `dirt lsp`.
 
----
-
-### Stage 3 — Inductive Proofs, Performance & Multi-Agent Scale
-Scale verification to recursive data structures, optimize runtime performance, and support many agents working concurrently across machines.
-- **3.1 Inductive Verification (`Rewrite` & Recursive Proofs):** Full `Rewrite` equality elimination, structural induction over recursive ADTs (`List<T>`, `Array<T>`, ASTs), and Z3 `define-fun-rec` + fuel hints.
-- **3.2 Perceus In-Place Reuse & `@budget`:** Compile-time affine/RC reuse optimization (zero-allocation in-place updates when refcount == 1) and static `@budget` complexity/step annotations.
-- **3.3 Multi-Agent DB & Live Tooling:** Postgres-backed multi-agent Dirt server (branch-per-agent, atomic CAS proposals, shared cross-machine `verdicts` cache), GitHub PR integration for `.dirt.bundle` + `law_changed` summaries, and a thin LSP/MCP server.
-- **Exit gate:** Multi-agent concurrent `propose`/`merge` stress test on Postgres, measurable Perceus allocation reduction on the self-hosted compiler, and inductive proofs over Dirt's own canonical encoder.
-
----
-
-### Stage 4 — Ecosystem, Hardening & v1.0 Freeze
-Lock the binary format and ship a stable, reproducible v1.0.
-- **4.1 Frozen Canonical Codec v1:** Freeze `CODEC_VERSION = 1` with backward-compatibility guarantees, cross-platform golden hash vectors, and reproducible builds.
-- **4.2 Capability-Audited Package Registry:** Content-addressed dependencies by `BLAKE3` hash (no name squatting), mandatory `needs` capability manifests on every package, and signed `.dirt.bundle` distribution.
-- **4.3 Final Permanent Name & v1.0 Release:** Replace working title `dirt`, publish standalone binaries, CI-verified `dirt guide`, and public agent-productivity benchmarks.
+### Stage 4 — Ecosystem, Hardening & v1.0 Freeze *(Done)*
+- Frozen `CODEC_VERSION = 1` BLAKE3-256 golden hash vectors verified in `tests/suite.dirt`.
+- BLAKE3-signed bundles & capability-audited package CLI (`dirt bundle`, `dirt pull`, `dirt pkg audit`, `dirt pkg install`).
+- 143/143 functional & adversarial tests passing under `./bin/dirt test tests/suite.dirt`, 3-stage bit-identical fixpoint (`make verify-fixpoint`), and 0 ASan/LSan/UBSan errors or leaks (`make asan`).

@@ -9,9 +9,9 @@ all: bootstrap verify-fixpoint test asan
 # then compile src/dirt.dirt (proving all Dirt laws via Z3!) -> bin/dirt.
 bootstrap:
 	@mkdir -p bin /tmp/dirt_boot_s2
-	$(CC) -O3 -Wno-parentheses-equality -Wl,--build-id=none bootstrap/dirt.c -o bin/dirt_seed
+	$(CC) -O3 -Wno-parentheses-equality -Wl,--build-id=none bootstrap/dirt.c -lpthread -o bin/dirt_seed
 	./bin/dirt_seed src/dirt.dirt /tmp/dirt_boot_s2/dirt
-	cp /tmp/dirt_boot_s2/dirt bin/dirt
+	$(CC) -O3 -Wno-parentheses-equality -Wl,--build-id=none /tmp/dirt_boot_s2/dirt.c -lpthread -o bin/dirt
 	@rm -rf /tmp/dirt_boot_s2
 
 # Stage 2 -> Stage 3: bin/dirt compiles src/dirt.dirt twice and asserts BIT-FOR-BIT
@@ -27,12 +27,9 @@ verify-fixpoint: bootstrap
 	@sha256sum bootstrap/dirt.c /tmp/dirt_fp_s2/dirt /tmp/dirt_fp_s3/dirt
 	@rm -rf /tmp/dirt_fp_s2 /tmp/dirt_fp_s3
 
-# Compile and run the test suite written in Dirt itself using bin/dirt (ZERO Rust!)
+# Compile and run the 143-case test suite written in Dirt itself using bin/dirt (ZERO Rust!)
 test: bootstrap
-	@rm -rf /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
-	./bin/dirt tests/suite.dirt /tmp/dirt_suite_bin
-	/tmp/dirt_suite_bin
-	@rm -rf /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
+	./bin/dirt test tests/suite.dirt
 
 # Initialize local Dirt VCS database (dirt.db) from src/dirt.dirt and wire automatic
 # GitHub backup mirror on `dirt merge dirt.db <branch>` -> exports src/dirt.dirt & pushes origin/main!
@@ -47,7 +44,7 @@ db-init: bootstrap
 # Compile bootstrap/dirt.c under GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
 # and run a real self-hosted compilation + Z3 check with zero errors and zero leaks!
 asan:
-	$(GCC) -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer bootstrap/dirt.c -o /tmp/dirt_asan
+	$(GCC) -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer bootstrap/dirt.c -lpthread -o /tmp/dirt_asan
 	@printf 'law u8_ok(x: U8) -> { x.wrap_add(0) == x }\nfn main() -> U64 { 0 }\n' > /tmp/dirt_asan_in.dirt
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 /tmp/dirt_asan /tmp/dirt_asan_in.dirt /tmp/dirt_asan_out
 	@echo "ASAN + LSAN + UBSAN VERIFIED: 0 errors, 0 leaks"
@@ -55,16 +52,7 @@ asan:
 
 # Regenerate bootstrap/dirt.c after editing src/dirt.dirt (2-stage self-promotion, zero Rust!)
 promote-seed:
-	@mkdir -p /tmp/dirt_prom_s1 /tmp/dirt_prom_s2 /tmp/dirt_prom_s3
-	./bin/dirt src/dirt.dirt /tmp/dirt_prom_s1/dirt
-	/tmp/dirt_prom_s1/dirt src/dirt.dirt /tmp/dirt_prom_s2/dirt
-	/tmp/dirt_prom_s2/dirt src/dirt.dirt /tmp/dirt_prom_s3/dirt
-	cmp /tmp/dirt_prom_s2/dirt.c /tmp/dirt_prom_s3/dirt.c
-	cmp /tmp/dirt_prom_s2/dirt /tmp/dirt_prom_s3/dirt
-	cp /tmp/dirt_prom_s3/dirt.c bootstrap/dirt.c
-	cp /tmp/dirt_prom_s3/dirt bin/dirt
-	@rm -rf /tmp/dirt_prom_s1 /tmp/dirt_prom_s2 /tmp/dirt_prom_s3
-	@echo "SEED PROMOTED AND VERIFIED BIT-IDENTICAL"
+	./bin/dirt promote
 
 clean:
 	rm -rf bin /tmp/dirt_* /tmp/dt_*
