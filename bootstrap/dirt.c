@@ -18002,27 +18002,27 @@ static uint64_t fn_u__db_push_mirror(const char* db, const char* commit_msg) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_push_mirror"); } }
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type exp_path = fn_u__resolve_rel_to_db(db, eff__Sqlite__exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
-  uint64_t _if6 = {0};
+  uint64_t _if7 = {0};
   if (((dirt_str_eq(exp_path, "") || dirt_str_eq(exp_path, "OK")) || dirt_str_starts_with(exp_path, "ERROR"))) {
-    _if6 = 0ULL;
+    _if7 = 0ULL;
   } else {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type grem = eff__Sqlite__exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type gbr = eff__Sqlite__exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
   __auto_type src = fn_u__db_load_branch_src(db, "main");
-  uint64_t _if5 = {0};
+  uint64_t _if6 = {0};
   if (dirt_str_starts_with(src, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if5 = 3ULL;
+    _if6 = 3ULL;
   } else {
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  uint64_t _if4 = {0};
+  uint64_t _if5 = {0};
   if ((eff__Fs__write_file(exp_path, dirt_str_concat(src, "\n")) == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: IoFailed");
-    _if4 = 3ULL;
+    _if5 = 3ULL;
   } else {
   __auto_type _wy = fn_u__db_export_why(db, "main", exp_path);
   uint64_t _if1 = {0};
@@ -18033,35 +18033,44 @@ static uint64_t fn_u__db_push_mirror(const char* db, const char* commit_msg) {
   }
   __auto_type _pr = _if1;
   if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type rc0 = eff__Process__git_mirror(exp_path, commit_msg, grem, gbr);
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type rc0w = eff__Process__git_mirror(exp_path, commit_msg, grem, gbr);
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   int64_t _if2 = {0};
+  if (((rc0w == 0ULL) && dirt_str_starts_with(eff__Process__run_bin_out("test", "-f", (dirt_str_concat(dirt_str_concat("", (exp_path)), ".why")), "", "", ""), "0\n"))) {
+  if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if2 = eff__Process__git_mirror((dirt_str_concat(dirt_str_concat("", (exp_path)), ".why")), (dirt_str_concat(dirt_str_concat("", (commit_msg)), " (rationale)")), grem, gbr);
+  } else {
+    _if2 = rc0w;
+  }
+  __auto_type rc0 = _if2;
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  int64_t _if3 = {0};
   if (((rc0 == 0ULL) && dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", ""), "on"))) {
   if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if2 = eff__Process__git_mirror(fn_u__resolve_rel_to_db(db, "bootstrap/dirt.c"), (dirt_str_concat(dirt_str_concat("", (commit_msg)), " (seed)")), grem, gbr);
+    _if3 = eff__Process__git_mirror(fn_u__resolve_rel_to_db(db, "bootstrap/dirt.c"), (dirt_str_concat(dirt_str_concat("", (commit_msg)), " (seed)")), grem, gbr);
   } else {
-    _if2 = rc0;
+    _if3 = rc0;
   }
-  __auto_type rc = _if2;
-  uint64_t _if3 = {0};
+  __auto_type rc = _if3;
+  uint64_t _if4 = {0};
   if ((rc == 0ULL)) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _s = eff__Sqlite__exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (grem)), "/"), (gbr)), "")), "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("mirrored: ", (exp_path)), " -> "), (grem)), "/"), (gbr)), "")));
-    _if3 = 0ULL;
+    _if4 = 0ULL;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: GitPushFailed");
-    _if3 = 8ULL;
-  }
-    _if4 = _if3;
+    _if4 = 8ULL;
   }
     _if5 = _if4;
   }
     _if6 = _if5;
   }
-  return _if6;
+    _if7 = _if6;
+  }
+  return _if7;
 }
 
 static uint64_t fn_u__db_config(const char* db, const char* key, const char* val) {
