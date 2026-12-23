@@ -106,12 +106,26 @@ fn run_suite() -> U64 needs { Fs, Process, Io } {
     let +r_tcor = Process.run_bin_out("/tmp/dt_tco.bin", "", "", "", "", "");
     let +f31 = check_out("tco_exec_250k_o1_stack", r_tcor, "42\n", "");
 
+    let +res_src = "effect Clock { fn now() -> U64; }\nlayer OuterClock : Clock { fn now() -> U64 { 30 } }\nlayer InnerClock : Clock { fn now() -> U64 { 99 } }\nerror DbErr : Root { code: U64 }\nfn fail_inner() -> Result<U64, DbErr> needs { Clock } {\n    let +t = Clock.now();\n    if t == 99 { Result::Err(DbErr { code: 12 }) } else { Result::Ok(t) }\n}\nfn try_nested() -> Result<U64, DbErr> needs { Clock } {\n    provide { InnerClock } {\n        let +v = fail_inner()?;\n        Result::Ok(v)\n    }\n}\nfn main() -> U64 {\n    provide { OuterClock } {\n        let +r = try_nested();\n        let +after = Clock.now();\n        match r {\n            Result::Ok(v) => v,\n            Result::Err(e) => e.code.wrap_add(after),\n        }\n    }\n}\n";
+    let _wres = Fs.write_file("/tmp/dt_res.dirt", res_src);
+    let +f32 = check_out("result_error_try_provide_unwind_compile", Process.run_bin_out(dirt, "/tmp/dt_res.dirt", "/tmp/dt_res.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f33 = check_out("result_try_restores_outer_clock_exit_42", Process.run_bin_out("/tmp/dt_res.bin", "", "", "", "", ""), "42\n", "");
+
+    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
+    let _wopt = Fs.write_file("/tmp/dt_opt_enum.dirt", opt_enum_src);
+    let +f34 = check_out("option_and_payload_enum_compile", Process.run_bin_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f35 = check_out("option_and_payload_enum_exec_42", Process.run_bin_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
+
+    let +f36 = run_negative_case(dirt, "reject_dropped_result", "/tmp/dt_drop.dirt", "error E : Root { code: U64 }\nfn f() -> Result<U64, E> { Result::Ok(1) }\nfn main() -> U64 { let _x = f(); 0 }\n", "5\n", "DroppedResult");
+    let +f37 = run_negative_case(dirt, "reject_non_exhaustive_option", "/tmp/dt_opt_exh.dirt", "fn f() -> Option<U64> { Option::Some(1) }\nfn main() -> U64 { match f() { Option::Some(v) => v } }\n", "5\n", "NonExhaustiveMatch");
+
     let +sum1 = f0.wrap_add(f1).wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9);
     let +sum2 = f10.wrap_add(f11).wrap_add(f12).wrap_add(f13).wrap_add(f14).wrap_add(f15).wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19);
-    let +sum3 = f20.wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26).wrap_add(f27).wrap_add(f28).wrap_add(f29).wrap_add(f30).wrap_add(f31);
-    let +total_fail = sum1.wrap_add(sum2).wrap_add(sum3);
+    let +sum3 = f20.wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26).wrap_add(f27).wrap_add(f28).wrap_add(f29);
+    let +sum4 = f30.wrap_add(f31).wrap_add(f32).wrap_add(f33).wrap_add(f34).wrap_add(f35).wrap_add(f36).wrap_add(f37);
+    let +total_fail = sum1.wrap_add(sum2).wrap_add(sum3).wrap_add(sum4);
     if total_fail == 0 {
-        let _done = Io.println("ALL 32 ZERO-RUST SELF-HOSTED DIRT TESTS PASSED!");
+        let _done = Io.println("ALL 38 ZERO-RUST SELF-HOSTED DIRT TESTS PASSED!");
         0
     } else {
         let _bad = Io.println("FAILED_TESTS: ".concat(total_fail.to_str()));

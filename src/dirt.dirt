@@ -122,6 +122,26 @@ struct ExprRes {
     err: String,
 }
 
+struct EnumRes {
+    pos: U64,
+    tags_c: String,
+    union_c: String,
+    smt_ctors: String,
+    has_payload: Bool,
+    struct_fields: Map<String, String>,
+}
+
+struct PatRes {
+    pos: U64,
+    stmts: String,
+    vtypes: Map<String, String>,
+}
+
+struct GenTypesRes {
+    pre: String,
+    post: String,
+}
+
 struct CompileRes {
     c_code: String,
     wasm_code: String,
@@ -512,6 +532,78 @@ fn lex_source(+src: String) -> TokStream {
     lex_loop(lim, src, 0, 1, 1, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s())
 }
 
+fn mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc)
+        } else if is_ident_cont(b) {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat(s.slice(idx, idx.wrap_add(1))))
+        } else {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat("_"))
+        }
+    }
+}
+
+fn mangle_type_name(+bty: String) -> String {
+    mangle_type_loop(bty.len().wrap_add(1), bty, 0, "")
+}
+
+fn find_top_comma(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
+    if rem == 0 || idx >= s.len() {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 60 {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth.wrap_add(1))
+        } else if b == 62 {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth.sat_sub(1))
+        } else if b == 44 && depth == 0 {
+            idx
+        } else {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth)
+        }
+    }
+}
+
+fn opt_inner(+bty: String) -> String {
+    if bty.starts_with("Option<") && bty.len() > 8 {
+        bty.slice(7, bty.len().sat_sub(1))
+    } else {
+        "U64"
+    }
+}
+
+fn res_ok_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        inner.slice(0, ci)
+    } else {
+        "U64"
+    }
+}
+
+fn res_err_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+
+fn is_builtin_c_type(+bty: String) -> Bool {
+    is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Bytes" || bty == "Box" || bty.starts_with("Box<")
+}
+
 fn c_type_of(+bty: String) -> String {
     if bty == "Bool" {
         "bool"
@@ -535,6 +627,10 @@ fn c_type_of(+bty: String) -> String {
         "DirtBytes*"
     } else if bty == "Box" || bty.starts_with("Box<") {
         "void*"
+    } else if bty.starts_with("Option<") {
+        "Opt__".concat(mangle_type_name(opt_inner(bty)))
+    } else if bty.starts_with("Result<") {
+        "Res__".concat(mangle_type_name(res_ok_ty(bty))).concat("__").concat(mangle_type_name(res_err_ty(bty)))
     } else {
         bty
     }
@@ -731,16 +827,19 @@ fn collect_enum_variants(
     +ename: String,
     idx: U64,
     +c_acc: String,
+    +u_acc: String,
     +smt_acc: String,
-) -> ExprRes {
+    has_payload: Bool,
+    +sf: Map<String, String>,
+) -> EnumRes {
     if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
-        ExprRes {
+        EnumRes {
             pos: pos.wrap_add(1),
-            stmts: smt_acc,
-            expr: c_acc,
-            ty: "",
-            counter: idx,
-            err: "",
+            tags_c: c_acc,
+            union_c: u_acc,
+            smt_ctors: smt_acc,
+            has_payload: has_payload,
+            struct_fields: sf,
         }
     } else {
         let +vname = ts.texts.get_str(pos);
@@ -748,8 +847,89 @@ fn collect_enum_variants(
         let +ssep = if smt_acc == "" { "" } else { " " };
         let +sc = ssep.concat("(dt__").concat(ename).concat("__").concat(vname).concat(")");
         let +p1 = pos.wrap_add(1);
-        let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
-        collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), smt_acc.concat(sc))
+        if ts.kinds.get_u64(p1) == 6 {
+            let +pfx = ename.concat("::").concat(vname);
+            let +fr = collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf);
+            let +p_after_b = str_to_u64(fr.c_fwd);
+            let +p2 = if ts.kinds.get_u64(p_after_b) == 10 { p_after_b.wrap_add(1) } else { p_after_b };
+            let +umem = "    struct {\n".concat(fr.c_types).concat("    } ").concat(vname).concat(";\n");
+            collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc.concat(umem), smt_acc, true, fr.struct_fields)
+        } else {
+            let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
+            collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc, smt_acc.concat(sc), has_payload, sf)
+        }
+    }
+}
+
+fn collect_generic_typedefs_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +seen: Map<String, U64>,
+    +pre: String,
+    +post: String,
+) -> GenTypesRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        GenTypesRes { pre: pre, post: post }
+    } else {
+        let +txt = ts.texts.get_str(pos);
+        let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
+        if (txt == "Option" || txt == "Result") && k1 == 8 {
+            let +tr = parse_type_ref(ts, pos);
+            if seen.contains(tr.cty) {
+                collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post)
+            } else {
+                let +nseen = seen.insert(tr.cty, 1);
+                if txt == "Option" {
+                    let +inner = opt_inner(tr.bty);
+                    let +td = "typedef struct { bool is_some; ".concat(c_type_of(inner)).concat(" val; } ").concat(tr.cty).concat(";\n");
+                    if is_builtin_c_type(inner) {
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post)
+                    } else {
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td))
+                    }
+                } else {
+                    let +ok_t = res_ok_ty(tr.bty);
+                    let +err_t = res_err_ty(tr.bty);
+                    let +td = "typedef struct { bool is_ok; union { ".concat(c_type_of(ok_t)).concat(" ok; ").concat(c_type_of(err_t)).concat(" err; } data; } ").concat(tr.cty).concat(";\n");
+                    if is_builtin_c_type(ok_t) && is_builtin_c_type(err_t) {
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post)
+                    } else {
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td))
+                    }
+                }
+            }
+        } else {
+            collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post)
+        }
+    }
+}
+
+fn parse_pat_fields(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +pfx: String,
+    +scr_v: String,
+    +vname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    +stmts_acc: String,
+) -> PatRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        PatRes { pos: pos.wrap_add(1), stmts: stmts_acc, vtypes: vtypes }
+    } else {
+        let +fname = ts.texts.get_str(pos);
+        let +p1 = pos.wrap_add(1);
+        let +has_alias = ts.kinds.get_u64(p1) == 11;
+        let +bname = if has_alias { ts.texts.get_str(p1.wrap_add(1)) } else { fname };
+        let +p_after = if has_alias { p1.wrap_add(2) } else { p1 };
+        let +p_next = if ts.kinds.get_u64(p_after) == 10 { p_after.wrap_add(1) } else { p_after };
+        let +fty = syms.struct_fields.get_str(pfx.concat(".").concat(fname));
+        let +nvt0 = vtypes.insert(bname, fty);
+        let +nvt = if is_copy_type(fty) { nvt0.insert("$reuse:".concat(bname), "1") } else { nvt0 };
+        let +bind = "    __auto_type ".concat(bname).concat(" = ").concat(scr_v).concat(".data.").concat(vname).concat(".").concat(fname).concat(";\n");
+        parse_pat_fields(rem.sat_sub(1), ts, p_next, pfx, scr_v, vname, syms, nvt, stmts_acc.concat(bind))
     }
 }
 
@@ -885,11 +1065,17 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
             collect_decls_loop(rem.sat_sub(1), ts, p2, syms, nexp)
         } else if kw == "enum" {
             let +ename = ts.texts.get_str(pos.wrap_add(1));
-            let +er = collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "");
-            let +td = "typedef enum {\n".concat(er.expr).concat("} ").concat(ename).concat("__Tag;\ntypedef struct { ").concat(ename).concat("__Tag tag; } ").concat(ename).concat(";\n\n");
+            let +er = collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "", "", false, syms.struct_fields);
+            let +body_u = if er.has_payload {
+                " union { uint8_t _empty;\n".concat(er.union_c).concat("  } data; ")
+            } else {
+                " "
+            };
+            let +td = "typedef enum {\n".concat(er.tags_c).concat("} ").concat(ename).concat("__Tag;\ntypedef struct { ").concat(ename).concat("__Tag tag;").concat(body_u).concat("} ").concat(ename).concat(";\n\n");
             let +ssep = if syms.smt_sorts == "" { "" } else { " " };
-            let +nsorts = syms.smt_sorts.concat(ssep).concat("(").concat(ename).concat(" 0)");
-            let +nctors = syms.smt_ctors.concat(ssep).concat("(").concat(er.stmts).concat(")");
+            let +nsorts = if er.has_payload { syms.smt_sorts } else { syms.smt_sorts.concat(ssep).concat("(").concat(ename).concat(" 0)") };
+            let +nctors = if er.has_payload { syms.smt_ctors } else { syms.smt_ctors.concat(ssep).concat("(").concat(er.smt_ctors).concat(")") };
+            let +neset = if er.has_payload { syms.enum_set } else { syms.enum_set.insert(ename, 1) };
             let +nsyms = SymTables {
                 eff_ret: syms.eff_ret,
                 eff_methods: syms.eff_methods,
@@ -898,8 +1084,8 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                 fn_ret: syms.fn_ret,
                 fn_needs: syms.fn_needs,
                 fn_export: syms.fn_export,
-                struct_fields: syms.struct_fields,
-                enum_set: syms.enum_set.insert(ename, 1),
+                struct_fields: er.struct_fields,
+                enum_set: neset,
                 c_types: syms.c_types.concat(td),
                 c_effs: syms.c_effs,
                 c_fwd: syms.c_fwd,
@@ -910,6 +1096,32 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                 err: "",
             };
             collect_decls_loop(rem.sat_sub(1), ts, er.pos, nsyms, 0)
+        } else if kw == "error" {
+            let +ename = ts.texts.get_str(pos.wrap_add(1));
+            let +p_brace = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+            let +sr = collect_struct_fields(rem, ts, p_brace.wrap_add(1), ename, "", syms.struct_fields);
+            let +next_pos = str_to_u64(sr.c_fwd);
+            let +td = "typedef struct {\n  uint32_t _trace_node;\n".concat(sr.c_types).concat("} ").concat(ename).concat(";\n\n");
+            let +nsyms = SymTables {
+                eff_ret: syms.eff_ret,
+                eff_methods: syms.eff_methods,
+                layer_eff: syms.layer_eff,
+                layer_extern: syms.layer_extern,
+                fn_ret: syms.fn_ret,
+                fn_needs: syms.fn_needs,
+                fn_export: syms.fn_export,
+                struct_fields: sr.struct_fields,
+                enum_set: syms.enum_set,
+                c_types: syms.c_types.concat(td),
+                c_effs: syms.c_effs,
+                c_fwd: syms.c_fwd,
+                wasm_fwd: syms.wasm_fwd,
+                smt_sorts: syms.smt_sorts,
+                smt_ctors: syms.smt_ctors,
+                main_ret: syms.main_ret,
+                err: "",
+            };
+            collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
         } else if kw == "struct" {
             let +sname = ts.texts.get_str(pos.wrap_add(1));
             let +sr = collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", syms.struct_fields);
@@ -1568,6 +1780,9 @@ fn emit_expr(
             } else {
                 let +vty = vr.ty;
                 let +p_body = if ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
+                if vname.starts_with("_") && vty.starts_with("Result<") {
+                    ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: vr.counter, err: fmt_diag("DroppedResult", ts, p_name, "cannot discard Result '".concat(vty).concat("' with '_' binding"), "handle with match or propagate with '?'") }
+                } else {
                 let +uses = if is_reuse || is_copy_type(vty) {
                     0
                 } else {
@@ -1598,6 +1813,7 @@ fn emit_expr(
                         counter: br.counter,
                         err: br.err,
                     }
+                }
                 }
             }
         } else {
@@ -1786,6 +2002,29 @@ fn emit_expr(
                 let +fexpr = "(".concat(lhs_expr).concat(").").concat(mname);
                 emit_expr(fuel.sat_sub(1), 11, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "")
             }
+        } else if ts.kinds.get_u64(pos) == 28 {
+            let +cur_ret = vtypes.get_str("$cur_ret");
+            if lhs_ty.starts_with("Result<") == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, "'?' requires Result<T, E>, got '".concat(lhs_ty).concat("'"), "") }
+            } else if cur_ret.starts_with("Result<") == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, "'?' requires enclosing fn to return Result<..., E>, got '".concat(cur_ret).concat("'"), "") }
+            } else if res_err_ty(lhs_ty) != res_err_ty(cur_ret) {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, "'?' error type '".concat(res_err_ty(lhs_ty)).concat("' does not match fn error type '").concat(res_err_ty(cur_ret)).concat("'"), "") }
+            } else {
+                let +tv = "_try".concat(counter.to_str());
+                let +ev = "_terr".concat(counter.to_str());
+                let +unw = vtypes.get_str("$prov_unwind");
+                let +ok_ty = res_ok_ty(lhs_ty);
+                let +try_st = lhs_stmts
+                    .concat("  __auto_type ").concat(tv).concat(" = ").concat(lhs_expr).concat(";\n")
+                    .concat("  if (!").concat(tv).concat(".is_ok) {\n")
+                    .concat(unw)
+                    .concat("    ").concat(c_type_of(cur_ret)).concat(" ").concat(ev).concat(" = {0};\n")
+                    .concat("    ").concat(ev).concat(".is_ok = false;\n")
+                    .concat("    ").concat(ev).concat(".data.err = ").concat(tv).concat(".data.err;\n")
+                    .concat("    return ").concat(ev).concat(";\n  }\n");
+                emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".data.ok"), ok_ty, try_st, "")
+            }
         } else {
             ExprRes { pos: pos, stmts: lhs_stmts, expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
         }
@@ -1897,14 +2136,69 @@ fn emit_expr(
                 }
             } else {
                 let +vname = ts.texts.get_str(pos.wrap_add(2));
-                let +br = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
-                if br.err != "" {
-                    br
+                let +scr_ty = vtypes.get_str("$scr_ty");
+                if p_tok == "Option" && vname == "Some" && ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
+                    let +bname = ts.texts.get_str(pos.wrap_add(4));
+                    let +ity = opt_inner(scr_ty);
+                    let +avt0 = vtypes.insert(bname, ity);
+                    let +avt = if is_copy_type(ity) { avt0.insert("$reuse:".concat(bname), "1") } else { avt0 };
+                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(7), syms, avt, counter, "", "", "", "");
+                    if br.err != "" {
+                        br
+                    } else {
+                        let +arm = "  ".concat(pfx).concat(" (").concat(lhs_expr).concat(".is_some) {\n    __auto_type ").concat(bname).concat(" = ").concat(lhs_expr).concat(".val;\n").concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
+                        let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                        let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                        emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    }
+                } else if p_tok == "Option" && vname == "None" {
+                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+                    if br.err != "" {
+                        br
+                    } else {
+                        let +arm = "  ".concat(pfx).concat(" (!").concat(lhs_expr).concat(".is_some) {\n").concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
+                        let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                        let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                        emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    }
+                } else if p_tok == "Result" && (vname == "Ok" || vname == "Err") && ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
+                    let +bname = ts.texts.get_str(pos.wrap_add(4));
+                    let +is_ok_arm = vname == "Ok";
+                    let +ity = if is_ok_arm { res_ok_ty(scr_ty) } else { res_err_ty(scr_ty) };
+                    let +avt0 = vtypes.insert(bname, ity);
+                    let +avt = if is_copy_type(ity) { avt0.insert("$reuse:".concat(bname), "1") } else { avt0 };
+                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(7), syms, avt, counter, "", "", "", "");
+                    if br.err != "" {
+                        br
+                    } else {
+                        let +cond = if is_ok_arm { lhs_expr.concat(".is_ok") } else { "!".concat(lhs_expr).concat(".is_ok") };
+                        let +fld = if is_ok_arm { ".data.ok" } else { ".data.err" };
+                        let +arm = "  ".concat(pfx).concat(" (").concat(cond).concat(") {\n    __auto_type ").concat(bname).concat(" = ").concat(lhs_expr).concat(fld).concat(";\n").concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
+                        let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                        let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                        emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    }
+                } else if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
+                    let +pr = parse_pat_fields(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(4), p_tok.concat("::").concat(vname), lhs_expr, vname, syms, vtypes, "");
+                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, pr.pos.wrap_add(1), syms, pr.vtypes, counter, "", "", "", "");
+                    if br.err != "" {
+                        br
+                    } else {
+                        let +arm = "  ".concat(pfx).concat(" (").concat(lhs_expr).concat(".tag == ").concat(p_tok).concat("__").concat(vname).concat(") {\n").concat(pr.stmts).concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
+                        let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                        let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                        emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    }
                 } else {
-                    let +arm = "  ".concat(pfx).concat(" (").concat(lhs_expr).concat(".tag == ").concat(p_tok).concat("__").concat(vname).concat(") {\n").concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
-                    let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
-                    let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+                    if br.err != "" {
+                        br
+                    } else {
+                        let +arm = "  ".concat(pfx).concat(" (").concat(lhs_expr).concat(".tag == ").concat(p_tok).concat("__").concat(vname).concat(") {\n").concat(br.stmts).concat("    ").concat(aux_s).concat(" = ").concat(br.expr).concat(";\n  }\n");
+                        let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                        let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                        emit_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, br.counter, lhs_expr, rty, lhs_stmts.concat(arm), aux_s)
+                    }
                 }
             }
         }
@@ -1981,11 +2275,16 @@ fn emit_expr(
             } else {
                 let +scr_v = "_scr".concat(sr.counter.to_str());
                 let +out_v = "_m".concat(sr.counter.wrap_add(1).to_str());
-                let +ar = emit_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, vtypes, sr.counter.wrap_add(2), scr_v, "", "", out_v);
+                let +mvt = vtypes.insert("$scr_ty", sr.ty);
+                let +ar = emit_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, mvt, sr.counter.wrap_add(2), scr_v, "", "", out_v);
                 if ar.err != "" {
                     ar
                 } else if (is_int_type(sr.ty) || sr.ty == "String") && ar.stmts.contains("else {") == false {
                     ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on '".concat(sr.ty).concat("' requires wildcard '_' arm"), "add '_ => ...'") }
+                } else if sr.ty.starts_with("Option<") && ar.stmts.contains("else {") == false && (ar.stmts.contains("(".concat(scr_v).concat(".is_some)")) == false || ar.stmts.contains("(!".concat(scr_v).concat(".is_some)")) == false) {
+                    ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on Option must cover Some and None", "add Option::Some(...) and Option::None") }
+                } else if sr.ty.starts_with("Result<") && ar.stmts.contains("else {") == false && (ar.stmts.contains("(".concat(scr_v).concat(".is_ok)")) == false || ar.stmts.contains("(!".concat(scr_v).concat(".is_ok)")) == false) {
+                    ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on Result must cover Ok and Err", "add Result::Ok(...) and Result::Err(...)") }
                 } else {
                     let +cty = c_type_of(ar.ty);
                     let +code = sr.stmts
@@ -2004,7 +2303,8 @@ fn emit_expr(
             if pr.err != "" {
                 pr
             } else {
-                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0");
+                let +prev_unw = vtypes.get_str("$prov_unwind");
+                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
                 let +br = emit_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, pr.counter, "", "", "", "");
                 if br.err != "" {
                     br
@@ -2030,6 +2330,55 @@ fn emit_expr(
                 } else if txt == "Bytes" && vname == "from_str" {
                     let +ar = emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
                     ExprRes { pos: ar.pos, stmts: ar.stmts, expr: "dirt_bytes_from_str(".concat(ar.expr).concat(")"), ty: "Bytes", counter: ar.counter, err: ar.err }
+                } else if txt == "Option" && vname == "Some" {
+                    let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+                    if ar.err != "" {
+                        ar
+                    } else {
+                        let +cur_ret = vtypes.get_str("$cur_ret");
+                        let +oty = if cur_ret.starts_with("Option<") && types_compat(ar.ty, opt_inner(cur_ret)) { cur_ret } else { "Option<".concat(ar.ty).concat(">") };
+                        let +ov = "_opt".concat(ar.counter.to_str());
+                        let +st = ar.stmts.concat("  ").concat(c_type_of(oty)).concat(" ").concat(ov).concat(" = {0}; ").concat(ov).concat(".is_some = true; ").concat(ov).concat(".val = ").concat(ar.expr).concat(";\n");
+                        ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: ov, ty: oty, counter: ar.counter.wrap_add(1), err: "" }
+                    }
+                } else if txt == "Option" && vname == "None" {
+                    let +cur_ret = vtypes.get_str("$cur_ret");
+                    if cur_ret.starts_with("Option<") == false {
+                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, "Option::None requires Option<T> return context", "") }
+                    } else {
+                        let +ov = "_opt".concat(counter.to_str());
+                        let +st = "  ".concat(c_type_of(cur_ret)).concat(" ").concat(ov).concat(" = {0}; ").concat(ov).concat(".is_some = false;\n");
+                        ExprRes { pos: pos.wrap_add(3), stmts: st, expr: ov, ty: cur_ret, counter: counter.wrap_add(1), err: "" }
+                    }
+                } else if txt == "Result" && (vname == "Ok" || vname == "Err") {
+                    let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+                    if ar.err != "" {
+                        ar
+                    } else {
+                        let +cur_ret = vtypes.get_str("$cur_ret");
+                        let +is_ok_c = vname == "Ok";
+                        let +exp_ty = if is_ok_c { res_ok_ty(cur_ret) } else { res_err_ty(cur_ret) };
+                        if cur_ret.starts_with("Result<") == false {
+                            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "Result::".concat(vname).concat(" requires Result<T, E> return context"), "") }
+                        } else if types_compat(ar.ty, exp_ty) == false {
+                            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "Result::".concat(vname).concat(" got '").concat(ar.ty).concat("', expected '").concat(exp_ty).concat("'"), "") }
+                        } else {
+                            let +rv = "_res".concat(ar.counter.to_str());
+                            let +flg = if is_ok_c { "true" } else { "false" };
+                            let +fld = if is_ok_c { ".data.ok" } else { ".data.err" };
+                            let +st = ar.stmts.concat("  ").concat(c_type_of(cur_ret)).concat(" ").concat(rv).concat(" = {0}; ").concat(rv).concat(".is_ok = ").concat(flg).concat("; ").concat(rv).concat(fld).concat(" = ").concat(ar.expr).concat(";\n");
+                            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: rv, ty: cur_ret, counter: ar.counter.wrap_add(1), err: "" }
+                        }
+                    }
+                } else if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
+                    let +ev = "_ev".concat(counter.to_str());
+                    let +fr = emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(4), syms, vtypes, counter.wrap_add(1), "", "", "", ev.concat(".data.").concat(vname));
+                    if fr.err != "" {
+                        fr
+                    } else {
+                        let +st = fr.stmts.concat("  ").concat(txt).concat(" ").concat(ev).concat(" = {0}; ").concat(ev).concat(".tag = ").concat(txt).concat("__").concat(vname).concat(";\n").concat(fr.expr);
+                        ExprRes { pos: fr.pos, stmts: st, expr: ev, ty: txt, counter: fr.counter, err: "" }
+                    }
                 } else {
                     let +ev = "_ev".concat(counter.to_str());
                     let +st = "  ".concat(txt).concat(" ").concat(ev).concat(" = {0}; ").concat(ev).concat(".tag = ").concat(txt).concat("__").concat(vname).concat(";\n");
@@ -2178,6 +2527,10 @@ fn emit_fns_loop(
         } else if kw == "enum" || kw == "struct" || kw == "effect" {
             let +next_pos = skip_braced(rem, ts, pos.wrap_add(3), 1);
             emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts)
+        } else if kw == "error" {
+            let +p_brace = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+            let +next_pos = skip_braced(rem, ts, p_brace.wrap_add(1), 1);
+            emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts)
         } else if kw == "extern" {
             let +next_pos = skip_braced(rem, ts, pos.wrap_add(6), 1);
             emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts)
@@ -2279,7 +2632,7 @@ fn emit_c_runtime() -> String {
     let +p10 = "static DirtBytes* dirt_bytes_from_str(const char* s) { size_t l = s ? strlen(s) : 0; DirtBytes* b = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop); b->len = (uint64_t)l; b->data = (uint8_t*)malloc(l + 1); if (l) memcpy(b->data, s, l); b->data[l] = 0; return b; }\nstatic uint64_t dirt_bytes_len(DirtBytes* b) { return b ? b->len : 0; }\nstatic uint64_t dirt_str_len(const char* s) { return s ? (uint64_t)strlen(s) : 0; }\nstatic uint64_t dirt_str_byte_at(const char* s, uint64_t i) { if (!s) return 0; size_t l = strlen(s); return i < l ? (uint64_t)(unsigned char)s[i] : 0; }\n";
     let +p11 = "static const char* dirt_u64_to_str(uint64_t n) { char* buf = dirt_str_alloc(32); snprintf(buf, 32, \"%llu\", (unsigned long long)n); return buf; }\nstatic const char* dirt_str_concat(const char* a, const char* b) { size_t la = a ? strlen(a) : 0, lb = b ? strlen(b) : 0; char* r = dirt_str_alloc(la + lb + 1); if (la) memcpy(r, a, la); if (lb) memcpy(r + la, b, lb); r[la + lb] = '\\0'; return r; }\nstatic const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) { size_t l = s ? strlen(s) : 0; if (start > l) start = l; if (end > l) end = l; if (end < start) end = start; size_t n = (size_t)(end - start); char* r = dirt_str_alloc(n + 1); if (n) memcpy(r, s + start, n); r[n] = '\\0'; return r; }\n";
     let +p12 = "static bool dirt_str_contains(const char* s, const char* sub) { return s && sub && strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && strncmp(s, pre, strlen(pre)) == 0; }\nstatic int g_dirt_argc = 0;\nstatic char** g_dirt_argv = NULL;\nstatic uint64_t dirt_host_arg_count(void) { return (uint64_t)g_dirt_argc; }\nstatic const char* dirt_host_arg(uint64_t idx) { return (idx < (uint64_t)g_dirt_argc && g_dirt_argv) ? g_dirt_argv[idx] : \"\"; }\nstatic bool dirt_host_println(const char* s) { printf(\"%s\\n\", s ? s : \"\"); return true; }\n";
-    let +p13 = "static uint64_t dirt_host_clock_now(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL); }\nstatic const char* dirt_host_fs_read(const char* path) { FILE* f = fopen(path, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1); if (sz > 0) (void)fread(buf, 1, (size_t)sz, f); buf[sz > 0 ? sz : 0] = '\\0'; fclose(f); return buf; }\n";
+    let +p13 = "static uint64_t dirt_host_clock_now(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL); }\nstatic const char* dirt_host_fs_read(const char* path) { FILE* f = fopen(path, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1); if (sz > 0) { size_t _rd = fread(buf, 1, (size_t)sz, f); (void)_rd; } buf[sz > 0 ? sz : 0] = '\\0'; fclose(f); return buf; }\n";
     let +p14 = "static bool dirt_host_fs_write(const char* path, const char* content) { FILE* f = fopen(path, \"wb\"); if (!f) return false; size_t len = strlen(content); bool ok = fwrite(content, 1, len, f) == len; fclose(f); return ok; }\nstatic int64_t dirt_host_compile_c(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O3\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_wasm(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"--target=wasm32\", \"-O3\", \"-Wno-parentheses-equality\", \"-nostdlib\", \"-Wl,--no-entry\", \"-Wl,--export-all\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\n";
     let +p15 = "static const char* dirt_host_run_z3(const char* smt_path) { if (!smt_path) return \"error\"; int pfd[2]; if (pipe(pfd) != 0) return \"error\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"error\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); close(pfd[0]); close(pfd[1]); execlp(\"z3\", \"z3\", \"-T:1\", smt_path, (char*)NULL); _exit(127); } close(pfd[1]); char buf[256]; size_t total = 0; ssize_t n = 0; while (total + 1 < sizeof(buf) && (n = read(pfd[0], buf + total, sizeof(buf) - 1 - total)) > 0) total += (size_t)n; close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); buf[total] = '\\0'; size_t ll = 0; while (ll < total && buf[ll] != '\\n' && buf[ll] != '\\r') ll++; char* r = dirt_str_alloc(ll + 1); if (ll) memcpy(r, buf, ll); r[ll] = '\\0'; return r; }\n";
     let +p16 = "static const char* dirt_host_run_bin_out(const char* bin, const char* a1, const char* a2, const char* a3, const char* a4, const char* a5) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); char* argv[7]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; if (a3 && a3[0]) argv[k++] = (char*)a3; if (a4 && a4[0]) argv[k++] = (char*)a4; if (a5 && a5[0]) argv[k++] = (char*)a5; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\n";
@@ -2328,8 +2681,11 @@ fn compile_dirt_source(+src: String) -> CompileRes {
                 } else {
                     ""
                 };
+                let +gt = collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, empty_u64_map(), "", "");
                 let +full = emit_c_runtime()
+                    .concat(gt.pre)
                     .concat(syms.c_types)
+                    .concat(gt.post)
                     .concat(syms.c_effs)
                     .concat("\n")
                     .concat(syms.c_fwd)
@@ -2337,7 +2693,7 @@ fn compile_dirt_source(+src: String) -> CompileRes {
                     .concat(fr.c_code)
                     .concat(main_c);
                 let +wasm_hdr = "#include <stdint.h>\n#include <stdbool.h>\n#define DIRT_EXPORT __attribute__((visibility(\"default\")))\n\n";
-                let +wasm_full = wasm_hdr.concat(syms.c_types).concat(syms.wasm_fwd).concat("\n").concat(fr.wasm_code);
+                let +wasm_full = wasm_hdr.concat(gt.pre).concat(syms.c_types).concat(gt.post).concat(syms.wasm_fwd).concat("\n").concat(fr.wasm_code);
                 CompileRes { c_code: full, wasm_code: wasm_full, law_names: fr.law_names, law_smts: fr.law_smts, err: "" }
             }
         }
