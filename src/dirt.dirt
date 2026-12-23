@@ -67,6 +67,17 @@ struct TokStream {
     texts: Array<String>,
     lines: Array<U64>,
     cols: Array<U64>,
+    offsets: Array<U64>,
+    err: String,
+}
+
+struct SplitRes {
+    names: Array<String>,
+    kinds: Array<String>,
+    srcs: Array<String>,
+    tstarts: Array<U64>,
+    tends: Array<U64>,
+    name_set: Map<String, U64>,
     err: String,
 }
 
@@ -409,6 +420,7 @@ fn lex_loop(
     +texts: Array<String>,
     +lines: Array<U64>,
     +cols: Array<U64>,
+    +offsets: Array<U64>,
 ) -> TokStream {
     if rem == 0 {
         TokStream {
@@ -416,6 +428,7 @@ fn lex_loop(
             texts: texts.push(""),
             lines: lines.push(line),
             cols: cols.push(col),
+            offsets: offsets.push(pos),
             err: "",
         }
     } else {
@@ -426,11 +439,12 @@ fn lex_loop(
                 texts: texts.push(""),
                 lines: lines.push(line),
                 cols: cols.push(col),
+                offsets: offsets.push(pos),
                 err: "",
             }
         } else if is_ws(b) {
             let +wr = scan_ws(rem, src, pos, line, col);
-            lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols)
+            lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
         } else if b == 47 {
             let +b2 = src.byte_at(pos.wrap_add(1));
             if b2 == 47 || b2 == 42 {
@@ -439,6 +453,7 @@ fn lex_loop(
                     texts: texts,
                     lines: lines,
                     cols: cols,
+                    offsets: offsets,
                     err: "CommentsForbidden at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": code comments are banned (Axiom A2)"),
                 }
             } else {
@@ -447,6 +462,7 @@ fn lex_loop(
                     texts: texts,
                     lines: lines,
                     cols: cols,
+                    offsets: offsets,
                     err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unexpected '/'"),
                 }
             }
@@ -458,40 +474,41 @@ fn lex_loop(
                     texts: texts,
                     lines: lines,
                     cols: cols,
+                    offsets: offsets,
                     err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unterminated string literal"),
                 }
             } else {
                 let +raw = src.slice(pos, end);
-                lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(3), texts.push(raw), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(3), texts.push(raw), lines.push(line), cols.push(col), offsets.push(pos))
             }
         } else if is_digit(b) {
             let +end = scan_int(rem, src, pos);
             let +lit = src.slice(pos, end);
-            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col))
+            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col), offsets.push(pos))
         } else if is_ident_start(b) {
             let +end = scan_ident(rem, src, pos);
             let +id = src.slice(pos, end);
-            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(1), texts.push(id), lines.push(line), cols.push(col))
+            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(1), texts.push(id), lines.push(line), cols.push(col), offsets.push(pos))
         } else {
             let +b2 = src.byte_at(pos.wrap_add(1));
             if b == 58 && b2 == 58 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(12), texts.push("::"), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(12), texts.push("::"), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 45 && b2 == 62 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(15), texts.push("->"), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(15), texts.push("->"), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 61 && b2 == 62 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(16), texts.push("=>"), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(16), texts.push("=>"), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 61 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(18), texts.push("=="), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(18), texts.push("=="), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 33 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(19), texts.push("!="), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(19), texts.push("!="), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 60 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(20), texts.push("<="), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(20), texts.push("<="), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 62 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(21), texts.push(">="), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(21), texts.push(">="), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 38 && b2 == 38 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(22), texts.push("&&"), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(22), texts.push("&&"), lines.push(line), cols.push(col), offsets.push(pos))
             } else if b == 124 && b2 == 124 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(23), texts.push("||"), lines.push(line), cols.push(col))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(23), texts.push("||"), lines.push(line), cols.push(col), offsets.push(pos))
             } else {
                 let +k = if b == 40 { 4 }
                 else if b == 41 { 5 }
@@ -516,11 +533,12 @@ fn lex_loop(
                         texts: texts,
                         lines: lines,
                         cols: cols,
+                        offsets: offsets,
                         err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unexpected character"),
                     }
                 } else {
                     let +ch = src.slice(pos, pos.wrap_add(1));
-                    lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(k), texts.push(ch), lines.push(line), cols.push(col))
+                    lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(k), texts.push(ch), lines.push(line), cols.push(col), offsets.push(pos))
                 }
             }
         }
@@ -529,7 +547,7 @@ fn lex_loop(
 
 fn lex_source(+src: String) -> TokStream {
     let +lim = src.len().wrap_add(4);
-    lex_loop(lim, src, 0, 1, 1, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s())
+    lex_loop(lim, src, 0, 1, 1, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64s())
 }
 
 fn mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
@@ -2714,28 +2732,39 @@ fn verify_laws_loop(
     } else {
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
-        let +smt_path = tmp_prefix.concat("_").concat(idx.to_str()).concat(".smt2");
-        if Fs.write_file(smt_path, smt) == false {
-            let _e = Io.println("error: IoFailed");
-            3
+        let +sh = content_hash(smt);
+        let +cached = if db_path != "" {
+            Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2 AND hash = ?3", branch, lname, sh)
         } else {
-            let +res = Process.run_z3(smt_path);
-            if res == "unsat" {
-                let _p = Io.println("law_pass: ".concat(lname).concat(",z3"));
-                let _u = if db_path != "" {
-                    Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, status) VALUES (?1, ?2, ?3)", branch, lname, "pass")
-                } else {
-                    "OK"
-                };
-                verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
+            ""
+        };
+        if cached == "pass" {
+            let _c = Io.println("law_cached: ".concat(lname).concat(",z3"));
+            verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
+        } else {
+            let +smt_path = tmp_prefix.concat("_").concat(idx.to_str()).concat(".smt2");
+            if Fs.write_file(smt_path, smt) == false {
+                let _e = Io.println("error: IoFailed");
+                3
             } else {
-                let _u = if db_path != "" {
-                    Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, status) VALUES (?1, ?2, ?3)", branch, lname, "fail")
+                let +res = Process.run_z3(smt_path);
+                if res == "unsat" {
+                    let _p = Io.println("law_pass: ".concat(lname).concat(",z3"));
+                    let _u = if db_path != "" {
+                        Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
+                    } else {
+                        "OK"
+                    };
+                    verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
                 } else {
-                    "OK"
-                };
-                let _e = Io.println("error: LawFalsified (".concat(lname).concat(")"));
-                6
+                    let _u = if db_path != "" {
+                        Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
+                    } else {
+                        "OK"
+                    };
+                    let _e = Io.println("error: LawFalsified (".concat(lname).concat(")"));
+                    6
+                }
             }
         }
     }
@@ -2772,18 +2801,177 @@ fn compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sql
     }
 }
 
+fn split_decls_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    attr_start: U64,
+    has_attr: Bool,
+    +names: Array<String>,
+    +kinds: Array<String>,
+    +srcs: Array<String>,
+    +tstarts: Array<U64>,
+    +tends: Array<U64>,
+    +name_set: Map<String, U64>,
+) -> SplitRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: tstarts, tends: tends, name_set: name_set, err: "" }
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        if kw == "@" {
+            let +p1 = pos.wrap_add(2);
+            let +p2 = if ts.kinds.get_u64(p1) == 4 { p1.wrap_add(3) } else { p1 };
+            let +as0 = if has_attr { attr_start } else { pos };
+            split_decls_loop(rem.sat_sub(1), src, ts, p2, as0, true, names, kinds, srcs, tstarts, tends, name_set)
+        } else {
+            let +st_tok = if has_attr { attr_start } else { pos };
+            let +dname = if kw == "extern" { ts.texts.get_str(pos.wrap_add(2)) } else { ts.texts.get_str(pos.wrap_add(1)) };
+            let +next_pos = if kw == "enum" || kw == "struct" || kw == "effect" {
+                skip_braced(rem, ts, pos.wrap_add(3), 1)
+            } else if kw == "error" {
+                let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+                skip_braced(rem, ts, pb.wrap_add(1), 1)
+            } else if kw == "extern" {
+                skip_braced(rem, ts, pos.wrap_add(6), 1)
+            } else if kw == "layer" {
+                skip_braced(rem, ts, pos.wrap_add(5), 1)
+            } else if kw == "law" || kw == "proof" {
+                let +pr = parse_params(ts, pos.wrap_add(2), empty_u64_map());
+                let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+                skip_braced(rem, ts, pb, 1)
+            } else if kw == "fn" {
+                let +pr = parse_params(ts, pos.wrap_add(2), empty_u64_map());
+                let +tr = parse_type_ref(ts, pr.pos.wrap_add(1));
+                let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+                    parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+                } else {
+                    ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+                };
+                skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
+            } else {
+                0
+            };
+            if next_pos == 0 {
+                SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: tstarts, tends: tends, name_set: name_set, err: fmt_diag("SyntaxError", ts, pos, "unexpected declaration in split", "") }
+            } else {
+                let +b0 = ts.offsets.get_u64(st_tok);
+                let +b1 = ts.offsets.get_u64(next_pos);
+                let +dsrc = src.slice(b0, b1);
+                split_decls_loop(
+                    rem.sat_sub(1),
+                    src,
+                    ts,
+                    next_pos,
+                    0,
+                    false,
+                    names.push(dname),
+                    kinds.push(kw),
+                    srcs.push(dsrc),
+                    tstarts.push(st_tok),
+                    tends.push(next_pos),
+                    name_set.insert(dname, 1),
+                )
+            }
+        }
+    }
+}
+
+fn index_def_deps_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +dname: String,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +name_set: Map<String, U64>,
+    +seen: Map<String, U64>,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || pos >= end_pos {
+        0
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if k == 1 && txt != dname && name_set.contains(txt) && seen.contains(txt) == false {
+            let _i = Sqlite.exec(db, "INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) VALUES (?1, ?2, ?3)", branch, dname, txt);
+            index_def_deps_loop(rem.sat_sub(1), db, branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen.insert(txt, 1))
+        } else {
+            index_def_deps_loop(rem.sat_sub(1), db, branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen)
+        }
+    }
+}
+
+fn store_split_defs_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +ts: TokStream,
+    +sr: SplitRes,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= sr.names.len() {
+        0
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dh = content_hash(dsrc);
+        let _r1 = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, '')", branch, dname, dkind);
+        let _r2a = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", dh, branch, dname);
+        let _r2b = Sqlite.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", idx.to_str(), branch, dname);
+        let _r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", dsrc, branch, dname);
+        let _dd = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        let +t0 = sr.tstarts.get_u64(idx);
+        let +t1 = sr.tends.get_u64(idx);
+        let _ix = index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, sr.name_set, empty_u64_map());
+        store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
+    }
+}
+
 fn db_init(+db: String) -> U64 needs { Sqlite, Io } {
-    let +r1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
+    let _wal = Sqlite.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
+    let +r1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +r1b = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", "");
+    let +r2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
     let +r3 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
     let +r4 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
     let +r5 = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    if r1.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r5.starts_with("ERROR") {
+    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r5.starts_with("ERROR") {
         let _e = Io.println("error: DbInitFailed");
         3
     } else {
         let _p = Io.println("initialized: ".concat(db));
         0
+    }
+}
+
+fn db_tee_batch(+db: String, +branch: String, +file_path: String) -> U64 needs { Fs, Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +src = Fs.read_file(file_path);
+        let +ts = lex_source(src);
+        if ts.err.starts_with("CommentsForbidden") {
+            let _e = Io.println("error: ".concat(ts.err));
+            2
+        } else if ts.err != "" {
+            let _e = Io.println("error: ".concat(ts.err));
+            5
+        } else {
+            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
+                let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+                let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, sr.names.len().to_str().concat(" defs"), "");
+                let _p = Io.println("stored_batch: ".concat(branch).concat(" (").concat(sr.names.len().to_str()).concat(" defs)"));
+                0
+            }
+        }
     }
 }
 
@@ -2803,7 +2991,7 @@ fn db_tee(+db: String, +branch: String, +name: String, +file_path: String) -> U6
         } else {
             let +h = content_hash(src);
             let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
-            let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, hash, src) VALUES (?1, ?2, ?3, '')", branch, name, h);
+            let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, 'module', ?3, 0, '')", branch, name, h);
             let +r2 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", src, branch, name);
             let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, name.concat("@").concat(h), "");
             if r.starts_with("ERROR") || r2.starts_with("ERROR") {
@@ -2823,6 +3011,8 @@ fn db_mv(+db: String, +branch: String, +old_name: String, +new_name: String) -> 
         7
     } else {
         let +r = Sqlite.exec(db, "UPDATE defs SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
+        let _d1 = Sqlite.exec(db, "UPDATE def_deps SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
+        let _d2 = Sqlite.exec(db, "UPDATE def_deps SET dep_name = ?1 WHERE branch = ?2 AND dep_name = ?3", new_name, branch, old_name);
         let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'mv', ?2)", branch, old_name.concat("->").concat(new_name), "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
@@ -2840,6 +3030,7 @@ fn db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io 
         7
     } else {
         let +r = Sqlite.exec(db, "DELETE FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let _d = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2)", branch, name, "");
         let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rm', ?2)", branch, name, "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
@@ -2851,8 +3042,24 @@ fn db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io 
     }
 }
 
+fn db_deps(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
+    let +rows = Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", branch, name, "");
+    let _p = Io.println(rows);
+    0
+}
+
+fn db_callers(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
+    let +rows = Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", branch, name, "");
+    let _p = Io.println(rows);
+    0
+}
+
+fn db_load_branch_src(+db: String, +branch: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+}
+
 fn db_sql(+db: String, +query: String) -> U64 needs { Sqlite, Io } {
-    if query.starts_with("SELECT ") || query.starts_with("select ") {
+    if query.starts_with("SELECT ") || query.starts_with("select ") || query.starts_with("WITH ") || query.starts_with("with ") {
         if query.contains(";") {
             let _e = Io.println("error: ReadOnlySql");
             7
@@ -2868,7 +3075,7 @@ fn db_sql(+db: String, +query: String) -> U64 needs { Sqlite, Io } {
 }
 
 fn db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 ORDER BY name", branch, "", "");
+    let +src = db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -2895,7 +3102,9 @@ fn db_merge(+db: String, +src_branch: String) -> U64 needs { Fs, Process, Sqlite
         let _e = Io.println("error: UnverifiedMerge");
         crc
     } else {
-        let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, hash, src) SELECT 'main', name, hash, src FROM defs WHERE branch = ?1", src_branch, "", "");
+        let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1", src_branch, "", "");
+        let _rd = Sqlite.exec(db, "INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1", src_branch, "", "");
+        let _rv = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1", src_branch, "", "");
         let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?1)", src_branch, "", "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbMergeFailed");
@@ -2908,17 +3117,41 @@ fn db_merge(+db: String, +src_branch: String) -> U64 needs { Fs, Process, Sqlite
 }
 
 fn db_build(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 ORDER BY name", branch, "", "");
+    let +src = db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        compile_file(src, out_path)
+        let +cr = compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(cr.err));
+            5
+        } else {
+            let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, out_path, db, branch);
+            if vrc != 0 {
+                vrc
+            } else {
+                let +c_path = out_path.concat(".c");
+                if Fs.write_file(c_path, cr.c_code) {
+                    let +rc = Process.compile_c(c_path, out_path);
+                    if rc == 0 {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let _e = Io.println("error: CompileError");
+                        4
+                    }
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
     }
 }
 
 fn db_build_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 ORDER BY name", branch, "", "");
+    let +src = db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -2953,7 +3186,7 @@ fn db_build_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs {
 
 fn print_guide() -> U64 needs { Io } {
     let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, Z3 laws, static capabilities)");
-    let _2 = Io.println("cli: init|branch|tee|ls|cat|mv|rm|diff|log|sql|dump|check|merge|build|build-wasm|guide");
+    let _2 = Io.println("cli: init|branch|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|check|merge|build|build-wasm|guide");
     let _3 = Io.println("syntax: fn name(+x: T) -> R needs { Eff } { ... } | law f(x: T) -> { lhs == rhs }");
     let _4 = Io.println("rules: no // or /* comments | +x for reusable non-copy | sat_sub(k>=1) recursion | main protected");
     0
@@ -2962,7 +3195,7 @@ fn print_guide() -> U64 needs { Io } {
 fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
     let +argc = Args.arg_count();
     if argc < 2 {
-        let _p = Io.println("usage: dirt <in.dirt> <out.bin> | dirt guide | dirt init|branch|tee|ls|cat|mv|rm|diff|log|sql|dump|check|merge|build|build-wasm ...");
+        let _p = Io.println("usage: dirt <in.dirt> <out.bin> | dirt guide | dirt init|branch|tee|tee-batch|ls|cat|deps|callers|mv|rm|diff|log|sql|dump|check|merge|build|build-wasm ...");
         1
     } else {
         let +cmd = Args.arg(1);
@@ -2990,6 +3223,8 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
             }
         } else if cmd == "tee" && argc >= 6 {
             db_tee(Args.arg(2), Args.arg(3), Args.arg(4), Args.arg(5))
+        } else if cmd == "tee-batch" && argc >= 5 {
+            db_tee_batch(Args.arg(2), Args.arg(3), Args.arg(4))
         } else if cmd == "ls" && argc >= 4 {
             let +rows = Sqlite.exec(Args.arg(2), "SELECT name FROM defs WHERE branch = ?1 ORDER BY name", Args.arg(3), "", "");
             let _p = Io.println(rows);
@@ -2998,6 +3233,10 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
             let +src = Sqlite.exec(Args.arg(2), "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", Args.arg(3), Args.arg(4), "");
             let _p = Io.println(src);
             0
+        } else if cmd == "deps" && argc >= 5 {
+            db_deps(Args.arg(2), Args.arg(3), Args.arg(4))
+        } else if cmd == "callers" && argc >= 5 {
+            db_callers(Args.arg(2), Args.arg(3), Args.arg(4))
         } else if cmd == "mv" && argc >= 6 {
             db_mv(Args.arg(2), Args.arg(3), Args.arg(4), Args.arg(5))
         } else if cmd == "rm" && argc >= 5 {
@@ -3013,7 +3252,7 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
         } else if cmd == "sql" && argc >= 4 {
             db_sql(Args.arg(2), Args.arg(3))
         } else if cmd == "dump" && argc >= 4 {
-            let +src = Sqlite.exec(Args.arg(2), "SELECT src FROM defs WHERE branch = ?1 ORDER BY name", Args.arg(3), "", "");
+            let +src = db_load_branch_src(Args.arg(2), Args.arg(3));
             let +cr = compile_dirt_source(src);
             if cr.err != "" {
                 let _e = Io.println("error: ".concat(cr.err));
