@@ -17,7 +17,7 @@ make bootstrap
 # 2. Verify 3-stage bit-for-bit fixpoint (bootstrap/dirt.c == stage2.c == stage3.c, identical ELF hashes)
 make verify-fixpoint
 
-# 3. Compile and run the 62-case test suite written in Dirt itself (tests/suite.dirt)
+# 3. Compile and run the 67-case test suite written in Dirt itself (tests/suite.dirt)
 make test
 
 # 4. Run GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
