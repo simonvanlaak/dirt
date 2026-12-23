@@ -17,7 +17,7 @@ make bootstrap
 # 2. Verify 3-stage bit-for-bit fixpoint (bootstrap/dirt.c == stage2.c == stage3.c, identical ELF hashes)
 make verify-fixpoint
 
-# 3. Compile and run the 28-case test suite written in Dirt itself (tests/suite.dirt)
+# 3. Compile and run the 57-case test suite written in Dirt itself (tests/suite.dirt)
 make test
 
 # 4. Run GCC AddressSanitizer + LeakSanitizer + UndefinedBehaviorSanitizer
@@ -29,17 +29,19 @@ make all
 
 ## Architecture & Repo Layout
 
-- **[src/dirt.dirt](src/dirt.dirt)** — The entire Dirt compiler, semantic/soundness checker, Z3 SMT prover, C99/WASM32 backend, and SQLite DB VCS CLI — written in pure, comment-free, affine-checked, Z3-verified Dirt.
+- **[src/dirt.dirt](src/dirt.dirt)** — The entire Dirt compiler, semantic/soundness checker, Z3 SMT prover, `WeakLaw` mutation gate, C99/WASM32 backend (with `goto _tco;` tail-call loops & eager RC release), SQLite DB VCS CLI, and native JSON-RPC 2.0 MCP server — written in pure, comment-free, affine-checked, Z3-verified Dirt.
 - **[bootstrap/dirt.c](bootstrap/dirt.c)** — Deterministic, bit-identical C99 bootstrap seed generated directly by `src/dirt.dirt` compiling itself (verified on every CI run by `make verify-fixpoint`). After editing `src/dirt.dirt`, run `make promote-seed` to self-compile and update the seed with zero external compiler.
-- **[tests/suite.dirt](tests/suite.dirt)** — End-to-end verification suite written in Dirt and compiled/executed by `./bin/dirt`.
+- **[tests/suite.dirt](tests/suite.dirt)** — 57-case end-to-end verification suite written in Dirt and compiled/executed by `./bin/dirt`.
 - **[Makefile](Makefile)** & **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Zero-Rust build, fixpoint check, Dirt test suite, and ASan+LSan+UBSan gate.
 
 *(The original Stage 0–4 Rust bootstrap compiler is preserved in git history at commit `0f3cea7`.)*
 
-## What the Self-Hosted Compiler Enforces
+## What the Self-Hosted Compiler Enforces & Supports
 
-- **Zero code comments:** `//` and `/* */` are lex-time errors (`CommentsForbidden`).
-- **Soundness checks:** return/branch/operator type checking (`TypeMismatch`), affine move checking (`AffineMoveError`), unsigned `sat_sub(k >= 1)` termination checking (`NonTerminatingRecursion`), strict generic collection typing (`Array<T>`, `Map<K, V>`), match exhaustiveness (`NonExhaustiveMatch`), and closed-law rejection (`ClosedLaw`).
+- **Zero code comments & line/col diagnostics:** `//` and `/* */` are lex-time errors (`CommentsForbidden`); all diagnostics report `at <line>:<col>` spans and actionable `hint:` guidance.
+- **Soundness checks:** return/branch/operator type checking (`TypeMismatch`), affine move checking (`AffineMoveError`), unsigned `sat_sub(k >= 1)` termination checking (`NonTerminatingRecursion`), strict generic collection typing (`Array<T>`, `Map<K, V>`), match exhaustiveness (`NonExhaustiveMatch`), shadow-safe C99/Z3 local binding resolution, closed-law rejection (`ClosedLaw`), and `DroppedResult` rejection.
+- **Algebraic types & error handling:** `error Name : Root { ... }`, monomorphized `Result<T, E>` and `Option<T>`, payload-bearing `enum`s with pattern destructuring, and postfix `?` early returns with automatic LIFO `provide` effect-pointer unwinding.
+- **O(1)-stack tail calls & eager RC:** C99 tail-call-to-loop optimization (`goto _tco;`), Perceus in-place reuse counters, and eager scope-exit `dirt_rc_release` (0 ASan/LSan/UBSan errors or leaks).
 - **Static capabilities & pure layers:** `needs { ... }` / `provide { ... }` checked statically (`MissingCapability`), with pure `layer`s compiled to C99 and lowered to Z3, and host I/O fenced in `extern layer`s (`RealFs`, `RealProcess`, `RealSqlite`, `RealArgs`, `RealIo`).
-- **Live Z3 SMT proving:** every `law` is lowered to SMT-LIB2 and verified via shell-free `fork`/`execlp("z3", "-T:1", ...)` (`LawFalsified` exits `6`).
-- **SQLite DB-native VCS CLI:** `dirt init`, `branch`, protected-`main` `tee`/`mv`/`rm`, `ls`, `cat`, `diff`, `log`, read-only `sql`, `dump`, `guide`, `check` (persisting Z3 verdicts), proof-gated `merge`, `build` (native ELF), and `build-wasm` (`--target=wasm32` `@export`).
+- **Live Z3 SMT proving & `WeakLaw` mutation gate:** every `law` (including recursive pure functions via `define-fun-rec`) is lowered to SMT-LIB2, hash-cached (`law_cached`) in SQLite `verdicts`, and verified via shell-free `fork`/`execlp("z3", "-T:1", ...)`. `dirt mutate <db> <branch> <fn>` swaps function branches and verifies Z3 kills the mutant (rejecting tautological laws with `WeakLaw`).
+- **Per-definition SQLite DB VCS & native MCP server:** `dirt init`, `branch`, protected-`main` `tee`/`tee-batch` (splitting files into per-definition rows + `def_deps` DAG), `deps` & `callers` (recursive CTE blast-radius queries), `ls`, `cat`, `mv`, `rm`, `diff`, `log`, read-only `sql`, `dump`, `guide`, `check`, `mutate`, proof-gated `merge`, `build` (native ELF), `build-wasm` (`--target=wasm32` `@export`), and native `dirt mcp <db>` JSON-RPC 2.0 server (`dirt_ls`, `dirt_cat`, `dirt_deps`, `dirt_callers`, `dirt_check`, `dirt_sql`).
