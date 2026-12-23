@@ -5330,6 +5330,7 @@ fn cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
                         let _e = Io.println("error: IoFailed");
                         3
                     } else {
+                        let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", content_hash(src), "", "") } else { "OK" };
                         let _sync = if from_db { Fs.write_file(resolve_rel_to_db(db_arg, "src/dirt.dirt"), src) } else { true };
                         let +rc = Process.compile_c(resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), resolve_rel_to_db(db_arg, "bin/dirt"));
                         if rc == 0 {
@@ -5837,7 +5838,9 @@ fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, 
             3
         } else {
             let _wy = db_export_why(db, "main", exp_path);
-            let +rc = Process.git_mirror(exp_path, commit_msg, grem, gbr);
+            let _pr = if seed_is_stale(db) { cmd_promote(db) } else { 0 };
+            let +rc0 = Process.git_mirror(exp_path, commit_msg, grem, gbr);
+            let +rc = if rc0 == 0 && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on" { Process.git_mirror(resolve_rel_to_db(db, "bootstrap/dirt.c"), f"${commit_msg} (seed)", grem, gbr) } else { rc0 };
             if rc == 0 {
                 let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                 let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
@@ -6408,7 +6411,8 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
             let +nsel = sel.split(",").len();
             let _p = Io.println(f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change");
             let +covout = "/tmp/dirt_covout_".concat(content_hash(full.concat(sel)));
-            let +rc = run_test_src_env(full, "DIRT_HOST_TESTS", f"${covout}|${sel}");
+            let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+            let +rc = if selfhost { run_test_selfhost(full, f"${covout}|${sel}") } else { run_test_src_env(full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
             let +cov = Fs.read_file(covout);
             let _rec = if cov != "" { record_cov_loop(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0) } else { 0 };
             rc
@@ -7917,6 +7921,7 @@ fn db_status(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     let +changed = Sqlite.exec(db, "SELECT COUNT(*) FROM defs a LEFT JOIN defs m ON m.branch = 'main' AND m.name = a.name WHERE a.branch = ?1 AND a.hash != COALESCE(m.hash, '')", b, "", "");
     let +props = Sqlite.exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", b, "", "");
     let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}");
+    let _sd = if seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
     if b == "main" { 0 } else { db_diff(db, b, "main") }
 }
 
@@ -9327,6 +9332,38 @@ fn db_refactor_fstrings(+db: String, +branch: String, +target: String) -> U64 ne
     }
 }
 
+fn run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = content_hash(full);
+    let +sp = f"/tmp/dirt_sh_${h}.dirt";
+    let +s1 = f"/tmp/dirt_sh1_${h}";
+    let +s2 = f"/tmp/dirt_sh2_${h}";
+    let _w = Fs.write_file(sp, full);
+    let +c1 = compile_file(full, s1);
+    if c1 != 0 {
+        let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+        c1
+    } else {
+        let +r2 = Process.run_bin_out(s1, sp, s2, "", "", "");
+        if r2.starts_with("0\n") == false {
+            let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
+            4
+        } else {
+            let +res = Process.run_bin_env(s2, "DIRT_HOST_TESTS", spec, "", "");
+            let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            let _x = Io.println(f"test_exit: ${code}");
+            code
+        }
+    }
+}
+
+fn seed_is_stale(+db: String) -> Bool needs { Sqlite } {
+    let +sh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    sh && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", "") != content_hash(db_load_branch_src(db, "main"))
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -9767,4 +9804,3 @@ host_test selftest_tuple_value_not_type() {
     let +r = compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
     if r.err == "" && r.c_code.contains("Tuple___") == false { 0 } else { 1 }
 }
-

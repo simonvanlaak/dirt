@@ -721,6 +721,8 @@ static const char* fn_u__fsr_rewrite_loop(uint64_t rem, const char* src, TokStre
 static const char* fn_u__fstring_rewrite(const char* src);
 static uint64_t fn_u__db_refactor_fstrings_loop(uint64_t rem, const char* db, const char* branch, DirtArray* names, uint64_t idx, uint64_t changed);
 static uint64_t fn_u__db_refactor_fstrings(const char* db, const char* branch, const char* target);
+static uint64_t fn_u__run_test_selfhost(const char* full, const char* spec);
+static bool fn_u__seed_is_stale(const char* db);
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -16914,7 +16916,7 @@ static uint64_t fn_u__cmd_promote(const char* db_arg) {
     _if1 = eff__Fs__read_file("src/dirt.dirt");
   }
   __auto_type src = _if1;
-  uint64_t _if13 = {0};
+  uint64_t _if14 = {0};
   if ((dirt_str_eq(src, "") || dirt_str_starts_with(src, "ERROR"))) {
   const char* _if2 = {0};
   if (from_db) {
@@ -16924,7 +16926,7 @@ static uint64_t fn_u__cmd_promote(const char* db_arg) {
   }
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println(dirt_str_concat(dirt_str_concat("error: FileNotFound (", _if2), ")"));
-    _if13 = 1ULL;
+    _if14 = 1ULL;
   } else {
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _mk = eff__Process__run_bin_out("mkdir", "-p", "/tmp/dirt_dp_s1", "/tmp/dirt_dp_s2", "/tmp/dirt_dp_s3", "");
@@ -16944,70 +16946,76 @@ static uint64_t fn_u__cmd_promote(const char* db_arg) {
   }
   __auto_type _ws = _if4;
   __auto_type c1 = fn_u__compile_file(src, "/tmp/dirt_dp_s1/dirt");
-  uint64_t _if12 = {0};
+  uint64_t _if13 = {0};
   if ((c1 != 0ULL)) {
-    _if12 = c1;
+    _if13 = c1;
   } else {
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type r2 = eff__Process__run_bin_out("/tmp/dirt_dp_s1/dirt", src_path, "/tmp/dirt_dp_s2/dirt", "", "", "");
-  uint64_t _if11 = {0};
+  uint64_t _if12 = {0};
   if ((dirt_str_starts_with(r2, "0\n") == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println(dirt_str_concat("error: Stage2Failed => ", r2));
-    _if11 = 4ULL;
+    _if12 = 4ULL;
   } else {
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type r3 = eff__Process__run_bin_out("/tmp/dirt_dp_s2/dirt", src_path, "/tmp/dirt_dp_s3/dirt", "", "", "");
-  uint64_t _if10 = {0};
+  uint64_t _if11 = {0};
   if ((dirt_str_starts_with(r3, "0\n") == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println(dirt_str_concat("error: Stage3Failed => ", r3));
-    _if10 = 4ULL;
+    _if11 = 4ULL;
   } else {
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type c2s = eff__Fs__read_file("/tmp/dirt_dp_s2/dirt.c");
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type c3s = eff__Fs__read_file("/tmp/dirt_dp_s3/dirt.c");
-  uint64_t _if9 = {0};
+  uint64_t _if10 = {0};
   if ((dirt_str_eq(c2s, "") || (!dirt_str_eq(c2s, c3s)))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: FixpointDiverged");
-    _if9 = 4ULL;
+    _if10 = 4ULL;
   } else {
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  uint64_t _if8 = {0};
+  uint64_t _if9 = {0};
   if ((eff__Fs__write_file(fn_u__resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s) == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: IoFailed");
-    _if8 = 3ULL;
+    _if9 = 3ULL;
   } else {
-  bool _if5 = {0};
+  const char* _if5 = {0};
+  if (from_db) {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if5 = eff__Sqlite__exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", fn_u__content_hash(src), "", "");
+  } else {
+    _if5 = "OK";
+  }
+  __auto_type _seedh = _if5;
+  bool _if6 = {0};
   if (from_db) {
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if5 = eff__Fs__write_file(fn_u__resolve_rel_to_db(db_arg, "src/dirt.dirt"), src);
+    _if6 = eff__Fs__write_file(fn_u__resolve_rel_to_db(db_arg, "src/dirt.dirt"), src);
   } else {
-    _if5 = true;
+    _if6 = true;
   }
-  __auto_type _sync = _if5;
+  __auto_type _sync = _if6;
   if (!eff__Process__compile_c) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type rc = eff__Process__compile_c(fn_u__resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), fn_u__resolve_rel_to_db(db_arg, "bin/dirt"));
-  uint64_t _if7 = {0};
+  uint64_t _if8 = {0};
   if ((rc == 0ULL)) {
-  const char* _if6 = {0};
+  const char* _if7 = {0};
   if (from_db) {
-    _if6 = "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL";
+    _if7 = "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL";
   } else {
-    _if6 = "SEED PROMOTED AND VERIFIED BIT-IDENTICAL";
+    _if7 = "SEED PROMOTED AND VERIFIED BIT-IDENTICAL";
   }
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _ok = eff__Io__println(_if6);
-    _if7 = 0ULL;
+  __auto_type _ok = eff__Io__println(_if7);
+    _if8 = 0ULL;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: CompileError");
-    _if7 = 4ULL;
-  }
-    _if8 = _if7;
+    _if8 = 4ULL;
   }
     _if9 = _if8;
   }
@@ -17019,7 +17027,9 @@ static uint64_t fn_u__cmd_promote(const char* db_arg) {
   }
     _if13 = _if12;
   }
-  return _if13;
+    _if14 = _if13;
+  }
+  return _if14;
 }
 
 static const char* fn_u__read_stdin_all_loop(uint64_t rem, DirtStrBuf* buf, bool first) {
@@ -17967,50 +17977,66 @@ static uint64_t fn_u__db_push_mirror(const char* db, const char* commit_msg) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_push_mirror"); } }
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type exp_path = fn_u__resolve_rel_to_db(db, eff__Sqlite__exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
-  uint64_t _if4 = {0};
+  uint64_t _if6 = {0};
   if (((dirt_str_eq(exp_path, "") || dirt_str_eq(exp_path, "OK")) || dirt_str_starts_with(exp_path, "ERROR"))) {
-    _if4 = 0ULL;
+    _if6 = 0ULL;
   } else {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type grem = eff__Sqlite__exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type gbr = eff__Sqlite__exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
   __auto_type src = fn_u__db_load_branch_src(db, "main");
-  uint64_t _if3 = {0};
+  uint64_t _if5 = {0};
   if (dirt_str_starts_with(src, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if3 = 3ULL;
+    _if5 = 3ULL;
   } else {
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  uint64_t _if2 = {0};
+  uint64_t _if4 = {0};
   if ((eff__Fs__write_file(exp_path, dirt_str_concat(src, "\n")) == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: IoFailed");
-    _if2 = 3ULL;
+    _if4 = 3ULL;
   } else {
   __auto_type _wy = fn_u__db_export_why(db, "main", exp_path);
-  if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type rc = eff__Process__git_mirror(exp_path, commit_msg, grem, gbr);
   uint64_t _if1 = {0};
+  if (fn_u__seed_is_stale(db)) {
+    _if1 = fn_u__cmd_promote(db);
+  } else {
+    _if1 = 0ULL;
+  }
+  __auto_type _pr = _if1;
+  if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type rc0 = eff__Process__git_mirror(exp_path, commit_msg, grem, gbr);
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  int64_t _if2 = {0};
+  if (((rc0 == 0ULL) && dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", ""), "on"))) {
+  if (!eff__Process__git_mirror) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if2 = eff__Process__git_mirror(fn_u__resolve_rel_to_db(db, "bootstrap/dirt.c"), (dirt_str_concat(dirt_str_concat("", (commit_msg)), " (seed)")), grem, gbr);
+  } else {
+    _if2 = rc0;
+  }
+  __auto_type rc = _if2;
+  uint64_t _if3 = {0};
   if ((rc == 0ULL)) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _s = eff__Sqlite__exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (grem)), "/"), (gbr)), "")), "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("mirrored: ", (exp_path)), " -> "), (grem)), "/"), (gbr)), "")));
-    _if1 = 0ULL;
+    _if3 = 0ULL;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: GitPushFailed");
-    _if1 = 8ULL;
-  }
-    _if2 = _if1;
-  }
-    _if3 = _if2;
+    _if3 = 8ULL;
   }
     _if4 = _if3;
   }
-  return _if4;
+    _if5 = _if4;
+  }
+    _if6 = _if5;
+  }
+  return _if6;
 }
 
 static uint64_t fn_u__db_config(const char* db, const char* key, const char* val) {
@@ -19097,13 +19123,13 @@ static uint64_t fn_u__db_test_cached(const char* db, const char* branch) {
   __auto_type full = fn_u__db_load_branch_src(db, branch);
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type ht_total = eff__Sqlite__exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", branch, "", "");
-  uint64_t _if6 = {0};
+  uint64_t _if7 = {0};
   if (dirt_str_starts_with(full, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if6 = 3ULL;
+    _if7 = 3ULL;
   } else {
-  uint64_t _if5 = {0};
+  uint64_t _if6 = {0};
   if (((dirt_str_eq(ht_total, "0") || dirt_str_eq(ht_total, "")) || dirt_str_eq(ht_total, "OK"))) {
   __auto_type th = fn_u__content_hash(dirt_str_concat("dirt-test-v3\n", full));
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
@@ -19125,37 +19151,45 @@ static uint64_t fn_u__db_test_cached(const char* db, const char* branch) {
   __auto_type _u = _if1;
     _if2 = rc;
   }
-    _if5 = _if2;
+    _if6 = _if2;
   } else {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type sel = eff__Sqlite__exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND (NOT EXISTS (SELECT 1 FROM test_cov c WHERE c.test = d.name AND c.def = d.name AND c.hash = d.hash) OR EXISTS (SELECT 1 FROM test_cov c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "");
-  uint64_t _if4 = {0};
+  uint64_t _if5 = {0};
   if ((dirt_str_eq(sel, "") || dirt_str_eq(sel, "OK"))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat("host_tests: 0 to run (all ", (ht_total)), " unaffected by this change, by recorded coverage)")));
-    _if4 = 0ULL;
+    _if5 = 0ULL;
   } else {
   __auto_type nsel = dirt_array_len(dirt_str_split(sel, ","));
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("host_tests: running ", (dirt_u64_to_str((uint64_t)(nsel)))), "/"), (ht_total)), " affected by this change")));
   __auto_type covout = dirt_str_concat("/tmp/dirt_covout_", fn_u__content_hash(dirt_str_concat(full, sel)));
-  __auto_type rc = fn_u__run_test_src_env(full, "DIRT_HOST_TESTS", (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (covout)), "|"), (sel)), "")));
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type selfhost = dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", ""), "on");
+  uint64_t _if3 = {0};
+  if (selfhost) {
+    _if3 = fn_u__run_test_selfhost(full, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (covout)), "|"), (sel)), "")));
+  } else {
+    _if3 = fn_u__run_test_src_env(full, "DIRT_HOST_TESTS", (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (covout)), "|"), (sel)), "")));
+  }
+  __auto_type rc = _if3;
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type cov = eff__Fs__read_file(covout);
-  uint64_t _if3 = {0};
+  uint64_t _if4 = {0};
   if ((!dirt_str_eq(cov, ""))) {
-    _if3 = fn_u__record_cov_loop(((uint64_t)((uint64_t)(dirt_str_len(cov)) + (uint64_t)(1ULL))), db, branch, dirt_str_split(cov, "\n"), 0ULL, 0ULL);
+    _if4 = fn_u__record_cov_loop(((uint64_t)((uint64_t)(dirt_str_len(cov)) + (uint64_t)(1ULL))), db, branch, dirt_str_split(cov, "\n"), 0ULL, 0ULL);
   } else {
-    _if3 = 0ULL;
+    _if4 = 0ULL;
   }
-  __auto_type _rec = _if3;
-    _if4 = rc;
-  }
-    _if5 = _if4;
+  __auto_type _rec = _if4;
+    _if5 = rc;
   }
     _if6 = _if5;
   }
-  return _if6;
+    _if7 = _if6;
+  }
+  return _if7;
 }
 
 static uint64_t fn_u__db_build(const char* db, const char* branch, const char* out_path) {
@@ -23057,13 +23091,21 @@ static uint64_t fn_u__db_status(const char* db, const char* b) {
   __auto_type props = eff__Sqlite__exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", b, "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("db: ", (db)), "\nbranch: "), (b)), "\nchanged_vs_main: "), (changed)), "\nopen_proposals: "), (props)), "")));
-  uint64_t _if1 = {0};
-  if (dirt_str_eq(b, "main")) {
-    _if1 = 0ULL;
+  bool _if1 = {0};
+  if (fn_u__seed_is_stale(db)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if1 = eff__Io__println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/");
   } else {
-    _if1 = fn_u__db_diff(db, b, "main");
+    _if1 = true;
   }
-  return _if1;
+  __auto_type _sd = _if1;
+  uint64_t _if2 = {0};
+  if (dirt_str_eq(b, "main")) {
+    _if2 = 0ULL;
+  } else {
+    _if2 = fn_u__db_diff(db, b, "main");
+  }
+  return _if2;
 }
 
 static uint64_t fn_u__db_drop_branch_quiet(const char* db, const char* b) {
@@ -24387,7 +24429,7 @@ static uint64_t fn_u__suite_phase_f_real_http_client_server_roundtrip_body() {
   __auto_type _whs = eff__Fs__write_file("/tmp/dt_hsrv.dirt", http_srv);
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _chs = eff__Process__run_bin_out(dirt, "/tmp/dt_hsrv.dirt", "/tmp/dt_hsrv.bin", "", "", "");
-  __auto_type http_cli = "effect Http { fn get(url: String) -> String; }\neffect Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealHttp : Http { fn get(url: String) -> String; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn retry_get(rem: U64) -> String needs { Http } {\n    if rem == 0 { \"FAIL\" } else {\n        let +r = Http.get(\"http://127.0.0.1:18942/ping\");\n        if r.starts_with(\"ERROR:\") { retry_get(rem.sat_sub(1)) } else { r }\n    }\n}\nfn main() -> String {\n    provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv.bin\", \"\", \"\");\n            let +body = retry_get(50);\n            let +req = Tasks.chan_recv(ch);\n            body.concat(\"|\").concat(req)\n        }\n    }\n}\n";
+  __auto_type http_cli = "effect Http { fn get(url: String) -> String; }\neffect Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealHttp : Http { fn get(url: String) -> String; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn retry_get(rem: U64) -> String needs { Http, Clock } {\n    if rem == 0 { \"FAIL\" } else {\n        let +r = Http.get(\"http://127.0.0.1:18942/ping\");\n        if r.starts_with(\"ERROR:\") { let _z = Clock.sleep_ms(5); retry_get(rem.sat_sub(1)) } else { r }\n    }\n}\nfn main() -> String {\n    provide { RealClock } { provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv.bin\", \"\", \"\");\n            let +body = retry_get(2000);\n            let +req = Tasks.chan_recv(ch);\n            body.concat(\"|\").concat(req)\n        }\n    } }\n}\n";
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _whc = eff__Fs__write_file("/tmp/dt_hcli.dirt", http_cli);
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
@@ -24658,7 +24700,7 @@ static uint64_t fn_u__suite_tier2_persistent_http_server_serves_3_requests_body(
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _ct2f = eff__Process__run_bin_out(dirt, "/tmp/dt_hsrv2.dirt", "/tmp/dt_hsrv2.bin", "", "", "");
   if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _wt2g = eff__Fs__write_file("/tmp/dt_hcli2.dirt", "fn retry_get(rem: U64, +url: String) -> String needs { Http } {\n    if rem == 0 { \"FAIL\" } else {\n        let +r = Http.get(url);\n        if r.starts_with(\"ERROR:\") { retry_get(rem.sat_sub(1), url) } else { r }\n    }\n}\nfn main() -> String {\n    provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv2.bin\", \"\", \"\");\n            let +a = retry_get(20000, \"http://127.0.0.1:18943/a\");\n            let +b = retry_get(20000, \"http://127.0.0.1:18943/b\");\n            let +c = retry_get(20000, \"http://127.0.0.1:18943/c\");\n            let +log = Tasks.chan_recv(ch);\n            a.concat(\",\").concat(b).concat(\",\").concat(c).concat(\",\").concat(log)\n        }\n    }\n}");
+  __auto_type _wt2g = eff__Fs__write_file("/tmp/dt_hcli2.dirt", "fn retry_get(rem: U64, +url: String) -> String needs { Http, Clock } {\n    if rem == 0 { \"FAIL\" } else {\n        let +r = Http.get(url);\n        if r.starts_with(\"ERROR:\") { let _z = Clock.sleep_ms(5); retry_get(rem.sat_sub(1), url) } else { r }\n    }\n}\nfn main() -> String {\n    provide { RealClock } { provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv2.bin\", \"\", \"\");\n            let +a = retry_get(2000, \"http://127.0.0.1:18943/a\");\n            let +b = retry_get(2000, \"http://127.0.0.1:18943/b\");\n            let +c = retry_get(2000, \"http://127.0.0.1:18943/c\");\n            let +log = Tasks.chan_recv(ch);\n            a.concat(\",\").concat(b).concat(\",\").concat(c).concat(\",\").concat(log)\n        }\n    } }\n}");
   if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type h2out = eff__Process__run_bin_out(dirt, "test", "/tmp/dt_hcli2.dirt", "", "", "");
   __auto_type f163 = fn_u__check_out("tier2_persistent_http_server_serves_3_requests", h2out, "0\n", "resp:/a,resp:/b,resp:/c,");
@@ -26288,6 +26330,65 @@ static uint64_t fn_u__db_refactor_fstrings(const char* db, const char* branch, c
     _if3 = _rv2;
   }
   return _if3;
+}
+
+static uint64_t fn_u__run_test_selfhost(const char* full, const char* spec) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("run_test_selfhost"); } }
+  __auto_type h = fn_u__content_hash(full);
+  __auto_type sp = (dirt_str_concat(dirt_str_concat("/tmp/dirt_sh_", (h)), ".dirt"));
+  __auto_type s1 = (dirt_str_concat(dirt_str_concat("/tmp/dirt_sh1_", (h)), ""));
+  __auto_type s2 = (dirt_str_concat(dirt_str_concat("/tmp/dirt_sh2_", (h)), ""));
+  if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _w = eff__Fs__write_file(sp, full);
+  __auto_type c1 = fn_u__compile_file(full, s1);
+  uint64_t _if4 = {0};
+  if ((c1 != 0ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+    _if4 = c1;
+  } else {
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type r2 = eff__Process__run_bin_out(s1, sp, s2, "", "", "");
+  uint64_t _if3 = {0};
+  if ((dirt_str_starts_with(r2, "0\n") == false)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: Stage2BuildFailed (the branch compiler could not build itself)\n", (r2)), "")));
+    _if3 = 4ULL;
+  } else {
+  if (!eff__Process__run_bin_env) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type res = eff__Process__run_bin_env(s2, "DIRT_HOST_TESTS", spec, "", "");
+  __auto_type nl = fn_u__find_sub_loop(((uint64_t)((uint64_t)(dirt_str_len(res)) + (uint64_t)(1ULL))), res, "\n", 0ULL);
+  __auto_type code = fn_u__str_to_u64(dirt_str_slice(res, 0ULL, nl));
+  const char* _if1 = {0};
+  if ((nl < dirt_str_len(res))) {
+    _if1 = dirt_str_slice(res, ((uint64_t)((uint64_t)(nl) + (uint64_t)(1ULL))), dirt_str_len(res));
+  } else {
+    _if1 = "";
+  }
+  __auto_type body = _if1;
+  bool _if2 = {0};
+  if ((!dirt_str_eq(body, ""))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if2 = eff__Io__println(body);
+  } else {
+    _if2 = true;
+  }
+  __auto_type _p = _if2;
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _x = eff__Io__println((dirt_str_concat(dirt_str_concat("test_exit: ", dirt_u64_to_str((uint64_t)((code)))), "")));
+    _if3 = code;
+  }
+    _if4 = _if3;
+  }
+  return _if4;
+}
+
+static bool fn_u__seed_is_stale(const char* db) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("seed_is_stale"); } }
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type sh = dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", ""), "on");
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  return (sh && (!dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", ""), fn_u__content_hash(fn_u__db_load_branch_src(db, "main")))));
 }
 
 static uint64_t fn_u__selftest_quote() {
