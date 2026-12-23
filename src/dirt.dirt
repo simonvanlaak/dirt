@@ -4881,40 +4881,35 @@ fn db_find(+db: String, +branch: String, +flag: String, +val: String) -> U64 nee
 }
 
 fn db_eval(+db: String, +branch: String, +expr_str: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "");
+    let +src = eval_slice_src(db, branch, expr_str);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +base = if src == "OK" { "" } else { src };
-        let +wrap = f"${base}\nfn main() -> String { (${expr_str}).to_str() }\n";
+        let +wrap = f"${src}\nfn main() -> String { (${expr_str}).to_str() }\n";
         let +out_bin = "/tmp/dirt_eval_".concat(content_hash(wrap));
-        let +cr = compile_dirt_source(wrap);
-        if cr.err != "" {
-            let +wrap_s = f"${base}\nfn main() -> String { ${expr_str} }\n";
-            let +cr2 = compile_dirt_source(wrap_s);
-            if cr2.err != "" {
-                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
-                5
-            } else if Fs.write_file(out_bin.concat(".c"), cr2.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
-                let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
-                let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-                let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-                let _p = Io.println(body);
-                0
+        if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+            eval_run_bin(out_bin)
+        } else {
+            let +cr = compile_dirt_source(wrap);
+            if cr.err != "" {
+                let +wrap_s = f"${src}\nfn main() -> String { ${expr_str} }\n";
+                let +cr2 = compile_dirt_source(wrap_s);
+                if cr2.err != "" {
+                    let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+                    5
+                } else if Fs.write_file(out_bin.concat(".c"), cr2.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
+                    eval_run_bin(out_bin)
+                } else {
+                    let _e = Io.println("error: CompileError");
+                    4
+                }
+            } else if Fs.write_file(out_bin.concat(".c"), cr.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
+                eval_run_bin(out_bin)
             } else {
                 let _e = Io.println("error: CompileError");
                 4
             }
-        } else if Fs.write_file(out_bin.concat(".c"), cr.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
-            let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
-            let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-            let _p = Io.println(body);
-            0
-        } else {
-            let _e = Io.println("error: CompileError");
-            4
         }
     }
 }
@@ -10315,6 +10310,32 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
     }
 }
 
+fn eval_collect_seeds_loop(rem: U64, +ts: TokStream, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= ts.kinds.len() {
+        acc.push(",").finish()
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +a1 = if k == 1 { acc.push(",").push(ts.texts.get_str(idx)) } else { acc };
+        eval_collect_seeds_loop(rem.sat_sub(1), ts, idx.wrap_add(1), a1)
+    }
+}
+
+fn eval_slice_src(+db: String, +branch: String, +expr_str: String) -> String needs { Sqlite } {
+    let +ts = lex_source(expr_str);
+    let +seeds = eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'host_test' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+    let +res = Sqlite.exec(db, sql, branch, seeds, "");
+    if res == "OK" { "" } else { res }
+}
+
+fn eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
+    let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
+    let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let _p = Io.println(body);
+    0
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -10844,6 +10865,23 @@ host_test selftest_namespace_budgets() {
         let _s7 = db_budget_cli(db, "set", "*", "mode", "warn");
         let +rc_warn = db_check_budgets(db, "dev", false);
         assert_eq(rc_block, 7, "block mode rc").wrap_add(assert_eq(vstat, "fail", "verdict fail")).wrap_add(assert_eq(rc_warn, 0, "warn mode rc"))
+    } } } }
+}
+
+host_test selftest_fast_eval_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_eval.db";
+        let +sf = "/tmp/dt_fast_eval.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _w = Fs.write_file(sf, "fn helper(x: U64) -> U64 { x.wrap_add(1) }\nfn target(x: U64) -> U64 { helper(x).wrap_mul(2) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(99) }\n");
+        let _t = db_tee_batch(db, "dev", sf, "init");
+        let +sl = eval_slice_src(db, "dev", "target(20)");
+        let +rc = db_eval(db, "dev", "target(20)");
+        assert(sl.contains("fn target("), "includes target")
+            .wrap_add(assert(sl.contains("fn helper("), "includes transitive helper"))
+            .wrap_add(assert(sl.contains("fn unrelated(") == false, "excludes unrelated"))
+            .wrap_add(assert_eq(rc, 0, "db_eval rc"))
     } } } }
 }
 
