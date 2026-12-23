@@ -828,6 +828,15 @@ static const char* fn_u__toolchain_ensure_table(const char* db);
 static uint64_t fn_u__db_toolchain_pin(const char* db);
 static uint64_t fn_u__db_toolchain_check(const char* db, bool strict);
 static uint64_t fn_u__db_toolchain_cli(const char* db, const char* sub);
+static DirtArray* fn_u__sexp_split_loop(uint64_t rem, const char* s, uint64_t idx, uint64_t end_i, uint64_t depth, uint64_t tok_start, bool in_tok, DirtArray* acc);
+static DirtArray* fn_u__sexp_args(const char* s);
+static bool fn_u__is_uint_str_loop(uint64_t rem, const char* s, uint64_t idx);
+static bool fn_u__is_uint_str(const char* s);
+static DirtMap* fn_u__fast_extract_nonneg_loop(uint64_t rem, DirtArray* lines, uint64_t idx, DirtMap* acc);
+static bool fn_u__fast_is_nonneg(uint64_t fuel, const char* e, DirtMap* nonneg);
+static const char* fn_u__fast_norm_expr(uint64_t fuel, const char* e);
+static bool fn_u__fast_prove_goal(uint64_t fuel, const char* goal, DirtMap* nonneg);
+static bool fn_u__fast_prove_smt(const char* smt);
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -935,6 +944,7 @@ static uint64_t fn_u__selftest_fast_eval_slice();
 static uint64_t fn_u__selftest_review_tools();
 static uint64_t fn_u__selftest_early_cutoff_interface_hash();
 static uint64_t fn_u__selftest_toolchain_contract();
+static uint64_t fn_u__selftest_fast_path_solver();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -10607,9 +10617,9 @@ static CompileRes fn_u__compile_dirt_source(const char* src0) {
 static uint64_t fn_u__verify_laws_loop(uint64_t rem, uint64_t idx, DirtArray* law_names, DirtArray* law_smts, DirtArray* law_labels, const char* db_path, const char* branch) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("verify_laws_loop"); } }
 _tco:;
-  uint64_t _if36 = {0};
+  uint64_t _if47 = {0};
   if (((rem == 0ULL) || (idx >= dirt_array_len(law_names)))) {
-    _if36 = 0ULL;
+    _if47 = 0ULL;
   } else {
   __auto_type lname = dirt_array_get_str(law_names, idx);
   __auto_type smt = dirt_array_get_str(law_smts, idx);
@@ -10623,7 +10633,7 @@ _tco:;
     _if1 = "";
   }
   __auto_type cached = _if1;
-  uint64_t _if35 = {0};
+  uint64_t _if46 = {0};
   if (dirt_str_eq(cached, "pass")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _c = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_cached: ", (lname)), ",z3,"), (lbl)), "")));
@@ -10644,9 +10654,9 @@ _tco:;
   db_path = _ta9;
   branch = _ta10;
   goto _tco;
-    _if35 = (uint64_t){0};
+    _if46 = (uint64_t){0};
   } else {
-  uint64_t _if34 = {0};
+  uint64_t _if45 = {0};
   if (dirt_str_starts_with(smt, "REFL:")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",refl,"), (lbl)), "")));
@@ -10675,14 +10685,12 @@ _tco:;
   db_path = _ta19;
   branch = _ta20;
   goto _tco;
-    _if34 = (uint64_t){0};
+    _if45 = (uint64_t){0};
   } else {
-  if (!eff__Process__run_z3) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type res = eff__Process__run_z3(smt);
-  uint64_t _if33 = {0};
-  if (dirt_str_eq(res, "unsat")) {
+  uint64_t _if44 = {0};
+  if (fn_u__fast_prove_smt(smt)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",z3,"), (lbl)), "")));
+  __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",fast,proved(fast)")));
   const char* _if21 = {0};
   if ((!dirt_str_eq(db_path, ""))) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
@@ -10708,34 +10716,69 @@ _tco:;
   db_path = _ta29;
   branch = _ta30;
   goto _tco;
-    _if33 = (uint64_t){0};
+    _if44 = (uint64_t){0};
   } else {
+  if (!eff__Process__run_z3) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type res = eff__Process__run_z3(smt);
+  uint64_t _if43 = {0};
+  if (dirt_str_eq(res, "unsat")) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",z3,"), (lbl)), "")));
   const char* _if31 = {0};
   if ((!dirt_str_eq(db_path, ""))) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if31 = eff__Sqlite__exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh);
+    _if31 = eff__Sqlite__exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh);
   } else {
     _if31 = "OK";
   }
   __auto_type _u = _if31;
-  const char* _if32 = {0};
-  if (dirt_str_starts_with(res, "sat:")) {
-    _if32 = dirt_str_concat(" | counterexample: ", res);
+  uint64_t _sa32 = (uint64_t)(rem);
+  uint64_t _sb33 = (uint64_t)(1ULL);
+  __auto_type _ta34 = ((_sa32 < _sb33) ? (uint64_t)0 : (uint64_t)(_sa32 - _sb33));
+  __auto_type _ta35 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta36 = law_names;
+  __auto_type _ta37 = law_smts;
+  __auto_type _ta38 = law_labels;
+  __auto_type _ta39 = db_path;
+  __auto_type _ta40 = branch;
+  rem = _ta34;
+  idx = _ta35;
+  law_names = _ta36;
+  law_smts = _ta37;
+  law_labels = _ta38;
+  db_path = _ta39;
+  branch = _ta40;
+  goto _tco;
+    _if43 = (uint64_t){0};
   } else {
-    _if32 = "";
+  const char* _if41 = {0};
+  if ((!dirt_str_eq(db_path, ""))) {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if41 = eff__Sqlite__exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh);
+  } else {
+    _if41 = "OK";
   }
-  __auto_type ce = _if32;
+  __auto_type _u = _if41;
+  const char* _if42 = {0};
+  if (dirt_str_starts_with(res, "sat:")) {
+    _if42 = dirt_str_concat(" | counterexample: ", res);
+  } else {
+    _if42 = "";
+  }
+  __auto_type ce = _if42;
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("error: LawFalsified (", (lname)), ")"), (ce)), "")));
-    _if33 = 6ULL;
+    _if43 = 6ULL;
   }
-    _if34 = _if33;
+    _if44 = _if43;
   }
-    _if35 = _if34;
+    _if45 = _if44;
   }
-    _if36 = _if35;
+    _if46 = _if45;
   }
-  return _if36;
+    _if47 = _if46;
+  }
+  return _if47;
 }
 
 static uint64_t fn_u__compile_file(const char* src, const char* out_path) {
@@ -11094,27 +11137,15 @@ static uint64_t fn_u__index_def_deps_loop(uint64_t rem, const char* db, const ch
 static bool fn_u__str_lt_loop(uint64_t rem, const char* a, const char* b, uint64_t idx) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("str_lt_loop"); } }
 _tco:;
-  bool _if11 = {0};
-  if ((rem == 0ULL)) {
-    _if11 = false;
-  } else {
-  bool _if10 = {0};
-  if ((idx >= dirt_str_len(a))) {
-    _if10 = (idx < dirt_str_len(b));
-  } else {
-  bool _if9 = {0};
-  if ((idx >= dirt_str_len(b))) {
-    _if9 = false;
-  } else {
-  __auto_type ba = dirt_str_byte_at(a, idx);
-  __auto_type bb = dirt_str_byte_at(b, idx);
   bool _if8 = {0};
-  if ((ba < bb)) {
-    _if8 = true;
+  if ((((rem == 0ULL) || (idx >= dirt_str_len(a))) || (idx >= dirt_str_len(b)))) {
+    _if8 = (dirt_str_len(a) < dirt_str_len(b));
   } else {
+  __auto_type ca = dirt_str_byte_at(a, idx);
+  __auto_type cb = dirt_str_byte_at(b, idx);
   bool _if7 = {0};
-  if ((ba > bb)) {
-    _if7 = false;
+  if ((ca != cb)) {
+    _if7 = (ca < cb);
   } else {
   uint64_t _sa1 = (uint64_t)(rem);
   uint64_t _sb2 = (uint64_t)(1ULL);
@@ -11131,18 +11162,12 @@ _tco:;
   }
     _if8 = _if7;
   }
-    _if9 = _if8;
-  }
-    _if10 = _if9;
-  }
-    _if11 = _if10;
-  }
-  return _if11;
+  return _if8;
 }
 
 static bool fn_u__str_lt(const char* a, const char* b) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("str_lt"); } }
-  return fn_u__str_lt_loop(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(dirt_str_len(a)) + (uint64_t)(dirt_str_len(b))))) + (uint64_t)(1ULL))), a, b, 0ULL);
+  return fn_u__str_lt_loop(((uint64_t)((uint64_t)(dirt_str_len(a)) + (uint64_t)(1ULL))), a, b, 0ULL);
 }
 
 static DirtArray* fn_u__insert_sorted_str_loop(uint64_t rem, DirtArray* arr, uint64_t idx, const char* item, bool placed, DirtArray* out) {
@@ -28547,6 +28572,727 @@ static uint64_t fn_u__db_toolchain_cli(const char* db, const char* sub) {
   return _if3;
 }
 
+static DirtArray* fn_u__sexp_split_loop(uint64_t rem, const char* s, uint64_t idx, uint64_t end_i, uint64_t depth, uint64_t tok_start, bool in_tok, DirtArray* acc) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("sexp_split_loop"); } }
+_tco:;
+  DirtArray* _if71 = {0};
+  if (((rem == 0ULL) || (idx >= end_i))) {
+  DirtArray* _if1 = {0};
+  if (in_tok) {
+    _if1 = dirt_array_push(acc, (uint64_t)(uintptr_t)(dirt_str_slice(s, tok_start, end_i)));
+  } else {
+    _if1 = acc;
+  }
+    _if71 = _if1;
+  } else {
+  __auto_type ch = dirt_str_byte_at(s, idx);
+  __auto_type is_ws = ((((ch == 32ULL) || (ch == 9ULL)) || (ch == 10ULL)) || (ch == 13ULL));
+  DirtArray* _if70 = {0};
+  if ((ch == 40ULL)) {
+  uint64_t _if2 = {0};
+  if ((in_tok == false)) {
+    _if2 = idx;
+  } else {
+    _if2 = tok_start;
+  }
+  __auto_type nstart = _if2;
+  uint64_t _sa3 = (uint64_t)(rem);
+  uint64_t _sb4 = (uint64_t)(1ULL);
+  __auto_type _ta5 = ((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4));
+  __auto_type _ta6 = s;
+  __auto_type _ta7 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta8 = end_i;
+  __auto_type _ta9 = ((uint64_t)((uint64_t)(depth) + (uint64_t)(1ULL)));
+  __auto_type _ta10 = nstart;
+  __auto_type _ta11 = true;
+  __auto_type _ta12 = acc;
+  rem = _ta5;
+  s = _ta6;
+  idx = _ta7;
+  end_i = _ta8;
+  depth = _ta9;
+  tok_start = _ta10;
+  in_tok = _ta11;
+  acc = _ta12;
+  goto _tco;
+    _if70 = (DirtArray*){0};
+  } else {
+  DirtArray* _if69 = {0};
+  if ((ch == 41ULL)) {
+  uint64_t _sa13 = (uint64_t)(depth);
+  uint64_t _sb14 = (uint64_t)(1ULL);
+  __auto_type nd = ((_sa13 < _sb14) ? (uint64_t)0 : (uint64_t)(_sa13 - _sb14));
+  DirtArray* _if35 = {0};
+  if (((nd == 0ULL) && in_tok)) {
+  uint64_t _sa15 = (uint64_t)(rem);
+  uint64_t _sb16 = (uint64_t)(1ULL);
+  __auto_type _ta17 = ((_sa15 < _sb16) ? (uint64_t)0 : (uint64_t)(_sa15 - _sb16));
+  __auto_type _ta18 = s;
+  __auto_type _ta19 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta20 = end_i;
+  __auto_type _ta21 = 0ULL;
+  __auto_type _ta22 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta23 = false;
+  __auto_type _ta24 = dirt_array_push(acc, (uint64_t)(uintptr_t)(dirt_str_slice(s, tok_start, ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL))))));
+  rem = _ta17;
+  s = _ta18;
+  idx = _ta19;
+  end_i = _ta20;
+  depth = _ta21;
+  tok_start = _ta22;
+  in_tok = _ta23;
+  acc = _ta24;
+  goto _tco;
+    _if35 = (DirtArray*){0};
+  } else {
+  uint64_t _sa25 = (uint64_t)(rem);
+  uint64_t _sb26 = (uint64_t)(1ULL);
+  __auto_type _ta27 = ((_sa25 < _sb26) ? (uint64_t)0 : (uint64_t)(_sa25 - _sb26));
+  __auto_type _ta28 = s;
+  __auto_type _ta29 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta30 = end_i;
+  __auto_type _ta31 = nd;
+  __auto_type _ta32 = tok_start;
+  __auto_type _ta33 = in_tok;
+  __auto_type _ta34 = acc;
+  rem = _ta27;
+  s = _ta28;
+  idx = _ta29;
+  end_i = _ta30;
+  depth = _ta31;
+  tok_start = _ta32;
+  in_tok = _ta33;
+  acc = _ta34;
+  goto _tco;
+    _if35 = (DirtArray*){0};
+  }
+    _if69 = _if35;
+  } else {
+  DirtArray* _if68 = {0};
+  if (((depth == 0ULL) && is_ws)) {
+  DirtArray* _if56 = {0};
+  if (in_tok) {
+  uint64_t _sa36 = (uint64_t)(rem);
+  uint64_t _sb37 = (uint64_t)(1ULL);
+  __auto_type _ta38 = ((_sa36 < _sb37) ? (uint64_t)0 : (uint64_t)(_sa36 - _sb37));
+  __auto_type _ta39 = s;
+  __auto_type _ta40 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta41 = end_i;
+  __auto_type _ta42 = 0ULL;
+  __auto_type _ta43 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta44 = false;
+  __auto_type _ta45 = dirt_array_push(acc, (uint64_t)(uintptr_t)(dirt_str_slice(s, tok_start, idx)));
+  rem = _ta38;
+  s = _ta39;
+  idx = _ta40;
+  end_i = _ta41;
+  depth = _ta42;
+  tok_start = _ta43;
+  in_tok = _ta44;
+  acc = _ta45;
+  goto _tco;
+    _if56 = (DirtArray*){0};
+  } else {
+  uint64_t _sa46 = (uint64_t)(rem);
+  uint64_t _sb47 = (uint64_t)(1ULL);
+  __auto_type _ta48 = ((_sa46 < _sb47) ? (uint64_t)0 : (uint64_t)(_sa46 - _sb47));
+  __auto_type _ta49 = s;
+  __auto_type _ta50 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta51 = end_i;
+  __auto_type _ta52 = 0ULL;
+  __auto_type _ta53 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta54 = false;
+  __auto_type _ta55 = acc;
+  rem = _ta48;
+  s = _ta49;
+  idx = _ta50;
+  end_i = _ta51;
+  depth = _ta52;
+  tok_start = _ta53;
+  in_tok = _ta54;
+  acc = _ta55;
+  goto _tco;
+    _if56 = (DirtArray*){0};
+  }
+    _if68 = _if56;
+  } else {
+  uint64_t _if57 = {0};
+  if ((in_tok == false)) {
+    _if57 = idx;
+  } else {
+    _if57 = tok_start;
+  }
+  __auto_type nstart = _if57;
+  uint64_t _sa58 = (uint64_t)(rem);
+  uint64_t _sb59 = (uint64_t)(1ULL);
+  __auto_type _ta60 = ((_sa58 < _sb59) ? (uint64_t)0 : (uint64_t)(_sa58 - _sb59));
+  __auto_type _ta61 = s;
+  __auto_type _ta62 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta63 = end_i;
+  __auto_type _ta64 = depth;
+  __auto_type _ta65 = nstart;
+  __auto_type _ta66 = true;
+  __auto_type _ta67 = acc;
+  rem = _ta60;
+  s = _ta61;
+  idx = _ta62;
+  end_i = _ta63;
+  depth = _ta64;
+  tok_start = _ta65;
+  in_tok = _ta66;
+  acc = _ta67;
+  goto _tco;
+    _if68 = (DirtArray*){0};
+  }
+    _if69 = _if68;
+  }
+    _if70 = _if69;
+  }
+    _if71 = _if70;
+  }
+  return _if71;
+}
+
+static DirtArray* fn_u__sexp_args(const char* s) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("sexp_args"); } }
+  __auto_type tr = dirt_str_trim(s);
+  uint64_t _sa1 = (uint64_t)(dirt_str_len(tr));
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  DirtArray* _if5 = {0};
+  if ((((dirt_str_len(tr) >= 2ULL) && (dirt_str_byte_at(tr, 0ULL) == 40ULL)) && (dirt_str_byte_at(tr, ((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2))) == 41ULL))) {
+  uint64_t _sa3 = (uint64_t)(dirt_str_len(tr));
+  uint64_t _sb4 = (uint64_t)(1ULL);
+    _if5 = fn_u__sexp_split_loop(((uint64_t)((uint64_t)(dirt_str_len(tr)) + (uint64_t)(1ULL))), tr, 1ULL, ((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4)), 0ULL, 1ULL, false, dirt_array_new());
+  } else {
+    _if5 = dirt_array_new();
+  }
+  return _if5;
+}
+
+static bool fn_u__is_uint_str_loop(uint64_t rem, const char* s, uint64_t idx) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("is_uint_str_loop"); } }
+_tco:;
+  bool _if7 = {0};
+  if (((rem == 0ULL) || (idx >= dirt_str_len(s)))) {
+    _if7 = (dirt_str_len(s) > 0ULL);
+  } else {
+  __auto_type c = dirt_str_byte_at(s, idx);
+  bool _if6 = {0};
+  if (((c >= 48ULL) && (c <= 57ULL))) {
+  uint64_t _sa1 = (uint64_t)(rem);
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  __auto_type _ta3 = ((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2));
+  __auto_type _ta4 = s;
+  __auto_type _ta5 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  rem = _ta3;
+  s = _ta4;
+  idx = _ta5;
+  goto _tco;
+    _if6 = (bool){0};
+  } else {
+    _if6 = false;
+  }
+    _if7 = _if6;
+  }
+  return _if7;
+}
+
+static bool fn_u__is_uint_str(const char* s) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("is_uint_str"); } }
+  return fn_u__is_uint_str_loop(((uint64_t)((uint64_t)(dirt_str_len(s)) + (uint64_t)(1ULL))), s, 0ULL);
+}
+
+static DirtMap* fn_u__fast_extract_nonneg_loop(uint64_t rem, DirtArray* lines, uint64_t idx, DirtMap* acc) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("fast_extract_nonneg_loop"); } }
+_tco:;
+  DirtMap* _if13 = {0};
+  if (((rem == 0ULL) || (idx >= dirt_array_len(lines)))) {
+    _if13 = acc;
+  } else {
+  __auto_type ln = dirt_str_trim(dirt_array_get_str(lines, idx));
+  uint64_t _sa1 = (uint64_t)(dirt_str_len(ln));
+  uint64_t _sb2 = (uint64_t)(4ULL);
+  DirtMap* _if6 = {0};
+  if ((((dirt_str_len(ln) > 16ULL) && dirt_str_starts_with(ln, "(assert (>= ")) && dirt_str_eq(dirt_str_slice(ln, ((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2)), dirt_str_len(ln)), " 0))"))) {
+  uint64_t _sa3 = (uint64_t)(dirt_str_len(ln));
+  uint64_t _sb4 = (uint64_t)(4ULL);
+  __auto_type v = dirt_str_trim(dirt_str_slice(ln, 12ULL, ((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4))));
+  DirtMap* _if5 = {0};
+  if (((!dirt_str_eq(v, "")) && (dirt_str_contains(v, " ") == false))) {
+    _if5 = dirt_map_insert(acc, v, (uint64_t)(uintptr_t)("1"));
+  } else {
+    _if5 = acc;
+  }
+    _if6 = _if5;
+  } else {
+    _if6 = acc;
+  }
+  __auto_type next = _if6;
+  dirt_rc_retain(next);
+  uint64_t _sa7 = (uint64_t)(rem);
+  uint64_t _sb8 = (uint64_t)(1ULL);
+  __auto_type _ta9 = ((_sa7 < _sb8) ? (uint64_t)0 : (uint64_t)(_sa7 - _sb8));
+  __auto_type _ta10 = lines;
+  __auto_type _ta11 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta12 = next;
+  rem = _ta9;
+  lines = _ta10;
+  idx = _ta11;
+  acc = _ta12;
+  goto _tco;
+    _if13 = (DirtMap*){0};
+  }
+  return _if13;
+}
+
+static bool fn_u__fast_is_nonneg(uint64_t fuel, const char* e, DirtMap* nonneg) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("fast_is_nonneg"); } }
+  bool _if10 = {0};
+  if ((fuel == 0ULL)) {
+    _if10 = false;
+  } else {
+  __auto_type tr = dirt_str_trim(e);
+  bool _if9 = {0};
+  if ((fn_u__is_uint_str(tr) || dirt_map_contains(nonneg, tr))) {
+    _if9 = true;
+  } else {
+  __auto_type ps = fn_u__sexp_args(tr);
+  dirt_rc_retain(ps);
+  bool _if7 = {0};
+  if ((dirt_array_len(ps) == 3ULL)) {
+  __auto_type op = dirt_array_get_str(ps, 0ULL);
+  bool _if6 = {0};
+  if ((dirt_str_eq(op, "+") || dirt_str_eq(op, "*"))) {
+  uint64_t _sa1 = (uint64_t)(fuel);
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  uint64_t _sa3 = (uint64_t)(fuel);
+  uint64_t _sb4 = (uint64_t)(1ULL);
+    _if6 = (fn_u__fast_is_nonneg(((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2)), dirt_array_get_str(ps, 1ULL), nonneg) && fn_u__fast_is_nonneg(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4)), dirt_array_get_str(ps, 2ULL), nonneg));
+  } else {
+  bool _if5 = {0};
+  if (dirt_str_eq(op, "mod")) {
+    _if5 = (fn_u__is_uint_str(dirt_array_get_str(ps, 2ULL)) && (fn_u__str_to_u64(dirt_array_get_str(ps, 2ULL)) > 0ULL));
+  } else {
+    _if5 = false;
+  }
+    _if6 = _if5;
+  }
+    _if7 = _if6;
+  } else {
+    _if7 = false;
+  }
+  __auto_type _rv8 = _if7;
+  dirt_rc_release(ps);
+    _if9 = _rv8;
+  }
+    _if10 = _if9;
+  }
+  return _if10;
+}
+
+static const char* fn_u__fast_norm_expr(uint64_t fuel, const char* e) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("fast_norm_expr"); } }
+  const char* _if27 = {0};
+  if ((fuel == 0ULL)) {
+    _if27 = dirt_str_trim(e);
+  } else {
+  __auto_type tr = dirt_str_trim(e);
+  __auto_type ps = fn_u__sexp_args(tr);
+  dirt_rc_retain(ps);
+  const char* _if26 = {0};
+  if ((dirt_array_len(ps) == 3ULL)) {
+  __auto_type op = dirt_array_get_str(ps, 0ULL);
+  uint64_t _sa1 = (uint64_t)(fuel);
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  __auto_type a = fn_u__fast_norm_expr(((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2)), dirt_array_get_str(ps, 1ULL));
+  uint64_t _sa3 = (uint64_t)(fuel);
+  uint64_t _sb4 = (uint64_t)(1ULL);
+  __auto_type b = fn_u__fast_norm_expr(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4)), dirt_array_get_str(ps, 2ULL));
+  const char* _if25 = {0};
+  if (dirt_str_eq(op, "+")) {
+  const char* _if8 = {0};
+  if ((fn_u__is_uint_str(a) && fn_u__is_uint_str(b))) {
+    _if8 = dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)(fn_u__str_to_u64(a)) + (uint64_t)(fn_u__str_to_u64(b))))));
+  } else {
+  const char* _if7 = {0};
+  if (dirt_str_eq(a, "0")) {
+    _if7 = b;
+  } else {
+  const char* _if6 = {0};
+  if (dirt_str_eq(b, "0")) {
+    _if6 = a;
+  } else {
+  const char* _if5 = {0};
+  if (fn_u__str_lt(a, b)) {
+    _if5 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(+ ", (a)), " "), (b)), ")"));
+  } else {
+    _if5 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(+ ", (b)), " "), (a)), ")"));
+  }
+    _if6 = _if5;
+  }
+    _if7 = _if6;
+  }
+    _if8 = _if7;
+  }
+    _if25 = _if8;
+  } else {
+  const char* _if24 = {0};
+  if (dirt_str_eq(op, "*")) {
+  const char* _if13 = {0};
+  if ((fn_u__is_uint_str(a) && fn_u__is_uint_str(b))) {
+    _if13 = dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)(fn_u__str_to_u64(a)) * (uint64_t)(fn_u__str_to_u64(b))))));
+  } else {
+  const char* _if12 = {0};
+  if ((dirt_str_eq(a, "0") || dirt_str_eq(b, "0"))) {
+    _if12 = "0";
+  } else {
+  const char* _if11 = {0};
+  if (dirt_str_eq(a, "1")) {
+    _if11 = b;
+  } else {
+  const char* _if10 = {0};
+  if (dirt_str_eq(b, "1")) {
+    _if10 = a;
+  } else {
+  const char* _if9 = {0};
+  if (fn_u__str_lt(a, b)) {
+    _if9 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(* ", (a)), " "), (b)), ")"));
+  } else {
+    _if9 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(* ", (b)), " "), (a)), ")"));
+  }
+    _if10 = _if9;
+  }
+    _if11 = _if10;
+  }
+    _if12 = _if11;
+  }
+    _if13 = _if12;
+  }
+    _if24 = _if13;
+  } else {
+  const char* _if23 = {0};
+  if (dirt_str_eq(op, "-")) {
+  const char* _if18 = {0};
+  if (((fn_u__is_uint_str(a) && fn_u__is_uint_str(b)) && (fn_u__str_to_u64(a) >= fn_u__str_to_u64(b)))) {
+  uint64_t _sa14 = (uint64_t)(fn_u__str_to_u64(a));
+  uint64_t _sb15 = (uint64_t)(fn_u__str_to_u64(b));
+    _if18 = dirt_u64_to_str((uint64_t)(((_sa14 < _sb15) ? (uint64_t)0 : (uint64_t)(_sa14 - _sb15))));
+  } else {
+  const char* _if17 = {0};
+  if (dirt_str_eq(b, "0")) {
+    _if17 = a;
+  } else {
+  const char* _if16 = {0};
+  if (dirt_str_eq(a, b)) {
+    _if16 = "0";
+  } else {
+    _if16 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(- ", (a)), " "), (b)), ")"));
+  }
+    _if17 = _if16;
+  }
+    _if18 = _if17;
+  }
+    _if23 = _if18;
+  } else {
+  const char* _if22 = {0};
+  if (dirt_str_eq(op, "mod")) {
+  const char* _if21 = {0};
+  if (((fn_u__is_uint_str(a) && fn_u__is_uint_str(b)) && (fn_u__str_to_u64(b) > 0ULL))) {
+  uint64_t _da19 = (uint64_t)(fn_u__str_to_u64(a));
+  uint64_t _db20 = (uint64_t)(fn_u__str_to_u64(b));
+    _if21 = dirt_u64_to_str((uint64_t)(((_db20 == 0) ? (uint64_t)0 : (uint64_t)(_da19 % _db20))));
+  } else {
+    _if21 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(mod ", (a)), " "), (b)), ")"));
+  }
+    _if22 = _if21;
+  } else {
+    _if22 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(", (op)), " "), (a)), " "), (b)), ")"));
+  }
+    _if23 = _if22;
+  }
+    _if24 = _if23;
+  }
+    _if25 = _if24;
+  }
+    _if26 = _if25;
+  } else {
+    _if26 = tr;
+  }
+    _if27 = _if26;
+  }
+  return _if27;
+}
+
+static bool fn_u__fast_prove_goal(uint64_t fuel, const char* goal, DirtMap* nonneg) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("fast_prove_goal"); } }
+_tco:;
+  bool _if74 = {0};
+  if ((fuel == 0ULL)) {
+    _if74 = false;
+  } else {
+  __auto_type tr = dirt_str_trim(goal);
+  bool _if73 = {0};
+  if (dirt_str_eq(tr, "true")) {
+    _if73 = true;
+  } else {
+  bool _if72 = {0};
+  if (dirt_str_eq(tr, "false")) {
+    _if72 = false;
+  } else {
+  __auto_type ps = fn_u__sexp_args(tr);
+  dirt_rc_retain(ps);
+  bool _if71 = {0};
+  if (((dirt_array_len(ps) == 2ULL) && dirt_str_eq(dirt_array_get_str(ps, 0ULL), "not"))) {
+    _if71 = dirt_str_eq(dirt_str_trim(dirt_array_get_str(ps, 1ULL)), "false");
+  } else {
+  bool _if70 = {0};
+  if ((dirt_array_len(ps) == 3ULL)) {
+  __auto_type op = dirt_array_get_str(ps, 0ULL);
+  __auto_type a = dirt_str_trim(dirt_array_get_str(ps, 1ULL));
+  __auto_type b = dirt_str_trim(dirt_array_get_str(ps, 2ULL));
+  bool _if69 = {0};
+  if (dirt_str_eq(op, "=")) {
+  uint64_t _sa1 = (uint64_t)(fuel);
+  uint64_t _sb2 = (uint64_t)(1ULL);
+  __auto_type na = fn_u__fast_norm_expr(((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2)), a);
+  uint64_t _sa3 = (uint64_t)(fuel);
+  uint64_t _sb4 = (uint64_t)(1ULL);
+  __auto_type nb = fn_u__fast_norm_expr(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4)), b);
+  bool _if17 = {0};
+  if (dirt_str_eq(na, nb)) {
+    _if17 = true;
+  } else {
+  bool _if16 = {0};
+  if (dirt_str_eq(nb, "true")) {
+  uint64_t _sa5 = (uint64_t)(fuel);
+  uint64_t _sb6 = (uint64_t)(1ULL);
+  __auto_type _ta7 = ((_sa5 < _sb6) ? (uint64_t)0 : (uint64_t)(_sa5 - _sb6));
+  __auto_type _ta8 = a;
+  __auto_type _ta9 = nonneg;
+  fuel = _ta7;
+  goal = _ta8;
+  nonneg = _ta9;
+  goto _tco;
+    _if16 = (bool){0};
+  } else {
+  bool _if15 = {0};
+  if (dirt_str_eq(na, "true")) {
+  uint64_t _sa10 = (uint64_t)(fuel);
+  uint64_t _sb11 = (uint64_t)(1ULL);
+  __auto_type _ta12 = ((_sa10 < _sb11) ? (uint64_t)0 : (uint64_t)(_sa10 - _sb11));
+  __auto_type _ta13 = b;
+  __auto_type _ta14 = nonneg;
+  fuel = _ta12;
+  goal = _ta13;
+  nonneg = _ta14;
+  goto _tco;
+    _if15 = (bool){0};
+  } else {
+    _if15 = false;
+  }
+    _if16 = _if15;
+  }
+    _if17 = _if16;
+  }
+    _if69 = _if17;
+  } else {
+  bool _if68 = {0};
+  if (dirt_str_eq(op, "and")) {
+  uint64_t _sa18 = (uint64_t)(fuel);
+  uint64_t _sb19 = (uint64_t)(1ULL);
+  uint64_t _sa20 = (uint64_t)(fuel);
+  uint64_t _sb21 = (uint64_t)(1ULL);
+    _if68 = (fn_u__fast_prove_goal(((_sa18 < _sb19) ? (uint64_t)0 : (uint64_t)(_sa18 - _sb19)), a, nonneg) && fn_u__fast_prove_goal(((_sa20 < _sb21) ? (uint64_t)0 : (uint64_t)(_sa20 - _sb21)), b, nonneg));
+  } else {
+  bool _if67 = {0};
+  if (dirt_str_eq(op, "or")) {
+  uint64_t _sa22 = (uint64_t)(fuel);
+  uint64_t _sb23 = (uint64_t)(1ULL);
+  uint64_t _sa24 = (uint64_t)(fuel);
+  uint64_t _sb25 = (uint64_t)(1ULL);
+    _if67 = (((fn_u__fast_prove_goal(((_sa22 < _sb23) ? (uint64_t)0 : (uint64_t)(_sa22 - _sb23)), a, nonneg) || fn_u__fast_prove_goal(((_sa24 < _sb25) ? (uint64_t)0 : (uint64_t)(_sa24 - _sb25)), b, nonneg)) || dirt_str_eq(a, (dirt_str_concat(dirt_str_concat("(not ", (b)), ")")))) || dirt_str_eq(b, (dirt_str_concat(dirt_str_concat("(not ", (a)), ")"))));
+  } else {
+  bool _if66 = {0};
+  if (dirt_str_eq(op, "=>")) {
+  uint64_t _sa26 = (uint64_t)(fuel);
+  uint64_t _sb27 = (uint64_t)(1ULL);
+    _if66 = ((dirt_str_eq(a, "false") || dirt_str_eq(a, b)) || fn_u__fast_prove_goal(((_sa26 < _sb27) ? (uint64_t)0 : (uint64_t)(_sa26 - _sb27)), b, nonneg));
+  } else {
+  bool _if65 = {0};
+  if (dirt_str_eq(op, ">=")) {
+  uint64_t _sa28 = (uint64_t)(fuel);
+  uint64_t _sb29 = (uint64_t)(1ULL);
+  __auto_type na = fn_u__fast_norm_expr(((_sa28 < _sb29) ? (uint64_t)0 : (uint64_t)(_sa28 - _sb29)), a);
+  uint64_t _sa30 = (uint64_t)(fuel);
+  uint64_t _sb31 = (uint64_t)(1ULL);
+  __auto_type nb = fn_u__fast_norm_expr(((_sa30 < _sb31) ? (uint64_t)0 : (uint64_t)(_sa30 - _sb31)), b);
+  bool _if36 = {0};
+  if (dirt_str_eq(na, nb)) {
+    _if36 = true;
+  } else {
+  bool _if35 = {0};
+  if ((fn_u__is_uint_str(na) && fn_u__is_uint_str(nb))) {
+    _if35 = (fn_u__str_to_u64(na) >= fn_u__str_to_u64(nb));
+  } else {
+  bool _if34 = {0};
+  if (dirt_str_eq(nb, "0")) {
+  uint64_t _sa32 = (uint64_t)(fuel);
+  uint64_t _sb33 = (uint64_t)(1ULL);
+    _if34 = fn_u__fast_is_nonneg(((_sa32 < _sb33) ? (uint64_t)0 : (uint64_t)(_sa32 - _sb33)), na, nonneg);
+  } else {
+    _if34 = false;
+  }
+    _if35 = _if34;
+  }
+    _if36 = _if35;
+  }
+    _if65 = _if36;
+  } else {
+  bool _if64 = {0};
+  if (dirt_str_eq(op, "<=")) {
+  uint64_t _sa37 = (uint64_t)(fuel);
+  uint64_t _sb38 = (uint64_t)(1ULL);
+  __auto_type na = fn_u__fast_norm_expr(((_sa37 < _sb38) ? (uint64_t)0 : (uint64_t)(_sa37 - _sb38)), a);
+  uint64_t _sa39 = (uint64_t)(fuel);
+  uint64_t _sb40 = (uint64_t)(1ULL);
+  __auto_type nb = fn_u__fast_norm_expr(((_sa39 < _sb40) ? (uint64_t)0 : (uint64_t)(_sa39 - _sb40)), b);
+  bool _if45 = {0};
+  if (dirt_str_eq(na, nb)) {
+    _if45 = true;
+  } else {
+  bool _if44 = {0};
+  if ((fn_u__is_uint_str(na) && fn_u__is_uint_str(nb))) {
+    _if44 = (fn_u__str_to_u64(na) <= fn_u__str_to_u64(nb));
+  } else {
+  bool _if43 = {0};
+  if (dirt_str_eq(na, "0")) {
+  uint64_t _sa41 = (uint64_t)(fuel);
+  uint64_t _sb42 = (uint64_t)(1ULL);
+    _if43 = fn_u__fast_is_nonneg(((_sa41 < _sb42) ? (uint64_t)0 : (uint64_t)(_sa41 - _sb42)), nb, nonneg);
+  } else {
+    _if43 = false;
+  }
+    _if44 = _if43;
+  }
+    _if45 = _if44;
+  }
+    _if64 = _if45;
+  } else {
+  bool _if63 = {0};
+  if (dirt_str_eq(op, ">")) {
+  uint64_t _sa46 = (uint64_t)(fuel);
+  uint64_t _sb47 = (uint64_t)(1ULL);
+  __auto_type na = fn_u__fast_norm_expr(((_sa46 < _sb47) ? (uint64_t)0 : (uint64_t)(_sa46 - _sb47)), a);
+  uint64_t _sa48 = (uint64_t)(fuel);
+  uint64_t _sb49 = (uint64_t)(1ULL);
+  __auto_type nb = fn_u__fast_norm_expr(((_sa48 < _sb49) ? (uint64_t)0 : (uint64_t)(_sa48 - _sb49)), b);
+  bool _if56 = {0};
+  if ((fn_u__is_uint_str(na) && fn_u__is_uint_str(nb))) {
+    _if56 = (fn_u__str_to_u64(na) > fn_u__str_to_u64(nb));
+  } else {
+  bool _if55 = {0};
+  if (dirt_str_eq(nb, "0")) {
+  __auto_type aps = fn_u__sexp_args(na);
+  dirt_rc_retain(aps);
+  uint64_t _sa50 = (uint64_t)(fuel);
+  uint64_t _sb51 = (uint64_t)(1ULL);
+  uint64_t _sa52 = (uint64_t)(fuel);
+  uint64_t _sb53 = (uint64_t)(1ULL);
+  __auto_type _rv54 = (((dirt_array_len(aps) == 3ULL) && dirt_str_eq(dirt_array_get_str(aps, 0ULL), "+")) && (((((fn_u__is_uint_str(dirt_array_get_str(aps, 1ULL)) && (fn_u__str_to_u64(dirt_array_get_str(aps, 1ULL)) > 0ULL)) && fn_u__fast_is_nonneg(((_sa50 < _sb51) ? (uint64_t)0 : (uint64_t)(_sa50 - _sb51)), dirt_array_get_str(aps, 2ULL), nonneg))) || (((fn_u__is_uint_str(dirt_array_get_str(aps, 2ULL)) && (fn_u__str_to_u64(dirt_array_get_str(aps, 2ULL)) > 0ULL)) && fn_u__fast_is_nonneg(((_sa52 < _sb53) ? (uint64_t)0 : (uint64_t)(_sa52 - _sb53)), dirt_array_get_str(aps, 1ULL), nonneg))))));
+  dirt_rc_release(aps);
+    _if55 = _rv54;
+  } else {
+    _if55 = false;
+  }
+    _if56 = _if55;
+  }
+    _if63 = _if56;
+  } else {
+  bool _if62 = {0};
+  if (dirt_str_eq(op, "<")) {
+  uint64_t _sa57 = (uint64_t)(fuel);
+  uint64_t _sb58 = (uint64_t)(1ULL);
+  __auto_type na = fn_u__fast_norm_expr(((_sa57 < _sb58) ? (uint64_t)0 : (uint64_t)(_sa57 - _sb58)), a);
+  uint64_t _sa59 = (uint64_t)(fuel);
+  uint64_t _sb60 = (uint64_t)(1ULL);
+  __auto_type nb = fn_u__fast_norm_expr(((_sa59 < _sb60) ? (uint64_t)0 : (uint64_t)(_sa59 - _sb60)), b);
+  bool _if61 = {0};
+  if ((fn_u__is_uint_str(na) && fn_u__is_uint_str(nb))) {
+    _if61 = (fn_u__str_to_u64(na) < fn_u__str_to_u64(nb));
+  } else {
+    _if61 = false;
+  }
+    _if62 = _if61;
+  } else {
+    _if62 = false;
+  }
+    _if63 = _if62;
+  }
+    _if64 = _if63;
+  }
+    _if65 = _if64;
+  }
+    _if66 = _if65;
+  }
+    _if67 = _if66;
+  }
+    _if68 = _if67;
+  }
+    _if69 = _if68;
+  }
+    _if70 = _if69;
+  } else {
+    _if70 = false;
+  }
+    _if71 = _if70;
+  }
+    _if72 = _if71;
+  }
+    _if73 = _if72;
+  }
+    _if74 = _if73;
+  }
+  return _if74;
+}
+
+static bool fn_u__fast_prove_smt(const char* smt) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("fast_prove_smt"); } }
+  bool _if7 = {0};
+  if ((dirt_str_starts_with(smt, "REFL:") || dirt_str_starts_with(smt, "Z3H:"))) {
+    _if7 = false;
+  } else {
+  __auto_type marker = "(assert (not ";
+  __auto_type mp = fn_u__find_sub_loop(((uint64_t)((uint64_t)(dirt_str_len(smt)) + (uint64_t)(1ULL))), smt, marker, 0ULL);
+  bool _if6 = {0};
+  if ((mp >= dirt_str_len(smt))) {
+    _if6 = false;
+  } else {
+  __auto_type g0 = ((uint64_t)((uint64_t)(mp) + (uint64_t)(dirt_str_len(marker))));
+  uint64_t _sa1 = (uint64_t)(dirt_str_len(smt));
+  uint64_t _sb2 = (uint64_t)(g0);
+  __auto_type ep = fn_u__find_sub_loop(((uint64_t)((uint64_t)(((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2))) + (uint64_t)(1ULL))), smt, "))\n(check-sat)", g0);
+  bool _if5 = {0};
+  if ((ep >= dirt_str_len(smt))) {
+    _if5 = false;
+  } else {
+  __auto_type goal = dirt_str_slice(smt, g0, ep);
+  __auto_type lines = dirt_str_split(dirt_str_slice(smt, 0ULL, mp), "\n");
+  dirt_rc_retain(lines);
+  __auto_type nonneg = fn_u__fast_extract_nonneg_loop(((uint64_t)((uint64_t)(dirt_array_len(lines)) + (uint64_t)(1ULL))), lines, 0ULL, dirt_map_new());
+  dirt_rc_retain(nonneg);
+  __auto_type _rv3 = fn_u__fast_prove_goal(16ULL, goal, nonneg);
+  dirt_rc_release(nonneg);
+  __auto_type _rv4 = _rv3;
+  dirt_rc_release(lines);
+    _if5 = _rv4;
+  }
+    _if6 = _if5;
+  }
+    _if7 = _if6;
+  }
+  return _if7;
+}
+
 static uint64_t fn_u__selftest_quote() {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_quote"); } }
   uint64_t _if1 = {0};
@@ -32986,11 +33732,28 @@ static uint64_t fn_u__selftest_toolchain_contract() {
   return _prov23;
 }
 
+static uint64_t fn_u__selftest_fast_path_solver() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_fast_path_solver"); } }
+  __auto_type ok_comm = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (>= x 0))\n(assert (>= y 0))\n(assert (not (= (mod (+ x y) 256) (mod (+ y x) 256))))\n(check-sat)\n";
+  __auto_type ok_fold = "(set-logic ALL)\n(assert (not (= (mod (+ 2 3) 256) 5)))\n(check-sat)\n";
+  __auto_type ok_bound = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (not (> (+ x 1) 0)))\n(check-sat)\n";
+  __auto_type ok_taut = "(set-logic ALL)\n(declare-const b Bool)\n(assert (not (or b (not b))))\n(check-sat)\n";
+  __auto_type bad_wrap = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (<= x 255))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
+  __auto_type bad_eq = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (not (= x y)))\n(check-sat)\n";
+  uint64_t _as1 = 0; if (!(fn_u__fast_prove_smt(ok_comm))) { _as1 = 1; printf("assert failed: %s\n", "commutativity discharged by fast solver"); }
+  uint64_t _as2 = 0; if (!(fn_u__fast_prove_smt(ok_fold))) { _as2 = 1; printf("assert failed: %s\n", "constant fold discharged by fast solver"); }
+  uint64_t _as3 = 0; if (!(fn_u__fast_prove_smt(ok_bound))) { _as3 = 1; printf("assert failed: %s\n", "linear bound x>=0 => x+1>0 discharged"); }
+  uint64_t _as4 = 0; if (!(fn_u__fast_prove_smt(ok_taut))) { _as4 = 1; printf("assert failed: %s\n", "excluded middle discharged"); }
+  uint64_t _as5 = 0; if (!((fn_u__fast_prove_smt(bad_wrap) == false))) { _as5 = 1; printf("assert failed: %s\n", "u8 wrap overflow NOT falsely proved"); }
+  uint64_t _as6 = 0; if (!((fn_u__fast_prove_smt(bad_eq) == false))) { _as6 = 1; printf("assert failed: %s\n", "unequal vars NOT falsely proved"); }
+  return ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_as1) + (uint64_t)(_as2)))) + (uint64_t)(_as3)))) + (uint64_t)(_as4)))) + (uint64_t)(_as5)))) + (uint64_t)(_as6)));
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract" };
-  _fails = dirt_ht_run(_htf, _htn, 107);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver" };
+  _fails = dirt_ht_run(_htf, _htn, 108);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }

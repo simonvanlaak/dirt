@@ -3609,6 +3609,14 @@ fn verify_laws_loop(
                 "OK"
             };
             verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
+        } else if fast_prove_smt(smt) {
+            let _p = Io.println(f"law_pass: ${lname},fast,proved(fast)");
+            let _u = if db_path != "" {
+                Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
+            } else {
+                "OK"
+            };
+            verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
         } else {
             let +res = Process.run_z3(smt);
             if res == "unsat" {
@@ -3797,27 +3805,17 @@ fn index_def_deps_loop(
 }
 
 fn str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
-    if rem == 0 {
-        false
-    } else if idx >= a.len() {
-        idx < b.len()
-    } else if idx >= b.len() {
-        false
+    if rem == 0 || idx >= a.len() || idx >= b.len() {
+        a.len() < b.len()
     } else {
-        let +ba = a.byte_at(idx);
-        let +bb = b.byte_at(idx);
-        if ba < bb {
-            true
-        } else if ba > bb {
-            false
-        } else {
-            str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1))
-        }
+        let +ca = a.byte_at(idx);
+        let +cb = b.byte_at(idx);
+        if ca != cb { ca < cb } else { str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1)) }
     }
 }
 
 fn str_lt(+a: String, +b: String) -> Bool {
-    str_lt_loop(a.len().wrap_add(b.len()).wrap_add(1), a, b, 0)
+    str_lt_loop(a.len().wrap_add(1), a, b, 0)
 }
 
 fn insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
@@ -10639,6 +10637,273 @@ fn db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sqlite, I
     }
 }
 
+fn sexp_split_loop(rem: U64, +s: String, idx: U64, end_i: U64, depth: U64, tok_start: U64, in_tok: Bool, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= end_i {
+        if in_tok { acc.push(s.slice(tok_start, end_i)) } else { acc }
+    } else {
+        let +ch = s.byte_at(idx);
+        let +is_ws = ch == 32 || ch == 9 || ch == 10 || ch == 13;
+        if ch == 40 {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth.wrap_add(1), nstart, true, acc)
+        } else if ch == 41 {
+            let +nd = depth.sat_sub(1);
+            if nd == 0 && in_tok {
+                sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx.wrap_add(1))))
+            } else {
+                sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, nd, tok_start, in_tok, acc)
+            }
+        } else if depth == 0 && is_ws {
+            if in_tok {
+                sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx)))
+            } else {
+                sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc)
+            }
+        } else {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth, nstart, true, acc)
+        }
+    }
+}
+
+fn sexp_args(+s: String) -> Array<String> {
+    let +tr = s.trim();
+    if tr.len() >= 2 && tr.byte_at(0) == 40 && tr.byte_at(tr.len().sat_sub(1)) == 41 {
+        sexp_split_loop(tr.len().wrap_add(1), tr, 1, tr.len().sat_sub(1), 0, 1, false, Array::new())
+    } else {
+        Array::new()
+    }
+}
+
+fn is_uint_str_loop(rem: U64, +s: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= s.len() {
+        s.len() > 0
+    } else {
+        let +c = s.byte_at(idx);
+        if c >= 48 && c <= 57 {
+            is_uint_str_loop(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
+fn is_uint_str(+s: String) -> Bool {
+    is_uint_str_loop(s.len().wrap_add(1), s, 0)
+}
+
+fn fast_extract_nonneg_loop(rem: U64, +lines: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +next = if ln.len() > 16 && ln.starts_with("(assert (>= ") && ln.slice(ln.len().sat_sub(4), ln.len()) == " 0))" {
+            let +v = ln.slice(12, ln.len().sat_sub(4)).trim();
+            if v != "" && v.contains(" ") == false { acc.insert(v, "1") } else { acc }
+        } else {
+            acc
+        };
+        fast_extract_nonneg_loop(rem.sat_sub(1), lines, idx.wrap_add(1), next)
+    }
+}
+
+fn fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +tr = e.trim();
+        if is_uint_str(tr) || nonneg.contains(tr) {
+            true
+        } else {
+            let +ps = sexp_args(tr);
+            if ps.len() == 3 {
+                let +op = ps.get_str(0);
+                if op == "+" || op == "*" {
+                    fast_is_nonneg(fuel.sat_sub(1), ps.get_str(1), nonneg) && fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg)
+                } else if op == "mod" {
+                    is_uint_str(ps.get_str(2)) && str_to_u64(ps.get_str(2)) > 0
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn fast_norm_expr(fuel: U64, +e: String) -> String {
+    if fuel == 0 {
+        e.trim()
+    } else {
+        let +tr = e.trim();
+        let +ps = sexp_args(tr);
+        if ps.len() == 3 {
+            let +op = ps.get_str(0);
+            let +a = fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +b = fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            if op == "+" {
+                if is_uint_str(a) && is_uint_str(b) {
+                    str_to_u64(a).wrap_add(str_to_u64(b)).to_str()
+                } else if a == "0" {
+                    b
+                } else if b == "0" {
+                    a
+                } else if str_lt(a, b) {
+                    f"(+ ${a} ${b})"
+                } else {
+                    f"(+ ${b} ${a})"
+                }
+            } else if op == "*" {
+                if is_uint_str(a) && is_uint_str(b) {
+                    str_to_u64(a).wrap_mul(str_to_u64(b)).to_str()
+                } else if a == "0" || b == "0" {
+                    "0"
+                } else if a == "1" {
+                    b
+                } else if b == "1" {
+                    a
+                } else if str_lt(a, b) {
+                    f"(* ${a} ${b})"
+                } else {
+                    f"(* ${b} ${a})"
+                }
+            } else if op == "-" {
+                if is_uint_str(a) && is_uint_str(b) && str_to_u64(a) >= str_to_u64(b) {
+                    str_to_u64(a).sat_sub(str_to_u64(b)).to_str()
+                } else if b == "0" {
+                    a
+                } else if a == b {
+                    "0"
+                } else {
+                    f"(- ${a} ${b})"
+                }
+            } else if op == "mod" {
+                if is_uint_str(a) && is_uint_str(b) && str_to_u64(b) > 0 {
+                    str_to_u64(a).wrap_rem(str_to_u64(b)).to_str()
+                } else {
+                    f"(mod ${a} ${b})"
+                }
+            } else {
+                f"(${op} ${a} ${b})"
+            }
+        } else {
+            tr
+        }
+    }
+}
+
+fn fast_prove_goal(fuel: U64, +goal: String, +nonneg: Map<String, String>) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +tr = goal.trim();
+        if tr == "true" {
+            true
+        } else if tr == "false" {
+            false
+        } else {
+            let +ps = sexp_args(tr);
+            if ps.len() == 2 && ps.get_str(0) == "not" {
+                ps.get_str(1).trim() == "false"
+            } else if ps.len() == 3 {
+                let +op = ps.get_str(0);
+                let +a = ps.get_str(1).trim();
+                let +b = ps.get_str(2).trim();
+                if op == "=" {
+                    let +na = fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = fast_norm_expr(fuel.sat_sub(1), b);
+                    if na == nb {
+                        true
+                    } else if nb == "true" {
+                        fast_prove_goal(fuel.sat_sub(1), a, nonneg)
+                    } else if na == "true" {
+                        fast_prove_goal(fuel.sat_sub(1), b, nonneg)
+                    } else {
+                        false
+                    }
+                } else if op == "and" {
+                    fast_prove_goal(fuel.sat_sub(1), a, nonneg) && fast_prove_goal(fuel.sat_sub(1), b, nonneg)
+                } else if op == "or" {
+                    fast_prove_goal(fuel.sat_sub(1), a, nonneg) || fast_prove_goal(fuel.sat_sub(1), b, nonneg) || a == f"(not ${b})" || b == f"(not ${a})"
+                } else if op == "=>" {
+                    a == "false" || a == b || fast_prove_goal(fuel.sat_sub(1), b, nonneg)
+                } else if op == ">=" {
+                    let +na = fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = fast_norm_expr(fuel.sat_sub(1), b);
+                    if na == nb {
+                        true
+                    } else if is_uint_str(na) && is_uint_str(nb) {
+                        str_to_u64(na) >= str_to_u64(nb)
+                    } else if nb == "0" {
+                        fast_is_nonneg(fuel.sat_sub(1), na, nonneg)
+                    } else {
+                        false
+                    }
+                } else if op == "<=" {
+                    let +na = fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = fast_norm_expr(fuel.sat_sub(1), b);
+                    if na == nb {
+                        true
+                    } else if is_uint_str(na) && is_uint_str(nb) {
+                        str_to_u64(na) <= str_to_u64(nb)
+                    } else if na == "0" {
+                        fast_is_nonneg(fuel.sat_sub(1), nb, nonneg)
+                    } else {
+                        false
+                    }
+                } else if op == ">" {
+                    let +na = fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = fast_norm_expr(fuel.sat_sub(1), b);
+                    if is_uint_str(na) && is_uint_str(nb) {
+                        str_to_u64(na) > str_to_u64(nb)
+                    } else if nb == "0" {
+                        let +aps = sexp_args(na);
+                        aps.len() == 3 && aps.get_str(0) == "+" && ((is_uint_str(aps.get_str(1)) && str_to_u64(aps.get_str(1)) > 0 && fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg)) || (is_uint_str(aps.get_str(2)) && str_to_u64(aps.get_str(2)) > 0 && fast_is_nonneg(fuel.sat_sub(1), aps.get_str(1), nonneg)))
+                    } else {
+                        false
+                    }
+                } else if op == "<" {
+                    let +na = fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = fast_norm_expr(fuel.sat_sub(1), b);
+                    if is_uint_str(na) && is_uint_str(nb) {
+                        str_to_u64(na) < str_to_u64(nb)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn fast_prove_smt(+smt: String) -> Bool {
+    if smt.starts_with("REFL:") || smt.starts_with("Z3H:") {
+        false
+    } else {
+        let +marker = "(assert (not ";
+        let +mp = find_sub_loop(smt.len().wrap_add(1), smt, marker, 0);
+        if mp >= smt.len() {
+            false
+        } else {
+            let +g0 = mp.wrap_add(marker.len());
+            let +ep = find_sub_loop(smt.len().sat_sub(g0).wrap_add(1), smt, "))\n(check-sat)", g0);
+            if ep >= smt.len() {
+                false
+            } else {
+                let +goal = smt.slice(g0, ep);
+                let +lines = smt.slice(0, mp).split("\n");
+                let +nonneg = fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
+                fast_prove_goal(16, goal, nonneg)
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -11242,5 +11507,20 @@ host_test selftest_toolchain_contract() {
             .wrap_add(assert_eq(rc_strict, 7, "strict check fails on mismatch"))
             .wrap_add(assert_eq(rc_warn, 0, "non-strict check warns and isolates"))
     } } } }
+}
+
+host_test selftest_fast_path_solver() {
+    let +ok_comm = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (>= x 0))\n(assert (>= y 0))\n(assert (not (= (mod (+ x y) 256) (mod (+ y x) 256))))\n(check-sat)\n";
+    let +ok_fold = "(set-logic ALL)\n(assert (not (= (mod (+ 2 3) 256) 5)))\n(check-sat)\n";
+    let +ok_bound = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (not (> (+ x 1) 0)))\n(check-sat)\n";
+    let +ok_taut = "(set-logic ALL)\n(declare-const b Bool)\n(assert (not (or b (not b))))\n(check-sat)\n";
+    let +bad_wrap = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (<= x 255))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
+    let +bad_eq = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (not (= x y)))\n(check-sat)\n";
+    assert(fast_prove_smt(ok_comm), "commutativity discharged by fast solver")
+        .wrap_add(assert(fast_prove_smt(ok_fold), "constant fold discharged by fast solver"))
+        .wrap_add(assert(fast_prove_smt(ok_bound), "linear bound x>=0 => x+1>0 discharged"))
+        .wrap_add(assert(fast_prove_smt(ok_taut), "excluded middle discharged"))
+        .wrap_add(assert(fast_prove_smt(bad_wrap) == false, "u8 wrap overflow NOT falsely proved"))
+        .wrap_add(assert(fast_prove_smt(bad_eq) == false, "unequal vars NOT falsely proved"))
 }
 
