@@ -9,6 +9,9 @@ on:
 jobs:
   gate:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DIRT_TEST_TIMEOUT: "240"
     steps:
       - uses: actions/checkout@v4
 
@@ -19,11 +22,19 @@ jobs:
           git config --global user.name "dirt-ci"
           git config --global user.email "dirt-ci@users.noreply.github.com"
 
+      - name: Restore bootstrapped compiler (keyed on seed + source)
+        id: boot
+        uses: actions/cache@v4
+        with:
+          path: bin/dirt
+          key: dirt-boot-${{ runner.os }}-${{ hashFiles('bootstrap/dirt.c', 'src/dirt.dirt') }}
+
       - name: Bootstrap from the committed C99 seed and verify the 3-stage fixpoint
+        if: steps.boot.outputs.cache-hit != 'true'
         run: make bootstrap verify-fixpoint
 
       - name: Run every host_test (compiler selftests + integration suite) in parallel
-        run: make test
+        run: ./bin/dirt test src/dirt.dirt
 
       - name: ASan + LSan + UBSan
         run: make asan
