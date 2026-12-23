@@ -36,8 +36,10 @@ test: bootstrap
 db-init: bootstrap
 	@rm -f dirt.db dirt.db-wal dirt.db-shm
 	./bin/dirt init dirt.db
+	./bin/dirt config dirt.db coverage_policy off
 	./bin/dirt tee-batch dirt.db bootstrap src/dirt.dirt
 	./bin/dirt merge dirt.db bootstrap --no-push
+	./bin/dirt config dirt.db coverage_policy strict
 	./bin/dirt mirror dirt.db src/dirt.dirt origin main
 	@echo "DIRT VCS READY: edit on branches, then run ./bin/dirt merge dirt.db <branch> to Z3-verify & auto-push origin/main"
 

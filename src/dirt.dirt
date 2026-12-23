@@ -4681,8 +4681,9 @@ fn db_init(+db: String) -> U64 needs { Sqlite, Io } {
     let +r4b = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
     let +r4c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
     let +r4d = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+    let +r4e = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
     let +r5 = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r1c.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r4b.starts_with("ERROR") || r4c.starts_with("ERROR") || r4d.starts_with("ERROR") || r5.starts_with("ERROR") {
+    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r1c.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r4b.starts_with("ERROR") || r4c.starts_with("ERROR") || r4d.starts_with("ERROR") || r4e.starts_with("ERROR") || r5.starts_with("ERROR") {
         let _e = Io.println("error: DbInitFailed");
         3
     } else {
@@ -4961,6 +4962,96 @@ fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, 
     }
 }
 
+fn db_config(+db: String, +key: String, +val: String) -> U64 needs { Sqlite, Io } {
+    let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+    if val == "" {
+        print_sql_rows(Sqlite.exec(db, "SELECT key, value FROM meta WHERE key = ?1", key, "", ""))
+    } else {
+        let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)", key, val, "");
+        if r.starts_with("ERROR") {
+            let _e = Io.println("error: DbWriteFailed");
+            3
+        } else {
+            let _p = Io.println("config: ".concat(key).concat(" = ").concat(val));
+            0
+        }
+    }
+}
+
+fn check_merge_mutants_loop(
+    rem: U64,
+    +db: String,
+    +st: String,
+    +src: String,
+    +ts: TokStream,
+    +fn_rows: String,
+    idx: U64,
+) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= fn_rows.len() {
+        0
+    } else {
+        let +nl = find_sub_loop(fn_rows.len().sat_sub(idx).wrap_add(1), fn_rows, "\n", idx);
+        let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
+        let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
+        if fname == "" || fname == "OK" {
+            check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
+        } else {
+            let +muts = find_fn_mutations(ts.kinds.len().wrap_add(1), src, ts, 0, fname);
+            let +total = muts.len();
+            if total == 0 {
+                check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
+            } else {
+                let +killed = run_mutations_loop(total.wrap_add(1), 0, muts, 0);
+                if killed == 0 {
+                    let _e = Io.println("error: WeakLaw (".concat(fname).concat("): killed=0/").concat(total.to_str()).concat(" | hint: strengthen laws covering ").concat(fname));
+                    6
+                } else {
+                    check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
+                }
+            }
+        }
+    }
+}
+
+fn db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+    let +ht_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", st, "", "");
+    let +ht_rc = if ht_cnt != "0" && ht_cnt != "" && ht_cnt != "OK" && ht_cnt.starts_with("ERROR") == false {
+        db_test_cached(db, st)
+    } else {
+        0
+    };
+    if ht_rc != 0 {
+        let _e = Io.println("error: HostTestFailed");
+        ht_rc
+    } else {
+        let +cov_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
+        let +uncov = if cov_pol == "off" {
+            "OK"
+        } else {
+            Sqlite.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
+        };
+        if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false {
+            let _e = Io.println("error: UncoveredDef (".concat(uncov).concat(") | hint: cover every changed fn with a law or host_test (or dirt config <db> coverage_policy off)"));
+            6
+        } else {
+            let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
+            if mut_pol == "off" {
+                0
+            } else {
+                let +lcov_fns = Sqlite.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.hash != COALESCE(m.hash, '') ORDER BY s.name", st, "", "");
+                if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {
+                    0
+                } else {
+                    let +src = db_load_branch_src(db, st);
+                    let +ts = lex_source(src);
+                    check_merge_mutants_loop(lcov_fns.len().wrap_add(1), db, st, src, ts, lcov_fns, 0)
+                }
+            }
+        }
+    }
+}
+
 fn db_merge(+db: String, +src_branch: String, do_push: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
     let +conflict_sql = "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash UNION SELECT b.name FROM base_defs b JOIN defs s ON s.branch = ?1 AND s.name = b.name LEFT JOIN defs m ON m.branch = 'main' AND m.name = b.name WHERE b.branch = ?1 AND m.name IS NULL AND s.hash != b.hash) ORDER BY name";
@@ -4980,10 +5071,11 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool) -> U64 needs { Fs, 
             3
         } else {
             let +crc = db_check(db, st);
-            if crc != 0 {
+            let +grc = if crc == 0 { db_merge_gates(db, st) } else { crc };
+            if grc != 0 {
                 let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
                 let _e = Io.println("error: UnverifiedMerge");
-                crc
+                grc
             } else {
                 let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;";
                 let _rt0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
@@ -6094,6 +6186,14 @@ fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Io } {
             print_guide()
         } else if cmd == "init" {
             if argc < 3 { let _p = Io.println("usage: dirt init <db>"); 1 } else { db_init(Args.arg(2)) }
+        } else if cmd == "config" {
+            if argc < 4 {
+                let _p = Io.println("usage: dirt config <db> <key> [value]");
+                1
+            } else {
+                let +v = if argc >= 5 { Args.arg(4) } else { "" };
+                db_config(Args.arg(2), Args.arg(3), v)
+            }
         } else if cmd == "branch" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt branch list <db> | dirt branch create <db> <branch>");
