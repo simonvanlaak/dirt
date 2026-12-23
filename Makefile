@@ -27,8 +27,9 @@ verify-fixpoint: bootstrap
 	@sha256sum bootstrap/dirt.c /tmp/dirt_fp_s2/dirt /tmp/dirt_fp_s3/dirt
 	@rm -rf /tmp/dirt_fp_s2 /tmp/dirt_fp_s3
 
-# Compile and run the 28-case test suite written in Dirt itself using bin/dirt (ZERO Rust!)
+# Compile and run the test suite written in Dirt itself using bin/dirt (ZERO Rust!)
 test: bootstrap
+	@rm -f /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*
 	./bin/dirt tests/suite.dirt /tmp/dirt_suite_bin
 	/tmp/dirt_suite_bin
 	@rm -f /tmp/dirt_suite_bin /tmp/dirt_suite_bin.c /tmp/dt_*

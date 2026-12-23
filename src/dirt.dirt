@@ -65,7 +65,15 @@ enum OpKind {
 struct TokStream {
     kinds: Array<U64>,
     texts: Array<String>,
+    lines: Array<U64>,
+    cols: Array<U64>,
     err: String,
+}
+
+struct WsRes {
+    pos: U64,
+    line: U64,
+    col: U64,
 }
 
 struct SymTables {
@@ -101,6 +109,7 @@ struct ParamsRes {
     smt_params: String,
     smt_decls: String,
     first_param: String,
+    param_names_csv: String,
     vtypes: Map<String, String>,
 }
 
@@ -297,15 +306,30 @@ fn repeat_char(rem: U64, +ch: String, +acc: String) -> String {
     }
 }
 
-fn scan_ws(rem: U64, +src: String, pos: U64) -> U64 {
+fn fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +hint: String) -> String {
+    let +ln = ts.lines.get_u64(pos);
+    let +cl = ts.cols.get_u64(pos);
+    let +tok = ts.texts.get_str(pos);
+    let +base = code.concat(" at ").concat(ln.to_str()).concat(":").concat(cl.to_str())
+        .concat(" (token '").concat(tok).concat("'): ").concat(detail);
+    if hint == "" {
+        base
+    } else {
+        base.concat(" | hint: ").concat(hint)
+    }
+}
+
+fn scan_ws(rem: U64, +src: String, pos: U64, line: U64, col: U64) -> WsRes {
     if rem == 0 {
-        pos
+        WsRes { pos: pos, line: line, col: col }
     } else {
         let +b = src.byte_at(pos);
-        if is_ws(b) {
-            scan_ws(rem.sat_sub(1), src, pos.wrap_add(1))
+        if b == 10 {
+            scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line.wrap_add(1), 1)
+        } else if b == 32 || b == 13 || b == 9 {
+            scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1))
         } else {
-            pos
+            WsRes { pos: pos, line: line, col: col }
         }
     }
 }
@@ -359,13 +383,19 @@ fn lex_loop(
     rem: U64,
     +src: String,
     pos: U64,
+    line: U64,
+    col: U64,
     +kinds: Array<U64>,
     +texts: Array<String>,
+    +lines: Array<U64>,
+    +cols: Array<U64>,
 ) -> TokStream {
     if rem == 0 {
         TokStream {
             kinds: kinds.push(0),
             texts: texts.push(""),
+            lines: lines.push(line),
+            cols: cols.push(col),
             err: "",
         }
     } else {
@@ -374,24 +404,30 @@ fn lex_loop(
             TokStream {
                 kinds: kinds.push(0),
                 texts: texts.push(""),
+                lines: lines.push(line),
+                cols: cols.push(col),
                 err: "",
             }
         } else if is_ws(b) {
-            let +end = scan_ws(rem, src, pos.wrap_add(1));
-            lex_loop(rem.sat_sub(1), src, end, kinds, texts)
+            let +wr = scan_ws(rem, src, pos, line, col);
+            lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols)
         } else if b == 47 {
             let +b2 = src.byte_at(pos.wrap_add(1));
             if b2 == 47 || b2 == 42 {
                 TokStream {
                     kinds: kinds,
                     texts: texts,
-                    err: "CommentsForbidden",
+                    lines: lines,
+                    cols: cols,
+                    err: "CommentsForbidden at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": code comments are banned (Axiom A2)"),
                 }
             } else {
                 TokStream {
                     kinds: kinds,
                     texts: texts,
-                    err: "SyntaxError",
+                    lines: lines,
+                    cols: cols,
+                    err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unexpected '/'"),
                 }
             }
         } else if b == 34 {
@@ -400,40 +436,42 @@ fn lex_loop(
                 TokStream {
                     kinds: kinds,
                     texts: texts,
-                    err: "SyntaxError",
+                    lines: lines,
+                    cols: cols,
+                    err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unterminated string literal"),
                 }
             } else {
                 let +raw = src.slice(pos, end);
-                lex_loop(rem.sat_sub(1), src, end, kinds.push(3), texts.push(raw))
+                lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(3), texts.push(raw), lines.push(line), cols.push(col))
             }
         } else if is_digit(b) {
             let +end = scan_int(rem, src, pos);
             let +lit = src.slice(pos, end);
-            lex_loop(rem.sat_sub(1), src, end, kinds.push(2), texts.push(lit))
+            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col))
         } else if is_ident_start(b) {
             let +end = scan_ident(rem, src, pos);
             let +id = src.slice(pos, end);
-            lex_loop(rem.sat_sub(1), src, end, kinds.push(1), texts.push(id))
+            lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(1), texts.push(id), lines.push(line), cols.push(col))
         } else {
             let +b2 = src.byte_at(pos.wrap_add(1));
             if b == 58 && b2 == 58 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(12), texts.push("::"))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(12), texts.push("::"), lines.push(line), cols.push(col))
             } else if b == 45 && b2 == 62 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(15), texts.push("->"))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(15), texts.push("->"), lines.push(line), cols.push(col))
             } else if b == 61 && b2 == 62 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(16), texts.push("=>"))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(16), texts.push("=>"), lines.push(line), cols.push(col))
             } else if b == 61 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(18), texts.push("=="))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(18), texts.push("=="), lines.push(line), cols.push(col))
             } else if b == 33 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(19), texts.push("!="))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(19), texts.push("!="), lines.push(line), cols.push(col))
             } else if b == 60 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(20), texts.push("<="))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(20), texts.push("<="), lines.push(line), cols.push(col))
             } else if b == 62 && b2 == 61 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(21), texts.push(">="))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(21), texts.push(">="), lines.push(line), cols.push(col))
             } else if b == 38 && b2 == 38 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(22), texts.push("&&"))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(22), texts.push("&&"), lines.push(line), cols.push(col))
             } else if b == 124 && b2 == 124 {
-                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), kinds.push(23), texts.push("||"))
+                lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(23), texts.push("||"), lines.push(line), cols.push(col))
             } else {
                 let +k = if b == 40 { 4 }
                 else if b == 41 { 5 }
@@ -456,11 +494,13 @@ fn lex_loop(
                     TokStream {
                         kinds: kinds,
                         texts: texts,
-                        err: "SyntaxError",
+                        lines: lines,
+                        cols: cols,
+                        err: "SyntaxError at ".concat(line.to_str()).concat(":").concat(col.to_str()).concat(": unexpected character"),
                     }
                 } else {
                     let +ch = src.slice(pos, pos.wrap_add(1));
-                    lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), kinds.push(k), texts.push(ch))
+                    lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(k), texts.push(ch), lines.push(line), cols.push(col))
                 }
             }
         }
@@ -469,7 +509,7 @@ fn lex_loop(
 
 fn lex_source(+src: String) -> TokStream {
     let +lim = src.len().wrap_add(4);
-    lex_loop(lim, src, 0, empty_u64s(), empty_strs())
+    lex_loop(lim, src, 0, 1, 1, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s())
 }
 
 fn c_type_of(+bty: String) -> String {
@@ -566,6 +606,7 @@ fn parse_params_loop(
     +smt_params: String,
     +smt_decls: String,
     +first_param: String,
+    +pnames_csv: String,
     +vtypes: Map<String, String>,
     +enum_set: Map<String, U64>,
     first: Bool,
@@ -578,6 +619,7 @@ fn parse_params_loop(
             smt_params: smt_params,
             smt_decls: smt_decls,
             first_param: first_param,
+            param_names_csv: pnames_csv,
             vtypes: vtypes,
         }
     } else {
@@ -590,11 +632,13 @@ fn parse_params_loop(
         let +pname = ts.texts.get_str(p0);
         let +tr = parse_type_ref(ts, p0.wrap_add(2));
         let +sep = if first { "" } else { ", " };
+        let +csep = if first { "" } else { "," };
         let +ssep = if first { "" } else { " " };
         let +bty = tr.bty;
         let +cty = tr.cty;
         let +np = c_params.concat(sep).concat(cty).concat(" ").concat(pname);
         let +nt = c_types.concat(sep).concat(cty);
+        let +npn = pnames_csv.concat(csep).concat(pname);
         let +ssort = smt_sort_of(bty, enum_set);
         let +nsp = if ssort == "" || smt_params == "SKIP" {
             "SKIP"
@@ -618,12 +662,12 @@ fn parse_params_loop(
         } else {
             tr.pos
         };
-        parse_params_loop(rem.sat_sub(1), ts, p_after, np, nt, nsp, nsd, fp, nv, enum_set, false)
+        parse_params_loop(rem.sat_sub(1), ts, p_after, np, nt, nsp, nsd, fp, npn, nv, enum_set, false)
     }
 }
 
 fn parse_params(+ts: TokStream, pos: U64, +enum_set: Map<String, U64>) -> ParamsRes {
-    parse_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), "", "", "", "", "", empty_str_map(), enum_set, true)
+    parse_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), "", "", "", "", "", "", empty_str_map(), enum_set, true)
 }
 
 fn parse_needs_csv(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> ExprRes {
@@ -961,7 +1005,7 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                     smt_sorts: syms.smt_sorts,
                     smt_ctors: syms.smt_ctors,
                     main_ret: syms.main_ret,
-                    err: "ClosedLaw",
+                    err: fmt_diag("ClosedLaw", ts, pos, "law must quantify at least one parameter", "add (x: T)"),
                 }
             } else {
                 let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
@@ -1021,7 +1065,7 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                 smt_sorts: syms.smt_sorts,
                 smt_ctors: syms.smt_ctors,
                 main_ret: syms.main_ret,
-                err: "SyntaxError",
+                err: fmt_diag("SyntaxError", ts, pos, "unexpected top-level declaration", "expected fn, struct, enum, effect, layer, law, or proof"),
             }
         }
     }
@@ -1518,7 +1562,7 @@ fn emit_expr(
             let +is_reuse = ts.kinds.get_u64(pos.wrap_add(1)) == 24;
             let +p_name = if is_reuse { pos.wrap_add(2) } else { pos.wrap_add(1) };
             let +vname = ts.texts.get_str(p_name);
-            let +vr = emit_expr(fuel.sat_sub(1), 1, ts, p_name.wrap_add(2), syms, vtypes, counter, "", "", "", "");
+            let +vr = emit_expr(fuel.sat_sub(1), 1, ts, p_name.wrap_add(2), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if vr.err != "" {
                 vr
             } else {
@@ -1531,7 +1575,7 @@ fn emit_expr(
                     count_var_uses(end_blk.sat_sub(p_body).wrap_add(1), ts, p_body, end_blk, vname, 0, 0)
                 };
                 if uses > 1 {
-                    ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: vr.counter, err: "AffineMoveError" }
+                    ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: vr.counter, err: fmt_diag("AffineMoveError", ts, p_name, "non-copy binding '".concat(vname).concat("' used more than once"), "mark binding reusable with 'let +".concat(vname).concat("'")) }
                 } else {
                     let +vdecl = vr.stmts.concat("  __auto_type ").concat(vname).concat(" = ").concat(vr.expr).concat(";\n");
                     let +ret_stmt = if is_reuse && (vty == "Array" || vty.starts_with("Array<") || vty == "Map" || vty.starts_with("Map<") || vty == "Bytes") {
@@ -1571,7 +1615,7 @@ fn emit_expr(
         let +k = ts.kinds.get_u64(pos);
         let +prec = binop_prec(k);
         if prec >= min_p && prec > 0 {
-            let +rr = emit_expr(fuel.sat_sub(1), 2, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+            let +rr = emit_expr(fuel.sat_sub(1), 2, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if rr.err != "" {
                 rr
             } else {
@@ -1585,7 +1629,7 @@ fn emit_expr(
                     let +rty = if k == 24 { "U64" } else { "Bool" };
                     emit_expr(fuel.sat_sub(1), 10, ts, rr2.pos, syms, vtypes, rr2.counter, comb, rty, lhs_stmts.concat(rr2.stmts), aux_s)
                 } else {
-                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: rr2.counter, err: "TypeMismatch" }
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: rr2.counter, err: fmt_diag("TypeMismatch", ts, pos, "incompatible binary operand types '".concat(lhs_ty).concat("' and '").concat(rr2.ty).concat("'"), "") }
                 }
             }
         } else {
@@ -1663,7 +1707,7 @@ fn emit_expr(
                             lhs_ty
                         };
                         if lhs_ty != "Array" && lhs_ty != "Array<".concat(p_elem.ty).concat(">") && (lhs_ty == "Array<U64>" && is_int_type(p_elem.ty)) == false {
-                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "TypeMismatch" }
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "push element type '".concat(p_elem.ty).concat("' does not match '").concat(lhs_ty).concat("'"), "") }
                         } else {
                             let +call = "dirt_array_push(".concat(lhs_expr).concat(", (uint64_t)(uintptr_t)(").concat(a0).concat("))");
                             emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, out_arr_ty, st, "")
@@ -1676,7 +1720,7 @@ fn emit_expr(
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
                     } else if mname == "get_u64" {
                         if lhs_ty == "Array<String>" || lhs_ty == "Map<String,String>" {
-                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "TypeMismatch" }
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "get_u64 called on String collection '".concat(lhs_ty).concat("'"), "use get_str") }
                         } else {
                             let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
                                 "dirt_map_get_u64(".concat(lhs_expr).concat(", ").concat(a0).concat(")")
@@ -1687,7 +1731,7 @@ fn emit_expr(
                         }
                     } else if mname == "get_str" {
                         if lhs_ty == "Array<U64>" || lhs_ty == "Array<U32>" || lhs_ty == "Array<U8>" || lhs_ty == "Map<String,U64>" {
-                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "TypeMismatch" }
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "get_str called on integer collection '".concat(lhs_ty).concat("'"), "use get_u64") }
                         } else {
                             let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
                                 "dirt_map_get_str(".concat(lhs_expr).concat(", ").concat(a0).concat(")")
@@ -1730,10 +1774,10 @@ fn emit_expr(
                                 emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
                             }
                         } else {
-                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "TypeMismatch" }
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, "integer method '".concat(mname).concat("' requires integer receiver, got '").concat(lhs_ty).concat("'"), "") }
                         }
                     } else {
-                        ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "UnknownMethod" }
+                        ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("UnknownMethod", ts, pos.wrap_add(1), "unknown method '".concat(mname).concat("' on '").concat(lhs_ty).concat("'"), "") }
                     }
                 }
             } else {
@@ -1749,7 +1793,8 @@ fn emit_expr(
         if ts.kinds.get_u64(pos) == 5 {
             ExprRes { pos: pos.wrap_add(1), stmts: lhs_stmts, expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
         } else {
-            let +r0 = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes, counter, "", "", "", "");
+            let +ntv = vtypes.insert("$tail", "0");
+            let +r0 = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, ntv, counter, "", "", "", "");
             if r0.err != "" {
                 r0
             } else {
@@ -1757,7 +1802,7 @@ fn emit_expr(
                 if ts.kinds.get_u64(p1) == 5 {
                     ExprRes { pos: p1.wrap_add(1), stmts: r0.stmts, expr: r0.expr, ty: "", counter: r0.counter, err: "" }
                 } else {
-                    let +r1 = emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, vtypes, r0.counter, "", "", "", "");
+                    let +r1 = emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, ntv, r0.counter, "", "", "", "");
                     if r1.err != "" {
                         r1
                     } else {
@@ -1771,7 +1816,7 @@ fn emit_expr(
         if ts.kinds.get_u64(pos) == 5 {
             ExprRes { pos: pos.wrap_add(1), stmts: lhs_stmts, expr: lhs_expr, ty: "", counter: counter, err: "" }
         } else {
-            let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes, counter, "", "", "", "");
+            let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if ar.err != "" {
                 ar
             } else {
@@ -1781,6 +1826,24 @@ fn emit_expr(
                 emit_expr(fuel.sat_sub(1), 13, ts, p1, syms, vtypes, ar.counter, next_csv, "", lhs_stmts.concat(ar.stmts), "")
             }
         }
+    } else if mode == 16 {
+        if ts.kinds.get_u64(pos) == 5 {
+            ExprRes { pos: pos.wrap_add(1), stmts: lhs_stmts.concat(lhs_expr).concat(lhs_ty).concat("  goto _tco;\n"), expr: "", ty: "", counter: counter, err: "" }
+        } else {
+            let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+            if ar.err != "" {
+                ar
+            } else {
+                let +end_c = scan_csv_item(aux_s.len().wrap_add(1), aux_s, 0);
+                let +pname = aux_s.slice(0, end_c);
+                let +rest_p = if end_c < aux_s.len() { aux_s.slice(end_c.wrap_add(1), aux_s.len()) } else { "" };
+                let +tv = "_ta".concat(ar.counter.to_str());
+                let +ntemps = lhs_expr.concat("  __auto_type ").concat(tv).concat(" = ").concat(ar.expr).concat(";\n");
+                let +nasgns = lhs_ty.concat("  ").concat(pname).concat(" = ").concat(tv).concat(";\n");
+                let +p1 = if ts.kinds.get_u64(ar.pos) == 10 { ar.pos.wrap_add(1) } else { ar.pos };
+                emit_expr(fuel.sat_sub(1), 16, ts, p1, syms, vtypes, ar.counter.wrap_add(1), ntemps, nasgns, lhs_stmts.concat(ar.stmts), rest_p)
+            }
+        }
     } else if mode == 14 {
         if ts.kinds.get_u64(pos) == 7 {
             ExprRes { pos: pos.wrap_add(1), stmts: lhs_stmts, expr: lhs_expr, ty: "", counter: counter, err: "" }
@@ -1788,7 +1851,7 @@ fn emit_expr(
             let +fname = ts.texts.get_str(pos);
             let +p_after_f = pos.wrap_add(1);
             if ts.kinds.get_u64(p_after_f) == 11 {
-                let +fv = emit_expr(fuel.sat_sub(1), 1, ts, p_after_f.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                let +fv = emit_expr(fuel.sat_sub(1), 1, ts, p_after_f.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
                 if fv.err != "" {
                     fv
                 } else {
@@ -1881,11 +1944,11 @@ fn emit_expr(
         } else if txt == "true" || txt == "false" {
             ExprRes { pos: pos.wrap_add(1), stmts: "", expr: txt, ty: "Bool", counter: counter, err: "" }
         } else if txt == "if" {
-            let +cr = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+            let +cr = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if cr.err != "" {
                 cr
             } else if cr.ty != "Bool" {
-                ExprRes { pos: cr.pos, stmts: "", expr: "0", ty: "U64", counter: cr.counter, err: "TypeMismatch" }
+                ExprRes { pos: cr.pos, stmts: "", expr: "0", ty: "U64", counter: cr.counter, err: fmt_diag("TypeMismatch", ts, pos, "if condition must be Bool, got '".concat(cr.ty).concat("'"), "") }
             } else {
                 let +tr = emit_expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vtypes, cr.counter, "", "", "", "");
                 if tr.err != "" {
@@ -1912,7 +1975,7 @@ fn emit_expr(
                 }
             }
         } else if txt == "match" {
-            let +sr = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+            let +sr = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if sr.err != "" {
                 sr
             } else {
@@ -1922,7 +1985,7 @@ fn emit_expr(
                 if ar.err != "" {
                     ar
                 } else if (is_int_type(sr.ty) || sr.ty == "String") && ar.stmts.contains("else {") == false {
-                    ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: "NonExhaustiveMatch" }
+                    ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on '".concat(sr.ty).concat("' requires wildcard '_' arm"), "add '_ => ...'") }
                 } else {
                     let +cty = c_type_of(ar.ty);
                     let +code = sr.stmts
@@ -1941,7 +2004,7 @@ fn emit_expr(
             if pr.err != "" {
                 pr
             } else {
-                let +nvt = vtypes.insert("$eff:".concat(ename), "1");
+                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0");
                 let +br = emit_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, pr.counter, "", "", "", "");
                 if br.err != "" {
                     br
@@ -1974,7 +2037,7 @@ fn emit_expr(
                 }
             } else if k1 == 14 && syms.eff_methods.contains(txt) {
                 if vtypes.contains("$eff:".concat(txt)) == false {
-                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "MissingCapability" }
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("MissingCapability", ts, pos, "effect '".concat(txt).concat("' not in scope"), "add 'needs { ".concat(txt).concat(" }' or 'provide { ... }'")) }
                 } else {
                     let +mname = ts.texts.get_str(pos.wrap_add(2));
                     let +ar = emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
@@ -1993,9 +2056,31 @@ fn emit_expr(
                     let +cur_fn = vtypes.get_str("$cur_fn");
                     let +p0 = vtypes.get_str("$p0");
                     if check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
-                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "MissingCapability" }
+                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("MissingCapability", ts, pos, "callee '".concat(txt).concat("' requires effects {").concat(req_effs).concat("}"), "declare them in needs or provide") }
                     } else if cur_fn == txt && check_sat_sub_descent(ts, pos.wrap_add(2), p0) == false {
-                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "NonTerminatingRecursion" }
+                        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("NonTerminatingRecursion", ts, pos, "recursive call to '".concat(txt).concat("' must shrink '").concat(p0).concat("' via sat_sub(k>=1)"), "pass ".concat(p0).concat(".sat_sub(1)")) }
+                    } else if cur_fn == txt && vtypes.get_str("$tail") == "1" {
+                        let +pnames = vtypes.get_str("$pnames");
+                        let +tr = emit_expr(fuel.sat_sub(1), 16, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", pnames);
+                        if tr.err != "" {
+                            tr
+                        } else {
+                            let +nk = ts.kinds.get_u64(tr.pos);
+                            if binop_prec(nk) == 0 && nk != 14 && nk != 28 {
+                                let +rty = syms.fn_ret.get_str(txt);
+                                let +zero_e = "(".concat(c_type_of(rty)).concat("){0}");
+                                ExprRes { pos: tr.pos, stmts: tr.stmts, expr: zero_e, ty: rty, counter: tr.counter, err: "" }
+                            } else {
+                                let +ar = emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", "");
+                                if ar.err != "" {
+                                    ar
+                                } else {
+                                    let +rty = syms.fn_ret.get_str(txt);
+                                    let +cname = if syms.fn_export.get_u64(txt) == 1 { txt } else { "fn_u__".concat(txt) };
+                                    ExprRes { pos: ar.pos, stmts: ar.stmts, expr: cname.concat("(").concat(ar.expr).concat(")"), ty: rty, counter: ar.counter, err: "" }
+                                }
+                            }
+                        }
                     } else {
                         let +ar = emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", "");
                         if ar.err != "" {
@@ -2007,7 +2092,7 @@ fn emit_expr(
                         }
                     }
                 } else {
-                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "UnknownFn" }
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, pos, "undefined function '".concat(txt).concat("'"), "") }
                 }
             } else if k1 == 6 && is_upper(txt.byte_at(0)) {
                 let +sv = "_st".concat(counter.to_str());
@@ -2022,10 +2107,10 @@ fn emit_expr(
                 let +vty = vtypes.get_str(txt);
                 ExprRes { pos: pos.wrap_add(1), stmts: "", expr: txt, ty: vty, counter: counter, err: "" }
             } else {
-                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "UnknownVar" }
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownVar", ts, pos, "undefined variable '".concat(txt).concat("'"), "") }
             }
         } else {
-            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "SyntaxError" }
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("SyntaxError", ts, pos, "unexpected token in expression", "") }
         }
     }
 }
@@ -2145,21 +2230,22 @@ fn emit_fns_loop(
                 ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
             };
             let +vt0 = insert_effs_csv(nr.expr.len().wrap_add(2), nr.expr, 0, pr.vtypes);
-            let +vt1 = vt0.insert("$cur_fn", fname).insert("$p0", pr.first_param);
+            let +vt1 = vt0.insert("$cur_fn", fname).insert("$p0", pr.first_param).insert("$pnames", pr.param_names_csv).insert("$cur_ret", tr.bty).insert("$tail", "1");
             let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
             let +br = emit_expr(fuel, 0, ts, nr.pos.wrap_add(1), syms, vt1, 1, "", "", "", "");
             if br.err != "" {
                 CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, err: br.err }
             } else if ts.kinds.get_u64(br.pos) != 7 {
-                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, err: "SyntaxError" }
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, err: fmt_diag("SyntaxError", ts, br.pos, "expected '}' at end of fn '".concat(fname).concat("'"), "") }
             } else if types_compat(br.ty, tr.bty) == false {
-                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, err: "TypeMismatch" }
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, err: fmt_diag("TypeMismatch", ts, pos, "fn '".concat(fname).concat("' returns '").concat(br.ty).concat("', expected '").concat(tr.bty).concat("'"), "") }
             } else {
                 let +is_exp = syms.fn_export.get_u64(fname);
                 let +vis = if is_exp == 1 { "DIRT_EXPORT " } else { "static " };
                 let +cname = if is_exp == 1 { fname } else { "fn_u__".concat(fname) };
+                let +tco_lbl = if br.stmts.contains("goto _tco;") { "_tco:;\n" } else { "" };
                 let +fn_c = vis.concat(tr.cty).concat(" ").concat(cname).concat("(").concat(pr.c_params).concat(") {\n")
-                    .concat(br.stmts).concat("  return ").concat(br.expr).concat(";\n}\n\n");
+                    .concat(tco_lbl).concat(br.stmts).concat("  return ").concat(br.expr).concat(";\n}\n\n");
                 let +nwasm = if nr.expr == "" && is_copy_type(tr.bty) { wasm_acc.concat(fn_c) } else { wasm_acc };
                 let +ret_sort = smt_sort_of(tr.bty, syms.enum_set);
                 let +next_smt_fns = if nr.expr == "" && ret_sort != "" && pr.smt_params != "SKIP" {
@@ -2301,8 +2387,8 @@ fn verify_laws_loop(
 
 fn compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +cr = compile_dirt_source(src);
-    if cr.err == "CommentsForbidden" {
-        let _e = Io.println("error: CommentsForbidden");
+    if cr.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(cr.err));
         2
     } else if cr.err != "" {
         let _e = Io.println("error: ".concat(cr.err));
@@ -2352,8 +2438,8 @@ fn db_tee(+db: String, +branch: String, +name: String, +file_path: String) -> U6
     } else {
         let +src = Fs.read_file(file_path);
         let +ts = lex_source(src);
-        if ts.err == "CommentsForbidden" {
-            let _e = Io.println("error: CommentsForbidden");
+        if ts.err.starts_with("CommentsForbidden") {
+            let _e = Io.println("error: ".concat(ts.err));
             2
         } else if ts.err != "" {
             let _e = Io.println("error: ".concat(ts.err));
