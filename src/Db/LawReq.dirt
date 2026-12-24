@@ -1,3 +1,16 @@
+fn Db.LawReq.all_provable_tys(rem: U64, +tys: Array<String>, idx: U64, +syms: SymTables) -> Bool {
+    if rem == 0 || idx >= tys.len() {
+        true
+    } else {
+        let +ty = tys.get_str(idx);
+        if ty != "" && Db.LawReq.is_provable_ty(ty, syms) == false {
+            false
+        } else {
+            Db.LawReq.all_provable_tys(rem.sat_sub(1), tys, idx.wrap_add(1), syms)
+        }
+    }
+}
+
 fn Db.LawReq.all_scalar_tys(rem: U64, +tys: Array<String>, idx: U64) -> Bool {
     if rem == 0 || idx >= tys.len() {
         true
@@ -45,22 +58,30 @@ fn Db.LawReq.arms_scalar(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables, +cu
 }
 
 fn Db.LawReq.callee_ok(fuel: U64, +m: IrMod, +cname: String, +syms: SymTables, +cur_fn: String) -> Bool {
-    if fuel == 0 || cname.starts_with("rt__") || cname.starts_with("rt_") || cname.starts_with("ext__") || cname.starts_with("__dirt_") {
+    if fuel == 0 {
         false
-    } else if cname == cur_fn || syms.fn_needs.get_str(cname) != "" {
-        true
     } else {
-        let +didx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "fn", cname);
-        if didx >= m.decls.names.len() {
+        let +d0 = if cur_fn.len() > 0 { cur_fn.byte_at(0) } else { 48 };
+        if d0 <= 48 || cur_fn.contains(f"|${cname}|") || cname.starts_with("rt__") || cname.starts_with("rt_") || cname.starts_with("ext__") || cname.starts_with("__dirt_") {
             false
+        } else if syms.fn_needs.get_str(cname) != "" {
+            true
         } else {
-            let +fl = m.decls.flags.get_u64(didx);
-            let +sp = m.decls.smt_params.get_str(didx);
-            let +rty = m.decls.ret_tys.get_str(didx);
-            if fl.bit_and(16) != 0 || sp == "SKIP" || Smt.smt_sort_of(rty, syms.enum_set) == "" {
+            let +didx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "fn", cname);
+            if didx >= m.decls.names.len() {
                 false
             } else {
-                Ir.EmitSmt.expr(fuel.sat_sub(1), m, m.decls.roots.get_u64(didx), syms, Core.Str.empty_str_map()).err == ""
+                let +fl = m.decls.flags.get_u64(didx);
+                let +sp = m.decls.smt_params.get_str(didx);
+                let +rty = m.decls.ret_tys.get_str(didx);
+                if fl.bit_and(16) != 0 || sp == "SKIP" || Db.LawReq.is_provable_ty(rty, syms) == false {
+                    false
+                } else {
+                    let +root = m.decls.roots.get_u64(didx);
+                    let +nd = if d0 == 51 { "2" } else if d0 == 50 { "1" } else { "0" };
+                    let +nseen = f"${nd}${cur_fn.slice(1, cur_fn.len())}${cname}|";
+                    Db.LawReq.node_scalar(fuel.sat_sub(1), m, root, syms, nseen)
+                }
             }
         }
     }
@@ -177,12 +198,12 @@ fn Db.LawReq.filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<St
 fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> Bool {
     let +ptys_s = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
     let +rty = syms.fn_ret.get_str(fname);
-    if ptys_s == "" || Db.LawReq.is_scalar_ty(rty) == false {
+    if ptys_s == "" || Db.LawReq.is_provable_ty(rty, syms) == false {
         false
     } else {
         let +ptys = ptys_s.split(";");
         let +didx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "fn", fname);
-        if Db.LawReq.all_scalar_tys(ptys.len().wrap_add(1), ptys, 0) == false || didx >= m.decls.names.len() || m.decls.flags.get_u64(didx).bit_and(16) != 0 {
+        if Db.LawReq.all_provable_tys(ptys.len().wrap_add(1), ptys, 0, syms) == false || didx >= m.decls.names.len() || m.decls.flags.get_u64(didx).bit_and(16) != 0 {
             false
         } else {
             let +needs_s = syms.fn_needs.get_str(fname);
@@ -192,8 +213,7 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> Bool
                 false
             } else {
                 let +root = m.decls.roots.get_u64(didx);
-                let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
-                Db.LawReq.node_scalar(fuel, m, root, syms, fname) && Ir.EmitSmt.expr(fuel, m, root, syms, lmap).err == ""
+                Db.LawReq.node_scalar(512, m, root, syms, f"3|${fname}|") && Ir.EmitSmt.expr(512, m, root, syms, lmap).err == ""
             }
         }
     }
@@ -219,6 +239,10 @@ fn Db.LawReq.ht_filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array
         };
         Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
     }
+}
+
+fn Db.LawReq.is_provable_ty(+ty: String, +syms: SymTables) -> Bool {
+    ty != "" && ty != "Unit" && Smt.Adt.sort_full(32, ty, syms) != ""
 }
 
 fn Db.LawReq.is_scalar_ty(+ty: String) -> Bool {
@@ -326,24 +350,34 @@ fn Db.LawReq.node_scalar(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +cur_
         let +b = ar.b.get_u64(nid);
         let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
-        if op == 1 || op == 3 || op == 6 || op == 43 {
+        if op == 1 || op == 3 || op == 4 || op == 6 || op == 43 || op == 47 || op == 56 {
             true
         } else if op == 7 {
-            Db.LawReq.is_scalar_ty(ty)
-        } else if op == 10 || op == 21 || op == 23 {
+            Db.LawReq.is_provable_ty(ty, syms)
+        } else if op == 10 || op == 21 {
             Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
+        } else if op == 23 {
+            s1 != "bit_and" && s1 != "bit_or" && s1 != "bit_xor" && s1 != "shl" && s1 != "shr"
+                && Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+                && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
         } else if op == 14 {
             Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, c, syms, cur_fn)
         } else if op == 15 {
             Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.arms_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
-        } else if op == 22 || op == 24 || op == 52 {
+        } else if op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
             Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
         } else if op == 30 {
             Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.callee_ok(fuel.sat_sub(1), m, s1, syms, cur_fn)
-        } else if op == 31 {
+        } else if op == 31 || op == 40 {
             Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
         } else if op == 32 {
             d == 0 && Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+        } else if op == 55 && s1 == "push" {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+        } else if op == 55 && (s1 == "len" || s1 == "is_empty" || s1 == "concat" || s1 == "starts_with" || s1 == "ends_with" || s1 == "contains" || s1 == "byte_at") {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+                && (b == 0 || Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn))
+                && (c == 0 || Db.LawReq.node_scalar(fuel.sat_sub(1), m, c, syms, cur_fn))
         } else {
             false
         }
