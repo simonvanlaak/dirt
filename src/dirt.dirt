@@ -15967,66 +15967,116 @@ fn c_collect_buckets_loop(rem: U64, i: U64, +buckets: Map<String, String>, +acc:
 }
 
 fn compile_c_split(+c_code: String, +out_path: String, +opt_flag: String) -> U64 needs { Fs, Process } {
-    let +m1 = "\n#define DIRT_SEC_EFFS 1\n";
-    let +m2 = "\n#define DIRT_SEC_FWD 1\n";
-    let +m3 = "\n#define DIRT_SEC_FNS 1\n";
-    let +m4 = "\n#define DIRT_SEC_MAIN 1\n";
-    let +i1 = find_sub_loop(c_code.len().wrap_add(1), c_code, m1, 0);
-    let +i2 = if i1 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m2, i1) } else { c_code.len() };
-    let +i3 = if i2 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m3, i2) } else { c_code.len() };
-    let +i4 = if i3 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m4, i3) } else { c_code.len() };
-    if c_code.len() < 32768 || i4 >= c_code.len() {
+    if c_code.len() < 32768 || c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
         1
     } else {
-        let +rt_part = c_code.slice(0, i1);
-        let +eff_part = c_code.slice(i1.wrap_add(m1.len()), i2);
-        let +fwd_part = c_code.slice(i2.wrap_add(m2.len()), i3);
-        let +fns_part = c_code.slice(i3.wrap_add(m3.len()), i4);
-        let +main_part = c_code.slice(i4.wrap_add(m4.len()), c_code.len());
-        let +rt_ls = rt_part.split("\n");
-        let +rt_res = c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
-        let (hdr1, rtc1) = rt_res;
-        let +eff_ls = eff_part.split("\n");
-        let +eff_res = c_split_effs_loop(eff_ls.len().wrap_add(1), eff_ls, 0, StrBuf::new(), StrBuf::new());
-        let (hdr2, rtc2) = eff_res;
-        let +fwd_ls = fwd_part.split("\n");
-        let +hdr3 = c_split_fwd_loop(fwd_ls.len().wrap_add(1), fwd_ls, 0, StrBuf::new());
-        let +fns_ls = fns_part.split("\n");
-        let +fns_res = c_split_fns_loop(fns_ls.len().wrap_add(1), fns_ls, 0, 0, "", StrBuf::new(), StrBuf::new(), empty_str_map());
-        let +hdr = hdr1.concat(hdr2).concat(hdr3).concat(fns_res.hdr);
-        let +rt_c = rtc1.concat(rtc2);
-        let +cache_dir = "/var/tmp/dirt_obj_cache";
-        let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
-        let +clang_h = probe_bin_hash("clang");
-        let +hdr_h = content_hash(f"pch-v1|${opt_flag}|${clang_h}\n${hdr}");
-        let +hdr_path = f"${cache_dir}/hdr_${hdr_h}.h";
-        let +pch_path = f"${cache_dir}/pch_${hdr_h}.pch";
-        let +pch_ok = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") {
-            true
-        } else {
-            let _wh = Fs.write_file(hdr_path, hdr);
-            let +pc = Process.run_bin_out("sh", "-c", f"clang ${opt_flag} -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}'", "", "", "");
-            pc.starts_with("0\n")
-        };
-        if pch_ok == false {
+        let +secs = c_code.split("\n#define DIRT_SEC_");
+        if secs.len() < 5 {
             1
         } else {
-            let +tus0 = empty_strs().push(rt_c).push(main_part);
-            let +tus = c_collect_buckets_loop(17, 0, fns_res.buckets, tus0);
-            let +prep = c_prep_tu_loop(tus.len().wrap_add(1), 0, tus, hdr_h, pch_path, opt_flag, cache_dir, StrBuf::new(), StrBuf::new());
-            let (objs_s, jobs_s) = prep;
-            let +comp_ok = if jobs_s == "" {
+            let +rt_part = secs.get_str(0);
+            let +eff_part = c_strip_sec_hdr(secs.get_str(1));
+            let +fwd_part = c_strip_sec_hdr(secs.get_str(2));
+            let +fns_part = c_strip_sec_hdr(secs.get_str(3));
+            let +main_part = c_strip_sec_hdr(secs.get_str(4));
+            let +cache_dir = "/var/tmp/dirt_obj_cache";
+            let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
+            let +rth = content_hash(rt_part);
+            let +rth_h = f"${cache_dir}/rt_hdr_${rth}.h";
+            let +rth_c = f"${cache_dir}/rt_c_${rth}.c";
+            let +rt_pair = if Process.run_bin_out("test", "-f", rth_h, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", rth_c, "", "", "").starts_with("0\n") {
+                (Fs.read_file(rth_h), Fs.read_file(rth_c))
+            } else {
+                let +rt_ls = rt_part.split("\n");
+                let +rt_res = c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
+                let (h1, c1) = rt_res;
+                let _w1 = Fs.write_file(rth_h, h1);
+                let _w2 = Fs.write_file(rth_c, c1);
+                (h1, c1)
+            };
+            let (hdr1, rtc1) = rt_pair;
+            let +eff_ls = eff_part.split("\n");
+            let +eff_res = c_split_effs_loop(eff_ls.len().wrap_add(1), eff_ls, 0, StrBuf::new(), StrBuf::new());
+            let (hdr2, rtc2) = eff_res;
+            let +hdr3_0 = fwd_part.replace("\nstatic ", "\nextern ");
+            let +hdr3 = if hdr3_0.starts_with("static ") { "extern ".concat(hdr3_0.slice(7, hdr3_0.len())).concat("\n") } else { hdr3_0.concat("\n") };
+            let +fns_ch = fns_part.split("\n\n");
+            let +fns_res = c_split_fns_chunks_loop(fns_ch.len().wrap_add(1), fns_ch, 0, StrBuf::new(), empty_str_map());
+            let +hdr = hdr1.concat(hdr2).concat(hdr3).concat(fns_res.hdr);
+            let +rt_c = rtc1.concat(rtc2);
+            let +clang_h = probe_bin_hash("clang");
+            let +hdr_h = content_hash(f"pch-v1|${opt_flag}|${clang_h}\n${hdr}");
+            let +hdr_path = f"${cache_dir}/hdr_${hdr_h}.h";
+            let +pch_path = f"${cache_dir}/pch_${hdr_h}.pch";
+            let +pch_ok = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") {
                 true
             } else {
-                let +sh_cmd = f"pids=''; ${jobs_s}fail=0; for p in $pids; do wait \"$p\" || fail=1; done; exit $fail";
-                Process.run_bin_out("sh", "-c", sh_cmd, "", "", "").starts_with("0\n")
+                let _wh = Fs.write_file(hdr_path, hdr);
+                let +pc = Process.run_bin_out("sh", "-c", f"clang ${opt_flag} -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}'", "", "", "");
+                pc.starts_with("0\n")
             };
-            if comp_ok == false {
+            if pch_ok == false {
                 1
             } else {
-                let +lld_flag = if probe_bin_hash("ld.lld") != "none" { "-fuse-ld=lld " } else { "" };
-                let +lcmd = f"clang ${lld_flag}-Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$' && mv -f '${out_path}.tmp.$$' '${out_path}'";
-                if Process.run_bin_out("sh", "-c", lcmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+                let +tus0 = empty_strs().push(rt_c).push(main_part);
+                let +tus = c_collect_buckets_loop(17, 0, fns_res.buckets, tus0);
+                let +prep = c_prep_tu_loop(tus.len().wrap_add(1), 0, tus, hdr_h, pch_path, opt_flag, cache_dir, StrBuf::new(), StrBuf::new());
+                let (objs_s, jobs_s) = prep;
+                let +comp_ok = if jobs_s == "" {
+                    true
+                } else {
+                    let +sh_cmd = f"pids=''; ${jobs_s}fail=0; for p in $pids; do wait \"$p\" || fail=1; done; exit $fail";
+                    Process.run_bin_out("sh", "-c", sh_cmd, "", "", "").starts_with("0\n")
+                };
+                if comp_ok == false {
+                    1
+                } else {
+                    let +lcmd = f"(clang -fuse-ld=lld -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
+                    if Process.run_bin_out("sh", "-c", lcmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+                }
+            }
+        }
+    }
+}
+
+fn c_strip_sec_hdr(+sec: String) -> String {
+    let +nl = find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
+    if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" }
+}
+
+fn c_split_fns_chunks_loop(
+    rem: U64,
+    +chunks: Array<String>,
+    idx: U64,
+    extra_hdr: StrBuf,
+    +buckets: Map<String, String>,
+) -> SplitFnsRes {
+    if rem == 0 || idx >= chunks.len() {
+        SplitFnsRes { hdr: extra_hdr.finish(), buckets: buckets }
+    } else {
+        let +ch = chunks.get_str(idx);
+        if ch == "" {
+            c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), extra_hdr, buckets)
+        } else {
+            let +nl = find_sub_loop(256, ch, "\n", 0);
+            let +hdr_line = if nl < ch.len() { ch.slice(0, nl) } else { ch };
+            let +bk = c_fn_bucket_key(hdr_line);
+            if ch.starts_with("static ") {
+                let +rest = ch.slice(7, ch.len());
+                let +hrest = hdr_line.slice(7, hdr_line.len());
+                let +lb = find_sub_loop(hrest.len().wrap_add(1), hrest, "{", 0);
+                let +neh = if lb < hrest.len() && (hrest.contains("layer__") || hrest.contains("ref_new__")) {
+                    extra_hdr.push("extern ").push(hrest.slice(0, lb).trim()).push(";\n")
+                } else if hrest.starts_with("const ") {
+                    extra_hdr.push(c_extern_var_decls(hrest))
+                } else {
+                    extra_hdr
+                };
+                let +nb = buckets.insert(bk, buckets.get_str(bk).concat(rest).concat("\n\n"));
+                c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), neh, nb)
+            } else {
+                let +nb = buckets.insert(bk, buckets.get_str(bk).concat(ch).concat("\n\n"));
+                c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), extra_hdr, nb)
             }
         }
     }
