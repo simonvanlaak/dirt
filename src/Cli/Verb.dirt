@@ -147,6 +147,16 @@ fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) ne
         let _cl = IoCap.clear();
         let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
         let +raw = IoCap.drain().strip_suffix("\n");
+        let +tpath = if Cli.Telemetry.should_record(cmd) { Cli.Telemetry.resolve_path(Env.get("DIRT_TELEMETRY_LOG"), Env.get("DIRT_TELEMETRY"), Env.get("XDG_STATE_HOME"), Env.get("HOME")) } else { "" };
+        let _tel = if tpath == "" {
+            false
+        } else {
+            let +ts = Core.Sql.exec(":memory:", "SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')", "", "", "").trim();
+            let +ev = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
+            let +dir = Core.Str.path_dir(tpath);
+            let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };
+            if Core.Proc.run_out("sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "_", ev, tpath).starts_with("0\n") { true } else { Core.Fs.write_ok(tpath, Core.Fs.read_or(tpath, "").concat(ev).concat("\n")) }
+        };
         let +v = if cmd == "" { "guide" } else { cmd };
         if (v == "merge" || v == "test") && rc != 0 && Cli.Out.fits(raw) == false { Cli.Out.res_prioritized(rc, v, raw) } else { Cli.Out.res(rc, v, raw) }
     }

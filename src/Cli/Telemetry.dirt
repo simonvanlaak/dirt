@@ -1,0 +1,152 @@
+fn Cli.Telemetry.extract_after_token(+raw: String, +marker: String) -> String {
+    if raw == "" || raw.contains(marker) == false {
+        ""
+    } else {
+        let +p = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, marker, 0);
+        if p > raw.len() {
+            ""
+        } else {
+            let +st = p.wrap_add(marker.len());
+            let +en = Cli.Telemetry.scan_code_end(raw.len().sat_sub(st).wrap_add(1), raw, st);
+            raw.slice(st, en)
+        }
+    }
+}
+
+fn Cli.Telemetry.extract_def_name(+cmd: String, +arg4: String, +raw: String) -> String {
+    let +s = Cli.Telemetry.extract_after_token(raw, "stored: ");
+    if s != "" {
+        s
+    } else if (cmd == "tee" || cmd == "patch") && arg4 != "" && arg4 != "-" && arg4.starts_with("-") == false {
+        arg4
+    } else {
+        ""
+    }
+}
+
+fn Cli.Telemetry.extract_error_code(+raw: String) -> String {
+    Cli.Telemetry.first_nonempty(
+        Cli.Telemetry.extract_after_token(raw, "error: "),
+        Cli.Telemetry.extract_after_token(raw, "FAIL ")
+    )
+}
+
+fn Cli.Telemetry.extract_hint(+raw: String) -> String {
+    let +p1 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "| hint: ", 0);
+    let +p2 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\nhint: ", 0);
+    let +st = if p1 <= raw.len() {
+        p1.wrap_add(8)
+    } else if p2 <= raw.len() {
+        p2.wrap_add(7)
+    } else if raw.starts_with("hint: ") {
+        6
+    } else {
+        raw.len().wrap_add(1)
+    };
+    if st > raw.len() {
+        ""
+    } else {
+        let +nl = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\n", st);
+        let +en0 = if nl <= raw.len() { nl } else { raw.len() };
+        let +en = if en0.sat_sub(st) > 160 { st.wrap_add(160) } else { en0 };
+        raw.slice(st, en).trim()
+    }
+}
+
+fn Cli.Telemetry.extract_postel_tags(+raw: String) -> Array<String> {
+    if raw.contains("warn(postel):") == false {
+        Core.Str.empty_strs()
+    } else {
+        let +lines = raw.split("\n");
+        for acc = Core.Str.empty_strs(); i in 0..lines.len() {
+            let +ln = lines.get_str(i);
+            let +mk = "construct(s) (";
+            let +p = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, mk, 0);
+            if ln.contains("warn(postel):") && p <= ln.len() {
+                let +st = p.wrap_add(mk.len());
+                let +en = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, ")", st);
+                if en <= ln.len() {
+                    let +parts = ln.slice(st, en).split(", ");
+                    for out = acc; j in 0..parts.len() {
+                        let +tag = parts.get_str(j).trim();
+                        if tag != "" && Cli.Telemetry.has_str(out, tag) == false { out.push(tag) } else { out }
+                    }
+                } else {
+                    acc
+                }
+            } else {
+                acc
+            }
+        }
+    }
+}
+
+fn Cli.Telemetry.first_nonempty(+a: String, +b: String) -> String {
+    if a != "" { a } else { b }
+}
+
+fn Cli.Telemetry.format_cli_event(+ts: String, +av: Array<String>, +cmd: String, rc: U64, +raw: String) -> String {
+    let +br = if av.len() >= 4 { av.get_str(3) } else { "" };
+    let +a4 = if av.len() >= 5 { av.get_str(4) } else { "" };
+    let +dn = Cli.Telemetry.extract_def_name(cmd, a4, raw);
+    Cli.Telemetry.format_event(ts, cmd, br, dn, rc, raw)
+}
+
+fn Cli.Telemetry.format_event(+ts: String, +cmd: String, +branch: String, +def_name: String, rc: U64, +raw: String) -> String {
+    let +err_code = Cli.Telemetry.extract_error_code(raw);
+    let +hint = Cli.Telemetry.extract_hint(raw);
+    let +hid = Cli.Telemetry.hint_id(hint);
+    let +tags_json = Cli.Telemetry.format_tags_json(Cli.Telemetry.extract_postel_tags(raw));
+    let +a2 = if raw.contains("warn(A2):") { "true" } else { "false" };
+    f"{\"ts\":\"${ts.json_escape()}\",\"cmd\":\"${cmd.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"def\":\"${def_name.json_escape()}\",\"exit_code\":${rc.to_str()},\"error_code\":\"${err_code.json_escape()}\",\"hint_id\":\"${hid.json_escape()}\",\"hint\":\"${hint.json_escape()}\",\"postel_tags\":${tags_json},\"comment_dropped\":${a2}}"
+}
+
+fn Cli.Telemetry.format_tags_json(+tags: Array<String>) -> String {
+    let +sb0 = StrBuf::new().push("[");
+    let +sb1 = for sb = sb0; i in 0..tags.len() {
+        let +sba = if i > 0 { sb.push(",") } else { sb };
+        sba.push("\"").push(tags.get_str(i).json_escape()).push("\"")
+    };
+    sb1.push("]").finish()
+}
+
+fn Cli.Telemetry.has_str(+xs: Array<String>, +needle: String) -> Bool {
+    for found = false; i in 0..xs.len() {
+        if found || xs.get_str(i) == needle { true } else { false }
+    }
+}
+
+fn Cli.Telemetry.hint_id(+hint: String) -> String {
+    if hint == "" { "" } else { hint.blake3().slice(0, 12) }
+}
+
+fn Cli.Telemetry.is_code_byte(b: U64) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 45
+}
+
+fn Cli.Telemetry.resolve_path(+log_env: String, +flag_env: String, +xdg: String, +home: String) -> String {
+    if log_env != "" {
+        log_env
+    } else if flag_env == "" || flag_env == "0" || flag_env == "false" {
+        ""
+    } else if xdg != "" {
+        xdg.concat("/dirt/telemetry.jsonl")
+    } else if home != "" {
+        home.concat("/.local/state/dirt/telemetry.jsonl")
+    } else {
+        "/tmp/dirt-telemetry.jsonl"
+    }
+}
+
+fn Cli.Telemetry.scan_code_end(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 || idx >= s.len() || Cli.Telemetry.is_code_byte(s.byte_at(idx)) == false {
+        idx
+    } else {
+        Cli.Telemetry.scan_code_end(rem.sat_sub(1), s, idx.wrap_add(1))
+    }
+}
+
+fn Cli.Telemetry.should_record(+cmd: String) -> Bool {
+    cmd == "tee" || cmd == "patch" || cmd == "batch" || cmd == "batch-patch" || cmd == "check"
+}
+
