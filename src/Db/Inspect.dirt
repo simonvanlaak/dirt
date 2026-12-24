@@ -330,25 +330,48 @@ fn Db.Inspect.db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
 }
 
 fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +tmp_wasm = out_path.concat(".wasm");
-    let +wrc = Db.Query.db_build_wasm(db, branch, tmp_wasm);
-    if wrc != 0 {
-        wrc
-    } else {
-        let +b64_r = Process.run_bin_out("base64", "-w", "0", tmp_wasm, "", "");
-        let _rm1 = Process.run_bin_out("rm", "-f", tmp_wasm, tmp_wasm.concat(".c"), "", "");
-        if b64_r.starts_with("0\n") == false {
-            let _e = Io.println("error: WebBundleFailed");
-            4
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    let +whex = if src.starts_with("ERROR") { "" } else { Emit.Direct.compile_wasm_hex(src) };
+    if whex != "" {
+        let +cr = Emit.Build.compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
+            5
+        } else if Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch) != 0 {
+            5
         } else {
-            let +b64 = b64_r.slice(2, b64_r.len()).trim();
+            let +b64 = Core.Text.hex_to_base64(whex);
             let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
             if Fs.write_file(out_path, html) {
-                let _ok = Io.println(f"built_web_bundle: ${out_path}");
+                let _ok = Io.println(f"built_web_bundle: ${out_path} (zero clang, zero base64)");
                 0
             } else {
                 let _e = Io.println("error: IoFailed");
                 3
+            }
+        }
+    } else {
+        let +tmp_wasm = out_path.concat(".wasm");
+        let +wrc = Db.Query.db_build_wasm(db, branch, tmp_wasm);
+        if wrc != 0 {
+            wrc
+        } else {
+            let +b64_r = Process.run_bin_out("base64", "-w", "0", tmp_wasm, "", "");
+            let _rm1 = Fs.remove_file(tmp_wasm);
+            let _rm2 = Fs.remove_file(tmp_wasm.concat(".c"));
+            if b64_r.starts_with("0\n") == false {
+                let _e = Io.println("error: WebBundleFailed");
+                4
+            } else {
+                let +b64 = b64_r.slice(2, b64_r.len()).trim();
+                let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
+                if Fs.write_file(out_path, html) {
+                    let _ok = Io.println(f"built_web_bundle: ${out_path}");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
             }
         }
     }

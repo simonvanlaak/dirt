@@ -148,6 +148,20 @@ fn Emit.Decls.emit_struct_to_json_fields_loop(rem: U64, +flds: Array<String>, id
             f"  { const char* _fs = dirt_f64_to_str(${vvar}.${fnm}); dirt_jb_raw(&${bvar}, _fs, strlen(_fs)); }\n"
         } else if fty == "I64" {
             f"  dirt_jb_i64(&${bvar}, (int64_t)(${vvar}.${fnm}));\n"
+        } else if fty == "Option<String>" {
+            f"  if (${vvar}.${fnm}.is_some) dirt_jb_str(&${bvar}, ${vvar}.${fnm}.val); else dirt_jb_raw(&${bvar}, \"null\", 4);\n"
+        } else if fty == "Option<U64>" {
+            f"  if (${vvar}.${fnm}.is_some) dirt_jb_u64(&${bvar}, (uint64_t)(${vvar}.${fnm}.val)); else dirt_jb_raw(&${bvar}, \"null\", 4);\n"
+        } else if fty == "Option<I64>" {
+            f"  if (${vvar}.${fnm}.is_some) dirt_jb_i64(&${bvar}, (int64_t)(${vvar}.${fnm}.val)); else dirt_jb_raw(&${bvar}, \"null\", 4);\n"
+        } else if fty == "Option<Bool>" {
+            f"  if (!${vvar}.${fnm}.is_some) dirt_jb_raw(&${bvar}, \"null\", 4); else if (${vvar}.${fnm}.val) dirt_jb_raw(&${bvar}, \"true\", 4); else dirt_jb_raw(&${bvar}, \"false\", 5);\n"
+        } else if fty == "Array<String>" {
+            f"  dirt_jb_str_arr(&${bvar}, ${vvar}.${fnm});\n"
+        } else if fty == "Array<U64>" {
+            f"  dirt_jb_u64_arr(&${bvar}, ${vvar}.${fnm});\n"
+        } else if Emit.Decls.is_nested_json_struct(fty) {
+            f"  { const char* _cj = to_json__${fty}(${vvar}.${fnm}); dirt_jb_raw(&${bvar}, _cj, dirt_str_len(_cj)); }\n"
         } else {
             f"  dirt_jb_u64(&${bvar}, (uint64_t)(${vvar}.${fnm}));\n"
         };
@@ -162,7 +176,11 @@ fn Emit.Decls.struct_fields_json_decodable(rem: U64, +flds: Array<String>, idx: 
         let +ent = flds.get_str(idx);
         let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
         let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
-        if fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" {
+        let +ok = fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" || fty == "F64"
+            || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>"
+            || fty == "Array<String>" || fty == "Array<U64>"
+            || Emit.Decls.is_nested_json_struct(fty);
+        if ok {
             Emit.Decls.struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
         } else {
             false
@@ -185,6 +203,22 @@ fn Emit.Decls.emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, 
             f"  { bool _fv = false; if (!dirt_json_cur_bool(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
         } else if fty == "I64" {
             f"  { int64_t _fv = 0; if (!dirt_json_cur_i64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "F64" {
+            f"  { double _fv = 0.0; if (!dirt_json_cur_f64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "Option<String>" {
+            f"  if (!dirt_json_key_is_null_or_missing(s, \"${fnm}\")) { const char* _fv = dirt_json_cur_str(s, &_cur, \"${fnm}\", ${klen}); if (!_fv) return _o; _v.${fnm}.is_some = true; _v.${fnm}.val = _fv; }\n"
+        } else if fty == "Option<U64>" {
+            f"  if (!dirt_json_key_is_null_or_missing(s, \"${fnm}\")) { uint64_t _fv = 0; if (!dirt_json_cur_u64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm}.is_some = true; _v.${fnm}.val = _fv; }\n"
+        } else if fty == "Option<I64>" {
+            f"  if (!dirt_json_key_is_null_or_missing(s, \"${fnm}\")) { int64_t _fv = 0; if (!dirt_json_cur_i64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm}.is_some = true; _v.${fnm}.val = _fv; }\n"
+        } else if fty == "Option<Bool>" {
+            f"  if (!dirt_json_key_is_null_or_missing(s, \"${fnm}\")) { bool _fv = false; if (!dirt_json_cur_bool(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm}.is_some = true; _v.${fnm}.val = _fv; }\n"
+        } else if fty == "Array<String>" {
+            f"  { DirtArray* _fv = dirt_json_cur_str_arr(s, &_cur, \"${fnm}\", ${klen}); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "Array<U64>" {
+            f"  { DirtArray* _fv = dirt_json_cur_u64_arr(s, &_cur, \"${fnm}\", ${klen}); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
+        } else if Emit.Decls.is_nested_json_struct(fty) {
+            f"  { const char* _raw = dirt_json_cur_raw_obj(s, &_cur, \"${fnm}\", ${klen}); if (!_raw) return _o; Opt__${fty} _sub = from_json__${fty}(_raw); if (!_sub.is_some) return _o; _v.${fnm} = _sub.val; }\n"
         } else {
             f"  { uint64_t _fv = 0; if (!dirt_json_cur_u64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
         };
@@ -194,8 +228,10 @@ fn Emit.Decls.emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, 
 
 fn Emit.Decls.emit_struct_from_json_fn(+sname: String, +fl_csv: String) -> String {
     let +flds = fl_csv.split(",");
+    let +tbody = Emit.Decls.emit_struct_to_json_fields_loop(flds.len().wrap_add(1), flds, 0, "_v", "_jb", StrBuf::new());
+    let +tj = f"static const char* to_json__${sname}(${sname} _v) {\n  DirtJsonBuf _jb; dirt_jb_init(&_jb);\n  dirt_jb_raw(&_jb, \"{\", 1);\n${tbody}  dirt_jb_raw(&_jb, \"}\", 1);\n  return dirt_jb_finish(&_jb);\n}\n";
     let +body = Emit.Decls.emit_struct_from_json_fields_loop(flds.len().wrap_add(1), flds, 0, StrBuf::new());
-    f"static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  const char* _cur = dirt_json_cur_begin(s);\n  if (!_cur) return _o;\n  ${sname} _v = {0};\n${body}  if (!dirt_json_cur_end(s, _cur)) return _o;\n  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
+    f"${tj}static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  const char* _cur = dirt_json_cur_begin(s);\n  if (!_cur) return _o;\n  ${sname} _v = {0};\n${body}  if (!dirt_json_cur_end(s, _cur)) return _o;\n  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
 }
 
 fn Emit.Decls.emit_struct_eq_body(
@@ -560,5 +596,16 @@ fn Emit.Decls.fmt_fn_c(
         f"  return ${br.expr};\n"
     };
     f"${vis}${cty} ${cname}(${c_params}) {\n#line 1 \"${fname}\"\n${Emit.Core.cov_mark_c(fname)}${tco_lbl}${rp_ret}${body_st}${ret_tail}}\n\n"
+}
+
+fn Emit.Decls.is_nested_json_struct(+fty: String) -> Bool {
+    if fty.len() == 0 || fty.contains("<") {
+        false
+    } else if fty == "U8" || fty == "U32" || fty == "U64" || fty == "I64" || fty == "F64" || fty == "Bool" || fty == "String" || fty == "Unit" || fty == "Bytes" || fty == "StrBuf" || fty == "Tape" || fty == "Nat" {
+        false
+    } else {
+        let +b0 = fty.byte_at(0);
+        b0 >= 65 && b0 <= 90
+    }
 }
 

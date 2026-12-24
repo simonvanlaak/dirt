@@ -560,11 +560,11 @@ host_test Test.SelfDb.selftest_astra_review_fixes() {
         let +rc_dir_wasm = Emit.Build.build_direct_wasm("law bogus(x: U64) -> { x == 0 }\nfn main() -> U64 { 42 }\n", "/tmp/dt_bad_dir.wasm");
         let +w_big = Emit.Build.emit_wasm32_hex(2147483648);
         let +w_max = Emit.Build.emit_wasm32_hex(18446744073709551615);
-        let +chk_w = Process.run_bin_out("node", "-e", f"const ok = WebAssembly.validate(Buffer.from('${w_big}','hex')) && WebAssembly.validate(Buffer.from('${w_max}','hex')); process.exit(ok ? 0 : 1);", "", "", "");
+        let +wasm_ok = Core.Util.validate_wasm_hex(w_big) && Core.Util.validate_wasm_hex(w_max) && w_big.contains("4280808080080b") && w_max.contains("427f0b");
         let +bad_ref_pred = Emit.Build.compile_dirt_source("type Port = U64 where 1;\nfn main() -> U64 { 0 }\n");
         let +bad_ref_arg = Emit.Build.compile_dirt_source("type Port = U64 where self > 0;\nfn main() -> U64 { match Port::new(true) { Option::Some(p) => p.value(), Option::None => 0 } }\n");
         let +pr_db = "/tmp/dt_pr_stale.db";
-        let _rm = Process.run_bin_out("rm", "-f", pr_db, "", "", "");
+        let _rm = Fs.remove_file(pr_db);
         let _i = Db.Store.db_init(pr_db);
         let _b = Db.Vcs.db_branch_create(pr_db, "feat");
         let _t1 = Db.Store.db_tee_src_core(pr_db, "feat", "f1", "fn f1() -> U64 { 1 }", "init");
@@ -572,12 +572,14 @@ host_test Test.SelfDb.selftest_astra_review_fixes() {
         let +rc_app = Db.Ops.db_pr_cli(pr_db, "approve", "1", "", "");
         let _t2 = Db.Store.db_tee_src_core(pr_db, "feat", "f1", "fn f1() -> U64 { 2 }", "post-approval edit");
         let +rc_stale = Db.Ops.db_pr_cli(pr_db, "merge", "1", "", "");
-        let _cl = Process.run_bin_out("rm", "-f", pr_db, "/tmp/dt_bad_dir.elf", "/tmp/dt_bad_dir.wasm", "");
+        let _c1 = Fs.remove_file(pr_db);
+        let _c2 = Fs.remove_file("/tmp/dt_bad_dir.elf");
+        let _c3 = Fs.remove_file("/tmp/dt_bad_dir.wasm");
         assert(rc_signed_bad != 0, "signed I64 wrap_add(0) >= 0 must be falsified")
             .wrap_add(assert(rc_signed_ok == 0, "signed I64 wrap_add(0) == x proves"))
             .wrap_add(assert(rc_dir_elf != 0, "direct elf rejects false law"))
             .wrap_add(assert(rc_dir_wasm != 0, "direct wasm rejects false law"))
-            .wrap_add(assert(chk_w.starts_with("0\n"), f"wasm32 i64 sleb128 valid: ${chk_w}"))
+            .wrap_add(assert(wasm_ok, f"wasm32 i64 sleb128 valid: ${w_big} / ${w_max}"))
             .wrap_add(assert(bad_ref_pred.err.contains("TypeMismatch"), "non-Bool refinement predicate rejected"))
             .wrap_add(assert(bad_ref_arg.err.contains("TypeMismatch"), "Port::new(true) rejected"))
             .wrap_add(assert(rc_app == 0, "pr approve succeeds"))
@@ -705,5 +707,39 @@ fn main() -> String {
         assert_eq(cr.err, "", "rust_collections_net_sync compiles")
             .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
     } }
+}
+
+host_test Test.SelfDb.selftest_fast_prover_expanded() {
+    let +c1 = Emit.Build.compile_dirt_source("fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }\nlaw clamp_mono(x: U8, y: U8) -> { clamp_add(x, y) >= x }\nfn main() -> U64 { 0 }\n");
+    let +c2 = Emit.Build.compile_dirt_source("law sub_le(x: U64, y: U64) -> { x.sat_sub(y) <= x }\nfn main() -> U64 { 0 }\n");
+    let +c3 = Emit.Build.compile_dirt_source("fn clamp(x: U64, hi: U64) -> U64 { if x > hi { hi } else { x } }\nlaw clamp_hi(x: U64, hi: U64) -> { clamp(x, hi) <= hi }\nfn main() -> U64 { 0 }\n");
+    let +c4 = Emit.Build.compile_dirt_source("law rem_lt(x: U64) -> { x.wrap_rem(10) < 10 }\nfn main() -> U64 { 0 }\n");
+    let +b1 = Emit.Build.compile_dirt_source("law signed_bad(x: I64) -> { x.wrap_add(0) >= 0 }\nfn main() -> U64 { 0 }\n");
+    let +b2 = Emit.Build.compile_dirt_source("law wrap_bad(x: U8, y: U8) -> { x.wrap_add(y) >= x }\nfn main() -> U64 { 0 }\n");
+    let +b3 = Emit.Build.compile_dirt_source("law bogus(x: U64, y: U64) -> { x > y }\nfn main() -> U64 { 0 }\n");
+    assert(c1.law_smts.len() == 1 && Smt.fast_prove_smt(c1.law_smts.get_str(0)), "clamp_add U8 proves via fast prover without z3")
+        .wrap_add(assert(c2.law_smts.len() == 1 && Smt.fast_prove_smt(c2.law_smts.get_str(0)), "sat_sub <= x proves via fast prover without z3"))
+        .wrap_add(assert(c3.law_smts.len() == 1 && Smt.fast_prove_smt(c3.law_smts.get_str(0)), "if-else clamp <= hi proves via fast prover without z3"))
+        .wrap_add(assert(c4.law_smts.len() == 1 && Smt.fast_prove_smt(c4.law_smts.get_str(0)), "wrap_rem(10) < 10 proves via fast prover without z3"))
+        .wrap_add(assert(b1.law_smts.len() == 1 && Smt.fast_prove_smt(b1.law_smts.get_str(0)) == false, "signed_bad not proved by fast prover"))
+        .wrap_add(assert(b2.law_smts.len() == 1 && Smt.fast_prove_smt(b2.law_smts.get_str(0)) == false, "wrap_bad not proved by fast prover"))
+        .wrap_add(assert(b3.law_smts.len() == 1 && Smt.fast_prove_smt(b3.law_smts.get_str(0)) == false, "bogus not proved by fast prover"))
+}
+
+host_test Test.SelfDb.selftest_direct_wasm_and_elf_expanded() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn fact(n: U64) -> U64 { if n == 0 { 1 } else { n.wrap_mul(fact(n.sat_sub(1))) } }\nfn main() -> U64 { let +a = fact(5); if a > 100 { a.wrap_sub(78) } else { 0 } }\n";
+        let +whex = Emit.Direct.compile_wasm_hex(src);
+        let +w_ok = Core.Util.validate_wasm_hex(whex) && whex.len() > 80;
+        let +b64 = Core.Text.hex_to_base64("0061736d01000000");
+        let +elf_path = "/tmp/dt_direct_fact.elf";
+        let +erc = Emit.Build.build_direct_elf(src, elf_path);
+        let +run_r = if erc == 0 { Process.run_bin_out(elf_path, "", "", "", "", "") } else { "" };
+        let _rm = Fs.remove_file(elf_path);
+        assert(w_ok, f"direct multi-fn WASM32 valid: len=${whex.len().to_str()}")
+            .wrap_add(assert_eq(b64, "AGFzbQEAAAA=", "pure-Dirt hex_to_base64 matches WASM header"))
+            .wrap_add(assert_eq(erc, 0, "direct multi-fn ELF builds without clang"))
+            .wrap_add(assert(run_r.starts_with("42\n"), f"direct multi-fn ELF exits with 42 (5!-78): ${run_r}"))
+    } } }
 }
 

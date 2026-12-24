@@ -344,3 +344,72 @@ fn Core.Util.sexp_args(+s: String) -> Array<String> {
     }
 }
 
+fn Core.Util.wasm_read_uleb_end(rem: U64, +hex: String, pos: U64) -> U64 {
+    if rem == 0 || pos.wrap_add(1) >= hex.len() {
+        hex.len().wrap_add(2)
+    } else {
+        let +b = Core.Text.hex_byte_at(hex, pos);
+        if b < 128 {
+            pos.wrap_add(2)
+        } else {
+            Core.Util.wasm_read_uleb_end(rem.sat_sub(1), hex, pos.wrap_add(2))
+        }
+    }
+}
+
+fn Core.Util.wasm_read_uleb_val(rem: U64, +hex: String, pos: U64, shift: U64, acc: U64) -> U64 {
+    if rem == 0 || pos.wrap_add(1) >= hex.len() {
+        acc
+    } else {
+        let +b = Core.Text.hex_byte_at(hex, pos);
+        let +low = b.wrap_rem(128);
+        let +nacc = acc.wrap_add(low.wrap_mul(shift));
+        if b < 128 {
+            nacc
+        } else {
+            Core.Util.wasm_read_uleb_val(rem.sat_sub(1), hex, pos.wrap_add(2), shift.wrap_mul(128), nacc)
+        }
+    }
+}
+
+fn Core.Util.validate_wasm_secs(rem: U64, +hex: String, pos: U64) -> Bool {
+    if pos == hex.len() {
+        true
+    } else if rem == 0 || pos.wrap_add(4) > hex.len() {
+        false
+    } else {
+        let +sec_id = Core.Text.hex_byte_at(hex, pos);
+        if sec_id > 12 {
+            false
+        } else {
+            let +len_pos = pos.wrap_add(2);
+            let +body_pos = Core.Util.wasm_read_uleb_end(5, hex, len_pos);
+            let +sec_len = Core.Util.wasm_read_uleb_val(5, hex, len_pos, 1, 0);
+            let +next_pos = body_pos.wrap_add(sec_len.wrap_mul(2));
+            if body_pos > hex.len() || next_pos > hex.len() {
+                false
+            } else {
+                Core.Util.validate_wasm_secs(rem.sat_sub(1), hex, next_pos)
+            }
+        }
+    }
+}
+
+fn Core.Util.validate_wasm_hex(+hex: String) -> Bool {
+    hex.len() >= 16 && hex.len().wrap_rem(2) == 0 && hex.starts_with("0061736d01000000") && Core.Util.validate_wasm_secs(32, hex, 16)
+}
+
+fn Core.Util.has_git_loop(rem: U64, +prefix: String) -> Bool needs { Fs } {
+    if rem == 0 {
+        false
+    } else if Fs.exists(prefix.concat(".git")) {
+        true
+    } else {
+        Core.Util.has_git_loop(rem.sat_sub(1), prefix.concat("../"))
+    }
+}
+
+fn Core.Util.has_git_marker() -> Bool {
+    provide { RealEnv } { Env.get("GIT_DIR") != "" } || provide { RealFs } { Core.Util.has_git_loop(16, "") }
+}
+

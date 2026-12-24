@@ -295,21 +295,154 @@ static uint64_t dirt_host_http_accept_tls(uint64_t sh) {
     p_fd(ssl, cfd);
     if (p_acc(ssl) != 1) { if (p_fr) p_fr(ssl); close(cfd); return 0; }
     DirtHttpReq* r = &g_dirt_http_reqs[cfd];
-    free(r->body); memset(r, 0, sizeof(*r));
-    char buf[8192]; int len = 0; char* hend = NULL;
-    while (!hend && len < (int)sizeof(buf) - 1) {
-        int n = p_rd(ssl, buf + len, (int)sizeof(buf) - 1 - len);
+    free(r->headers); free(r->body); memset(r, 0, sizeof(*r));
+    size_t cap = 8192, len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) abort();
+    buf[0] = '\0';
+    char* hend = NULL;
+    while (!hend) {
+        if (len + 1 >= cap) {
+            if (cap >= 65536) break;
+            cap *= 2;
+            buf = (char*)realloc(buf, cap);
+            if (!buf) abort();
+        }
+        int n = p_rd(ssl, buf + len, (int)(cap - 1 - len));
         if (n <= 0) break;
-        len += n; buf[len] = '\0';
+        len += (size_t)n;
+        buf[len] = '\0';
         hend = strstr(buf, "\r\n\r\n");
     }
     if (!hend || sscanf(buf, "%15s %1023s", r->method, r->path) != 2) {
-        if (p_fr) p_fr(ssl); close(cfd); return 0;
+        free(buf); if (p_fr) p_fr(ssl); close(cfd); return 0;
     }
-    r->body = strdup(hend + 4);
+    const char* h1 = strstr(buf, "\r\n");
+    if (h1 && h1 + 2 < hend) {
+        size_t hl2 = (size_t)(hend - (h1 + 2));
+        r->headers = (char*)malloc(hl2 + 1);
+        if (!r->headers) abort();
+        size_t hi = 0;
+        for (size_t i = 0; i < hl2; i++) if (h1[2 + i] != '\r') r->headers[hi++] = h1[2 + i];
+        r->headers[hi] = '\0';
+    } else {
+        r->headers = strdup("");
+    }
+    size_t clen = 0;
+    const char* cl = strstr(buf, "Content-Length:");
+    if (!cl) cl = strstr(buf, "content-length:");
+    if (cl && cl < hend) clen = (size_t)strtoull(cl + 15, NULL, 10);
+    if (clen > 16777216) clen = 16777216;
+    size_t have = len - (size_t)(hend + 4 - buf);
+    r->body = (char*)malloc(clen + 1);
+    if (!r->body) abort();
+    size_t take = have < clen ? have : clen;
+    if (take) memcpy(r->body, hend + 4, take);
+    while (take < clen) {
+        int n = p_rd(ssl, r->body + take, (int)(clen - take));
+        if (n <= 0) break;
+        take += (size_t)n;
+    }
+    r->body[take] = '\0';
     r->used = 1;
+    free(buf);
     g_dirt_http_ssl[cfd] = ssl;
     return (uint64_t)cfd + 1;
+}
+static const char* dirt_host_http_req_headers(uint64_t ch) {
+    if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return "";
+    return dirt_rt_dup(g_dirt_http_reqs[ch - 1].headers ? g_dirt_http_reqs[ch - 1].headers : "");
+}
+static const char* dirt_host_http_req_header(uint64_t ch, const char* name) {
+    if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used || !name || !name[0]) return "";
+    const char* hdrs = g_dirt_http_reqs[ch - 1].headers;
+    if (!hdrs || !hdrs[0]) return "";
+    size_t nlen = strlen(name);
+    const char* p = hdrs;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+        if (ll > nlen && p[nlen] == ':') {
+            int eq = 1;
+            for (size_t i = 0; i < nlen; i++) {
+                char a = p[i]; if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+                char b = name[i]; if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+                if (a != b) { eq = 0; break; }
+            }
+            if (eq) {
+                const char* v = p + nlen + 1;
+                size_t vl = ll - nlen - 1;
+                while (vl > 0 && (*v == ' ' || *v == '\t')) { v++; vl--; }
+                while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t' || v[vl - 1] == '\r')) vl--;
+                char* out = dirt_str_alloc(vl + 1);
+                if (vl) memcpy(out, v, vl);
+                out[vl] = '\0';
+                return out;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return "";
+}
+static bool dirt_http_write_conn(int cfd, const void* buf, size_t len) {
+    const uint8_t* p = (const uint8_t*)buf;
+    size_t off = 0;
+    void* ssl = g_dirt_http_ssl[cfd];
+    typedef int (*fn_wr)(void*, const void*, int);
+    fn_wr p_wr = ssl ? (fn_wr)dirt_tls_sym("SSL_write") : NULL;
+    while (off < len) {
+        ssize_t n = ssl ? (p_wr ? (ssize_t)p_wr(ssl, p + off, (int)(len - off > 16384 ? 16384 : len - off)) : -1)
+                        : send(cfd, p + off, len - off, MSG_NOSIGNAL);
+        if (n <= 0) return false;
+        off += (size_t)n;
+    }
+    return true;
+}
+static bool dirt_host_http_respond_stream_begin(uint64_t ch, uint64_t status, const char* hdrs) {
+    if (ch == 0 || ch - 1 >= 1024) return false;
+    int cfd = (int)(ch - 1);
+    const char* h = hdrs ? hdrs : "";
+    DirtStrBuf* sb = dirt_strbuf_new();
+    char head[256];
+    snprintf(head, sizeof(head), "HTTP/1.1 %llu OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n", (unsigned long long)status);
+    dirt_strbuf_push(sb, head);
+    if (h[0]) dirt_strbuf_push(sb, h);
+    dirt_strbuf_push(sb, "\r\n");
+    const char* s = dirt_strbuf_finish(sb);
+    bool ok = dirt_http_write_conn(cfd, s, strlen(s));
+    dirt_rc_release(sb);
+    return ok;
+}
+static bool dirt_host_http_respond_stream_chunk(uint64_t ch, const char* chunk) {
+    if (ch == 0 || ch - 1 >= 1024) return false;
+    if (!chunk || !chunk[0]) return true;
+    int cfd = (int)(ch - 1);
+    size_t cl = strlen(chunk);
+    char hdr[32];
+    int hl = snprintf(hdr, sizeof(hdr), "%zx\r\n", cl);
+    return dirt_http_write_conn(cfd, hdr, (size_t)hl)
+        && dirt_http_write_conn(cfd, chunk, cl)
+        && dirt_http_write_conn(cfd, "\r\n", 2);
+}
+static bool dirt_host_http_respond_stream_end(uint64_t ch) {
+    if (ch == 0 || ch - 1 >= 1024) return false;
+    int cfd = (int)(ch - 1);
+    bool ok = dirt_http_write_conn(cfd, "0\r\n\r\n", 5);
+    void* ssl = g_dirt_http_ssl[cfd];
+    if (ssl) {
+        typedef int (*fn_sh)(void*);
+        typedef void (*fn_fr)(void*);
+        fn_sh p_sh = (fn_sh)dirt_tls_sym("SSL_shutdown");
+        fn_fr p_fr = (fn_fr)dirt_tls_sym("SSL_free");
+        if (p_sh) p_sh(ssl);
+        if (p_fr) p_fr(ssl);
+        g_dirt_http_ssl[cfd] = NULL;
+    }
+    close(cfd);
+    DirtHttpReq* r = &g_dirt_http_reqs[cfd];
+    free(r->headers); free(r->body); memset(r, 0, sizeof(*r));
+    return ok;
 }
 static bool dirt_host_http_respond_hdr(uint64_t ch, uint64_t status, const char* hdrs, const char* body) {
     if (ch == 0 || ch - 1 >= 1024) return false;
@@ -559,7 +692,41 @@ static void dirt_hc_close(DirtHttpIo* io) {
     memset(io, 0, sizeof(*io));
     io->fd = -1;
 }
-static int dirt_hc_connect(int is_https, const char* host, const char* port, DirtHttpIo* io, const char** err_out) {
+static void dirt_hc_apply_timeout(int fd, uint64_t timeout_ms) {
+    uint64_t ms = timeout_ms;
+    if (ms == 0) {
+        const char* env_t = getenv("DIRT_HTTP_TIMEOUT_MS");
+        ms = (env_t && env_t[0]) ? (uint64_t)strtoull(env_t, NULL, 10) : 30000ULL;
+    }
+    if (ms > 0) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)(ms / 1000ULL);
+        tv.tv_usec = (suseconds_t)((ms % 1000ULL) * 1000ULL);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+}
+static int dirt_hc_find_location(const char* hdrs, size_t hlen, char* out, size_t cap) {
+    size_t i = 0;
+    while (i < hlen) {
+        size_t ls = i;
+        while (i < hlen && hdrs[i] != '\n') i++;
+        size_t le = i;
+        if (i < hlen) i++;
+        while (le > ls && hdrs[le - 1] == '\r') le--;
+        if (le - ls > 9 && dirt_hc_starts_ci(hdrs + ls, "location:")) {
+            size_t vs = ls + 9;
+            while (vs < le && (hdrs[vs] == ' ' || hdrs[vs] == '\t')) vs++;
+            size_t vl = le - vs;
+            if (vl == 0 || vl >= cap) return 0;
+            memcpy(out, hdrs + vs, vl);
+            out[vl] = '\0';
+            return 1;
+        }
+    }
+    return 0;
+}
+static int dirt_hc_connect_tmo(int is_https, const char* host, const char* port, uint64_t timeout_ms, DirtHttpIo* io, const char** err_out) {
     memset(io, 0, sizeof(*io));
     io->fd = -1;
     struct addrinfo hints, *ai = NULL;
@@ -571,6 +738,7 @@ static int dirt_hc_connect(int is_https, const char* host, const char* port, Dir
     for (struct addrinfo* p = ai; p; p = p->ai_next) {
         fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) continue;
+        dirt_hc_apply_timeout(fd, timeout_ms);
         if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
         close(fd); fd = -1;
     }
@@ -739,7 +907,124 @@ static int dirt_hc_chunk_feed(DirtChunkDec* d, const uint8_t* data, size_t len, 
     }
     return 1;
 }
+static int dirt_hc_connect(int is_https, const char* host, const char* port, DirtHttpIo* io, const char** err_out) {
+    return dirt_hc_connect_tmo(is_https, host, port, 0, io, err_out);
+}
+static const char* dirt_host_http_request_ex(const char* method, const char* url, const char* headers, const char* body, uint64_t timeout_ms, uint64_t max_redirects) {
+    char cur_url[2560];
+    char cur_method[32];
+    if (!url || strlen(url) >= sizeof(cur_url)) return "ERROR:InvalidUrl";
+    strcpy(cur_url, url);
+    snprintf(cur_method, sizeof(cur_method), "%s", (method && method[0]) ? method : "GET");
+    const char* cur_hdrs = headers ? headers : "";
+    const char* cur_body = body ? body : "";
+    for (uint64_t hop = 0; hop <= max_redirects; hop++) {
+        int is_https = 0;
+        char host[256], port[16], path[2048];
+        if (!dirt_hc_parse_url(cur_url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) {
+            return "ERROR:InvalidUrl";
+        }
+        DirtHttpIo io;
+        const char* err = "ERROR:ConnectFailed";
+        if (!dirt_hc_connect_tmo(is_https, host, port, timeout_ms, &io, &err)) return err;
+        size_t bl = strlen(cur_body);
+        DirtStrBuf* head = dirt_hc_build_head(cur_method, host, port, is_https, path, cur_hdrs, (uint64_t)bl, bl > 0);
+        const char* hstr = dirt_strbuf_finish(head);
+        int w_ok = dirt_hc_write_all(&io, hstr, strlen(hstr)) && (bl == 0 || dirt_hc_write_all(&io, cur_body, bl));
+        dirt_rc_release(head);
+        if (!w_ok) { dirt_hc_close(&io); return "ERROR:WriteFailed"; }
+        size_t hcap = 8192, hlen = 0;
+        char* hbuf = (char*)malloc(hcap);
+        if (!hbuf) abort();
+        hbuf[0] = '\0';
+        char* hend = NULL;
+        while (!hend) {
+            if (hlen + 1 >= hcap) {
+                if (hcap >= 65536) break;
+                hcap *= 2;
+                hbuf = (char*)realloc(hbuf, hcap);
+                if (!hbuf) abort();
+            }
+            ssize_t n = dirt_hc_read_some(&io, hbuf + hlen, hcap - 1 - hlen);
+            if (n <= 0) break;
+            hlen += (size_t)n;
+            hbuf[hlen] = '\0';
+            hend = strstr(hbuf, "\r\n\r\n");
+        }
+        uint64_t status = 0;
+        if (!hend || !dirt_hc_parse_status(hbuf, &status)) {
+            free(hbuf); dirt_hc_close(&io); return "ERROR:InvalidResponse";
+        }
+        size_t hdr_total = (size_t)(hend - hbuf);
+        char loc[2560];
+        if (hop < max_redirects && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && dirt_hc_find_location(hbuf, hdr_total, loc, sizeof(loc))) {
+            free(hbuf); dirt_hc_close(&io);
+            if (loc[0] == '/') {
+                snprintf(cur_url, sizeof(cur_url), "%s://%s:%s%s", is_https ? "https" : "http", host, port, loc);
+            } else {
+                strncpy(cur_url, loc, sizeof(cur_url) - 1);
+                cur_url[sizeof(cur_url) - 1] = '\0';
+            }
+            if (status == 303 || ((status == 301 || status == 302) && strcmp(cur_method, "POST") == 0)) {
+                strcpy(cur_method, "GET");
+                cur_body = "";
+            }
+            continue;
+        }
+        int chunked = dirt_hc_is_chunked(hbuf, hdr_total);
+        DirtStrBuf* res = dirt_strbuf_new();
+        char st_s[32];
+        snprintf(st_s, sizeof(st_s), "%llu\n", (unsigned long long)status);
+        dirt_strbuf_push(res, st_s);
+        char* first_nl = strstr(hbuf, "\r\n");
+        if (first_nl && first_nl + 2 < hend) {
+            size_t rh_len = (size_t)(hend - (first_nl + 2));
+            char* norm = (char*)malloc(rh_len + 1);
+            if (!norm) abort();
+            size_t ni = 0;
+            for (size_t i = 0; i < rh_len; i++) if (first_nl[2 + i] != '\r') norm[ni++] = first_nl[2 + i];
+            norm[ni] = '\0';
+            dirt_strbuf_push(res, norm);
+            free(norm);
+        }
+        dirt_strbuf_push(res, "\n\n");
+        size_t rem_len = hlen - (size_t)(hend + 4 - hbuf);
+        DirtChunkDec cdec;
+        memset(&cdec, 0, sizeof(cdec));
+        if (rem_len > 0) {
+            if (chunked) {
+                dirt_hc_chunk_feed(&cdec, (const uint8_t*)(hend + 4), rem_len, NULL, res);
+            } else {
+                char* tmp = (char*)malloc(rem_len + 1);
+                if (!tmp) abort();
+                memcpy(tmp, hend + 4, rem_len); tmp[rem_len] = '\0';
+                dirt_strbuf_push(res, tmp);
+                free(tmp);
+            }
+        }
+        free(hbuf);
+        char rbuf[16384];
+        ssize_t rn = 0;
+        while ((rn = dirt_hc_read_some(&io, rbuf, sizeof(rbuf) - 1)) > 0) {
+            if (chunked) {
+                dirt_hc_chunk_feed(&cdec, (const uint8_t*)rbuf, (size_t)rn, NULL, res);
+                if (cdec.state == 3) break;
+            } else {
+                rbuf[rn] = '\0';
+                dirt_strbuf_push(res, rbuf);
+            }
+        }
+        dirt_hc_close(&io);
+        const char* out = dirt_strbuf_finish(res);
+        dirt_rc_release(res);
+        return out;
+    }
+    return "ERROR:TooManyRedirects";
+}
 static const char* dirt_host_http_request(const char* method, const char* url, const char* headers, const char* body) {
+    return dirt_host_http_request_ex(method, url, headers, body, 0, 0);
+}
+static const char* dirt_host_http_request_unused_legacy(const char* method, const char* url, const char* headers, const char* body) {
     int is_https = 0;
     char host[256], port[16], path[2048];
     if (!dirt_hc_parse_url(url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) {
@@ -930,6 +1215,108 @@ static const char* dirt_memhttp_request(const char* method, const char* url, con
     dirt_rc_release(sb);
     return out;
 }
+static uint64_t dirt_host_http_request_stream_ex(const char* method, const char* url, const char* headers, const char* in_path, const char* out_path, uint64_t timeout_ms, uint64_t max_redirects) {
+    char cur_url[2560];
+    if (!url || strlen(url) >= sizeof(cur_url)) return 0;
+    strcpy(cur_url, url);
+    for (uint64_t hop = 0; hop <= max_redirects; hop++) {
+        int is_https = 0;
+        char host[256], port[16], path[2048];
+        if (!dirt_hc_parse_url(cur_url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) return 0;
+        FILE* inf = NULL;
+        uint64_t in_len = 0;
+        if (in_path && in_path[0]) {
+            inf = fopen(in_path, "rb");
+            if (!inf) return 0;
+            if (fseek(inf, 0, SEEK_END) != 0) { fclose(inf); return 0; }
+            long sz = ftell(inf);
+            if (sz < 0 || fseek(inf, 0, SEEK_SET) != 0) { fclose(inf); return 0; }
+            in_len = (uint64_t)sz;
+        }
+        DirtHttpIo io;
+        const char* err = NULL;
+        if (!dirt_hc_connect_tmo(is_https, host, port, timeout_ms, &io, &err)) { if (inf) fclose(inf); return 0; }
+        DirtStrBuf* head = dirt_hc_build_head(method, host, port, is_https, path, headers, in_len, inf != NULL);
+        const char* hstr = dirt_strbuf_finish(head);
+        int w_ok = dirt_hc_write_all(&io, hstr, strlen(hstr));
+        dirt_rc_release(head);
+        if (w_ok && inf) {
+            uint8_t sbuf[16384];
+            size_t nr = 0;
+            while ((nr = fread(sbuf, 1, sizeof(sbuf), inf)) > 0) {
+                if (!dirt_hc_write_all(&io, sbuf, nr)) { w_ok = 0; break; }
+            }
+        }
+        if (inf) fclose(inf);
+        if (!w_ok) { dirt_hc_close(&io); return 0; }
+        size_t hcap = 8192, hlen = 0;
+        char* hbuf = (char*)malloc(hcap);
+        if (!hbuf) abort();
+        hbuf[0] = '\0';
+        char* hend = NULL;
+        while (!hend) {
+            if (hlen + 1 >= hcap) {
+                if (hcap >= 65536) break;
+                hcap *= 2;
+                hbuf = (char*)realloc(hbuf, hcap);
+                if (!hbuf) abort();
+            }
+            ssize_t n = dirt_hc_read_some(&io, hbuf + hlen, hcap - 1 - hlen);
+            if (n <= 0) break;
+            hlen += (size_t)n;
+            hbuf[hlen] = '\0';
+            hend = strstr(hbuf, "\r\n\r\n");
+        }
+        uint64_t status = 0;
+        if (!hend || !dirt_hc_parse_status(hbuf, &status)) { free(hbuf); dirt_hc_close(&io); return 0; }
+        size_t hdr_total = (size_t)(hend - hbuf);
+        char loc[2560];
+        if (hop < max_redirects && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && dirt_hc_find_location(hbuf, hdr_total, loc, sizeof(loc))) {
+            free(hbuf); dirt_hc_close(&io);
+            if (loc[0] == '/') {
+                snprintf(cur_url, sizeof(cur_url), "%s://%s:%s%s", is_https ? "https" : "http", host, port, loc);
+            } else {
+                strncpy(cur_url, loc, sizeof(cur_url) - 1);
+                cur_url[sizeof(cur_url) - 1] = '\0';
+            }
+            headers = "";
+            continue;
+        }
+        int chunked = dirt_hc_is_chunked(hbuf, hdr_total);
+        FILE* outf = NULL;
+        if (out_path && out_path[0]) {
+            outf = fopen(out_path, "wb");
+            if (!outf) { free(hbuf); dirt_hc_close(&io); return 0; }
+        }
+        int io_ok = 1;
+        DirtChunkDec cdec;
+        memset(&cdec, 0, sizeof(cdec));
+        size_t rem_len = hlen - (size_t)(hend + 4 - hbuf);
+        if (rem_len > 0) {
+            if (chunked) io_ok = dirt_hc_chunk_feed(&cdec, (const uint8_t*)(hend + 4), rem_len, outf, NULL);
+            else if (outf && fwrite(hend + 4, 1, rem_len, outf) != rem_len) io_ok = 0;
+        }
+        free(hbuf);
+        uint8_t rbuf[16384];
+        ssize_t rn = 0;
+        while (io_ok && (rn = dirt_hc_read_some(&io, rbuf, sizeof(rbuf))) > 0) {
+            if (chunked) {
+                io_ok = dirt_hc_chunk_feed(&cdec, rbuf, (size_t)rn, outf, NULL);
+                if (cdec.state == 3) break;
+            } else if (outf && fwrite(rbuf, 1, (size_t)rn, outf) != (size_t)rn) {
+                io_ok = 0;
+            }
+        }
+        if (outf) fclose(outf);
+        dirt_hc_close(&io);
+        return io_ok ? status : 0;
+    }
+    return 0;
+}
+static const char* dirt_memhttp_request_ex(const char* method, const char* url, const char* headers, const char* body, uint64_t timeout_ms, uint64_t max_redirects) {
+    (void)timeout_ms; (void)max_redirects;
+    return dirt_memhttp_request(method, url, headers, body);
+}
 static uint64_t dirt_memhttp_request_stream(const char* method, const char* url, const char* headers, const char* in_path, const char* out_path) {
     (void)method; (void)headers; (void)in_path;
     if (dirt_mem_should_fail()) return 0;
@@ -943,6 +1330,10 @@ static uint64_t dirt_memhttp_request_stream(const char* method, const char* url,
         fclose(f);
     }
     return 200;
+}
+static uint64_t dirt_memhttp_request_stream_ex(const char* method, const char* url, const char* headers, const char* in_path, const char* out_path, uint64_t timeout_ms, uint64_t max_redirects) {
+    (void)timeout_ms; (void)max_redirects;
+    return dirt_memhttp_request_stream(method, url, headers, in_path, out_path);
 }
 "#
 }

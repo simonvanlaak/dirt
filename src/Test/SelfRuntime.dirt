@@ -1,3 +1,86 @@
+fn Test.SelfRuntime.repeat_str_loop(rem: U64, +s: String, acc: StrBuf) -> String {
+    if rem == 0 { acc.finish() } else { Test.SelfRuntime.repeat_str_loop(rem.sat_sub(1), s, acc.push(s)) }
+}
+
+fn Test.SelfRuntime.hex_pad_zeros(+hex: String, target_bytes: U64) -> String {
+    let +cur_bytes = hex.len().wrap_div(2);
+    let +need = target_bytes.sat_sub(cur_bytes);
+    hex.concat(Test.SelfRuntime.repeat_str_loop(need, "00", StrBuf::new()))
+}
+
+fn Test.SelfRuntime.hex_byte_sum_loop(rem: U64, +hex: String, pos: U64, acc: U64) -> U64 {
+    if rem == 0 || pos.wrap_add(1) >= hex.len() {
+        acc
+    } else {
+        Test.SelfRuntime.hex_byte_sum_loop(rem.sat_sub(1), hex, pos.wrap_add(2), acc.wrap_add(Core.Text.hex_byte_at(hex, pos)))
+    }
+}
+
+fn Test.SelfRuntime.octal_pad_loop(rem: U64, n: U64, acc: String) -> String {
+    if rem == 0 {
+        acc
+    } else {
+        let +d = n.wrap_rem(8).to_str();
+        Test.SelfRuntime.octal_pad_loop(rem.sat_sub(1), n.wrap_div(8), d.concat(acc))
+    }
+}
+
+fn Test.SelfRuntime.make_tar_hex(+name: String, +data: String) -> String {
+    let +n_hex = Test.SelfRuntime.hex_pad_zeros(Core.Text.str_to_hex_loop(name.len().wrap_add(1), name, 0, StrBuf::new()), 100);
+    let +mode = Core.Text.str_to_hex_loop(8, "0000644", 0, StrBuf::new()).concat("00");
+    let +uid = Core.Text.str_to_hex_loop(8, "0000000", 0, StrBuf::new()).concat("00");
+    let +sz_oct = Test.SelfRuntime.octal_pad_loop(11, data.len(), "");
+    let +sz = Core.Text.str_to_hex_loop(12, sz_oct, 0, StrBuf::new()).concat("00");
+    let +mt = Core.Text.str_to_hex_loop(12, "00000000000", 0, StrBuf::new()).concat("00");
+    let +sp8 = "2020202020202020";
+    let +tf = "30";
+    let +pre_tail = Test.SelfRuntime.hex_pad_zeros(tf, 101).concat(Core.Text.str_to_hex_loop(6, "ustar", 0, StrBuf::new())).concat("003030");
+    let +hdr_tail = Test.SelfRuntime.hex_pad_zeros(pre_tail, 356);
+    let +pre_hdr = n_hex.concat(mode).concat(uid).concat(uid).concat(sz).concat(mt).concat(sp8).concat(hdr_tail);
+    let +chk = Test.SelfRuntime.hex_byte_sum_loop(512, pre_hdr, 0, 0);
+    let +chk_s = Test.SelfRuntime.octal_pad_loop(6, chk, "");
+    let +chk_hex = Core.Text.str_to_hex_loop(7, chk_s, 0, StrBuf::new()).concat("0020");
+    let +hdr = n_hex.concat(mode).concat(uid).concat(uid).concat(sz).concat(mt).concat(chk_hex).concat(hdr_tail);
+    let +d_hex = Test.SelfRuntime.hex_pad_zeros(Core.Text.str_to_hex_loop(data.len().wrap_add(1), data, 0, StrBuf::new()), 512);
+    let +eof = Test.SelfRuntime.repeat_str_loop(1024, "00", StrBuf::new());
+    hdr.concat(d_hex).concat(eof)
+}
+
+fn Test.SelfRuntime.make_zip_hex(+name: String, +data: String) -> String {
+    let +nh = Core.Text.str_to_hex_loop(name.len().wrap_add(1), name, 0, StrBuf::new());
+    let +dh = Core.Text.str_to_hex_loop(data.len().wrap_add(1), data, 0, StrBuf::new());
+    let +crc = Core.Text.hex_u32_le(Test.SelfRuntime.crc32_loop(data.len().wrap_add(1), data, 0, 4294967295));
+    let +sz4 = Core.Text.hex_u32_le(data.len());
+    let +nl2 = Core.Text.hex_u16_le(name.len());
+    let +lfh = "504b030414000000000000000000".concat(crc).concat(sz4).concat(sz4).concat(nl2).concat("0000").concat(nh).concat(dh);
+    let +cd_off = Core.Text.hex_u32_le(lfh.len().wrap_div(2));
+    let +cd = "504b0102140014000000000000000000".concat(crc).concat(sz4).concat(sz4).concat(nl2).concat("00000000000000000000000000000000").concat(nh);
+    let +cd_sz = Core.Text.hex_u32_le(cd.len().wrap_div(2));
+    let +eocd = "504b05060000000001000100".concat(cd_sz).concat(cd_off).concat("0000");
+    lfh.concat(cd).concat(eocd)
+}
+
+fn Test.SelfRuntime.crc32_bits(rem: U64, c: U64) -> U64 {
+    if rem == 0 {
+        c
+    } else {
+        let +low = c.wrap_rem(2);
+        let +s = c.wrap_div(2);
+        let +nc = if low == 1 { s.bit_xor(3988292384) } else { s };
+        Test.SelfRuntime.crc32_bits(rem.sat_sub(1), nc)
+    }
+}
+
+fn Test.SelfRuntime.crc32_loop(rem: U64, +s: String, pos: U64, c: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        c.bit_xor(4294967295)
+    } else {
+        let +b = s.byte_at(pos);
+        let +nc = Test.SelfRuntime.crc32_bits(8, c.bit_xor(b));
+        Test.SelfRuntime.crc32_loop(rem.sat_sub(1), s, pos.wrap_add(1), nc)
+    }
+}
+
 host_test Test.SelfRuntime.selftest_net_https_ws_router() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
@@ -158,11 +241,18 @@ fn main() -> String {
 
 host_test Test.SelfRuntime.selftest_archive_gzip_and_stream_process() {
     provide { RealFs } { provide { RealProcess } {
-        let _rm = Process.run_bin_out("rm", "-rf", "/tmp/dt_arch_proc_test", "", "", "");
-        let +prep_py = "import os, tarfile, zipfile, io; d='/tmp/dt_arch_proc_test'; os.makedirs(d, exist_ok=True); open(d+'/orig.txt','wb').write(b'dirt_stream_gzip_line_0123456789\\n'*1500); tf=tarfile.open(d+'/good.tar.gz','w:gz'); ti=tarfile.TarInfo('hello/msg.txt'); b=b'tar_ok_payload'; ti.size=len(b); tf.addfile(ti, io.BytesIO(b)); tf.close(); tf2=tarfile.open(d+'/evil.tar.gz','w:gz'); ti2=tarfile.TarInfo('../evil.txt'); b2=b'pwn'; ti2.size=len(b2); tf2.addfile(ti2, io.BytesIO(b2)); tf2.close(); zf=zipfile.ZipFile(d+'/good.zip','w'); zf.writestr('zipdir/z.txt','zip_ok_payload'); zf.close(); zf2=zipfile.ZipFile(d+'/evil.zip','w'); zf2.writestr('../evil_zip.txt','pwn'); zf2.close()";
-        let _prep = Process.run_bin_out("python3", "-c", prep_py, "", "", "");
+        let +d = "/tmp/dt_arch_proc_test";
+        let _rm = Process.run_bin_out("rm", "-rf", d, "", "", "");
+        let _mk = Fs.mkdir_all(d);
+        let _w0 = Fs.write_file(f"${d}/orig.txt", Test.SelfRuntime.repeat_str_loop(1500, "dirt_stream_gzip_line_0123456789\n", StrBuf::new()));
+        let _t1 = Emit.Build.write_hex_bin(Test.SelfRuntime.make_tar_hex("hello/msg.txt", "tar_ok_payload"), f"${d}/good.tar", false);
+        let _t2 = Emit.Build.write_hex_bin(Test.SelfRuntime.make_tar_hex("../evil.txt", "pwn"), f"${d}/evil.tar", false);
+        let _z1 = Emit.Build.write_hex_bin(Test.SelfRuntime.make_zip_hex("zipdir/z.txt", "zip_ok_payload"), f"${d}/good.zip", false);
+        let _z2 = Emit.Build.write_hex_bin(Test.SelfRuntime.make_zip_hex("../evil_zip.txt", "pwn"), f"${d}/evil.zip", false);
         let +src = r#"fn run_all() -> String needs { Fs, Archive, Process } {
     let +d = "/tmp/dt_arch_proc_test";
+    let _g1 = Archive.gzip_compress_file(f"${d}/good.tar", f"${d}/good.tar.gz");
+    let _g2 = Archive.gzip_compress_file(f"${d}/evil.tar", f"${d}/evil.tar.gz");
     let +gz_c = Archive.gzip_compress_file(f"${d}/orig.txt", f"${d}/orig.txt.gz");
     let +gz_d = Archive.gzip_decompress_file(f"${d}/orig.txt.gz", f"${d}/rt.txt");
     let +orig = Fs.read_file(f"${d}/orig.txt");
@@ -579,5 +669,167 @@ host_test Test.SelfRuntime.selftest_z3_persistent_worker() {
             .wrap_add(assert_eq(r5, "unsat", "persistent z3 high-rlimit rec"))
             .wrap_add(assert_eq(r7, "unsat", "persistent z3 recovers after malformed query"))
     }
+}
+
+host_test Test.SelfRuntime.selftest_plow_http_crypto_process_db_queue() {
+    provide { RealFs } { provide { RealProcess } {
+        let +prog = r#"fn retry_req(rem: U64, +url: String) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        let +r = Http.request_ex("GET", url, "Authorization: Bearer tok_abc\nX-Custom: Hello", "", 5000, 3);
+        if r.starts_with("ERROR:") { let _s = Clock.sleep_ms(10); retry_req(rem.sat_sub(1), url) } else { r }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } { provide { RealProcess } { provide { RealArchive } { provide { RealDbPool } { provide { RealQueue } {
+        let +sigv4 = Crypto.aws_sigv4_headers("PUT", "https://r2.example.com/bucket/key.tgz?part=1", "auto", "s3", "AKIA", "SECRET", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20261224T120000Z");
+        let +hk = Crypto.hmac_sha256_hex_key("4a656665", "what do ya want for nothing?");
+        let +ok_crypto = sigv4.contains("Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261224/auto/s3/aws4_request") && hk == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+
+        let _mk1 = Fs.mkdir_all("/tmp/dt_plow_tar_src");
+        let _w1 = Fs.write_file("/tmp/dt_plow_tar_src/a.txt", "plow-bundle");
+        let +ok_tar = Archive.tar_create_gz("/tmp/dt_plow_tar_src", "/tmp/dt_plow_src.tgz")
+            && Archive.tar_extract_gz("/tmp/dt_plow_src.tgz", "/tmp/dt_plow_tar_dst")
+            && Fs.read_file("/tmp/dt_plow_tar_dst/a.txt") == "plow-bundle";
+
+        let +argv1 = Array::new().push("/bin/sh").push("-c").push("printf '%s|%s' \"$ONLY_ME\" \"$HOME\"");
+        let +env1 = Array::new().push("ONLY_ME=clean42");
+        let +rc1 = Process.exec(argv1, env1, true, "/tmp", 5000, "/tmp/dt_plow_exec.out", "/tmp/dt_plow_exec.err");
+        let +argv_tmo = Array::new().push("/bin/sleep").push("5");
+        let +rc_tmo = Process.exec(argv_tmo, Array::new(), false, "/tmp", 80, "/tmp/dt_plow_tmo.out", "/tmp/dt_plow_tmo.err");
+        let +ok_proc = rc1 == 0 && Fs.read_file("/tmp/dt_plow_exec.out") == "clean42|" && rc_tmo == 124;
+
+        let _rm = Fs.remove_file("/tmp/dt_plow_pool.db");
+        let +pid = DbPool.open("sqlite:/tmp/dt_plow_pool.db", 4);
+        let _c = DbPool.query(pid, "CREATE TABLE items (id INTEGER, a TEXT, b TEXT, c TEXT, d TEXT, e TEXT)", "", "", "");
+        let _tb1 = DbPool.tx_begin(pid);
+        let +ps = Array::new().push("1").push("v1").push("v2").push("v3").push("v4");
+        let _i1 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps);
+        let _rb = DbPool.tx_rollback(pid);
+        let +j_after_rb = DbPool.query_params(pid, "SELECT id, a, e FROM items", Array::new());
+        let _tb2 = DbPool.tx_begin(pid);
+        let _i2 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps);
+        let _cm = DbPool.tx_commit(pid);
+        let +j_after_cm = DbPool.query_params(pid, "SELECT id, a, d, e FROM items WHERE id = CAST(?1 AS INTEGER)", Array::new().push("1"));
+        let _cl = DbPool.close(pid);
+        let +ok_db = j_after_rb == "[]" && j_after_cm == "[{\"id\":1,\"a\":\"v1\",\"d\":\"v4\",\"e\":null}]";
+
+        let _rmq = Fs.remove_file("/tmp/dt_plow_q.db");
+        let _qi = Queue.init("/tmp/dt_plow_q.db");
+        let +jid = Queue.enqueue("/tmp/dt_plow_q.db", "ci", "run", "{}");
+        let +clm = Queue.claim_lease("/tmp/dt_plow_q.db", "ci", 1);
+        let _slp = Clock.sleep_ms(1100);
+        let +rec = Queue.reclaim_expired("/tmp/dt_plow_q.db", "ci");
+        let +cm_mon = Queue.cron_matches("0 9 * * 1-5", 1735549200);
+        let +cm_sun = Queue.cron_matches("0 9 * * 1-5", 1735462800);
+        let +ok_q = jid > 0 && clm.contains("\trun\t{}") && rec == 1 && cm_mon && cm_sun == false;
+
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_plow_srv.bin", "", "");
+        let +r_http = retry_req(200, "http://127.0.0.1:18987/old");
+        let _sw = Tasks.chan_recv(ch);
+        let +ok_http = r_http.starts_with("200\n") && r_http.contains("X-Stream: sse") && r_http.contains("data: tok_abc|Hello\n\ndata: done\n\n");
+
+        f"crypto=${ok_crypto.to_str()}|tar=${ok_tar.to_str()}|proc=${ok_proc.to_str()}|db=${ok_db.to_str()}|q=${ok_q.to_str()}|http=${ok_http.to_str()}"
+    } } } } } } } } }
+}
+"#;
+        let +srv_src = r#"fn main() -> U64 {
+    provide { RealHttp } {
+        let +sh = Http.listen(18987);
+        let +c1 = Http.accept(sh);
+        let _r1 = Http.respond_hdr(c1, 302, "Location: /stream\r\n", "");
+        let +c2 = Http.accept(sh);
+        let +auth = Http.req_header(c2, "authorization");
+        let +cust = Http.req_header(c2, "x-custom");
+        let _b = Http.respond_stream_begin(c2, 200, "Content-Type: text/event-stream\r\nX-Stream: sse\r\n");
+        let +tok = auth.replace("Bearer ", "");
+        let _k1 = Http.respond_stream_chunk(c2, f"data: ${tok}|${cust}\n\n");
+        let _k2 = Http.respond_stream_chunk(c2, "data: done\n\n");
+        let _e = Http.respond_stream_end(c2);
+        let _cl = Http.close(sh);
+        0
+    }
+}
+"#;
+        let +cp = Emit.Build.compile_dirt_source(prog);
+        let +cs = Emit.Build.compile_dirt_source(srv_src);
+        let +ok_b = cp.err == "" && cs.err == ""
+            && Fs.write_file("/tmp/dt_plow_srv.c", cs.c_code)
+            && Process.compile_c_fast("/tmp/dt_plow_srv.c", "/tmp/dt_plow_srv.bin") == 0
+            && Fs.write_file("/tmp/dt_plow_cli.c", cp.c_code)
+            && Process.compile_c_fast("/tmp/dt_plow_cli.c", "/tmp/dt_plow_cli.bin") == 0;
+        let +out = if ok_b { Process.run_bin_out("/tmp/dt_plow_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cp.err}|${cs.err}" };
+        assert_eq(cp.err, "", "plow basics prog compiles")
+            .wrap_add(assert_eq(cs.err, "", "plow basics srv compiles"))
+            .wrap_add(assert(out.contains("crypto=1|tar=1|proc=1|db=1|q=1|http=1"), f"plow basics output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_plow_nested_json_and_web_host() {
+    provide { RealFs } { provide { RealProcess } {
+        let +jsrc = r#"struct Inner { name: String, count: U64 }
+struct Outer {
+    id: U64,
+    score: F64,
+    note: Option<String>,
+    missing: Option<U64>,
+    tags: Array<String>,
+    nums: Array<U64>,
+    inner: Inner,
+}
+fn none_u64() -> Option<U64> { Option::None }
+fn main() -> String {
+    let +o = Outer {
+        id: 7,
+        score: 3.5,
+        note: Option::Some("ok"),
+        missing: none_u64(),
+        tags: Array::new().push("ci").push("plow"),
+        nums: Array::new().push(10).push(20),
+        inner: Inner { name: "repo", count: 42 },
+    };
+    let +j = o.to_json();
+    match Outer::from_json(j) {
+        Option::Some(d) => {
+            let +n_ok = match d.note { Option::Some(s) => s == "ok", Option::None => false };
+            let +m_ok = match d.missing { Option::Some(_) => false, Option::None => true };
+            let +ok = d.id == 7 && n_ok && m_ok && d.tags.len() == 2 && d.tags.get_str(1) == "plow" && d.nums.len() == 2 && d.nums.get_u64(1) == 20 && d.inner.name == "repo" && d.inner.count == 42;
+            f"ok=${ok.to_str()}|json=${j}"
+        },
+        Option::None => f"FAIL:${j}",
+    }
+}
+"#;
+        let +wsrc = r#"fn run_web() -> Bool needs { Web } {
+    let _f = Web.fetch_with("POST", "/api/mcp", "Authorization: Bearer x", "{}", "mcp:resp");
+    let _p = Web.post_message("https://tryplow.com", "plow.embed.ready");
+    let +t1 = Web.set_timeout(100, "tick");
+    let +t2 = Web.set_interval(1000, "poll");
+    let _c1 = Web.clear_timer(t1);
+    let _c2 = Web.clear_timer(t2);
+    let +qs = Web.current_search();
+    qs == ""
+}
+@export fn app_boot() -> Bool { provide { BrowserWeb } { run_web() } }
+fn main() -> U64 { if provide { MemWeb } { run_web() } { 0 } else { 1 } }
+"#;
+        let +cj = Emit.Build.compile_dirt_source(jsrc);
+        let +cw = Emit.Build.compile_dirt_source(wsrc);
+        let +html = Emit.Build.emit_web_html("Plow", "AA==");
+        let +ok_b = cj.err == "" && cw.err == ""
+            && Fs.write_file("/tmp/dt_plow_json.c", cj.c_code)
+            && Process.compile_c_fast("/tmp/dt_plow_json.c", "/tmp/dt_plow_json.bin") == 0;
+        let +jout = if ok_b { Process.run_bin_out("/tmp/dt_plow_json.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cj.err}" };
+        let +ok_web = cw.wasm_code.contains("dirt_web_fetch_with")
+            && cw.wasm_code.contains("dirt_web_post_message")
+            && cw.wasm_code.contains("dirt_web_set_timeout")
+            && html.contains("createElementNS")
+            && html.contains("window:message")
+            && html.contains("preventDefault");
+        assert_eq(cj.err, "", "nested json compiles")
+            .wrap_add(assert_eq(cw.err, "", "extended web compiles"))
+            .wrap_add(assert(jout.contains("ok=1|"), f"nested json output: ${jout}"))
+            .wrap_add(assert(ok_web, "web host html+wasm ok"))
+    } }
 }
 

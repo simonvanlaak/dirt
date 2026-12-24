@@ -7,12 +7,16 @@ fn Core.Fmt.fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>) 
             true
         } else {
             let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 3 {
+            if ps.len() == 4 && ps.get_str(0) == "ite" {
+                Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg) && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(3), nonneg)
+            } else if ps.len() == 3 {
                 let +op = ps.get_str(0);
                 if op == "+" || op == "*" {
                     Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(1), nonneg) && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg)
                 } else if op == "mod" {
                     Lex.is_uint_str(ps.get_str(2)) && Core.Str.str_to_u64(ps.get_str(2)) > 0
+                } else if op == "div" {
+                    Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(1), nonneg) && Lex.is_uint_str(ps.get_str(2)) && Core.Str.str_to_u64(ps.get_str(2)) > 0
                 } else {
                     false
                 }
@@ -29,54 +33,41 @@ fn Core.Fmt.fast_norm_expr(fuel: U64, +e: String) -> String {
     } else {
         let +tr = e.trim();
         let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 3 {
+        if ps.len() == 2 && ps.get_str(0) == "not" {
+            let +sub = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +sp = Core.Util.sexp_args(sub);
+            if sub == "true" { "false" }
+            else if sub == "false" { "true" }
+            else if sp.len() == 2 && sp.get_str(0) == "not" { sp.get_str(1).trim() }
+            else { f"(not ${sub})" }
+        } else if ps.len() == 4 && ps.get_str(0) == "ite" {
+            let +c = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +t = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            let +el = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
+            if c == "true" { t } else if c == "false" { el } else if t == el { t } else { f"(ite ${c} ${t} ${el})" }
+        } else if ps.len() == 3 {
             let +op = ps.get_str(0);
             let +a = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
             if op == "+" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
-                    Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str()
-                } else if a == "0" {
-                    b
-                } else if b == "0" {
-                    a
-                } else if Core.Str.str_lt(a, b) {
-                    f"(+ ${a} ${b})"
-                } else {
-                    f"(+ ${b} ${a})"
-                }
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str() }
+                else if a == "0" { b } else if b == "0" { a }
+                else if Core.Str.str_lt(a, b) { f"(+ ${a} ${b})" } else { f"(+ ${b} ${a})" }
             } else if op == "*" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
-                    Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str()
-                } else if a == "0" || b == "0" {
-                    "0"
-                } else if a == "1" {
-                    b
-                } else if b == "1" {
-                    a
-                } else if Core.Str.str_lt(a, b) {
-                    f"(* ${a} ${b})"
-                } else {
-                    f"(* ${b} ${a})"
-                }
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str() }
+                else if a == "0" || b == "0" { "0" } else if a == "1" { b } else if b == "1" { a }
+                else if Core.Str.str_lt(a, b) { f"(* ${a} ${b})" } else { f"(* ${b} ${a})" }
             } else if op == "-" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) {
-                    Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str()
-                } else if b == "0" {
-                    a
-                } else if a == b {
-                    "0"
-                } else {
-                    f"(- ${a} ${b})"
-                }
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) { Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str() }
+                else if b == "0" { a } else if a == b { "0" } else { f"(- ${a} ${b})" }
             } else if op == "mod" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(b) > 0 {
-                    Core.Str.str_to_u64(a).wrap_rem(Core.Str.str_to_u64(b)).to_str()
-                } else {
-                    f"(mod ${a} ${b})"
-                }
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(b) > 0 { Core.Str.str_to_u64(a).wrap_rem(Core.Str.str_to_u64(b)).to_str() }
+                else { f"(mod ${a} ${b})" }
+            } else if op == "div" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(b) > 0 { Core.Str.str_to_u64(a).wrap_div(Core.Str.str_to_u64(b)).to_str() }
+                else if b == "1" { a } else { f"(div ${a} ${b})" }
             } else {
-                f"(${op} ${a} ${b})"
+                Core.Fmt.fast_norm_bool(op, a, b)
             }
         } else {
             tr
@@ -196,5 +187,38 @@ fn Core.Fmt.c_fn_bucket_key(+line: String) -> String {
     let +sp = Core.Fmt.c_last_space_pos(pre.len().wrap_add(1), pre, pre.len());
     let +nm = if sp < pre.len() { pre.slice(sp, pre.len()) } else { "misc" };
     Core.Hash.content_hash(nm).slice(0, 1)
+}
+
+fn Core.Fmt.fast_norm_bool(+op: String, +a: String, +b: String) -> String {
+    if op == "and" {
+        if a == "false" || b == "false" { "false" }
+        else if a == "true" { b }
+        else if b == "true" || a == b { a }
+        else { f"(and ${a} ${b})" }
+    } else if op == "or" {
+        if a == "true" || b == "true" { "true" }
+        else if a == "false" { b }
+        else if b == "false" || a == b { a }
+        else { f"(or ${a} ${b})" }
+    } else if op == "=" {
+        if a == b { "true" }
+        else if (a == "true" && b == "false") || (a == "false" && b == "true") { "false" }
+        else if Lex.is_uint_str(a) && Lex.is_uint_str(b) { if a == b { "true" } else { "false" } }
+        else { f"(= ${a} ${b})" }
+    } else if op == "<" || op == ">" {
+        if a == b { "false" }
+        else if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+            let +ok = if op == "<" { Core.Str.str_to_u64(a) < Core.Str.str_to_u64(b) } else { Core.Str.str_to_u64(a) > Core.Str.str_to_u64(b) };
+            if ok { "true" } else { "false" }
+        } else { f"(${op} ${a} ${b})" }
+    } else if op == "<=" || op == ">=" {
+        if a == b { "true" }
+        else if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+            let +ok = if op == "<=" { Core.Str.str_to_u64(a) <= Core.Str.str_to_u64(b) } else { Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) };
+            if ok { "true" } else { "false" }
+        } else { f"(${op} ${a} ${b})" }
+    } else {
+        f"(${op} ${a} ${b})"
+    }
 }
 

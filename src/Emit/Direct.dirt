@@ -1,0 +1,364 @@
+fn Emit.Direct.uleb128(rem: U64, v: U64, acc: StrBuf) -> String {
+    if rem == 0 {
+        acc.finish()
+    } else {
+        let +b = v.bit_and(127);
+        let +nv = v.shr(7);
+        if nv == 0 {
+            acc.push(Emit.Build.hex_byte(b)).finish()
+        } else {
+            Emit.Direct.uleb128(rem.sat_sub(1), nv, acc.push(Emit.Build.hex_byte(b.bit_or(128))))
+        }
+    }
+}
+
+fn Emit.Direct.wasm_sec(id: U64, +body: String) -> String {
+    let +blen = body.len().wrap_div(2);
+    Emit.Build.hex_byte(id).concat(Emit.Direct.uleb128(6, blen, StrBuf::new())).concat(body)
+}
+
+fn Emit.Direct.is_scalar_ty(+ty: String) -> Bool {
+    ty == "U64" || ty == "U32" || ty == "U8" || ty == "I64" || ty == "Bool"
+}
+
+fn Emit.Direct.skip_braces(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= ts.texts.len() || ts.kinds.get_u64(pos) == 0 {
+        pos
+    } else {
+        let +t = ts.texts.get_str(pos);
+        let +nd = if t == "{" { depth.wrap_add(1) } else if t == "}" { depth.sat_sub(1) } else { depth };
+        if nd == 0 && t == "}" {
+            pos.wrap_add(1)
+        } else {
+            Emit.Direct.skip_braces(rem.sat_sub(1), ts, pos.wrap_add(1), nd)
+        }
+    }
+}
+
+fn Emit.Direct.parse_params(rem: U64, +ts: TokStream, pos: U64, +locals: Map<String, String>, count: U64) -> DirectWasmRes {
+    if rem == 0 || pos >= ts.texts.len() || ts.kinds.get_u64(pos) == 0 {
+        DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: count }
+    } else if ts.texts.get_str(pos) == ")" {
+        DirectWasmRes { ok: true, hex: "", pos: pos.wrap_add(1), locals: locals, n_locals: count }
+    } else {
+        let +p0 = if ts.texts.get_str(pos) == "+" { pos.wrap_add(1) } else { pos };
+        let +pname = ts.texts.get_str(p0);
+        if p0.wrap_add(2) >= ts.texts.len() || ts.texts.get_str(p0.wrap_add(1)) != ":" {
+            DirectWasmRes { ok: false, hex: "", pos: p0, locals: locals, n_locals: count }
+        } else {
+            let +ty = ts.texts.get_str(p0.wrap_add(2));
+            if Emit.Direct.is_scalar_ty(ty) == false {
+                DirectWasmRes { ok: false, hex: "", pos: p0, locals: locals, n_locals: count }
+            } else {
+                let +nl = locals.insert(pname, count.to_str());
+                let +p1 = p0.wrap_add(3);
+                let +p2 = if p1 < ts.texts.len() && ts.texts.get_str(p1) == "," { p1.wrap_add(1) } else { p1 };
+                Emit.Direct.parse_params(rem.sat_sub(1), ts, p2, nl, count.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn Emit.Direct.scan_fns_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +names: Array<String>,
+    +arities: Array<U64>,
+    +bstarts: Array<U64>,
+    +pstarts: Array<U64>,
+    +imap: Map<String, String>,
+) -> DirectFnInfo {
+    if rem == 0 || pos >= ts.texts.len() || ts.kinds.get_u64(pos) == 0 {
+        DirectFnInfo { ok: names.len() > 0, names: names, arities: arities, body_starts: bstarts, param_starts: pstarts, idx_map: imap }
+    } else {
+        let +t = ts.texts.get_str(pos);
+        if t == "fn" {
+            let +nm = ts.texts.get_str(pos.wrap_add(1));
+            if pos.wrap_add(2) >= ts.texts.len() || ts.texts.get_str(pos.wrap_add(2)) != "(" {
+                DirectFnInfo { ok: false, names: names, arities: arities, body_starts: bstarts, param_starts: pstarts, idx_map: imap }
+            } else {
+                let +ps = Emit.Direct.parse_params(64, ts, pos.wrap_add(3), Map::new(), 0);
+                if ps.ok == false || ps.pos.wrap_add(2) >= ts.texts.len() || ts.texts.get_str(ps.pos) != "->" || Emit.Direct.is_scalar_ty(ts.texts.get_str(ps.pos.wrap_add(1))) == false || ts.texts.get_str(ps.pos.wrap_add(2)) != "{" {
+                    DirectFnInfo { ok: false, names: names, arities: arities, body_starts: bstarts, param_starts: pstarts, idx_map: imap }
+                } else {
+                    let +bs = ps.pos.wrap_add(3);
+                    let +after = Emit.Direct.skip_braces(ts.texts.len().wrap_add(1), ts, ps.pos.wrap_add(2), 0);
+                    let +idx = names.len();
+                    Emit.Direct.scan_fns_loop(
+                        rem.sat_sub(1),
+                        ts,
+                        after,
+                        names.push(nm),
+                        arities.push(ps.n_locals),
+                        bstarts.push(bs),
+                        pstarts.push(pos.wrap_add(3)),
+                        imap.insert(nm, idx.to_str()),
+                    )
+                }
+            }
+        } else if t == "law" || t == "host_test" {
+            let +lb = Emit.Direct.find_tok(ts.texts.len().wrap_add(1), ts, pos, "{");
+            let +after = Emit.Direct.skip_braces(ts.texts.len().wrap_add(1), ts, lb, 0);
+            Emit.Direct.scan_fns_loop(rem.sat_sub(1), ts, after, names, arities, bstarts, pstarts, imap)
+        } else {
+            DirectFnInfo { ok: false, names: names, arities: arities, body_starts: bstarts, param_starts: pstarts, idx_map: imap }
+        }
+    }
+}
+
+fn Emit.Direct.find_tok(rem: U64, +ts: TokStream, pos: U64, +want: String) -> U64 {
+    if rem == 0 || pos >= ts.texts.len() || ts.kinds.get_u64(pos) == 0 {
+        pos
+    } else if ts.texts.get_str(pos) == want {
+        pos
+    } else {
+        Emit.Direct.find_tok(rem.sat_sub(1), ts, pos.wrap_add(1), want)
+    }
+}
+
+fn Emit.Direct.emit_call_args(fuel: U64, +ts: TokStream, pos: U64, +imap: Map<String, String>, +locals: Map<String, String>, n_locals: U64, acc: String) -> DirectWasmRes {
+    if fuel == 0 || pos >= ts.texts.len() {
+        DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: n_locals }
+    } else if ts.texts.get_str(pos) == ")" {
+        DirectWasmRes { ok: true, hex: acc, pos: pos.wrap_add(1), locals: locals, n_locals: n_locals }
+    } else {
+        let +er = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, pos, imap, locals, n_locals);
+        if er.ok == false {
+            er
+        } else {
+            let +p1 = if er.pos < ts.texts.len() && ts.texts.get_str(er.pos) == "," { er.pos.wrap_add(1) } else { er.pos };
+            Emit.Direct.emit_call_args(fuel.sat_sub(1), ts, p1, imap, er.locals, er.n_locals, acc.concat(er.hex))
+        }
+    }
+}
+
+fn Emit.Direct.emit_method_op(+m: String, +lhs: String, +rhs: String, n_locals: U64) -> DirectWasmRes {
+    if m == "wrap_add" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("7c"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "wrap_sub" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("7d"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "wrap_mul" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("7e"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "wrap_div" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("80"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "wrap_rem" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("82"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "bit_and" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("83"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "bit_or" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("84"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "bit_xor" { DirectWasmRes { ok: true, hex: lhs.concat(rhs).concat("85"), pos: 0, locals: Map::new(), n_locals: n_locals } }
+    else if m == "sat_sub" {
+        let +t0 = Emit.Direct.uleb128(6, n_locals, StrBuf::new());
+        let +t1 = Emit.Direct.uleb128(6, n_locals.wrap_add(1), StrBuf::new());
+        let +h = lhs.concat("21").concat(t0).concat(rhs).concat("21").concat(t1)
+            .concat("20").concat(t0).concat("20").concat(t1).concat("54047e42000520").concat(t0).concat("20").concat(t1).concat("7d0b");
+        DirectWasmRes { ok: true, hex: h, pos: 0, locals: Map::new(), n_locals: n_locals.wrap_add(2) }
+    } else if m == "sat_add" {
+        let +t0 = Emit.Direct.uleb128(6, n_locals, StrBuf::new());
+        let +t1 = Emit.Direct.uleb128(6, n_locals.wrap_add(1), StrBuf::new());
+        let +h = lhs.concat("21").concat(t0).concat(rhs).concat("20").concat(t0).concat("7c22").concat(t1)
+            .concat("20").concat(t0).concat("54047e427f0520").concat(t1).concat("0b");
+        DirectWasmRes { ok: true, hex: h, pos: 0, locals: Map::new(), n_locals: n_locals.wrap_add(2) }
+    } else {
+        DirectWasmRes { ok: false, hex: "", pos: 0, locals: Map::new(), n_locals: n_locals }
+    }
+}
+
+fn Emit.Direct.emit_postfix(fuel: U64, +ts: TokStream, +cur: DirectWasmRes, +imap: Map<String, String>) -> DirectWasmRes {
+    if fuel == 0 || cur.ok == false || cur.pos >= ts.texts.len() || ts.texts.get_str(cur.pos) != "." {
+        cur
+    } else if cur.pos.wrap_add(2) >= ts.texts.len() || ts.texts.get_str(cur.pos.wrap_add(2)) != "(" {
+        DirectWasmRes { ok: false, hex: "", pos: cur.pos, locals: cur.locals, n_locals: cur.n_locals }
+    } else {
+        let +m = ts.texts.get_str(cur.pos.wrap_add(1));
+        let +arg = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, cur.pos.wrap_add(3), imap, cur.locals, cur.n_locals);
+        if arg.ok == false || arg.pos >= ts.texts.len() || ts.texts.get_str(arg.pos) != ")" {
+            DirectWasmRes { ok: false, hex: "", pos: arg.pos, locals: arg.locals, n_locals: arg.n_locals }
+        } else {
+            let +mr = Emit.Direct.emit_method_op(m, cur.hex, arg.hex, arg.n_locals);
+            if mr.ok == false {
+                DirectWasmRes { ok: false, hex: "", pos: arg.pos, locals: arg.locals, n_locals: arg.n_locals }
+            } else {
+                let +next = DirectWasmRes { ok: true, hex: mr.hex, pos: arg.pos.wrap_add(1), locals: arg.locals, n_locals: mr.n_locals };
+                Emit.Direct.emit_postfix(fuel.sat_sub(1), ts, next, imap)
+            }
+        }
+    }
+}
+
+fn Emit.Direct.emit_primary(fuel: U64, +ts: TokStream, pos: U64, +imap: Map<String, String>, +locals: Map<String, String>, n_locals: U64) -> DirectWasmRes {
+    if fuel == 0 || pos >= ts.texts.len() {
+        DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: n_locals }
+    } else {
+        let +t = ts.texts.get_str(pos);
+        let +base = if t == "true" {
+            DirectWasmRes { ok: true, hex: "4201", pos: pos.wrap_add(1), locals: locals, n_locals: n_locals }
+        } else if t == "false" {
+            DirectWasmRes { ok: true, hex: "4200", pos: pos.wrap_add(1), locals: locals, n_locals: n_locals }
+        } else if Lex.is_uint_str(t) {
+            let +imm = Emit.Build.sleb128_i32_loop(10, Core.Str.str_to_u64(t), StrBuf::new());
+            DirectWasmRes { ok: true, hex: "42".concat(imm), pos: pos.wrap_add(1), locals: locals, n_locals: n_locals }
+        } else if t == "(" {
+            let +er = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, pos.wrap_add(1), imap, locals, n_locals);
+            if er.ok && er.pos < ts.texts.len() && ts.texts.get_str(er.pos) == ")" {
+                DirectWasmRes { ok: true, hex: er.hex, pos: er.pos.wrap_add(1), locals: er.locals, n_locals: er.n_locals }
+            } else {
+                DirectWasmRes { ok: false, hex: "", pos: er.pos, locals: er.locals, n_locals: er.n_locals }
+            }
+        } else if pos.wrap_add(1) < ts.texts.len() && ts.texts.get_str(pos.wrap_add(1)) == "(" && imap.contains(t) {
+            let +fidx = Core.Str.str_to_u64(imap.get_str(t));
+            let +ar = Emit.Direct.emit_call_args(fuel.sat_sub(1), ts, pos.wrap_add(2), imap, locals, n_locals, "");
+            if ar.ok {
+                DirectWasmRes { ok: true, hex: ar.hex.concat("10").concat(Emit.Direct.uleb128(6, fidx, StrBuf::new())), pos: ar.pos, locals: ar.locals, n_locals: ar.n_locals }
+            } else {
+                ar
+            }
+        } else if locals.contains(t) {
+            let +lidx = Core.Str.str_to_u64(locals.get_str(t));
+            DirectWasmRes { ok: true, hex: "20".concat(Emit.Direct.uleb128(6, lidx, StrBuf::new())), pos: pos.wrap_add(1), locals: locals, n_locals: n_locals }
+        } else {
+            DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: n_locals }
+        };
+        Emit.Direct.emit_postfix(fuel.sat_sub(1), ts, base, imap)
+    }
+}
+
+fn Emit.Direct.binop_wasm(+op: String) -> String {
+    if op == "==" { "51ad" }
+    else if op == "!=" { "52ad" }
+    else if op == "<" { "54ad" }
+    else if op == ">" { "56ad" }
+    else if op == "<=" { "58ad" }
+    else if op == ">=" { "5aad" }
+    else if op == "&&" { "83" }
+    else if op == "||" { "84" }
+    else { "" }
+}
+
+fn Emit.Direct.emit_expr(fuel: U64, +ts: TokStream, pos: U64, +imap: Map<String, String>, +locals: Map<String, String>, n_locals: U64) -> DirectWasmRes {
+    if fuel == 0 || pos >= ts.texts.len() {
+        DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: n_locals }
+    } else {
+        let +t = ts.texts.get_str(pos);
+        if t == "let" {
+            let +p0 = if pos.wrap_add(1) < ts.texts.len() && ts.texts.get_str(pos.wrap_add(1)) == "+" { pos.wrap_add(2) } else { pos.wrap_add(1) };
+            let +vname = ts.texts.get_str(p0);
+            if p0.wrap_add(1) >= ts.texts.len() || ts.texts.get_str(p0.wrap_add(1)) != "=" {
+                DirectWasmRes { ok: false, hex: "", pos: p0, locals: locals, n_locals: n_locals }
+            } else {
+                let +vr = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, p0.wrap_add(2), imap, locals, n_locals);
+                if vr.ok == false || vr.pos >= ts.texts.len() || ts.texts.get_str(vr.pos) != ";" {
+                    DirectWasmRes { ok: false, hex: "", pos: vr.pos, locals: vr.locals, n_locals: vr.n_locals }
+                } else {
+                    let +lidx = vr.n_locals;
+                    let +nl = vr.locals.insert(vname, lidx.to_str());
+                    let +br = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, vr.pos.wrap_add(1), imap, nl, lidx.wrap_add(1));
+                    if br.ok == false {
+                        br
+                    } else {
+                        let +h = vr.hex.concat("21").concat(Emit.Direct.uleb128(6, lidx, StrBuf::new())).concat(br.hex);
+                        DirectWasmRes { ok: true, hex: h, pos: br.pos, locals: br.locals, n_locals: br.n_locals }
+                    }
+                }
+            }
+        } else if t == "if" {
+            Emit.Direct.emit_if(fuel.sat_sub(1), ts, pos, imap, locals, n_locals)
+        } else {
+            let +lhs = Emit.Direct.emit_primary(fuel.sat_sub(1), ts, pos, imap, locals, n_locals);
+            if lhs.ok == false || lhs.pos >= ts.texts.len() {
+                lhs
+            } else {
+                let +bop = Emit.Direct.binop_wasm(ts.texts.get_str(lhs.pos));
+                if bop == "" {
+                    lhs
+                } else {
+                    let +rhs = Emit.Direct.emit_primary(fuel.sat_sub(1), ts, lhs.pos.wrap_add(1), imap, lhs.locals, lhs.n_locals);
+                    if rhs.ok == false {
+                        rhs
+                    } else {
+                        DirectWasmRes { ok: true, hex: lhs.hex.concat(rhs.hex).concat(bop), pos: rhs.pos, locals: rhs.locals, n_locals: rhs.n_locals }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Direct.repeat_hex(rem: U64, +s: String, acc: StrBuf) -> String {
+    if rem == 0 { acc.finish() } else { Emit.Direct.repeat_hex(rem.sat_sub(1), s, acc.push(s)) }
+}
+
+fn Emit.Direct.build_sections(rem: U64, idx: U64, +ts: TokStream, +info: DirectFnInfo, +types: String, +funcs: String, +exps: String, +codes: String) -> String {
+    if rem == 0 || idx >= info.names.len() {
+        let +cnt = Emit.Direct.uleb128(6, info.names.len(), StrBuf::new());
+        "0061736d01000000"
+            .concat(Emit.Direct.wasm_sec(1, cnt.concat(types)))
+            .concat(Emit.Direct.wasm_sec(3, cnt.concat(funcs)))
+            .concat(Emit.Direct.wasm_sec(7, cnt.concat(exps)))
+            .concat(Emit.Direct.wasm_sec(10, cnt.concat(codes)))
+    } else {
+        let +nm = info.names.get_str(idx);
+        let +ar = info.arities.get_u64(idx);
+        let +ps = Emit.Direct.parse_params(64, ts, info.param_starts.get_u64(idx), Map::new(), 0);
+        let +er = Emit.Direct.emit_expr(256, ts, info.body_starts.get_u64(idx), info.idx_map, ps.locals, ar);
+        if er.ok == false || er.pos >= ts.texts.len() || ts.texts.get_str(er.pos) != "}" {
+            ""
+        } else {
+            let +extra = er.n_locals.sat_sub(ar);
+            let +ld = if extra == 0 { "00" } else { "01".concat(Emit.Direct.uleb128(6, extra, StrBuf::new())).concat("7e") };
+            let +body = ld.concat(er.hex).concat("0b");
+            let +blen = Emit.Direct.uleb128(6, body.len().wrap_div(2), StrBuf::new());
+            let +ft = "60".concat(Emit.Direct.uleb128(6, ar, StrBuf::new())).concat(Emit.Direct.repeat_hex(ar, "7e", StrBuf::new())).concat("017e");
+            let +fi = Emit.Direct.uleb128(6, idx, StrBuf::new());
+            let +nh = Core.Text.str_to_hex_loop(nm.len().wrap_add(1), nm, 0, StrBuf::new());
+            let +ex = Emit.Direct.uleb128(6, nm.len(), StrBuf::new()).concat(nh).concat("00").concat(fi);
+            Emit.Direct.build_sections(rem.sat_sub(1), idx.wrap_add(1), ts, info, types.concat(ft), funcs.concat(fi), exps.concat(ex), codes.concat(blen).concat(body))
+        }
+    }
+}
+
+fn Emit.Direct.compile_wasm_hex(+src: String) -> String {
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        ""
+    } else {
+        let +info = Emit.Direct.scan_fns_loop(256, ts, 0, Array::new(), Array::new(), Array::new(), Array::new(), Map::new());
+        if info.ok == false {
+            ""
+        } else {
+            Emit.Direct.build_sections(info.names.len().wrap_add(1), 0, ts, info, "", "", "", "")
+        }
+    }
+}
+
+fn Emit.Direct.emit_if(fuel: U64, +ts: TokStream, pos: U64, +imap: Map<String, String>, +locals: Map<String, String>, n_locals: U64) -> DirectWasmRes {
+    if fuel == 0 {
+        DirectWasmRes { ok: false, hex: "", pos: pos, locals: locals, n_locals: n_locals }
+    } else {
+        let +cr = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, pos.wrap_add(1), imap, locals, n_locals);
+        if cr.ok == false || cr.pos >= ts.texts.len() || ts.texts.get_str(cr.pos) != "{" {
+            DirectWasmRes { ok: false, hex: "", pos: cr.pos, locals: cr.locals, n_locals: cr.n_locals }
+        } else {
+            let +tr = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, cr.pos.wrap_add(1), imap, cr.locals, cr.n_locals);
+            if tr.ok == false || tr.pos.wrap_add(2) >= ts.texts.len() || ts.texts.get_str(tr.pos) != "}" || ts.texts.get_str(tr.pos.wrap_add(1)) != "else" {
+                DirectWasmRes { ok: false, hex: "", pos: tr.pos, locals: tr.locals, n_locals: tr.n_locals }
+            } else {
+                let +e_tok = ts.texts.get_str(tr.pos.wrap_add(2));
+                let +er = if e_tok == "if" {
+                    Emit.Direct.emit_expr(fuel.sat_sub(1), ts, tr.pos.wrap_add(2), imap, tr.locals, tr.n_locals)
+                } else if e_tok == "{" {
+                    let +eb = Emit.Direct.emit_expr(fuel.sat_sub(1), ts, tr.pos.wrap_add(3), imap, tr.locals, tr.n_locals);
+                    if eb.ok && eb.pos < ts.texts.len() && ts.texts.get_str(eb.pos) == "}" {
+                        DirectWasmRes { ok: true, hex: eb.hex, pos: eb.pos.wrap_add(1), locals: eb.locals, n_locals: eb.n_locals }
+                    } else {
+                        DirectWasmRes { ok: false, hex: "", pos: eb.pos, locals: eb.locals, n_locals: eb.n_locals }
+                    }
+                } else {
+                    DirectWasmRes { ok: false, hex: "", pos: tr.pos, locals: tr.locals, n_locals: tr.n_locals }
+                };
+                if er.ok == false {
+                    er
+                } else {
+                    let +h = cr.hex.concat("420052047e").concat(tr.hex).concat("05").concat(er.hex).concat("0b");
+                    DirectWasmRes { ok: true, hex: h, pos: er.pos, locals: er.locals, n_locals: er.n_locals }
+                }
+            }
+        }
+    }
+}
+

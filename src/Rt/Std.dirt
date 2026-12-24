@@ -145,6 +145,118 @@ static bool dirt_host_regex_match(const char* pat, const char* text) {
     regfree(&rx);
     return rc == 0;
 }
+static bool dirt_json_cur_f64(const char* base, const char** cur, const char* key, size_t klen, double* out) {
+    (void)cur; (void)klen;
+    const char* p = dirt_json_find_val(base, key);
+    if (!p) return false;
+    char* ep = NULL;
+    double v = strtod(p, &ep);
+    if (ep == p) return false;
+    *out = v;
+    return true;
+}
+static bool dirt_json_key_is_null_or_missing(const char* base, const char* key) {
+    const char* p = dirt_json_find_val(base, key);
+    if (!p) return true;
+    return strncmp(p, "null", 4) == 0;
+}
+static const char* dirt_json_cur_raw_obj(const char* base, const char** cur, const char* key, size_t klen) {
+    (void)cur; (void)klen;
+    const char* p = dirt_json_find_val(base, key);
+    if (!p || *p != '{') return NULL;
+    int depth = 0, in_str = 0;
+    const char* q = p;
+    while (*q) {
+        if (in_str) {
+            if (*q == '\\' && q[1]) q++;
+            else if (*q == '"') in_str = 0;
+        } else {
+            if (*q == '"') in_str = 1;
+            else if (*q == '{') depth++;
+            else if (*q == '}') {
+                depth--;
+                if (depth == 0) {
+                    size_t n = (size_t)(q - p + 1);
+                    char* out = dirt_str_alloc(n + 1);
+                    memcpy(out, p, n);
+                    out[n] = '\0';
+                    return out;
+                }
+            }
+        }
+        q++;
+    }
+    return NULL;
+}
+static DirtArray* dirt_json_cur_str_arr(const char* base, const char** cur, const char* key, size_t klen) {
+    (void)cur; (void)klen;
+    const char* p = dirt_json_find_val(base, key);
+    if (!p || *p != '[') return NULL;
+    p++;
+    DirtArray* arr = dirt_array_new();
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+        if (*p == ']') return arr;
+        if (*p != '"') return NULL;
+        p++;
+        DirtStrBuf* sb = dirt_strbuf_new();
+        while (*p && *p != '"') {
+            if (*p == '\\' && p[1]) {
+                p++;
+                char c = *p == 'n' ? '\n' : *p == 'r' ? '\r' : *p == 't' ? '\t' : *p;
+                char tmp[2] = { c, '\0' };
+                dirt_strbuf_push(sb, tmp);
+            } else {
+                char tmp[2] = { *p, '\0' };
+                dirt_strbuf_push(sb, tmp);
+            }
+            p++;
+        }
+        if (*p != '"') { dirt_rc_release(sb); return NULL; }
+        p++;
+        const char* item = dirt_strbuf_finish(sb);
+        dirt_rc_release(sb);
+        arr = dirt_array_push(arr, (uint64_t)(uintptr_t)item);
+    }
+    return NULL;
+}
+static DirtArray* dirt_json_cur_u64_arr(const char* base, const char** cur, const char* key, size_t klen) {
+    (void)cur; (void)klen;
+    const char* p = dirt_json_find_val(base, key);
+    if (!p || *p != '[') return NULL;
+    p++;
+    DirtArray* arr = dirt_array_new();
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+        if (*p == ']') return arr;
+        if (*p < '0' || *p > '9') return NULL;
+        uint64_t v = 0;
+        while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; }
+        arr = dirt_array_push(arr, v);
+    }
+    return NULL;
+}
+static void dirt_jb_str_arr(DirtJsonBuf* b, DirtArray* a) {
+    dirt_jb_raw(b, "[", 1);
+    if (a) {
+        for (uint64_t i = 0; i < a->len; i++) {
+            if (i > 0) dirt_jb_raw(b, ",", 1);
+            const char* s = (const char*)(uintptr_t)a->data[i];
+            dirt_jb_str(b, s ? s : "");
+        }
+    }
+    dirt_jb_raw(b, "]", 1);
+}
+static void dirt_jb_u64_arr(DirtJsonBuf* b, DirtArray* a) {
+    dirt_jb_raw(b, "[", 1);
+    if (a) {
+        for (uint64_t i = 0; i < a->len; i++) {
+            if (i > 0) dirt_jb_raw(b, ",", 1);
+            dirt_jb_u64(b, a->data[i]);
+        }
+    }
+    dirt_jb_raw(b, "]", 1);
+}
 "#
 }
 
@@ -321,6 +433,102 @@ static const char* dirt_host_jwt_verify_rs256(const char* pem_pubkey, const char
     const char* dec = dirt_b64url_dec(pb);
     free(pb);
     return dec;
+}
+static void dirt_hmac_sha256_raw(const uint8_t* key, size_t kl, const uint8_t* data, size_t dl, uint8_t out[32]) {
+    uint8_t kb[64];
+    memset(kb, 0, 64);
+    if (kl > 64) dirt_sha256_raw(key, kl, kb);
+    else if (kl > 0) memcpy(kb, key, kl);
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; i++) { ipad[i] = kb[i] ^ 0x36; opad[i] = kb[i] ^ 0x5c; }
+    uint8_t ih[32];
+    dirt_sha256_raw_pre(ipad, data, dl, ih);
+    dirt_sha256_raw_pre(opad, ih, 32, out);
+}
+static int dirt_hex_nib(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static const char* dirt_host_hmac_sha256_hex_key(const char* key_hex, const char* data) {
+    if (!key_hex) return "";
+    size_t hl = strlen(key_hex);
+    if (hl == 0 || (hl & 1) != 0) return "";
+    size_t kl = hl / 2;
+    uint8_t* kb = (uint8_t*)malloc(kl);
+    if (!kb) abort();
+    for (size_t i = 0; i < kl; i++) {
+        int hi = dirt_hex_nib(key_hex[2 * i]);
+        int lo = dirt_hex_nib(key_hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) { free(kb); return ""; }
+        kb[i] = (uint8_t)((hi << 4) | lo);
+    }
+    uint8_t out[32];
+    const char* d = data ? data : "";
+    dirt_hmac_sha256_raw(kb, kl, (const uint8_t*)d, strlen(d), out);
+    free(kb);
+    return dirt_hex32(out);
+}
+static const char* dirt_host_aws_sigv4_headers(const char* method, const char* url, const char* region, const char* service, const char* access_key, const char* secret_key, const char* payload_sha256, const char* amz_date) {
+    if (!method || !url || !region || !service || !access_key || !secret_key || !amz_date || strlen(amz_date) < 8) return "";
+    const char* rest = strncmp(url, "https://", 8) == 0 ? url + 8 : (strncmp(url, "http://", 7) == 0 ? url + 7 : url);
+    const char* sl = strchr(rest, '/');
+    const char* raw_path = sl ? sl : "/";
+    size_t hlen = sl ? (size_t)(sl - rest) : strlen(rest);
+    if (hlen == 0 || hlen >= 256) return "";
+    char host[256];
+    memcpy(host, rest, hlen); host[hlen] = '\0';
+    const char* q = strchr(raw_path, '?');
+    size_t plen = q ? (size_t)(q - raw_path) : strlen(raw_path);
+    char cpath[1024];
+    if (plen >= sizeof(cpath)) return "";
+    memcpy(cpath, raw_path, plen); cpath[plen] = '\0';
+    const char* cquery = q ? q + 1 : "";
+    const char* psha = (payload_sha256 && payload_sha256[0]) ? payload_sha256 : "UNSIGNED-PAYLOAD";
+    char date8[9];
+    memcpy(date8, amz_date, 8); date8[8] = '\0';
+    DirtStrBuf* creq = dirt_strbuf_new();
+    dirt_strbuf_push(creq, method); dirt_strbuf_push(creq, "\n");
+    dirt_strbuf_push(creq, cpath); dirt_strbuf_push(creq, "\n");
+    dirt_strbuf_push(creq, cquery); dirt_strbuf_push(creq, "\n");
+    dirt_strbuf_push(creq, "host:"); dirt_strbuf_push(creq, host); dirt_strbuf_push(creq, "\n");
+    dirt_strbuf_push(creq, "x-amz-content-sha256:"); dirt_strbuf_push(creq, psha); dirt_strbuf_push(creq, "\n");
+    dirt_strbuf_push(creq, "x-amz-date:"); dirt_strbuf_push(creq, amz_date); dirt_strbuf_push(creq, "\n\n");
+    dirt_strbuf_push(creq, "host;x-amz-content-sha256;x-amz-date\n");
+    dirt_strbuf_push(creq, psha);
+    const char* creq_s = dirt_strbuf_finish(creq);
+    const char* creq_hash = dirt_sha256_hex(creq_s);
+    dirt_rc_release(creq);
+    DirtStrBuf* sts = dirt_strbuf_new();
+    dirt_strbuf_push(sts, "AWS4-HMAC-SHA256\n");
+    dirt_strbuf_push(sts, amz_date); dirt_strbuf_push(sts, "\n");
+    dirt_strbuf_push(sts, date8); dirt_strbuf_push(sts, "/"); dirt_strbuf_push(sts, region); dirt_strbuf_push(sts, "/"); dirt_strbuf_push(sts, service); dirt_strbuf_push(sts, "/aws4_request\n");
+    dirt_strbuf_push(sts, creq_hash);
+    const char* sts_s = dirt_strbuf_finish(sts);
+    size_t sk_len = strlen(secret_key);
+    char* aws4_sk = (char*)malloc(sk_len + 5);
+    if (!aws4_sk) abort();
+    memcpy(aws4_sk, "AWS4", 4); memcpy(aws4_sk + 4, secret_key, sk_len + 1);
+    uint8_t k_date[32], k_reg[32], k_svc[32], k_sig[32], sig[32];
+    dirt_hmac_sha256_raw((const uint8_t*)aws4_sk, sk_len + 4, (const uint8_t*)date8, 8, k_date);
+    free(aws4_sk);
+    dirt_hmac_sha256_raw(k_date, 32, (const uint8_t*)region, strlen(region), k_reg);
+    dirt_hmac_sha256_raw(k_reg, 32, (const uint8_t*)service, strlen(service), k_svc);
+    dirt_hmac_sha256_raw(k_svc, 32, (const uint8_t*)"aws4_request", 12, k_sig);
+    dirt_hmac_sha256_raw(k_sig, 32, (const uint8_t*)sts_s, strlen(sts_s), sig);
+    dirt_rc_release(sts);
+    const char* sig_hex = dirt_hex32(sig);
+    DirtStrBuf* out = dirt_strbuf_new();
+    dirt_strbuf_push(out, "x-amz-date: "); dirt_strbuf_push(out, amz_date); dirt_strbuf_push(out, "\n");
+    dirt_strbuf_push(out, "x-amz-content-sha256: "); dirt_strbuf_push(out, psha); dirt_strbuf_push(out, "\n");
+    dirt_strbuf_push(out, "Authorization: AWS4-HMAC-SHA256 Credential=");
+    dirt_strbuf_push(out, access_key); dirt_strbuf_push(out, "/"); dirt_strbuf_push(out, date8); dirt_strbuf_push(out, "/"); dirt_strbuf_push(out, region); dirt_strbuf_push(out, "/"); dirt_strbuf_push(out, service);
+    dirt_strbuf_push(out, "/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=");
+    dirt_strbuf_push(out, sig_hex);
+    const char* res = dirt_strbuf_finish(out);
+    dirt_rc_release(out);
+    return res;
 }
 "#
 }
@@ -799,7 +1007,7 @@ fn Rt.Std.rt_crash_handler() -> String {
 }
 
 fn Rt.Std.rt_mem_dom() -> String {
-    "static uint64_t g_dirt_memdom_next = 1;\nstatic const char* g_dirt_memweb_route = \"/\";\nstatic uint64_t dirt_memdom_create(const char* tag) { (void)tag; return g_dirt_memdom_next++; }\nstatic bool dirt_memdom_set_attr(uint64_t id, const char* k, const char* v) { (void)k; (void)v; return id > 0; }\nstatic bool dirt_memdom_set_text(uint64_t id, const char* text) { (void)text; return id > 0; }\nstatic bool dirt_memdom_append(uint64_t parent, uint64_t child) { return child > 0 && parent != child; }\nstatic bool dirt_memdom_remove(uint64_t id) { return id > 0; }\nstatic bool dirt_memdom_listen(uint64_t id, const char* ev, const char* handler) { (void)ev; (void)handler; return id > 0; }\nstatic bool dirt_memdom_clear(uint64_t id) { (void)id; return true; }\nstatic uint64_t dirt_dom_create(const char* tag) { return dirt_memdom_create(tag); }\nstatic bool dirt_dom_set_attr(uint64_t id, const char* k, const char* v) { return dirt_memdom_set_attr(id, k, v); }\nstatic bool dirt_dom_set_text(uint64_t id, const char* text) { return dirt_memdom_set_text(id, text); }\nstatic bool dirt_dom_append(uint64_t parent, uint64_t child) { return dirt_memdom_append(parent, child); }\nstatic bool dirt_dom_remove(uint64_t id) { return dirt_memdom_remove(id); }\nstatic bool dirt_dom_listen(uint64_t id, const char* ev, const char* handler) { return dirt_memdom_listen(id, ev, handler); }\nstatic bool dirt_dom_clear(uint64_t id) { return dirt_memdom_clear(id); }\nstatic bool dirt_memweb_fetch(const char* m, const char* u, const char* b, const char* cb) { (void)m; (void)u; (void)b; (void)cb; return true; }\nstatic uint64_t dirt_memweb_ws_open(const char* u, const char* cb) { (void)u; (void)cb; return g_dirt_memdom_next++; }\nstatic bool dirt_memweb_ws_send(uint64_t id, const char* msg) { (void)msg; return id > 0; }\nstatic bool dirt_memweb_push_route(const char* path) { g_dirt_memweb_route = path ? path : \"/\"; return true; }\nstatic const char* dirt_memweb_current_route(void) { return g_dirt_memweb_route; }\nstatic bool dirt_web_fetch(const char* m, const char* u, const char* b, const char* cb) { return dirt_memweb_fetch(m, u, b, cb); }\nstatic uint64_t dirt_web_ws_open(const char* u, const char* cb) { return dirt_memweb_ws_open(u, cb); }\nstatic bool dirt_web_ws_send(uint64_t id, const char* msg) { return dirt_memweb_ws_send(id, msg); }\nstatic bool dirt_web_push_route(const char* path) { return dirt_memweb_push_route(path); }\nstatic const char* dirt_web_current_route(void) { return dirt_memweb_current_route(); }\n"
+    "static uint64_t g_dirt_memdom_next = 1;\nstatic const char* g_dirt_memweb_route = \"/\";\nstatic uint64_t dirt_memdom_create(const char* tag) { (void)tag; return g_dirt_memdom_next++; }\nstatic bool dirt_memdom_set_attr(uint64_t id, const char* k, const char* v) { (void)k; (void)v; return id > 0; }\nstatic bool dirt_memdom_set_text(uint64_t id, const char* text) { (void)text; return id > 0; }\nstatic bool dirt_memdom_append(uint64_t parent, uint64_t child) { return child > 0 && parent != child; }\nstatic bool dirt_memdom_remove(uint64_t id) { return id > 0; }\nstatic bool dirt_memdom_listen(uint64_t id, const char* ev, const char* handler) { (void)ev; (void)handler; return id > 0; }\nstatic bool dirt_memdom_clear(uint64_t id) { (void)id; return true; }\nstatic uint64_t dirt_dom_create(const char* tag) { return dirt_memdom_create(tag); }\nstatic bool dirt_dom_set_attr(uint64_t id, const char* k, const char* v) { return dirt_memdom_set_attr(id, k, v); }\nstatic bool dirt_dom_set_text(uint64_t id, const char* text) { return dirt_memdom_set_text(id, text); }\nstatic bool dirt_dom_append(uint64_t parent, uint64_t child) { return dirt_memdom_append(parent, child); }\nstatic bool dirt_dom_remove(uint64_t id) { return dirt_memdom_remove(id); }\nstatic bool dirt_dom_listen(uint64_t id, const char* ev, const char* handler) { return dirt_memdom_listen(id, ev, handler); }\nstatic bool dirt_dom_clear(uint64_t id) { return dirt_memdom_clear(id); }\nstatic bool dirt_memweb_fetch(const char* m, const char* u, const char* b, const char* cb) { (void)m; (void)u; (void)b; (void)cb; return true; }\nstatic uint64_t dirt_memweb_ws_open(const char* u, const char* cb) { (void)u; (void)cb; return g_dirt_memdom_next++; }\nstatic bool dirt_memweb_ws_send(uint64_t id, const char* msg) { (void)msg; return id > 0; }\nstatic bool dirt_memweb_push_route(const char* path) { g_dirt_memweb_route = path ? path : \"/\"; return true; }\nstatic const char* dirt_memweb_current_route(void) { return g_dirt_memweb_route; }\nstatic bool dirt_web_fetch(const char* m, const char* u, const char* b, const char* cb) { return dirt_memweb_fetch(m, u, b, cb); }\nstatic uint64_t dirt_web_ws_open(const char* u, const char* cb) { return dirt_memweb_ws_open(u, cb); }\nstatic bool dirt_web_ws_send(uint64_t id, const char* msg) { return dirt_memweb_ws_send(id, msg); }\nstatic bool dirt_web_push_route(const char* path) { return dirt_memweb_push_route(path); }\nstatic const char* dirt_web_current_route(void) { return dirt_memweb_current_route(); }\nstatic bool dirt_memweb_fetch_with(const char* m, const char* u, const char* h, const char* b, const char* cb) { (void)m; (void)u; (void)h; (void)b; (void)cb; return true; }\nstatic bool dirt_memweb_post_message(const char* o, const char* m) { (void)o; (void)m; return true; }\nstatic uint64_t dirt_memweb_set_timeout(uint64_t ms, const char* cb) { (void)ms; (void)cb; return g_dirt_memdom_next++; }\nstatic uint64_t dirt_memweb_set_interval(uint64_t ms, const char* cb) { (void)ms; (void)cb; return g_dirt_memdom_next++; }\nstatic bool dirt_memweb_clear_timer(uint64_t id) { return id > 0; }\nstatic const char* dirt_memweb_current_search(void) { return \"\"; }\nstatic bool dirt_web_fetch_with(const char* m, const char* u, const char* h, const char* b, const char* cb) { return dirt_memweb_fetch_with(m, u, h, b, cb); }\nstatic bool dirt_web_post_message(const char* o, const char* m) { return dirt_memweb_post_message(o, m); }\nstatic uint64_t dirt_web_set_timeout(uint64_t ms, const char* cb) { return dirt_memweb_set_timeout(ms, cb); }\nstatic uint64_t dirt_web_set_interval(uint64_t ms, const char* cb) { return dirt_memweb_set_interval(ms, cb); }\nstatic bool dirt_web_clear_timer(uint64_t id) { return dirt_memweb_clear_timer(id); }\nstatic const char* dirt_web_current_search(void) { return dirt_memweb_current_search(); }\n"
 }
 
 fn Rt.Std.rt_gpu_ui() -> String {

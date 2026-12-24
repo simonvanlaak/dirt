@@ -179,3 +179,64 @@ fn Core.Text.c_strip_sec_hdr(+sec: String) -> String {
     if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" }
 }
 
+fn Core.Text.hex_nibble(b: U64) -> U64 {
+    if b >= 48 && b <= 57 {
+        b.sat_sub(48)
+    } else if b >= 97 && b <= 102 {
+        b.sat_sub(87)
+    } else if b >= 65 && b <= 70 {
+        b.sat_sub(55)
+    } else {
+        0
+    }
+}
+
+fn Core.Text.hex_byte_at(+hex: String, idx: U64) -> U64 {
+    let +hi = Core.Text.hex_nibble(hex.byte_at(idx));
+    let +lo = Core.Text.hex_nibble(hex.byte_at(idx.wrap_add(1)));
+    hi.wrap_mul(16).wrap_add(lo)
+}
+
+fn Core.Text.b64_char(v: U64) -> String {
+    let +tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let +i = v.wrap_rem(64);
+    tbl.slice(i, i.wrap_add(1))
+}
+
+fn Core.Text.hex_to_base64_loop(rem: U64, +hex: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos.wrap_add(1) >= hex.len() {
+        acc.finish()
+    } else {
+        let +b0 = Core.Text.hex_byte_at(hex, pos);
+        let +has1 = pos.wrap_add(3) < hex.len();
+        let +has2 = pos.wrap_add(5) < hex.len();
+        let +b1 = if has1 { Core.Text.hex_byte_at(hex, pos.wrap_add(2)) } else { 0 };
+        let +b2 = if has2 { Core.Text.hex_byte_at(hex, pos.wrap_add(4)) } else { 0 };
+        let +c0 = Core.Text.b64_char(b0.wrap_div(4));
+        let +c1 = Core.Text.b64_char(b0.wrap_rem(4).wrap_mul(16).wrap_add(b1.wrap_div(16)));
+        let +c2 = if has1 { Core.Text.b64_char(b1.wrap_rem(16).wrap_mul(4).wrap_add(b2.wrap_div(64))) } else { "=" };
+        let +c3 = if has2 { Core.Text.b64_char(b2.wrap_rem(64)) } else { "=" };
+        Core.Text.hex_to_base64_loop(rem.sat_sub(1), hex, pos.wrap_add(6), acc.push(c0).push(c1).push(c2).push(c3))
+    }
+}
+
+fn Core.Text.hex_to_base64(+hex: String) -> String {
+    Core.Text.hex_to_base64_loop(hex.len().wrap_div(6).wrap_add(2), hex, 0, StrBuf::new())
+}
+
+fn Core.Text.octal_byte(b: U64) -> String {
+    let +d0 = b.wrap_div(64);
+    let +d1 = b.wrap_div(8).wrap_rem(8);
+    let +d2 = b.wrap_rem(8);
+    f"\\${d0.to_str()}${d1.to_str()}${d2.to_str()}"
+}
+
+fn Core.Text.hex_to_octal_loop(rem: U64, +hex: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos.wrap_add(1) >= hex.len() {
+        acc.finish()
+    } else {
+        let +b = Core.Text.hex_byte_at(hex, pos);
+        Core.Text.hex_to_octal_loop(rem.sat_sub(1), hex, pos.wrap_add(2), acc.push(Core.Text.octal_byte(b)))
+    }
+}
+
