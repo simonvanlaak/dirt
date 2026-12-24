@@ -9,7 +9,7 @@ fn Test.SuiteZ3.suite_pure_layer_z3_and_c99_body() -> U64 needs { Fs, Process, E
     let +pure_layer_src = "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nlaw fixed_is_42(x: U64) -> { provide { FixedClock } { Clock.now() } == 42 }\nfn main() -> U64 { provide { FixedClock } { Clock.now() } }\n";
     let _wp = Core.Fs.write_ok("/tmp/dt_layer.dirt", pure_layer_src);
     let +r_lc = Core.Proc.run_out(dirt, "/tmp/dt_layer.dirt", "/tmp/dt_layer.bin", "", "", "");
-    let +f11 = Check.Types.check_out("pure_layer_z3_and_c99", r_lc, "0\n", "law_pass: fixed_is_42,");
+    let +f11 = Check.Types.check_out("pure_layer_z3_and_c99", r_lc, "0\n", "laws: 1/1 passed");
     let +r_lr = Core.Proc.run_out("/tmp/dt_layer.bin", "", "", "", "", "");
     let +f12 = Check.Types.check_out("pure_layer_exec_exit_42", r_lr, "42\n", "");
     let +f78 = Check.Types.check_out("honest_label_proved_under_layer", r_lc, "0\n", "proved_under(FixedClock)");
@@ -26,7 +26,7 @@ fn Test.SuiteZ3.suite_shadow_u8_to_u64_z3_and_c99_body() -> U64 needs { Fs, Proc
     let +dirt = Test.SuiteLang.suite_dirt_bin();
     let +sh_ok_src = "fn f(x: U8) -> U64 { let x = 255; x.wrap_add(1) }\nlaw good_sh(x: U8) -> { f(x) == 256 }\nfn main() -> U64 { if f(0) == 256 { 42 } else { 1 } }\n";
     let _wsh = Core.Fs.write_ok("/tmp/dt_sh_ok.dirt", sh_ok_src);
-    let +f46 = Check.Types.check_out("shadow_u8_to_u64_z3_and_c99", Core.Proc.run_out(dirt, "/tmp/dt_sh_ok.dirt", "/tmp/dt_sh_ok.bin", "", "", ""), "0\n", "law_pass: good_sh,");
+    let +f46 = Check.Types.check_out("shadow_u8_to_u64_z3_and_c99", Core.Proc.run_out(dirt, "/tmp/dt_sh_ok.dirt", "/tmp/dt_sh_ok.bin", "", "", ""), "0\n", "laws: 1/1 passed");
     let +f47 = Check.Types.check_out("shadow_u8_to_u64_exec_42", Core.Proc.run_out("/tmp/dt_sh_ok.bin", "", "", "", "", ""), "42\n", "");
     f46.wrap_add(f47)
 }
@@ -35,7 +35,7 @@ fn Test.SuiteZ3.suite_z3_define_fun_rec_proves_tri_body() -> U64 needs { Fs, Pro
     let +dirt = Test.SuiteLang.suite_dirt_bin();
     let +rec_src = "fn tri(n: U64) -> U64 { if n == 0 { 0 } else { n.wrap_add(tri(n.sat_sub(1))) } }\nlaw tri_3(n: U64) -> { if n == 3 { tri(3) == 6 } else { true } }\nfn main() -> U64 { tri(3) }\n";
     let _wrec = Core.Fs.write_ok("/tmp/dt_rec_z3.dirt", rec_src);
-    let +f48 = Check.Types.check_out("z3_define_fun_rec_proves_tri", Core.Proc.run_out(dirt, "/tmp/dt_rec_z3.dirt", "/tmp/dt_rec_z3.bin", "", "", ""), "0\n", "law_pass: tri_3,");
+    let +f48 = Check.Types.check_out("z3_define_fun_rec_proves_tri", Core.Proc.run_out(dirt, "/tmp/dt_rec_z3.dirt", "/tmp/dt_rec_z3.bin", "", "", ""), "0\n", "laws: 1/1 passed");
     let +f49 = Check.Types.check_out("z3_define_fun_rec_exec_6", Core.Proc.run_out("/tmp/dt_rec_z3.bin", "", "", "", "", ""), "6\n", "");
     f48.wrap_add(f49)
 }
@@ -44,9 +44,9 @@ fn Test.SuiteZ3.suite_phase_a_compile_z3_body() -> U64 needs { Fs, Process, Env,
     let +dirt = Test.SuiteLang.suite_dirt_bin();
     let +pa_src = "const BASE_VAL: U64 = 10;\nstruct Pair<A, B> { first: A, second: B }\nenum Expr { Lit { n: U64 }, Add { l: Box<Expr>, r: Box<Expr> } }\nfn eval_expr(rem: U64, e: Expr) -> U64 {\n    if rem == 0 { 0 } else {\n        match e {\n            Expr::Lit { n } => n,\n            Expr::Add { l, r } => eval_expr(rem.sat_sub(1), l.unbox()).wrap_add(eval_expr(rem.sat_sub(1), r.unbox())),\n        }\n    }\n}\nlaw div_safe_zero(x: U64) -> { x.wrap_div(0) == 0 && !(x.wrap_div(0) == 1) }\nlaw const_ok(x: U64) -> { x.wrap_add(BASE_VAL) == x.wrap_add(10) }\nfn main() -> U64 {\n    let +sum_loop = for acc = 0; i in 1..6 { acc.wrap_add(i) };\n    let +arr = Array::new().push(1).push(2).push(3);\n    let +arr_sum = for s = 0; x in arr { s.wrap_add(x) };\n    let +chk = match 250.checked_div(10) { Option::Some(v) => v, Option::None => 0 };\n    let +chk0 = match 10.checked_div(0) { Option::Some(v) => v, Option::None => 1 };\n    let +p = Pair<U64, String> { first: 5, second: \"ok\" };\n    let +tree = Expr::Add { l: Box::new(Expr::Lit { n: 2 }), r: Box::new(Expr::Lit { n: 3 }) };\n    let +ev = eval_expr(8, tree);\n    let +flt_ok = if (1.5.add(2.5)).eq_bits(4.0) && !false { 1 } else { 0 };\n    if sum_loop == 15 && arr_sum == 6 && chk == 25 && chk0 == 1 && p.first == 5 && ev == 5 && flt_ok == 1 && BASE_VAL == 10 { 42 } else { 1 }\n}\n";
     let _wpa = Core.Fs.write_ok("/tmp/dt_pa.dirt", pa_src);
-    let +f67 = Check.Types.check_out("phase_a_compile_z3", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa.bin", "", "", ""), "0\n", "law_pass: const_ok,");
+    let +f67 = Check.Types.check_out("phase_a_compile_z3", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa.bin", "", "", ""), "0\n", "laws: 2/2 passed");
     let +f68 = Check.Types.check_out("phase_a_exec_42", Core.Proc.run_out("/tmp/dt_pa.bin", "", "", "", "", ""), "42\n", "");
-    let +f79 = Check.Types.check_out("honest_label_proved_z3_pure", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa2.bin", "", "", ""), "0\n", "proved(");
+    let +f79 = Check.Types.check_out("honest_label_proved_z3_pure", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa2.bin", "", "", ""), "0\n", "laws: 2/2 passed");
     f67.wrap_add(f68).wrap_add(f79)
 }
 

@@ -162,7 +162,7 @@ fn Smt.verify_laws_loop(
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Core.Hash.probe_file_hash("/proc/self/exe") } else { "" };
-        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, StrBuf::new())
+        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, StrBuf::new(), 0, 0, "", Core.Str.empty_strs(), 0)
     }
 }
 
@@ -337,54 +337,57 @@ fn Smt.verify_laws_inner(
     +z3_ver: String,
     +compiler_hash: String,
     batch: StrBuf,
+    passed: U64,
+    cached: U64,
+    +extra: String,
+    +fail_lines: Array<String>,
+    err_rc: U64,
 ) -> U64 needs { Fs, Process, Sqlite, Io } {
     if rem == 0 || idx >= law_names.len() {
         let _fl = Smt.flush_verdicts(db_path, batch);
-        0
+        Smt.print_law_summary(passed, cached, extra, fail_lines, err_rc)
     } else {
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
         let +lbl = law_labels.get_str(idx);
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
-        let +cached = if db_path != "" {
-            Core.Sql.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
+        let +is_cached = if db_path != "" {
+            Core.Sql.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "") == "pass"
         } else {
-            ""
+            false
         };
-        if cached == "pass" {
-            let _c = Io.println(f"law_cached: ${lname},native,${lbl}");
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch)
-        } else if smt.starts_with("REFL:") {
-            let _p = Io.println(f"law_pass: ${lname},refl,${lbl}");
-            let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
-        } else if smt.starts_with("Z3H:") && Smt.Kernel.prove_manual_smt(smt) {
-            let _p = Io.println(f"law_pass: ${lname},manual,proved(manual)");
-            let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
-        } else if Smt.fast_prove_smt(smt) {
-            let +flbl = if lbl == "proved(native)" || lbl == "proved(z3)" { "proved(native)" } else { lbl };
-            let _p = Io.println(f"law_pass: ${lname},native,${flbl}");
-            let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
+        let +is_refl = is_cached == false && smt.starts_with("REFL:");
+        let +is_man = is_cached == false && is_refl == false && smt.starts_with("Z3H:") && Smt.Kernel.prove_manual_smt(smt);
+        let +is_nat = is_cached == false && is_refl == false && is_man == false && Smt.fast_prove_smt(smt);
+        if is_cached || is_refl || is_man || is_nat {
+            let +albl = if is_man { "proved(manual)" } else { lbl };
+            let +ex = if albl == "" || albl == "proved(native)" || albl == "proved(z3)" || extra.contains(albl) {
+                extra
+            } else if extra == "" {
+                albl
+            } else {
+                f"${extra}, ${albl}"
+            };
+            let +nb = if is_cached { batch } else { Smt.push_verdict_sql(db_path, branch, lname, sh, batch) };
+            let +nc = if is_cached { cached.wrap_add(1) } else { cached };
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb, passed.wrap_add(1), nc, ex, fail_lines, err_rc)
         } else {
             let +native_ce = Smt.Eval.find_counterexample(smt);
-            let _fl = Smt.flush_verdicts(db_path, batch);
             let _u = if db_path != "" {
                 Core.Sql.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
             } else {
                 "OK"
             };
-            if native_ce != "" {
-                let _e = Io.println(f"error: LawFalsified (${lname}) | counterexample: ${native_ce}");
-                6
+            let +msg = if native_ce != "" {
+                f"error: LawFalsified (${lname}) | counterexample: ${native_ce}"
             } else if smt.starts_with("Z3H:") {
-                let _e = Io.println(f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged");
-                5
+                f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged"
             } else {
-                let _e = Io.println(f"error: ProofRequired (${lname}) | hint: simplify '${lname}' to linear/Bool/ite or add a manual proof block");
-                6
-            }
+                f"error: ProofRequired (${lname}) | hint: simplify '${lname}' to linear/Bool/ite or add a manual proof block"
+            };
+            let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
+            let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed, cached, extra, fail_lines.push(msg), nrc)
         }
     }
 }
@@ -663,4 +666,33 @@ fn Smt.fast_prove_not(fuel: U64, +sub: String, +nonneg: Map<String, String>) -> 
 }
 
 topology Smt = platform;
+
+fn Smt.print_law_summary(passed: U64, cached: U64, +extra: String, +fail_lines: Array<String>, err_rc: U64) -> U64 needs { Io } {
+    let +failed = fail_lines.len();
+    let +total = passed.wrap_add(failed);
+    if total == 0 {
+        0
+    } else {
+        let +c_part = if cached > 0 { f" (${cached} cached)" } else { "" };
+        let +e_part = if extra != "" { f" [${extra}]" } else { "" };
+        if failed == 0 {
+            let _p = Io.println(f"laws: ${passed}/${total} passed${c_part}${e_part}");
+            0
+        } else {
+            let +hdr = f"laws: ${passed}/${total} passed (${failed} failed)${c_part}${e_part}";
+            let +lim = if failed < 16 { failed } else { 16 };
+            let +body = for acc = StrBuf::new().push(hdr); i in 0..lim {
+                acc.push("\n").push(fail_lines.get_str(i))
+            };
+            let +full = if lim < failed {
+                let +om = failed.sat_sub(lim);
+                body.push(f"\n... (${om} more of ${failed} failed; fix first batch and re-run)").finish()
+            } else {
+                body.finish()
+            };
+            let _p = Io.println(full);
+            err_rc
+        }
+    }
+}
 

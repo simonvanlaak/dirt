@@ -181,14 +181,6 @@ layer SelftestArgs : Args {
     fn arg(idx: U64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
 }
 
-effect Env {
-    @infallible fn get(key: String) -> String;
-}
-
-extern layer RealEnv : Env {
-    fn get(key: String) -> String;
-}
-
 struct DtGen {
     e: String,
     s: U64,
@@ -299,20 +291,6 @@ struct DirectCtx {
     err: String,
 }
 
-effect Http {
-    fn get(url: String) -> Result<String, HttpErr>;
-    fn get_tls(url: String) -> Result<String, HttpErr>;
-    fn request(method: String, url: String, headers: String, body: String) -> Result<String, HttpErr>;
-    fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> Result<U64, HttpErr>;
-}
-
-extern layer RealHttp : Http {
-    fn get(url: String) -> Result<String, HttpErr>;
-    fn get_tls(url: String) -> Result<String, HttpErr>;
-    fn request(method: String, url: String, headers: String, body: String) -> Result<String, HttpErr>;
-    fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> Result<U64, HttpErr>;
-}
-
 struct YamlDoc {
     kinds: Array<U64>,
     texts: Array<String>,
@@ -327,17 +305,32 @@ struct YamlDoc {
     err_cause: U64,
 }
 
+effect IoCap {
+    @infallible fn clear() -> Bool;
+    @infallible fn drain() -> String;
+}
+
+extern layer RealIoCap : IoCap {
+    fn clear() -> Bool;
+    fn drain() -> String;
+}
+
+extern layer CapIo : Io {
+    fn println(msg: String) -> Bool;
+    fn read_line() -> String;
+}
+
 fn main() -> U64 {
     provide { RealFs } {
         provide { RealProcess } {
             provide { RealSqlite } {
                 provide { RealArgs } {
                     provide { RealEnv } {
-                        provide { RealHttp } { provide { RealIo } { provide { RealArena } {
+                        provide { RealHttp } { provide { CapIo } { provide { RealIoCap } { provide { RealArena } {
                             let +rc = Cli.Main.run_compiler();
                             let _cl = Core.Sql.exec("", "__CLOSE_ALL__", "", "", "");
                             rc
-                        } } }
+                        } } } }
                     }
                 }
             }
