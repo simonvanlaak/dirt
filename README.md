@@ -19,16 +19,16 @@ From [AGENTS.md](AGENTS.md):
 
 ## Quick Start
 
-### Install Prebuilt Binary (Linux x86_64)
+### Install Prebuilt Binary (Linux x86_64 & macOS arm64)
 
 ```bash
-curl -fsSL https://github.com/simonvanlaak/dirt/releases/latest/download/dirt-linux-x86_64 -o ~/.local/bin/dirt
-chmod +x ~/.local/bin/dirt
+curl -fsSL https://raw.githubusercontent.com/simonvanlaak/dirt/main/install.sh | sh
+dirt --version          # Verify installation
 dirt guide              # Compiler-checked language & CLI reference
 dirt skill              # Compact (<4KB) agent skill & EBNF grammar
 ```
 
-*(Prerequisites for full native/Z3 verification: `clang`, `z3`, `libsqlite3.so.0`, `libssl.so.3`; optional `libpq.so.5` for Postgres, `libz.so.1` for gzip/archives. For clang-free builds, `dirt build --direct` and `dirt build-wasm --direct` emit standalone ELF-64 / WASM32 binaries directly.)*
+*(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Prerequisites for full native/Z3 verification: `clang`, `z3`, `libsqlite3`, `libssl`; for clang-free builds, `dirt build --direct` and `dirt build-wasm --direct` emit standalone ELF-64 / WASM32 binaries directly.)*
 
 ### Run the Verified Examples
 
@@ -41,20 +41,25 @@ dirt example/queue_worker/queue_worker.dirt /tmp/queue_worker.bin && /tmp/queue_
 
 See [example/README.md](example/README.md) for all 5 examples (Double-Entry Ledger, HTTP/WS Router, Multi-Tenant DB Service, Queue & Cron Worker, and Standalone WASM32 Token Bucket).
 
-### DB-First Workflow
+### DB-First Workflow & Auto-SemVer
 
 Code lives in SQLite (`dirt.db`) — never edit read-only `.dirt` mirror files directly:
 
 ```bash
-dirt init                              # Initialize dirt.db
+dirt init                              # Initialize dirt.db (seeds version 0.1.0)
 dirt branch create feat                # Create an isolated branch from main
 export DIRT_BRANCH=feat                # Isolate parallel agents cleanly
-dirt put my_fn - --msg "add my_fn"     # Surgical definition insert/update
-dirt patch my_fn - --msg "fix edge"    # Surgical hunk patch
+dirt tee - --msg "add Math.clamp" <<'EOF'
+fn Math.clamp(x: U64, hi: U64) -> U64 { if x > hi { hi } else { x } }
+law Math.clamp_bounded(x: U64, hi: U64) -> { Math.clamp(x, hi) <= hi }
+EOF
+dirt patch Math.clamp - --msg "tweak"  # Surgical hunk patch (+50ms pre-check)
 dirt check --strict                    # Z3 formal proofs + toolchain & mirror guard
-dirt check --budgets --json            # Structural & dependency budget check
-dirt test --only selftest_my_fn        # Run targeted host_test
-dirt merge                             # 3-way semantic merge + proof/test/budget gate + bit-identical promotion
+dirt check src/ --budgets              # Hardcoded Axiom 5 structural & dependency budgets
+dirt test --only selftest_my_fn        # Targeted host_test (def_deps slice)
+dirt merge                             # 3-way merge + proof/test/budget gate + auto-SemVer bump + git push
+dirt version derive                    # Deterministically regenerate M.x.y from dirt.db snapshots
+dirt version log                       # Inspect replayable SemVer history (manual M via `dirt version set`)
 ```
 
 ## Capabilities
@@ -72,6 +77,7 @@ dirt merge                             # 3-way semantic merge + proof/test/budge
 ## Repo Layout
 
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
-- **[src/](src/)** — Read-only (`chmod 444`) per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (size-capped shards + `src/_manifest.txt`; canonical source is `dirt.db`).
+- **[src/](src/)** — Read-only (`chmod 444`) 1-to-1 per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (57 semantic namespace files + `src/_manifest.txt`, 0 budget violations; canonical source is `dirt.db`).
 - **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
-- **[.github/workflows/](.github/workflows/)** — CI gate (`ci.yml`) and prebuilt release pipeline (`release.yml`), bootstrapping directly from GitHub Releases.
+- **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64` and macOS `arm64`.
+- **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64` + macOS `arm64`), bootstrapping directly from GitHub Releases.

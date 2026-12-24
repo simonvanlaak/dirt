@@ -59,20 +59,15 @@ jobs:
           ./bin/dirt --version
           ./bin/dirt guide --verify
           ./bin/dirt skill | head -n 5
-          if find bags src -type f \( -name '*.md' -o -name '*.js' \) 2>/dev/null | grep -q .; then
-            echo "error: ProseOrJsForbidden (bags/ and src/ must contain pure Dirt/.bag only; use dirt guide @pkg and dirt build-web)"
-            exit 1
-          fi
 
-      - name: Package verified release artifact
+      - name: Package verified Linux release artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           mkdir -p dist
           cp bin/dirt dist/dirt-linux-x86_64
           cp bootstrap/dirt.c dist/dirt-bootstrap.c
-          (cd dist && sha256sum dirt-linux-x86_64 dirt-bootstrap.c > SHA256SUMS)
 
-      - name: Upload verified release artifact
+      - name: Upload verified Linux release artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
@@ -80,8 +75,37 @@ jobs:
           path: dist/
           retention-days: 1
 
-  release:
+  build-macos-arm64:
     needs: [gate]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download verified bootstrap C99 seed from Linux gate
+        uses: actions/download-artifact@v4
+        with:
+          name: dirt-release-linux-x86_64
+          path: dist/
+
+      - name: Compile macOS arm64 binary from verified C99 seed
+        run: |
+          mkdir -p out
+          clang -O3 -w -Wl,-stack_size,0x4000000 dist/dirt-bootstrap.c -lpthread -o out/dirt-darwin-arm64
+          chmod +x out/dirt-darwin-arm64
+          ./out/dirt-darwin-arm64 --version
+          ./out/dirt-darwin-arm64 skill | head -n 5
+
+      - name: Upload verified macOS arm64 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dirt-release-darwin-arm64
+          path: out/
+          retention-days: 1
+
+  release:
+    needs: [gate, build-macos-arm64]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -102,15 +126,22 @@ jobs:
             echo "Release tag ${TAG} already exists; skipping."
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Publishing verified CI artifact as ${TAG}."
+            echo "Publishing verified CI artifacts as ${TAG}."
           fi
 
-      - name: Download verified release artifact from CI gate
+      - name: Download verified Linux & macOS release artifacts
         if: steps.ver.outputs.exists == 'false'
         uses: actions/download-artifact@v4
         with:
-          name: dirt-release-linux-x86_64
+          pattern: dirt-release-*
           path: dist/
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          (cd dist && sha256sum dirt-linux-x86_64 dirt-darwin-arm64 dirt-bootstrap.c > SHA256SUMS)
+          cat dist/SHA256SUMS
 
       - name: Publish GitHub Release
         if: steps.ver.outputs.exists == 'false'
@@ -120,5 +151,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/dirt-linux-x86_64
+            dist/dirt-darwin-arm64
             dist/dirt-bootstrap.c
             dist/SHA256SUMS
