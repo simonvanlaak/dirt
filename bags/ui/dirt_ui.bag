@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/ui
 VER:0.1.0
-ROOT:53f8e587074186e2f685ad7c9e0e163de7f135bcb1c2e3fceb7833f603c4fcc7
+ROOT:390613bf245bee95709f3f21c1a115cfd2f541b6aa5cdb0ebb80ad12acb39f85
 NEEDS:
 FFI:
 ---BODY---
@@ -325,6 +325,86 @@ fn Ui.render_json_rec(rem: U64, +node: UiNode) -> String {
 
 fn Ui.render_json(+node: UiNode) -> String {
     Ui.render_json_rec(256, node)
+}
+
+fn Ui.diff_should_replace(same_tag: Bool, same_key: Bool) -> Bool {
+    same_tag == false || same_key == false
+}
+
+law Ui.diff_same_tag_and_key_reuses(same_tag: Bool, same_key: Bool) -> {
+    (same_tag && same_key) == (Ui.diff_should_replace(same_tag, same_key) == false)
+}
+
+fn Ui.apply_attrs_loop(rem: U64, id: U64, +attrs: Array<UiAttr>, idx: U64) -> Bool needs { Dom } {
+    if rem == 0 || idx >= attrs.len() {
+        true
+    } else {
+        let +a = attrs.get(idx);
+        let _s = Dom.set_attr(id, a.k, a.v);
+        Ui.apply_attrs_loop(rem.sat_sub(1), id, attrs, idx.wrap_add(1))
+    }
+}
+
+fn Ui.apply_events_loop(rem: U64, id: U64, +evs: Array<UiAttr>, idx: U64) -> Bool needs { Dom } {
+    if rem == 0 || idx >= evs.len() {
+        true
+    } else {
+        let +e = evs.get(idx);
+        let _l = Dom.listen(id, e.k, e.v);
+        Ui.apply_events_loop(rem.sat_sub(1), id, evs, idx.wrap_add(1))
+    }
+}
+
+fn Ui.mount_children_loop(rem: U64, parent: U64, +nodes: Array<UiNode>, idx: U64) -> Bool needs { Dom } {
+    if rem == 0 || idx >= nodes.len() {
+        true
+    } else {
+        let _c = Ui.mount_node_rec(rem.sat_sub(1), parent, nodes.get(idx));
+        Ui.mount_children_loop(rem.sat_sub(1), parent, nodes, idx.wrap_add(1))
+    }
+}
+
+fn Ui.mount_node_rec(rem: U64, parent: U64, +node: UiNode) -> U64 needs { Dom } {
+    if rem == 0 {
+        0
+    } else if node.tag == "#text" {
+        let +id = Dom.create("span");
+        let _t = Dom.set_text(id, node.text);
+        let _a = Dom.append(parent, id);
+        id
+    } else {
+        let +id = Dom.create(node.tag);
+        let _at = Ui.apply_attrs_loop(node.attrs.len().wrap_add(1), id, node.attrs, 0);
+        let _ev = Ui.apply_events_loop(node.events.len().wrap_add(1), id, node.events, 0);
+        let _ch = Ui.mount_children_loop(rem.sat_sub(1), id, node.children, 0);
+        let _ap = Dom.append(parent, id);
+        id
+    }
+}
+
+fn Ui.mount_node(parent: U64, +node: UiNode) -> U64 needs { Dom } {
+    Ui.mount_node_rec(128, parent, node)
+}
+
+fn Ui.mount_browser(parent: U64, +node: UiNode) -> U64 {
+    provide { BrowserDom } {
+        Ui.mount_node(parent, node)
+    }
+}
+
+fn Ui.patch_node(parent: U64, prev_id: U64, +prev: UiNode, +next: UiNode) -> U64 needs { Dom } {
+    if prev_id == 0 || Ui.diff_should_replace(prev.tag == next.tag, prev.key == next.key) {
+        let _rm = if prev_id > 0 { Dom.remove(prev_id) } else { true };
+        Ui.mount_node(parent, next)
+    } else if next.tag == "#text" {
+        let _t = if prev.text != next.text { Dom.set_text(prev_id, next.text) } else { true };
+        prev_id
+    } else {
+        let _at = Ui.apply_attrs_loop(next.attrs.len().wrap_add(1), prev_id, next.attrs, 0);
+        let _cl = Dom.clear(prev_id);
+        let _ch = Ui.mount_children_loop(128, prev_id, next.children, 0);
+        prev_id
+    }
 }
 
 fn Ui.clamp_index(idx: U64, count: U64) -> U64 {

@@ -542,3 +542,19 @@ host_test Test.SelfRuntime.selftest_web_target_and_browser_dom() {
     if ok { 0 } else { 1 }
 }
 
+host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
+    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" { 0 } else { 1 } } }\n";
+    let +wcr = Emit.Build.compile_dirt_source(wsrc);
+    let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
+    let +gcr = Emit.Build.compile_dirt_source(gsrc);
+    let +bag = Db.Pkg.builtin_ui_bag();
+    let +ok = wcr.err == ""
+        && wcr.wasm_code.contains("dirt_web_fetch")
+        && wcr.wasm_code.contains("dirt_web_push_route")
+        && gcr.err == ""
+        && gcr.c_code.contains("dirt_memui_window_open")
+        && bag.starts_with("DIRT_BAG_V1\nPKG:@dirt/ui\n")
+        && bag.contains("Ui.patch_node");
+    if ok { 0 } else { 1 }
+}
+
