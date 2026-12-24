@@ -6684,6 +6684,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
         } else if cmd == "ci-worker" {
             if argc < 3 { let _p = Io.println("usage: dirt ci-worker [db] [--once]"); 1 } else { db_ci_worker_once(av.get_str(2)) }
+        } else if cmd == "cache" {
+            if argc < 4 {
+                let _p = Io.println("usage: dirt cache stats [db] | dirt cache sync [db] <remote.db>");
+                1
+            } else {
+                db_cache_cli(av.get_str(3), av.get_str(2), av.get_str(4))
+            }
         } else if cmd == "sync" {
             if argc < 5 {
                 let _p = Io.println("usage: dirt sync push [db] <branch> <hub> | dirt sync pull [db] <branch> <hub> | dirt sync pg-rbac");
@@ -7005,7 +7012,7 @@ fn cli_cmd_class(+cmd: String) -> U64 {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
-    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" || cmd == "sync" {
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" || cmd == "sync" || cmd == "cache" {
         3
     } else if cmd == "test" || cmd == "falsify" {
         4
@@ -13418,6 +13425,77 @@ fn db_build_config(+db: String, +branch: String, +out_path: String, +prof: Strin
     }
 }
 
+fn cache_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS action_cache (action_key TEXT PRIMARY KEY, kind TEXT NOT NULL, toolchain_fp TEXT NOT NULL, result TEXT NOT NULL, output_hash TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "")
+}
+
+fn reapi_action_key(+kind: String, +contract_h: String, +impl_h: String, +tc_fp: String, +rlimit: String) -> String {
+    content_hash(f"reapi-v1|${kind}|${contract_h}|${impl_h}|${tc_fp}|${rlimit}")
+}
+
+fn db_cache_put(+db: String, +akey: String, +kind: String, +tc_fp: String, +res: String, +out_h: String) -> U64 needs { Sqlite } {
+    let _t = cache_ensure_table(db);
+    let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO action_cache(action_key, kind, toolchain_fp, result, output_hash) VALUES (?1, ?2, ?3, '', '')", akey, kind, tc_fp);
+    let +r = Sqlite.exec(db, "UPDATE action_cache SET result = ?1, output_hash = ?2 WHERE action_key = ?3", res, out_h, akey);
+    if r.starts_with("ERROR") { 3 } else { 0 }
+}
+
+fn db_cache_get(+db: String, +akey: String, +tc_fp: String) -> String needs { Sqlite } {
+    let _t = cache_ensure_table(db);
+    let +r = Sqlite.exec(db, "SELECT result FROM action_cache WHERE action_key = ?1 AND toolchain_fp = ?2 LIMIT 1", akey, tc_fp, "");
+    if r == "OK" || r.starts_with("ERROR") { "" } else { r }
+}
+
+fn db_cache_sync_loop(rem: U64, +dst_db: String, +rows: Array<String>, idx: U64, copied: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rows.len() {
+        copied
+    } else {
+        let +ps = rows.get_str(idx).split("\t");
+        if ps.len() >= 5 {
+            let _p = db_cache_put(dst_db, ps.get_str(0), ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4));
+            db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied.wrap_add(1))
+        } else {
+            db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied)
+        }
+    }
+}
+
+fn db_cache_sync(+local_db: String, +remote_db: String, +tc_fp: String) -> U64 needs { Sqlite, Io } {
+    let _t1 = cache_ensure_table(local_db);
+    let _t2 = cache_ensure_table(remote_db);
+    let +raw = Sqlite.exec(remote_db, "SELECT action_key || '\t' || kind || '\t' || toolchain_fp || '\t' || result || '\t' || output_hash FROM action_cache WHERE toolchain_fp = ?1", tc_fp, "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _p = Io.println("cache_sync: 0 matching entries");
+        0
+    } else {
+        let +rs = raw.split("\n");
+        let +n = db_cache_sync_loop(rs.len().wrap_add(1), local_db, rs, 0, 0);
+        let _p = Io.println(f"cache_sync: synced ${n.to_str()} action_cache entries (tc=${tc_fp.slice(0, 12)})");
+        0
+    }
+}
+
+fn db_cache_cli(+db: String, +sub: String, +a1: String) -> U64 needs { Process, Sqlite, Io } {
+    let _t = cache_ensure_table(db);
+    if sub == "stats" || sub == "" {
+        let +cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM action_cache", "", "", "");
+        let +vcnt = Sqlite.exec(db, "SELECT COUNT(*) FROM verdicts WHERE status = 'pass'", "", "", "");
+        let _p = Io.println(f"cache_stats: action_cache=${cnt} verdicts_pass=${vcnt}");
+        0
+    } else if sub == "sync" {
+        if a1 == "" {
+            let _e = Io.println("usage: dirt cache sync [db] <remote.db>");
+            1
+        } else {
+            let +fp = probe_host_fp(probe_target_triple(), probe_clang_version());
+            db_cache_sync(db, a1, fp)
+        }
+    } else {
+        let _e = Io.println("usage: dirt cache stats [db] | dirt cache sync [db] <remote.db>");
+        1
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14559,6 +14637,25 @@ host_test selftest_config_transitions() {
         assert(k_rel != k_asan && k_asan != k_wasm && k_wasm != k_boot, "distinct config keys")
             .wrap_add(assert_eq(rc_a, 0, "asan config transition builds"))
             .wrap_add(assert(run_a.starts_with("0\n"), f"asan binary runs with 0 errors: ${run_a}"))
+    } } } }
+}
+
+host_test selftest_reapi_action_cache() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +hub = "/tmp/dt_reapi_hub.db";
+        let +loc = "/tmp/dt_reapi_loc.db";
+        let _rm = Process.run_bin_out("rm", "-f", hub, loc, "", "");
+        let _i1 = db_init(hub);
+        let _i2 = db_init(loc);
+        let +ak = reapi_action_key("z3_law", "ch1", "ih1", "fp_a", "500000");
+        let +p0 = db_cache_put(hub, ak, "z3_law", "fp_a", "proved(z3)", "oh1");
+        let +sy = db_cache_sync(loc, hub, "fp_a");
+        let +hit = db_cache_get(loc, ak, "fp_a");
+        let +miss = db_cache_get(loc, ak, "fp_other");
+        assert_eq(p0, 0, "cache put ok")
+            .wrap_add(assert_eq(sy, 0, "cache sync ok"))
+            .wrap_add(assert_eq(hit, "proved(z3)", "reapi cache hit on matching toolchain"))
+            .wrap_add(assert_eq(miss, "", "reapi cache miss on mismatched toolchain"))
     } } } }
 }
 
