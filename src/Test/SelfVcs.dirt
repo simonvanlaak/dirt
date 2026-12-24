@@ -211,3 +211,29 @@ host_test Test.SelfVcs.selftest_ephemeral_file_mirror() {
     } } } }
 }
 
+host_test Test.SelfVcs.selftest_dirt_release_tag() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +root = "/tmp/dt_rel_tag_test";
+        let +bare = f"${root}/bare.git";
+        let +work = f"${root}/work";
+        let _rm = Process.run_bin_out("rm", "-rf", root, "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", bare, work, "", "");
+        let _ib = Process.run_bin_out("git", "init", "--bare", bare, "", "");
+        let _iw = Process.run_bin_out("git", "-C", work, "init", "-b", "main");
+        let _cu = Process.run_bin_out("git", "-C", work, "config", "user.name", "dirt-test");
+        let _ce = Process.run_bin_out("git", "-C", work, "config", "user.email", "dirt@test");
+        let _wf = Fs.write_file(f"${work}/VERSION", "0.1.0\n");
+        let _ga = Process.run_bin_out("git", "-C", work, "add", "VERSION", "");
+        let _gc = Process.run_bin_out("git", "-C", work, "commit", "-m", "init");
+        let +db = f"${work}/dirt.db";
+        let _di = Db.Store.db_init(db);
+        let _rmt = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', 'src/', ?1, 'main')", bare, "", "");
+        let +rc_dry = Db.Version.db_release(db, "test", true);
+        let +rc_rel = Db.Version.db_release(db, "hotfix", false);
+        let +tags = Process.run_bin_out("git", "-C", bare, "tag", "-l", "");
+        let +snap = Sqlite.exec(db, "SELECT detail FROM snapshots WHERE action = 'release' ORDER BY id DESC LIMIT 1", "", "", "");
+        let _cl = Process.run_bin_out("rm", "-rf", root, "", "", "");
+        if rc_dry == 0 && rc_rel == 0 && tags.contains("release/v0.1.0") && snap.contains("release/v0.1.0 -> ") && snap.contains("| hotfix") { 0 } else { 1 }
+    } } } }
+}
+
