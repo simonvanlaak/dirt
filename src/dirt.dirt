@@ -1270,11 +1270,15 @@ fn collect_generic_typedefs_loop(
                     }
                 } else if txt == "Option" {
                     let +inner = opt_inner(tr.bty);
-                    let +td = f"typedef struct { bool is_some; ${c_type_of(inner)} val; } ${tr.cty};\n";
-                    if is_builtin_c_type(inner) {
-                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
+                    if sf.contains("$has_from_json:".concat(inner)) || sf.contains("$ref_base:".concat(inner)) {
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post, sf)
                     } else {
-                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
+                        let +td = f"typedef struct { bool is_some; ${c_type_of(inner)} val; } ${tr.cty};\n";
+                        if is_builtin_c_type(inner) {
+                            collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
+                        } else {
+                            collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
+                        }
                     }
                 } else {
                     let +ok_t = res_ok_ty(tr.bty);
@@ -1792,7 +1796,13 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
             } else {
                 let +sr = collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", syms.struct_fields);
                 let +next_pos = str_to_u64(sr.c_fwd);
-                let +td = f"typedef struct {\n${sr.c_types}} ${sname};\n\n";
+                let +fl_csv = if sr.struct_fields.contains(f"$fields:${sname}") { sr.struct_fields.get_str(f"$fields:${sname}") } else { "" };
+                let +flds = fl_csv.split(",");
+                let +can_json = fl_csv != "" && struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
+                let +opt_td = if can_json { f"typedef struct { bool is_some; ${sname} val; } Opt__${sname};\n" } else { "" };
+                let +fj_fwd = if can_json { f"static Opt__${sname} from_json__${sname}(const char* s);\n" } else { "" };
+                let +nsf = if can_json { sr.struct_fields.insert("$has_from_json:".concat(sname), "1") } else { sr.struct_fields };
+                let +td = f"typedef struct {\n${sr.c_types}} ${sname};\n${opt_td}\n";
                 let +nsyms = SymTables {
                     eff_ret: syms.eff_ret,
                     eff_methods: syms.eff_methods,
@@ -1801,11 +1811,11 @@ fn collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pend
                     fn_ret: syms.fn_ret,
                     fn_needs: syms.fn_needs,
                     fn_export: syms.fn_export,
-                    struct_fields: sr.struct_fields,
+                    struct_fields: nsf,
                     enum_set: syms.enum_set,
                     c_types: syms.c_types.concat(td),
                     c_effs: syms.c_effs,
-                    c_fwd: syms.c_fwd,
+                    c_fwd: syms.c_fwd.concat(fj_fwd),
                     wasm_fwd: syms.wasm_fwd,
                     smt_sorts: syms.smt_sorts,
                     smt_ctors: syms.smt_ctors,
@@ -2298,6 +2308,10 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_memq_cron_register"
     } else if lname == "MemQueue" && mname == "pending_count" {
         "dirt_memq_pending_count"
+    } else if lname == "RealArena" && mname == "mark" {
+        "dirt_arena_mark"
+    } else if lname == "RealArena" && mname == "reset" {
+        "dirt_arena_reset_bool"
     } else {
         "NULL"
     }
@@ -3537,13 +3551,20 @@ fn emit_fns_loop(
             let +next_pos = skip_braced(rem, ts, p_b, 1);
             emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
         } else if kw == "struct" {
-            let +p_b = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+            let +sname = ts.texts.get_str(pos.wrap_add(1));
+            let +is_gen = ts.kinds.get_u64(pos.wrap_add(2)) == 8;
+            let +p_b = if is_gen {
                 collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
             } else {
                 pos.wrap_add(3)
             };
             let +next_pos = skip_braced(rem, ts, p_b, 1);
-            emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+            let +fj_c = if is_gen == false && syms.struct_fields.contains("$has_from_json:".concat(sname)) {
+                emit_struct_from_json_fn(sname, syms.struct_fields.get_str(f"$fields:${sname}"))
+            } else {
+                ""
+            };
+            emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(fj_c), wasm_acc, smt_fns, law_names, law_smts, law_labels)
         } else if kw == "const" {
             let +cname = ts.texts.get_str(pos.wrap_add(1));
             let +tr = parse_type_ref(ts, pos.wrap_add(3));
@@ -3713,7 +3734,7 @@ fn emit_c_runtime() -> String {
     let +p10 = "static DirtBytes* dirt_bytes_from_str(const char* s) { size_t l = s ? strlen(s) : 0; DirtBytes* b = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop); b->len = (uint64_t)l; b->data = (uint8_t*)malloc(l + 1); if (l) memcpy(b->data, s, l); b->data[l] = 0; return b; }\nstatic uint64_t dirt_bytes_len(DirtBytes* b) { return b ? b->len : 0; }\ntypedef struct { uint64_t state; } DirtTape;\nstatic DirtTape* dirt_tape_new(uint64_t seed) { DirtTape* t = (DirtTape*)dirt_rc_alloc_drop(sizeof(DirtTape), NULL); t->state = seed ? seed : 0x9e3779b97f4a7c15ULL; return t; }\nstatic uint64_t dirt_tape_next_u64(DirtTape* t) { if (!t) return 0; uint64_t z = (t->state += 0x9e3779b97f4a7c15ULL); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31); }\nstatic bool dirt_tape_next_bool(DirtTape* t) { return (dirt_tape_next_u64(t) & 1ULL) != 0; }\nstatic uint8_t dirt_tape_next_u8(DirtTape* t) { return (uint8_t)(dirt_tape_next_u64(t) & 255ULL); }\ntypedef struct { const char* ptr; size_t len; } DirtStrLenCache;\nstatic DirtStrLenCache g_dirt_slen_cache[8];\nstatic uint64_t dirt_str_len(const char* s) { if (!s) return 0; size_t slot = (((uintptr_t)s) >> 4) & 7U; if (g_dirt_slen_cache[slot].ptr == s) return (uint64_t)g_dirt_slen_cache[slot].len; size_t l = strlen(s); g_dirt_slen_cache[slot].ptr = s; g_dirt_slen_cache[slot].len = l; return (uint64_t)l; }\nstatic uint64_t dirt_str_byte_at(const char* s, uint64_t i) { if (!s) return 0; uint64_t l = dirt_str_len(s); return i < l ? (uint64_t)(unsigned char)s[i] : 0; }\n";
     let +p11 = "static const char* dirt_u64_to_str(uint64_t n) { char* buf = dirt_str_alloc(32); snprintf(buf, 32, \"%llu\", (unsigned long long)n); return buf; }\nstatic bool dirt_f64_eq_bits(double a, double b) { uint64_t ba = 0, bb = 0; memcpy(&ba, &a, 8); memcpy(&bb, &b, 8); return ba == bb; }\nstatic const char* dirt_f64_to_str(double d) { char* buf = dirt_str_alloc(64); snprintf(buf, 64, \"%.17g\", d); return buf; }\nstatic const char* dirt_str_concat(const char* a, const char* b) { size_t la = a ? (size_t)dirt_str_len(a) : 0, lb = b ? (size_t)dirt_str_len(b) : 0; char* r = dirt_str_alloc(la + lb + 1); if (la) memcpy(r, a, la); if (lb) memcpy(r + la, b, lb); r[la + lb] = '\\0'; return r; }\nstatic const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) { size_t l = s ? (size_t)dirt_str_len(s) : 0; if (start > l) start = l; if (end > l) end = l; while (start > 0 && start < l && (((unsigned char)s[start]) & 0xC0) == 0x80) start--; while (end > start && end < l && (((unsigned char)s[end]) & 0xC0) == 0x80) end--; if (end < start) end = start; size_t n = (size_t)(end - start); char* r = dirt_str_alloc(n + 1); if (n) memcpy(r, s + start, n); r[n] = '\\0'; return r; }\n";
     let +p11b = "static inline uint32_t dirt_rotr32(uint32_t x, unsigned n) { return (x >> n) | (x << (32U - n)); }\nstatic void dirt_b3_g(uint32_t s[16], int a, int b, int c, int d, uint32_t mx, uint32_t my) { s[a] += s[b] + mx; s[d] = dirt_rotr32(s[d] ^ s[a], 16); s[c] += s[d]; s[b] = dirt_rotr32(s[b] ^ s[c], 12); s[a] += s[b] + my; s[d] = dirt_rotr32(s[d] ^ s[a], 8); s[c] += s[d]; s[b] = dirt_rotr32(s[b] ^ s[c], 7); }\nstatic void dirt_b3_compress(const uint32_t cv[8], const uint8_t block[64], uint8_t blen, uint64_t ctr, uint32_t flags, uint32_t out[16]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; static const uint8_t P[16] = {2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8}; uint32_t m[16]; for (int i=0;i<16;i++) m[i] = (uint32_t)block[4*i] | ((uint32_t)block[4*i+1]<<8) | ((uint32_t)block[4*i+2]<<16) | ((uint32_t)block[4*i+3]<<24); uint32_t s[16] = {cv[0],cv[1],cv[2],cv[3],cv[4],cv[5],cv[6],cv[7],IV[0],IV[1],IV[2],IV[3],(uint32_t)ctr,(uint32_t)(ctr>>32),(uint32_t)blen,flags}; for (int r=0;r<7;r++) { dirt_b3_g(s,0,4,8,12,m[0],m[1]); dirt_b3_g(s,1,5,9,13,m[2],m[3]); dirt_b3_g(s,2,6,10,14,m[4],m[5]); dirt_b3_g(s,3,7,11,15,m[6],m[7]); dirt_b3_g(s,0,5,10,15,m[8],m[9]); dirt_b3_g(s,1,6,11,12,m[10],m[11]); dirt_b3_g(s,2,7,8,13,m[12],m[13]); dirt_b3_g(s,3,4,9,14,m[14],m[15]); uint32_t nm[16]; for (int i=0;i<16;i++) nm[i] = m[P[i]]; memcpy(m, nm, sizeof(m)); } for (int i=0;i<8;i++) { out[i] = s[i] ^ s[i+8]; out[i+8] = s[i+8] ^ cv[i]; } }\nstatic void dirt_b3_chunk(const uint8_t* data, size_t len, uint64_t cidx, uint32_t root_flag, uint32_t cv_out[8]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; uint32_t cv[8]; memcpy(cv, IV, sizeof(cv)); size_t off = 0; int bidx = 0; do { uint8_t blk[64]; memset(blk, 0, 64); size_t take = len - off; if (take > 64) take = 64; if (take) memcpy(blk, data + off, take); uint32_t fl = (bidx == 0 ? 1U : 0U) | (off + take >= len ? (2U | root_flag) : 0U); uint32_t out[16]; dirt_b3_compress(cv, blk, (uint8_t)take, cidx, fl, out); memcpy(cv, out, 32); off += take; bidx++; } while (off < len); memcpy(cv_out, cv, 32); }\nstatic void dirt_b3_parent(const uint32_t l[8], const uint32_t r[8], uint32_t root_flag, uint32_t out_cv[8]) { static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U}; uint8_t blk[64]; for (int i=0;i<8;i++) { blk[4*i]=(uint8_t)l[i]; blk[4*i+1]=(uint8_t)(l[i]>>8); blk[4*i+2]=(uint8_t)(l[i]>>16); blk[4*i+3]=(uint8_t)(l[i]>>24); blk[32+4*i]=(uint8_t)r[i]; blk[32+4*i+1]=(uint8_t)(r[i]>>8); blk[32+4*i+2]=(uint8_t)(r[i]>>16); blk[32+4*i+3]=(uint8_t)(r[i]>>24); } uint32_t out[16]; dirt_b3_compress(IV, blk, 64, 0, 4U | root_flag, out); memcpy(out_cv, out, 32); }\nstatic const char* dirt_blake3_hex(const char* s) { const uint8_t* data = (const uint8_t*)(s ? s : \"\"); size_t len = s ? (size_t)dirt_str_len(s) : 0; uint32_t root_cv[8]; if (len <= 1024) { dirt_b3_chunk(data, len, 0, 8U, root_cv); } else { uint32_t stack[54][8]; int sp = 0; uint64_t cidx = 0; size_t off = 0; while (off < len) { size_t clen = len - off; if (clen > 1024) clen = 1024; uint32_t cv[8]; dirt_b3_chunk(data + off, clen, cidx, 0U, cv); off += clen; cidx++; uint64_t total = cidx; while ((total & 1ULL) == 0ULL && sp > 0 && off < len) { dirt_b3_parent(stack[sp - 1], cv, 0U, cv); sp--; total >>= 1; } if (off < len) { memcpy(stack[sp], cv, 32); sp++; } else { while (sp > 1) { dirt_b3_parent(stack[sp - 1], cv, 0U, cv); sp--; } dirt_b3_parent(stack[0], cv, 8U, root_cv); } } } static const char* H = \"0123456789abcdef\"; char* hex = dirt_str_alloc(65); for (int i=0;i<8;i++) { for (int b=0;b<4;b++) { uint8_t v = (uint8_t)(root_cv[i] >> (8 * b)); hex[(i*4+b)*2] = H[v >> 4]; hex[(i*4+b)*2+1] = H[v & 15]; } } hex[64] = '\\0'; return hex; }\n";
-    let +p11c = "static uint64_t dirt_arena_mark(void) { return (uint64_t)(uintptr_t)g_dirt_str_head; }\nstatic void dirt_arena_reset(uint64_t mark) { DirtStrNode* stop = (DirtStrNode*)(uintptr_t)mark; while (g_dirt_str_head && g_dirt_str_head != stop) { DirtStrNode* s = g_dirt_str_head; g_dirt_str_head = s->next; free(s); if (g_dirt_str_count > 0) g_dirt_str_count--; } memset(g_dirt_slen_cache, 0, sizeof(g_dirt_slen_cache)); }\nstatic uint8_t dirt_bytes_byte_at(DirtBytes* b, uint64_t i) { return (b && i < b->len) ? b->data[i] : 0; }\nstatic const char* dirt_bytes_to_utf8(DirtBytes* b) { if (!b) return \"\"; for (uint64_t i = 0; i < b->len; i++) { if (b->data[i] == 0) return NULL; } char* s = dirt_str_alloc((size_t)b->len + 1); if (b->len) memcpy(s, b->data, (size_t)b->len); s[b->len] = '\\0'; if (!dirt_str_is_valid_utf8(s)) return NULL; return s; }\nstatic const char* dirt_str_trim(const char* s) { if (!s) return \"\"; size_t l = (size_t)dirt_str_len(s); size_t a = 0; while (a < l && (s[a] == ' ' || s[a] == '\\t' || s[a] == '\\n' || s[a] == '\\r')) a++; size_t b = l; while (b > a && (s[b-1] == ' ' || s[b-1] == '\\t' || s[b-1] == '\\n' || s[b-1] == '\\r')) b--; char* r = dirt_str_alloc(b - a + 1); if (b > a) memcpy(r, s + a, b - a); r[b - a] = '\\0'; return r; }\nstatic const char* dirt_str_replace(const char* s, const char* old_s, const char* new_s) { if (!s || !old_s || !old_s[0]) return s ? s : \"\"; if (!new_s) new_s = \"\"; size_t ol = strlen(old_s), nl = strlen(new_s); DirtStrBuf* buf = dirt_strbuf_new(); const char* cur = s; while (*cur) { const char* hit = strstr(cur, old_s); if (!hit) { dirt_strbuf_push(buf, cur); break; } if (hit > cur) { size_t n = (size_t)(hit - cur); char* tmp = (char*)malloc(n + 1); memcpy(tmp, cur, n); tmp[n] = '\\0'; dirt_strbuf_push(buf, tmp); free(tmp); } if (nl) dirt_strbuf_push(buf, new_s); cur = hit + ol; } const char* out = dirt_strbuf_finish(buf); dirt_rc_release(buf); return out; }\nstatic DirtArray* dirt_str_split(const char* s, const char* delim) { DirtArray* a = dirt_array_new(); if (!s) return a; if (!delim || !delim[0]) return dirt_array_push(a, (uint64_t)(uintptr_t)s); size_t dl = strlen(delim); const char* cur = s; while (1) { const char* hit = strstr(cur, delim); if (!hit) { char* part = dirt_str_alloc(strlen(cur) + 1); strcpy(part, cur); a = dirt_array_push(a, (uint64_t)(uintptr_t)part); break; } size_t n = (size_t)(hit - cur); char* part = dirt_str_alloc(n + 1); if (n) memcpy(part, cur, n); part[n] = '\\0'; a = dirt_array_push(a, (uint64_t)(uintptr_t)part); cur = hit + dl; } return a; }\nstatic bool dirt_str_parse_u64(const char* s, uint64_t* out) { if (!s || !s[0]) return false; uint64_t v = 0; for (size_t i = 0; s[i]; i++) { if (s[i] < '0' || s[i] > '9') return false; uint64_t d = (uint64_t)(s[i] - '0'); if (v > (UINT64_MAX - d) / 10ULL) return false; v = v * 10ULL + d; } *out = v; return true; }\nstatic const char* dirt_json_find_val(const char* j, const char* key) { if (!j || !key) return NULL; char pat[256]; snprintf(pat, sizeof(pat), \"\\\"%s\\\"\", key); const char* p = strstr(j, pat); if (!p) return NULL; p += strlen(pat); while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; if (*p != ':') return NULL; p++; while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; return p; }\nstatic const char* dirt_json_get_str(const char* j, const char* key) { const char* p = dirt_json_find_val(j, key); if (!p || *p != '\"') return NULL; p++; DirtStrBuf* b = dirt_strbuf_new(); while (*p && *p != '\"') { if (*p == '\\\\' && p[1]) { p++; char ch[2] = { *p == 'n' ? '\\n' : (*p == 't' ? '\\t' : (*p == 'r' ? '\\r' : *p)), '\\0' }; dirt_strbuf_push(b, ch); p++; } else { char ch[2] = { *p++, '\\0' }; dirt_strbuf_push(b, ch); } } const char* out = dirt_strbuf_finish(b); dirt_rc_release(b); return out; }\nstatic bool dirt_json_get_u64(const char* j, const char* key, uint64_t* out) { const char* p = dirt_json_find_val(j, key); if (!p || *p < '0' || *p > '9') return false; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } *out = v; return true; }\nstatic const char* dirt_json_kv_str(const char* k, const char* v) { const char* ek = dirt_str_json_escape(k); const char* ev = dirt_str_json_escape(v); size_t sz = strlen(ek) + strlen(ev) + 8; char* r = dirt_str_alloc(sz); snprintf(r, sz, \"\\\"%s\\\":\\\"%s\\\"\", ek, ev); return r; }\nstatic const char* dirt_json_kv_u64(const char* k, uint64_t v) { const char* ek = dirt_str_json_escape(k); size_t sz = strlen(ek) + 32; char* r = dirt_str_alloc(sz); snprintf(r, sz, \"\\\"%s\\\":%llu\", ek, (unsigned long long)v); return r; }\n";
+    let +p11c = "static uint64_t dirt_arena_mark(void) { return (uint64_t)(uintptr_t)g_dirt_str_head; }\nstatic void dirt_arena_reset(uint64_t mark) { DirtStrNode* stop = (DirtStrNode*)(uintptr_t)mark; while (g_dirt_str_head && g_dirt_str_head != stop) { DirtStrNode* s = g_dirt_str_head; g_dirt_str_head = s->next; free(s); if (g_dirt_str_count > 0) g_dirt_str_count--; } memset(g_dirt_slen_cache, 0, sizeof(g_dirt_slen_cache)); }\nstatic bool dirt_arena_reset_bool(uint64_t mark) { dirt_arena_reset(mark); return true; }\nstatic const char* dirt_i64_to_str(int64_t v) { char* r = dirt_str_alloc(32); snprintf(r, 32, \"%lld\", (long long)v); return r; }\nstatic uint8_t dirt_bytes_byte_at(DirtBytes* b, uint64_t i) { return (b && i < b->len) ? b->data[i] : 0; }\nstatic const char* dirt_bytes_to_utf8(DirtBytes* b) { if (!b) return \"\"; for (uint64_t i = 0; i < b->len; i++) { if (b->data[i] == 0) return NULL; } char* s = dirt_str_alloc((size_t)b->len + 1); if (b->len) memcpy(s, b->data, (size_t)b->len); s[b->len] = '\\0'; if (!dirt_str_is_valid_utf8(s)) return NULL; return s; }\nstatic const char* dirt_str_trim(const char* s) { if (!s) return \"\"; size_t l = (size_t)dirt_str_len(s); size_t a = 0; while (a < l && (s[a] == ' ' || s[a] == '\\t' || s[a] == '\\n' || s[a] == '\\r')) a++; size_t b = l; while (b > a && (s[b-1] == ' ' || s[b-1] == '\\t' || s[b-1] == '\\n' || s[b-1] == '\\r')) b--; char* r = dirt_str_alloc(b - a + 1); if (b > a) memcpy(r, s + a, b - a); r[b - a] = '\\0'; return r; }\nstatic const char* dirt_str_replace(const char* s, const char* old_s, const char* new_s) { if (!s || !old_s || !old_s[0]) return s ? s : \"\"; if (!new_s) new_s = \"\"; size_t ol = strlen(old_s), nl = strlen(new_s); DirtStrBuf* buf = dirt_strbuf_new(); const char* cur = s; while (*cur) { const char* hit = strstr(cur, old_s); if (!hit) { dirt_strbuf_push(buf, cur); break; } if (hit > cur) { size_t n = (size_t)(hit - cur); char* tmp = (char*)malloc(n + 1); memcpy(tmp, cur, n); tmp[n] = '\\0'; dirt_strbuf_push(buf, tmp); free(tmp); } if (nl) dirt_strbuf_push(buf, new_s); cur = hit + ol; } const char* out = dirt_strbuf_finish(buf); dirt_rc_release(buf); return out; }\nstatic DirtArray* dirt_str_split(const char* s, const char* delim) { DirtArray* a = dirt_array_new(); if (!s) return a; if (!delim || !delim[0]) return dirt_array_push(a, (uint64_t)(uintptr_t)s); size_t dl = strlen(delim); const char* cur = s; while (1) { const char* hit = strstr(cur, delim); if (!hit) { char* part = dirt_str_alloc(strlen(cur) + 1); strcpy(part, cur); a = dirt_array_push(a, (uint64_t)(uintptr_t)part); break; } size_t n = (size_t)(hit - cur); char* part = dirt_str_alloc(n + 1); if (n) memcpy(part, cur, n); part[n] = '\\0'; a = dirt_array_push(a, (uint64_t)(uintptr_t)part); cur = hit + dl; } return a; }\nstatic bool dirt_str_parse_u64(const char* s, uint64_t* out) { if (!s || !s[0]) return false; uint64_t v = 0; for (size_t i = 0; s[i]; i++) { if (s[i] < '0' || s[i] > '9') return false; uint64_t d = (uint64_t)(s[i] - '0'); if (v > (UINT64_MAX - d) / 10ULL) return false; v = v * 10ULL + d; } *out = v; return true; }\nstatic const char* dirt_json_find_val(const char* j, const char* key) { if (!j || !key) return NULL; char pat[256]; snprintf(pat, sizeof(pat), \"\\\"%s\\\"\", key); const char* p = strstr(j, pat); if (!p) return NULL; p += strlen(pat); while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; if (*p != ':') return NULL; p++; while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; return p; }\nstatic bool dirt_json_is_obj(const char* j) { if (!j) return false; while (*j == ' ' || *j == '\\t' || *j == '\\n' || *j == '\\r') j++; if (*j != '{') return false; size_t n = strlen(j); while (n > 0 && (j[n-1] == ' ' || j[n-1] == '\\t' || j[n-1] == '\\n' || j[n-1] == '\\r')) n--; return n >= 2 && j[n-1] == '}'; }\nstatic const char* dirt_json_get_str(const char* j, const char* key) { const char* p = dirt_json_find_val(j, key); if (!p || *p != '\"') return NULL; p++; DirtStrBuf* b = dirt_strbuf_new(); while (*p && *p != '\"') { if (*p == '\\\\' && p[1]) { p++; char ch[2] = { *p == 'n' ? '\\n' : (*p == 't' ? '\\t' : (*p == 'r' ? '\\r' : *p)), '\\0' }; dirt_strbuf_push(b, ch); p++; } else { char ch[2] = { *p++, '\\0' }; dirt_strbuf_push(b, ch); } } if (*p != '\"') { dirt_rc_release(b); return NULL; } const char* out = dirt_strbuf_finish(b); dirt_rc_release(b); return out; }\nstatic bool dirt_json_get_u64(const char* j, const char* key, uint64_t* out) { const char* p = dirt_json_find_val(j, key); if (!p || *p < '0' || *p > '9') return false; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } *out = v; return true; }\nstatic bool dirt_json_get_i64(const char* j, const char* key, int64_t* out) { const char* p = dirt_json_find_val(j, key); if (!p) return false; bool neg = false; if (*p == '-') { neg = true; p++; } if (*p < '0' || *p > '9') return false; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } *out = neg ? -(int64_t)v : (int64_t)v; return true; }\nstatic bool dirt_json_get_bool(const char* j, const char* key, bool* out) { const char* p = dirt_json_find_val(j, key); if (!p) return false; if (strncmp(p, \"true\", 4) == 0 && (p[4] == ',' || p[4] == '}' || p[4] == ' ' || p[4] == '\\t' || p[4] == '\\n' || p[4] == '\\r' || p[4] == '\\0')) { *out = true; return true; } if (strncmp(p, \"false\", 5) == 0 && (p[5] == ',' || p[5] == '}' || p[5] == ' ' || p[5] == '\\t' || p[5] == '\\n' || p[5] == '\\r' || p[5] == '\\0')) { *out = false; return true; } return false; }\nstatic const char* dirt_json_kv_str(const char* k, const char* v) { const char* ek = dirt_str_json_escape(k); const char* ev = dirt_str_json_escape(v); size_t sz = strlen(ek) + strlen(ev) + 8; char* r = dirt_str_alloc(sz); snprintf(r, sz, \"\\\"%s\\\":\\\"%s\\\"\", ek, ev); return r; }\nstatic const char* dirt_json_kv_u64(const char* k, uint64_t v) { const char* ek = dirt_str_json_escape(k); size_t sz = strlen(ek) + 32; char* r = dirt_str_alloc(sz); snprintf(r, sz, \"\\\"%s\\\":%llu\", ek, (unsigned long long)v); return r; }\n";
     let +p12 = "static bool dirt_str_contains(const char* s, const char* sub) { return s && sub && strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && strncmp(s, pre, strlen(pre)) == 0; }\nstatic const char* dirt_str_json_escape(const char* s) { if (!s) return \"\"; size_t l = strlen(s); char* r = dirt_str_alloc(l * 2 + 2); size_t j = 0; for (size_t i = 0; i < l; i++) { unsigned char c = (unsigned char)s[i]; if (c == '\"') { r[j++] = '\\\\'; r[j++] = '\"'; } else if (c == '\\\\') { r[j++] = '\\\\'; r[j++] = '\\\\'; } else if (c == '\\n') { r[j++] = '\\\\'; r[j++] = 'n'; } else if (c == '\\r') { r[j++] = '\\\\'; r[j++] = 'r'; } else if (c == '\\t') { r[j++] = '\\\\'; r[j++] = 't'; } else if (c >= 32) { r[j++] = (char)c; } } r[j] = '\\0'; return r; }\ntypedef struct { uint32_t prev; const char* def; uint32_t line; const char* ctx; } DirtTraceEntry;\nstatic DirtTraceEntry g_dirt_trace_ring[256];\nstatic uint32_t g_dirt_trace_next = 1;\nstatic uint32_t dirt_trace_push(uint32_t prev, const char* def, uint32_t line, const char* ctx) { uint32_t id = g_dirt_trace_next++; if (id == 0) id = g_dirt_trace_next++; uint32_t slot = id & 255U; g_dirt_trace_ring[slot].prev = prev; g_dirt_trace_ring[slot].def = def ? def : \"\"; g_dirt_trace_ring[slot].line = line; g_dirt_trace_ring[slot].ctx = ctx ? ctx : \"\"; return id; }\nstatic const char* dirt_trace_format(uint32_t id) { char* out = dirt_str_alloc(2048); out[0] = '\\0'; uint32_t cur = id; for (int step = 0; step < 32 && cur != 0; step++) { DirtTraceEntry* e = &g_dirt_trace_ring[cur & 255U]; char lb[256]; if (e->ctx && e->ctx[0]) snprintf(lb, sizeof(lb), \"%s@%s:%u(%s)\", step > 0 ? \" <- \" : \"\", e->def, e->line, e->ctx); else snprintf(lb, sizeof(lb), \"%s@%s:%u\", step > 0 ? \" <- \" : \"\", e->def, e->line); if (strlen(out) + strlen(lb) + 1 < 2048) strcat(out, lb); cur = e->prev; } return out; }\nstatic int g_dirt_argc = 0;\nstatic char** g_dirt_argv = NULL;\nstatic uint64_t dirt_host_arg_count(void) { return (uint64_t)g_dirt_argc; }\nstatic const char* dirt_host_arg(uint64_t idx) { return (idx < (uint64_t)g_dirt_argc && g_dirt_argv) ? g_dirt_argv[idx] : \"\"; }\nstatic bool dirt_host_println(const char* s) { printf(\"%s\\n\", s ? s : \"\"); fflush(stdout); return true; }\nstatic const char* dirt_host_read_line(void) { size_t cap = 4096, len = 0; char* buf = (char*)malloc(cap); if (!buf) abort(); int c = 0; while ((c = fgetc(stdin)) != EOF) { if (c == '\\n') break; if (len + 2 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); if (!buf) abort(); } buf[len++] = (char)c; } if (c == EOF && len == 0) { free(buf); return \"__EOF__\"; } while (len > 0 && buf[len - 1] == '\\r') len--; buf[len] = '\\0'; char* r = dirt_str_alloc(len + 1); memcpy(r, buf, len + 1); free(buf); return r; }\n";
     let +p13 = "static FILE* g_dirt_replay_fp = NULL;\nstatic bool g_dirt_replay_init = false;\nstatic const char* dirt_flight_replay_next(const char* op) { const char* rp = getenv(\"DIRT_REPLAY_PATH\"); if (!rp || !rp[0]) return NULL; if (!g_dirt_replay_init) { g_dirt_replay_init = true; g_dirt_replay_fp = fopen(rp, \"rb\"); } if (!g_dirt_replay_fp) return NULL; char line[4096]; if (!fgets(line, sizeof(line), g_dirt_replay_fp)) return NULL; size_t ll = strlen(line); while (ll > 0 && (line[ll-1] == '\\n' || line[ll-1] == '\\r')) line[--ll] = '\\0'; size_t ol = strlen(op); if (strncmp(line, op, ol) != 0 || line[ol] != '\\t') return NULL; char* v = dirt_str_alloc(ll - ol + 1); memcpy(v, line + ol + 1, ll - ol); v[ll - ol] = '\\0'; return v; }\nstatic void dirt_flight_record(const char* op, const char* val) { const char* wp = getenv(\"DIRT_RECORD_PATH\"); if (!wp || !wp[0]) return; FILE* f = fopen(wp, \"ab\"); if (!f) return; const char* v = val ? val : \"\"; fprintf(f, \"%s\\t\", op); for (size_t i = 0; v[i]; i++) { char c = v[i]; if (c == '\\n' || c == '\\r') fputc(' ', f); else fputc(c, f); } fputc('\\n', f); fclose(f); }\nstatic uint64_t dirt_host_clock_now(void) { const char* rep = dirt_flight_replay_next(\"clock_now\"); if (rep) return (uint64_t)strtoull(rep, NULL, 10); struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL); char buf[32]; snprintf(buf, sizeof(buf), \"%llu\", (unsigned long long)ms); dirt_flight_record(\"clock_now\", buf); return ms; }\nstatic const char* dirt_host_env_get(const char* key) { if (!key) return \"\"; const char* rep = dirt_flight_replay_next(\"env_get\"); if (rep) return rep; const char* v = getenv(key); const char* out = v ? v : \"\"; bool is_sec = strstr(key, \"SECRET\") || strstr(key, \"TOKEN\") || strstr(key, \"KEY\") || strstr(key, \"PASS\"); dirt_flight_record(\"env_get\", is_sec ? \"<REDACTED>\" : out); return out; }\nstatic const char* dirt_host_fs_read(const char* path) { const char* rep = dirt_flight_replay_next(\"fs_read\"); if (rep) return rep; FILE* f = fopen(path, \"rb\"); if (!f) { dirt_flight_record(\"fs_read\", \"\"); return \"\"; } fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); char* buf = dirt_str_alloc((size_t)(sz > 0 ? sz : 0) + 1); if (sz > 0) { size_t _rd = fread(buf, 1, (size_t)sz, f); (void)_rd; } buf[sz > 0 ? sz : 0] = '\\0'; fclose(f); dirt_flight_record(\"fs_read\", buf); return buf; }\n";
     let +p14 = "static bool dirt_host_fs_write(const char* path, const char* content) { FILE* f = fopen(path, \"wb\"); if (!f) return false; size_t len = strlen(content); bool ok = fwrite(content, 1, len, f) == len; fclose(f); return ok; }\nstatic int64_t dirt_host_compile_c(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O3\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-lpthread\", \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_c_fast(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"-O0\", \"-Wno-parentheses-equality\", \"-Wl,--build-id=none\", c_path, \"-lpthread\", \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\nstatic int64_t dirt_host_compile_wasm(const char* c_path, const char* out_path) { if (!c_path || !out_path) return 1; pid_t pid = fork(); if (pid < 0) return 1; if (pid == 0) { execlp(\"clang\", \"clang\", \"--target=wasm32\", \"-O3\", \"-Wno-parentheses-equality\", \"-nostdlib\", \"-Wl,--no-entry\", \"-Wl,--export-all\", c_path, \"-o\", out_path, (char*)NULL); _exit(127); } int status = 0; if (waitpid(pid, &status, 0) < 0) return 1; return WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : 1; }\n";
@@ -6476,8 +6497,10 @@ fn std_prelude_for(+src: String) -> String {
     let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> I64; fn compile_c_fast(c_path: String, out_path: String) -> I64; fn compile_wasm(c_path: String, out_path: String) -> I64; fn run_z3(smt_path: String) -> String; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> String; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> String; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> String; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> I64; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> I64; }";
     let +a21 = prelude_entry(src, a20, "RealQueue", "Queue", e_queue);
     let +a22 = prelude_entry(src, a21, "MemQueue", "Queue", e_queue);
+    let +e_arena = "effect Arena { fn mark() -> U64; fn reset(mark: U64) -> Bool; }";
     let +a23 = prelude_entry(src, a22, "RealArchive", "Archive", e_archive);
-    prelude_entry(src, a23, "RealProcess", "Process", e_proc)
+    let +a24 = prelude_entry(src, a23, "RealProcess", "Process", e_proc);
+    prelude_entry(src, a24, "RealArena", "Arena", e_arena)
 }
 
 fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
@@ -10640,6 +10663,15 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     } else {
                         ExprRes { pos: ar.pos.wrap_add(1), stmts: ar.stmts, expr: f"ref_new__${txt}(${ar.expr})", ty: f"Option<${txt}>", counter: ar.counter, err: "" }
                     }
+                } else if vname == "from_json" && syms.struct_fields.contains("$has_from_json:".concat(txt)) {
+                    let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+                    if ar.err != "" {
+                        ar
+                    } else if types_compat("String", ar.ty) == false {
+                        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"'${txt}::from_json' expects 'String', got '${ar.ty}'", "") }
+                    } else {
+                        ExprRes { pos: ar.pos.wrap_add(1), stmts: ar.stmts, expr: f"from_json__${txt}(${ar.expr})", ty: f"Option<${txt}>", counter: ar.counter, err: "" }
+                    }
                 } else if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
                     let +ev = "_ev".concat(counter.to_str());
                     let +fr = emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(4), syms, vtypes, counter.wrap_add(1), "", "", "", f"${ev}.data.${vname}");
@@ -12161,6 +12193,8 @@ fn emit_struct_to_json_fields_loop(rem: U64, +flds: Array<String>, idx: U64, +vv
             f"  dirt_strbuf_push(${bvar}, (${vvar}.${fnm}) ? \"true\" : \"false\");\n"
         } else if fty == "F64" {
             f"  dirt_strbuf_push(${bvar}, dirt_f64_to_str(${vvar}.${fnm}));\n"
+        } else if fty == "I64" {
+            f"  dirt_strbuf_push(${bvar}, dirt_i64_to_str((int64_t)(${vvar}.${fnm})));\n"
         } else {
             f"  dirt_strbuf_push(${bvar}, dirt_u64_to_str((uint64_t)(${vvar}.${fnm})));\n"
         };
@@ -14846,6 +14880,21 @@ static uint64_t dirt_memhttp_request_stream(const char* method, const char* url,
 "#
 }
 
+fn struct_fields_json_decodable(rem: U64, +flds: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= flds.len() {
+        idx > 0
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
+        if fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" {
+            struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
 fn test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
     if only == "" {
         ""
@@ -14859,6 +14908,27 @@ fn test_slice_src(+db: String, +branch: String, +only: String) -> String needs {
             let +res = Sqlite.exec(db, sql, branch, seeds, "");
             if res == "OK" || res.starts_with("ERROR") { "" } else { res }
         }
+    }
+}
+
+fn emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= flds.len() {
+        acc.finish()
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fnm = ent.slice(0, col);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +stmt = if fty == "String" {
+            f"  { const char* _fv = dirt_json_get_str(s, \"${fnm}\"); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "Bool" {
+            f"  { bool _fv = false; if (!dirt_json_get_bool(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "I64" {
+            f"  { int64_t _fv = 0; if (!dirt_json_get_i64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else {
+            f"  { uint64_t _fv = 0; if (!dirt_json_get_u64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        };
+        emit_struct_from_json_fields_loop(rem.sat_sub(1), flds, idx.wrap_add(1), acc.push(stmt))
     }
 }
 
@@ -15065,11 +15135,63 @@ fn run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io 
     }
 }
 
+fn emit_struct_from_json_fn(+sname: String, +fl_csv: String) -> String {
+    let +flds = fl_csv.split(",");
+    let +body = emit_struct_from_json_fields_loop(flds.len().wrap_add(1), flds, 0, StrBuf::new());
+    f"static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  if (!dirt_json_is_obj(s)) return _o;\n  ${sname} _v = {0};\n${body}  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
+}
+
+fn Yaml.ws_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 32 || c == 9 {
+            Yaml.ws_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
 fn join_names_csv_loop(rem: U64, +names: Array<String>, idx: U64, acc: StrBuf) -> String {
     if rem == 0 || idx >= names.len() {
         acc.push(",").finish()
     } else {
         join_names_csv_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.push(",").push(names.get_str(idx)))
+    }
+}
+
+fn Yaml.strip_comment_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(pos);
+        if esc {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        } else if in_dq {
+            if c == 92 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
+            } else if c == 34 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if in_sq {
+            if c == 39 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if c == 34 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
+        } else if c == 39 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
+        } else if c == 35 && (pos == 0 || s.byte_at(pos.sat_sub(1)) == 32 || s.byte_at(pos.sat_sub(1)) == 9) {
+            pos
+        } else {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
     }
 }
 
@@ -15081,6 +15203,11 @@ fn precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> Strin
         let +res = Sqlite.exec(db, sql, branch, names_csv, "");
         if res == "OK" || res.starts_with("ERROR") { "" } else { res }
     }
+}
+
+fn Yaml.strip_comment(+s: String) -> String {
+    let +cut = Yaml.strip_comment_loop(s.len().wrap_add(1), s, 0, false, false, false);
+    s.slice(0, cut).trim()
 }
 
 fn db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 needs { Sqlite, Io } {
@@ -15095,6 +15222,17 @@ fn db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 nee
         } else {
             0
         }
+    }
+}
+
+fn Yaml.unquote(+s: String) -> String {
+    let +t = s.trim();
+    if t.len() >= 2 && t.byte_at(0) == 34 && t.byte_at(t.len().sat_sub(1)) == 34 {
+        t.slice(1, t.len().sat_sub(1)).replace("\\\"", "\"").replace("\\\\", "\\")
+    } else if t.len() >= 2 && t.byte_at(0) == 39 && t.byte_at(t.len().sat_sub(1)) == 39 {
+        t.slice(1, t.len().sat_sub(1)).replace("''", "'")
+    } else {
+        t
     }
 }
 
@@ -15130,6 +15268,175 @@ fn db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +msg: Stri
             }
         }
     }
+}
+
+fn Yaml.find_colon_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(pos);
+        if esc {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        } else if in_dq {
+            if c == 92 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
+            } else if c == 34 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if in_sq {
+            if c == 39 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if c == 34 {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
+        } else if c == 39 {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
+        } else if c == 58 {
+            let +next_p = pos.wrap_add(1);
+            if next_p >= s.len() || s.byte_at(next_p) == 32 || s.byte_at(next_p) == 9 {
+                pos
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, next_p, in_sq, in_dq, false)
+            }
+        } else {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
+    }
+}
+
+fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= keys.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(".") } else { acc };
+        Yaml.join_path_loop(rem.sat_sub(1), keys, idx.wrap_add(1), a1.push(keys.get_str(idx)))
+    }
+}
+
+fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
+    let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
+    if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+}
+
+fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, cur_len: U64, cur_ind: U64, cur_is_list: Bool) -> U64 {
+    if rem == 0 || cur_len == 0 {
+        cur_len
+    } else {
+        let +top = cur_len.sat_sub(1);
+        let +t_ind = indents.get_u64(top);
+        let +t_list = is_lists.get_u64(top);
+        let +should_pop = if cur_is_list {
+            t_ind > cur_ind || (t_ind == cur_ind && t_list == 1)
+        } else {
+            t_ind >= cur_ind
+        };
+        if should_pop {
+            Yaml.pop_frames_count(rem.sat_sub(1), indents, is_lists, top, cur_ind, cur_is_list)
+        } else {
+            cur_len
+        }
+    }
+}
+
+fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U64>) -> Array<U64> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_u64(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_u64(idx)))
+    }
+}
+
+fn Yaml.take_str(rem: U64, +arr: Array<String>, idx: U64, limit: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_str(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_str(idx)))
+    }
+}
+
+fn Yaml.parse_lines_loop(
+    rem: U64,
+    +lines: Array<String>,
+    idx: U64,
+    +indents: Array<U64>,
+    +is_lists: Array<U64>,
+    +keys: Array<String>,
+    +list_counts: Map<String, U64>,
+    +out: Map<String, String>,
+) -> Map<String, String> {
+    if rem == 0 || idx >= lines.len() {
+        out
+    } else {
+        let +raw = lines.get_str(idx);
+        let +line = if raw.len() > 0 && raw.byte_at(raw.len().sat_sub(1)) == 13 { raw.slice(0, raw.len().sat_sub(1)) } else { raw };
+        let +ws = Yaml.ws_end_loop(line.len().wrap_add(1), line, 0);
+        let +rest = line.slice(ws, line.len());
+        if rest == "" || rest.starts_with("#") || rest == "---" || rest == "..." {
+            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), indents, is_lists, keys, list_counts, out)
+        } else {
+            let +is_item = rest == "-" || rest.starts_with("- ") || rest.starts_with("-\t");
+            let +keep = Yaml.pop_frames_count(indents.len().wrap_add(1), indents, is_lists, indents.len(), ws, is_item);
+            let +ind0 = Yaml.take_u64(keep.wrap_add(1), indents, 0, keep, Array::new());
+            let +isl0 = Yaml.take_u64(keep.wrap_add(1), is_lists, 0, keep, Array::new());
+            let +k0 = Yaml.take_str(keep.wrap_add(1), keys, 0, keep, empty_strs());
+            if is_item {
+                let +ppref = Yaml.full_key(k0, "");
+                let +li = if list_counts.contains(ppref) { list_counts.get_u64(ppref) } else { 0 };
+                let +lc2 = list_counts.insert(ppref, li.wrap_add(1));
+                let +ind1 = ind0.push(ws);
+                let +isl1 = isl0.push(1);
+                let +k1 = k0.push(li.to_str());
+                let +after = if rest.len() > 2 { rest.slice(2, rest.len()).trim() } else { "" };
+                if after == "" || after.starts_with("#") {
+                    Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out)
+                } else {
+                    let +col = Yaml.find_colon_loop(after.len().wrap_add(1), after, 0, false, false, false);
+                    if col < after.len() {
+                        let +fk = Yaml.unquote(after.slice(0, col));
+                        let +fv = Yaml.unquote(Yaml.strip_comment(after.slice(col.wrap_add(1), after.len())));
+                        if fv == "" {
+                            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1.push(ws.wrap_add(2)), isl1.push(0), k1.push(fk), lc2, out)
+                        } else {
+                            let +out2 = out.insert(Yaml.full_key(k1, fk), fv);
+                            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out2)
+                        }
+                    } else {
+                        let +sv = Yaml.unquote(Yaml.strip_comment(after));
+                        let +out2 = out.insert(Yaml.full_key(k1, ""), sv);
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out2)
+                    }
+                }
+            } else {
+                let +col = Yaml.find_colon_loop(rest.len().wrap_add(1), rest, 0, false, false, false);
+                if col < rest.len() {
+                    let +fk = Yaml.unquote(rest.slice(0, col));
+                    let +fv = Yaml.unquote(Yaml.strip_comment(rest.slice(col.wrap_add(1), rest.len())));
+                    if fv == "" {
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0.push(ws), isl0.push(0), k0.push(fk), list_counts, out)
+                    } else {
+                        let +out2 = out.insert(Yaml.full_key(k0, fk), fv);
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0, isl0, k0, list_counts, out2)
+                    }
+                } else {
+                    Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0, isl0, k0, list_counts, out)
+                }
+            }
+        }
+    }
+}
+
+fn Yaml.parse_flat(+src: String) -> Map<String, String> {
+    let +lines = src.split("\n");
+    Yaml.parse_lines_loop(lines.len().wrap_add(1), lines, 0, Array::new(), Array::new(), empty_strs(), empty_u64_map(), empty_str_map())
+}
+
+fn Yaml.get(+src: String, +key: String) -> String {
+    let +m = Yaml.parse_flat(src);
+    if m.contains(key) { m.get_str(key) } else { "" }
 }
 
 law digit_not_ws(b: U64) -> {
@@ -16769,5 +17076,62 @@ host_test selftest_fast_precheck_slice() {
             .wrap_add(assert_eq(r_pat, 0, "db_patch_cli with precheck succeeds"))
             .wrap_add(assert(sl.contains("fn ok_fn(") && sl.contains("fn bad_fn(") == false, "precheck slices only affected def"))
     } } } }
+}
+
+host_test selftest_from_json_yaml_and_arena() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct JobPayload { name: String, count: U64, delta: I64, active: Bool }
+fn main() -> String {
+    provide { RealArena } {
+        let +neg42 = 0.to_i64().wrap_sub(42.to_i64());
+        let +p = JobPayload { name: "plow-ci", count: 99, delta: neg42, active: true };
+        let +j = p.to_json();
+        let +ok_rt = match JobPayload::from_json(j) {
+            Option::Some(v) => f"${v.name}|${v.count.to_str()}|${v.active.to_str()}|${(v.delta == neg42).to_str()}",
+            Option::None => "ERR_RT"
+        };
+        let +bad1 = match JobPayload::from_json("not json") {
+            Option::Some(_) => "BAD1_SOME",
+            Option::None => "NONE1"
+        };
+        let +bad2 = match JobPayload::from_json("{\"name\":\"x\",\"count\":1}") {
+            Option::Some(_) => "BAD2_SOME",
+            Option::None => "NONE2"
+        };
+        let +bad3 = match JobPayload::from_json("{\"name\":\"x\",\"count\":\"oops\",\"delta\":1,\"active\":true}") {
+            Option::Some(_) => "BAD3_SOME",
+            Option::None => "NONE3"
+        };
+        let +c0 = MemStats::str_count();
+        let +ok_loops = for acc = 0; i in 0..5000 {
+            let +mk = Arena.mark();
+            let +scratch = f"req_${i.to_str()}_payload_data";
+            let +l = scratch.len();
+            let +res = Arena.reset(mk);
+            if res && l > 0 { acc.wrap_add(1) } else { acc }
+        };
+        let +c1 = MemStats::str_count();
+        f"${ok_rt}|${bad1}|${bad2}|${bad3}|${ok_loops.to_str()}|${(c1 == c0).to_str()}"
+    }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_codec_arena.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_codec_arena.c", "/tmp/dt_codec_arena.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_codec_arena.bin", "", "", "", "", "") } else { cr.err };
+        let +wf = "# GitHub Actions CI\nname: CI\n\non:\n  push:\n    branches:\n      - main\n      - release\n\njobs:\n  build:\n    runs-on: ubuntu-latest # runner\n    env:\n      RUST_LOG: \"info\"\n      MODE: 'strict'\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n      - name: Build and test\n        run: cargo test --all\n";
+        assert_eq(cr.err, "", "from_json and arena program compiles")
+            .wrap_add(assert(out.contains("plow-ci|99|1|1|NONE1|NONE2|NONE3|5000|1"), f"from_json+arena output: ${out}"))
+            .wrap_add(assert_eq(Yaml.get(wf, "name"), "CI", "yaml top-level scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.0"), "main", "yaml list item 0"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.1"), "release", "yaml list item 1"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.runs-on"), "ubuntu-latest", "yaml inline comment stripped"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.RUST_LOG"), "info", "yaml double-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.MODE"), "strict", "yaml single-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.name"), "Checkout", "yaml step 0 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.uses"), "actions/checkout@v4", "yaml step 0 uses"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.name"), "Build and test", "yaml step 1 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
+    } }
 }
 
