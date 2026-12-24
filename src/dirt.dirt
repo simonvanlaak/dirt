@@ -204,6 +204,12 @@ struct TsParamsRes {
     names: String,
 }
 
+struct DirectMain {
+    ok: Bool,
+    code: U64,
+    msg: String,
+}
+
 layer SelftestArgs : Args {
     fn arg_count() -> U64 { 3 }
     fn arg(idx: U64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
@@ -6771,9 +6777,23 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 db_merge_entry(av.get_str(2), av.get_str(3), do_push, cli_has_flag(av, "--keep"))
             }
         } else if cmd == "build" {
-            if argc < 5 { let _p = Io.println("usage: dirt build <db> <branch> <out.bin>"); 1 } else { db_build(av.get_str(2), av.get_str(3), av.get_str(4)) }
+            if argc < 5 {
+                let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct]");
+                1
+            } else if cli_has_flag(av, "--direct") {
+                build_direct_elf(db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
+            } else {
+                db_build(av.get_str(2), av.get_str(3), av.get_str(4))
+            }
         } else if cmd == "build-wasm" {
-            if argc < 5 { let _p = Io.println("usage: dirt build-wasm <db> <branch> <out.wasm>"); 1 } else { db_build_wasm(av.get_str(2), av.get_str(3), av.get_str(4)) }
+            if argc < 5 {
+                let _p = Io.println("usage: dirt build-wasm [db] [branch] <out.wasm> [--direct]");
+                1
+            } else if cli_has_flag(av, "--direct") {
+                build_direct_wasm(db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
+            } else {
+                db_build_wasm(av.get_str(2), av.get_str(3), av.get_str(4))
+            }
         } else if cmd == "pkg" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt pkg audit <bundle> | dirt pkg install <db> <branch> <bundle>");
@@ -12364,6 +12384,162 @@ static bool dirt_host_regex_match(const char* pat, const char* text) {
 "#
 }
 
+fn hex_byte(v: U64) -> String {
+    let +digs = "0123456789abcdef";
+    let +hi = v.shr(4).bit_and(15);
+    let +lo = v.bit_and(15);
+    digs.slice(hi, hi.wrap_add(1)).concat(digs.slice(lo, lo.wrap_add(1)))
+}
+
+fn hex_u16_le(v: U64) -> String {
+    hex_byte(v.bit_and(255)).concat(hex_byte(v.shr(8).bit_and(255)))
+}
+
+fn hex_u32_le(v: U64) -> String {
+    hex_u16_le(v.bit_and(65535)).concat(hex_u16_le(v.shr(16).bit_and(65535)))
+}
+
+fn hex_u64_le(v: U64) -> String {
+    hex_u32_le(v.bit_and(4294967295)).concat(hex_u32_le(v.shr(32).bit_and(4294967295)))
+}
+
+fn str_to_hex_loop(rem: U64, +s: String, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc.finish()
+    } else {
+        str_to_hex_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.push(hex_byte(s.byte_at(idx))))
+    }
+}
+
+fn emit_elf64_x86_64_hex(exit_code: U64, +msg: String) -> String {
+    let +msg_hex = str_to_hex_loop(msg.len().wrap_add(1), msg, 0, StrBuf::new());
+    let +exit_code_asm = "48c7c03c00000048c7c7".concat(hex_u32_le(exit_code)).concat("0f05");
+    let +code_hex = if msg.len() > 0 {
+        let +write_asm = "48c7c00100000048c7c701000000488d351900000048c7c2".concat(hex_u32_le(msg.len())).concat("0f05");
+        write_asm.concat(exit_code_asm).concat(msg_hex)
+    } else {
+        exit_code_asm
+    };
+    let +code_bytes = code_hex.len().wrap_div(2);
+    let +total = code_bytes.wrap_add(120);
+    let +ehdr = "7f454c4602010100000000000000000002003e0001000000"
+        .concat(hex_u64_le(4194424))
+        .concat(hex_u64_le(64))
+        .concat(hex_u64_le(0))
+        .concat("00000000400038000100000000000000");
+    let +phdr = hex_u32_le(1)
+        .concat(hex_u32_le(5))
+        .concat(hex_u64_le(0))
+        .concat(hex_u64_le(4194304))
+        .concat(hex_u64_le(4194304))
+        .concat(hex_u64_le(total))
+        .concat(hex_u64_le(total))
+        .concat(hex_u64_le(4096));
+    ehdr.concat(phdr).concat(code_hex)
+}
+
+fn sleb128_i32_loop(rem: U64, v: U64, acc: StrBuf) -> String {
+    if rem == 0 {
+        acc.finish()
+    } else {
+        let +b = v.bit_and(127);
+        let +nv = v.shr(7);
+        if nv == 0 && b < 64 {
+            acc.push(hex_byte(b)).finish()
+        } else {
+            sleb128_i32_loop(rem.sat_sub(1), nv, acc.push(hex_byte(b.bit_or(128))))
+        }
+    }
+}
+
+fn emit_wasm32_hex(ret_val: U64) -> String {
+    let +imm = sleb128_i32_loop(10, ret_val, StrBuf::new());
+    let +body = "0041".concat(imm).concat("0b");
+    let +body_len = body.len().wrap_div(2);
+    let +code_sec_len = body_len.wrap_add(2);
+    "0061736d01000000"
+        .concat("0105016000017f")
+        .concat("03020100")
+        .concat("070801046d61696e0000")
+        .concat("0a").concat(hex_byte(code_sec_len)).concat("01").concat(hex_byte(body_len)).concat(body)
+}
+
+fn write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
+    let +hf = out_path.concat(".hex");
+    if Fs.write_file(hf, hex) == false {
+        false
+    } else {
+        let +rc = Process.run_bin_out("sh", "-c", f"xxd -r -p '${hf}' '${out_path}' 2>/dev/null || python3 -c \"open('${out_path}','wb').write(bytes.fromhex(open('${hf}').read().strip()))\"", "", "", "");
+        let _rm = Process.run_bin_out("rm", "-f", hf, "", "", "");
+        let _ch = if make_exec && rc.starts_with("0\n") { Process.run_bin_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
+        rc.starts_with("0\n")
+    }
+}
+
+fn direct_extract_main_u64(+src: String) -> DirectMain {
+    let +ts = lex_source(src);
+    let +mp = find_sub_loop(src.len().wrap_add(1), src, "fn main()", 0);
+    if ts.err != "" || mp >= src.len() {
+        DirectMain { ok: false, code: 0, msg: "" }
+    } else {
+        let +tail = src.slice(mp, src.len());
+        let +lb = find_sub_loop(tail.len().wrap_add(1), tail, "{", 0);
+        let +rb = find_sub_loop(tail.len().sat_sub(lb).wrap_add(1), tail, "}", lb);
+        if lb >= tail.len() || rb <= lb {
+            DirectMain { ok: false, code: 0, msg: "" }
+        } else {
+            let +inner = tail.slice(lb.wrap_add(1), rb).trim();
+            if is_uint_str(inner) {
+                DirectMain { ok: true, code: str_to_u64(inner), msg: "" }
+            } else if inner.len() >= 2 && inner.byte_at(0) == 34 && inner.byte_at(inner.len().sat_sub(1)) == 34 {
+                DirectMain { ok: true, code: 0, msg: inner.slice(1, inner.len().sat_sub(1)).concat("\n") }
+            } else {
+                DirectMain { ok: false, code: 0, msg: "" }
+            }
+        }
+    }
+}
+
+fn build_direct_elf(+src: String, +out_path: String) -> U64 needs { Fs, Process, Io } {
+    let +cr = compile_dirt_source(src);
+    if cr.err != "" {
+        let _e = Io.println(f"error: ${cr.err}");
+        5
+    } else {
+        let +ex = direct_extract_main_u64(src);
+        if ex.ok == false {
+            let _e = Io.println("error: DirectElfUnsupported (requires simple U64/String main or host clang for full C runtime)");
+            4
+        } else if write_hex_bin(emit_elf64_x86_64_hex(ex.code, ex.msg), out_path, true) {
+            let _p = Io.println(f"compiled_direct_elf: ${out_path} (zero clang)");
+            0
+        } else {
+            let _e = Io.println("error: IoFailed");
+            3
+        }
+    }
+}
+
+fn build_direct_wasm(+src: String, +out_path: String) -> U64 needs { Fs, Process, Io } {
+    let +cr = compile_dirt_source(src);
+    if cr.err != "" {
+        let _e = Io.println(f"error: ${cr.err}");
+        5
+    } else {
+        let +ex = direct_extract_main_u64(src);
+        if ex.ok == false {
+            let _e = Io.println("error: DirectWasmUnsupported");
+            4
+        } else if write_hex_bin(emit_wasm32_hex(ex.code), out_path, false) {
+            let _p = Io.println(f"compiled_direct_wasm: ${out_path} (zero clang)");
+            0
+        } else {
+            let _e = Io.println("error: IoFailed");
+            3
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -13256,5 +13432,22 @@ host_test selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
         assert_eq(cr.err, "", "stdlib ext compiles")
             .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
     } }
+}
+
+host_test selftest_direct_elf_and_wasm_no_clang() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +r1 = build_direct_elf("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.elf");
+        let +e1 = Process.run_bin_out("/tmp/dt_direct_42.elf", "", "", "", "", "");
+        let +r2 = build_direct_elf("fn main() -> String { \"hello_elf\" }\n", "/tmp/dt_direct_str.elf");
+        let +e2 = Process.run_bin_out("/tmp/dt_direct_str.elf", "", "", "", "", "");
+        let +r3 = build_direct_wasm("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.wasm");
+        let +wh = emit_wasm32_hex(42);
+        assert_eq(r1, 0, "direct elf u64 builds with zero clang")
+            .wrap_add(assert_eq(e1.trim(), "42", "direct elf exits with 42"))
+            .wrap_add(assert_eq(r2, 0, "direct elf string builds with zero clang"))
+            .wrap_add(assert(e2.contains("hello_elf"), f"direct elf prints hello_elf: ${e2}"))
+            .wrap_add(assert_eq(r3, 0, "direct wasm32 builds with zero clang"))
+            .wrap_add(assert(wh.starts_with("0061736d01000000"), "valid wasm32 magic+version"))
+    } } }
 }
 
