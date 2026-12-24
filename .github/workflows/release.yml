@@ -1,0 +1,36 @@
+name: Release Prebuilt Dirt Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build prerequisites (bootstrap only)
+        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libpq-dev z3
+      - name: Bootstrap 3-stage bit-identical Dirt binary
+        run: |
+          make bootstrap
+          make verify-fixpoint
+          mkdir -p dist
+          cp bin/dirt dist/dirt-linux-x86_64
+          sha256sum dist/dirt-linux-x86_64 > dist/dirt-linux-x86_64.sha256
+      - name: Smoke test clang-free direct ELF & WASM32 emission
+        run: |
+          ./dist/dirt-linux-x86_64 guide --verify
+          ./dist/dirt-linux-x86_64 skill | head -n 5
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/dirt-linux-x86_64
+            dist/dirt-linux-x86_64.sha256
