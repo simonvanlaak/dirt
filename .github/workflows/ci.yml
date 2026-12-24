@@ -101,6 +101,14 @@ jobs:
       - name: Enforce language-level structural & dependency budgets (Axiom 5)
         run: ./bin/dirt check src/ --budgets
 
+      - name: Auto-hydrate dirt.db and pull warm proof cache
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./bin/dirt status
+          ./bin/dirt cache pull || true
+          ./bin/dirt check
+
       - name: Run every host_test (compiler selftests + integration suite)
         run: PATH="$PWD/bin:$PATH" DIRT_BRANCH_BIN="$PWD/bin/dirt" ./bin/dirt test src/
 
@@ -119,6 +127,17 @@ jobs:
             ./bin/dirt check /tmp/ci_bags_verify.db check-bags
             rm -f /tmp/ci_bags_verify.db*
           fi
+
+      - name: Export verified proof cache artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: ./bin/dirt cache export /tmp/dirt-cache.tsv.gz
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: dirt-proof-cache
+          path: /tmp/dirt-cache.tsv.gz
+          retention-days: 1
 
       - name: Package verified Linux release artifact
         if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
@@ -185,3 +204,25 @@ jobs:
       - name: Clean up temporary release/v* trigger tag
         if: startsWith(github.ref, 'refs/tags/release/v')
         run: git push origin ":${{ github.ref }}" || true
+
+  publish-cache:
+    needs: [gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dirt-proof-cache
+          path: /tmp
+      - name: Update rolling dirt-cache GitHub Release (works for public & private repos)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view dirt-cache >/dev/null 2>&1 || \
+            gh release create dirt-cache --prerelease --title "Dirt Proof Cache" \
+              --notes "Rolling proof & action cache (auto-updated by CI on main)" \
+              /tmp/dirt-cache.tsv.gz
+          gh release upload dirt-cache /tmp/dirt-cache.tsv.gz --clobber
