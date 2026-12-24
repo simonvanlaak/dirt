@@ -509,6 +509,30 @@ host_test Rt.Test.selftest_hard_compiler_gates() {
     } } } }
 }
 
+host_test Rt.Test.selftest_merge_gate_order_and_all_mutants() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_gate_order_mut.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "uncov_shift");
+        let _t1 = Db.Store.db_tee_src_core(db, "uncov_shift", "Api.uncov", "@public fn Api.uncov(x: U64) -> U64 { x.wrap_add(1) }", "uncov public");
+        let +rc_m1 = Db.Merge.merge_once(db, "uncov_shift", false, false);
+        let +pr_cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM proposals", "", "", "");
+        let +rc_g = Db.Merge.check_gates_preflight(db, "uncov_shift", false);
+        let _b2 = Db.Vcs.db_branch_create(db, "two_weak");
+        let _t2 = Db.Store.db_tee_src_core(db, "two_weak", "weak_a", "fn weak_a(x: U64) -> U64 { x.wrap_add(1) }", "wa");
+        let _t3 = Db.Store.db_tee_src_core(db, "two_weak", "weak_b", "fn weak_b(x: U64) -> U64 { x.wrap_add(2) }", "wb");
+        let _t4 = Db.Store.db_tee_src_core(db, "two_weak", "law_ab", "law law_ab(x: U64) -> { weak_a(x) == weak_a(x) && weak_b(x) == weak_b(x) }", "taut");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +mut_out = Core.Proc.run_out(dirt, "merge", db, "two_weak", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(rc_m1 == 6 && pr_cnt == "0", f"failing merge gate runs before contract_gate without opening PR: rc=${rc_m1} prs=${pr_cnt}")
+            .wrap_add(assert(rc_g == 6, f"check --gates catches UncoveredDef/LawRequired before merge: rc=${rc_g}"))
+            .wrap_add(assert(mut_out.starts_with("6\n") && mut_out.contains("weak_a") && mut_out.contains("weak_b"), f"WeakLaw reports all surviving weak fns in one pass: ${mut_out}"))
+    } } } }
+}
+
 host_test Rt.Test.selftest_strbuf_tostr_rejected_and_skill_assert() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +bad = Emit.Build.compile_dirt_source("fn f() -> String { StrBuf::new().push(\"hi\").to_str() }\nfn main() -> U64 { 0 }\n");
