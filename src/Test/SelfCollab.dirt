@@ -1,0 +1,117 @@
+host_test Test.SelfCollab.selftest_why_attr_hash_invariant() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +plain = "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +with_why = "@why(\"avoid underflow on empty slice\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +with_why2 = "@why(\"updated prose note\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +exp_plain = "@export\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +exp_why = "@why(\"c abi symbol\")\n@export\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +h_plain = Core.Hash.content_hash(Db.Canon.canon_decl_norm(plain));
+        let +h_why = Core.Hash.content_hash(Db.Canon.canon_decl_norm(with_why));
+        let +h_why2 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(with_why2));
+        let +ih_plain = Db.Store.iface_hash_of(plain);
+        let +ih_why = Db.Store.iface_hash_of(with_why);
+        let +h_exp = Core.Hash.content_hash(Db.Canon.canon_decl_norm(exp_plain));
+        let +h_exp_why = Core.Hash.content_hash(Db.Canon.canon_decl_norm(exp_why));
+        let +ih_exp = Db.Store.iface_hash_of(exp_plain);
+        let +ih_exp_why = Db.Store.iface_hash_of(exp_why);
+        let +extracted = Db.Canon.extract_why_attr(with_why);
+        let +cr = Emit.Build.compile_dirt_source(f"${with_why}\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\nfn main() -> U64 { Math.inc(41) }\n");
+        let +db = "/tmp/dt_why_attr.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "dev", "Math.inc", with_why, "");
+        let +cat_rc = Db.Query.db_cat_why(db, "dev", "Math.inc");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(h_plain, h_why, "@why ignored by AST hash")
+            .wrap_add(assert_eq(h_why, h_why2, "editing @why keeps AST hash identical"))
+            .wrap_add(assert_eq(ih_plain, ih_why, "@why ignored by iface_hash"))
+            .wrap_add(assert_eq(h_exp, h_exp_why, "stacked @why @export keeps AST hash"))
+            .wrap_add(assert_eq(ih_exp, ih_exp_why, "stacked @why @export keeps iface_hash"))
+            .wrap_add(assert(ih_plain != ih_exp, "@export still changes iface_hash"))
+            .wrap_add(assert_eq(extracted, "avoid underflow on empty slice", "extract_why_attr unescapes string"))
+            .wrap_add(assert_eq(cr.err, "", "@why decl compiles cleanly"))
+            .wrap_add(assert_eq(cat_rc, 0, "db_cat_why succeeds"))
+    }
+}
+
+host_test Test.SelfCollab.selftest_auto_hydrate_clone_and_pull() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = "/tmp/dt_collab_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${base}/bare.git", f"${base}/seed/src", "", "");
+        let _g0 = Core.Proc.run_out("git", "init", "--bare", "-b", "main", f"${base}/bare.git");
+        let _g1 = Core.Proc.run_out("git", "init", "-b", "main", f"${base}/seed", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f"${base}/seed", "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/seed/src/_manifest.txt", "Math.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/seed/src/Math.dirt", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\n");
+        let _w3 = Core.Fs.write_ok(f"${base}/seed/dirt.toml", "[dirt]\nversion = \"1\"\nsrc = \"src/\"\n\n[policy]\ncoverage_policy = \"off\"\nmutate_policy = \"off\"\n\n[remote]\ngit_remote = \"origin\"\ngit_branch = \"main\"\n");
+        let _ga = Core.Proc.run_out("git", "-C", f"${base}/seed", "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", f"${base}/seed", "commit", "-m", "seed repo");
+        let _gr = Core.Proc.run_out("sh", "-c", f"git -C '${base}/seed' remote add origin '${base}/bare.git' && git -C '${base}/seed' push -u origin main", "", "", "");
+        let +cl_rc = Db.Repo.cmd_clone(f"${base}/bare.git", f"${base}/work");
+        let +wdb = f"${base}/work/dirt.db";
+        let +c1_def = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let +c1_pol = Core.Sql.exec(wdb, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
+        let +src_hidden = Core.Proc.run_out("test", "-d", f"${base}/work/src", "", "", "").starts_with("0\n") == false;
+        let _rmdb = Core.Proc.run_out("rm", "-f", wdb, "", "", "");
+        let +ah_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +c2_def = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let _br = Db.Vcs.db_branch_create(wdb, "feat_opt");
+        let _ed = Db.Store.db_tee_src_core(wdb, "feat_opt", "Math.inc", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(2).sat_sub(1) }", "");
+        let +msg = Db.Repo.semantic_commit_msg(wdb, "feat_opt", "main");
+        let _w4 = Core.Fs.write_ok(f"${base}/seed/src/Math.dirt", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n\nfn Math.dec(x: U64) -> U64 { x.sat_sub(1) }\n\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\n");
+        let _ga2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "commit", "-m", "add dec");
+        let _gp2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "push", "origin", "main");
+        let +pull_rc = Db.Repo.cmd_git_pull(wdb);
+        let +pulled_dec = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.dec'", "", "", "");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(cl_rc, 0, "dirt clone succeeds")
+            .wrap_add(assert_eq(c1_def, "Math.inc", "clone hydrated main directly"))
+            .wrap_add(assert_eq(c1_pol, "off", "clone loaded dirt.toml policy"))
+            .wrap_add(assert(src_hidden, "clone hides src/ via sparse-checkout"))
+            .wrap_add(assert_eq(ah_rc, 0, "auto-hydrate succeeds even when src/ is sparse-hidden"))
+            .wrap_add(assert_eq(c2_def, "Math.inc", "auto-hydrate restored main from git HEAD"))
+            .wrap_add(assert(msg.contains("early_cutoff=1, contract_shifted=0"), f"semantic msg: ${msg}"))
+            .wrap_add(assert_eq(pull_rc, 0, "dirt pull succeeds with sparse-hidden src/"))
+            .wrap_add(assert_eq(pulled_dec, "Math.dec", "dirt pull incrementally added Math.dec"))
+    }
+}
+
+host_test Test.SelfCollab.selftest_cache_export_import_and_urls() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db1 = "/tmp/dt_ce1.db";
+        let +db2 = "/tmp/dt_ce2.db";
+        let +gz = "/tmp/dt_ce.tsv.gz";
+        let +tdir = "/tmp/dt_ce_toml/";
+        let _rm = Core.Proc.run_out("rm", "-rf", db1, db2, gz, tdir);
+        let _mk = Core.Proc.run_out("mkdir", "-p", tdir, "", "", "");
+        let _i1 = Db.Store.db_init(db1);
+        let _i2 = Db.Store.db_init(db2);
+        let _v = Core.Sql.exec(db1, "INSERT INTO verdicts(branch, law_name, hash, status) VALUES ('main', 'Math.ok', 'abc123', 'pass')", "", "", "");
+        let _a = Db.Ops.db_cache_put(db1, "ak1", "native", "fp1", "pass", "oh1");
+        let +ex = Db.Repo.cache_export_file(db1, gz);
+        let +im = Db.Repo.cache_import_file(db2, gz, true);
+        let +got_v = Core.Sql.exec(db2, "SELECT hash FROM verdicts WHERE branch = 'main' AND law_name = 'Math.ok' AND status = 'pass'", "", "", "");
+        let +got_a = Db.Ops.db_cache_get(db2, "ak1", "fp1");
+        let +u1 = Db.Repo.normalize_clone_url("simonvanlaak/dirt");
+        let +u2 = Db.Repo.normalize_clone_url("github.com/simonvanlaak/dirt");
+        let +d1 = Db.Repo.clone_dir_from_url("https://github.com/simonvanlaak/dirt.git");
+        let +wtrc = Db.Repo.write_dirt_toml(db1, tdir);
+        let +wt_txt = Core.Fs.read_or(f"${tdir}dirt.toml", "");
+        let +cl_usage = Cli.Ops.cmd_clone(Core.Str.empty_strs().push("dirt").push("clone"), 2);
+        let _cl = Core.Proc.run_out("rm", "-rf", db1, db2, gz, tdir);
+        assert_eq(ex, 0, "cache export ok")
+            .wrap_add(assert_eq(im, 0, "cache import ok"))
+            .wrap_add(assert_eq(got_v, "abc123", "verdict imported"))
+            .wrap_add(assert_eq(got_a, "pass", "action_cache imported"))
+            .wrap_add(assert_eq(u1, "https://github.com/simonvanlaak/dirt.git", "owner/repo normalized"))
+            .wrap_add(assert_eq(u2, "https://github.com/simonvanlaak/dirt.git", "github.com/u/r normalized"))
+            .wrap_add(assert_eq(d1, "dirt", "dir extracted from git url"))
+            .wrap_add(assert_eq(wtrc, 0, "write_dirt_toml ok"))
+            .wrap_add(assert(wt_txt.contains("[dirt]"), "dirt.toml written"))
+            .wrap_add(assert_eq(cl_usage, 1, "cmd_clone usage returns 1"))
+    }
+}
+

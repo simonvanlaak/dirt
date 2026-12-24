@@ -432,29 +432,16 @@ fn Db.Store.db_batch(+db: String, +branch: String, +msg: String, dry: Bool, run_
 }
 
 
-fn Db.Store.extract_contract_sig(+src: String) -> String {
-    let +ts = Lex.lex_source_unexpanded(src);
-    if ts.kinds.len() == 0 {
-        ""
-    } else {
-        let +t0 = ts.texts.get_str(0);
-        if t0 == "fn" || t0 == "extern" {
-            let +bi = Core.Scan.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, false);
-            Core.Text.join_tok_range_loop(bi.wrap_add(1), ts, 0, bi, StrBuf::new())
-        } else {
-            Db.Canon.canon_decl_norm(src)
-        }
-    }
-}
-
 fn Db.Store.iface_hash_of(+src: String) -> String {
-    Core.Hash.content_hash("iface-v1\n".concat(Db.Store.extract_contract_sig(src)))
+    Core.Hash.content_hash("iface-v1\n".concat(Db.Canon.extract_contract_sig(src)))
 }
 
 fn Db.Store.db_record_iface(+db: String, +branch: String, +name: String, +src: String, +impl_h: String) -> String needs { Sqlite } {
     let _ti = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +tr = src.trim();
-    let +ih = if tr.starts_with("fn ") || tr.starts_with("extern ") {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +p0 = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
+    let +kw = if p0 < ts.kinds.len() { ts.texts.get_str(p0) } else { "" };
+    let +ih = if kw == "fn" || kw == "extern" {
         Db.Store.iface_hash_of(src)
     } else {
         Core.Hash.content_hash("iface-v1\n".concat(impl_h))

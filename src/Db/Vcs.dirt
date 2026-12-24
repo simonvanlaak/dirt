@@ -199,6 +199,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
                     let _mk2 = Core.Proc.run_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
                     let _ws = Core.Fs.write_ok(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Core.Docs.dirt_skill_md().concat("\n"));
                     let _wv = Core.Fs.write_ok(f"${tree_dir}/VERSION", Db.Pkg.db_version_get(db).concat("\n"));
+                    let _wt = Core.Fs.write_ok(f"${tree_dir}/dirt.toml", Db.Repo.dirt_toml_text(db));
                     0
                 } else {
                     0
@@ -550,7 +551,7 @@ fn Db.Vcs.ns_export_loop(rem: U64, +db: String, +branch: String, +dir: String, +
 
 fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
-    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END, ord, name", branch, "", "");
+    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END, CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN ord ELSE 0 END, name", branch, "", "");
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         let _e = Io.println(f"error: BranchEmpty (${branch})");
         3
@@ -561,6 +562,14 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 need
         let +n = Db.Vcs.ns_export_loop(nss.len().wrap_add(1), db, branch, d, names, nss, 0, 0);
         let +mf = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
         let _wm = Core.Fs.write_ok(d.concat("_manifest.txt"), mf);
+        let _meta = if branch == "main" {
+            let +root = Db.Repo.repo_root_of(db);
+            let +gh = Db.Repo.git_head_sha(root);
+            let _mh = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('src_hash', ?1)", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d)), "", "");
+            if gh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', ?1)", gh, "", "") } else { "OK" }
+        } else {
+            "OK"
+        };
         let _p = Io.println(f"exported_dir: ${d} (${n.to_str()} namespace files)");
         0
     }

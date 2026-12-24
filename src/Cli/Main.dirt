@@ -158,14 +158,27 @@ fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqli
     let +file_mode = cls == 4 && (a2 == "-" || is_dir_arg || (a2.contains(".dirt") && Cli.Main.cli_looks_like_db(a2) == false));
     if cmd == "promote" && av0.len() == 2 {
         let +fd = Cli.Main.cli_find_db();
-        if fd != "" { av0.push(fd) } else { av0 }
+        if fd != "" && Core.Proc.run_out("test", "-f", fd, "", "", "").starts_with("0\n") { av0.push(fd) } else { av0 }
     } else if cls == 0 || file_mode {
         av0
     } else if cls == 3 {
         let +a3 = if av0.len() >= 4 { av0.get_str(3) } else { "" };
-        if av0.len() >= 3 && Cli.Main.cli_looks_like_db(a3) == false { Cli.Main.cli_insert(av0, 3, Cli.Main.cli_default_db()) } else { av0 }
+        if av0.len() >= 3 && Cli.Main.cli_looks_like_db(a3) == false {
+            let +d = Cli.Main.cli_default_db();
+            let _sy = Db.Repo.ensure_repo_db_synced(d);
+            Cli.Main.cli_insert(av0, 3, d)
+        } else {
+            av0
+        }
     } else {
-        let +av1 = if Cli.Main.cli_looks_like_db(a2) { av0 } else { Cli.Main.cli_insert(av0, 2, Cli.Main.cli_default_db()) };
+        let +db_given = Cli.Main.cli_looks_like_db(a2);
+        let +av1 = if db_given {
+            av0
+        } else {
+            let +d = Cli.Main.cli_default_db();
+            let _sy = if cmd != "init" { Db.Repo.ensure_repo_db_synced(d) } else { 0 };
+            Cli.Main.cli_insert(av0, 2, d)
+        };
         if cls == 1 {
             av1
         } else if flag_br != "" {
@@ -173,7 +186,6 @@ fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqli
         } else {
             let +db = av1.get_str(2);
             let +a3 = if av1.len() >= 4 { av1.get_str(3) } else { "" };
-            let +db_given = Cli.Main.cli_looks_like_db(a2);
             let +env_br = Env.get("DIRT_BRANCH");
             let +explicit = a3 != "" && a3.starts_with("--") == false && (db_given || (env_br == "" && Db.Store.branch_exists(db, a3)) || (cmd == "merge" && a3.starts_with("p")));
             if explicit { av1 } else { Cli.Main.cli_insert(av1, 3, Cli.Main.cli_current_branch(db)) }
@@ -184,7 +196,7 @@ fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqli
 fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Process } {
     if rem == 0 {
         ""
-    } else if Core.Proc.run_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") {
+    } else if Core.Proc.run_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("src/_manifest.txt"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("dirt.toml"), "", "", "").starts_with("0\n") {
         prefix.concat("dirt.db")
     } else {
         Cli.Main.cli_find_db_loop(rem.sat_sub(1), prefix.concat("../"))
@@ -320,8 +332,9 @@ fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> Str
     if rem == 0 || dir == "" {
         ""
     } else {
-        let +cand = if dir == "/" { "/dirt.db" } else { f"${dir}/dirt.db" };
-        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") {
+        let +pfx = if dir == "/" { "/" } else { f"${dir}/" };
+        let +cand = f"${pfx}dirt.db";
+        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}src/_manifest.txt", "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}dirt.toml", "", "", "").starts_with("0\n") {
             cand
         } else if dir == "/" || (stop_at != "" && dir == stop_at) {
             ""

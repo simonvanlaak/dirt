@@ -9,13 +9,13 @@ fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +
     Core.Sql.exec(db, delta_tx, st, src_branch, snap_br)
 }
 
-fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let _p = Io.println(f"merged: ${src_branch} -> main");
     let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
     let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
     if do_push {
-        Db.Vcs.db_push_mirror(db, f"dirt: merge ${src_branch} -> main")
+        Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" })
     } else {
         Db.Vcs.db_write_mirror_local(db)
     }
@@ -81,6 +81,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
                     } else {
                         let _rt0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
                         let _sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
+                        let +cmsg = Db.Repo.semantic_commit_msg(db, st, "main");
                         let +pr = if main_moved {
                             let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
                             Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
@@ -92,7 +93,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
                             let _e = Io.println("error: DbMergeFailed");
                             3
                         } else {
-                            Db.Merge.finish_commit(db, src_branch, old_main_src, do_push, keep)
+                            Db.Merge.finish_commit(db, src_branch, old_main_src, do_push, keep, cmsg)
                         }
                     }
                 }
