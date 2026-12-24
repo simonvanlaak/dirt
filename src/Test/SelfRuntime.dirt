@@ -669,6 +669,88 @@ fn main() -> String {
     } }
 }
 
+host_test Test.SelfRuntime.selftest_json_array_struct_enum() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"enum Status {
+    Pending,
+    Done { code: U64 },
+}
+
+struct Entry {
+    key: String,
+    status: Status,
+}
+
+struct Acc {
+    found: Bool,
+    entries: Array<Entry>,
+}
+
+struct Wrap {
+    entry: Entry,
+}
+
+struct DeepAcc {
+    accs: Array<Acc>,
+}
+
+struct GoodItem {
+    name: String,
+    count: U64,
+}
+
+struct GoodBox {
+    items: Array<GoodItem>,
+}
+
+struct Node {
+    val: U64,
+    kids: Array<Node>,
+}
+
+fn main() -> String {
+    let +a = Acc { found: true, entries: Array::new() };
+    let +w = Wrap { entry: Entry { key: "k", status: Status::Pending } };
+    let +d = DeepAcc { accs: Array::new() };
+    let +gb = GoodBox { items: Array::new().push(GoodItem { name: "x", count: 3 }) };
+    let +n = Node { val: 1, kids: Array::new() };
+    let +j = gb.to_json();
+    let +nj = n.to_json();
+    let +ok_gb = match GoodBox::from_json(j) {
+        Result::Ok(r) => r.items.len() == 1 && r.items.get(0).name == "x" && r.items.get(0).count == 3,
+        Result::Err(_) => false,
+    };
+    let +ok_n = match Node::from_json(nj) {
+        Result::Ok(r) => r.val == 1 && r.kids.len() == 0,
+        Result::Err(_) => false,
+    };
+    let +ok = a.found && w.entry.key == "k" && d.accs.len() == 0 && ok_gb && ok_n;
+    f"ok=${ok.to_str()}"
+}
+"#;
+        let +bad_src = r#"enum Status { Pending, Done { code: U64 } }
+struct Entry { key: String, status: Status }
+struct Acc { found: Bool, entries: Array<Entry> }
+fn main() -> U64 {
+    match Acc::from_json("{}") {
+        Result::Ok(_) => 0,
+        Result::Err(_) => 1,
+    }
+}
+"#;
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (hex, cerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+        let +wrote = cerr == "" && Emit.Build.write_hex_bin(hex, "/tmp/dt_json_arr_enum.bin", true);
+        let +out = if wrote { Core.Proc.run_out("/tmp/dt_json_arr_enum.bin", "", "", "", "", "") } else { f"COMPILE_ERR:${cerr}" };
+        let (bim, bsyms) = Emit.Build.lower_dirt_ir_with_syms(bad_src);
+        let (_, bcerr) = if bim.err == "" { Ir.Amd64Mod.compile(bim, bsyms) } else { ("", bim.err) };
+        assert_eq(cerr, "", f"json array struct enum compiles: ${cerr}")
+            .wrap_add(assert(wrote, "json array struct enum links"))
+            .wrap_add(assert(out.contains("ok=1"), f"json array struct enum output: ${out}"))
+            .wrap_add(assert(bcerr != "" && bcerr.contains("DirectX64LinkError") == false, f"bad from_json rejected before link: ${bcerr}"))
+    } }
+}
+
 host_test Test.SelfRuntime.selftest_memory_leak_and_rss_ratchet() {
     provide { RealFs } { provide { RealArena } {
         let +pad = for sb = StrBuf::new(); i in 0..256 { sb.push("0123456789abcdef") };

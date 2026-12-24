@@ -43,22 +43,11 @@ fn Ir.LowMod.assert_call(
 }
 
 fn Ir.LowMod.fields_json_ok(rem: U64, +flds: Array<String>, idx: U64, +syms: SymTables) -> Bool {
-    if rem == 0 || idx >= flds.len() {
-        idx > 0
+    let (ok, w) = Ir.LowJson.collect_deps(rem, flds, idx, syms, Core.Str.empty_strs());
+    if ok {
+        Ir.LowJson.struct_ok_loop(256, w, 0, Core.Util.empty_u64_map(), syms)
     } else {
-        let +ent = flds.get_str(idx);
-        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
-        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
-        let +ok = fty == "U64" || fty == "U32" || fty == "U8" || fty == "I64" || fty == "Bool" || fty == "String" || fty == "F64"
-            || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>" || fty == "Option<F64>"
-            || fty == "Array<String>" || fty == "Array<U64>"
-            || syms.struct_fields.contains("$has_from_json:".concat(fty))
-            || (fty.starts_with("Array<") && fty.len() > 7 && syms.struct_fields.contains("$has_from_json:".concat(fty.slice(6, fty.len().sat_sub(1)))));
-        if ok {
-            Ir.LowMod.fields_json_ok(rem.sat_sub(1), flds, idx.wrap_add(1), syms)
-        } else {
-            false
-        }
+        false
     }
 }
 
@@ -538,7 +527,7 @@ fn Ir.LowMod.ns_builtin_p2(fuel: U64,
                 let (ar1, nid) = Ir.Arena.push(r.arena, 51, oty, txt, "", "", r.node, 0, 0, 0);
                 Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), oty, r.counter)
             }
-        } else if vname == "from_json" && syms.struct_fields.contains("$has_from_json:".concat(txt)) {
+        } else if vname == "from_json" && Ir.LowJson.struct_ok_loop(256, Core.Str.empty_strs().push(txt), 0, Core.Util.empty_u64_map(), syms) {
             let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
             if r.err != "" { r } else if Check.Types.types_compat("String", r.ty) == false {
                 Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"'${txt}::from_json' expects 'String', got '${r.ty}'", ""))

@@ -1,0 +1,64 @@
+fn Ir.LowJson.collect_deps(
+    rem: U64,
+    +flds: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    work: Array<String>,
+) -> (Bool, Array<String>) {
+    if rem == 0 {
+        (idx >= flds.len() && idx > 0, work)
+    } else if idx >= flds.len() {
+        (idx > 0, work)
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
+        if Ir.LowJson.prim_ty(fty) {
+            Ir.LowJson.collect_deps(rem.sat_sub(1), flds, idx.wrap_add(1), syms, work)
+        } else {
+            let +tn = if fty.starts_with("Array<") && fty.len() > 7 { fty.slice(6, fty.len().sat_sub(1)) } else { fty };
+            if syms.struct_fields.contains("$has_from_json:".concat(tn)) {
+                Ir.LowJson.collect_deps(rem.sat_sub(1), flds, idx.wrap_add(1), syms, work.push(tn))
+            } else {
+                (false, work)
+            }
+        }
+    }
+}
+
+fn Ir.LowJson.prim_ty(+fty: String) -> Bool {
+    fty == "U64" || fty == "U32" || fty == "U8" || fty == "I64" || fty == "Bool" || fty == "String" || fty == "F64"
+        || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>" || fty == "Option<F64>"
+        || fty == "Array<String>" || fty == "Array<U64>"
+}
+
+fn Ir.LowJson.struct_ok_loop(
+    rem: U64,
+    +work: Array<String>,
+    wi: U64,
+    +seen: Map<String, U64>,
+    +syms: SymTables,
+) -> Bool {
+    if rem == 0 {
+        wi >= work.len()
+    } else if wi >= work.len() {
+        true
+    } else {
+        let +sn = work.get_str(wi);
+        if seen.contains(sn) {
+            Ir.LowJson.struct_ok_loop(rem.sat_sub(1), work, wi.wrap_add(1), seen, syms)
+        } else if syms.struct_fields.contains("$has_from_json:".concat(sn)) == false {
+            false
+        } else {
+            let +fcsv = syms.struct_fields.get_str(f"$fields:${sn}");
+            let +farr = fcsv.split(",");
+            let (ok, w1) = Ir.LowJson.collect_deps(farr.len().wrap_add(1), farr, 0, syms, work);
+            if ok {
+                Ir.LowJson.struct_ok_loop(rem.sat_sub(1), w1, wi.wrap_add(1), seen.insert(sn, 1), syms)
+            } else {
+                false
+            }
+        }
+    }
+}
+
