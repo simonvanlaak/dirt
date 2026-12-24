@@ -72,6 +72,6 @@ dirt merge                             # 3-way semantic merge + proof/test/budge
 ## Repo Layout
 
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
-- **[src/dirt.dirt](src/dirt.dirt)** — Read-only (`chmod 444`) mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (canonical source is `dirt.db`).
+- **[src/](src/)** — Read-only (`chmod 444`) per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (size-capped shards + `src/_manifest.txt`; canonical source is `dirt.db`).
 - **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
 - **[.github/workflows/](.github/workflows/)** — CI gate (`ci.yml`) and prebuilt release pipeline (`release.yml`), bootstrapping directly from GitHub Releases.

@@ -1,0 +1,898 @@
+fn empty_u64s() -> Array<U64> {
+    Array::new()
+}
+fn empty_strs() -> Array<String> {
+    Array::new()
+}
+fn empty_str_map() -> Map<String, String> {
+    Map::new()
+}
+fn empty_u64_map() -> Map<String, U64> {
+    Map::new()
+}
+fn is_ws(b: U64) -> Bool {
+    b == 32 || b == 10 || b == 13 || b == 9
+}
+fn is_digit(b: U64) -> Bool {
+    b >= 48 && b <= 57
+}
+fn is_upper(b: U64) -> Bool {
+    b >= 65 && b <= 90
+}
+fn is_lower(b: U64) -> Bool {
+    b >= 97 && b <= 122
+}
+fn is_ident_start(b: U64) -> Bool {
+    is_upper(b) || is_lower(b) || b == 95
+}
+fn is_ident_cont(b: U64) -> Bool {
+    is_ident_start(b) || is_digit(b)
+}
+law digit_not_ws(b: U64) -> {
+    (is_digit(b) && is_ws(b)) == false
+}
+law ident_start_is_cont(b: U64) -> {
+    if is_ident_start(b) { is_ident_cont(b) == true } else { true }
+}
+law digit_is_ident_cont(b: U64) -> {
+    if is_digit(b) { is_ident_cont(b) == true && is_ident_start(b) == false } else { true }
+}
+law upper_lower_disjoint(b: U64) -> {
+    (is_upper(b) && is_lower(b)) == false
+}
+fn hex_nibble(n: U64) -> String {
+    let +v = n.bit_and(15);
+    if v == 0 { "0" }
+    else if v == 1 { "1" }
+    else if v == 2 { "2" }
+    else if v == 3 { "3" }
+    else if v == 4 { "4" }
+    else if v == 5 { "5" }
+    else if v == 6 { "6" }
+    else if v == 7 { "7" }
+    else if v == 8 { "8" }
+    else if v == 9 { "9" }
+    else if v == 10 { "a" }
+    else if v == 11 { "b" }
+    else if v == 12 { "c" }
+    else if v == 13 { "d" }
+    else if v == 14 { "e" }
+    else { "f" }
+}
+fn u64_to_hex_loop(rem: U64, val: U64, shift: U64, +acc: String) -> String {
+    if rem == 0 {
+        acc
+    } else {
+        let +nib = hex_nibble(val.shr(shift));
+        u64_to_hex_loop(rem.sat_sub(1), val, shift.sat_sub(4), acc.concat(nib))
+    }
+}
+fn fnv1a_loop(rem: U64, +s: String, idx: U64, h: U64) -> U64 {
+    if rem == 0 {
+        h
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 {
+            h
+        } else {
+            let +nh = h.bit_xor(b).wrap_mul(1099511628211);
+            fnv1a_loop(rem.sat_sub(1), s, idx.wrap_add(1), nh)
+        }
+    }
+}
+fn content_hash(+src: String) -> String {
+    src.blake3()
+}
+fn is_int_type(+t: String) -> Bool {
+    t == "U8" || t == "U32" || t == "U64" || t == "I64" || t == "Nat" || t == "IntLit"
+}
+fn is_unsigned_int_type(+t: String) -> Bool {
+    t == "U8" || t == "U32" || t == "U64" || t == "Nat" || t == "IntLit"
+}
+fn resolve_concrete_ty(+t: String) -> String {
+    if t == "IntLit" { "U64" } else { t }
+}
+fn unify_types(+a: String, +b: String) -> String {
+    if a == "IntLit" { b } else if b == "IntLit" { a } else { a }
+}
+fn is_copy_type(+t: String) -> Bool {
+    t == "Bool" || t == "Unit" || t == "F64" || is_int_type(t)
+}
+fn is_screaming_loop(rem: U64, +s: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= s.len() {
+        true
+    } else {
+        let +b = s.byte_at(idx);
+        if is_upper(b) || is_digit(b) || b == 95 {
+            is_screaming_loop(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+fn is_screaming_snake(+s: String) -> Bool {
+    s.len() > 0 && is_upper(s.byte_at(0)) && is_screaming_loop(s.len().wrap_add(1), s, 0)
+}
+fn is_valid_error_root(+r: String) -> Bool {
+    r == "NotFound" || r == "AlreadyExists" || r == "InvalidInput" || r == "PermissionDenied"
+        || r == "Unauthenticated" || r == "Conflict" || r == "Exhausted" || r == "Timeout"
+        || r == "Unavailable" || r == "IoFailed" || r == "Corrupted" || r == "Root"
+}
+fn types_compat(+a: String, +b: String) -> Bool {
+    if a == b {
+        true
+    } else if (a == "IntLit" && is_int_type(b)) || (b == "IntLit" && is_int_type(a)) {
+        true
+    } else if (a == "Array" && b.starts_with("Array<")) || (b == "Array" && a.starts_with("Array<")) {
+        true
+    } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
+        true
+    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
+        true
+    } else {
+        false
+    }
+}
+fn repeat_char(rem: U64, +ch: String, +acc: String) -> String {
+    if rem == 0 {
+        acc
+    } else {
+        repeat_char(rem.sat_sub(1), ch, acc.concat(ch))
+    }
+}
+fn fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +hint: String) -> String {
+    let +ln = ts.lines.get_u64(pos);
+    let +cl = ts.cols.get_u64(pos);
+    let +tok = ts.texts.get_str(pos);
+    let +base = f"${code} at ${ln.to_str()}:${cl.to_str()} (token '${tok}'): ${detail}";
+    if hint == "" {
+        base
+    } else {
+        f"${base} | hint: ${hint}"
+    }
+}
+fn scan_ws(rem: U64, +src: String, pos: U64, line: U64, col: U64) -> WsRes {
+    if rem == 0 {
+        WsRes { pos: pos, line: line, col: col }
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 10 {
+            scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line.wrap_add(1), 1)
+        } else if b == 32 || b == 13 || b == 9 {
+            scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1))
+        } else {
+            WsRes { pos: pos, line: line, col: col }
+        }
+    }
+}
+fn scan_ident(rem: U64, +src: String, pos: U64) -> U64 {
+    if rem == 0 {
+        pos
+    } else {
+        let +b = src.byte_at(pos);
+        if is_ident_cont(b) {
+            scan_ident(rem.sat_sub(1), src, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+fn scan_int(rem: U64, +src: String, pos: U64) -> U64 {
+    if rem == 0 {
+        pos
+    } else {
+        let +b = src.byte_at(pos);
+        if is_digit(b) {
+            scan_int(rem.sat_sub(1), src, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+fn scan_str(rem: U64, +src: String, pos: U64, escaped: Bool) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 0 {
+            0
+        } else if escaped {
+            scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        } else if b == 92 {
+            scan_str(rem.sat_sub(1), src, pos.wrap_add(1), true)
+        } else if b == 34 {
+            pos.wrap_add(1)
+        } else {
+            scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        }
+    }
+}
+fn mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc)
+        } else if is_ident_cont(b) {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat(s.slice(idx, idx.wrap_add(1))))
+        } else {
+            mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat("_"))
+        }
+    }
+}
+fn mangle_type_name(+bty: String) -> String {
+    mangle_type_loop(bty.len().wrap_add(1), bty, 0, "")
+}
+fn find_top_comma(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
+    if rem == 0 || idx >= s.len() {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 60 {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth.wrap_add(1))
+        } else if b == 62 {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth.sat_sub(1))
+        } else if b == 44 && depth == 0 {
+            idx
+        } else {
+            find_top_comma(rem.sat_sub(1), s, idx.wrap_add(1), depth)
+        }
+    }
+}
+fn opt_inner(+bty: String) -> String {
+    if bty.starts_with("Option<") && bty.len() > 8 {
+        bty.slice(7, bty.len().sat_sub(1))
+    } else {
+        "U64"
+    }
+}
+fn res_ok_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        inner.slice(0, ci)
+    } else {
+        "U64"
+    }
+}
+fn res_err_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+fn map_val_ty(+bty: String) -> String {
+    if bty.starts_with("Map<") && bty.len() > 5 {
+        let +inner = bty.slice(4, bty.len().sat_sub(1));
+        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+fn tup_first(+bty: String) -> String {
+    tup_elem_at(bty, 0)
+}
+fn tup_second(+bty: String) -> String {
+    tup_elem_at(bty, 1)
+}
+fn is_boxed_elem_ty(+ety: String) -> Bool {
+    is_copy_type(ety) == false && ety != "String" && ety != "Array" && ety.starts_with("Array<") == false && ety != "Map" && ety.starts_with("Map<") == false && ety != "Set" && ety.starts_with("Set<") == false && ety != "Bytes" && ety != "StrBuf" && ety != "Tape" && ety != "Box" && ety.starts_with("Box<") == false
+}
+fn is_builtin_c_type(+bty: String) -> Bool {
+    is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Set" || bty.starts_with("Set<") || bty == "Bytes" || bty == "Tape" || bty == "StrBuf" || bty == "Box" || bty.starts_with("Box<")
+}
+fn box_inner(+bty: String) -> String {
+    if bty.starts_with("Box<") && bty.len() > 5 {
+        bty.slice(4, bty.len().sat_sub(1))
+    } else {
+        "U64"
+    }
+}
+fn arr_inner(+bty: String) -> String {
+    if bty.starts_with("Array<") && bty.len() > 7 {
+        bty.slice(6, bty.len().sat_sub(1))
+    } else {
+        "U64"
+    }
+}
+fn c_type_of(+bty: String) -> String {
+    if bty == "Bool" {
+        "bool"
+    } else if bty == "Unit" || bty == "()" {
+        "uint8_t"
+    } else if bty == "U8" {
+        "uint8_t"
+    } else if bty == "U32" {
+        "uint32_t"
+    } else if bty == "U64" || bty == "Nat" || bty == "IntLit" {
+        "uint64_t"
+    } else if bty == "I64" {
+        "int64_t"
+    } else if bty == "F64" {
+        "double"
+    } else if bty == "String" {
+        "const char*"
+    } else if bty == "Array" || bty.starts_with("Array<") {
+        "DirtArray*"
+    } else if bty == "Map" || bty.starts_with("Map<") {
+        "DirtMap*"
+    } else if bty == "Set" || bty.starts_with("Set<") {
+        "DirtSet*"
+    } else if bty == "Bytes" {
+        "DirtBytes*"
+    } else if bty == "Tape" {
+        "DirtTape*"
+    } else if bty == "StrBuf" {
+        "DirtStrBuf*"
+    } else if bty == "Box" || bty.starts_with("Box<") {
+        "void*"
+    } else if bty.starts_with("Option<") {
+        "Opt__".concat(mangle_type_name(opt_inner(bty)))
+    } else if bty.starts_with("Result<") {
+        f"Res__${mangle_type_name(res_ok_ty(bty))}__${mangle_type_name(res_err_ty(bty))}"
+    } else if bty.starts_with("Tuple<") {
+        let +n = tup_arity(bty);
+        let +m0 = mangle_type_name(tup_elem_at(bty, 0));
+        let +m1 = mangle_type_name(tup_elem_at(bty, 1));
+        if n == 4 {
+            f"Tuple__${m0}__${m1}__${mangle_type_name(tup_elem_at(bty, 2))}__${mangle_type_name(tup_elem_at(bty, 3))}"
+        } else if n == 3 {
+            f"Tuple__${m0}__${m1}__${mangle_type_name(tup_elem_at(bty, 2))}"
+        } else {
+            f"Tuple__${m0}__${m1}"
+        }
+    } else if bty.contains("<") {
+        mangle_type_name(bty)
+    } else if bty.contains("|") {
+        "ErrU__".concat(mangle_type_name(bty))
+    } else {
+        bty
+    }
+}
+fn skip_braced(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || depth == 0 {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 0 {
+            pos
+        } else if k == 6 {
+            skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
+        } else if k == 7 {
+            skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
+        } else {
+            skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
+        }
+    }
+}
+fn scan_csv_item(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 || b == 44 {
+            idx
+        } else {
+            scan_csv_item(rem.sat_sub(1), s, idx.wrap_add(1))
+        }
+    }
+}
+fn insert_effs_csv(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Map<String, String> {
+    let +clen = csv.len();
+    if rem == 0 || idx >= clen {
+        vt
+    } else {
+        let +end = scan_csv_item(rem, csv, idx);
+        let +en = csv.slice(idx, end);
+        let +nvt = vt.insert("$eff:".concat(en), "1");
+        let +ni = if end < clen { end.wrap_add(1) } else { clen };
+        insert_effs_csv(rem.sat_sub(1), csv, ni, nvt)
+    }
+}
+fn build_tparam_map(
+    rem: U64,
+    +pcsv: String,
+    pi: U64,
+    +acsv: String,
+    ai: U64,
+    +acc: Map<String, String>,
+) -> Map<String, String> {
+    if rem == 0 || pi >= pcsv.len() || ai >= acsv.len() {
+        acc
+    } else {
+        let +pe = scan_csv_item(pcsv.len().wrap_add(2), pcsv, pi);
+        let +ae = find_top_comma(acsv.len().wrap_add(2), acsv, ai, 0);
+        let +pn = pcsv.slice(pi, pe);
+        let +an = acsv.slice(ai, ae);
+        let +npi = if pe < pcsv.len() { pe.wrap_add(1) } else { pcsv.len() };
+        let +nai = if ae < acsv.len() { ae.wrap_add(1) } else { acsv.len() };
+        build_tparam_map(rem.sat_sub(1), pcsv, npi, acsv, nai, acc.insert(pn, an))
+    }
+}
+fn subst_type_name(rem: U64, +bty: String, +tmap: Map<String, String>) -> String {
+    if rem == 0 {
+        bty
+    } else if tmap.contains(bty) {
+        tmap.get_str(bty)
+    } else if bty.starts_with("Option<") {
+        f"Option<${subst_type_name(rem.sat_sub(1), opt_inner(bty), tmap)}>"
+    } else if bty.starts_with("Box<") {
+        f"Box<${subst_type_name(rem.sat_sub(1), box_inner(bty), tmap)}>"
+    } else if bty.starts_with("Array<") {
+        f"Array<${subst_type_name(rem.sat_sub(1), arr_inner(bty), tmap)}>"
+    } else if bty.starts_with("Set<") && bty.len() > 5 {
+        f"Set<${subst_type_name(rem.sat_sub(1), bty.slice(4, bty.len().sat_sub(1)), tmap)}>"
+    } else if bty.starts_with("Result<") {
+        f"Result<${subst_type_name(rem.sat_sub(1), res_ok_ty(bty), tmap)},${subst_type_name(rem.sat_sub(1), res_err_ty(bty), tmap)}>"
+    } else if bty.starts_with("Tuple<") {
+        let +n = tup_arity(bty);
+        let +s0 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 0), tmap);
+        let +s1 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 1), tmap);
+        if n == 4 {
+            let +s2 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 2), tmap);
+            let +s3 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 3), tmap);
+            f"Tuple<${s0},${s1},${s2},${s3}>"
+        } else if n == 3 {
+            let +s2 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 2), tmap);
+            f"Tuple<${s0},${s1},${s2}>"
+        } else {
+            f"Tuple<${s0},${s1}>"
+        }
+    } else {
+        bty
+    }
+}
+fn str_to_u64(+s: String) -> U64 {
+    parse_u64_str(s.len().wrap_add(1), s, 0, 0)
+}
+fn host_fn_for(+lname: String, +mname: String) -> String {
+    if lname == "RealFs" && mname == "read_file" {
+        "dirt_host_fs_read"
+    } else if lname == "RealFs" && mname == "write_file" {
+        "dirt_host_fs_write"
+    } else if lname == "RealFs" && mname == "exists" {
+        "dirt_host_fs_exists"
+    } else if lname == "RealFs" && mname == "mkdir_all" {
+        "dirt_host_fs_mkdir_all"
+    } else if lname == "RealFs" && mname == "remove_file" {
+        "dirt_host_fs_remove_file"
+    } else if lname == "RealFs" && mname == "rename" {
+        "dirt_host_fs_rename"
+    } else if lname == "RealFs" && mname == "file_size" {
+        "dirt_host_fs_file_size"
+    } else if lname == "RealFs" && mname == "read_dir" {
+        "dirt_host_fs_read_dir"
+    } else if lname == "RealProcess" && mname == "compile_c" {
+        "dirt_host_compile_c"
+    } else if lname == "RealProcess" && mname == "compile_c_fast" {
+        "dirt_host_compile_c_fast"
+    } else if lname == "RealProcess" && mname == "compile_wasm" {
+        "dirt_host_compile_wasm"
+    } else if lname == "RealProcess" && mname == "run_z3" {
+        "dirt_host_run_z3"
+    } else if lname == "RealProcess" && mname == "run_bin_out" {
+        "dirt_host_run_bin_out"
+    } else if lname == "RealProcess" && mname == "run_bin_env" {
+        "dirt_host_run_bin_env"
+    } else if lname == "RealProcess" && mname == "run_bin_stdin" {
+        "dirt_host_run_bin_stdin"
+    } else if lname == "RealProcess" && mname == "git_mirror" {
+        "dirt_host_git_mirror"
+    } else if lname == "RealProcess" && mname == "run_to_files" {
+        "dirt_host_run_to_files"
+    } else if lname == "RealArchive" && mname == "gzip_compress_file" {
+        "dirt_host_archive_gzip_compress_file"
+    } else if lname == "RealArchive" && mname == "gzip_decompress_file" {
+        "dirt_host_archive_gzip_decompress_file"
+    } else if lname == "RealArchive" && mname == "tar_extract_gz" {
+        "dirt_host_archive_tar_extract_gz"
+    } else if lname == "RealArchive" && mname == "zip_extract" {
+        "dirt_host_archive_zip_extract"
+    } else if lname == "RealSqlite" && mname == "exec" {
+        "dirt_host_sqlite_exec"
+    } else if lname == "RealArgs" && mname == "arg" {
+        "dirt_host_arg"
+    } else if lname == "RealArgs" && mname == "arg_count" {
+        "dirt_host_arg_count"
+    } else if lname == "RealIo" && mname == "println" {
+        "dirt_host_println"
+    } else if lname == "RealIo" && mname == "read_line" {
+        "dirt_host_read_line"
+    } else if lname == "RealClock" && mname == "sleep_ms" {
+        "dirt_host_sleep_ms"
+    } else if lname == "RealClock" && mname == "now" {
+        "dirt_host_clock_now"
+    } else if lname == "RealEnv" && mname == "get" {
+        "dirt_host_env_get"
+    } else if lname == "RealCrypto" && mname == "blake3" {
+        "dirt_blake3_hex"
+    } else if lname == "RealCrypto" && mname == "sha256" {
+        "dirt_sha256_hex"
+    } else if lname == "RealCrypto" && (mname == "hmac_sha256" || mname == "hmac_sha256_hex") {
+        "dirt_hmac_sha256_hex"
+    } else if lname == "RealCrypto" && mname == "hmac_sha256_verify" {
+        "dirt_host_hmac_sha256_verify"
+    } else if lname == "RealCrypto" && mname == "random_u64" {
+        "dirt_host_random_u64"
+    } else if lname == "RealCrypto" && mname == "uuid_v4" {
+        "dirt_host_uuid_v4"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_hs256" {
+        "dirt_host_jwt_sign_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_hs256" {
+        "dirt_host_jwt_verify_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_rs256" {
+        "dirt_host_jwt_sign_rs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_rs256" {
+        "dirt_host_jwt_verify_rs256"
+    } else if lname == "RealCrypto" && mname == "pw_hash" {
+        "dirt_host_pw_hash"
+    } else if lname == "RealCrypto" && mname == "pw_verify" {
+        "dirt_host_pw_verify"
+    } else if lname == "RealCrypto" && mname == "url_encode" {
+        "dirt_host_url_encode"
+    } else if lname == "RealCrypto" && mname == "regex_match" {
+        "dirt_host_regex_match"
+    } else if lname == "RealClock" && mname == "now_rfc3339" {
+        "dirt_host_now_rfc3339"
+    } else if lname == "RealClock" && mname == "format_rfc3339" {
+        "dirt_host_format_rfc3339"
+    } else if lname == "RealHttp" && mname == "get" {
+        "dirt_host_http_get"
+    } else if lname == "RealHttp" && mname == "serve_once" {
+        "dirt_host_http_serve_once"
+    } else if lname == "RealPg" && mname == "exec" {
+        "dirt_host_pg_exec"
+    } else if lname == "RealTasks" && mname == "chan_new" {
+        "dirt_host_chan_new"
+    } else if lname == "RealTasks" && mname == "chan_send" {
+        "dirt_host_chan_send"
+    } else if lname == "RealTasks" && mname == "chan_recv" {
+        "dirt_host_chan_recv"
+    } else if lname == "RealTasks" && mname == "spawn_exec" {
+        "dirt_host_tasks_spawn_exec"
+    } else if lname == "RealHttp" && mname == "get_tls" {
+        "dirt_host_https_get"
+    } else if lname == "RealHttp" && mname == "get_tls_insecure" {
+        "dirt_host_https_get_insecure"
+    } else if lname == "RealHttp" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttp" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
+    } else if lname == "RealHttp" && mname == "listen_tls" {
+        "dirt_host_http_listen_tls"
+    } else if lname == "RealHttp" && mname == "accept_tls" {
+        "dirt_host_http_accept_tls"
+    } else if lname == "RealHttp" && mname == "respond_hdr" {
+        "dirt_host_http_respond_hdr"
+    } else if lname == "RealHttp" && mname == "ws_upgrade" {
+        "dirt_host_ws_upgrade"
+    } else if lname == "RealHttp" && mname == "ws_send" {
+        "dirt_host_ws_send"
+    } else if lname == "RealHttp" && mname == "ws_recv" {
+        "dirt_host_ws_recv"
+    } else if lname == "RealHttp" && mname == "listen" {
+        "dirt_host_http_listen"
+    } else if lname == "RealHttp" && mname == "accept" {
+        "dirt_host_http_accept"
+    } else if lname == "RealHttp" && mname == "req_method" {
+        "dirt_host_http_req_method"
+    } else if lname == "RealHttp" && mname == "req_path" {
+        "dirt_host_http_req_path"
+    } else if lname == "RealHttp" && mname == "req_body" {
+        "dirt_host_http_req_body"
+    } else if lname == "RealHttp" && mname == "respond" {
+        "dirt_host_http_respond"
+    } else if lname == "RealHttp" && mname == "close" {
+        "dirt_host_http_close"
+    } else if lname == "RealHttpClient" && mname == "get" {
+        "dirt_host_http_get"
+    } else if lname == "RealHttpClient" && mname == "get_tls" {
+        "dirt_host_https_get"
+    } else if lname == "RealHttpClient" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttpClient" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
+    } else if lname == "MemHttp" && (mname == "get" || mname == "get_tls") {
+        "dirt_memhttp_get"
+    } else if lname == "MemHttp" && mname == "request" {
+        "dirt_memhttp_request"
+    } else if lname == "MemHttp" && mname == "request_stream" {
+        "dirt_memhttp_request_stream"
+    } else if lname == "RealFsRead" && mname == "read_file" {
+        "dirt_host_fs_read"
+    } else if lname == "RealFsWrite" && mname == "write_file" {
+        "dirt_host_fs_write"
+    } else if lname == "ScopedFs" && mname == "read_file" {
+        "dirt_scoped_fs_read"
+    } else if lname == "ScopedFs" && mname == "write_file" {
+        "dirt_scoped_fs_write"
+    } else if lname == "ScopedFs" && mname == "exists" {
+        "dirt_scoped_fs_exists"
+    } else if lname == "ScopedFs" && mname == "mkdir_all" {
+        "dirt_scoped_fs_mkdir_all"
+    } else if lname == "ScopedFs" && mname == "remove_file" {
+        "dirt_scoped_fs_remove_file"
+    } else if lname == "ScopedFs" && mname == "rename" {
+        "dirt_scoped_fs_rename"
+    } else if lname == "ScopedFs" && mname == "file_size" {
+        "dirt_scoped_fs_file_size"
+    } else if lname == "ScopedFs" && mname == "read_dir" {
+        "dirt_scoped_fs_read_dir"
+    } else if lname == "MemFs" && mname == "read_file" {
+        "dirt_memfs_read"
+    } else if lname == "MemFs" && mname == "write_file" {
+        "dirt_memfs_write"
+    } else if lname == "MemFs" && mname == "exists" {
+        "dirt_memfs_exists"
+    } else if lname == "MemFs" && mname == "mkdir_all" {
+        "dirt_memfs_mkdir_all"
+    } else if lname == "MemFs" && mname == "remove_file" {
+        "dirt_memfs_remove_file"
+    } else if lname == "MemFs" && mname == "rename" {
+        "dirt_memfs_rename"
+    } else if lname == "MemFs" && mname == "file_size" {
+        "dirt_memfs_file_size"
+    } else if lname == "MemFs" && mname == "read_dir" {
+        "dirt_memfs_read_dir"
+    } else if lname == "MemKv" && mname == "get" {
+        "dirt_memkv_get"
+    } else if lname == "MemKv" && mname == "put" {
+        "dirt_memkv_put"
+    } else if lname == "MemTestCtl" && mname == "stub_http" {
+        "dirt_memctl_stub_http"
+    } else if lname == "MemTestCtl" && mname == "fail_next" {
+        "dirt_memctl_fail_next"
+    } else if lname == "RealAsync" && mname == "scope_new" {
+        "dirt_async_scope_new"
+    } else if lname == "RealAsync" && mname == "scope_spawn" {
+        "dirt_async_scope_spawn"
+    } else if lname == "RealAsync" && mname == "scope_await" {
+        "dirt_async_scope_await"
+    } else if lname == "RealAsync" && mname == "scope_cancel" {
+        "dirt_async_scope_cancel"
+    } else if lname == "RealAsync" && mname == "scope_close" {
+        "dirt_async_scope_close"
+    } else if lname == "RealAsync" && mname == "poll_read" {
+        "dirt_async_poll_read"
+    } else if lname == "RealAsync" && mname == "scope_active" {
+        "dirt_async_scope_active"
+    } else if lname == "MemAsync" && mname == "scope_new" {
+        "dirt_memasync_scope_new"
+    } else if lname == "MemAsync" && mname == "scope_spawn" {
+        "dirt_memasync_scope_spawn"
+    } else if lname == "MemAsync" && mname == "scope_await" {
+        "dirt_memasync_scope_await"
+    } else if lname == "MemAsync" && mname == "scope_cancel" {
+        "dirt_memasync_scope_cancel"
+    } else if lname == "MemAsync" && mname == "scope_close" {
+        "dirt_memasync_scope_close"
+    } else if lname == "MemAsync" && mname == "poll_read" {
+        "dirt_memasync_poll_read"
+    } else if lname == "MemAsync" && mname == "scope_active" {
+        "dirt_memasync_scope_active"
+    } else if lname == "RealDbPool" && mname == "open" {
+        "dirt_dbpool_open"
+    } else if lname == "RealDbPool" && mname == "query" {
+        "dirt_dbpool_query"
+    } else if lname == "RealDbPool" && mname == "tx_begin" {
+        "dirt_dbpool_tx_begin"
+    } else if lname == "RealDbPool" && mname == "tx_commit" {
+        "dirt_dbpool_tx_commit"
+    } else if lname == "RealDbPool" && mname == "tx_rollback" {
+        "dirt_dbpool_tx_rollback"
+    } else if lname == "RealDbPool" && mname == "migrate" {
+        "dirt_dbpool_migrate"
+    } else if lname == "RealDbPool" && mname == "active" {
+        "dirt_dbpool_active"
+    } else if lname == "RealDbPool" && mname == "close" {
+        "dirt_dbpool_close"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "log_json" {
+        "dirt_ops_log_json"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_start" {
+        "dirt_ops_span_start"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_end" {
+        "dirt_ops_span_end"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "metric_inc" {
+        "dirt_ops_metric_inc"
+    } else if lname == "RealOps" && mname == "install_shutdown" {
+        "dirt_ops_install_shutdown"
+    } else if lname == "MemOps" && mname == "install_shutdown" {
+        "dirt_memops_install_shutdown"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "is_shutting_down" {
+        "dirt_ops_is_shutting_down"
+    } else if lname == "RealOps" && mname == "trigger_shutdown" {
+        "dirt_ops_trigger_shutdown"
+    } else if lname == "MemOps" && mname == "trigger_shutdown" {
+        "dirt_memops_trigger_shutdown"
+    } else if lname == "RealQueue" && mname == "init" {
+        "dirt_queue_init"
+    } else if lname == "RealQueue" && mname == "enqueue" {
+        "dirt_queue_enqueue"
+    } else if lname == "RealQueue" && mname == "claim" {
+        "dirt_queue_claim"
+    } else if lname == "RealQueue" && mname == "ack" {
+        "dirt_queue_ack"
+    } else if lname == "RealQueue" && mname == "fail" {
+        "dirt_queue_fail"
+    } else if lname == "RealQueue" && mname == "cron_register" {
+        "dirt_queue_cron_register"
+    } else if lname == "RealQueue" && mname == "pending_count" {
+        "dirt_queue_pending_count"
+    } else if lname == "MemQueue" && mname == "init" {
+        "dirt_memq_init"
+    } else if lname == "MemQueue" && mname == "enqueue" {
+        "dirt_memq_enqueue"
+    } else if lname == "MemQueue" && mname == "claim" {
+        "dirt_memq_claim"
+    } else if lname == "MemQueue" && mname == "ack" {
+        "dirt_memq_ack"
+    } else if lname == "MemQueue" && mname == "fail" {
+        "dirt_memq_fail"
+    } else if lname == "MemQueue" && mname == "cron_register" {
+        "dirt_memq_cron_register"
+    } else if lname == "MemQueue" && mname == "pending_count" {
+        "dirt_memq_pending_count"
+    } else if lname == "RealArena" && mname == "mark" {
+        "dirt_arena_mark"
+    } else if lname == "RealArena" && mname == "reset" {
+        "dirt_arena_reset_bool"
+    } else if lname == "RealNet" && mname == "tcp_listen" {
+        "dirt_net_tcp_listen"
+    } else if lname == "RealNet" && mname == "tcp_accept" {
+        "dirt_net_tcp_accept"
+    } else if lname == "RealNet" && mname == "tcp_connect" {
+        "dirt_net_tcp_connect"
+    } else if lname == "RealNet" && mname == "tcp_write" {
+        "dirt_net_tcp_write"
+    } else if lname == "RealNet" && mname == "tcp_read" {
+        "dirt_net_tcp_read"
+    } else if lname == "RealNet" && mname == "tcp_close" {
+        "dirt_net_tcp_close"
+    } else if lname == "RealNet" && mname == "dns_resolve" {
+        "dirt_net_dns_resolve"
+    } else if lname == "RealSync" && mname == "mutex_new" {
+        "dirt_sync_mutex_new"
+    } else if lname == "RealSync" && mname == "mutex_lock" {
+        "dirt_sync_mutex_lock"
+    } else if lname == "RealSync" && mname == "mutex_unlock" {
+        "dirt_sync_mutex_unlock"
+    } else if lname == "RealSync" && mname == "atomic_new" {
+        "dirt_sync_atomic_new"
+    } else if lname == "RealSync" && mname == "atomic_load" {
+        "dirt_sync_atomic_load"
+    } else if lname == "RealSync" && mname == "atomic_store" {
+        "dirt_sync_atomic_store"
+    } else if lname == "RealSync" && mname == "atomic_fetch_add" {
+        "dirt_sync_atomic_fetch_add"
+    } else {
+        "NULL"
+    }
+}
+fn binop_prec(k: U64) -> U64 {
+    if k == 23 {
+        1
+    } else if k == 22 {
+        2
+    } else if k == 18 || k == 19 || k == 8 || k == 9 || k == 20 || k == 21 {
+        3
+    } else if k == 24 {
+        4
+    } else {
+        0
+    }
+}
+law binop_prec_bounded(k: U64) -> {
+    binop_prec(k) <= 4
+}
+law binop_prec_and_gt_or(k: U64) -> {
+    binop_prec(22) > binop_prec(23) && binop_prec(18) > binop_prec(22)
+}
+fn max_u64(a: U64, b: U64) -> U64 {
+    if a > b { a } else { b }
+}
+fn scan_semi_item(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 || b == 59 {
+            idx
+        } else {
+            scan_semi_item(rem.sat_sub(1), s, idx.wrap_add(1))
+        }
+    }
+}
+fn skip_to_top_brace(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, pdepth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if pdepth == 0 && k == 6 {
+            pos
+        } else if k == 4 {
+            skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.wrap_add(1))
+        } else if k == 5 {
+            skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.sat_sub(1))
+        } else {
+            skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth)
+        }
+    }
+}
+fn skip_to_top_semi(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, bdepth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if bdepth == 0 && k == 13 {
+            pos
+        } else if k == 6 {
+            skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.wrap_add(1))
+        } else if k == 7 {
+            skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.sat_sub(1))
+        } else {
+            skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth)
+        }
+    }
+}
+fn skip_if_chain(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +tb = skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+        let +t_end = skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+        if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+            let +p_after_else = t_end.wrap_add(1);
+            if ts.texts.get_str(p_after_else) == "if" {
+                skip_if_chain(rem.sat_sub(1), ts, p_after_else, end_pos)
+            } else {
+                skip_braced(end_pos.sat_sub(p_after_else).wrap_add(1), ts, p_after_else.wrap_add(1), 1)
+            }
+        } else {
+            t_end
+        }
+    }
+}
+fn pat_binds_var(rem: U64, +ts: TokStream, pos: U64, arrow_pos: U64, +vname: String) -> Bool {
+    if rem == 0 || pos >= arrow_pos {
+        false
+    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+        if prev_k != 12 && next_k != 12 && next_k != 11 {
+            true
+        } else {
+            pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+        }
+    } else {
+        pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+    }
+}
+fn find_arm_body_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if depth == 0 && k == 10 {
+            pos
+        } else if k == 6 || k == 4 {
+            find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
+        } else if k == 7 || k == 5 {
+            find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
+        } else {
+            find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
+        }
+    }
+}

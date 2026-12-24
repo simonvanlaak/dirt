@@ -1,0 +1,703 @@
+fn validate_manual_proof(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +lname: String, +syms: SymTables, has_witness: Bool) -> String {
+    if rem == 0 || pos >= end_pos {
+        if has_witness {
+            ""
+        } else {
+            f"InvalidProof: proof for '${lname}' must contain {==}, rewrite, or match induction"
+        }
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if k == 28 {
+            fmt_diag("InvalidProof", ts, pos, "typed hole forbidden inside proof", "complete the proof term")
+        } else if txt == "provide" && syms.layer_extern.get_u64(ts.texts.get_str(pos.wrap_add(2))) == 1 {
+            fmt_diag("InvalidProof", ts, pos, "extern layer forbidden inside proof", "use a pure layer")
+        } else if k == 1 && txt == lname {
+            fmt_diag("CircularProof", ts, pos, f"proof for '${lname}' cannot invoke its own law", "use structural induction or an earlier lemma")
+        } else {
+            let +nw = has_witness || (k == 6 && ts.kinds.get_u64(pos.wrap_add(1)) == 18 && ts.kinds.get_u64(pos.wrap_add(2)) == 7) || txt == "rewrite" || txt == "match";
+            validate_manual_proof(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, lname, syms, nw)
+        }
+    }
+}
+fn count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, count: U64, depth: U64) -> U64 {
+    count.wrap_add(count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
+}
+fn find_law_layer(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> String {
+    if rem == 0 || pos >= end_pos {
+        "proved(z3)"
+    } else if ts.texts.get_str(pos) == "provide" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 {
+        f"proved_under(${ts.texts.get_str(pos.wrap_add(2))})"
+    } else {
+        find_law_layer(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos)
+    }
+}
+fn tok_seq_eq(rem: U64, +ts: TokStream, a: U64, b: U64, len: U64) -> Bool {
+    if rem == 0 || len == 0 {
+        true
+    } else if ts.kinds.get_u64(a) != ts.kinds.get_u64(b) || ts.texts.get_str(a) != ts.texts.get_str(b) {
+        false
+    } else {
+        tok_seq_eq(rem.sat_sub(1), ts, a.wrap_add(1), b.wrap_add(1), len.sat_sub(1))
+    }
+}
+fn is_reflexive_law_body(+ts: TokStream, p_brace: U64, next_pos: U64) -> Bool {
+    let +b_end = next_pos.sat_sub(1);
+    let +span = b_end.sat_sub(p_brace).wrap_add(1);
+    let +has_and = find_tok_kind(span, ts, p_brace, b_end, 22) > 0;
+    let +has_or = find_tok_kind(span, ts, p_brace, b_end, 23) > 0;
+    let +has_semi = find_tok_kind(span, ts, p_brace, b_end, 13) > 0;
+    let +eq_p = find_tok_kind(span, ts, p_brace, b_end, 18);
+    if has_and || has_or || has_semi || eq_p == 0 || eq_p <= p_brace || eq_p.wrap_add(1) >= b_end {
+        false
+    } else {
+        let +llen = eq_p.sat_sub(p_brace);
+        let +rlen = b_end.sat_sub(eq_p.wrap_add(1));
+        llen == rlen && tok_seq_eq(llen.wrap_add(1), ts, p_brace, eq_p.wrap_add(1), llen)
+    }
+}
+fn run_test_src(+src: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if split_has_host_tests(src) { run_test_src_env(src, "DIRT_HOST_TESTS", "1") } else { run_test_src_env(src, "", "") }
+}
+fn trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
+    if rem == 0 || end == 0 {
+        end
+    } else if is_ws(s.byte_at(end.sat_sub(1))) {
+        trim_ws_end(rem.sat_sub(1), s, end.sat_sub(1))
+    } else {
+        end
+    }
+}
+fn index_def_deps_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +dname: String,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +name_set: Map<String, U64>,
+    +seen: Map<String, U64>,
+) -> U64 needs { Sqlite } {
+    let +sql_body = index_def_deps_sql_loop(rem, dname, ts, pos, end_pos, name_set, seen, StrBuf::new());
+    if sql_body == "" {
+        0
+    } else {
+        let _r = Sqlite.exec(db, "TX:".concat(sql_body), branch, dname, "");
+        0
+    }
+}
+fn str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= a.len() || idx >= b.len() {
+        a.len() < b.len()
+    } else {
+        let +ca = a.byte_at(idx);
+        let +cb = b.byte_at(idx);
+        if ca != cb { ca < cb } else { str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1)) }
+    }
+}
+fn str_lt(+a: String, +b: String) -> Bool {
+    str_lt_loop(a.len().wrap_add(1), a, b, 0)
+}
+fn insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= arr.len() {
+        if placed { out } else { out.push(item) }
+    } else {
+        let +cur = arr.get_str(idx);
+        if placed == false && str_lt(item, cur) {
+            insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, true, out.push(item).push(cur))
+        } else {
+            insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, placed, out.push(cur))
+        }
+    }
+}
+fn sort_csv_loop(rem: U64, +csv: String, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= csv.len() {
+        acc
+    } else {
+        let +end = scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +item = csv.slice(idx, end);
+        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +nacc = insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, item, false, empty_strs());
+        sort_csv_loop(rem.sat_sub(1), csv, ni, nacc)
+    }
+}
+fn join_strs_loop(rem: U64, +arr: Array<String>, idx: U64, +sep: String, +acc: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc
+    } else {
+        let +s = if idx == 0 { "" } else { sep };
+        join_strs_loop(rem.sat_sub(1), arr, idx.wrap_add(1), sep, f"${acc}${s}${arr.get_str(idx)}")
+    }
+}
+fn canon_sort_csv(+csv: String) -> String {
+    if csv == "" {
+        ""
+    } else {
+        let +sorted = sort_csv_loop(csv.len().wrap_add(1), csv, 0, empty_strs());
+        join_strs_loop(sorted.len().wrap_add(1), sorted, 0, ",", "")
+    }
+}
+fn canon_params_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    depth: U64,
+    +bmap: Map<String, U64>,
+    +sig_acc: String,
+) -> PatRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        PatRes { pos: pos.wrap_add(1), stmts: sig_acc, vtypes: empty_str_map().insert("$depth", depth.to_str()) }
+    } else {
+        let +is_s0 = ts.kinds.get_u64(pos) == 26 && ts.texts.get_str(pos.wrap_add(1)) == "secret";
+        let +pa = if is_s0 { pos.wrap_add(2) } else { pos };
+        let +is_r = ts.kinds.get_u64(pa) == 24;
+        let +pb = if is_r || ts.kinds.get_u64(pa) == 25 { pa.wrap_add(1) } else { pa };
+        let +is_s1 = ts.kinds.get_u64(pb) == 26 && ts.texts.get_str(pb.wrap_add(1)) == "secret";
+        let +p0 = if is_s1 { pb.wrap_add(2) } else { pb };
+        let +is_sec = is_s0 || is_s1;
+        let +pname = ts.texts.get_str(p0);
+        let +tr = parse_type_ref(ts, p0.wrap_add(2));
+        let +qtag = if is_r { "+" } else { "1" };
+        let +stag = if is_sec { "@secret " } else { "" };
+        let +sep = if sig_acc == "" { "" } else { "," };
+        let +nsig = f"${sig_acc}${sep}${stag}${qtag}:${tr.bty}";
+        let +pafter = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        let +res = canon_params_loop(rem.sat_sub(1), ts, pafter, depth.wrap_add(1), bmap.insert(pname, depth), nsig);
+        PatRes { pos: res.pos, stmts: res.stmts, vtypes: res.vtypes.insert(pname, depth.to_str()) }
+    }
+}
+fn canon_expr_loop(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +self_name: String,
+    depth: U64,
+    +bmap: Map<String, String>,
+    +acc: String,
+) -> String {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if txt == "let" {
+            let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
+            let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
+            let +is_r = ts.kinds.get_u64(p_r) == 24;
+            let +p_s1 = if is_r { p_r.wrap_add(1) } else { p_r };
+            let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
+            let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
+            let +is_sec = is_s0 || is_s1;
+            let +bname = ts.texts.get_str(p_n);
+            let +rhs_start = p_n.wrap_add(2);
+            let +semi_p = skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
+            let +rhs_c = canon_expr_loop(fuel.sat_sub(1), ts, rhs_start, semi_p, self_name, depth, bmap, "");
+            let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
+            let +nbmap = bmap.insert(bname, depth.to_str());
+            let +body_c = canon_expr_loop(fuel.sat_sub(1), ts, next_p, end_pos, self_name, depth.wrap_add(1), nbmap, "");
+            let +qtag = if is_r { "+" } else { "1" };
+            let +stag = if is_sec { "S" } else { "" };
+            f"${acc}(let ${stag}${qtag} ${rhs_c} ${body_c})"
+        } else if txt == "if" {
+            let +tb = skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+            let +cc = canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), tb, self_name, depth, bmap, "");
+            let +t_end = skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+            let +tc = canon_expr_loop(fuel.sat_sub(1), ts, tb.wrap_add(1), t_end.sat_sub(1), self_name, depth, bmap, "");
+            if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+                let +p_ae = t_end.wrap_add(1);
+                if ts.texts.get_str(p_ae) == "if" {
+                    let +e_end = skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
+                    let +ec = canon_expr_loop(fuel.sat_sub(1), ts, p_ae, e_end, self_name, depth, bmap, "");
+                    let +desug = f"(Match ${cc} (true ${tc}) (false ${ec}))";
+                    canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+                } else {
+                    let +e_end = skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
+                    let +ec = canon_expr_loop(fuel.sat_sub(1), ts, p_ae.wrap_add(1), e_end.sat_sub(1), self_name, depth, bmap, "");
+                    let +desug = f"(Match ${cc} (true ${tc}) (false ${ec}))";
+                    canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+                }
+            } else {
+                let +desug = f"(Match ${cc} (true ${tc}))";
+                canon_expr_loop(fuel.sat_sub(1), ts, t_end, end_pos, self_name, depth, bmap, acc.concat(desug))
+            }
+        } else if k == 6 {
+            let +b_end = skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
+            let +bc = canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), b_end.sat_sub(1), self_name, depth, bmap, "");
+            canon_expr_loop(fuel.sat_sub(1), ts, b_end, end_pos, self_name, depth, bmap, f"${acc}{${bc}}")
+        } else if k == 1 {
+            let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+            let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+            let +tok_c = if prev_k != 14 && next_k != 11 && txt == self_name {
+                "@self"
+            } else if prev_k != 14 && next_k != 11 && bmap.contains(txt) {
+                let +bd = str_to_u64(bmap.get_str(txt));
+                let +idx = depth.sat_sub(bd.wrap_add(1));
+                f"@db(${idx.to_str()})"
+            } else {
+                txt
+            };
+            let +sep = if acc == "" { "" } else { " " };
+            canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, f"${acc}${sep}${tok_c}")
+        } else {
+            let +sep = if acc == "" { "" } else { " " };
+            canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, f"${acc}${sep}${txt}")
+        }
+    }
+}
+fn canon_decl_norm(+dsrc: String) -> String {
+    let +ts = lex_source(dsrc);
+    if ts.err != "" || ts.kinds.len() == 0 {
+        "v1|raw|".concat(dsrc)
+    } else {
+        let +has_attr = ts.texts.get_str(0) == "@";
+        let +attr_tag = if has_attr {
+            if ts.kinds.get_u64(2) == 4 {
+                f"@${ts.texts.get_str(1)}(${ts.texts.get_str(3)})|"
+            } else {
+                f"@${ts.texts.get_str(1)}|"
+            }
+        } else {
+            ""
+        };
+        let +p0 = if has_attr {
+            if ts.kinds.get_u64(2) == 4 { 5 } else { 2 }
+        } else {
+            0
+        };
+        let +kw = ts.texts.get_str(p0);
+        if kw == "fn" {
+            let +fname = ts.texts.get_str(p0.wrap_add(1));
+            let +cpr = canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, empty_u64_map(), "");
+            let +depth = str_to_u64(cpr.vtypes.get_str("$depth"));
+            let +tr = parse_type_ref(ts, cpr.pos.wrap_add(1));
+            let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+                parse_needs_csv(ts.kinds.len().wrap_add(1), ts, tr.pos.wrap_add(2), "")
+            } else {
+                ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+            };
+            let +b_start = nr.pos.wrap_add(1);
+            let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, b_start, 1).sat_sub(1);
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, b_start, b_end, fname, depth, cpr.vtypes, "");
+            f"v1|fn|${attr_tag}(${cpr.stmts})->${tr.bty}|needs{${canon_sort_csv(nr.expr)}}|${bc}"
+        } else if kw == "law" || kw == "proof" {
+            let +lname = ts.texts.get_str(p0.wrap_add(1));
+            let +cpr = canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, empty_u64_map(), "");
+            let +depth = str_to_u64(cpr.vtypes.get_str("$depth"));
+            let +p_brace = if ts.kinds.get_u64(cpr.pos) == 15 { cpr.pos.wrap_add(2) } else { cpr.pos.wrap_add(1) };
+            let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p_brace, b_end, lname, depth, cpr.vtypes, "");
+            f"v1|${kw}|(${cpr.stmts})|${bc}"
+        } else {
+            let +bc = canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p0, ts.kinds.len(), "", 0, empty_str_map(), "");
+            f"v1|${kw}|${attr_tag}${bc}"
+        }
+    }
+}
+fn dump_norm_loop(rem: U64, idx: U64, +sr: SplitRes, mode_ast: Bool, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +norm = canon_decl_norm(dsrc);
+        let +h = content_hash(norm);
+        let +line = if mode_ast {
+            f"(CoreDecl ${dkind} ${dname} ${norm})\n"
+        } else {
+            f"${dname}\t${h}\t${norm}\n"
+        };
+        dump_norm_loop(rem.sat_sub(1), idx.wrap_add(1), sr, mode_ast, acc.concat(line))
+    }
+}
+fn rewrite_ident_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    +old_name: String,
+    +new_name: String,
+    last_off: U64,
+    +acc: String,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        acc.concat(src.slice(last_off, src.len()))
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        if k == 1 && txt == old_name && prev_k != 14 {
+            let +o0 = ts.offsets.get_u64(pos);
+            let +o1 = o0.wrap_add(txt.len());
+            let +nacc = f"${acc}${src.slice(last_off, o0)}${new_name}";
+            rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, o1, nacc)
+        } else {
+            rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, last_off, acc)
+        }
+    }
+}
+fn rewrite_ident_in_src(+src: String, +old_name: String, +new_name: String) -> String {
+    let +ts = lex_source(src);
+    if ts.err != "" {
+        src
+    } else {
+        rewrite_ident_loop(ts.kinds.len().wrap_add(1), src, ts, 0, old_name, new_name, 0, "")
+    }
+}
+fn read_stdin_all_loop(rem: U64, +buf: StrBuf, first: Bool) -> String needs { Io } {
+    if rem == 0 {
+        buf.finish()
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            buf.finish()
+        } else {
+            let +b1 = if first { buf } else { buf.push("\n") };
+            read_stdin_all_loop(rem.sat_sub(1), b1.push(line), false)
+        }
+    }
+}
+fn read_stdin_all() -> String needs { Io } {
+    read_stdin_all_loop(200000, StrBuf::new(), true)
+}
+fn count_sub_loop(rem: U64, +s: String, +pat: String, idx: U64, acc: U64) -> U64 {
+    if rem == 0 || pat == "" || idx >= s.len() {
+        acc
+    } else {
+        let +hit = find_sub_loop(s.len().sat_sub(idx).wrap_add(1), s, pat, idx);
+        if hit >= s.len() {
+            acc
+        } else {
+            count_sub_loop(rem.sat_sub(1), s, pat, hit.wrap_add(pat.len()), acc.wrap_add(1))
+        }
+    }
+}
+fn grep_lines_loop(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +ln = lines.get_str(idx);
+        let +nb = if ln.contains(pat) {
+            buf.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(ln.trim()).push("\n")
+        } else {
+            buf
+        };
+        grep_lines_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, nb)
+    }
+}
+fn store_split_defs_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +ts: TokStream,
+    +sr: SplitRes,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= sr.names.len() {
+        0
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dh = content_hash(canon_decl_norm(dsrc));
+        let +ord_s = db_next_or_keep_ord(db, branch, dname);
+        let _r1 = Sqlite.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
+        let _r2a = Sqlite.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
+        let _r2b = Sqlite.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
+        let _r3 = Sqlite.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
+        let _ih = db_record_iface(db, branch, dname, dsrc, dh);
+        let +t0 = sr.tstarts.get_u64(idx);
+        let +t1 = sr.tends.get_u64(idx);
+        let +full_set = db_load_branch_names_map(db, branch);
+        let _ix = index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, full_set, empty_u64_map());
+        store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
+    }
+}
+fn store_rationale_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +msg: String) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() || msg == "" {
+        0
+    } else {
+        let _r = Sqlite.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, names.get_str(idx), msg);
+        store_rationale_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
+    }
+}
+fn print_sql_rows(+rows: String) -> U64 needs { Io } {
+    if rows.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if rows == "OK" {
+        0
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+fn bundle_emit_loop(rem: U64, +db: String, +branch: String, +names_rows: String, idx: U64, +acc: String) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names_rows.len() {
+        acc
+    } else {
+        let +nl = find_sub_loop(names_rows.len().sat_sub(idx).wrap_add(1), names_rows, "\n", idx);
+        let +dname = if nl <= names_rows.len() { names_rows.slice(idx, nl) } else { names_rows.slice(idx, names_rows.len()) };
+        let +ni = if nl < names_rows.len() { nl.wrap_add(1) } else { names_rows.len() };
+        if dname == "" || dname == "OK" {
+            bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc)
+        } else {
+            let +dkind = Sqlite.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +dsrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +dh = content_hash(canon_decl_norm(dsrc));
+            let +entry = f"DEF ${dname} ${dkind} ${dh} ${dsrc.len().to_str()}\n${dsrc}\nEND_DEF\n";
+            bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc.concat(entry))
+        }
+    }
+}
+fn pull_parse_loop(
+    rem: U64,
+    +text: String,
+    pos: U64,
+    end_pos: U64,
+    +acc_src: String,
+) -> String {
+    if rem == 0 || pos >= end_pos {
+        acc_src
+    } else if text.slice(pos, pos.wrap_add(4)) != "DEF " {
+        "ERR:BadBundleHeader"
+    } else {
+        let +nl = find_sub_loop(end_pos.sat_sub(pos).wrap_add(1), text, "\n", pos);
+        if nl >= end_pos {
+            "ERR:TruncatedBundle"
+        } else {
+            let +hdr = text.slice(pos.wrap_add(4), nl);
+            let +sp1 = find_sub_loop(hdr.len().wrap_add(1), hdr, " ", 0);
+            let +sp2 = find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp1.wrap_add(1));
+            let +sp3 = find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp2.wrap_add(1));
+            if sp3 >= hdr.len() {
+                "ERR:MalformedDefHeader"
+            } else {
+                let +exp_hash = hdr.slice(sp2.wrap_add(1), sp3);
+                let +blen = str_to_u64(hdr.slice(sp3.wrap_add(1), hdr.len()));
+                let +s_start = nl.wrap_add(1);
+                let +s_end = s_start.wrap_add(blen);
+                if s_end.wrap_add(9) > end_pos {
+                    "ERR:TruncatedDefBody"
+                } else {
+                    let +dsrc = text.slice(s_start, s_end);
+                    let +actual_h = content_hash(canon_decl_norm(dsrc));
+                    if actual_h != exp_hash {
+                        "ERR:HashMismatch"
+                    } else if text.slice(s_end, s_end.wrap_add(9)) != "\nEND_DEF\n" {
+                        "ERR:MissingEndDef"
+                    } else {
+                        pull_parse_loop(rem.sat_sub(1), text, s_end.wrap_add(9), end_pos, f"${acc_src}${dsrc}\n\n")
+                    }
+                }
+            }
+        }
+    }
+}
+fn find_first_law_for_falsify(rem: U64, +ts: TokStream, pos: U64) -> U64 {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        ts.kinds.len().wrap_add(1)
+    } else if ts.texts.get_str(pos) == "law" {
+        pos
+    } else {
+        find_first_law_for_falsify(rem.sat_sub(1), ts, pos.wrap_add(1))
+    }
+}
+fn strip_laws_loop(rem: U64, +src: String, +sr: SplitRes, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dk = sr.kinds.get_str(idx);
+        let +dn = sr.names.get_str(idx);
+        if dk == "law" || dk == "proof" || dn == "main" {
+            strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), acc)
+        } else {
+            strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), f"${acc}${sr.srcs.get_str(idx)}\n\n")
+        }
+    }
+}
+fn run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { Fs, Process, Io } {
+    let +ts = lex_source(src);
+    if ts.err != "" {
+        let _e = Io.println("error: ".concat(ts.err));
+        5
+    } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        let +lp = find_first_law_for_falsify(ts.kinds.len().wrap_add(1), ts, 0);
+        if lp > ts.kinds.len() {
+            let _p = Io.println("falsifier: no laws to test");
+            0
+        } else {
+            let +lname = ts.texts.get_str(lp.wrap_add(1));
+            let +pname = ts.texts.get_str(lp.wrap_add(3));
+            let +tr = parse_type_ref(ts, lp.wrap_add(5));
+            let +p_brace = if ts.kinds.get_u64(tr.pos.wrap_add(1)) == 15 { tr.pos.wrap_add(3) } else { tr.pos.wrap_add(2) };
+            let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
+            let +b0 = ts.offsets.get_u64(p_brace);
+            let +b1 = ts.offsets.get_u64(b_end);
+            let +body_s = src.slice(b0, b1);
+            let +base_src = strip_laws_loop(sr.names.len().wrap_add(1), src, sr, 0, "");
+            let +seed = if seed_s == "" { "42" } else { seed_s };
+            let +harness = if tr.bty == "String" {
+                f"fn _falsify_pred(+${pname}: String) -> Bool { ${body_s} }\nfn _gen_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { let +ch = if t.next_bool() { \"a\" } else { \"b\" }; _gen_str(rem.sat_sub(1), t, acc.concat(ch)) } }\nfn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _falsify_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { s } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +slen = t.next_u8().to_u64().wrap_rem(16); let +cand = _gen_str(slen, t, \"\"); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_str(16, cand)) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(\"\") == false { \"FAIL:\" } else { _run_f(256, t) } }\n"
+            } else if tr.bty == "U8" {
+                f"fn _falsify_pred(${pname}: U8) -> Bool { ${body_s} }\nfn _shrink_u8(rem: U64, v: U8) -> U8 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u8(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u8(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u8(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u8(16, cand).to_u64().to_str()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else if _falsify_pred(255) == false { \"FAIL:\".concat(_shrink_u8(16, 255).to_u64().to_str()) } else { _run_f(256, t) } }\n"
+            } else {
+                f"fn _falsify_pred(${pname}: U64) -> Bool { ${body_s} }\nfn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u64(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else { _run_f(256, t) } }\n"
+            };
+            let +full_src = f"${base_src}\n${harness}";
+            let +cr = compile_dirt_source(full_src);
+            if cr.err != "" {
+                let _e = Io.println(f"error: FalsifierCompileError (${cr.err})");
+                5
+            } else {
+                let +fbin = "/tmp/dirt_falsify_".concat(content_hash(full_src));
+                if Fs.write_file(fbin.concat(".c"), cr.c_code) && Process.compile_c_fast(fbin.concat(".c"), fbin) == 0 {
+                    let +res = Process.run_bin_out(fbin, "", "", "", "", "");
+                    let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+                    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+                    if body.starts_with("FAIL:") {
+                        let +ce = body.slice(5, body.len().sat_sub(1));
+                        let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${ce})");
+                        6
+                    } else {
+                        let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)");
+                        0
+                    }
+                } else {
+                    let _e = Io.println("error: CompileError");
+                    4
+                }
+            }
+        }
+    }
+}
+fn find_tok_kind(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, target_k: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        0
+    } else if ts.kinds.get_u64(pos) == target_k {
+        pos
+    } else {
+        find_tok_kind(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, target_k)
+    }
+}
+fn find_arm_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if depth == 0 && (k == 10 || k == 7) {
+            pos
+        } else if k == 6 || k == 4 {
+            find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
+        } else if k == 7 || k == 5 {
+            find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
+        } else {
+            find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
+        }
+    }
+}
+fn find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +target_fn: String) -> Array<String> {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        empty_strs()
+    } else if ts.texts.get_str(pos) == "fn" && ts.texts.get_str(pos.wrap_add(1)) == target_fn {
+        let +pr = parse_params(ts, pos.wrap_add(2), empty_u64_map());
+        let +tr = parse_type_ref(ts, pr.pos.wrap_add(1));
+        let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+            parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+        } else {
+            ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+        };
+        let +b_start = nr.pos.wrap_add(1);
+        let +b_end = skip_braced(rem, ts, b_start, 1);
+        collect_mutations(b_end.sat_sub(b_start).wrap_add(1), src, ts, b_start, b_end, empty_strs())
+    } else {
+        find_fn_mutations(rem.sat_sub(1), src, ts, pos.wrap_add(1), target_fn)
+    }
+}
+fn run_mutations_loop(rem: U64, idx: U64, +muts: Array<String>, killed: U64) -> U64 needs { Fs, Process, Sqlite } {
+    if rem == 0 || idx >= muts.len() {
+        killed
+    } else {
+        let +ms = muts.get_str(idx);
+        let +cr = compile_dirt_source(ms);
+        let +is_killed = if cr.err != "" {
+            1
+        } else if cr.law_names.len() == 0 {
+            0
+        } else {
+            let +vrc = verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "");
+            if vrc == 6 { 1 } else { 0 }
+        };
+        run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
+    }
+}
+fn skip_json_ws(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 || b == 9 || b == 13 || b == 10 {
+            skip_json_ws(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            idx
+        }
+    }
+}
+fn find_sub_loop(rem: U64, +s: String, +pat: String, idx: U64) -> U64 {
+    let +plen = pat.len();
+    let +slen = s.len();
+    if rem == 0 || idx.wrap_add(plen) > slen {
+        slen.wrap_add(1)
+    } else if s.slice(idx, idx.wrap_add(plen)) == pat {
+        idx
+    } else {
+        find_sub_loop(rem.sat_sub(1), s, pat, idx.wrap_add(1))
+    }
+}
+fn find_json_val_start(+line: String, +key: String) -> U64 {
+    let +pat = f"\"${key}\"";
+    let +slen = line.len();
+    let +p0 = find_sub_loop(slen.wrap_add(1), line, pat, 0);
+    if p0 > slen {
+        slen.wrap_add(1)
+    } else {
+        let +p1 = skip_json_ws(slen.wrap_add(1), line, p0.wrap_add(pat.len()));
+        if line.byte_at(p1) != 58 {
+            slen.wrap_add(1)
+        } else {
+            skip_json_ws(slen.wrap_add(1), line, p1.wrap_add(1))
+        }
+    }
+}
+fn extract_json_id(+line: String) -> String {
+    let +slen = line.len();
+    let +v0 = find_json_val_start(line, "id");
+    if v0 >= slen {
+        ""
+    } else {
+        let +b = line.byte_at(v0);
+        if b == 34 {
+            let +end = scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+            if end == 0 { "" } else { line.slice(v0, end) }
+        } else if is_digit(b) || b == 45 {
+            let +p_dig = if b == 45 { v0.wrap_add(1) } else { v0 };
+            let +end = scan_int(slen.wrap_add(1), line, p_dig);
+            line.slice(v0, end)
+        } else {
+            ""
+        }
+    }
+}
+fn extract_json_str(+line: String, +key: String) -> String {
+    let +slen = line.len();
+    let +v0 = find_json_val_start(line, key);
+    if v0 >= slen || line.byte_at(v0) != 34 {
+        ""
+    } else {
+        let +end = scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+        if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
+    }
+}

@@ -1,0 +1,501 @@
+fn mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
+    let +tname = extract_json_str(line, "name");
+    let +br0 = extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    let +dname = extract_json_str(line, "def_name");
+    if tname == "dirt_ls" {
+        Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+    } else if tname == "dirt_cat" {
+        Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
+    } else if tname == "dirt_deps" {
+        Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
+    } else if tname == "dirt_callers" {
+        Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
+    } else if tname == "dirt_sql" {
+        let +q = extract_json_str(line, "query");
+        let +rows = Sqlite.exec(db, "RO:".concat(q), "", "", "");
+        if rows.starts_with("ERROR") {
+            "error: ReadOnlySql"
+        } else {
+            rows
+        }
+    } else if tname == "dirt_grep" {
+        let +pat = extract_json_str(line, "pattern");
+        db_grep_core(db, br, pat)
+    } else if tname == "dirt_branch_create" {
+        let +bname = extract_json_str(line, "branch");
+        if bname == "" || bname == "main" {
+            "error: InvalidBranch"
+        } else {
+            let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+            let +tx = "TX:INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'branch', 'from main');";
+            let +r = Sqlite.exec(db, tx, bname, "", "");
+            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { "branch_created: ".concat(bname) }
+        }
+    } else if tname == "dirt_tee" {
+        let +src = extract_json_str(line, "src");
+        let +msg = extract_json_str(line, "msg");
+        db_tee_src_core(db, br, dname, src, msg)
+    } else if tname == "dirt_put" {
+        let +src = extract_json_str(line, "src");
+        let +msg = extract_json_str(line, "msg");
+        db_put_core(db, br, dname, src, msg)
+    } else if tname == "dirt_fill" {
+        let +hole = extract_json_str(line, "hole");
+        let +repl = extract_json_str(line, "expr");
+        let +msg = extract_json_str(line, "msg");
+        db_fill_core(db, br, dname, hole, repl, msg)
+    } else if tname == "dirt_patch" {
+        let +old_s = extract_json_str(line, "old_str");
+        let +new_s = extract_json_str(line, "new_str");
+        let +msg = extract_json_str(line, "msg");
+        db_patch_core(db, br, dname, old_s, new_s, msg, false)
+    } else if tname == "dirt_propose" {
+        let +msg = extract_json_str(line, "msg");
+        let _tp = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+        let +r = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
+        if r.starts_with("ERROR") {
+            "error: DbWriteFailed"
+        } else {
+            let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
+            f"proposed: p${pid} (${br} -> main)"
+        }
+    } else if tname == "dirt_check" {
+        let +src = db_load_branch_src(db, br);
+        if src.starts_with("ERROR") {
+            "error: DbReadFailed"
+        } else {
+            let +cr = compile_dirt_source(src);
+            if cr.err != "" {
+                "error: ".concat(cr.err)
+            } else {
+                let +vrc = verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db.concat(".mcpchk"), db, br);
+                if vrc == 0 { "check: ok" } else { "error: LawFalsified" }
+            }
+        }
+    } else {
+        "error: UnknownTool"
+    }
+}
+fn mcp_handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +id = extract_json_id(line);
+    if id == "" {
+        0
+    } else {
+        let +method = extract_json_str(line, "method");
+        let +resp = if method == "initialize" {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dirt\",\"version\":\"0.2.0\"}}}"
+        } else if method == "ping" {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{}}"
+        } else if method == "tools/list" {
+            let +t1 = "{\"name\":\"dirt_ls\",\"description\":\"List defs on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t2 = "{\"name\":\"dirt_cat\",\"description\":\"Read source of one def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t3 = "{\"name\":\"dirt_deps\",\"description\":\"Transitive dependencies of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t4 = "{\"name\":\"dirt_callers\",\"description\":\"Transitive blast-radius callers of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t5 = "{\"name\":\"dirt_check\",\"description\":\"Type-check and Z3-verify a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t6 = "{\"name\":\"dirt_sql\",\"description\":\"Read-only SQL query over Dirt DB\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}";
+            let +t7 = "{\"name\":\"dirt_grep\",\"description\":\"Search defs on a branch by substring\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}}}}";
+            let +t8 = "{\"name\":\"dirt_branch_create\",\"description\":\"Create a branch from main\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t9 = "{\"name\":\"dirt_tee\",\"description\":\"Create or replace a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t10 = "{\"name\":\"dirt_patch\",\"description\":\"Surgically patch a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"old_str\":{\"type\":\"string\"},\"new_str\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t11 = "{\"name\":\"dirt_put\",\"description\":\"Canonicalize, store, verify, and echo a def in dirt.db (NEVER edit .dirt mirror files)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t12 = "{\"name\":\"dirt_fill\",\"description\":\"Fill a ?hole in a def in dirt.db and return canonicalized output\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"hole\":{\"type\":\"string\"},\"expr\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t13 = "{\"name\":\"dirt_propose\",\"description\":\"Open a merge proposal for a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13}]}}"
+        } else if method == "tools/call" {
+            let +out = mcp_tool_call(db, line);
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"${out.json_escape()}\"}]}}"
+        } else {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+        };
+        let _p = Io.println(resp);
+        0
+    }
+}
+fn mcp_loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else {
+            let _h = if line != "" { mcp_handle_line(db, line) } else { 0 };
+            mcp_loop(rem.sat_sub(1), db)
+        }
+    }
+}
+fn audit_bundle_caps_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +ext_acc: String,
+    +cap_acc: String,
+    laws: U64,
+    defs: U64,
+) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        ExprRes { pos: defs, stmts: ext_acc, expr: cap_acc, ty: laws.to_str(), counter: 0, err: "" }
+    } else {
+        let +txt = ts.texts.get_str(pos);
+        if txt == "extern" && ts.texts.get_str(pos.wrap_add(1)) == "layer" {
+            let +ln = ts.texts.get_str(pos.wrap_add(2));
+            let +sep = if ext_acc == "" { "" } else { "," };
+            audit_bundle_caps_loop(rem.sat_sub(1), ts, pos.wrap_add(3), f"${ext_acc}${sep}${ln}", cap_acc, laws, defs.wrap_add(1))
+        } else if txt == "needs" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 {
+            let +nr = parse_needs_csv(rem, ts, pos.wrap_add(2), "");
+            let +sep = if cap_acc == "" || nr.expr == "" { "" } else { "," };
+            audit_bundle_caps_loop(rem.sat_sub(1), ts, nr.pos, ext_acc, f"${cap_acc}${sep}${nr.expr}", laws, defs)
+        } else if txt == "law" {
+            audit_bundle_caps_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ext_acc, cap_acc, laws.wrap_add(1), defs.wrap_add(1))
+        } else if txt == "fn" || txt == "struct" || txt == "enum" || txt == "error" || txt == "effect" || txt == "layer" || txt == "const" || txt == "proof" || txt == "host_test" {
+            let +prev_ext = pos > 0 && ts.texts.get_str(pos.sat_sub(1)) == "extern";
+            let +nd = if prev_ext { defs } else { defs.wrap_add(1) };
+            audit_bundle_caps_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ext_acc, cap_acc, laws, nd)
+        } else {
+            audit_bundle_caps_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ext_acc, cap_acc, laws, defs)
+        }
+    }
+}
+fn fmt_indent(n: U64) -> String {
+    repeat_char(n, "    ", "")
+}
+fn fmt_tokens_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    indent: U64,
+    at_line_start: Bool,
+    prev_k: U64,
+    +acc: String,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        acc.concat("\n")
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = fmt_tok_text(ts.kinds.get_u64(pos), ts.texts.get_str(pos));
+        if k == 6 {
+            let +sp = if at_line_start { fmt_indent(indent) } else { " " };
+            let +ni = indent.wrap_add(1);
+            fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ni, true, k, f"${acc}${sp}{\n")
+        } else if k == 7 {
+            let +ni = indent.sat_sub(1);
+            let +pre = if at_line_start { fmt_indent(ni) } else { "\n".concat(fmt_indent(ni)) };
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nt = fmt_tok_text(ts.kinds.get_u64(pos.wrap_add(1)), ts.texts.get_str(pos.wrap_add(1)));
+            let +post = if nk == 10 || nk == 13 || nt == "else" { "" } else { "\n" };
+            let +next_ls = post == "\n";
+            fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ni, next_ls, k, f"${acc}${pre}}${post}")
+        } else if k == 13 {
+            fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, true, k, acc.concat(";\n"))
+        } else if k == 10 {
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nl = if indent > 0 && (nk == 1 || nk == 7) && prev_k == 7 { ",\n" } else { ", " };
+            fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, nl == ",\n", k, acc.concat(nl))
+        } else {
+            let +no_sp = at_line_start || k == 5 || k == 14 || k == 12 || k == 11 || k == 28 || prev_k == 4 || prev_k == 14 || prev_k == 12 || prev_k == 26 || prev_k == 29 || (k == 4 && prev_k == 1);
+            let +pre = if at_line_start { fmt_indent(indent) } else if no_sp { "" } else { " " };
+            fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, false, k, f"${acc}${pre}${txt}")
+        }
+    }
+}
+fn lsp_handle_msg(+db: String, +line: String) -> U64 needs { Sqlite, Io } {
+    let +id = extract_json_id(line);
+    let +method = extract_json_str(line, "method");
+    if method == "exit" {
+        1
+    } else if id == "" {
+        0
+    } else {
+        let +resp = lsp_format_response(db, line);
+        let _p = Io.println(resp);
+        0
+    }
+}
+fn lsp_loop(rem: U64, +db: String) -> U64 needs { Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else if line.starts_with("Content-Length:") || line == "" {
+            lsp_loop(rem.sat_sub(1), db)
+        } else {
+            let +rc = lsp_handle_msg(db, line);
+            if rc != 0 { 0 } else { lsp_loop(rem.sat_sub(1), db) }
+        }
+    }
+}
+fn guide_example_syntax() -> String {
+    "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
+}
+fn guide_example_laws() -> String {
+    "fn inc_sat(x: U8) -> U8 { x.sat_add(1) }\nlaw inc_sat_monotone(x: U8) -> { inc_sat(x) >= x }\nfn main() -> U64 { inc_sat(41).to_u64() }\n"
+}
+fn guide_example_effects() -> String {
+    "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
+}
+fn verify_one_guide_example(+label: String, +src: String, +expect_code: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +bin = "/tmp/dirt_gex_".concat(content_hash(src));
+    let +crc = compile_file(src, bin);
+    if crc != 0 {
+        let _e = Io.println(f"guide_verify_fail: ${label} (compile/z3 failed)");
+        1
+    } else {
+        let +res = Process.run_bin_out(bin, "", "", "", "", "");
+        if res.starts_with(expect_code) {
+            let _ok = Io.println("guide_verify_pass: ".concat(label));
+            0
+        } else {
+            let _e = Io.println(f"guide_verify_fail: ${label} => ${res}");
+            1
+        }
+    }
+}
+fn run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Io } {
+    let +n = Args.arg_count();
+    let +raw = cli_collect_args(n.wrap_add(1), 0, n, empty_strs());
+    run_cli(normalize_cli_args(raw))
+}
+fn main() -> U64 {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { RealArgs } { provide { RealEnv } {
+                    provide { RealIo } {
+                        run_compiler() }
+                    }
+                }
+            }
+        }
+    }
+}
+fn index_def_deps_sql_loop(
+    rem: U64,
+    +dname: String,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +name_set: Map<String, U64>,
+    +seen: Map<String, U64>,
+    +buf: StrBuf,
+) -> String {
+    if rem == 0 || pos >= end_pos {
+        buf.finish()
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if k == 1 && txt != dname && name_set.contains(txt) && seen.contains(txt) == false {
+            let +nb = buf.push("INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) VALUES (?1, ?2, '").push(txt).push("');");
+            index_def_deps_sql_loop(rem.sat_sub(1), dname, ts, pos.wrap_add(1), end_pos, name_set, seen.insert(txt, 1), nb)
+        } else {
+            index_def_deps_sql_loop(rem.sat_sub(1), dname, ts, pos.wrap_add(1), end_pos, name_set, seen, buf)
+        }
+    }
+}
+fn cat_lines_loop(rem: U64, +lines: Array<String>, idx: U64, start_l: U64, end_l: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +lnum = idx.wrap_add(1);
+        let +nb = if lnum >= start_l && lnum <= end_l {
+            buf.push(lnum.to_str()).push(": ").push(lines.get_str(idx)).push("\n")
+        } else {
+            buf
+        };
+        cat_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, nb)
+    }
+}
+fn prelude_entry(+src: String, +acc: String, +lname: String, +ename: String, +edecl: String) -> String {
+    let +used = src.contains(f"{ ${lname} }");
+    if used == false || src.contains(f"layer ${lname} ") {
+        acc
+    } else {
+        let +need_eff = src.contains(f"effect ${ename} ") == false && acc.contains(f"effect ${ename} ") == false;
+        let +a1 = if need_eff { f"${acc}\n${edecl}" } else { acc };
+        f"${a1}\nextern layer ${lname} : ${ename} { }"
+    }
+}
+fn std_prelude_for(+src: String) -> String {
+    let +e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; fn now_rfc3339() -> String; fn format_rfc3339(epoch_s: U64) -> String; }";
+    let +e_env = "effect Env { fn get(key: String) -> String; }";
+    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn hmac_sha256_hex(secret: String, msg: String) -> String; fn hmac_sha256_verify(secret: String, msg: String, expected_hex: String) -> Bool; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn jwt_sign_rs256(pem_privkey: String, payload_json: String) -> String; fn jwt_verify_rs256(pem_pubkey: String, token: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
+    let +e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
+    let +e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; }";
+    let +e_fs = "effect Fs { fn read_file(path: String) -> String; fn write_file(path: String, content: String) -> Bool; fn exists(path: String) -> Bool; fn mkdir_all(path: String) -> Bool; fn remove_file(path: String) -> Bool; fn rename(src: String, dst: String) -> Bool; fn file_size(path: String) -> U64; fn read_dir(path: String) -> Array<String>; }";
+    let +e_fsr = "effect FsRead { fn read_file(path: String) -> String; }";
+    let +e_fsw = "effect FsWrite { fn write_file(path: String, content: String) -> Bool; }";
+    let +e_kv = "effect Kv { fn get(key: String) -> String; fn put(key: String, val: String) -> Bool; }";
+    let +e_ctl = "effect TestCtl { fn stub_http(url: String, body: String) -> Bool; fn fail_next(n: U64) -> Bool; }";
+    let +e_pg = "effect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> String; }";
+    let +e_tasks = "effect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }";
+    let +e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
+    let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
+    let +e_ops = "effect Ops { fn log_json(level: String, msg: String, fields_json: String) -> Bool; fn span_start(name: String, parent_trace: String) -> String; fn span_end(traceparent: String, status: String) -> Bool; fn metric_inc(name: String, delta: U64, labels: String) -> U64; fn install_shutdown() -> Bool; fn is_shutting_down() -> Bool; fn trigger_shutdown() -> Bool; }";
+    let +e_queue = "effect Queue { fn init(db_url: String) -> Bool; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> U64; fn claim(db_url: String, queue: String) -> String; fn ack(db_url: String, job_id: U64) -> Bool; fn fail(db_url: String, job_id: U64, err: String) -> Bool; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Bool; fn pending_count(db_url: String, queue: String) -> U64; }";
+    let +a1 = prelude_entry(src, "", "RealClock", "Clock", e_clock);
+    let +a2 = prelude_entry(src, a1, "RealEnv", "Env", e_env);
+    let +a3 = prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
+    let +a4 = prelude_entry(src, a3, "RealHttp", "Http", e_http);
+    let +a5 = prelude_entry(src, a4, "RealHttpClient", "HttpClient", e_hcli);
+    let +a6 = prelude_entry(src, a5, "MemHttp", "HttpClient", e_hcli);
+    let +a7 = prelude_entry(src, a6, "RealFs", "Fs", e_fs);
+    let +a8 = prelude_entry(src, a7, "ScopedFs", "Fs", e_fs);
+    let +a9 = prelude_entry(src, a8, "MemFs", "Fs", e_fs);
+    let +a10 = prelude_entry(src, a9, "RealFsRead", "FsRead", e_fsr);
+    let +a11 = prelude_entry(src, a10, "RealFsWrite", "FsWrite", e_fsw);
+    let +a12 = prelude_entry(src, a11, "MemKv", "Kv", e_kv);
+    let +a13 = prelude_entry(src, a12, "MemTestCtl", "TestCtl", e_ctl);
+    let +a14 = prelude_entry(src, a13, "RealPg", "Pg", e_pg);
+    let +a15 = prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
+    let +a16 = prelude_entry(src, a15, "RealAsync", "Async", e_async);
+    let +a17 = prelude_entry(src, a16, "MemAsync", "Async", e_async);
+    let +a18 = prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
+    let +a19 = prelude_entry(src, a18, "RealOps", "Ops", e_ops);
+    let +a20 = prelude_entry(src, a19, "MemOps", "Ops", e_ops);
+    let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Bool; fn gzip_decompress_file(in_path: String, out_path: String) -> Bool; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Bool; fn zip_extract(zip_path: String, dest_dir: String) -> Bool; }";
+    let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> I64; fn compile_c_fast(c_path: String, out_path: String) -> I64; fn compile_wasm(c_path: String, out_path: String) -> I64; fn run_z3(smt_path: String) -> String; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> String; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> String; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> String; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> I64; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> I64; }";
+    let +a21 = prelude_entry(src, a20, "RealQueue", "Queue", e_queue);
+    let +a22 = prelude_entry(src, a21, "MemQueue", "Queue", e_queue);
+    let +e_arena = "effect Arena { fn mark() -> U64; fn reset(mark: U64) -> Bool; }";
+    let +a23 = prelude_entry(src, a22, "RealArchive", "Archive", e_archive);
+    let +e_net = "effect Net { fn tcp_listen(port: U64) -> U64; fn tcp_accept(listener: U64) -> U64; fn tcp_connect(host: String, port: U64) -> U64; fn tcp_write(fd: U64, data: String) -> I64; fn tcp_read(fd: U64, max_bytes: U64) -> String; fn tcp_close(fd: U64) -> Bool; fn dns_resolve(host: String) -> String; }";
+    let +e_sync = "effect Sync { fn mutex_new() -> U64; fn mutex_lock(id: U64) -> Bool; fn mutex_unlock(id: U64) -> Bool; fn atomic_new(init: U64) -> U64; fn atomic_load(id: U64) -> U64; fn atomic_store(id: U64, val: U64) -> Bool; fn atomic_fetch_add(id: U64, delta: U64) -> U64; }";
+    let +a24 = prelude_entry(src, a23, "RealProcess", "Process", e_proc);
+    let +a25 = prelude_entry(src, a24, "RealArena", "Arena", e_arena);
+    let +e_io = "effect Io { fn println(s: String) -> Bool; }";
+    let +a26 = prelude_entry(src, a25, "RealNet", "Net", e_net);
+    let +a27 = prelude_entry(src, a26, "RealSync", "Sync", e_sync);
+    prelude_entry(src, a27, "RealIo", "Io", e_io)
+}
+fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
+    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    if src == "" || src == "OK" || src.starts_with("ERROR") {
+        0
+    } else {
+        let +ts = lex_source(src);
+        let _d = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, empty_u64_map())
+    }
+}
+fn reindex_rows_loop(rem: U64, +db: String, +branch: String, +rows: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +dn = rows.get_str(idx);
+        let _r = if dn != "" && dn != "OK" { reindex_def(db, branch, dn, nset) } else { 0 };
+        let +nacc = if dn != "" && dn != "OK" { acc.wrap_add(1) } else { acc };
+        reindex_rows_loop(rem.sat_sub(1), db, branch, rows, idx.wrap_add(1), nset, nacc)
+    }
+}
+fn reindex_mentions_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +rows = Sqlite.exec(db, "SELECT d.name FROM defs d WHERE d.branch = ?1 AND d.name != ?2 AND instr(d.src, ?2) > 0 AND NOT EXISTS (SELECT 1 FROM def_deps x WHERE x.branch = ?1 AND x.def_name = d.name AND x.dep_name = ?2)", branch, nm, "");
+        let +n = if rows == "" || rows == "OK" || rows.starts_with("ERROR") { 0 } else {
+            let +rs = rows.split("\n");
+            reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0)
+        };
+        reindex_mentions_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), nset, acc.wrap_add(n))
+    }
+}
+fn ht_lists_loop(rem: U64, +csv: String, idx: U64, +fns: String, +names: String, k: U64) -> String {
+    if rem == 0 || idx >= csv.len() {
+        f"  DirtHt _htf[] = { ${fns} };\n  const char* _htn[] = { ${names} };\n  _fails = dirt_ht_run(_htf, _htn, ${k.to_str()});\n"
+    } else {
+        let +end = scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +tname = csv.slice(idx, end);
+        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +sep = if k == 0 { "" } else { ", " };
+        ht_lists_loop(rem.sat_sub(1), csv, ni, f"${fns}${sep}fn_u__${c_ident(tname)}", f"${names}${sep}\"${tname}\"", k.wrap_add(1))
+    }
+}
+fn split_has_kind_loop(rem: U64, +kinds: Array<String>, idx: U64, +k: String) -> Bool {
+    if rem == 0 || idx >= kinds.len() { false } else if kinds.get_str(idx) == k { true } else { split_has_kind_loop(rem.sat_sub(1), kinds, idx.wrap_add(1), k) }
+}
+fn run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +out_bin = "/tmp/dirt_test_".concat(content_hash(src));
+    let +crc = compile_file(src, out_bin);
+    if crc != 0 {
+        crc
+    } else {
+        let +res = Process.run_bin_env(out_bin, ek, ev, "", "");
+        let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println("test_exit: ".concat(code.to_str()));
+        code
+    }
+}
+fn grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U64, end: U64, +buf: StrBuf) -> StrBuf {
+    if rem == 0 || i >= end || i >= lines.len() {
+        buf
+    } else {
+        grep_emit_ctx(rem.sat_sub(1), dname, lines, i.wrap_add(1), end, buf.push(dname).push("-").push(i.wrap_add(1).to_str()).push("- ").push(lines.get_str(i)).push("\n"))
+    }
+}
+fn grep_ctx_loop(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, bctx: U64, actx: U64, next_free: U64, after_left: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +ln = lines.get_str(idx);
+        if ln.contains(pat) {
+            let +start = if idx > bctx { idx.sat_sub(bctx) } else { 0 };
+            let +s2 = if start > next_free { start } else { next_free };
+            let +b0 = if s2 > next_free && next_free > 0 { buf.push("--\n") } else { buf };
+            let +b1 = grep_emit_ctx(idx.wrap_add(1), dname, lines, s2, idx, b0);
+            let +mline = if bctx == 0 && actx == 0 { ln.trim() } else { ln };
+            let +b2 = b1.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(mline).push("\n");
+            grep_ctx_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, bctx, actx, idx.wrap_add(1), actx, b2)
+        } else if after_left > 0 {
+            let +b3 = buf.push(dname).push("-").push(idx.wrap_add(1).to_str()).push("- ").push(ln).push("\n");
+            grep_ctx_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, bctx, actx, idx.wrap_add(1), after_left.sat_sub(1), b3)
+        } else {
+            grep_ctx_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, bctx, actx, next_free, 0, buf)
+        }
+    }
+}
+fn grep_defs_ctx_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pat: String, bctx: U64, actx: U64, +buf: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        buf.finish()
+    } else {
+        let +dn = names.get_str(idx);
+        let +src = if dn == "" || dn == "OK" { "" } else { Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "") };
+        let +nb = if src == "" || src == "OK" || src.starts_with("ERROR") {
+            buf
+        } else {
+            let +ls = src.split("\n");
+            let +sep = if buf.len() > 0 && (bctx > 0 || actx > 0) { "--\n" } else { "" };
+            buf.push(sep).push(grep_ctx_loop(ls.len().wrap_add(1), dn, ls, 0, pat, bctx, actx, 0, 0, StrBuf::new()))
+        };
+        grep_defs_ctx_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, bctx, actx, nb)
+    }
+}
+fn run_negative_case(+dirt: String, +label: String, +path: String, +src: String, +exp_code: String, +exp_err: String) -> U64 needs { Fs, Process, Io } {
+    let _w = Fs.write_file(path, src);
+    let +res = Process.run_bin_out(dirt, path, path.concat(".bin"), "", "", "");
+    check_out(label, res, exp_code, exp_err)
+}
+fn path_dir(+p: String) -> String {
+    let +parts = p.split("/");
+    if parts.len() <= 1 { "" } else { p.slice(0, p.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len())) }
+}
+fn resolve_rel_to_db(+db: String, +p: String) -> String {
+    if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") { p } else { path_dir(db).concat(p) }
+}
+fn c_ident(+s: String) -> String {
+    s.replace(".", "__").replace("__", "__")
+}
+fn ns_has_lower(rem: U64, +s: String, i: U64) -> Bool {
+    if rem == 0 || i >= s.len() { false } else if s.byte_at(i) >= 97 && s.byte_at(i) <= 122 { true } else { ns_has_lower(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+fn ns_is_pascal(+s: String) -> Bool {
+    s.len() >= 2 && is_upper(s.byte_at(0)) && ns_has_lower(s.len().wrap_add(1), s, 0)
+}
+fn ns_std_effect(+s: String) -> Bool {
+    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Queue" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Archive" || s == "Sqlite" || s == "Diverge"
+}

@@ -1,0 +1,218 @@
+fn Yaml.ws_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 32 || c == 9 {
+            Yaml.ws_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+fn Yaml.strip_comment_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(pos);
+        if esc {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        } else if in_dq {
+            if c == 92 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
+            } else if c == 34 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if in_sq {
+            if c == 39 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if c == 34 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
+        } else if c == 39 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
+        } else if c == 35 && (pos == 0 || s.byte_at(pos.sat_sub(1)) == 32 || s.byte_at(pos.sat_sub(1)) == 9) {
+            pos
+        } else {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
+    }
+}
+fn Yaml.strip_comment(+s: String) -> String {
+    let +cut = Yaml.strip_comment_loop(s.len().wrap_add(1), s, 0, false, false, false);
+    s.slice(0, cut).trim()
+}
+fn Yaml.unquote(+s: String) -> String {
+    let +t = s.trim();
+    if t.len() >= 2 && t.byte_at(0) == 34 && t.byte_at(t.len().sat_sub(1)) == 34 {
+        t.slice(1, t.len().sat_sub(1)).replace("\\\"", "\"").replace("\\\\", "\\")
+    } else if t.len() >= 2 && t.byte_at(0) == 39 && t.byte_at(t.len().sat_sub(1)) == 39 {
+        t.slice(1, t.len().sat_sub(1)).replace("''", "'")
+    } else {
+        t
+    }
+}
+fn Yaml.find_colon_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(pos);
+        if esc {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        } else if in_dq {
+            if c == 92 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
+            } else if c == 34 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if in_sq {
+            if c == 39 {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if c == 34 {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
+        } else if c == 39 {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
+        } else if c == 58 {
+            let +next_p = pos.wrap_add(1);
+            if next_p >= s.len() || s.byte_at(next_p) == 32 || s.byte_at(next_p) == 9 {
+                pos
+            } else {
+                Yaml.find_colon_loop(rem.sat_sub(1), s, next_p, in_sq, in_dq, false)
+            }
+        } else {
+            Yaml.find_colon_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
+    }
+}
+fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= keys.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(".") } else { acc };
+        Yaml.join_path_loop(rem.sat_sub(1), keys, idx.wrap_add(1), a1.push(keys.get_str(idx)))
+    }
+}
+fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
+    let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
+    if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+}
+fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, cur_len: U64, cur_ind: U64, cur_is_list: Bool) -> U64 {
+    if rem == 0 || cur_len == 0 {
+        cur_len
+    } else {
+        let +top = cur_len.sat_sub(1);
+        let +t_ind = indents.get_u64(top);
+        let +t_list = is_lists.get_u64(top);
+        let +should_pop = if cur_is_list {
+            t_ind > cur_ind || (t_ind == cur_ind && t_list == 1)
+        } else {
+            t_ind >= cur_ind
+        };
+        if should_pop {
+            Yaml.pop_frames_count(rem.sat_sub(1), indents, is_lists, top, cur_ind, cur_is_list)
+        } else {
+            cur_len
+        }
+    }
+}
+fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U64>) -> Array<U64> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_u64(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_u64(idx)))
+    }
+}
+fn Yaml.take_str(rem: U64, +arr: Array<String>, idx: U64, limit: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_str(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_str(idx)))
+    }
+}
+fn Yaml.parse_lines_loop(
+    rem: U64,
+    +lines: Array<String>,
+    idx: U64,
+    +indents: Array<U64>,
+    +is_lists: Array<U64>,
+    +keys: Array<String>,
+    +list_counts: Map<String, U64>,
+    +out: Map<String, String>,
+) -> Map<String, String> {
+    if rem == 0 || idx >= lines.len() {
+        out
+    } else {
+        let +raw = lines.get_str(idx);
+        let +line = if raw.len() > 0 && raw.byte_at(raw.len().sat_sub(1)) == 13 { raw.slice(0, raw.len().sat_sub(1)) } else { raw };
+        let +ws = Yaml.ws_end_loop(line.len().wrap_add(1), line, 0);
+        let +rest = line.slice(ws, line.len());
+        if rest == "" || rest.starts_with("#") || rest == "---" || rest == "..." {
+            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), indents, is_lists, keys, list_counts, out)
+        } else {
+            let +is_item = rest == "-" || rest.starts_with("- ") || rest.starts_with("-\t");
+            let +keep = Yaml.pop_frames_count(indents.len().wrap_add(1), indents, is_lists, indents.len(), ws, is_item);
+            let +ind0 = Yaml.take_u64(keep.wrap_add(1), indents, 0, keep, Array::new());
+            let +isl0 = Yaml.take_u64(keep.wrap_add(1), is_lists, 0, keep, Array::new());
+            let +k0 = Yaml.take_str(keep.wrap_add(1), keys, 0, keep, empty_strs());
+            if is_item {
+                let +ppref = Yaml.full_key(k0, "");
+                let +li = if list_counts.contains(ppref) { list_counts.get_u64(ppref) } else { 0 };
+                let +lc2 = list_counts.insert(ppref, li.wrap_add(1));
+                let +ind1 = ind0.push(ws);
+                let +isl1 = isl0.push(1);
+                let +k1 = k0.push(li.to_str());
+                let +after = if rest.len() > 2 { rest.slice(2, rest.len()).trim() } else { "" };
+                if after == "" || after.starts_with("#") {
+                    Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out)
+                } else {
+                    let +col = Yaml.find_colon_loop(after.len().wrap_add(1), after, 0, false, false, false);
+                    if col < after.len() {
+                        let +fk = Yaml.unquote(after.slice(0, col));
+                        let +fv = Yaml.unquote(Yaml.strip_comment(after.slice(col.wrap_add(1), after.len())));
+                        if fv == "" {
+                            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1.push(ws.wrap_add(2)), isl1.push(0), k1.push(fk), lc2, out)
+                        } else {
+                            let +out2 = out.insert(Yaml.full_key(k1, fk), fv);
+                            Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out2)
+                        }
+                    } else {
+                        let +sv = Yaml.unquote(Yaml.strip_comment(after));
+                        let +out2 = out.insert(Yaml.full_key(k1, ""), sv);
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind1, isl1, k1, lc2, out2)
+                    }
+                }
+            } else {
+                let +col = Yaml.find_colon_loop(rest.len().wrap_add(1), rest, 0, false, false, false);
+                if col < rest.len() {
+                    let +fk = Yaml.unquote(rest.slice(0, col));
+                    let +fv = Yaml.unquote(Yaml.strip_comment(rest.slice(col.wrap_add(1), rest.len())));
+                    if fv == "" {
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0.push(ws), isl0.push(0), k0.push(fk), list_counts, out)
+                    } else {
+                        let +out2 = out.insert(Yaml.full_key(k0, fk), fv);
+                        Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0, isl0, k0, list_counts, out2)
+                    }
+                } else {
+                    Yaml.parse_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ind0, isl0, k0, list_counts, out)
+                }
+            }
+        }
+    }
+}
+fn Yaml.parse_flat(+src: String) -> Map<String, String> {
+    let +lines = src.split("\n");
+    Yaml.parse_lines_loop(lines.len().wrap_add(1), lines, 0, Array::new(), Array::new(), empty_strs(), empty_u64_map(), empty_str_map())
+}
+fn Yaml.get(+src: String, +key: String) -> String {
+    let +m = Yaml.parse_flat(src);
+    if m.contains(key) { m.get_str(key) } else { "" }
+}

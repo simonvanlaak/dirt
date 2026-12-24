@@ -1,0 +1,573 @@
+fn ns_collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || i.wrap_add(1) >= ts.kinds.len() {
+        acc
+    } else if ts.texts.get_str(i) == "effect" && ts.kinds.get_u64(i.wrap_add(1)) == 1 {
+        ns_collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc.insert(ts.texts.get_str(i.wrap_add(1)), 1))
+    } else {
+        ns_collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc)
+    }
+}
+fn ns_link(+ts: TokStream, j: U64) -> Bool {
+    let +t = ts.texts.get_str(j);
+    ts.kinds.get_u64(j) == 1 && ns_is_pascal(t) && ts.kinds.get_u64(j.wrap_add(1)) == 14 && ts.kinds.get_u64(j.wrap_add(2)) == 1 && ts.offsets.get_u64(j.wrap_add(1)) == ts.offsets.get_u64(j).wrap_add(t.len()) && ts.offsets.get_u64(j.wrap_add(2)) == ts.offsets.get_u64(j.wrap_add(1)).wrap_add(1)
+}
+fn ns_chain_end(rem: U64, +ts: TokStream, j: U64) -> U64 {
+    if rem == 0 || ns_link(ts, j) == false { j } else { ns_chain_end(rem.sat_sub(1), ts, j.wrap_add(2)) }
+}
+fn ns_join(rem: U64, +ts: TokStream, i: U64, j: U64, +acc: String) -> String {
+    if rem == 0 || i > j { acc } else {
+        let +sep = if acc == "" { "" } else { "." };
+        ns_join(rem.sat_sub(1), ts, i.wrap_add(2), j, f"${acc}${sep}${ts.texts.get_str(i)}")
+    }
+}
+fn merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: ts.err }
+    } else {
+        let +t = ts.texts.get_str(i);
+        let +prev_dot = kinds.len() > 0 && kinds.get_u64(kinds.len().sat_sub(1)) == 14;
+        let +can = prev_dot == false && effs.contains(t) == false && ns_std_effect(t) == false && ns_link(ts, i);
+        if can {
+            let +j = ns_chain_end(16, ts, i);
+            let +mt = ns_join(16, ts, i, j, "");
+            merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+        } else {
+            merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+        }
+    }
+}
+fn merge_ns_tokens(+ts: TokStream) -> TokStream {
+    if ts.err != "" {
+        ts
+    } else {
+        let +effs = ns_collect_effects(ts.kinds.len().wrap_add(1), ts, 0, empty_u64_map());
+        merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64s())
+    }
+}
+fn ns_of(+name: String) -> String {
+    let +ps = name.split(".");
+    if ps.len() <= 1 { "" } else { name.slice(0, name.len().sat_sub(ps.get_str(ps.len().sat_sub(1)).len()).sat_sub(1)) }
+}
+fn ns_collect_list(rem: U64, +names: Array<String>, idx: U64, +seen: Map<String, U64>, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +ns = ns_of(names.get_str(idx));
+        if seen.contains(ns) { ns_collect_list(rem.sat_sub(1), names, idx.wrap_add(1), seen, acc) } else { ns_collect_list(rem.sat_sub(1), names, idx.wrap_add(1), seen.insert(ns, 1), acc.push(ns)) }
+    }
+}
+fn ns_file_body(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +ns: String, +buf: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        buf.finish()
+    } else {
+        let +n = names.get_str(idx);
+        let +nb = if ns_of(n) == ns { buf.push(Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, n, "")).push("\n\n") } else { buf };
+        ns_file_body(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), ns, nb)
+    }
+}
+fn ns_export_loop(rem: U64, +db: String, +branch: String, +dir: String, +names: Array<String>, +nss: Array<String>, idx: U64, files: U64) -> U64 needs { Fs, Process, Sqlite } {
+    if rem == 0 || idx >= nss.len() {
+        files
+    } else {
+        let +ns = nss.get_str(idx);
+        let +rel = if ns == "" { "_root.dirt" } else { ns.replace(".", "/").concat(".dirt") };
+        let +path = dir.concat(rel);
+        let _mk = Process.run_bin_out("mkdir", "-p", path_dir(path), "", "", "");
+        let +ok = Fs.write_file(path, ns_file_body(names.len().wrap_add(1), db, branch, names, 0, ns, StrBuf::new()));
+        ns_export_loop(rem.sat_sub(1), db, branch, dir, names, nss, idx.wrap_add(1), if ok { files.wrap_add(1) } else { files })
+    }
+}
+fn dt_next(s: U64) -> U64 {
+    s.wrap_add(11400714819323198485)
+}
+fn split_has_host_tests(+src: String) -> Bool {
+    let +ts = lex_source(src);
+    if ts.err != "" { false } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        sr.err == "" && split_has_kind_loop(sr.kinds.len().wrap_add(1), sr.kinds, 0, "host_test")
+    }
+}
+fn dt_mix(s: U64) -> U64 {
+    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
+    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
+    z2.bit_xor(z2.shr(31))
+}
+fn cov_mark_c(+name: String) -> String {
+    r#"  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
+"#)
+}
+fn dt_max(+ty: String) -> String {
+    if ty == "U8" { "255" } else if ty == "U32" { "4294967295" } else { "18446744073709551615" }
+}
+fn dt_lit(s: U64, +ty: String) -> String {
+    let +r = dt_mix(s);
+    let +k = r.wrap_rem(5);
+    if k == 0 { "0" } else if k == 1 { "1" } else if k == 2 { dt_max(ty) } else if ty == "U8" { r.shr(8).wrap_rem(256).to_str() } else if ty == "U32" { r.shr(8).wrap_rem(4294967296).to_str() } else { r.shr(3).to_str() }
+}
+fn record_cov_loop(rem: U64, +db: String, +branch: String, +lines: Array<String>, idx: U64, n: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= lines.len() {
+        n
+    } else {
+        let +ln = lines.get_str(idx);
+        let +tab = find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
+        let +nn = if tab >= ln.len() { n } else {
+            let +test = ln.slice(0, tab);
+            let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
+            let _r = Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
+            n.wrap_add(1)
+        };
+        record_cov_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), nn)
+    }
+}
+fn dt_method(k: U64) -> String {
+    if k == 0 { "wrap_add" } else if k == 1 { "wrap_sub" } else if k == 2 { "wrap_mul" } else if k == 3 { "sat_add" } else if k == 4 { "sat_sub" } else if k == 5 { "wrap_div" } else { "wrap_rem" }
+}
+fn bad_escape_loop(rem: U64, +s: String, i: U64) -> String {
+    if rem == 0 || i.wrap_add(1) >= s.len() {
+        ""
+    } else if s.byte_at(i) == 92 {
+        let +c = s.byte_at(i.wrap_add(1));
+        if c == 110 || c == 116 || c == 114 || c == 92 || c == 34 || c == 39 || c == 48 {
+            bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(2))
+        } else {
+            s.slice(i, i.wrap_add(2))
+        }
+    } else {
+        bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
+}
+fn dt_gen(depth: U64, s: U64, +ty: String, recv: Bool) -> DtGen {
+    let +r = dt_mix(s);
+    let +s1 = dt_next(s);
+    if depth == 0 || r.wrap_rem(10) < 2 {
+        let +v = if r.shr(4).wrap_rem(2) == 0 { "x" } else { "y" };
+        let +e = if recv || r.shr(5).wrap_rem(3) != 0 { v } else { dt_lit(s1, ty) };
+        DtGen { e: e, s: dt_next(s1) }
+    } else if r.shr(8).wrap_rem(8) == 7 && recv == false {
+        let +a = dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = dt_gen(depth.sat_sub(1), a.s, ty, false);
+        let +c = dt_gen(depth.sat_sub(1), b.s, ty, false);
+        let +d = dt_gen(depth.sat_sub(1), c.s, ty, false);
+        DtGen { e: "if ".concat(a.e).concat(" > ").concat(b.e).concat(" { ").concat(c.e).concat(" } else { ").concat(d.e).concat(" }"), s: d.s }
+    } else {
+        let +a = dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = dt_gen(depth.sat_sub(1), a.s, ty, false);
+        DtGen { e: a.e.concat(".").concat(dt_method(r.shr(8).wrap_rem(7))).concat("(").concat(b.e).concat(")"), s: b.s }
+    }
+}
+fn dt_ty(s: U64) -> String {
+    let +k = dt_mix(s).wrap_rem(3);
+    if k == 0 { "U8" } else if k == 1 { "U32" } else { "U64" }
+}
+fn dt_cases_loop(rem: U64, i: U64, n: U64, s: U64, +fns: StrBuf, +calls: StrBuf, +args: Array<String>) -> String {
+    if rem == 0 || i >= n {
+        fns.push("@@DT@@").push(calls.finish()).push("@@DT@@").push(dt_join_lines(args.len().wrap_add(1), args, 0, StrBuf::new())).finish()
+    } else {
+        let +ty = dt_ty(s);
+        let +g = dt_gen(4, dt_next(s), ty, false);
+        let +a = dt_lit(g.s, ty);
+        let +b = dt_lit(dt_next(g.s), ty);
+        let +fname = "dt_f".concat(i.to_str());
+        let +fdef = "fn ".concat(fname).concat("(x: ").concat(ty).concat(", y: ").concat(ty).concat(") -> ").concat(ty).concat(" { ").concat(g.e).concat(" }\n");
+        let +call = fname.concat("(").concat(a).concat(", ").concat(b).concat(")");
+        let +sep = if i == 0 { "" } else { ".concat(\",\").concat(" };
+        let +close = if i == 0 { "" } else { ")" };
+        let +ncalls = if i == 0 { calls.push(call).push(".to_str()") } else { calls.push(sep).push(call).push(".to_str()").push(close) };
+        dt_cases_loop(rem.sat_sub(1), i.wrap_add(1), n, dt_next(dt_next(g.s)), fns.push(fdef), ncalls, args.push(call))
+    }
+}
+fn fstr_find_close(rem: U64, +s: String, i: U64, depth: U64, in_str: Bool) -> U64 {
+    if rem == 0 || i >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(i);
+        if in_str {
+            if c == 92 { fstr_find_close(rem.sat_sub(1), s, i.wrap_add(2), depth, true) } else if c == 34 { fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, false) } else { fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, true) }
+        } else if c == 34 {
+            fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, true)
+        } else if c == 123 {
+            fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth.wrap_add(1), false)
+        } else if c == 125 {
+            if depth == 0 { i } else { fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth.sat_sub(1), false) }
+        } else {
+            fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, false)
+        }
+    }
+}
+fn fstr_parts_loop(rem: U64, +s: String, i: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i > s.len() {
+        acc
+    } else {
+        let +j = find_sub_loop(s.len().sat_sub(i).wrap_add(1), s, "${", i);
+        if j >= s.len() {
+            acc.push(s.slice(i, s.len()))
+        } else {
+            let +k = fstr_find_close(s.len().wrap_add(1), s, j.wrap_add(2), 0, false);
+            fstr_parts_loop(rem.sat_sub(1), s, k.wrap_add(1), acc.push(s.slice(i, j)).push(s.slice(j.wrap_add(2), k)))
+        }
+    }
+}
+fn ts_tok(+acc: TokStream, k: U64, +t: String, line: U64, col: U64, off: U64) -> TokStream {
+    TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
+}
+fn run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +packed = dt_cases_loop(n.wrap_add(1), 0, n, dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), empty_strs());
+    let +parts = packed.split("@@DT@@");
+    let +fns = parts.get_str(0);
+    let +calls_expr = parts.get_str(1);
+    let +calls = parts.get_str(2).split("\n");
+    let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
+    let +cr = compile_dirt_source(cprog);
+    let +bin = f"/tmp/dirt_dt_${content_hash(cprog)}";
+    if cr.err != "" {
+        let _e = Io.println(f"error: DiffTestGenFailed (${cr.err})\n${cprog}");
+        5
+    } else if Fs.write_file(f"${bin}.c", cr.c_code) == false || Process.run_bin_out("clang", "-w", f"${bin}.c", "-lpthread", "-o", bin).starts_with("0\n") == false {
+        let _e = Io.println("error: DiffTestCompileFailed");
+        4
+    } else {
+        let +out = Process.run_bin_out(bin, "", "", "", "", "");
+        let +nl = find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+        let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
+        let +fdefs = dt_calls_from(fns, n);
+        let +rp = dt_check_cases(n.wrap_add(1), 0, fdefs, calls, vals, 0, 0, StrBuf::new()).split("|");
+        let +agree = str_to_u64(rp.get_str(0));
+        let +skipped = str_to_u64(rp.get_str(1));
+        let +report = rp.get_str(2);
+        let +div = n.sat_sub(agree).sat_sub(skipped);
+        let _r = if report != "" { Io.println(report.trim()) } else { true };
+        let _p = Io.println(f"diff_test: seed ${seed} | cases ${n} | agree ${agree} | diverge ${div} | smt_unsupported ${skipped}");
+        if div == 0 { 0 } else { 6 }
+    }
+}
+fn ts_append_sub(rem: U64, +acc: TokStream, +sub: TokStream, i: U64, line: U64, col: U64, off: U64) -> TokStream {
+    if rem == 0 || i >= sub.kinds.len() || sub.kinds.get_u64(i) == 0 {
+        acc
+    } else {
+        ts_append_sub(rem.sat_sub(1), ts_tok(acc, sub.kinds.get_u64(i), sub.texts.get_str(i), line, col, off), sub, i.wrap_add(1), line, col, off)
+    }
+}
+fn dt_calls_loop(rem: U64, +lines: Array<String>, i: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(i);
+        dt_calls_loop(rem.sat_sub(1), lines, i.wrap_add(1), if ln.starts_with("fn dt_f") { acc.push(ln) } else { acc })
+    }
+}
+fn fstr_emit(rem: U64, +acc: TokStream, +parts: Array<String>, idx: U64, raw: Bool, line: U64, col: U64, off: U64) -> TokStream {
+    if rem == 0 || idx >= parts.len() {
+        ts_tok(acc, 5, ")", line, col, off)
+    } else if idx.wrap_rem(2) == 0 {
+        let +lit = parts.get_str(idx);
+        let +txt = if raw { dirt_quote(lit) } else { f"\"${lit}\"" };
+        let +a1 = if idx == 0 { ts_tok(ts_tok(acc, 4, "(", line, col, off), 3, txt, line, col, off) } else { ts_tok(ts_tok(ts_tok(ts_tok(ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 3, txt, line, col, off), 5, ")", line, col, off) };
+        fstr_emit(rem.sat_sub(1), a1, parts, idx.wrap_add(1), raw, line, col, off)
+    } else {
+        let +e0 = parts.get_str(idx);
+        let +e = if raw { e0 } else { e0.replace("\\\"", "\"").replace("\\\\", "\\") };
+        let +sub = lex_loop(e.len().wrap_add(4), e, 0, 1, 1, empty_u64s(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64s());
+        let +a0 = ts_tok(ts_tok(ts_tok(ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 4, "(", line, col, off);
+        let +a1 = ts_append_sub(sub.kinds.len().wrap_add(1), a0, sub, 0, line, col, off);
+        let +a2 = ts_tok(ts_tok(ts_tok(ts_tok(ts_tok(ts_tok(a1, 5, ")", line, col, off), 14, ".", line, col, off), 1, "to_str", line, col, off), 4, "(", line, col, off), 5, ")", line, col, off), 5, ")", line, col, off);
+        let +a3 = if sub.err != "" { TokStream { kinds: a2.kinds, texts: a2.texts, lines: a2.lines, cols: a2.cols, offsets: a2.offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: in f-string interpolation: ${sub.err}" } } else { a2 };
+        fstr_emit(rem.sat_sub(1), a3, parts, idx.wrap_add(1), raw, line, col, off)
+    }
+}
+fn dt_calls_from(+fns: String, n: U64) -> Array<String> {
+    dt_calls_loop(n.wrap_add(1), fns.split("\n"), 0, empty_strs())
+}
+fn expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        acc
+    } else if ts.kinds.get_u64(i) == 36 {
+        expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), ts_tok(acc, 3, dirt_quote(ts.texts.get_str(i)), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    } else if ts.kinds.get_u64(i) == 35 {
+        let +t = ts.texts.get_str(i);
+        let +raw = t.starts_with("R");
+        let +content = if raw { t.slice(1, t.len()) } else { dirt_unescape(t.slice(1, t.len())) };
+        let +parts = fstr_parts_loop(content.len().wrap_add(2), content, 0, empty_strs());
+        let +a = fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
+        expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
+    } else {
+        expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    }
+}
+fn expand_fstrings(+ts: TokStream) -> TokStream {
+    if ts.err != "" || (ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 35) == false && ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 36) == false) {
+        ts
+    } else {
+        let +out = expand_fstrings_loop(ts.kinds.len().wrap_add(1), ts, 0, TokStream { kinds: empty_u64s(), texts: empty_strs(), lines: empty_u64s(), cols: empty_u64s(), offsets: empty_u64s(), err: "" });
+        TokStream { kinds: out.kinds, texts: out.texts, lines: out.lines, cols: out.cols, offsets: out.offsets, err: out.err }
+    }
+}
+fn ts_has_kind_loop(rem: U64, +ks: Array<U64>, i: U64, k: U64) -> Bool {
+    if rem == 0 || i >= ks.len() { false } else if ks.get_u64(i) == k { true } else { ts_has_kind_loop(rem.sat_sub(1), ks, i.wrap_add(1), k) }
+}
+fn fmt_tok_text(k: U64, +txt: String) -> String {
+    if k == 36 { f"r#\"${txt}\"#" } else if k == 35 && txt.starts_with("R") { f"fr#\"${txt.slice(1, txt.len())}\"#" } else if k == 35 { f"f\"${txt.slice(1, txt.len())}\"" } else { txt }
+}
+fn fsr_tok_end(+ts: TokStream, j: U64) -> U64 {
+    ts.offsets.get_u64(j).wrap_add(ts.texts.get_str(j).len())
+}
+fn fsr_match_paren(rem: U64, +ts: TokStream, j: U64, depth: U64, bad: Bool) -> U64 {
+    if rem == 0 || j >= ts.kinds.len() || ts.kinds.get_u64(j) == 0 {
+        0
+    } else {
+        let +k = ts.kinds.get_u64(j);
+        if k == 6 || k == 7 || k == 35 || k == 36 {
+            0
+        } else if k == 4 {
+            fsr_match_paren(rem.sat_sub(1), ts, j.wrap_add(1), depth.wrap_add(1), bad)
+        } else if k == 5 {
+            if depth == 1 { j } else { fsr_match_paren(rem.sat_sub(1), ts, j.wrap_add(1), depth.sat_sub(1), bad) }
+        } else {
+            fsr_match_paren(rem.sat_sub(1), ts, j.wrap_add(1), depth, bad)
+        }
+    }
+}
+fn fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool {
+    if rem == 0 || a >= b { false } else if ts.kinds.get_u64(a) == 3 { true } else { fsr_range_has_str(rem.sat_sub(1), ts, a.wrap_add(1), b) }
+}
+fn fsr_is_concat_at(+ts: TokStream, p: U64) -> Bool {
+    ts.kinds.get_u64(p) == 14 && ts.texts.get_str(p.wrap_add(1)) == "concat" && ts.kinds.get_u64(p.wrap_add(2)) == 4
+}
+fn fsr_lit_inner(+t: String) -> String {
+    t.slice(1, t.len().sat_sub(1))
+}
+fn fsr_chain(rem: U64, +src: String, +ts: TokStream, p: U64, +acc: String, pieces: U64, end_off: U64) -> FsChain {
+    if rem == 0 || fsr_is_concat_at(ts, p) == false {
+        FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: true }
+    } else {
+        let +q = fsr_match_paren(ts.kinds.len(), ts, p.wrap_add(2), 0, false);
+        if q == 0 || q <= p.wrap_add(3) {
+            FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+        } else if q == p.wrap_add(4) && ts.kinds.get_u64(p.wrap_add(3)) == 3 {
+            let +inner = fsr_lit_inner(ts.texts.get_str(p.wrap_add(3)));
+            if inner.contains("${") {
+                FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+            } else {
+                fsr_chain(rem.sat_sub(1), src, ts, q.wrap_add(1), acc.concat(inner), pieces.wrap_add(1), fsr_tok_end(ts, q))
+            }
+        } else if fsr_range_has_str(q.wrap_add(1), ts, p.wrap_add(3), q) {
+            FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+        } else {
+            let +e = src.slice(ts.offsets.get_u64(p.wrap_add(3)), fsr_tok_end(ts, q.sat_sub(1)));
+            fsr_chain(rem.sat_sub(1), src, ts, q.wrap_add(1), acc.concat("${").concat(e).concat("}"), pieces.wrap_add(1), fsr_tok_end(ts, q))
+        }
+    }
+}
+fn fsr_rewrite_loop(rem: U64, +src: String, +ts: TokStream, i: U64, copied: U64, +buf: StrBuf, n: U64) -> String {
+    if rem == 0 || i >= ts.kinds.len() || ts.kinds.get_u64(i) == 0 {
+        buf.push(src.slice(copied, src.len())).finish()
+    } else {
+        let +k = ts.kinds.get_u64(i);
+        let +prev = if i == 0 { 0 } else { ts.kinds.get_u64(i.sat_sub(1)) };
+        let +start_ok = (k == 3 || (k == 1 && ts.texts.get_str(i).contains(".") == false)) && prev != 14 && fsr_is_concat_at(ts, i.wrap_add(1));
+        if start_ok == false {
+            fsr_rewrite_loop(rem.sat_sub(1), src, ts, i.wrap_add(1), copied, buf, n)
+        } else {
+            let +first = if k == 3 { fsr_lit_inner(ts.texts.get_str(i)) } else { "${".concat(ts.texts.get_str(i)).concat("}") };
+            let +ch = fsr_chain(ts.kinds.len(), src, ts, i.wrap_add(1), first, 1, fsr_tok_end(ts, i));
+            if ch.ok && ch.pieces >= 3 && first.contains("${$") == false && (k != 3 || first.contains("${") == false) {
+                let +nb = buf.push(src.slice(copied, ts.offsets.get_u64(i))).push("f\"").push(ch.out).push("\"");
+                fsr_rewrite_loop(rem.sat_sub(1), src, ts, ch.end_tok, ch.end_off, nb, n.wrap_add(1))
+            } else {
+                fsr_rewrite_loop(rem.sat_sub(1), src, ts, i.wrap_add(1), copied, buf, n)
+            }
+        }
+    }
+}
+fn fstring_rewrite(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    if ts.err != "" { src } else { fsr_rewrite_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, StrBuf::new(), 0) }
+}
+fn run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = content_hash(full);
+    let +sp = f"/tmp/dirt_sh_${h}.dirt";
+    let +s1 = f"/tmp/dirt_sh1_${h}";
+    let +s2 = f"/tmp/dirt_sh2_${h}";
+    let _w = Fs.write_file(sp, full);
+    let +c1 = compile_file(blank_host_tests(full), s1);
+    if c1 != 0 {
+        let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+        c1
+    } else {
+        let +r2 = Process.run_bin_out(s1, sp, s2, "", "", "");
+        if r2.starts_with("0\n") == false {
+            let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
+            4
+        } else {
+            let +res = Process.run_bin_env(s2, "DIRT_HOST_TESTS", spec, "", "");
+            let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            let _x = Io.println(f"test_exit: ${code}");
+            code
+        }
+    }
+}
+fn seed_is_stale(+db: String) -> Bool needs { Sqlite } {
+    let +sh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    sh && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", "") != content_hash(db_load_branch_src(db, "main"))
+}
+fn dt_join_lines(rem: U64, +a: Array<String>, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= a.len() { buf.finish() } else {
+        let +nb = if i == 0 { buf.push(a.get_str(i)) } else { buf.push("\n").push(a.get_str(i)) };
+        dt_join_lines(rem.sat_sub(1), a, i.wrap_add(1), nb)
+    }
+}
+fn dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>, +vals: Array<String>, agree: U64, skipped: U64, +report: StrBuf) -> String needs { Fs, Process, Sqlite } {
+    if rem == 0 || i >= calls.len() || i >= vals.len() || i >= fdefs.len() {
+        f"${agree}|${skipped}|${report.finish()}"
+    } else {
+        let +prog = f"${fdefs.get_str(i)}\nlaw dt_agree(z: U8) -> { ${calls.get_str(i)} == ${vals.get_str(i)} }\nfn main() -> U64 { 0 }\n";
+        let +lr = compile_dirt_source(prog);
+        if lr.err.contains("SmtUnsupported") || lr.law_smts.len() == 0 {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped.wrap_add(1), report)
+        } else if lr.err != "" {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"GEN_ERROR: ${calls.get_str(i)} => ${lr.err}\n"))
+        } else if verify_laws_quiet_loop(1, 0, lr.law_names, lr.law_smts, "/tmp/dirt_dt", "", "") == 0 {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree.wrap_add(1), skipped, report)
+        } else {
+            dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"DIVERGENCE: ${calls.get_str(i)} => c99=${vals.get_str(i)} but Z3 disagrees | ${fdefs.get_str(i)}\n"))
+        }
+    }
+}
+fn defs_line_counts(+db: String, +branch: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "SELECT name || char(9) || (LENGTH(src) - LENGTH(REPLACE(src, char(10), ''))) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+}
+fn locate_line_loop(rem: U64, +rows: Array<String>, i: U64, start: U64, line: U64) -> String {
+    if rem == 0 || i >= rows.len() {
+        ""
+    } else {
+        let +r = rows.get_str(i);
+        let +tab = find_sub_loop(r.len().wrap_add(1), r, "\t", 0);
+        let +nl = str_to_u64(r.slice(tab.wrap_add(1), r.len()));
+        let +next = start.wrap_add(nl).wrap_add(2);
+        if line < next {
+            f"${r.slice(0, tab)}:${line.sat_sub(start).wrap_add(1)}"
+        } else {
+            locate_line_loop(rem.sat_sub(1), rows, i.wrap_add(1), next, line)
+        }
+    }
+}
+fn digits_end(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() || is_digit(s.byte_at(i)) == false { i } else { digits_end(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+fn first_nonempty_line(rem: U64, +ls: Array<String>, i: U64) -> String {
+    if rem == 0 || i >= ls.len() { "" } else if ls.get_str(i).trim() != "" { ls.get_str(i).trim() } else { first_nonempty_line(rem.sat_sub(1), ls, i.wrap_add(1)) }
+}
+fn word_overlap_loop(rem: U64, +words: Array<String>, i: U64, +line: String, acc: U64) -> U64 {
+    if rem == 0 || i >= words.len() { acc } else {
+        let +w = words.get_str(i);
+        let +hit = w.len() > 1 && line.contains(w);
+        word_overlap_loop(rem.sat_sub(1), words, i.wrap_add(1), line, if hit { acc.wrap_add(1) } else { acc })
+    }
+}
+fn closest_line_loop(rem: U64, +ls: Array<String>, i: U64, +words: Array<String>, best_i: U64, best_s: U64) -> U64 {
+    if rem == 0 || i >= ls.len() { best_i } else {
+        let +s = word_overlap_loop(words.len().wrap_add(1), words, 0, ls.get_str(i), 0);
+        if s > best_s { closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, i, s) } else { closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, best_i, best_s) }
+    }
+}
+fn patch_miss_hint(+db: String, +branch: String, +name: String, +cur: String, +old_s: String) -> String needs { Sqlite } {
+    let +target = first_nonempty_line(old_s.split("\n").len().wrap_add(1), old_s.split("\n"), 0);
+    let +ls = cur.split("\n");
+    let +bi = closest_line_loop(ls.len().wrap_add(1), ls, 0, target.split(" "), 0, 0);
+    let +main_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", name, "", "");
+    let +on_main = if main_src.contains(old_s) && branch != "main" { " | note: the target text exists on main; this branch's version differs (rebase or re-read with dirt cat)" } else { "" };
+    let +ws = if cur.replace(" ", "").replace("\n", "").contains(old_s.replace(" ", "").replace("\n", "")) { " | note: matches if whitespace is ignored; copy exact indentation from dirt cat --lines" } else { "" };
+    f"closest: ${name} line ${bi.wrap_add(1)}: ${ls.get_str(bi).trim()}${ws}${on_main}"
+}
+fn line_diff(+name: String, +a: String, +b: String) -> String {
+    let +al = a.split("\n");
+    let +bl = b.split("\n");
+    let +pre = common_prefix_lines(al.len().wrap_add(1), al, bl, 0);
+    let +suf = common_suffix_lines(al.len().wrap_add(1), al, bl, 0, pre);
+    let +ae = al.len().sat_sub(suf);
+    let +be = bl.len().sat_sub(suf);
+    let +minus = prefixed_lines(ae.wrap_add(1), al, pre, ae, "- ", StrBuf::new());
+    let +plus = prefixed_lines(be.wrap_add(1), bl, pre, be, "+ ", StrBuf::new());
+    f"@@ ${name} line ${pre.wrap_add(1)}\n${minus}${plus}"
+}
+fn common_prefix_lines(rem: U64, +a: Array<String>, +b: Array<String>, i: U64) -> U64 {
+    if rem == 0 || i >= a.len() || i >= b.len() || a.get_str(i) != b.get_str(i) { i } else { common_prefix_lines(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+}
+fn common_suffix_lines(rem: U64, +a: Array<String>, +b: Array<String>, n: U64, pre: U64) -> U64 {
+    if rem == 0 || n.wrap_add(pre) >= a.len() || n.wrap_add(pre) >= b.len() || a.get_str(a.len().sat_sub(n).sat_sub(1)) != b.get_str(b.len().sat_sub(n).sat_sub(1)) { n } else { common_suffix_lines(rem.sat_sub(1), a, b, n.wrap_add(1), pre) }
+}
+fn prefixed_lines(rem: U64, +ls: Array<String>, i: U64, end: U64, +pfx: String, +buf: StrBuf) -> String {
+    if rem == 0 || i >= end || i >= ls.len() { buf.finish() } else { prefixed_lines(rem.sat_sub(1), ls, i.wrap_add(1), end, pfx, buf.push(pfx).push(ls.get_str(i)).push("\n")) }
+}
+fn batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<String>, i: U64, +msg: String, +log: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || i >= secs.len() {
+        f"ok\n${log.finish()}"
+    } else {
+        let +sec = secs.get_str(i);
+        let +nl = find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
+        let +header = if nl < sec.len() { sec.slice(0, nl).trim() } else { sec.trim() };
+        let +body = if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" };
+        let +hp = header.split(" ");
+        let +op = hp.get_str(0);
+        let +arg = if hp.len() > 1 { hp.get_str(1) } else { "" };
+        let +res = if header == "" {
+            "skip"
+        } else if op == "patch" {
+            let +pr = parse_patch_block(body);
+            let (o, n) = pr;
+            if o == "" { "error: InvalidPatchFormat" } else { db_patch_core(db, tmp, arg, o, n, msg, header.contains("--all")) }
+        } else if op == "tee" {
+            batch_tee(db, tmp, body, msg)
+        } else if op == "rm" {
+            let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2);", tmp, arg, "");
+            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${arg}" }
+        } else {
+            f"error: UnknownBatchOp (${op}) | ops: patch <def> [--all], tee, rm <def>"
+        };
+        if res.starts_with("error:") {
+            f"error: BatchAborted at op ${i.wrap_add(1)} (${header}): ${res}\n${log.finish()}"
+        } else {
+            batch_apply_loop(rem.sat_sub(1), db, tmp, secs, i.wrap_add(1), msg, if res == "skip" { log } else { log.push(f"  ${i.wrap_add(1)}. ${res}\n") })
+        }
+    }
+}
+fn batch_tee(+db: String, +branch: String, +src: String, +msg: String) -> String needs { Sqlite } {
+    let +ts = lex_source(src);
+    if ts.err != "" { f"error: ${ts.err}" } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        if sr.err != "" { f"error: ${sr.err}" } else {
+            let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+            let _rx = reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, db_load_branch_names_map(db, branch), 0);
+            let _rm = store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
+            f"stored: ${sr.names.len()} defs"
+        }
+    }
+}
+fn blank_text_keep_lines(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() { buf.finish() } else {
+        let +nl = find_sub_loop(s.len().sat_sub(i).wrap_add(1), s, "\n", i);
+        if nl >= s.len() { buf.finish() } else { blank_text_keep_lines(rem.sat_sub(1), s, nl.wrap_add(1), buf.push("\n")) }
+    }
+}
+fn blank_host_tests_loop(rem: U64, +src: String, +ts: TokStream, +sr: SplitRes, i: U64, copied: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= sr.names.len() {
+        buf.push(src.slice(copied, src.len())).finish()
+    } else if sr.kinds.get_str(i) == "host_test" {
+        let +a = ts.offsets.get_u64(sr.tstarts.get_u64(i));
+        let +b0 = ts.offsets.get_u64(sr.tends.get_u64(i));
+        let +b = if b0 > src.len() || b0 < a { src.len() } else { b0 };
+        let +nb = buf.push(src.slice(copied, a)).push(blank_text_keep_lines(b.sat_sub(a).wrap_add(1), src.slice(a, b), 0, StrBuf::new()));
+        blank_host_tests_loop(rem.sat_sub(1), src, ts, sr, i.wrap_add(1), b, nb)
+    } else {
+        blank_host_tests_loop(rem.sat_sub(1), src, ts, sr, i.wrap_add(1), copied, buf)
+    }
+}
+fn blank_host_tests(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    if ts.err != "" { src } else {
+        let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+        if sr.err != "" { src } else { blank_host_tests_loop(sr.names.len().wrap_add(1), src, ts, sr, 0, 0, StrBuf::new()) }
+    }
+}

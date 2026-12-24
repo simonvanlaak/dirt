@@ -1,0 +1,622 @@
+fn db_pkg_add(+db: String, +branch: String, +spec: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    if spec == "" {
+        let _e = Io.println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
+        1
+    } else {
+        let +sh = content_hash(spec).slice(0, 12);
+        let +bag_path = if spec.starts_with("http://") || spec.starts_with("https://") {
+            let +tmp = f"/tmp/dirt_add_${sh}.bag";
+            let +rc = Process.run_bin_out("curl", "-fsSL", "-o", tmp, spec, "");
+            if rc.starts_with("0\n") { tmp } else { "" }
+        } else if spec.starts_with("github.com/") || spec.starts_with("git@") || spec.contains(".git") || Process.run_bin_out("test", "-d", f"${spec}/.git", "", "", "").starts_with("0\n") {
+            let +url = if spec.starts_with("github.com/") { f"https://${spec}.git" } else { spec };
+            let +gdir = f"/tmp/dirt_add_git_${sh}";
+            let _rm = Process.run_bin_out("rm", "-rf", gdir, "", "", "");
+            let +cl = Process.run_bin_out("git", "clone", "--depth", "1", url, gdir);
+            if cl.starts_with("0\n") == false {
+                ""
+            } else {
+                let +found = first_out_line(Process.run_bin_out("sh", "-c", f"ls '${gdir}'/*.bag 2>/dev/null | head -n 1", "", "", ""));
+                found
+            }
+        } else {
+            spec
+        };
+        if bag_path == "" {
+            let _e = Io.println(f"error: PkgFetchFailed (${spec})");
+            3
+        } else {
+            let +bag = Fs.read_file(bag_path);
+            let +rh = bag_header_val(bag, "ROOT");
+            let +pkg_nm = bag_header_val(bag, "PKG");
+            let +seen = if rh != "" { Sqlite.exec(db, "SELECT namespace FROM packages WHERE root_hash = ?1 LIMIT 1", rh, "", "") } else { "" };
+            if seen != "" && seen != "OK" && seen.starts_with("ERROR") == false {
+                let _p = Io.println(f"pkg_cached: ${pkg_nm} (already pinned in ${seen})");
+                0
+            } else {
+                db_pkg_import(db, branch, bag_path, ns_alias)
+            }
+        }
+    }
+}
+fn pkg_cap_diff(+old_csv: String, +new_csv: String) -> String {
+    if new_csv == "" {
+        ""
+    } else {
+        let +nc = new_csv.split(",");
+        cap_diff_loop(nc.len().wrap_add(1), old_csv, nc, 0, StrBuf::new())
+    }
+}
+fn db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +bag = Fs.read_file(bag_path);
+    if bag.starts_with("DIRT_BAG_V1\n") == false {
+        let _e = Io.println(f"error: InvalidBag (${bag_path})");
+        2
+    } else {
+        let +pkg_name = bag_header_val(bag, "PKG");
+        let +body = bag_body(bag);
+        let +new_needs = pkg_extract_needs_csv(body);
+        let +old_needs0 = Sqlite.exec(db, "SELECT needs_csv FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+        let +old_needs = if old_needs0 == "OK" || old_needs0.starts_with("ERROR") { "" } else { old_needs0 };
+        let +added = pkg_cap_diff(old_needs, new_needs);
+        if added != "" && approve_caps == false {
+            let _e = Io.println(f"error: CapabilityEscalation (${pkg_name} upgrade adds needs { ${added} }; pass --approve-caps to allow)");
+            7
+        } else {
+            db_pkg_import(db, branch, bag_path, "")
+        }
+    }
+}
+fn pkg_extract_ffi_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos >= src.len() {
+        acc.finish()
+    } else {
+        let +p = find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "@ffi(\"", pos);
+        if p >= src.len() {
+            acc.finish()
+        } else {
+            let +s = p.wrap_add(6);
+            let +e = find_sub_loop(src.len().sat_sub(s).wrap_add(1), src, "\"", s);
+            let +lib = src.slice(s, e);
+            let a1 = if lib == "" { acc } else if acc.finish() == "" { StrBuf::new().push(lib) } else { acc.push(",").push(lib) };
+            pkg_extract_ffi_loop(rem.sat_sub(1), src, e.wrap_add(1), a1)
+        }
+    }
+}
+fn pkg_extract_ffi_csv(+src: String) -> String {
+    pkg_extract_ffi_loop(32, src, 0, StrBuf::new())
+}
+fn pkg_collect_ifaces_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +ih = iface_hash_of(sr.srcs.get_str(idx));
+        pkg_collect_ifaces_loop(rem.sat_sub(1), sr, idx.wrap_add(1), acc.insert(nm, ih))
+    }
+}
+fn pkg_check_breaking_loop(rem: U64, +old_sr: SplitRes, idx: U64, +new_map: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= old_sr.names.len() {
+        false
+    } else {
+        let +nm = old_sr.names.get_str(idx);
+        let +old_ih = iface_hash_of(old_sr.srcs.get_str(idx));
+        if new_map.contains(nm) == false || new_map.get_str(nm) != old_ih {
+            true
+        } else {
+            pkg_check_breaking_loop(rem.sat_sub(1), old_sr, idx.wrap_add(1), new_map)
+        }
+    }
+}
+fn pkg_classify_semver(+old_src: String, +new_src: String) -> String {
+    let +ots = lex_source_unexpanded(old_src);
+    let +osr = split_decls_loop(ots.kinds.len().wrap_add(2), old_src, ots, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    let +nts = lex_source_unexpanded(new_src);
+    let +nsr = split_decls_loop(nts.kinds.len().wrap_add(2), new_src, nts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    let +nmap = pkg_collect_ifaces_loop(nsr.names.len().wrap_add(1), nsr, 0, Map::new());
+    if pkg_check_breaking_loop(osr.names.len().wrap_add(1), osr, 0, nmap) {
+        "major"
+    } else if nsr.names.len() > osr.names.len() {
+        "minor"
+    } else {
+        "patch"
+    }
+}
+fn pkg_contract_summary_loop(rem: U64, +sr: SplitRes, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc.finish()
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +kd = sr.kinds.get_str(idx);
+        let +ds = sr.srcs.get_str(idx);
+        let a1 = if nm.starts_with("_") || kd == "host_test" {
+            acc
+        } else {
+            acc.push(kd).push("\t").push(nm).push("\t").push(extract_contract_sig(ds)).push("\n")
+        };
+        pkg_contract_summary_loop(rem.sat_sub(1), sr, idx.wrap_add(1), a1)
+    }
+}
+fn pkg_contract_summary(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    pkg_contract_summary_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new())
+}
+fn db_guide_pkg(+db: String, +pkg_name: String) -> U64 needs { Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +row = Sqlite.exec(db, "SELECT namespace || '\t' || version || '\t' || needs_csv || '\t' || ffi_libs FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
+        let _e = Io.println(f"error: PkgNotFound (${pkg_name})");
+        1
+    } else {
+        let +ps = row.split("\t");
+        let +ns = ps.get_str(0);
+        let +ver = if ps.len() > 1 { ps.get_str(1) } else { "0.1.0" };
+        let +ncsv = if ps.len() > 2 { ps.get_str(2) } else { "" };
+        let +fcsv = if ps.len() > 3 { ps.get_str(3) } else { "" };
+        let +body = Sqlite.exec(db, "SELECT src FROM defs WHERE name = ?1 LIMIT 1", f"${ns}.bundle", "", "");
+        let +needs_lbl = if ncsv == "" { "pure (no needs)" } else { f"needs { ${ncsv} }" };
+        let _h = Io.println(f"guide/${pkg_name} v${ver} | ${needs_lbl} | ffi=[${fcsv}]");
+        let _c = if body != "" && body != "OK" && body.starts_with("ERROR") == false {
+            Io.println(pkg_contract_summary(body))
+        } else {
+            true
+        };
+        0
+    }
+}
+fn db_context_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let _p = if contracts_only {
+            Io.println(f"${nm}\t${extract_contract_sig(src)}")
+        } else {
+            Io.println(src)
+        };
+        db_context_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), contracts_only)
+    }
+}
+fn db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
+    let +raw = Sqlite.exec(db, sql, branch, def_name, "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
+        1
+    } else {
+        let +ns = raw.split("\n");
+        db_context_loop(ns.len().wrap_add(1), db, branch, ns, 0, contracts_only)
+    }
+}
+fn bag_has_install_script(+bag: String) -> Bool {
+    bag.contains("\nPOSTINSTALL:") || bag.contains("\nPREINSTALL:") || bag.contains("\nINSTALL_SCRIPT:") || bag.starts_with("POSTINSTALL:") || bag.starts_with("PREINSTALL:") || bag.starts_with("INSTALL_SCRIPT:")
+}
+fn native_spec_field(+spec: String, +key: String) -> String {
+    let +parts = spec.split("|");
+    native_spec_field_loop(parts.len().wrap_add(1), parts, 0, f"${key}=")
+}
+fn native_spec_field_loop(rem: U64, +parts: Array<String>, idx: U64, +pfx: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        ""
+    } else {
+        let +p = parts.get_str(idx).trim();
+        if p.starts_with(pfx) {
+            p.slice(pfx.len(), p.len()).trim()
+        } else {
+            native_spec_field_loop(rem.sat_sub(1), parts, idx.wrap_add(1), pfx)
+        }
+    }
+}
+fn native_spec_soname(+spec: String) -> String {
+    let +parts = spec.split("|");
+    if parts.len() == 0 { "" } else { parts.get_str(0).trim() }
+}
+fn native_lib_install_hint(+spec: String) -> String needs { Process } {
+    let +so = native_spec_soname(spec);
+    let +apt_pkg = native_spec_field(spec, "apt");
+    let +brew_pkg = native_spec_field(spec, "brew");
+    let +pac_pkg = native_spec_field(spec, "pacman");
+    let +has_apt = Process.run_bin_out("sh", "-c", "command -v apt-get >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_brew = Process.run_bin_out("sh", "-c", "command -v brew >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_pac = Process.run_bin_out("sh", "-c", "command -v pacman >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +cmd = if has_apt && apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if has_brew && brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if has_pac && pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
+    } else if apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
+    } else {
+        f"install system library '${so}'"
+    };
+    f"missing native ${so} -> install via: ${cmd}"
+}
+fn native_libs_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS native_libs (soname TEXT PRIMARY KEY, resolved_path TEXT NOT NULL, lib_hash TEXT NOT NULL, pkg_name TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+fn native_libs_check_loop(rem: U64, +specs: Array<String>, idx: U64) -> String needs { Process } {
+    if rem == 0 || idx >= specs.len() {
+        ""
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = native_spec_soname(sp);
+        if so == "" {
+            native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+        } else {
+            let +rp = resolve_native_lib_path(so);
+            if rp == "" {
+                native_lib_install_hint(sp)
+            } else {
+                native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+            }
+        }
+    }
+}
+fn native_libs_record_loop(rem: U64, +db: String, +pkg_name: String, +specs: Array<String>, idx: U64) -> U64 needs { Process, Sqlite } {
+    if rem == 0 || idx >= specs.len() {
+        0
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = native_spec_soname(sp);
+        if so == "" {
+            native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        } else {
+            let +rp = resolve_native_lib_path(so);
+            let +h = if rp != "" {
+                let +sh = first_out_line(Process.run_bin_out("sh", "-c", f"sha256sum '${rp}' 2>/dev/null | cut -d' ' -f1", "", "", ""));
+                if sh != "" { sh.slice(0, 16) } else { content_hash(rp).slice(0, 16) }
+            } else {
+                "missing"
+            };
+            let _i = Sqlite.exec(db, "INSERT OR REPLACE INTO native_libs(soname, resolved_path, lib_hash, pkg_name) VALUES (?1, ?2, ?3, '')", so, rp, h);
+            let _u = Sqlite.exec(db, "UPDATE native_libs SET pkg_name = ?1 WHERE soname = ?2", pkg_name, so, "");
+            native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        }
+    }
+}
+fn db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
+    let _nt = native_libs_ensure_table(db);
+    let +rows = Sqlite.exec(db, "SELECT soname || ' | ' || resolved_path || ' | ' || lib_hash || ' | ' || pkg_name FROM native_libs ORDER BY soname", "", "", "");
+    let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+    let _p1 = if rows != "" && rows != "OK" && rows.starts_with("ERROR") == false { Io.println(rows) } else { Io.println("native_libs: none") };
+    let _p2 = Io.println(f"host_fp: ${hfp.slice(0, 12)}");
+    0
+}
+fn db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 needs { Sqlite, Io } {
+    let +sl = precheck_slice_src(db, branch, names_csv);
+    if sl == "" {
+        0
+    } else {
+        let +cr = compile_dirt_source(sl);
+        if cr.err != "" {
+            let _w = Io.println(f"check_warn: ${cr.err}");
+            1
+        } else {
+            0
+        }
+    }
+}
+fn db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +msg: String, run_check: Bool) -> U64 needs { Fs, Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
+        let +ts = lex_source(src);
+        if ts.err.starts_with("CommentsForbidden") {
+            let _e = Io.println("error: ".concat(ts.err));
+            2
+        } else if ts.err != "" {
+            let _e = Io.println("error: ".concat(ts.err));
+            5
+        } else {
+            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+                let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
+                let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+                let _rx = reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, db_load_branch_names_map(db, branch), 0);
+                let _rm = store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
+                let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
+                let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
+                let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
+                let _pc = if run_check { db_fast_precheck(db, branch, join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new())) } else { 0 };
+                0
+            }
+        }
+    }
+}
+fn db_bench(+db: String, +branch: String, +target: String, +iters_s: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +raw_iters = if iters_s == "" { 1000 } else { str_to_u64(iters_s) };
+    let +iters = if raw_iters == 0 { 1 } else { raw_iters };
+    let +lp_idx = find_sub_loop(target.len().wrap_add(1), target, "(", 0);
+    let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
+    let +fn_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, fn_name, "");
+    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${fn_name})");
+        1
+    } else {
+        let +slice_src = eval_slice_src(db, branch, target);
+        if slice_src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let +call_expr = bench_build_call(fn_src, target);
+            let +wrap = f"${slice_src}\nfn _dirt_bench_target() -> U64 { let _r = ${call_expr}; 0 }\n";
+            let +cr = compile_dirt_source(wrap);
+            if cr.err != "" {
+                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+                5
+            } else {
+                let +full_c = cr.c_code.concat(bench_c_harness(iters));
+                let +out_bin = "/tmp/dirt_bench_".concat(content_hash(full_c));
+                let +c_path = out_bin.concat(".c");
+                if Fs.write_file(c_path, full_c) == false || Process.compile_c(c_path, out_bin) != 0 {
+                    let _e = Io.println("error: BenchCompileFailed");
+                    4
+                } else {
+                    let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
+                    if res.starts_with("0\n") == false {
+                        let _e = Io.println(f"error: BenchRunFailed (${res})");
+                        4
+                    } else {
+                        let +line = res.slice(2, res.len()).trim();
+                        let +t1 = find_sub_loop(line.len().wrap_add(1), line, "\t", 0);
+                        let +t2 = if t1 < line.len() { find_sub_loop(line.len().wrap_add(1), line, "\t", t1.wrap_add(1)) } else { line.len() };
+                        let +p50 = str_to_u64(line.slice(0, t1));
+                        let +p95 = if t1 < line.len() { str_to_u64(line.slice(t1.wrap_add(1), t2)) } else { 0 };
+                        let +p99 = if t2 < line.len() { str_to_u64(line.slice(t2.wrap_add(1), line.len())) } else { 0 };
+                        let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS bench_history (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, fn_name TEXT NOT NULL, iters INTEGER NOT NULL, p50_ns INTEGER NOT NULL, p95_ns INTEGER NOT NULL, p99_ns INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+                        let +prev_s = Sqlite.exec(db, "SELECT p50_ns FROM bench_history WHERE branch = ?1 AND fn_name = ?2 ORDER BY id DESC LIMIT 1", branch, fn_name, "").trim();
+                        let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { str_to_u64(prev_s) };
+                        let +ins_sql = f"INSERT INTO bench_history(branch, fn_name, iters, p50_ns, p95_ns, p99_ns) VALUES (?1, ?2, ${iters.to_str()}, ${p50.to_str()}, ${p95.to_str()}, ${p99.to_str()})";
+                        let _ins = Sqlite.exec(db, ins_sql, branch, fn_name, "");
+                        let +reg = prev_p50 > 0 && p50.wrap_mul(100) > prev_p50.wrap_mul(120);
+                        let +reg_s = if reg { "true" } else { "false" };
+                        let _p = Io.println(f"{\"fn\":\"${fn_name.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"iters\":${iters.to_str()},\"p50_ns\":${p50.to_str()},\"p95_ns\":${p95.to_str()},\"p99_ns\":${p99.to_str()},\"prev_p50_ns\":${prev_p50.to_str()},\"regression\":${reg_s}}");
+                        0
+                    }
+                }
+            }
+        }
+    }
+}
+fn db_fuzz(+db: String, +branch: String, +target: String, +iters_s: String, +seed_s: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +raw_iters = if iters_s == "" { 200 } else { str_to_u64(iters_s) };
+    let +iters = if raw_iters == 0 { 1 } else { raw_iters };
+    let +seed = if seed_s == "" { "42" } else { seed_s };
+    let +kind = Sqlite.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "").trim();
+    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "");
+    if src == "" || src == "OK" || src.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${target})");
+        1
+    } else {
+        let +slice_seed = if kind == "law" { src } else { target };
+        let +base_src = eval_slice_src(db, branch, slice_seed);
+        if base_src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let +ts = lex_source(src);
+            let +harness = if kind == "law" {
+                let +lp = find_first_law_for_falsify(ts.kinds.len().wrap_add(1), ts, 0);
+                let +pname = ts.texts.get_str(lp.wrap_add(3));
+                let +tr = parse_type_ref(ts, lp.wrap_add(5));
+                let +p_b0 = if ts.kinds.get_u64(tr.pos.wrap_add(1)) == 15 { tr.pos.wrap_add(3) } else { tr.pos.wrap_add(2) };
+                let +p_brace = if ts.texts.get_str(p_b0) == "{" { p_b0.wrap_add(1) } else { p_b0 };
+                let +b_end = skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
+                let +body_s = src.slice(ts.offsets.get_u64(p_brace), ts.offsets.get_u64(b_end));
+                if tr.bty == "String" {
+                    fuzz_harness_for_str(pname, body_s, iters, seed)
+                } else {
+                    fuzz_harness_for_u64(pname, tr.bty, body_s, iters, seed)
+                }
+            } else {
+                let +lp = find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
+                let +pr = parse_params(ts, lp, empty_u64_map());
+                let +fp = pr.first_param;
+                if fp == "" {
+                    fuzz_harness_for_u64("_x", "U64", f"let _r = ${target}(); true", iters, seed)
+                } else {
+                    let +fty = pr.vtypes.get_str(fp);
+                    let +args = fuzz_fn_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, fp, true, "");
+                    let +body_s = f"let _r = ${target}(${args}); true";
+                    if fty == "String" {
+                        fuzz_harness_for_str(fp, body_s, iters, seed)
+                    } else {
+                        fuzz_harness_for_u64(fp, fty, body_s, iters, seed)
+                    }
+                }
+            };
+            let +full_src = f"${base_src}\n${harness}";
+            let +cr = compile_dirt_source(full_src);
+            if cr.err != "" {
+                let _e = Io.println(f"error: FuzzCompileError (${cr.err})");
+                5
+            } else {
+                let +fbin = "/tmp/dirt_fuzz_".concat(content_hash(full_src));
+                if Fs.write_file(fbin.concat(".c"), cr.c_code) == false || Process.compile_c_fast(fbin.concat(".c"), fbin) != 0 {
+                    let _e = Io.println("error: FuzzBuildFailed");
+                    4
+                } else {
+                    let +res = Process.run_bin_out(fbin, "", "", "", "", "");
+                    let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+                    let +code_s = res.slice(0, nl);
+                    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()).trim() } else { "" };
+                    if code_s != "0" {
+                        let _e = Io.println(f"error: FuzzCrash (${target}, status=${code_s}, iters=${iters.to_str()}, seed=${seed}, output=${body})");
+                        1
+                    } else if body.starts_with("FAIL:") {
+                        let +ce = body.slice(5, body.len());
+                        let _e = Io.println(f"error: FuzzFalsified (${target}, iters=${iters.to_str()}, seed=${seed}, witness=${ce})");
+                        1
+                    } else {
+                        let _p = Io.println(f"{\"target\":\"${target.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"iters\":${iters.to_str()},\"seed\":\"${seed.json_escape()}\",\"status\":\"ok\",\"crashes\":0,\"falsified\":0}");
+                        0
+                    }
+                }
+            }
+        }
+    }
+}
+fn db_build_target(+db: String, +branch: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +route = resolve_build_target(target);
+    if route == "unsupported" {
+        let _e = Io.println(f"error: UnsupportedTarget (${target}) | supported: x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
+        2
+    } else if route == "wasm" {
+        let _p = Io.println(f"target_route: ${target} -> wasm32");
+        db_build_wasm(db, branch, out_path)
+    } else {
+        let +src = db_load_branch_src(db, branch);
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let +cr = compile_dirt_source(src);
+            if cr.err != "" {
+                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+                5
+            } else {
+                let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
+                if vrc != 0 {
+                    vrc
+                } else {
+                    let +c_path = out_path.concat(".c");
+                    if Fs.write_file(c_path, cr.c_code) == false {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    } else {
+                        let +cmd = f"clang --target=${target} -O3 -Wno-parentheses-equality -Wl,--build-id=none '${c_path}' -lpthread -o '${out_path}' 2>&1";
+                        let +rc = Process.run_bin_out("sh", "-c", cmd, "", "", "");
+                        if rc.starts_with("0\n") {
+                            let _ok = Io.println(f"compiled_target: ${target} -> ${out_path}");
+                            0
+                        } else {
+                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${rc}");
+                            4
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = eval_slice_src(db, branch, expr_str);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +b0 = f"({ ${expr_str} }).to_dbg()";
+
+        let +b1 = if fs_root != "" { f"provide { ScopedFs } { ${b0} }" } else { b0 };
+        let +b2 = if allow_sql { f"provide { RealSqlite } { ${b1} }" } else { b1 };
+        let +b3 = if allow_env { f"provide { RealEnv } { ${b2} }" } else { b2 };
+        let +b4 = if src.contains("layer RealIo") { f"provide { RealIo } { ${b3} }" } else { b3 };
+        let +wrap = f"${src}\nfn main() -> String { ${b4} }\n";
+        let +out_bin = "/tmp/dirt_eval_".concat(content_hash(wrap));
+        if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+            eval_run_bin_caps(out_bin, fs_root, fs_ro)
+        } else {
+            let +cr = compile_dirt_source(wrap);
+            if cr.err != "" {
+                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+                5
+            } else if eval_compile_fast(cr.c_code, out_bin) == 0 {
+                eval_run_bin_caps(out_bin, fs_root, fs_ro)
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+fn db_eval_repl_loop(rem: U64, +db: String, +branch: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else {
+            let +tr = line.trim();
+            if tr == "" || tr.starts_with("//") {
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr == ":q" || tr == ":quit" {
+                0
+            } else if tr.starts_with(":branch ") {
+                let +nb = tr.slice(8, tr.len()).trim();
+                let _p = Io.println(f"branch: ${nb}");
+                db_eval_repl_loop(rem.sat_sub(1), db, nb, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr.starts_with(":deps ") {
+                let +ex = tr.slice(6, tr.len()).trim();
+                let +ts = lex_source(ex);
+                let +seeds = eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+                let _p = Io.println(f"seeds: ${seeds}");
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else {
+                let _rc = db_eval_opts(db, branch, tr, fs_root, fs_ro, allow_sql, allow_env);
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            }
+        }
+    }
+}
+fn db_eval_cli_loop(rem: U64, +av: Array<String>, idx: U64, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool, repl: Bool, +expr: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        let +db = av.get_str(2);
+        let +branch = av.get_str(3);
+        if repl {
+            db_eval_repl_loop(10000, db, branch, fs_root, fs_ro, allow_sql, allow_env)
+        } else if expr == "" {
+            let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+            1
+        } else {
+            db_eval_opts(db, branch, expr, fs_root, fs_ro, allow_sql, allow_env)
+        }
+    } else {
+        let +a = av.get_str(idx);
+        if a == "--allow-read" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", true, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-read=") {
+            let +dir = a.slice(13, a.len());
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, true, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-write" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", false, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-write=") {
+            let +dir = a.slice(14, a.len());
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, false, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-sqlite" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, true, allow_env, repl, expr)
+        } else if a == "--allow-env" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, true, repl, expr)
+        } else if a == "--repl" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, true, expr)
+        } else if a == "-e" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, expr)
+        } else {
+            let +ne = if expr == "" { a } else { f"${expr} ${a}" };
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, ne)
+        }
+    }
+}
+fn db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if av.len() < 5 {
+        let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+        1
+    } else {
+        db_eval_cli_loop(av.len().wrap_add(1), av, 4, "", true, false, false, false, "")
+    }
+}

@@ -1,0 +1,165 @@
+fn emit_closure_call(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    counter: U64,
+    +cname: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "FuelExhausted" }
+    } else {
+    let +cp1 = vtypes.get_str("$closure_p1:".concat(cname));
+    let +cp2 = vtypes.get_str("$closure_p2:".concat(cname));
+    let +cpos = str_to_u64(vtypes.get_str("$closure_pos:".concat(cname)));
+    let +r0 = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(2), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+    if r0.err != "" {
+        r0
+    } else if cp2 != "" {
+        let +p1 = if ts.kinds.get_u64(r0.pos) == 10 { r0.pos.wrap_add(1) } else { r0.pos };
+        let +r1 = emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, vtypes.insert("$tail", "0"), r0.counter, "", "", "", "");
+        if r1.err != "" {
+            r1
+        } else {
+            let +p_end = if ts.kinds.get_u64(r1.pos) == 5 { r1.pos.wrap_add(1) } else { r1.pos };
+            let +ca0 = "_ca0_".concat(r1.counter.to_str());
+            let +ca1 = "_ca1_".concat(r1.counter.wrap_add(1).to_str());
+            let +t0 = resolve_concrete_ty(r0.ty);
+            let +t1 = resolve_concrete_ty(r1.ty);
+            let +cvt = vtypes
+                .insert(cp1, t0).insert("$cvar:".concat(cp1), ca0).insert("$reuse:".concat(cp1), "1")
+                .insert(cp2, t1).insert("$cvar:".concat(cp2), ca1).insert("$reuse:".concat(cp2), "1")
+                .insert("$tail", "0");
+            let +br = emit_expr(fuel.sat_sub(1), 1, ts, cpos, syms, cvt, r1.counter.wrap_add(2), "", "", "", "");
+            if br.err != "" {
+                br
+            } else {
+                let +st = f"${r0.stmts}${r1.stmts}  ${c_type_of(t0)} ${ca0} = ${r0.expr};\n  ${c_type_of(t1)} ${ca1} = ${r1.expr};\n${br.stmts}";
+                ExprRes { pos: p_end, stmts: st, expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
+            }
+        }
+    } else {
+        let +p_end = if ts.kinds.get_u64(r0.pos) == 5 { r0.pos.wrap_add(1) } else { r0.pos };
+        let +ca0 = "_ca0_".concat(r0.counter.to_str());
+        let +t0 = resolve_concrete_ty(r0.ty);
+        let +cvt = vtypes
+            .insert(cp1, t0).insert("$cvar:".concat(cp1), ca0).insert("$reuse:".concat(cp1), "1")
+            .insert("$tail", "0");
+        let +br = emit_expr(fuel.sat_sub(1), 1, ts, cpos, syms, cvt, r0.counter.wrap_add(1), "", "", "", "");
+        if br.err != "" {
+            br
+        } else {
+            let +st = f"${r0.stmts}  ${c_type_of(t0)} ${ca0} = ${r0.expr};\n${br.stmts}";
+            ExprRes { pos: p_end, stmts: st, expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
+        }
+    }
+    }
+}
+fn emit_err_union_typedef(+bty: String) -> String {
+    let +parts = bty.split("|");
+    let +fields = err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
+    let +cty = c_type_of(bty);
+    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
+}
+fn compile_c_split(+c_code: String, +out_path: String, +opt_flag: String) -> U64 needs { Fs, Process } {
+    if c_code.len() < 32768 || c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
+        1
+    } else {
+        let +secs = c_code.split("\n#define DIRT_SEC_");
+        if secs.len() < 5 {
+            1
+        } else {
+            let +rt_part = secs.get_str(0);
+            let +eff_part = c_strip_sec_hdr(secs.get_str(1));
+            let +fwd_part = c_strip_sec_hdr(secs.get_str(2));
+            let +fns_part = c_strip_sec_hdr(secs.get_str(3));
+            let +main_part = c_strip_sec_hdr(secs.get_str(4));
+            let +cache_dir = "/var/tmp/dirt_obj_cache";
+            let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
+            let +rth = content_hash(rt_part);
+            let +rth_h = f"${cache_dir}/rt_hdr_${rth}.h";
+            let +rth_c = f"${cache_dir}/rt_c_${rth}.c";
+            let +rt_pair = if Process.run_bin_out("test", "-f", rth_h, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", rth_c, "", "", "").starts_with("0\n") {
+                (Fs.read_file(rth_h), Fs.read_file(rth_c))
+            } else {
+                let +rt_ls = rt_part.split("\n");
+                let +rt_res = c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
+                let (h1, c1) = rt_res;
+                let _w1 = Fs.write_file(rth_h, h1);
+                let _w2 = Fs.write_file(rth_c, c1);
+                (h1, c1)
+            };
+            let (hdr1, rtc1) = rt_pair;
+            let +eff_ls = eff_part.split("\n");
+            let +eff_res = c_split_effs_loop(eff_ls.len().wrap_add(1), eff_ls, 0, StrBuf::new(), StrBuf::new());
+            let (hdr2, rtc2) = eff_res;
+            let +hdr3_0 = fwd_part.replace("\nstatic ", "\nextern ");
+            let +hdr3 = if hdr3_0.starts_with("static ") { "extern ".concat(hdr3_0.slice(7, hdr3_0.len())).concat("\n") } else { hdr3_0.concat("\n") };
+            let +fns_ch = fns_part.split("\n\n");
+            let +fns_res = c_split_fns_chunks_loop(fns_ch.len().wrap_add(1), fns_ch, 0, StrBuf::new(), empty_str_map());
+            let +hdr = hdr1.concat(hdr2).concat(hdr3).concat(fns_res.hdr);
+            let +rt_c = rtc1.concat(rtc2);
+            let +clang_h = probe_bin_hash("clang");
+            let +hdr_h = content_hash(f"pch-v1|${opt_flag}|${clang_h}\n${hdr}");
+            let +hdr_path = f"${cache_dir}/hdr_${hdr_h}.h";
+            let +pch_path = f"${cache_dir}/pch_${hdr_h}.pch";
+            let +pch_ok = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") {
+                true
+            } else {
+                let _wh = Fs.write_file(hdr_path, hdr);
+                let +pc = Process.run_bin_out("sh", "-c", f"clang ${opt_flag} -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}'", "", "", "");
+                pc.starts_with("0\n")
+            };
+            if pch_ok == false {
+                1
+            } else {
+                let +tus0 = empty_strs().push(rt_c).push(main_part);
+                let +tus = c_collect_buckets_loop(17, 0, fns_res.buckets, tus0);
+                let +prep = c_prep_tu_loop(tus.len().wrap_add(1), 0, tus, hdr_h, pch_path, opt_flag, cache_dir, StrBuf::new(), StrBuf::new());
+                let (objs_s, jobs_s) = prep;
+                let +comp_ok = if jobs_s == "" {
+                    true
+                } else {
+                    let +sh_cmd = f"pids=''; ${jobs_s}fail=0; for p in $pids; do wait \"$p\" || fail=1; done; exit $fail";
+                    Process.run_bin_out("sh", "-c", sh_cmd, "", "", "").starts_with("0\n")
+                };
+                if comp_ok == false {
+                    1
+                } else {
+                    let +lcmd = f"(clang -fuse-ld=lld -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
+                    if Process.run_bin_out("sh", "-c", lcmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+                }
+            }
+        }
+    }
+}
+fn emit_val_to_dbg_expr(+vexpr: String, +vty: String, quote_str: Bool) -> String {
+    if vty == "String" {
+        if quote_str {
+            f"dirt_str_concat(\"\\\"\", dirt_str_concat(dirt_str_json_escape(${vexpr}), \"\\\"\"))"
+        } else {
+            vexpr
+        }
+    } else if vty == "Bool" {
+        f"dirt_bool_to_str(${vexpr})"
+    } else if vty == "F64" {
+        f"dirt_f64_to_str(${vexpr})"
+    } else if vty == "I64" || vty == "I32" || vty == "I16" || vty == "I8" {
+        f"dirt_i64_to_str((int64_t)(${vexpr}))"
+    } else if vty == "Array<String>" {
+        f"dirt_arr_str_to_dbg(${vexpr})"
+    } else if vty == "Array<I64>" || vty == "Array<I32>" || vty == "Array<I16>" || vty == "Array<I8>" {
+        f"dirt_arr_i64_to_dbg(${vexpr})"
+    } else if vty == "Array<Bool>" {
+        f"dirt_arr_bool_to_dbg(${vexpr})"
+    } else if vty == "Array" || vty.starts_with("Array<") {
+        f"dirt_arr_u64_to_dbg(${vexpr})"
+    } else if vty == "Map" || vty.starts_with("Map<") {
+        f"dirt_map_to_dbg(${vexpr})"
+    } else if vty == "Bytes" {
+        f"dirt_bytes_to_dbg(${vexpr})"
+    } else {
+        f"dirt_u64_to_str((uint64_t)(${vexpr}))"
+    }
+}

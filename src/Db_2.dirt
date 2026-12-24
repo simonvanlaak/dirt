@@ -1,0 +1,572 @@
+fn db_cat_why(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let _p1 = if src != "OK" { Io.println(src) } else { true };
+        let +why = Sqlite.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
+        let _p2 = if why != "" && why != "OK" && why.starts_with("ERROR") == false {
+            Io.println("why: ".concat(why))
+        } else {
+            Io.println("why: (none)")
+        };
+        0
+    }
+}
+fn db_propose(+db: String, +src_branch: String, +target: String, is_refactor: Bool, +msg: String) -> U64 needs { Sqlite, Io } {
+    let _tp = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+    let +rf = if is_refactor { "1" } else { "0" };
+    let +r = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, ?2, CAST(?3 AS INTEGER), 'open', '')", src_branch, target, rf);
+    if r.starts_with("ERROR") {
+        let _e = Io.println("error: DbWriteFailed");
+        3
+    } else {
+        let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals", "", "", "");
+        let _um = if msg != "" { Sqlite.exec(db, "UPDATE proposals SET msg = ?1 WHERE id = CAST(?2 AS INTEGER)", msg, pid, "") } else { "OK" };
+        let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'propose', ?2)", src_branch, f"p${pid} -> ${target}", "");
+        let _p = Io.println(f"proposal: p${pid} (${src_branch} -> ${target})");
+        0
+    }
+}
+fn db_merge_entry(+db: String, +target_or_prop: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +is_prop = target_or_prop.starts_with("p") && target_or_prop.len() > 1 && is_digit(target_or_prop.byte_at(1)) && cli_branch_exists(db, target_or_prop) == false;
+    if is_prop {
+        let +id_s = target_or_prop.slice(1, target_or_prop.len());
+        let +sbr = Sqlite.exec(db, "SELECT src_branch FROM proposals WHERE id = CAST(?1 AS INTEGER)", id_s, "", "");
+        if sbr == "" || sbr == "OK" || sbr.starts_with("ERROR") {
+            let _e = Io.println(f"error: ProposalNotFound (${target_or_prop})");
+            7
+        } else {
+            let +is_ref = Sqlite.exec(db, "SELECT is_refactor FROM proposals WHERE id = CAST(?1 AS INTEGER)", id_s, "", "");
+            let +law_diff = if is_ref == "1" {
+                Sqlite.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND m.kind = 'law' AND COALESCE(s.hash, '') != m.hash", sbr, "", "")
+            } else {
+                "OK"
+            };
+            if is_ref == "1" && law_diff != "OK" && law_diff != "" {
+                let _e = Io.println(f"error: RefactorLawChanged (${law_diff}) | hint: --refactor proposals cannot modify existing laws");
+                9
+            } else {
+                let +mrc = db_merge(db, sbr, do_push, keep);
+                if mrc == 0 {
+                    let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'merged' WHERE id = CAST(?1 AS INTEGER)", id_s, "", "");
+                    0
+                } else {
+                    mrc
+                }
+            }
+        }
+    } else {
+        db_merge(db, target_or_prop, do_push, keep)
+    }
+}
+fn db_diff(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
+    let +sql = "SELECT a.name, CASE WHEN a.kind = 'law' OR COALESCE(b.kind, '') = 'law' THEN 'law_changed' ELSE a.kind END, CASE WHEN b.name IS NULL THEN 'added' ELSE 'modified' END FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name";
+    print_sql_rows(Sqlite.exec(db, sql, br1, br2, ""))
+}
+fn db_find(+db: String, +branch: String, +flag: String, +val: String) -> U64 needs { Sqlite, Io } {
+    if flag == "--kind" {
+        print_sql_rows(Sqlite.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, ""))
+    } else if flag == "--needs" {
+        print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, ""))
+    } else if flag == "--dup" {
+        print_sql_rows(Sqlite.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", ""))
+    } else if flag == "--complex" {
+        print_sql_rows(Sqlite.exec(db, "SELECT name, kind, LENGTH(src) FROM defs WHERE branch = ?1 ORDER BY LENGTH(src) DESC LIMIT 20", branch, "", ""))
+    } else if flag == "--unproved" {
+        print_sql_rows(Sqlite.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", ""))
+    } else {
+        print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", ""))
+    }
+}
+fn db_eval(+db: String, +branch: String, +expr_str: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    db_eval_opts(db, branch, expr_str, "", true, false, false)
+}
+fn db_bundle(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
+    let +names = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+    if names.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +body = "DIRT_BUNDLE_V1\n".concat(bundle_emit_loop(names.len().wrap_add(1), db, branch, names, 0, ""));
+        let +bh = content_hash(body);
+        let +full = f"${body}BUNDLE_BLAKE3 ${bh}\n";
+        if Fs.write_file(out_path, full) {
+            let _p = Io.println(f"bundled: ${branch} -> ${out_path} (${bh})");
+            0
+        } else {
+            let _e = Io.println("error: IoFailed");
+            3
+        }
+    }
+}
+fn db_pull(+db: String, +branch: String, +in_path: String) -> U64 needs { Fs, Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +raw = Fs.read_file(in_path);
+        let +mpos = find_sub_loop(raw.len().wrap_add(1), raw, "BUNDLE_BLAKE3 ", 0);
+        if raw.starts_with("DIRT_BUNDLE_V1\n") == false || mpos >= raw.len() {
+            let _e = Io.println("error: BundleIntegrityError (invalid header or missing signature)");
+            8
+        } else {
+            let +body = raw.slice(0, mpos);
+            let +sig_start = mpos.wrap_add(14);
+            let +sig_end = find_sub_loop(raw.len().sat_sub(sig_start).wrap_add(1), raw, "\n", sig_start);
+            let +exp_sig = if sig_end <= raw.len() { raw.slice(sig_start, sig_end) } else { raw.slice(sig_start, raw.len()) };
+            let +act_sig = content_hash(body);
+            let +has_trailing = sig_end < raw.len() && sig_end.wrap_add(1) != raw.len();
+            if act_sig != exp_sig || has_trailing {
+                let _e = Io.println("error: BundleIntegrityError (manifest BLAKE3 mismatch or trailing bytes)");
+                8
+            } else {
+                let +combined = pull_parse_loop(body.len().wrap_add(1), body, 15, mpos, "");
+                if combined.starts_with("ERR:") {
+                    let _e = Io.println(f"error: BundleIntegrityError (${combined})");
+                    8
+                } else {
+                    let +tmp_f = f"/tmp/dirt_pull_${act_sig}.dirt";
+                    let _w = Fs.write_file(tmp_f, combined);
+                    let +rc = db_tee_batch(db, branch, tmp_f, "pull:".concat(in_path));
+                    if rc == 0 {
+                        let _p = Io.println(f"pulled: ${in_path} -> ${branch} (verified ${act_sig})");
+                        0
+                    } else {
+                        rc
+                    }
+                }
+            }
+        }
+    }
+}
+fn db_record_or_replay(+db: String, +branch: String, +trace_path: String, is_record: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +cr = compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+            5
+        } else {
+            let +bin = "/tmp/dirt_fl_".concat(content_hash(src));
+            if Fs.write_file(bin.concat(".c"), cr.c_code) && Process.compile_c_fast(bin.concat(".c"), bin) == 0 {
+                let _cl = if is_record { Fs.write_file(trace_path, "") } else { true };
+                let +ek = if is_record { "DIRT_RECORD_PATH" } else { "DIRT_REPLAY_PATH" };
+                let +res = Process.run_bin_env(bin, ek, trace_path, "", "");
+                let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+                let +code = str_to_u64(res.slice(0, nl));
+                let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+                let _p = if body != "" { Io.println(body) } else { true };
+                code
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+fn db_diff_run(+db: String, +br1: String, +br2: String, +trace_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +s1 = db_load_branch_src(db, br1);
+    let +s2 = db_load_branch_src(db, br2);
+    if s1.starts_with("ERROR") || s2.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +c1 = compile_dirt_source(s1);
+        let +c2 = compile_dirt_source(s2);
+        if c1.err != "" {
+            let _e = Io.println("error: ".concat(c1.err));
+            5
+        } else if c2.err != "" {
+            let _e = Io.println("error: ".concat(c2.err));
+            5
+        } else {
+            let +b1 = "/tmp/dirt_dr1_".concat(content_hash(s1));
+            let +b2 = "/tmp/dirt_dr2_".concat(content_hash(s2));
+            if Fs.write_file(b1.concat(".c"), c1.c_code) && Process.compile_c_fast(b1.concat(".c"), b1) == 0 && Fs.write_file(b2.concat(".c"), c2.c_code) && Process.compile_c_fast(b2.concat(".c"), b2) == 0 {
+                let +r1 = Process.run_bin_env(b1, "DIRT_REPLAY_PATH", trace_path, "", "");
+                let +r2 = Process.run_bin_env(b2, "DIRT_REPLAY_PATH", trace_path, "", "");
+                if r1 == r2 {
+                    let _p = Io.println(f"diff-run: identical (${br1} == ${br2})");
+                    0
+                } else {
+                    let _p = Io.println(f"diff-run: diverged | ${br1}=${r1} | ${br2}=${r2}");
+                    6
+                }
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
+    let +full = db_load_branch_src(db, branch);
+    let +ht_total = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", branch, "", "");
+    if full.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
+        let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+        let +th = content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
+        let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_test' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
+        if cached == "pass" {
+            let _p = Io.println(f"test_cached: ${branch} (pass)");
+            0
+        } else {
+            let +rc = run_test_src(full);
+            let _u = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_test', ?2, 'pass')", branch, th, "") } else { "OK" };
+            rc
+        }
+    } else {
+        let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+        let +prev_fp = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'last_test_host_fp'", "", "", "");
+        let +fp_changed = prev_fp != "" && prev_fp != "OK" && prev_fp.starts_with("ERROR") == false && prev_fp != hfp;
+        let +sel = if fp_changed {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
+        } else {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND (NOT EXISTS (SELECT 1 FROM test_cov c WHERE c.test = d.name AND c.def = d.name AND c.hash = d.hash) OR EXISTS (SELECT 1 FROM test_cov c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "")
+        };
+        if sel == "" || sel == "OK" {
+            let _uf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
+            let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
+            0
+        } else {
+            let +nsel = sel.split(",").len();
+            let _p = Io.println(f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change");
+            let +covout = "/tmp/dirt_covout_".concat(content_hash(full.concat(sel)));
+            let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+            let +rc = if selfhost { run_test_selfhost(full, f"${covout}|${sel}") } else { run_test_src_env(full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
+            let +cov = if rc == 0 { Fs.read_file(covout) } else { "" };
+            let _rec = if rc == 0 && cov != "" { record_cov_loop(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0) } else { 0 };
+            let _uf = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
+            rc
+        }
+    }
+}
+fn db_build(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +cr = compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+            5
+        } else {
+            let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
+            if vrc != 0 {
+                vrc
+            } else {
+                let +c_path = out_path.concat(".c");
+                if Fs.write_file(c_path, cr.c_code) {
+                    let +rc = compile_c_cached(c_path, cr.c_code, out_path);
+                    if rc == 0 {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let _e = Io.println("error: CompileError");
+                        4
+                    }
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+fn db_build_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +cr = compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+            5
+        } else {
+            let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
+            if vrc != 0 {
+                vrc
+            } else {
+                let +c_path = out_path.concat(".c");
+                if Fs.write_file(c_path, cr.wasm_code) {
+                    let +rc = Process.compile_wasm(c_path, out_path);
+                    if rc == 0 {
+                        let _ok = Io.println("compiled_wasm_by_dirtc: ok");
+                        0
+                    } else {
+                        let _e = Io.println("error: CompileError");
+                        4
+                    }
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+fn db_mutate(+db: String, +branch: String, +fn_name: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +ts = lex_source(src);
+        let +muts = find_fn_mutations(ts.kinds.len().wrap_add(1), src, ts, 0, fn_name);
+        let +total = muts.len();
+        if total == 0 {
+            let _p = Io.println(f"mutation_gate: skipped (no mutatable ops in ${fn_name})");
+            0
+        } else {
+            let +killed = run_mutations_loop(total.wrap_add(1), 0, muts, 0);
+            if killed == total {
+                let _p = Io.println(f"mutation_gate: killed=${killed.to_str()}/${total.to_str()} (${fn_name}, z3)");
+                0
+            } else {
+                let _e = Io.println(f"error: WeakLaw (${fn_name}): killed=${killed.to_str()}/${total.to_str()} | hint: strengthen laws covering ${fn_name}");
+                6
+            }
+        }
+    }
+}
+fn db_cat_lines(+db: String, +branch: String, +def_name: String, +range_s: String) -> U64 needs { Sqlite, Io } {
+    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    if src == "" || src == "OK" || src.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${def_name})");
+        3
+    } else {
+        let +lines = src.split("\n");
+        let +dd = find_sub_loop(range_s.len().wrap_add(1), range_s, "..", 0);
+        let +s0 = if range_s == "" { 1 } else if dd < range_s.len() { str_to_u64(range_s.slice(0, dd)) } else { str_to_u64(range_s) };
+        let +s1 = if s0 == 0 { 1 } else { s0 };
+        let +e0 = if range_s == "" { lines.len() } else if dd < range_s.len() {
+            let +tail = range_s.slice(dd.wrap_add(2), range_s.len());
+            if tail == "" { lines.len() } else { str_to_u64(tail) }
+        } else {
+            s1
+        };
+        let +out = cat_lines_loop(lines.len().wrap_add(1), lines, 0, s1, e0, StrBuf::new());
+        let _p = Io.println(out);
+        0
+    }
+}
+fn db_branch_rm(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+    if b == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
+        let +r = Sqlite.exec(db, tx, b, "", "");
+        if r.starts_with("ERROR") {
+            let _e = Io.println("error: DbWriteFailed");
+            3
+        } else {
+            let _p = Io.println(f"branch_removed: ${b}");
+            0
+        }
+    }
+}
+fn db_reindex(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+        let _e = Io.println(f"error: BranchEmpty (${branch})");
+        3
+    } else {
+        let +rs = rows.split("\n");
+        let +nset = db_load_branch_names_map(db, branch);
+        let +n = reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0);
+        let _p = Io.println(f"reindexed: ${branch} (${n.to_str()} defs)");
+        0
+    }
+}
+fn db_switch(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+    let +rc = if cli_branch_exists(db, b) { 0 } else { db_branch_create(db, b) };
+    if rc != 0 {
+        rc
+    } else {
+        let _m = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
+        let _p = Io.println(f"switched: ${b} | hint: parallel agents sharing one db should each export DIRT_BRANCH=<branch> instead");
+        0
+    }
+}
+fn db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
+    let +changed = Sqlite.exec(db, "SELECT COUNT(*) FROM defs a LEFT JOIN defs m ON m.branch = 'main' AND m.name = a.name WHERE a.branch = ?1 AND a.hash != COALESCE(m.hash, '')", b, "", "");
+    let +props = Sqlite.exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", b, "", "");
+    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}");
+    let _sd = if seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
+    let _mg = db_check_mirror_guard(db, false);
+    if b == "main" { 0 } else { db_diff(db, b, "main") }
+}
+fn db_drop_branch_quiet(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+    let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
+    let +r = Sqlite.exec(db, tx, b, "", "");
+    if r.starts_with("ERROR") { 3 } else { let _p = Io.println(f"branch_removed: ${b} (merged; pass --keep to retain)"); 0 }
+}
+fn db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +exp_path = resolve_rel_to_db(db, Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
+    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
+        0
+    } else {
+        let +is_dir = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
+        let +src = db_load_branch_src(db, "main");
+        if src.starts_with("ERROR") {
+            let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
+            3
+        } else if is_dir {
+            db_export_dir(db, "main", exp_path)
+        } else if mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
+            let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
+            3
+        } else {
+            let _wy = db_export_why(db, "main", exp_path);
+            let _p = Io.println(f"exported: ${exp_path} (git push skipped)");
+            0
+        }
+    }
+}
+fn db_grep_ctx_core(+db: String, +branch: String, +pat: String, bctx: U64, actx: U64, +only_def: String) -> String needs { Sqlite } {
+    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 AND (?3 = '' OR name = ?3) ORDER BY ord, name", branch, pat, only_def);
+    if rows.starts_with("ERROR") {
+        "error: DbReadFailed"
+    } else if rows == "OK" || rows == "" {
+        ""
+    } else {
+        let +names = rows.split("\n");
+        grep_defs_ctx_loop(names.len().wrap_add(1), db, branch, names, 0, pat, bctx, actx, StrBuf::new())
+    }
+}
+fn db_grep_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
+    let +c = str_to_u64(cli_flag_value(av, "-C"));
+    let +a0 = str_to_u64(cli_flag_value(av, "-A"));
+    let +b0 = str_to_u64(cli_flag_value(av, "-B"));
+    let +a = if a0 > 0 { a0 } else { c };
+    let +b = if b0 > 0 { b0 } else { c };
+    let +out = db_grep_ctx_core(av.get_str(2), av.get_str(3), av.get_str(4), b, a, cli_flag_value(av, "--def"));
+    if out.starts_with("error:") {
+        let _e = Io.println(out);
+        3
+    } else if out == "" {
+        1
+    } else {
+        let _p = Io.println(out.trim());
+        0
+    }
+}
+fn db_cat_prefix(+db: String, +branch: String, +prefix: String) -> U64 needs { Sqlite, Io } {
+    let +rows = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2 ORDER BY ord, name", branch, prefix, "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${prefix}*)");
+        3
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+fn db_mv_prefix_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +oldp: String, +newp: String, acc: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +n = names.get_str(idx);
+        let +rc = if n == "" || n == "OK" { 0 } else { db_mv(db, branch, n, newp.concat(n.slice(oldp.len(), n.len()))) };
+        db_mv_prefix_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), oldp, newp, if rc == 0 { acc } else { rc })
+    }
+}
+fn db_mv_prefix(+db: String, +branch: String, +oldp: String, +newp: String) -> U64 needs { Sqlite, Io } {
+    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2 ORDER BY ord, name", branch, oldp, "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${oldp}*)");
+        3
+    } else {
+        let +names = rows.split("\n");
+        db_mv_prefix_loop(names.len().wrap_add(1), db, branch, names, 0, oldp, newp, 0)
+    }
+}
+fn db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
+    let +rows = Sqlite.exec(db, "SELECT name || char(9) || kind FROM defs WHERE branch = ?1 ORDER BY CASE WHEN instr(name, '.') > 0 AND substr(name, 1, 3) != 'Db.' THEN '01_' || substr(name, 1, instr(name, '.') - 1) WHEN substr(name, 1, 3) = 'Db.' THEN '08_Db' WHEN kind = 'host_test' OR substr(name, 1, 9) = 'selftest_' OR substr(name, 1, 6) = 'suite_' THEN '99_Test' WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN '00_Types' WHEN substr(name, 1, 3) = 'rt_' THEN '07_Rt' WHEN substr(name, 1, 8) = 'emit_smt' OR substr(name, 1, 4) = 'smt_' OR substr(name, 1, 10) = 'fast_prove' OR substr(name, 1, 11) = 'verify_laws' THEN '05_Smt' WHEN substr(name, 1, 5) = 'emit_' OR substr(name, 1, 8) = 'compile_' OR substr(name, 1, 12) = 'build_direct' OR substr(name, 1, 7) = 'direct_' OR substr(name, 1, 7) = 'sleb128' THEN '06_Emit' WHEN substr(name, 1, 6) = 'parse_' OR substr(name, 1, 8) = 'collect_' OR substr(name, 1, 11) = 'split_decls' THEN '03_Parse' WHEN substr(name, 1, 4) = 'lex_' THEN '02_Lex' WHEN substr(name, 1, 6) = 'check_' OR substr(name, 1, 4) = 'rec_' OR substr(name, 1, 4) = 'dfs_' OR substr(name, 1, 5) = 'cond_' OR substr(name, 1, 10) = 'count_uses' THEN '04_Check' WHEN substr(name, 1, 3) = 'db_' OR substr(name, 1, 4) = 'pkg_' OR substr(name, 1, 4) = 'bag_' OR substr(name, 1, 7) = 'native_' OR substr(name, 1, 7) = 'budget_' OR substr(name, 1, 4) = 'vis_' OR substr(name, 1, 3) = 'pr_' OR substr(name, 1, 6) = 'trunk_' OR substr(name, 1, 10) = 'toolchain_' OR substr(name, 1, 6) = 'cache_' OR substr(name, 1, 5) = 'sync_' THEN '08_Db' WHEN substr(name, 1, 4) = 'cli_' OR substr(name, 1, 7) = 'run_cli' OR substr(name, 1, 13) = 'normalize_cli' OR substr(name, 1, 4) = 'cmd_' OR substr(name, 1, 11) = 'print_guide' OR substr(name, 1, 5) = 'dirt_' THEN '09_Cli' ELSE '10_Core' END, ord, name", branch, "", "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+        let _e = Io.println(f"error: BranchEmpty (${branch})");
+        3
+    } else {
+        let _cl = Process.run_bin_out("sh", "-c", f"chmod -R u+w '${d}' 2>/dev/null; find '${d}' -name '*.dirt' -delete 2>/dev/null || true", "", "", "");
+        let +rs = rows.split("\n");
+        let +n = export_dir_shards_loop(rs.len().wrap_add(1), db, branch, d, rs, 0, "", 1, StrBuf::new(), 0, StrBuf::new(), 0);
+        let _p = Io.println(f"exported_dir: ${d} (${n.to_str()} namespace files)");
+        0
+    }
+}
+fn db_refactor_fstrings_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, changed: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        changed
+    } else {
+        let +n = names.get_str(idx);
+        let +src = if n == "" || n == "OK" { "" } else { Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, n, "") };
+        let +nsrc = if src == "" || src == "OK" { src } else { fstring_rewrite(src) };
+        if nsrc != src && nsrc != "" {
+            let +r = db_tee_src_core(db, branch, n, nsrc, "refactor: .concat chains -> f-strings");
+            let _p = Io.println(r);
+            db_refactor_fstrings_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), changed.wrap_add(1))
+        } else {
+            db_refactor_fstrings_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), changed)
+        }
+    }
+}
+fn db_refactor_fstrings(+db: String, +branch: String, +target: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +rows = if target == "--all" { Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, '.concat(') > 0 ORDER BY ord", branch, "", "") } else { target };
+        let +names = rows.split("\n");
+        let +c = db_refactor_fstrings_loop(names.len().wrap_add(1), db, branch, names, 0, 0);
+        let _p = Io.println(f"refactored: ${c.to_str()} defs");
+        0
+    }
+}
+fn db_rebase(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
+        if conflicts.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if conflicts != "" && conflicts != "OK" {
+            let _e = Io.println(fr#"error: RebaseConflict (${conflicts.replace("\n", ", ")}) | hint: main and ${branch} both changed these; dirt reset <def> to take main's version, then rebase and re-apply your change"#);
+            9
+        } else {
+            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
+            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
+            let +r = Sqlite.exec(db, tx, branch, "", "");
+            if r.starts_with("ERROR") {
+                let _e = Io.println("error: DbWriteFailed");
+                3
+            } else {
+                let +ks = if keep == "" || keep == "OK" { empty_strs() } else { keep.split("\n") };
+                let _rx = reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, db_load_branch_names_map(db, branch), 0);
+                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
+                0
+            }
+        }
+    }
+}
+fn db_reset_def(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name = ?2; INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name = ?2; INSERT OR REPLACE INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main' AND name = ?2;", branch, name, "");
+        if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
+    }
+}

@@ -1,0 +1,409 @@
+host_test selftest_quote() {
+    if dirt_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"" { 0 } else { 1 }
+}
+host_test selftest_compile_tier1b() {
+    let +r = compile_dirt_source("fn main() -> U64 { let +t = (1, 2); t.0 }\n");
+    if r.err == "" && r.c_code.contains("Tuple__U64__U64") { 0 } else { 1 }
+}
+host_test selftest_cli_guide() {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { SelftestArgs } { provide { RealEnv } {
+                    provide { RealIo } {
+                        run_compiler() }
+                    }
+                }
+            }
+        }
+    }
+}
+host_test selftest_ffi_thunk_codegen() {
+    let +r = compile_dirt_source("effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }\n");
+    if r.err == "" && r.c_code.contains("ffi__LibM__cos") && r.c_code.contains("dlsym(_h, \"cos\")") { 0 } else { 1 }
+}
+host_test selftest_std_prelude_and_unknown_layer() {
+    let +ok = compile_dirt_source("fn main() -> U64 { provide { MemFs } { if Fs.write_file(\"a\", \"b\") { 42 } else { 1 } } }\n");
+    let +bad = compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
+    if ok.err == "" && ok.c_code.contains("dirt_memfs_write") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
+}
+host_test selftest_effect_call_checks() {
+    let +unk = compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.b(1) } }\n");
+    let +ari = compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(1, 2) } }\n");
+    let +typ = compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(\"s\") } }\n");
+    let +ok = compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(41).wrap_add(1) } }\n");
+    if unk.err.contains("UnknownEffectOp") && ari.err.contains("ArityMismatch") && typ.err.contains("TypeMismatch") && ok.err == "" { 0 } else { 1 }
+}
+host_test selftest_cli_arg_defaults() {
+    let +ins = cli_insert(empty_strs().push("dirt").push("ls"), 2, "x.db");
+    let +ins2 = cli_insert(empty_strs().push("a").push("b").push("c"), 1, "z");
+    if ins.len() == 3 && ins.get_str(2) == "x.db" && ins2.get_str(1) == "z" && ins2.get_str(3) == "c" && cli_looks_like_db("/tmp/a.dirt.db") && cli_looks_like_db("emit_expr") == false && cli_cmd_class("patch") == 2 && cli_cmd_class("branch") == 3 && cli_has_flag(empty_strs().push("--keep"), "--keep") && cli_looks_like_db("dirt.db") { 0 } else { 1 }
+}
+host_test selftest_raw_strings() {
+    let +r = compile_dirt_source("fn main() -> String { r#\"a \"q\" \\ b\nline2\"# }\n");
+    let +r2 = compile_dirt_source("fn main() -> String { r\"x\\y\" }\n");
+    let +bad = compile_dirt_source("fn main() -> String { r#\"open }\n");
+    if r.err == "" && r.c_code.contains("\"a \\\"q\\\" \\\\ b\\nline2\"") && r2.err == "" && r2.c_code.contains("\"x\\\\y\"") && bad.err.contains("unterminated raw string") { 0 } else { 1 }
+}
+fn suite_dirt_bin() -> String needs { Env } {
+    let +b = Env.get("DIRT_BRANCH_BIN");
+    if b != "" { b } else { "./bin/dirt" }
+}
+fn suite_db_tee_batch_per_def_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_dag.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_git.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_3way.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_bare.git", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_work", "", "", "");
+    let +dag_src = "fn leaf(x: U64) -> U64 { x.wrap_add(1) }\nfn mid(x: U64) -> U64 { leaf(x) }\nlaw mid_law(x: U64) -> { mid(x) == x.wrap_add(1) }\nfn main() -> U64 { mid(41) }\n";
+    let _wdag = Fs.write_file("/tmp/dt_dag.dirt", dag_src);
+    let +ddb = "/tmp/dt_dag.dirt.db";
+    let _di = Process.run_bin_out(dirt, "init", ddb, "", "", "");
+    let +f38 = check_out("db_tee_batch_per_def", Process.run_bin_out(dirt, "tee-batch", ddb, "dev", "/tmp/dt_dag.dirt", ""), "0\n", "stored_batch: dev (4 defs)");
+    let +f39 = check_out("db_callers_blast_radius", Process.run_bin_out(dirt, "callers", ddb, "dev", "leaf", ""), "0\n", "mid_law");
+    let +f40 = check_out("db_deps_closure", Process.run_bin_out(dirt, "deps", ddb, "dev", "main", ""), "0\n", "leaf");
+    let +f41 = check_out("db_check_first_runs_z3", Process.run_bin_out(dirt, "check", ddb, "dev", "", ""), "0\n", "law_pass: mid_law,z3");
+    let +f42 = check_out("db_check_second_hits_cache", Process.run_bin_out(dirt, "check", ddb, "dev", "", ""), "0\n", "law_cached: mid_law,z3");
+    let +f43 = check_out("db_build_from_per_def_cached", Process.run_bin_out(dirt, "build", ddb, "dev", "/tmp/dt_dag_bin", ""), "0\n", "law_cached: mid_law,z3");
+    let +f44 = check_out("db_per_def_bin_exec_42", Process.run_bin_out("/tmp/dt_dag_bin", "", "", "", "", ""), "42\n", "");
+    let +mcp_req = f"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"req-2\",\"method\":\"tools/list\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_callers\",\"arguments\":{\"branch\":\"dev\",\"def_name\":\"leaf\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":\"chk-4\",\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_check\",\"arguments\":{\"branch\":\"dev\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_sql\",\"arguments\":{\"query\":\"DELETE FROM defs\"}}}\n";
+    let +mcp_out = Process.run_bin_stdin(dirt, "mcp", ddb, mcp_req);
+    let +f52 = check_out("mcp_initialize_numeric_id", mcp_out, "0\n", "\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"");
+    let +f53 = check_out("mcp_tools_list_string_id", mcp_out, "0\n", "\"id\":\"req-2\",\"result\":{\"tools\":[");
+    let +f54 = check_out("mcp_tool_callers_blast_radius", mcp_out, "0\n", "mid_law");
+    let +f55 = check_out("mcp_tool_check_z3_clean_json", mcp_out, "0\n", "\"id\":\"chk-4\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"check: ok\"}]}");
+    let +f56 = check_out("mcp_tool_sql_blocks_mutation", mcp_out, "0\n", "ReadOnlySql");
+    let _g1 = Process.run_bin_out("git", "init", "--bare", "/tmp/dt_bare.git", "", "");
+    let _g2 = Process.run_bin_out("git", "init", "/tmp/dt_work", "", "", "");
+    let _g3 = Process.run_bin_out("git", "-C", "/tmp/dt_work", "config", "user.email", "dirt@test");
+    let _g4 = Process.run_bin_out("git", "-C", "/tmp/dt_work", "config", "user.name", "Dirt");
+    let +gdb = "/tmp/dt_git.dirt.db";
+    let _gi = Process.run_bin_out(dirt, "init", gdb, "", "", "");
+    let _gt = Process.run_bin_out(dirt, "tee-batch", gdb, "dev", "/tmp/dt_dag.dirt", "");
+    let +f57 = check_out("db_mirror_set", Process.run_bin_out(dirt, "mirror", gdb, "/tmp/dt_work/app.dirt", "/tmp/dt_bare.git", "main"), "0\n", "remote_set: main -> /tmp/dt_work/app.dirt");
+    let +f58 = check_out("db_merge_auto_pushes_git_backup", Process.run_bin_out(dirt, "merge", gdb, "dev", "", ""), "0\n", "mirrored: /tmp/dt_work/app.dirt -> /tmp/dt_bare.git/main");
+    let +f59 = check_out("git_bare_received_verified_commit", Process.run_bin_out("git", "--git-dir=/tmp/dt_bare.git", "log", "--oneline", "main", ""), "0\n", "dirt: merge dev -> main");
+    let _gb0 = Process.run_bin_out(dirt, "branch", "create", gdb, "broken", "");
+    let _gbad = Fs.write_file("/tmp/dt_bad_law.dirt", "law bad(x: U8) -> { x.wrap_add(1) > x }\n");
+    let _gtb = Process.run_bin_out(dirt, "tee-batch", gdb, "broken", "/tmp/dt_bad_law.dirt", "");
+    let +f60 = check_out("db_merge_blocks_unverified_git_push", Process.run_bin_out(dirt, "merge", gdb, "broken", "", ""), "6\n", "UnverifiedMerge");
+    let +f61 = check_out("db_export_main", Process.run_bin_out(dirt, "export", gdb, "main", "/tmp/dt_exported.dirt", ""), "0\n", "exported: main -> /tmp/dt_exported.dirt");
+    let +f62 = check_out("cli_ls_defaults_to_current_branch", Process.run_bin_out(dirt, "ls", gdb, "", "", ""), "0\n", "");
+    let +f63 = check_out("db_intact_after_bad_cli_arity", Process.run_bin_out(dirt, "ls", gdb, "main", "", ""), "0\n", "mid_law");
+    let +db3 = "/tmp/dt_3way.dirt.db";
+    let _3i = Process.run_bin_out(dirt, "init", db3, "", "", "");
+    let _3t = Process.run_bin_out(dirt, "tee-batch", db3, "seed", "/tmp/dt_dag.dirt", "");
+    let _3m = Process.run_bin_out(dirt, "merge", db3, "seed", "--no-push", "");
+    let _3b1 = Process.run_bin_out(dirt, "branch", "create", db3, "agent_a", "");
+    let _3b2 = Process.run_bin_out(dirt, "branch", "create", db3, "agent_b", "");
+    let +f64 = check_out("db_branch_create_forks_main", Process.run_bin_out(dirt, "ls", db3, "agent_a", "", ""), "0\n", "leaf");
+    let _3fa = Fs.write_file("/tmp/dt_3a.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(10) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(10) }\n");
+    let _3fb = Fs.write_file("/tmp/dt_3b.dirt", "fn feat_b(x: U64) -> U64 { x.wrap_add(20) }\nlaw fb_ok(x: U64) -> { feat_b(x) == x.wrap_add(20) }\n");
+    let _3ta = Process.run_bin_out(dirt, "tee-batch", db3, "agent_a", "/tmp/dt_3a.dirt", "");
+    let _3tb = Process.run_bin_out(dirt, "tee-batch", db3, "agent_b", "/tmp/dt_3b.dirt", "");
+    let _3ma = Process.run_bin_out(dirt, "merge", db3, "agent_a", "--no-push", "");
+    let _3mb = Process.run_bin_out(dirt, "merge", db3, "agent_b", "--no-push", "");
+    let +m3_ls = Process.run_bin_out(dirt, "ls", db3, "main", "", "");
+    let +f65 = if m3_ls.contains("feat_a") && m3_ls.contains("feat_b") && m3_ls.contains("leaf") {
+        let _ok = Io.println("PASS: db_3way_merge_preserves_both_agents");
+        0
+    } else {
+        let _fl = Io.println("FAIL: db_3way_merge_preserves_both_agents => ".concat(m3_ls));
+        1
+    };
+    let _3c1 = Process.run_bin_out(dirt, "branch", "create", db3, "conf_1", "");
+    let _3c2 = Process.run_bin_out(dirt, "branch", "create", db3, "conf_2", "");
+    let _3cf1 = Fs.write_file("/tmp/dt_c1.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(11) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(11) }\n");
+    let _3cf2 = Fs.write_file("/tmp/dt_c2.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(12) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(12) }\n");
+    let _3tc1 = Process.run_bin_out(dirt, "tee-batch", db3, "conf_1", "/tmp/dt_c1.dirt", "");
+    let _3tc2 = Process.run_bin_out(dirt, "tee-batch", db3, "conf_2", "/tmp/dt_c2.dirt", "");
+    let _3mc1 = Process.run_bin_out(dirt, "merge", db3, "conf_1", "--no-push", "");
+    let +f66 = check_out("db_3way_merge_detects_conflict", Process.run_bin_out(dirt, "merge", db3, "conf_2", "--no-push", ""), "9\n", "MergeConflict");
+    let +f86 = check_out("sql_ro_blocks_cte_delete_cli", Process.run_bin_out(dirt, "sql", ddb, "WITH x AS (SELECT 1) DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
+    let +mcp_cte = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_sql\",\"arguments\":{\"query\":\"WITH x AS (SELECT 1) DELETE FROM defs\"}}}\n";
+    let +f87 = check_out("sql_ro_blocks_cte_delete_mcp", Process.run_bin_stdin(dirt, "mcp", ddb, mcp_cte), "0\n", "ReadOnlySql");
+    let +f88 = check_out("db_intact_after_cte_attack", Process.run_bin_out(dirt, "ls", ddb, "dev", "", ""), "0\n", "mid_law");
+    f38.wrap_add(f39).wrap_add(f40).wrap_add(f41).wrap_add(f42).wrap_add(f43).wrap_add(f44).wrap_add(f52).wrap_add(f53).wrap_add(f54).wrap_add(f55).wrap_add(f56).wrap_add(f57).wrap_add(f58).wrap_add(f59).wrap_add(f60).wrap_add(f61).wrap_add(f62).wrap_add(f63).wrap_add(f64).wrap_add(f65).wrap_add(f66).wrap_add(f86).wrap_add(f87).wrap_add(f88)
+}
+host_test suite_db_tee_batch_per_def() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_db_tee_batch_per_def_body() } } } }
+}
+fn suite_db_init_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_suite_dogfood.dirt.db", "", "", "");
+    let +db = "/tmp/dt_suite_dogfood.dirt.db";
+    let +f15 = check_out("db_init", Process.run_bin_out(dirt, "init", db, "", "", ""), "0\n", "initialized:");
+    let +f16 = check_out("db_protect_main", Process.run_bin_out(dirt, "tee", db, "main", "c", "example/ledger/ledger.dirt"), "7\n", "ProtectedBranch");
+    let +f17 = check_out("db_branch_create", Process.run_bin_out(dirt, "branch", "create", db, "dev", ""), "0\n", "branch_created: dev");
+    let +f18 = check_out("db_tee_compiler", Process.run_bin_out(dirt, "tee", db, "dev", "compiler", "example/ledger/ledger.dirt"), "0\n", "stored: dev/compiler");
+    let +f19 = check_out("db_ls", Process.run_bin_out(dirt, "ls", db, "dev", "", ""), "0\n", "compiler");
+    let +f20 = check_out("db_sql_readonly_ok", Process.run_bin_out(dirt, "sql", db, "SELECT name FROM defs WHERE branch = 'dev'", "", ""), "0\n", "compiler");
+    let +f21 = check_out("db_sql_blocks_mutation", Process.run_bin_out(dirt, "sql", db, "DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
+    let +f22 = check_out("db_check_z3", Process.run_bin_out(dirt, "check", db, "dev", "", ""), "0\n", "check: ok");
+    let +f23 = check_out("db_merge_to_main", Process.run_bin_out(dirt, "merge", db, "dev", "", ""), "0\n", "merged: dev -> main");
+    let +f24 = check_out("db_log_snapshots", Process.run_bin_out(dirt, "log", db, "", "", ""), "0\n", "merge");
+    let +f25 = check_out("db_mv_o1_rename", Process.run_bin_out(dirt, "mv", db, "dev", "compiler", "compiler_v2"), "0\n", "renamed: compiler -> compiler_v2");
+    let +f26 = check_out("db_build_from_main", Process.run_bin_out(dirt, "build", db, "main", "/tmp/dt_from_db", ""), "0\n", "compiled_by_dirtc: ok");
+    f15.wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19).wrap_add(f20).wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26)
+}
+host_test suite_db_init() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_db_init_body() } } } }
+}
+host_test selftest_grep_ctx() {
+    let +ls = "a\nb\nhit1\nc\nd\ne\nhit2\nf".split("\n");
+    let +out = grep_ctx_loop(ls.len().wrap_add(1), "d", ls, 0, "hit", 1, 1, 0, 0, StrBuf::new());
+    if out == "d-2- b\nd:3: hit1\nd-4- c\n--\nd-6- e\nd:7: hit2\nd-8- f\n" && cli_flag_value(empty_strs().push("-A").push("3"), "-A") == "3" && cli_flag_value(empty_strs().push("-B7"), "-B") == "7" { 0 } else { 1 }
+}
+fn suite_mutation_gate_kills_strong_law_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_mut.dirt.db", "", "", "");
+    let +mdb = "/tmp/dt_mut.dirt.db";
+    let _mi = Process.run_bin_out(dirt, "init", mdb, "", "", "");
+    let _m1 = Fs.write_file("/tmp/dt_mut_strong.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: U64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> U64 { pick(0) }\n");
+    let _mt1 = Process.run_bin_out(dirt, "tee-batch", mdb, "strong", "/tmp/dt_mut_strong.dirt", "");
+    let +f50 = check_out("mutation_gate_kills_strong_law", Process.run_bin_out(dirt, "mutate", mdb, "strong", "pick", ""), "0\n", "mutation_gate: killed=2/2");
+    let _m2 = Fs.write_file("/tmp/dt_mut_weak.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: U64) -> { pick(x) == pick(x) }\nfn main() -> U64 { pick(0) }\n");
+    let _mt2 = Process.run_bin_out(dirt, "tee-batch", mdb, "weak", "/tmp/dt_mut_weak.dirt", "");
+    let +f51 = check_out("mutation_gate_catches_weak_law", Process.run_bin_out(dirt, "mutate", mdb, "weak", "pick", ""), "6\n", "WeakLaw");
+    f50.wrap_add(f51)
+}
+host_test suite_mutation_gate_kills_strong_law() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_mutation_gate_kills_strong_law_body() } } } }
+}
+fn suite_db_build_wasm_export_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_wasm.dirt.db", "", "", "");
+    let +wasm_src = "@export\nfn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nlaw add_comm(a: U64, b: U64) -> { add_u64(a, b) == add_u64(b, a) }\n";
+    let _ww = Fs.write_file("/tmp/dt_wasm.dirt", wasm_src);
+    let +wdb = "/tmp/dt_wasm.dirt.db";
+    let _wi = Process.run_bin_out(dirt, "init", wdb, "", "", "");
+    let _wt = Process.run_bin_out(dirt, "tee", wdb, "dev", "math", "/tmp/dt_wasm.dirt");
+    let +f27 = check_out("db_build_wasm_export", Process.run_bin_out(dirt, "build-wasm", wdb, "dev", "/tmp/dt_math.wasm", ""), "0\n", "compiled_wasm_by_dirtc: ok");
+    f27
+}
+host_test suite_db_build_wasm_export() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_db_build_wasm_export_body() } } } }
+}
+fn suite_guide_cli_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f0 = check_out("guide_cli", Process.run_bin_out(dirt, "guide", "", "", "", ""), "0\n", "self-hosted");
+    f0
+}
+host_test suite_guide_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_guide_cli_body() } } } }
+}
+fn suite_reject_comments_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f1 = run_negative_case(dirt, "reject_comments", "/tmp/dt_c.dirt", "// bad\nfn main() -> U64 { 0 }\n", "2\n", "CommentsForbidden");
+    f1
+}
+host_test suite_reject_comments() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_comments_body() } } } }
+}
+fn suite_reject_bad_return_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f2 = run_negative_case(dirt, "reject_bad_return", "/tmp/dt_ret.dirt", "fn main() -> U64 { true }\n", "5\n", "TypeMismatch");
+    f2
+}
+host_test suite_reject_bad_return() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_bad_return_body() } } } }
+}
+fn suite_reject_bad_if_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f3 = run_negative_case(dirt, "reject_bad_if", "/tmp/dt_if.dirt", "fn main() -> U64 { if 42 { 1 } else { 2 } }\n", "5\n", "TypeMismatch");
+    f3
+}
+host_test suite_reject_bad_if() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_bad_if_body() } } } }
+}
+fn suite_reject_missing_cap_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f4 = run_negative_case(dirt, "reject_missing_cap", "/tmp/dt_cap.dirt", "effect Io { fn println(msg: String) -> Bool; }\nfn main() -> U64 { let _x = Io.println(\"x\"); 0 }\n", "5\n", "MissingCapability");
+    f4
+}
+host_test suite_reject_missing_cap() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_missing_cap_body() } } } }
+}
+fn suite_reject_non_exhaustive_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f5 = run_negative_case(dirt, "reject_non_exhaustive", "/tmp/dt_exh.dirt", "fn f(x: U64) -> U64 { match x { 0 => 1 } }\nfn main() -> U64 { f(0) }\n", "5\n", "NonExhaustiveMatch");
+    f5
+}
+host_test suite_reject_non_exhaustive() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_non_exhaustive_body() } } } }
+}
+fn suite_reject_closed_law_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f6 = run_negative_case(dirt, "reject_closed_law", "/tmp/dt_cl.dirt", "law bad() -> { 1 == 1 }\nfn main() -> U64 { 0 }\n", "5\n", "ClosedLaw");
+    f6
+}
+host_test suite_reject_closed_law() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_closed_law_body() } } } }
+}
+fn suite_reject_affine_double_use_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f7 = run_negative_case(dirt, "reject_affine_double_use", "/tmp/dt_aff.dirt", "fn main() -> U64 { let s = \"hi\"; s.len().wrap_add(s.len()) }\n", "5\n", "AffineMoveError");
+    let +f29 = check_out("diag_contains_hint", Process.run_bin_out(dirt, "/tmp/dt_aff.dirt", "/tmp/dt_aff.bin", "", "", ""), "5\n", "hint:");
+    f7.wrap_add(f29)
+}
+host_test suite_reject_affine_double_use() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_affine_double_use_body() } } } }
+}
+fn suite_reject_bad_recursion_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f8 = run_negative_case(dirt, "reject_bad_recursion", "/tmp/dt_rec.dirt", "fn loop_bad(n: U64) -> U64 { if n == 0 { 0 } else { loop_bad(n.wrap_sub(2)) } }\nfn main() -> U64 { loop_bad(4) }\n", "5\n", "NonTerminatingRecursion");
+    f8
+}
+host_test suite_reject_bad_recursion() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_bad_recursion_body() } } } }
+}
+fn suite_reject_collection_type_confusion_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f9 = run_negative_case(dirt, "reject_collection_type_confusion", "/tmp/dt_arr.dirt", "fn main() -> String { let a = Array::new().push(123); a.get_str(0) }\n", "5\n", "TypeMismatch");
+    f9
+}
+host_test suite_reject_collection_type_confusion() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_collection_type_confusion_body() } } } }
+}
+fn suite_z3_falsifies_u8_wrap_overflow_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f10 = run_negative_case(dirt, "z3_falsifies_u8_wrap_overflow", "/tmp/dt_z3bad.dirt", "law bad_u8(x: U8) -> { x.wrap_add(1) > x }\nfn main() -> U64 { 0 }\n", "6\n", "LawFalsified");
+    f10
+}
+host_test suite_z3_falsifies_u8_wrap_overflow() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_z3_falsifies_u8_wrap_overflow_body() } } } }
+}
+fn suite_pure_layer_z3_and_c99_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +pure_layer_src = "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nlaw fixed_is_42(x: U64) -> { provide { FixedClock } { Clock.now() } == 42 }\nfn main() -> U64 { provide { FixedClock } { Clock.now() } }\n";
+    let _wp = Fs.write_file("/tmp/dt_layer.dirt", pure_layer_src);
+    let +r_lc = Process.run_bin_out(dirt, "/tmp/dt_layer.dirt", "/tmp/dt_layer.bin", "", "", "");
+    let +f11 = check_out("pure_layer_z3_and_c99", r_lc, "0\n", "law_pass: fixed_is_42,z3");
+    let +r_lr = Process.run_bin_out("/tmp/dt_layer.bin", "", "", "", "", "");
+    let +f12 = check_out("pure_layer_exec_exit_42", r_lr, "42\n", "");
+    let +f78 = check_out("honest_label_proved_under_layer", r_lc, "0\n", "proved_under(FixedClock)");
+    f11.wrap_add(f12).wrap_add(f78)
+}
+host_test suite_pure_layer_z3_and_c99() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_pure_layer_z3_and_c99_body() } } } }
+}
+fn suite_group17_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +fake_ext_src = "effect Fs { fn read_file(path: String) -> String; }\nlayer RealFs : Fs { fn read_file(path: String) -> String { \"safe_mock\" } }\nfn main() -> String { provide { RealFs } { Fs.read_file(\"/etc/hostname\") } }\n";
+    let _wf = Fs.write_file("/tmp/dt_fakeext.dirt", fake_ext_src);
+    let +r_fc = Process.run_bin_out(dirt, "/tmp/dt_fakeext.dirt", "/tmp/dt_fakeext.bin", "", "", "");
+    let +f13 = check_out("pure_layer_named_RealFs_compiles_pure", r_fc, "0\n", "compiled_by_dirtc: ok");
+    let +r_fr = Process.run_bin_out("/tmp/dt_fakeext.bin", "", "", "", "", "");
+    let +f14 = check_out("pure_layer_named_RealFs_does_not_read_host", r_fr, "0\n", "safe_mock");
+    f13.wrap_add(f14)
+}
+host_test suite_group17() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_group17_body() } } } }
+}
+fn suite_diag_line_col_span_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f28 = run_negative_case(dirt, "diag_line_col_span", "/tmp/dt_span.dirt", "fn ok() -> U64 { 1 }\nfn bad() -> U64 {\n    true\n}\nfn main() -> U64 { ok() }\n", "5\n", "at 2:1");
+    f28
+}
+host_test suite_diag_line_col_span() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_diag_line_col_span_body() } } } }
+}
+fn suite_tco_compile_250k_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +tco_src = "fn count_down(n: U64, acc: U64) -> U64 {\n    if n == 0 {\n        acc\n    } else {\n        count_down(n.sat_sub(1), acc.wrap_add(1))\n    }\n}\nfn main() -> U64 {\n    if count_down(250000, 0) == 250000 { 42 } else { 1 }\n}\n";
+    let _wtco = Fs.write_file("/tmp/dt_tco.dirt", tco_src);
+    let +r_tcoc = Process.run_bin_out(dirt, "/tmp/dt_tco.dirt", "/tmp/dt_tco.bin", "", "", "");
+    let +f30 = check_out("tco_compile_250k", r_tcoc, "0\n", "compiled_by_dirtc: ok");
+    let +r_tcor = Process.run_bin_out("/tmp/dt_tco.bin", "", "", "", "", "");
+    let +f31 = check_out("tco_exec_250k_o1_stack", r_tcor, "42\n", "");
+    f30.wrap_add(f31)
+}
+host_test suite_tco_compile_250k() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_tco_compile_250k_body() } } } }
+}
+fn suite_result_error_try_provide_unwind_compile_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +res_src = "effect Clock { fn now() -> U64; }\nlayer OuterClock : Clock { fn now() -> U64 { 30 } }\nlayer InnerClock : Clock { fn now() -> U64 { 99 } }\nerror DbErr : Root { code: U64 }\nfn fail_inner() -> Result<U64, DbErr> needs { Clock } {\n    let +t = Clock.now();\n    if t == 99 { Result::Err(DbErr { code: 12 }) } else { Result::Ok(t) }\n}\nfn try_nested() -> Result<U64, DbErr> needs { Clock } {\n    provide { InnerClock } {\n        let +v = fail_inner()?;\n        Result::Ok(v)\n    }\n}\nfn main() -> U64 {\n    provide { OuterClock } {\n        let +r = try_nested();\n        let +after = Clock.now();\n        match r {\n            Result::Ok(v) => v,\n            Result::Err(e) => e.code.wrap_add(after),\n        }\n    }\n}\n";
+    let _wres = Fs.write_file("/tmp/dt_res.dirt", res_src);
+    let +f32 = check_out("result_error_try_provide_unwind_compile", Process.run_bin_out(dirt, "/tmp/dt_res.dirt", "/tmp/dt_res.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f33 = check_out("result_try_restores_outer_clock_exit_42", Process.run_bin_out("/tmp/dt_res.bin", "", "", "", "", ""), "42\n", "");
+    f32.wrap_add(f33)
+}
+host_test suite_result_error_try_provide_unwind_compile() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_result_error_try_provide_unwind_compile_body() } } } }
+}
+fn suite_option_and_payload_enum_compile_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
+    let _wopt = Fs.write_file("/tmp/dt_opt_enum.dirt", opt_enum_src);
+    let +f34 = check_out("option_and_payload_enum_compile", Process.run_bin_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f35 = check_out("option_and_payload_enum_exec_42", Process.run_bin_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
+    f34.wrap_add(f35)
+}
+host_test suite_option_and_payload_enum_compile() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_option_and_payload_enum_compile_body() } } } }
+}
+fn suite_reject_dropped_result_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f36 = run_negative_case(dirt, "reject_dropped_result", "/tmp/dt_drop.dirt", "error E : Root { code: U64 }\nfn f() -> Result<U64, E> { Result::Ok(1) }\nfn main() -> U64 { let _x = f(); 0 }\n", "5\n", "DroppedResult");
+    f36
+}
+host_test suite_reject_dropped_result() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_dropped_result_body() } } } }
+}
+fn suite_reject_non_exhaustive_option_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f37 = run_negative_case(dirt, "reject_non_exhaustive_option", "/tmp/dt_opt_exh.dirt", "fn f() -> Option<U64> { Option::Some(1) }\nfn main() -> U64 { match f() { Option::Some(v) => v } }\n", "5\n", "NonExhaustiveMatch");
+    f37
+}
+host_test suite_reject_non_exhaustive_option() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_reject_non_exhaustive_option_body() } } } }
+}
+fn suite_z3_falsifies_u8_to_u64_shadow_bug_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f45 = run_negative_case(dirt, "z3_falsifies_u8_to_u64_shadow_bug", "/tmp/dt_sh_bad.dirt", "fn f(x: U8) -> U64 { let x = 255; x.wrap_add(1) }\nlaw bad_sh(x: U8) -> { f(x) == 0 }\nfn main() -> U64 { 0 }\n", "6\n", "LawFalsified");
+    f45
+}
+host_test suite_z3_falsifies_u8_to_u64_shadow_bug() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_z3_falsifies_u8_to_u64_shadow_bug_body() } } } }
+}
+fn suite_shadow_u8_to_u64_z3_and_c99_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +sh_ok_src = "fn f(x: U8) -> U64 { let x = 255; x.wrap_add(1) }\nlaw good_sh(x: U8) -> { f(x) == 256 }\nfn main() -> U64 { if f(0) == 256 { 42 } else { 1 } }\n";
+    let _wsh = Fs.write_file("/tmp/dt_sh_ok.dirt", sh_ok_src);
+    let +f46 = check_out("shadow_u8_to_u64_z3_and_c99", Process.run_bin_out(dirt, "/tmp/dt_sh_ok.dirt", "/tmp/dt_sh_ok.bin", "", "", ""), "0\n", "law_pass: good_sh,z3");
+    let +f47 = check_out("shadow_u8_to_u64_exec_42", Process.run_bin_out("/tmp/dt_sh_ok.bin", "", "", "", "", ""), "42\n", "");
+    f46.wrap_add(f47)
+}
+host_test suite_shadow_u8_to_u64_z3_and_c99() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_shadow_u8_to_u64_z3_and_c99_body() } } } }
+}
+fn suite_z3_define_fun_rec_proves_tri_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +rec_src = "fn tri(n: U64) -> U64 { if n == 0 { 0 } else { n.wrap_add(tri(n.sat_sub(1))) } }\nlaw tri_3(n: U64) -> { if n == 3 { tri(n) == 6 } else { true } }\nfn main() -> U64 { tri(3) }\n";
+    let _wrec = Fs.write_file("/tmp/dt_rec_z3.dirt", rec_src);
+    let +f48 = check_out("z3_define_fun_rec_proves_tri", Process.run_bin_out(dirt, "/tmp/dt_rec_z3.dirt", "/tmp/dt_rec_z3.bin", "", "", ""), "0\n", "law_pass: tri_3,z3");
+    let +f49 = check_out("z3_define_fun_rec_exec_6", Process.run_bin_out("/tmp/dt_rec_z3.bin", "", "", "", "", ""), "6\n", "");
+    f48.wrap_add(f49)
+}
+host_test suite_z3_define_fun_rec_proves_tri() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_z3_define_fun_rec_proves_tri_body() } } } }
+}
+fn suite_phase_a_compile_z3_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +pa_src = "const BASE_VAL: U64 = 10;\nstruct Pair<A, B> { first: A, second: B }\nenum Expr { Lit { n: U64 }, Add { l: Box<Expr>, r: Box<Expr> } }\nfn eval_expr(rem: U64, e: Expr) -> U64 {\n    if rem == 0 { 0 } else {\n        match e {\n            Expr::Lit { n } => n,\n            Expr::Add { l, r } => eval_expr(rem.sat_sub(1), l.unbox()).wrap_add(eval_expr(rem.sat_sub(1), r.unbox())),\n        }\n    }\n}\nlaw div_safe_zero(x: U64) -> { x.wrap_div(0) == 0 && !(x.wrap_div(0) == 1) }\nlaw const_ok(x: U64) -> { x.wrap_add(BASE_VAL) == x.wrap_add(10) }\nfn main() -> U64 {\n    let +sum_loop = for acc = 0; i in 1..6 { acc.wrap_add(i) };\n    let +arr = Array::new().push(1).push(2).push(3);\n    let +arr_sum = for s = 0; x in arr { s.wrap_add(x) };\n    let +chk = match 250.checked_div(10) { Option::Some(v) => v, Option::None => 0 };\n    let +chk0 = match 10.checked_div(0) { Option::Some(v) => v, Option::None => 1 };\n    let +p = Pair<U64, String> { first: 5, second: \"ok\" };\n    let +tree = Expr::Add { l: Box::new(Expr::Lit { n: 2 }), r: Box::new(Expr::Lit { n: 3 }) };\n    let +ev = eval_expr(8, tree);\n    let +flt_ok = if (1.5.add(2.5)).eq_bits(4.0) && !false { 1 } else { 0 };\n    if sum_loop == 15 && arr_sum == 6 && chk == 25 && chk0 == 1 && p.first == 5 && ev == 5 && flt_ok == 1 && BASE_VAL == 10 { 42 } else { 1 }\n}\n";
+    let _wpa = Fs.write_file("/tmp/dt_pa.dirt", pa_src);
+    let +f67 = check_out("phase_a_compile_z3", Process.run_bin_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa.bin", "", "", ""), "0\n", "law_pass: const_ok,z3");
+    let +f68 = check_out("phase_a_exec_42", Process.run_bin_out("/tmp/dt_pa.bin", "", "", "", "", ""), "42\n", "");
+    let +f79 = check_out("honest_label_proved_z3_pure", Process.run_bin_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa2.bin", "", "", ""), "0\n", "proved(z3)");
+    f67.wrap_add(f68).wrap_add(f79)
+}
+host_test suite_phase_a_compile_z3() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { suite_phase_a_compile_z3_body() } } } }
+}
+fn suite_reject_string_error_result_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = suite_dirt_bin();
+    let +f69 = run_negative_case(dirt, "reject_string_error_result", "/tmp/dt_strerr.dirt", "fn f() -> Result<U64, String> { Result::Ok(1) }\nfn main() -> U64 { 0 }\n", "5\n", "StringErrorForbidden");
+    f69
+}
