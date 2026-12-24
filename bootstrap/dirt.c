@@ -1840,6 +1840,11 @@ static bool fn_u__pkg_check_breaking_loop(uint64_t rem, SplitRes old_sr, uint64_
 static const char* fn_u__pkg_classify_semver(const char* old_src, const char* new_src);
 static const char* fn_u__semver_bump(const char* ver, const char* kind);
 static const char* fn_u__check_ffi_libs_loop(uint64_t rem, DirtArray* libs, uint64_t idx);
+static const char* fn_u__pkg_contract_summary_loop(uint64_t rem, SplitRes sr, uint64_t idx, DirtStrBuf* acc);
+static const char* fn_u__pkg_contract_summary(const char* src);
+static uint64_t fn_u__db_guide_pkg(const char* db, const char* pkg_name);
+static uint64_t fn_u__db_context_loop(uint64_t rem, const char* db, const char* branch, DirtArray* names, uint64_t idx, bool contracts_only);
+static uint64_t fn_u__db_context_contracts(const char* db, const char* branch, const char* def_name, bool contracts_only);
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -1975,6 +1980,7 @@ static uint64_t fn_u__selftest_pkg_blake3_namespaces();
 static uint64_t fn_u__selftest_pkg_add_git_and_http();
 static uint64_t fn_u__selftest_pkg_upgrade_cap_escalation();
 static uint64_t fn_u__selftest_pkg_semver_and_ffi_meta();
+static uint64_t fn_u__selftest_pkg_guide_and_contracts_context();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -18111,12 +18117,12 @@ static uint64_t fn_u__db_reindex(const char* db, const char* branch) {
 static uint64_t fn_u__run_cli(DirtArray* av) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("run_cli"); } }
   __auto_type argc = dirt_array_len(av);
-  uint64_t _if223 = {0};
+  uint64_t _if226 = {0};
   if ((argc < 2ULL)) {
-    _if223 = fn_u__print_guide_topic("");
+    _if226 = fn_u__print_guide_topic("");
   } else {
   __auto_type cmd = dirt_array_get_str(av, 1ULL);
-  uint64_t _if222 = {0};
+  uint64_t _if225 = {0};
   if (dirt_str_eq(cmd, "skill")) {
   const char* _if1 = {0};
   if (fn_u__cli_has_flag(av, "--ebnf")) {
@@ -18127,1374 +18133,1388 @@ static uint64_t fn_u__run_cli(DirtArray* av) {
   __auto_type out = _if1;
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println(out);
-    _if222 = 0ULL;
+    _if225 = 0ULL;
   } else {
-  uint64_t _if221 = {0};
-  if ((((dirt_str_eq(cmd, "guide") || dirt_str_eq(cmd, "--help")) || dirt_str_eq(cmd, "-h")) || dirt_str_eq(cmd, "help"))) {
-  const char* _if2 = {0};
-  if ((argc >= 3ULL)) {
-    _if2 = dirt_array_get_str(av, 2ULL);
+  uint64_t _if224 = {0};
+  if (dirt_str_eq(cmd, "context")) {
+  uint64_t _if2 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt context [db] [branch] <def> [--contracts-only]");
+    _if2 = 1ULL;
   } else {
-    _if2 = "";
+    _if2 = fn_u__db_context_contracts(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), fn_u__cli_has_flag(av, "--contracts-only"));
   }
-  __auto_type topic = _if2;
-    _if221 = fn_u__print_guide_topic(topic);
+    _if224 = _if2;
   } else {
-  uint64_t _if220 = {0};
+  uint64_t _if223 = {0};
+  if ((((dirt_str_eq(cmd, "guide") || dirt_str_eq(cmd, "--help")) || dirt_str_eq(cmd, "-h")) || dirt_str_eq(cmd, "help"))) {
+  const char* _if3 = {0};
+  if ((argc >= 3ULL)) {
+    _if3 = dirt_array_get_str(av, 2ULL);
+  } else {
+    _if3 = "";
+  }
+  __auto_type topic = _if3;
+  uint64_t _if4 = {0};
+  if (dirt_str_starts_with(topic, "@")) {
+    _if4 = fn_u__db_guide_pkg("dirt.db", topic);
+  } else {
+    _if4 = fn_u__print_guide_topic(topic);
+  }
+    _if223 = _if4;
+  } else {
+  uint64_t _if222 = {0};
   if (dirt_str_eq(cmd, "init")) {
-  uint64_t _if3 = {0};
+  uint64_t _if5 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt init <db>");
-    _if3 = 1ULL;
+    _if5 = 1ULL;
   } else {
-    _if3 = fn_u__db_init(dirt_array_get_str(av, 2ULL));
+    _if5 = fn_u__db_init(dirt_array_get_str(av, 2ULL));
   }
-    _if220 = _if3;
+    _if222 = _if5;
   } else {
-  uint64_t _if219 = {0};
+  uint64_t _if221 = {0};
   if (dirt_str_eq(cmd, "config")) {
-  uint64_t _if5 = {0};
+  uint64_t _if7 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt config <db> <key> [value]");
-    _if5 = 1ULL;
+    _if7 = 1ULL;
   } else {
-  const char* _if4 = {0};
+  const char* _if6 = {0};
   if ((argc >= 5ULL)) {
-    _if4 = dirt_array_get_str(av, 4ULL);
+    _if6 = dirt_array_get_str(av, 4ULL);
   } else {
-    _if4 = "";
+    _if6 = "";
   }
-  __auto_type v = _if4;
-    _if5 = fn_u__db_config(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), v);
+  __auto_type v = _if6;
+    _if7 = fn_u__db_config(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), v);
   }
-    _if219 = _if5;
+    _if221 = _if7;
   } else {
-  uint64_t _if218 = {0};
+  uint64_t _if220 = {0};
   if (dirt_str_eq(cmd, "branch")) {
-  uint64_t _if9 = {0};
+  uint64_t _if11 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt branch list <db> | dirt branch create <db> <branch>");
-    _if9 = 1ULL;
+    _if11 = 1ULL;
   } else {
   __auto_type sub = dirt_array_get_str(av, 2ULL);
   __auto_type db = dirt_array_get_str(av, 3ULL);
-  uint64_t _if8 = {0};
+  uint64_t _if10 = {0};
   if (dirt_str_eq(sub, "list")) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if8 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name FROM branches ORDER BY name", "", "", ""));
+    _if10 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name FROM branches ORDER BY name", "", "", ""));
   } else {
-  uint64_t _if7 = {0};
+  uint64_t _if9 = {0};
   if ((dirt_str_eq(sub, "create") && (argc >= 5ULL))) {
-    _if7 = fn_u__db_branch_create(db, dirt_array_get_str(av, 4ULL));
+    _if9 = fn_u__db_branch_create(db, dirt_array_get_str(av, 4ULL));
   } else {
-  uint64_t _if6 = {0};
+  uint64_t _if8 = {0};
   if ((dirt_str_eq(sub, "rm") && (argc >= 5ULL))) {
-    _if6 = fn_u__db_branch_rm(db, dirt_array_get_str(av, 4ULL));
+    _if8 = fn_u__db_branch_rm(db, dirt_array_get_str(av, 4ULL));
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt branch list <db> | dirt branch create <db> <branch> | dirt branch rm <db> <branch>");
-    _if6 = 1ULL;
-  }
-    _if7 = _if6;
-  }
-    _if8 = _if7;
+    _if8 = 1ULL;
   }
     _if9 = _if8;
   }
-    _if218 = _if9;
+    _if10 = _if9;
+  }
+    _if11 = _if10;
+  }
+    _if220 = _if11;
   } else {
-  uint64_t _if217 = {0};
+  uint64_t _if219 = {0};
   if (dirt_str_eq(cmd, "mirror")) {
-  uint64_t _if13 = {0};
+  uint64_t _if15 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt mirror <db> [<export_path> <git_remote> <git_branch> | --rm]");
-    _if13 = 1ULL;
+    _if15 = 1ULL;
   } else {
   __auto_type db = dirt_array_get_str(av, 2ULL);
-  uint64_t _if12 = {0};
+  uint64_t _if14 = {0};
   if ((argc == 3ULL)) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if12 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""));
+    _if14 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""));
   } else {
-  uint64_t _if11 = {0};
+  uint64_t _if13 = {0};
   if (((argc == 4ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--rm"))) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _r = eff__Sqlite__exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("remote_removed: main");
-    _if11 = 0ULL;
+    _if13 = 0ULL;
   } else {
-  uint64_t _if10 = {0};
+  uint64_t _if12 = {0};
   if ((argc >= 6ULL)) {
-    _if10 = fn_u__db_remote_set(db, dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+    _if12 = fn_u__db_remote_set(db, dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt mirror <db> [<export_path> <git_remote> <git_branch> | --rm]");
-    _if10 = 1ULL;
-  }
-    _if11 = _if10;
-  }
-    _if12 = _if11;
+    _if12 = 1ULL;
   }
     _if13 = _if12;
   }
-    _if217 = _if13;
+    _if14 = _if13;
+  }
+    _if15 = _if14;
+  }
+    _if219 = _if15;
   } else {
-  uint64_t _if216 = {0};
+  uint64_t _if218 = {0};
   if (dirt_str_eq(cmd, "remote")) {
-  uint64_t _if17 = {0};
+  uint64_t _if19 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt remote list <db> | dirt remote set <db> <export_path> <git_remote> <git_branch> | dirt remote rm <db>");
-    _if17 = 1ULL;
+    _if19 = 1ULL;
   } else {
   __auto_type sub = dirt_array_get_str(av, 2ULL);
   __auto_type db = dirt_array_get_str(av, 3ULL);
-  uint64_t _if16 = {0};
+  uint64_t _if18 = {0};
   if (dirt_str_eq(sub, "list")) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if16 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""));
+    _if18 = fn_u__print_sql_rows(eff__Sqlite__exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""));
   } else {
-  uint64_t _if15 = {0};
+  uint64_t _if17 = {0};
   if (dirt_str_eq(sub, "rm")) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _r = eff__Sqlite__exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("remote_removed: main");
-    _if15 = 0ULL;
+    _if17 = 0ULL;
   } else {
-  uint64_t _if14 = {0};
+  uint64_t _if16 = {0};
   if ((dirt_str_eq(sub, "set") && (argc >= 7ULL))) {
-    _if14 = fn_u__db_remote_set(db, dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
+    _if16 = fn_u__db_remote_set(db, dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt remote list <db> | dirt remote set <db> <export_path> <git_remote> <git_branch> | dirt remote rm <db>");
-    _if14 = 1ULL;
-  }
-    _if15 = _if14;
-  }
-    _if16 = _if15;
+    _if16 = 1ULL;
   }
     _if17 = _if16;
   }
-    _if216 = _if17;
+    _if18 = _if17;
+  }
+    _if19 = _if18;
+  }
+    _if218 = _if19;
   } else {
-  uint64_t _if215 = {0};
+  uint64_t _if217 = {0};
   if (dirt_str_eq(cmd, "export")) {
-  uint64_t _if21 = {0};
+  uint64_t _if23 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt export [db] [branch] <out.dirt> | <dir/> (one file per namespace)");
-    _if21 = 1ULL;
-  } else {
-  uint64_t _sa18 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
-  uint64_t _sb19 = (uint64_t)(1ULL);
-  uint64_t _if20 = {0};
-  if (dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa18 < _sb19) ? (uint64_t)0 : (uint64_t)(_sa18 - _sb19)), dirt_str_len(dirt_array_get_str(av, 4ULL))), "/")) {
-    _if20 = fn_u__db_export_dir(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  } else {
-    _if20 = fn_u__db_export(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if21 = _if20;
-  }
-    _if215 = _if21;
-  } else {
-  uint64_t _if214 = {0};
-  if (dirt_str_eq(cmd, "push")) {
-  uint64_t _if23 = {0};
-  if ((argc < 3ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt push <db>");
     _if23 = 1ULL;
   } else {
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type exp = eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+  uint64_t _sa20 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
+  uint64_t _sb21 = (uint64_t)(1ULL);
   uint64_t _if22 = {0};
-  if (((dirt_str_eq(exp, "") || dirt_str_eq(exp, "OK")) || dirt_str_starts_with(exp, "ERROR"))) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println("error: NoRemoteConfigured");
-    _if22 = 7ULL;
+  if (dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa20 < _sb21) ? (uint64_t)0 : (uint64_t)(_sa20 - _sb21)), dirt_str_len(dirt_array_get_str(av, 4ULL))), "/")) {
+    _if22 = fn_u__db_export_dir(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   } else {
-    _if22 = fn_u__db_push_mirror(dirt_array_get_str(av, 2ULL), "dirt: push main");
+    _if22 = fn_u__db_export(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
     _if23 = _if22;
   }
-    _if214 = _if23;
+    _if217 = _if23;
   } else {
-  uint64_t _if213 = {0};
-  if (((dirt_str_eq(cmd, "tee") && (argc >= 5ULL)) && ((dirt_str_eq(dirt_array_get_str(av, 4ULL), "-") || dirt_str_contains(dirt_array_get_str(av, 4ULL), ".dirt"))))) {
-  const char* _if24 = {0};
-  if (((argc >= 7ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--msg"))) {
-    _if24 = dirt_array_get_str(av, 6ULL);
+  uint64_t _if216 = {0};
+  if (dirt_str_eq(cmd, "push")) {
+  uint64_t _if25 = {0};
+  if ((argc < 3ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt push <db>");
+    _if25 = 1ULL;
   } else {
-    _if24 = "";
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type exp = eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+  uint64_t _if24 = {0};
+  if (((dirt_str_eq(exp, "") || dirt_str_eq(exp, "OK")) || dirt_str_starts_with(exp, "ERROR"))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println("error: NoRemoteConfigured");
+    _if24 = 7ULL;
+  } else {
+    _if24 = fn_u__db_push_mirror(dirt_array_get_str(av, 2ULL), "dirt: push main");
   }
-  __auto_type msg = _if24;
-    _if213 = fn_u__db_tee_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), msg);
+    _if25 = _if24;
+  }
+    _if216 = _if25;
   } else {
-  uint64_t _if212 = {0};
+  uint64_t _if215 = {0};
+  if (((dirt_str_eq(cmd, "tee") && (argc >= 5ULL)) && ((dirt_str_eq(dirt_array_get_str(av, 4ULL), "-") || dirt_str_contains(dirt_array_get_str(av, 4ULL), ".dirt"))))) {
+  const char* _if26 = {0};
+  if (((argc >= 7ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--msg"))) {
+    _if26 = dirt_array_get_str(av, 6ULL);
+  } else {
+    _if26 = "";
+  }
+  __auto_type msg = _if26;
+    _if215 = fn_u__db_tee_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), msg);
+  } else {
+  uint64_t _if214 = {0};
   if (dirt_str_eq(cmd, "tee")) {
-  uint64_t _if26 = {0};
+  uint64_t _if28 = {0};
   if ((argc < 6ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt tee [db] [branch] [name] <file.dirt|-> [--msg <why>] (name inferred from the source when omitted)");
-    _if26 = 1ULL;
+    _if28 = 1ULL;
   } else {
-  const char* _if25 = {0};
+  const char* _if27 = {0};
   if (((argc >= 8ULL) && dirt_str_eq(dirt_array_get_str(av, 6ULL), "--msg"))) {
-    _if25 = dirt_array_get_str(av, 7ULL);
+    _if27 = dirt_array_get_str(av, 7ULL);
   } else {
-    _if25 = "";
+    _if27 = "";
   }
-  __auto_type msg = _if25;
-    _if26 = fn_u__db_tee(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), msg);
+  __auto_type msg = _if27;
+    _if28 = fn_u__db_tee(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), msg);
   }
-    _if212 = _if26;
+    _if214 = _if28;
   } else {
-  uint64_t _if211 = {0};
+  uint64_t _if213 = {0};
   if (dirt_str_eq(cmd, "switch")) {
-  uint64_t _if27 = {0};
+  uint64_t _if29 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt switch [db] <branch> (creates it from main if missing)");
-    _if27 = 1ULL;
+    _if29 = 1ULL;
   } else {
-    _if27 = fn_u__db_switch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if29 = fn_u__db_switch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
-    _if211 = _if27;
+    _if213 = _if29;
   } else {
-  uint64_t _if210 = {0};
+  uint64_t _if212 = {0};
   if (dirt_str_eq(cmd, "status")) {
-    _if210 = fn_u__db_status(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if212 = fn_u__db_status(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   } else {
-  uint64_t _if209 = {0};
+  uint64_t _if211 = {0};
   if (dirt_str_eq(cmd, "reindex")) {
-  uint64_t _if28 = {0};
+  uint64_t _if30 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt reindex <db> <branch>");
-    _if28 = 1ULL;
+    _if30 = 1ULL;
   } else {
-    _if28 = fn_u__db_reindex(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if30 = fn_u__db_reindex(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
-    _if209 = _if28;
+    _if211 = _if30;
   } else {
-  uint64_t _if208 = {0};
+  uint64_t _if210 = {0};
   if (dirt_str_eq(cmd, "refactor")) {
-  uint64_t _if29 = {0};
+  uint64_t _if31 = {0};
   if (((argc < 6ULL) || (!dirt_str_eq(dirt_array_get_str(av, 4ULL), "fstrings")))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt refactor [db] [branch] fstrings <def|--all>");
-    _if29 = 1ULL;
+    _if31 = 1ULL;
   } else {
-    _if29 = fn_u__db_refactor_fstrings(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 5ULL));
+    _if31 = fn_u__db_refactor_fstrings(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 5ULL));
   }
-    _if208 = _if29;
+    _if210 = _if31;
   } else {
-  uint64_t _if207 = {0};
+  uint64_t _if209 = {0};
   if (dirt_str_eq(cmd, "rebase")) {
-    _if207 = fn_u__db_rebase(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if209 = fn_u__db_rebase(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   } else {
-  uint64_t _if206 = {0};
+  uint64_t _if208 = {0};
   if (dirt_str_eq(cmd, "reset")) {
-  uint64_t _if30 = {0};
+  uint64_t _if32 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt reset [db] [branch] <def>");
-    _if30 = 1ULL;
-  } else {
-    _if30 = fn_u__db_reset_def(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if206 = _if30;
-  } else {
-  uint64_t _if205 = {0};
-  if (dirt_str_eq(cmd, "diff-test")) {
-  uint64_t _if31 = {0};
-  if ((!dirt_str_eq(fn_u__cli_flag_value(av, "--n"), ""))) {
-    _if31 = fn_u__str_to_u64(fn_u__cli_flag_value(av, "--n"));
-  } else {
-    _if31 = 64ULL;
-  }
-  __auto_type n = _if31;
-  uint64_t _if32 = {0};
-  if ((!dirt_str_eq(fn_u__cli_flag_value(av, "--seed"), ""))) {
-    _if32 = fn_u__str_to_u64(fn_u__cli_flag_value(av, "--seed"));
-  } else {
     _if32 = 1ULL;
-  }
-  __auto_type seed = _if32;
-    _if205 = fn_u__run_diff_test(n, seed);
   } else {
-  uint64_t _if204 = {0};
+    _if32 = fn_u__db_reset_def(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if208 = _if32;
+  } else {
+  uint64_t _if207 = {0};
+  if (dirt_str_eq(cmd, "diff-test")) {
+  uint64_t _if33 = {0};
+  if ((!dirt_str_eq(fn_u__cli_flag_value(av, "--n"), ""))) {
+    _if33 = fn_u__str_to_u64(fn_u__cli_flag_value(av, "--n"));
+  } else {
+    _if33 = 64ULL;
+  }
+  __auto_type n = _if33;
+  uint64_t _if34 = {0};
+  if ((!dirt_str_eq(fn_u__cli_flag_value(av, "--seed"), ""))) {
+    _if34 = fn_u__str_to_u64(fn_u__cli_flag_value(av, "--seed"));
+  } else {
+    _if34 = 1ULL;
+  }
+  __auto_type seed = _if34;
+    _if207 = fn_u__run_diff_test(n, seed);
+  } else {
+  uint64_t _if206 = {0};
   if (dirt_str_eq(cmd, "quote")) {
   __auto_type qs = fn_u__read_stdin_all();
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println(fn_u__dirt_quote(qs));
-    _if204 = 0ULL;
+    _if206 = 0ULL;
   } else {
-  uint64_t _if203 = {0};
+  uint64_t _if205 = {0};
   if (dirt_str_eq(cmd, "patch")) {
-  uint64_t _if34 = {0};
+  uint64_t _if36 = {0};
   if (((argc < 6ULL) || (((!dirt_str_eq(dirt_array_get_str(av, 5ULL), "-")) && (argc < 7ULL))))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt patch [db] [branch] <def> (<old> <new> | -) [--msg <why>] [--all] [--dry-run]");
-    _if34 = 1ULL;
+    _if36 = 1ULL;
   } else {
-  uint64_t _if33 = {0};
-  if (dirt_str_eq(dirt_array_get_str(av, 5ULL), "-")) {
-    _if33 = fn_u__db_patch_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), "-", "", fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--all"), fn_u__cli_has_flag(av, "--dry-run"));
-  } else {
-    _if33 = fn_u__db_patch_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--all"), fn_u__cli_has_flag(av, "--dry-run"));
-  }
-    _if34 = _if33;
-  }
-    _if203 = _if34;
-  } else {
-  uint64_t _if202 = {0};
-  if (dirt_str_eq(cmd, "put")) {
   uint64_t _if35 = {0};
+  if (dirt_str_eq(dirt_array_get_str(av, 5ULL), "-")) {
+    _if35 = fn_u__db_patch_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), "-", "", fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--all"), fn_u__cli_has_flag(av, "--dry-run"));
+  } else {
+    _if35 = fn_u__db_patch_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--all"), fn_u__cli_has_flag(av, "--dry-run"));
+  }
+    _if36 = _if35;
+  }
+    _if205 = _if36;
+  } else {
+  uint64_t _if204 = {0};
+  if (dirt_str_eq(cmd, "put")) {
+  uint64_t _if37 = {0};
   if ((argc < 6ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt put [db] [branch] <def> <file|-> [--msg <why>]");
-    _if35 = 1ULL;
+    _if37 = 1ULL;
   } else {
-    _if35 = fn_u__db_put_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), fn_u__cli_flag_value(av, "--msg"));
+    _if37 = fn_u__db_put_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), fn_u__cli_flag_value(av, "--msg"));
   }
-    _if202 = _if35;
+    _if204 = _if37;
   } else {
-  uint64_t _if201 = {0};
+  uint64_t _if203 = {0};
   if (dirt_str_eq(cmd, "fill")) {
-  uint64_t _if36 = {0};
+  uint64_t _if38 = {0};
   if ((argc < 7ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt fill [db] [branch] <def> <hole> <expr> [--msg <why>]");
-    _if36 = 1ULL;
+    _if38 = 1ULL;
   } else {
-    _if36 = fn_u__db_fill_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), fn_u__cli_flag_value(av, "--msg"));
+    _if38 = fn_u__db_fill_cli(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), fn_u__cli_flag_value(av, "--msg"));
   }
-    _if201 = _if36;
+    _if203 = _if38;
   } else {
-  uint64_t _if200 = {0};
+  uint64_t _if202 = {0};
   if (dirt_str_eq(cmd, "batch")) {
-    _if200 = fn_u__db_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--dry-run"));
+    _if202 = fn_u__db_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fn_u__cli_flag_value(av, "--msg"), fn_u__cli_has_flag(av, "--dry-run"));
   } else {
-  uint64_t _if199 = {0};
+  uint64_t _if201 = {0};
   if (dirt_str_eq(cmd, "grep")) {
-  uint64_t _if37 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)");
-    _if37 = 1ULL;
-  } else {
-    _if37 = fn_u__db_grep_cli(av);
-  }
-    _if199 = _if37;
-  } else {
-  uint64_t _if198 = {0};
-  if ((dirt_str_eq(cmd, "tee-batch") || dirt_str_eq(cmd, "import"))) {
   uint64_t _if39 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt tee-batch <db> <branch> <file.dirt|-> [--msg <why>]");
+  __auto_type _p = eff__Io__println("usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)");
     _if39 = 1ULL;
   } else {
-  const char* _if38 = {0};
-  if (((argc >= 7ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--msg"))) {
-    _if38 = dirt_array_get_str(av, 6ULL);
-  } else {
-    _if38 = "";
+    _if39 = fn_u__db_grep_cli(av);
   }
-  __auto_type msg = _if38;
-    _if39 = fn_u__db_tee_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), msg);
-  }
-    _if198 = _if39;
+    _if201 = _if39;
   } else {
-  uint64_t _if197 = {0};
-  if (dirt_str_eq(cmd, "ls")) {
+  uint64_t _if200 = {0};
+  if ((dirt_str_eq(cmd, "tee-batch") || dirt_str_eq(cmd, "import"))) {
   uint64_t _if41 = {0};
-  if ((argc < 4ULL)) {
+  if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt ls [db] [branch] [Ns.prefix]");
+  __auto_type _p = eff__Io__println("usage: dirt tee-batch <db> <branch> <file.dirt|-> [--msg <why>]");
     _if41 = 1ULL;
   } else {
   const char* _if40 = {0};
-  if ((argc >= 5ULL)) {
-    _if40 = dirt_array_get_str(av, 4ULL);
+  if (((argc >= 7ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--msg"))) {
+    _if40 = dirt_array_get_str(av, 6ULL);
   } else {
     _if40 = "";
   }
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if41 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", dirt_array_get_str(av, 3ULL), _if40, ""));
+  __auto_type msg = _if40;
+    _if41 = fn_u__db_tee_batch(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), msg);
   }
-    _if197 = _if41;
+    _if200 = _if41;
   } else {
-  uint64_t _if196 = {0};
-  if (dirt_str_eq(cmd, "cat")) {
-  uint64_t _if50 = {0};
-  if ((argc < 5ULL)) {
+  uint64_t _if199 = {0};
+  if (dirt_str_eq(cmd, "ls")) {
+  uint64_t _if43 = {0};
+  if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt cat <db> <branch> <def> [--why|--lines [start..end]]");
-    _if50 = 1ULL;
+  __auto_type _p = eff__Io__println("usage: dirt ls [db] [branch] [Ns.prefix]");
+    _if43 = 1ULL;
   } else {
-  uint64_t _if49 = {0};
-  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--why"))) {
-    _if49 = fn_u__db_cat_why(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  } else {
-  uint64_t _if48 = {0};
-  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--lines"))) {
   const char* _if42 = {0};
-  if ((argc >= 7ULL)) {
-    _if42 = dirt_array_get_str(av, 6ULL);
+  if ((argc >= 5ULL)) {
+    _if42 = dirt_array_get_str(av, 4ULL);
   } else {
     _if42 = "";
   }
-  __auto_type rng = _if42;
-    _if48 = fn_u__db_cat_lines(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), rng);
-  } else {
-  uint64_t _sa43 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
-  uint64_t _sb44 = (uint64_t)(1ULL);
-  uint64_t _if47 = {0};
-  if (((dirt_str_len(dirt_array_get_str(av, 4ULL)) > 1ULL) && dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa43 < _sb44) ? (uint64_t)0 : (uint64_t)(_sa43 - _sb44)), dirt_str_len(dirt_array_get_str(av, 4ULL))), "*"))) {
-  uint64_t _sa45 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
-  uint64_t _sb46 = (uint64_t)(1ULL);
-    _if47 = fn_u__db_cat_prefix(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_str_slice(dirt_array_get_str(av, 4ULL), 0ULL, ((_sa45 < _sb46) ? (uint64_t)0 : (uint64_t)(_sa45 - _sb46))));
-  } else {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if47 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), ""));
+    _if43 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", dirt_array_get_str(av, 3ULL), _if42, ""));
   }
-    _if48 = _if47;
-  }
-    _if49 = _if48;
-  }
-    _if50 = _if49;
-  }
-    _if196 = _if50;
+    _if199 = _if43;
   } else {
-  uint64_t _if195 = {0};
-  if (dirt_str_eq(cmd, "deps")) {
-  uint64_t _if51 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt deps <db> <branch> <def>");
-    _if51 = 1ULL;
-  } else {
-    _if51 = fn_u__db_deps(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if195 = _if51;
-  } else {
-  uint64_t _if194 = {0};
-  if (dirt_str_eq(cmd, "callers")) {
+  uint64_t _if198 = {0};
+  if (dirt_str_eq(cmd, "cat")) {
   uint64_t _if52 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt callers <db> <branch> <def>");
+  __auto_type _p = eff__Io__println("usage: dirt cat <db> <branch> <def> [--why|--lines [start..end]]");
     _if52 = 1ULL;
   } else {
-    _if52 = fn_u__db_callers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if194 = _if52;
+  uint64_t _if51 = {0};
+  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--why"))) {
+    _if51 = fn_u__db_cat_why(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   } else {
-  uint64_t _if193 = {0};
-  if (dirt_str_eq(cmd, "tree")) {
-  uint64_t _if54 = {0};
+  uint64_t _if50 = {0};
+  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--lines"))) {
+  const char* _if44 = {0};
+  if ((argc >= 7ULL)) {
+    _if44 = dirt_array_get_str(av, 6ULL);
+  } else {
+    _if44 = "";
+  }
+  __auto_type rng = _if44;
+    _if50 = fn_u__db_cat_lines(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), rng);
+  } else {
+  uint64_t _sa45 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
+  uint64_t _sb46 = (uint64_t)(1ULL);
+  uint64_t _if49 = {0};
+  if (((dirt_str_len(dirt_array_get_str(av, 4ULL)) > 1ULL) && dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa45 < _sb46) ? (uint64_t)0 : (uint64_t)(_sa45 - _sb46)), dirt_str_len(dirt_array_get_str(av, 4ULL))), "*"))) {
+  uint64_t _sa47 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
+  uint64_t _sb48 = (uint64_t)(1ULL);
+    _if49 = fn_u__db_cat_prefix(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_str_slice(dirt_array_get_str(av, 4ULL), 0ULL, ((_sa47 < _sb48) ? (uint64_t)0 : (uint64_t)(_sa47 - _sb48))));
+  } else {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if49 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), ""));
+  }
+    _if50 = _if49;
+  }
+    _if51 = _if50;
+  }
+    _if52 = _if51;
+  }
+    _if198 = _if52;
+  } else {
+  uint64_t _if197 = {0};
+  if (dirt_str_eq(cmd, "deps")) {
+  uint64_t _if53 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt tree <db> <branch> <def> [--reverse]");
-    _if54 = 1ULL;
-  } else {
-  uint64_t _if53 = {0};
-  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--reverse"))) {
-    _if53 = fn_u__db_callers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  __auto_type _p = eff__Io__println("usage: dirt deps <db> <branch> <def>");
+    _if53 = 1ULL;
   } else {
     _if53 = fn_u__db_deps(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if54 = _if53;
-  }
-    _if193 = _if54;
+    _if197 = _if53;
   } else {
-  uint64_t _if192 = {0};
+  uint64_t _if196 = {0};
+  if (dirt_str_eq(cmd, "callers")) {
+  uint64_t _if54 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt callers <db> <branch> <def>");
+    _if54 = 1ULL;
+  } else {
+    _if54 = fn_u__db_callers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if196 = _if54;
+  } else {
+  uint64_t _if195 = {0};
+  if (dirt_str_eq(cmd, "tree")) {
+  uint64_t _if56 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt tree <db> <branch> <def> [--reverse]");
+    _if56 = 1ULL;
+  } else {
+  uint64_t _if55 = {0};
+  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 5ULL), "--reverse"))) {
+    _if55 = fn_u__db_callers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  } else {
+    _if55 = fn_u__db_deps(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if56 = _if55;
+  }
+    _if195 = _if56;
+  } else {
+  uint64_t _if194 = {0};
   if (dirt_str_eq(cmd, "find")) {
-  uint64_t _if57 = {0};
+  uint64_t _if59 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt find <db> <branch> [--kind K|--needs E|--dup|--complex|--unproved]");
-    _if57 = 1ULL;
-  } else {
-  const char* _if55 = {0};
-  if ((argc >= 5ULL)) {
-    _if55 = dirt_array_get_str(av, 4ULL);
-  } else {
-    _if55 = "";
-  }
-  __auto_type fl = _if55;
-  const char* _if56 = {0};
-  if ((argc >= 6ULL)) {
-    _if56 = dirt_array_get_str(av, 5ULL);
-  } else {
-    _if56 = "";
-  }
-  __auto_type vl = _if56;
-    _if57 = fn_u__db_find(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fl, vl);
-  }
-    _if192 = _if57;
-  } else {
-  uint64_t _if191 = {0};
-  if (dirt_str_eq(cmd, "eval")) {
-  uint64_t _if58 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt eval <db> <branch> <expr>");
-    _if58 = 1ULL;
-  } else {
-    _if58 = fn_u__db_eval(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if191 = _if58;
-  } else {
-  uint64_t _if190 = {0};
-  if (dirt_str_eq(cmd, "bundle")) {
-  uint64_t _if59 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt bundle <db> <branch> <out.dirt.bundle>");
     _if59 = 1ULL;
   } else {
-    _if59 = fn_u__db_bundle(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if190 = _if59;
+  const char* _if57 = {0};
+  if ((argc >= 5ULL)) {
+    _if57 = dirt_array_get_str(av, 4ULL);
   } else {
-  uint64_t _if189 = {0};
-  if (dirt_str_eq(cmd, "pull")) {
+    _if57 = "";
+  }
+  __auto_type fl = _if57;
+  const char* _if58 = {0};
+  if ((argc >= 6ULL)) {
+    _if58 = dirt_array_get_str(av, 5ULL);
+  } else {
+    _if58 = "";
+  }
+  __auto_type vl = _if58;
+    _if59 = fn_u__db_find(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fl, vl);
+  }
+    _if194 = _if59;
+  } else {
+  uint64_t _if193 = {0};
+  if (dirt_str_eq(cmd, "eval")) {
   uint64_t _if60 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt pull <db> <branch> <in.dirt.bundle>");
+  __auto_type _p = eff__Io__println("usage: dirt eval <db> <branch> <expr>");
     _if60 = 1ULL;
   } else {
-    _if60 = fn_u__db_pull(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+    _if60 = fn_u__db_eval(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if189 = _if60;
+    _if193 = _if60;
   } else {
-  uint64_t _if188 = {0};
+  uint64_t _if192 = {0};
+  if (dirt_str_eq(cmd, "bundle")) {
+  uint64_t _if61 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt bundle <db> <branch> <out.dirt.bundle>");
+    _if61 = 1ULL;
+  } else {
+    _if61 = fn_u__db_bundle(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if192 = _if61;
+  } else {
+  uint64_t _if191 = {0};
+  if (dirt_str_eq(cmd, "pull")) {
+  uint64_t _if62 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt pull <db> <branch> <in.dirt.bundle>");
+    _if62 = 1ULL;
+  } else {
+    _if62 = fn_u__db_pull(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if191 = _if62;
+  } else {
+  uint64_t _if190 = {0};
   if (dirt_str_eq(cmd, "propose")) {
-  uint64_t _if67 = {0};
+  uint64_t _if69 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt propose <db> <branch> [--refactor] [--msg <why>]");
-    _if67 = 1ULL;
+    _if69 = 1ULL;
   } else {
-  const char* _if61 = {0};
-  if ((argc >= 5ULL)) {
-    _if61 = dirt_array_get_str(av, 4ULL);
-  } else {
-    _if61 = "";
-  }
-  __auto_type a4 = _if61;
-  const char* _if62 = {0};
-  if ((argc >= 6ULL)) {
-    _if62 = dirt_array_get_str(av, 5ULL);
-  } else {
-    _if62 = "";
-  }
-  __auto_type a5 = _if62;
   const char* _if63 = {0};
-  if ((argc >= 7ULL)) {
-    _if63 = dirt_array_get_str(av, 6ULL);
+  if ((argc >= 5ULL)) {
+    _if63 = dirt_array_get_str(av, 4ULL);
   } else {
     _if63 = "";
   }
-  __auto_type a6 = _if63;
-  __auto_type is_ref = ((dirt_str_eq(a4, "--refactor") || dirt_str_eq(a5, "--refactor")) || dirt_str_eq(a6, "--refactor"));
-  const char* _if66 = {0};
-  if (dirt_str_eq(a4, "--msg")) {
-    _if66 = a5;
-  } else {
-  const char* _if65 = {0};
-  if (dirt_str_eq(a5, "--msg")) {
-    _if65 = a6;
-  } else {
+  __auto_type a4 = _if63;
   const char* _if64 = {0};
-  if (((argc >= 8ULL) && dirt_str_eq(a6, "--msg"))) {
-    _if64 = dirt_array_get_str(av, 7ULL);
+  if ((argc >= 6ULL)) {
+    _if64 = dirt_array_get_str(av, 5ULL);
   } else {
     _if64 = "";
   }
-    _if65 = _if64;
-  }
-    _if66 = _if65;
-  }
-  __auto_type msg = _if66;
-    _if67 = fn_u__db_propose(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), "main", is_ref, msg);
-  }
-    _if188 = _if67;
+  __auto_type a5 = _if64;
+  const char* _if65 = {0};
+  if ((argc >= 7ULL)) {
+    _if65 = dirt_array_get_str(av, 6ULL);
   } else {
-  uint64_t _if187 = {0};
+    _if65 = "";
+  }
+  __auto_type a6 = _if65;
+  __auto_type is_ref = ((dirt_str_eq(a4, "--refactor") || dirt_str_eq(a5, "--refactor")) || dirt_str_eq(a6, "--refactor"));
+  const char* _if68 = {0};
+  if (dirt_str_eq(a4, "--msg")) {
+    _if68 = a5;
+  } else {
+  const char* _if67 = {0};
+  if (dirt_str_eq(a5, "--msg")) {
+    _if67 = a6;
+  } else {
+  const char* _if66 = {0};
+  if (((argc >= 8ULL) && dirt_str_eq(a6, "--msg"))) {
+    _if66 = dirt_array_get_str(av, 7ULL);
+  } else {
+    _if66 = "";
+  }
+    _if67 = _if66;
+  }
+    _if68 = _if67;
+  }
+  __auto_type msg = _if68;
+    _if69 = fn_u__db_propose(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), "main", is_ref, msg);
+  }
+    _if190 = _if69;
+  } else {
+  uint64_t _if189 = {0};
   if (dirt_str_eq(cmd, "mv")) {
-  uint64_t _if73 = {0};
+  uint64_t _if75 = {0};
   if ((argc < 6ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.>");
-    _if73 = 1ULL;
+    _if75 = 1ULL;
   } else {
-  uint64_t _sa68 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
-  uint64_t _sb69 = (uint64_t)(1ULL);
-  uint64_t _sa70 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 5ULL)));
+  uint64_t _sa70 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 4ULL)));
   uint64_t _sb71 = (uint64_t)(1ULL);
-  uint64_t _if72 = {0};
-  if ((dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa68 < _sb69) ? (uint64_t)0 : (uint64_t)(_sa68 - _sb69)), dirt_str_len(dirt_array_get_str(av, 4ULL))), ".") && dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 5ULL), ((_sa70 < _sb71) ? (uint64_t)0 : (uint64_t)(_sa70 - _sb71)), dirt_str_len(dirt_array_get_str(av, 5ULL))), "."))) {
-    _if72 = fn_u__db_mv_prefix(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
-  } else {
-    _if72 = fn_u__db_mv(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
-  }
-    _if73 = _if72;
-  }
-    _if187 = _if73;
-  } else {
-  uint64_t _if186 = {0};
-  if (dirt_str_eq(cmd, "rm")) {
+  uint64_t _sa72 = (uint64_t)(dirt_str_len(dirt_array_get_str(av, 5ULL)));
+  uint64_t _sb73 = (uint64_t)(1ULL);
   uint64_t _if74 = {0};
+  if ((dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 4ULL), ((_sa70 < _sb71) ? (uint64_t)0 : (uint64_t)(_sa70 - _sb71)), dirt_str_len(dirt_array_get_str(av, 4ULL))), ".") && dirt_str_eq(dirt_str_slice(dirt_array_get_str(av, 5ULL), ((_sa72 < _sb73) ? (uint64_t)0 : (uint64_t)(_sa72 - _sb73)), dirt_str_len(dirt_array_get_str(av, 5ULL))), "."))) {
+    _if74 = fn_u__db_mv_prefix(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+  } else {
+    _if74 = fn_u__db_mv(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+  }
+    _if75 = _if74;
+  }
+    _if189 = _if75;
+  } else {
+  uint64_t _if188 = {0};
+  if (dirt_str_eq(cmd, "rm")) {
+  uint64_t _if76 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt rm <db> <branch> <def>");
-    _if74 = 1ULL;
+    _if76 = 1ULL;
   } else {
-    _if74 = fn_u__db_rm(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+    _if76 = fn_u__db_rm(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if186 = _if74;
+    _if188 = _if76;
   } else {
-  uint64_t _if185 = {0};
+  uint64_t _if187 = {0};
   if ((dirt_str_eq(cmd, "history") || dirt_str_eq(cmd, "blame"))) {
-  uint64_t _if75 = {0};
+  uint64_t _if77 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt history [db] [branch] <def>");
-    _if75 = 1ULL;
+    _if77 = 1ULL;
   } else {
-    _if75 = fn_u__db_history(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+    _if77 = fn_u__db_history(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if185 = _if75;
+    _if187 = _if77;
   } else {
-  uint64_t _if184 = {0};
+  uint64_t _if186 = {0};
   if (dirt_str_eq(cmd, "ci-worker")) {
-  uint64_t _if76 = {0};
+  uint64_t _if78 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt ci-worker [db] [--once]");
-    _if76 = 1ULL;
+    _if78 = 1ULL;
   } else {
-    _if76 = fn_u__db_ci_worker_once(dirt_array_get_str(av, 2ULL));
+    _if78 = fn_u__db_ci_worker_once(dirt_array_get_str(av, 2ULL));
   }
-    _if184 = _if76;
+    _if186 = _if78;
   } else {
-  uint64_t _if183 = {0};
+  uint64_t _if185 = {0};
   if (dirt_str_eq(cmd, "cache")) {
-  uint64_t _if77 = {0};
+  uint64_t _if79 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt cache stats [db] | dirt cache sync [db] <remote.db>");
-    _if77 = 1ULL;
+    _if79 = 1ULL;
   } else {
-    _if77 = fn_u__db_cache_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL));
+    _if79 = fn_u__db_cache_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if183 = _if77;
+    _if185 = _if79;
   } else {
-  uint64_t _if182 = {0};
+  uint64_t _if184 = {0};
   if (dirt_str_eq(cmd, "sync")) {
-  uint64_t _if81 = {0};
+  uint64_t _if83 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt sync push [db] <branch> <hub> | dirt sync pull [db] <branch> <hub> | dirt sync pg-rbac");
-    _if81 = 1ULL;
+    _if83 = 1ULL;
+  } else {
+  uint64_t _if82 = {0};
+  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "push")) {
+    _if82 = fn_u__db_sync_push(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+  } else {
+  uint64_t _if81 = {0};
+  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "pull")) {
+    _if81 = fn_u__db_sync_pull(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
   } else {
   uint64_t _if80 = {0};
-  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "push")) {
-    _if80 = fn_u__db_sync_push(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
-  } else {
-  uint64_t _if79 = {0};
-  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "pull")) {
-    _if79 = fn_u__db_sync_pull(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
-  } else {
-  uint64_t _if78 = {0};
   if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "pg-rbac")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println(fn_u__pg_rbac_schema_sql());
-    _if78 = 0ULL;
+    _if80 = 0ULL;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("usage: dirt sync push|pull|pg-rbac");
-    _if78 = 1ULL;
-  }
-    _if79 = _if78;
-  }
-    _if80 = _if79;
+    _if80 = 1ULL;
   }
     _if81 = _if80;
   }
-    _if182 = _if81;
+    _if82 = _if81;
+  }
+    _if83 = _if82;
+  }
+    _if184 = _if83;
   } else {
-  uint64_t _if181 = {0};
+  uint64_t _if183 = {0};
   if (dirt_str_eq(cmd, "rollback")) {
-  uint64_t _if83 = {0};
+  uint64_t _if85 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt rollback [db] <sN|hash|--list>");
-    _if83 = 1ULL;
+    _if85 = 1ULL;
   } else {
-  const char* _if82 = {0};
+  const char* _if84 = {0};
   if ((argc >= 4ULL)) {
-    _if82 = dirt_array_get_str(av, 3ULL);
+    _if84 = dirt_array_get_str(av, 3ULL);
   } else {
-    _if82 = "--list";
+    _if84 = "--list";
   }
-    _if83 = fn_u__db_rollback(dirt_array_get_str(av, 2ULL), _if82);
+    _if85 = fn_u__db_rollback(dirt_array_get_str(av, 2ULL), _if84);
   }
-    _if181 = _if83;
+    _if183 = _if85;
   } else {
-  uint64_t _if180 = {0};
+  uint64_t _if182 = {0};
   if (dirt_str_eq(cmd, "covers")) {
-  uint64_t _if84 = {0};
+  uint64_t _if86 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt covers [db] <def>");
-    _if84 = 1ULL;
+    _if86 = 1ULL;
   } else {
-    _if84 = fn_u__db_covers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if86 = fn_u__db_covers(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
-    _if180 = _if84;
+    _if182 = _if86;
   } else {
-  uint64_t _if179 = {0};
+  uint64_t _if181 = {0};
   if (dirt_str_eq(cmd, "diff")) {
-  uint64_t _if89 = {0};
+  uint64_t _if91 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt diff [db] [branch1] [branch2=main] [--src]");
-    _if89 = 1ULL;
+    _if91 = 1ULL;
   } else {
-  const char* _if85 = {0};
+  const char* _if87 = {0};
   if ((argc >= 5ULL)) {
-    _if85 = dirt_array_get_str(av, 4ULL);
+    _if87 = dirt_array_get_str(av, 4ULL);
   } else {
-    _if85 = "";
+    _if87 = "";
   }
-  __auto_type a4 = _if85;
-  const char* _if86 = {0};
+  __auto_type a4 = _if87;
+  const char* _if88 = {0};
   if ((dirt_str_eq(a4, "") || dirt_str_starts_with(a4, "--"))) {
-    _if86 = "main";
+    _if88 = "main";
   } else {
-    _if86 = a4;
+    _if88 = a4;
   }
-  __auto_type b2 = _if86;
-  uint64_t _if88 = {0};
-  if (fn_u__cli_has_flag(av, "--contracts")) {
-    _if88 = fn_u__db_diff_contracts(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
-  } else {
-  uint64_t _if87 = {0};
-  if (fn_u__cli_has_flag(av, "--src")) {
-    _if87 = fn_u__db_diff_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
-  } else {
-    _if87 = fn_u__db_diff(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
-  }
-    _if88 = _if87;
-  }
-    _if89 = _if88;
-  }
-    _if179 = _if89;
-  } else {
-  uint64_t _if178 = {0};
-  if (dirt_str_eq(cmd, "log")) {
-  uint64_t _if92 = {0};
-  if ((argc < 3ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt log [db] [branch] [--contracts]");
-    _if92 = 1ULL;
-  } else {
-  uint64_t _if91 = {0};
-  if (fn_u__cli_has_flag(av, "--contracts")) {
-    _if91 = fn_u__db_log_contracts(dirt_array_get_str(av, 2ULL));
-  } else {
+  __auto_type b2 = _if88;
   uint64_t _if90 = {0};
-  if ((argc >= 4ULL)) {
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if90 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT 20", dirt_array_get_str(av, 3ULL), "", ""));
+  if (fn_u__cli_has_flag(av, "--contracts")) {
+    _if90 = fn_u__db_diff_contracts(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
   } else {
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-    _if90 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT 20", "", "", ""));
+  uint64_t _if89 = {0};
+  if (fn_u__cli_has_flag(av, "--src")) {
+    _if89 = fn_u__db_diff_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
+  } else {
+    _if89 = fn_u__db_diff(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), b2);
+  }
+    _if90 = _if89;
   }
     _if91 = _if90;
   }
-    _if92 = _if91;
-  }
-    _if178 = _if92;
+    _if181 = _if91;
   } else {
-  uint64_t _if177 = {0};
-  if (dirt_str_eq(cmd, "sql")) {
+  uint64_t _if180 = {0};
+  if (dirt_str_eq(cmd, "log")) {
+  uint64_t _if94 = {0};
+  if ((argc < 3ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt log [db] [branch] [--contracts]");
+    _if94 = 1ULL;
+  } else {
   uint64_t _if93 = {0};
+  if (fn_u__cli_has_flag(av, "--contracts")) {
+    _if93 = fn_u__db_log_contracts(dirt_array_get_str(av, 2ULL));
+  } else {
+  uint64_t _if92 = {0};
+  if ((argc >= 4ULL)) {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if92 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT 20", dirt_array_get_str(av, 3ULL), "", ""));
+  } else {
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if92 = fn_u__print_sql_rows(eff__Sqlite__exec(dirt_array_get_str(av, 2ULL), "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT 20", "", "", ""));
+  }
+    _if93 = _if92;
+  }
+    _if94 = _if93;
+  }
+    _if180 = _if94;
+  } else {
+  uint64_t _if179 = {0};
+  if (dirt_str_eq(cmd, "sql")) {
+  uint64_t _if95 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt sql <db> <SELECT ...>");
-    _if93 = 1ULL;
+    _if95 = 1ULL;
   } else {
-    _if93 = fn_u__db_sql(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if95 = fn_u__db_sql(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
-    _if177 = _if93;
+    _if179 = _if95;
   } else {
-  uint64_t _if176 = {0};
+  uint64_t _if178 = {0};
   if (dirt_str_eq(cmd, "dump")) {
-  uint64_t _if100 = {0};
+  uint64_t _if102 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt dump <db> <branch> [--ast|--norm|--c]");
-    _if100 = 1ULL;
+    _if102 = 1ULL;
   } else {
   __auto_type src = fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
-  const char* _if94 = {0};
+  const char* _if96 = {0};
   if ((argc >= 5ULL)) {
-    _if94 = dirt_array_get_str(av, 4ULL);
+    _if96 = dirt_array_get_str(av, 4ULL);
   } else {
-    _if94 = "--c";
+    _if96 = "--c";
   }
-  __auto_type flag = _if94;
-  uint64_t _if99 = {0};
+  __auto_type flag = _if96;
+  uint64_t _if101 = {0};
   if (dirt_str_starts_with(src, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if99 = 3ULL;
+    _if101 = 3ULL;
   } else {
-  uint64_t _if98 = {0};
+  uint64_t _if100 = {0};
   if ((dirt_str_eq(flag, "--ast") || dirt_str_eq(flag, "--norm"))) {
   __auto_type ts = fn_u__lex_source(src);
-  uint64_t _if96 = {0};
+  uint64_t _if98 = {0};
   if ((!dirt_str_eq((ts).err, ""))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println(dirt_str_concat("error: ", (ts).err));
-    _if96 = 5ULL;
+    _if98 = 5ULL;
   } else {
   __auto_type sr = fn_u__split_decls_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(2ULL))), src, ts, 0ULL, 0ULL, false, fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_u64s(), fn_u__empty_u64s(), fn_u__empty_u64_map());
-  uint64_t _if95 = {0};
+  uint64_t _if97 = {0};
   if ((!dirt_str_eq((sr).err, ""))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println(dirt_str_concat("error: ", (sr).err));
-    _if95 = 5ULL;
+    _if97 = 5ULL;
   } else {
   __auto_type out = fn_u__dump_norm_loop(((uint64_t)((uint64_t)(dirt_array_len((sr).names)) + (uint64_t)(1ULL))), 0ULL, sr, dirt_str_eq(flag, "--ast"), "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println(out);
-    _if95 = 0ULL;
-  }
-    _if96 = _if95;
-  }
-    _if98 = _if96;
-  } else {
-  __auto_type cr = fn_u__compile_dirt_source(src);
-  uint64_t _if97 = {0};
-  if ((!dirt_str_eq((cr).err, ""))) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println(dirt_str_concat("error: ", fn_u__db_explain_err(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), (cr).err)));
-    _if97 = 5ULL;
-  } else {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println((cr).c_code);
     _if97 = 0ULL;
   }
     _if98 = _if97;
   }
-    _if99 = _if98;
+    _if100 = _if98;
+  } else {
+  __auto_type cr = fn_u__compile_dirt_source(src);
+  uint64_t _if99 = {0};
+  if ((!dirt_str_eq((cr).err, ""))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println(dirt_str_concat("error: ", fn_u__db_explain_err(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), (cr).err)));
+    _if99 = 5ULL;
+  } else {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println((cr).c_code);
+    _if99 = 0ULL;
   }
     _if100 = _if99;
   }
-    _if176 = _if100;
+    _if101 = _if100;
+  }
+    _if102 = _if101;
+  }
+    _if178 = _if102;
   } else {
-  uint64_t _if175 = {0};
+  uint64_t _if177 = {0};
   if (dirt_str_eq(cmd, "promote")) {
-  const char* _if101 = {0};
+  const char* _if103 = {0};
   if ((argc >= 3ULL)) {
-    _if101 = dirt_array_get_str(av, 2ULL);
+    _if103 = dirt_array_get_str(av, 2ULL);
   } else {
-    _if101 = "";
+    _if103 = "";
   }
-  __auto_type db_arg = _if101;
-    _if175 = fn_u__cmd_promote(db_arg);
+  __auto_type db_arg = _if103;
+    _if177 = fn_u__cmd_promote(db_arg);
   } else {
-  uint64_t _if174 = {0};
+  uint64_t _if176 = {0};
   if (dirt_str_eq(cmd, "pr")) {
-  uint64_t _if102 = {0};
-  if ((argc < 4ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt pr list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
-    _if102 = 1ULL;
-  } else {
-    _if102 = fn_u__db_pr_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
-  }
-    _if174 = _if102;
-  } else {
-  uint64_t _if173 = {0};
-  if (dirt_str_eq(cmd, "vis")) {
-  uint64_t _if103 = {0};
-  if ((argc < 4ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
-    _if103 = 1ULL;
-  } else {
-    _if103 = fn_u__db_vis_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
-  }
-    _if173 = _if103;
-  } else {
-  uint64_t _if172 = {0};
-  if (dirt_str_eq(cmd, "shovel")) {
-    _if172 = fn_u__db_shovel_cli(av);
-  } else {
-  uint64_t _if171 = {0};
-  if (dirt_str_eq(cmd, "toolchain")) {
   uint64_t _if104 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+  __auto_type _p = eff__Io__println("usage: dirt pr list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
     _if104 = 1ULL;
   } else {
-    _if104 = fn_u__db_toolchain_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL));
+    _if104 = fn_u__db_pr_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
   }
-    _if171 = _if104;
+    _if176 = _if104;
   } else {
-  uint64_t _if170 = {0};
-  if (dirt_str_eq(cmd, "emit-ts")) {
+  uint64_t _if175 = {0};
+  if (dirt_str_eq(cmd, "vis")) {
+  uint64_t _if105 = {0};
+  if ((argc < 4ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
+    _if105 = 1ULL;
+  } else {
+    _if105 = fn_u__db_vis_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
+  }
+    _if175 = _if105;
+  } else {
+  uint64_t _if174 = {0};
+  if (dirt_str_eq(cmd, "shovel")) {
+    _if174 = fn_u__db_shovel_cli(av);
+  } else {
+  uint64_t _if173 = {0};
+  if (dirt_str_eq(cmd, "toolchain")) {
   uint64_t _if106 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt emit-ts [db] [branch] [out.ts]");
+  __auto_type _p = eff__Io__println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
     _if106 = 1ULL;
   } else {
-  const char* _if105 = {0};
+    _if106 = fn_u__db_toolchain_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL));
+  }
+    _if173 = _if106;
+  } else {
+  uint64_t _if172 = {0};
+  if (dirt_str_eq(cmd, "emit-ts")) {
+  uint64_t _if108 = {0};
+  if ((argc < 4ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt emit-ts [db] [branch] [out.ts]");
+    _if108 = 1ULL;
+  } else {
+  const char* _if107 = {0};
   if ((argc >= 5ULL)) {
-    _if105 = dirt_array_get_str(av, 4ULL);
+    _if107 = dirt_array_get_str(av, 4ULL);
   } else {
-    _if105 = "";
+    _if107 = "";
   }
-    _if106 = fn_u__db_emit_ts(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), _if105);
+    _if108 = fn_u__db_emit_ts(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), _if107);
   }
-    _if170 = _if106;
+    _if172 = _if108;
   } else {
-  uint64_t _if169 = {0};
+  uint64_t _if171 = {0};
   if (dirt_str_eq(cmd, "budget")) {
-  uint64_t _if107 = {0};
+  uint64_t _if109 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt budget list | dirt budget set <ns|*> <metric> <val> | dirt budget rm <ns|*>");
-    _if107 = 1ULL;
+    _if109 = 1ULL;
   } else {
-    _if107 = fn_u__db_budget_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
+    _if109 = fn_u__db_budget_cli(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL));
   }
-    _if169 = _if107;
+    _if171 = _if109;
   } else {
-  uint64_t _if168 = {0};
+  uint64_t _if170 = {0};
   if (dirt_str_eq(cmd, "check")) {
-  uint64_t _if111 = {0};
+  uint64_t _if113 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt check [db] [branch] [--budgets] [--json] [--strict]");
-    _if111 = 1ULL;
+    _if113 = 1ULL;
   } else {
-  uint64_t _if110 = {0};
+  uint64_t _if112 = {0};
   if (fn_u__cli_has_flag(av, "--budgets")) {
-    _if110 = fn_u__db_check_budgets(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fn_u__cli_has_flag(av, "--json"));
+    _if112 = fn_u__db_check_budgets(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), fn_u__cli_has_flag(av, "--json"));
   } else {
   __auto_type st = fn_u__cli_has_flag(av, "--strict");
   __auto_type tcr = fn_u__db_toolchain_check(dirt_array_get_str(av, 2ULL), st);
-  uint64_t _if108 = {0};
+  uint64_t _if110 = {0};
   if ((tcr == 0ULL)) {
-    _if108 = fn_u__db_check_mirror_guard(dirt_array_get_str(av, 2ULL), st);
+    _if110 = fn_u__db_check_mirror_guard(dirt_array_get_str(av, 2ULL), st);
   } else {
-    _if108 = tcr;
+    _if110 = tcr;
   }
-  __auto_type mgr = _if108;
-  uint64_t _if109 = {0};
+  __auto_type mgr = _if110;
+  uint64_t _if111 = {0};
   if ((mgr != 0ULL)) {
-    _if109 = mgr;
+    _if111 = mgr;
   } else {
-    _if109 = fn_u__db_check(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+    _if111 = fn_u__db_check(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
-    _if110 = _if109;
+    _if112 = _if111;
   }
-    _if111 = _if110;
+    _if113 = _if112;
   }
-    _if168 = _if111;
+    _if170 = _if113;
   } else {
-  uint64_t _if167 = {0};
+  uint64_t _if169 = {0};
   if (dirt_str_eq(cmd, "falsify")) {
-  uint64_t _if117 = {0};
+  uint64_t _if119 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt falsify <file.dirt> [--replay <seed>] | dirt falsify <db> <branch> [--replay <seed>]");
-    _if117 = 1ULL;
+    _if119 = 1ULL;
   } else {
-  uint64_t _if116 = {0};
+  uint64_t _if118 = {0};
   if (((argc >= 4ULL) && (!dirt_str_eq(dirt_array_get_str(av, 3ULL), "--replay")))) {
   __auto_type src = fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
-  const char* _if112 = {0};
-  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 4ULL), "--replay"))) {
-    _if112 = dirt_array_get_str(av, 5ULL);
-  } else {
-    _if112 = "42";
-  }
-  __auto_type seed = _if112;
-  uint64_t _if113 = {0};
-  if (dirt_str_starts_with(src, "ERROR")) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if113 = 3ULL;
-  } else {
-    _if113 = fn_u__run_falsifier_src(src, seed);
-  }
-    _if116 = _if113;
-  } else {
-  if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type src = eff__Fs__read_file(dirt_array_get_str(av, 2ULL));
   const char* _if114 = {0};
-  if (((argc >= 5ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--replay"))) {
-    _if114 = dirt_array_get_str(av, 4ULL);
+  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 4ULL), "--replay"))) {
+    _if114 = dirt_array_get_str(av, 5ULL);
   } else {
     _if114 = "42";
   }
   __auto_type seed = _if114;
   uint64_t _if115 = {0};
-  if (dirt_str_eq(src, "")) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: FileNotFound (", (dirt_array_get_str(av, 2ULL))), ")")));
-    _if115 = 1ULL;
-  } else {
-    _if115 = fn_u__run_falsifier_src(src, seed);
-  }
-    _if116 = _if115;
-  }
-    _if117 = _if116;
-  }
-    _if167 = _if117;
-  } else {
-  uint64_t _if166 = {0};
-  if (dirt_str_eq(cmd, "record")) {
-  uint64_t _if118 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt record <db> <branch> <trace.log>");
-    _if118 = 1ULL;
-  } else {
-    _if118 = fn_u__db_record_or_replay(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), true);
-  }
-    _if166 = _if118;
-  } else {
-  uint64_t _if165 = {0};
-  if (dirt_str_eq(cmd, "replay")) {
-  uint64_t _if119 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt replay <db> <branch> <trace.log>");
-    _if119 = 1ULL;
-  } else {
-    _if119 = fn_u__db_record_or_replay(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), false);
-  }
-    _if165 = _if119;
-  } else {
-  uint64_t _if164 = {0};
-  if (dirt_str_eq(cmd, "diff-run")) {
-  uint64_t _if120 = {0};
-  if ((argc < 6ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt diff-run <db> <br1> <br2> <trace.log>");
-    _if120 = 1ULL;
-  } else {
-    _if120 = fn_u__db_diff_run(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
-  }
-    _if164 = _if120;
-  } else {
-  uint64_t _if163 = {0};
-  if (((dirt_str_eq(cmd, "test") && (argc >= 3ULL)) && dirt_str_eq(dirt_array_get_str(av, 2ULL), "-"))) {
-    _if163 = fn_u__run_test_src(fn_u__read_stdin_all());
-  } else {
-  uint64_t _if162 = {0};
-  if (dirt_str_eq(cmd, "test")) {
-  uint64_t _if129 = {0};
-  if ((argc < 3ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt test <file.dirt> [--replay <seed>] | dirt test <db> <branch> [--replay <seed>]");
-    _if129 = 1ULL;
-  } else {
-  uint64_t _if128 = {0};
-  if (((argc >= 4ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--replay"))) {
-  if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type src = eff__Fs__read_file(dirt_array_get_str(av, 2ULL));
-  const char* _if121 = {0};
-  if ((argc >= 5ULL)) {
-    _if121 = dirt_array_get_str(av, 4ULL);
-  } else {
-    _if121 = "42";
-  }
-  __auto_type seed = _if121;
-  uint64_t _if122 = {0};
-  if (dirt_str_eq(src, "")) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println("error: FileNotFound");
-    _if122 = 1ULL;
-  } else {
-    _if122 = fn_u__run_falsifier_src(src, seed);
-  }
-    _if128 = _if122;
-  } else {
-  uint64_t _if127 = {0};
-  if ((argc >= 4ULL)) {
-  __auto_type only = fn_u__cli_flag_value(av, "--only");
-  uint64_t _if125 = {0};
-  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 4ULL), "--replay"))) {
-  __auto_type src = fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
-  uint64_t _if123 = {0};
   if (dirt_str_starts_with(src, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if123 = 3ULL;
+    _if115 = 3ULL;
   } else {
-    _if123 = fn_u__run_falsifier_src(src, dirt_array_get_str(av, 5ULL));
+    _if115 = fn_u__run_falsifier_src(src, seed);
   }
-    _if125 = _if123;
-  } else {
-  uint64_t _if124 = {0};
-  if ((!dirt_str_eq(only, ""))) {
-    _if124 = fn_u__db_test_only(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), only);
-  } else {
-    _if124 = fn_u__db_test_cached(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
-  }
-    _if125 = _if124;
-  }
-    _if127 = _if125;
+    _if118 = _if115;
   } else {
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type src = eff__Fs__read_file(dirt_array_get_str(av, 2ULL));
-  uint64_t _if126 = {0};
+  const char* _if116 = {0};
+  if (((argc >= 5ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--replay"))) {
+    _if116 = dirt_array_get_str(av, 4ULL);
+  } else {
+    _if116 = "42";
+  }
+  __auto_type seed = _if116;
+  uint64_t _if117 = {0};
   if (dirt_str_eq(src, "")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: FileNotFound (", (dirt_array_get_str(av, 2ULL))), ")")));
-    _if126 = 1ULL;
+    _if117 = 1ULL;
   } else {
-    _if126 = fn_u__run_test_src(src);
+    _if117 = fn_u__run_falsifier_src(src, seed);
+  }
+    _if118 = _if117;
+  }
+    _if119 = _if118;
+  }
+    _if169 = _if119;
+  } else {
+  uint64_t _if168 = {0};
+  if (dirt_str_eq(cmd, "record")) {
+  uint64_t _if120 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt record <db> <branch> <trace.log>");
+    _if120 = 1ULL;
+  } else {
+    _if120 = fn_u__db_record_or_replay(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), true);
+  }
+    _if168 = _if120;
+  } else {
+  uint64_t _if167 = {0};
+  if (dirt_str_eq(cmd, "replay")) {
+  uint64_t _if121 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt replay <db> <branch> <trace.log>");
+    _if121 = 1ULL;
+  } else {
+    _if121 = fn_u__db_record_or_replay(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), false);
+  }
+    _if167 = _if121;
+  } else {
+  uint64_t _if166 = {0};
+  if (dirt_str_eq(cmd, "diff-run")) {
+  uint64_t _if122 = {0};
+  if ((argc < 6ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt diff-run <db> <br1> <br2> <trace.log>");
+    _if122 = 1ULL;
+  } else {
+    _if122 = fn_u__db_diff_run(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+  }
+    _if166 = _if122;
+  } else {
+  uint64_t _if165 = {0};
+  if (((dirt_str_eq(cmd, "test") && (argc >= 3ULL)) && dirt_str_eq(dirt_array_get_str(av, 2ULL), "-"))) {
+    _if165 = fn_u__run_test_src(fn_u__read_stdin_all());
+  } else {
+  uint64_t _if164 = {0};
+  if (dirt_str_eq(cmd, "test")) {
+  uint64_t _if131 = {0};
+  if ((argc < 3ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt test <file.dirt> [--replay <seed>] | dirt test <db> <branch> [--replay <seed>]");
+    _if131 = 1ULL;
+  } else {
+  uint64_t _if130 = {0};
+  if (((argc >= 4ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--replay"))) {
+  if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type src = eff__Fs__read_file(dirt_array_get_str(av, 2ULL));
+  const char* _if123 = {0};
+  if ((argc >= 5ULL)) {
+    _if123 = dirt_array_get_str(av, 4ULL);
+  } else {
+    _if123 = "42";
+  }
+  __auto_type seed = _if123;
+  uint64_t _if124 = {0};
+  if (dirt_str_eq(src, "")) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println("error: FileNotFound");
+    _if124 = 1ULL;
+  } else {
+    _if124 = fn_u__run_falsifier_src(src, seed);
+  }
+    _if130 = _if124;
+  } else {
+  uint64_t _if129 = {0};
+  if ((argc >= 4ULL)) {
+  __auto_type only = fn_u__cli_flag_value(av, "--only");
+  uint64_t _if127 = {0};
+  if (((argc >= 6ULL) && dirt_str_eq(dirt_array_get_str(av, 4ULL), "--replay"))) {
+  __auto_type src = fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
+  uint64_t _if125 = {0};
+  if (dirt_str_starts_with(src, "ERROR")) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println("error: DbReadFailed");
+    _if125 = 3ULL;
+  } else {
+    _if125 = fn_u__run_falsifier_src(src, dirt_array_get_str(av, 5ULL));
+  }
+    _if127 = _if125;
+  } else {
+  uint64_t _if126 = {0};
+  if ((!dirt_str_eq(only, ""))) {
+    _if126 = fn_u__db_test_only(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), only);
+  } else {
+    _if126 = fn_u__db_test_cached(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL));
   }
     _if127 = _if126;
   }
-    _if128 = _if127;
+    _if129 = _if127;
+  } else {
+  if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type src = eff__Fs__read_file(dirt_array_get_str(av, 2ULL));
+  uint64_t _if128 = {0};
+  if (dirt_str_eq(src, "")) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: FileNotFound (", (dirt_array_get_str(av, 2ULL))), ")")));
+    _if128 = 1ULL;
+  } else {
+    _if128 = fn_u__run_test_src(src);
   }
     _if129 = _if128;
   }
-    _if162 = _if129;
+    _if130 = _if129;
+  }
+    _if131 = _if130;
+  }
+    _if164 = _if131;
   } else {
-  uint64_t _if161 = {0};
+  uint64_t _if163 = {0};
   if (dirt_str_eq(cmd, "mutate")) {
-  uint64_t _if130 = {0};
+  uint64_t _if132 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt mutate <db> <branch> <fn_name>");
-    _if130 = 1ULL;
+    _if132 = 1ULL;
   } else {
-    _if130 = fn_u__db_mutate(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+    _if132 = fn_u__db_mutate(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
   }
-    _if161 = _if130;
+    _if163 = _if132;
   } else {
-  uint64_t _if160 = {0};
+  uint64_t _if162 = {0};
   if (dirt_str_eq(cmd, "merge")) {
-  uint64_t _if131 = {0};
+  uint64_t _if133 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt merge [db] [branch|pN] [--no-push] [--keep]");
-    _if131 = 1ULL;
+    _if133 = 1ULL;
   } else {
   __auto_type do_push = (fn_u__cli_has_flag(av, "--no-push") == false);
-    _if131 = fn_u__db_merge_entry(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), do_push, fn_u__cli_has_flag(av, "--keep"));
+    _if133 = fn_u__db_merge_entry(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), do_push, fn_u__cli_has_flag(av, "--keep"));
   }
-    _if160 = _if131;
+    _if162 = _if133;
   } else {
-  uint64_t _if159 = {0};
+  uint64_t _if161 = {0};
   if (dirt_str_eq(cmd, "build")) {
   __auto_type cfg_p = fn_u__cli_flag_value(av, "--config");
-  uint64_t _if134 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt build [db] [branch] <out.bin> [--direct] [--config release|dev|asan|wasm32|direct-elf|bootstrap]");
-    _if134 = 1ULL;
-  } else {
-  uint64_t _if133 = {0};
-  if ((!dirt_str_eq(cfg_p, ""))) {
-    _if133 = fn_u__db_build_config(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), cfg_p);
-  } else {
-  uint64_t _if132 = {0};
-  if (fn_u__cli_has_flag(av, "--direct")) {
-    _if132 = fn_u__build_direct_elf(fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL)), dirt_array_get_str(av, 4ULL));
-  } else {
-    _if132 = fn_u__db_build(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
-  }
-    _if133 = _if132;
-  }
-    _if134 = _if133;
-  }
-    _if159 = _if134;
-  } else {
-  uint64_t _if158 = {0};
-  if (dirt_str_eq(cmd, "build-wasm")) {
   uint64_t _if136 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt build-wasm [db] [branch] <out.wasm> [--direct]");
+  __auto_type _p = eff__Io__println("usage: dirt build [db] [branch] <out.bin> [--direct] [--config release|dev|asan|wasm32|direct-elf|bootstrap]");
     _if136 = 1ULL;
   } else {
   uint64_t _if135 = {0};
-  if (fn_u__cli_has_flag(av, "--direct")) {
-    _if135 = fn_u__build_direct_wasm(fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL)), dirt_array_get_str(av, 4ULL));
+  if ((!dirt_str_eq(cfg_p, ""))) {
+    _if135 = fn_u__db_build_config(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), cfg_p);
   } else {
-    _if135 = fn_u__db_build_wasm(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  uint64_t _if134 = {0};
+  if (fn_u__cli_has_flag(av, "--direct")) {
+    _if134 = fn_u__build_direct_elf(fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL)), dirt_array_get_str(av, 4ULL));
+  } else {
+    _if134 = fn_u__db_build(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if135 = _if134;
   }
     _if136 = _if135;
   }
-    _if158 = _if136;
+    _if161 = _if136;
   } else {
-  uint64_t _if157 = {0};
-  if (dirt_str_eq(cmd, "add")) {
-  uint64_t _if137 = {0};
-  if ((argc < 5ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
-    _if137 = 1ULL;
-  } else {
-    _if137 = fn_u__db_pkg_add(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), fn_u__cli_flag_value(av, "--ns"));
-  }
-    _if157 = _if137;
-  } else {
-  uint64_t _if156 = {0};
-  if (dirt_str_eq(cmd, "upgrade")) {
+  uint64_t _if160 = {0};
+  if (dirt_str_eq(cmd, "build-wasm")) {
   uint64_t _if138 = {0};
   if ((argc < 5ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt upgrade [db] [branch] <file.bag> [--approve-caps]");
+  __auto_type _p = eff__Io__println("usage: dirt build-wasm [db] [branch] <out.wasm> [--direct]");
     _if138 = 1ULL;
   } else {
-    _if138 = fn_u__db_pkg_upgrade(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), fn_u__cli_has_flag(av, "--approve-caps"));
-  }
-    _if156 = _if138;
+  uint64_t _if137 = {0};
+  if (fn_u__cli_has_flag(av, "--direct")) {
+    _if137 = fn_u__build_direct_wasm(fn_u__db_load_branch_src(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL)), dirt_array_get_str(av, 4ULL));
   } else {
-  uint64_t _if155 = {0};
+    _if137 = fn_u__db_build_wasm(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL));
+  }
+    _if138 = _if137;
+  }
+    _if160 = _if138;
+  } else {
+  uint64_t _if159 = {0};
+  if (dirt_str_eq(cmd, "add")) {
+  uint64_t _if139 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
+    _if139 = 1ULL;
+  } else {
+    _if139 = fn_u__db_pkg_add(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), fn_u__cli_flag_value(av, "--ns"));
+  }
+    _if159 = _if139;
+  } else {
+  uint64_t _if158 = {0};
+  if (dirt_str_eq(cmd, "upgrade")) {
+  uint64_t _if140 = {0};
+  if ((argc < 5ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt upgrade [db] [branch] <file.bag> [--approve-caps]");
+    _if140 = 1ULL;
+  } else {
+    _if140 = fn_u__db_pkg_upgrade(dirt_array_get_str(av, 2ULL), dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), fn_u__cli_has_flag(av, "--approve-caps"));
+  }
+    _if158 = _if140;
+  } else {
+  uint64_t _if157 = {0};
   if (dirt_str_eq(cmd, "pkg")) {
-  uint64_t _if145 = {0};
+  uint64_t _if147 = {0};
   if ((argc < 4ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");
-    _if145 = 1ULL;
+    _if147 = 1ULL;
+  } else {
+  uint64_t _if146 = {0};
+  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "audit")) {
+    _if146 = fn_u__cmd_pkg_audit(dirt_array_get_str(av, 3ULL));
+  } else {
+  uint64_t _if145 = {0};
+  if ((dirt_str_eq(dirt_array_get_str(av, 2ULL), "publish") && (argc >= 8ULL))) {
+    _if145 = fn_u__db_pkg_publish(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), dirt_array_get_str(av, 7ULL));
   } else {
   uint64_t _if144 = {0};
-  if (dirt_str_eq(dirt_array_get_str(av, 2ULL), "audit")) {
-    _if144 = fn_u__cmd_pkg_audit(dirt_array_get_str(av, 3ULL));
+  if ((dirt_str_eq(dirt_array_get_str(av, 2ULL), "import") && (argc >= 6ULL))) {
+  const char* _if141 = {0};
+  if ((argc >= 7ULL)) {
+    _if141 = dirt_array_get_str(av, 6ULL);
+  } else {
+    _if141 = "";
+  }
+    _if144 = fn_u__db_pkg_import(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), _if141);
   } else {
   uint64_t _if143 = {0};
-  if ((dirt_str_eq(dirt_array_get_str(av, 2ULL), "publish") && (argc >= 8ULL))) {
-    _if143 = fn_u__db_pkg_publish(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), dirt_array_get_str(av, 6ULL), dirt_array_get_str(av, 7ULL));
-  } else {
-  uint64_t _if142 = {0};
-  if ((dirt_str_eq(dirt_array_get_str(av, 2ULL), "import") && (argc >= 6ULL))) {
-  const char* _if139 = {0};
-  if ((argc >= 7ULL)) {
-    _if139 = dirt_array_get_str(av, 6ULL);
-  } else {
-    _if139 = "";
-  }
-    _if142 = fn_u__db_pkg_import(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL), _if139);
-  } else {
-  uint64_t _if141 = {0};
   if ((dirt_str_eq(dirt_array_get_str(av, 2ULL), "install") && (argc >= 6ULL))) {
   __auto_type arc = fn_u__cmd_pkg_audit(dirt_array_get_str(av, 5ULL));
-  uint64_t _if140 = {0};
+  uint64_t _if142 = {0};
   if ((arc != 0ULL)) {
-    _if140 = arc;
+    _if142 = arc;
   } else {
-    _if140 = fn_u__db_pull(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
+    _if142 = fn_u__db_pull(dirt_array_get_str(av, 3ULL), dirt_array_get_str(av, 4ULL), dirt_array_get_str(av, 5ULL));
   }
-    _if141 = _if140;
+    _if143 = _if142;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println("usage: dirt pkg audit|publish|import|install");
-    _if141 = 1ULL;
-  }
-    _if142 = _if141;
-  }
-    _if143 = _if142;
+    _if143 = 1ULL;
   }
     _if144 = _if143;
   }
     _if145 = _if144;
   }
-    _if155 = _if145;
+    _if146 = _if145;
+  }
+    _if147 = _if146;
+  }
+    _if157 = _if147;
   } else {
-  uint64_t _if154 = {0};
+  uint64_t _if156 = {0};
   if (dirt_str_eq(cmd, "fmt")) {
-  uint64_t _if146 = {0};
-  if ((argc < 3ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt fmt <file.dirt> [--check]");
-    _if146 = 1ULL;
-  } else {
-    _if146 = fn_u__cmd_fmt(dirt_array_get_str(av, 2ULL), ((argc >= 4ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--check")));
-  }
-    _if154 = _if146;
-  } else {
-  uint64_t _if153 = {0};
-  if (dirt_str_eq(cmd, "lsp")) {
-  uint64_t _if147 = {0};
-  if ((argc < 3ULL)) {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt lsp <db>");
-    _if147 = 1ULL;
-  } else {
-    _if147 = fn_u__lsp_loop(1000000ULL, dirt_array_get_str(av, 2ULL));
-  }
-    _if153 = _if147;
-  } else {
-  uint64_t _if152 = {0};
-  if (dirt_str_eq(cmd, "mcp")) {
   uint64_t _if148 = {0};
   if ((argc < 3ULL)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _p = eff__Io__println("usage: dirt mcp <db>");
+  __auto_type _p = eff__Io__println("usage: dirt fmt <file.dirt> [--check]");
     _if148 = 1ULL;
   } else {
-    _if148 = fn_u__mcp_loop(1000000ULL, dirt_array_get_str(av, 2ULL));
+    _if148 = fn_u__cmd_fmt(dirt_array_get_str(av, 2ULL), ((argc >= 4ULL) && dirt_str_eq(dirt_array_get_str(av, 3ULL), "--check")));
   }
-    _if152 = _if148;
+    _if156 = _if148;
   } else {
-  uint64_t _if151 = {0};
+  uint64_t _if155 = {0};
+  if (dirt_str_eq(cmd, "lsp")) {
+  uint64_t _if149 = {0};
+  if ((argc < 3ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt lsp <db>");
+    _if149 = 1ULL;
+  } else {
+    _if149 = fn_u__lsp_loop(1000000ULL, dirt_array_get_str(av, 2ULL));
+  }
+    _if155 = _if149;
+  } else {
+  uint64_t _if154 = {0};
+  if (dirt_str_eq(cmd, "mcp")) {
+  uint64_t _if150 = {0};
+  if ((argc < 3ULL)) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _p = eff__Io__println("usage: dirt mcp <db>");
+    _if150 = 1ULL;
+  } else {
+    _if150 = fn_u__mcp_loop(1000000ULL, dirt_array_get_str(av, 2ULL));
+  }
+    _if154 = _if150;
+  } else {
+  uint64_t _if153 = {0};
   if ((argc >= 3ULL)) {
   __auto_type in_path = dirt_array_get_str(av, 1ULL);
   __auto_type out_path = dirt_array_get_str(av, 2ULL);
-  uint64_t _if150 = {0};
+  uint64_t _if152 = {0};
   if (dirt_str_contains(out_path, ".db")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: RefusingToOverwriteDb (", (out_path)), ")")));
-    _if150 = 1ULL;
+    _if152 = 1ULL;
   } else {
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type src = eff__Fs__read_file(in_path);
-  uint64_t _if149 = {0};
+  uint64_t _if151 = {0};
   if (dirt_str_eq(src, "")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: FileNotFound (", (in_path)), ") | hint: run 'dirt guide' for CLI syntax")));
-    _if149 = 1ULL;
-  } else {
-    _if149 = fn_u__compile_file(src, out_path);
-  }
-    _if150 = _if149;
-  }
-    _if151 = _if150;
-  } else {
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: UnknownCommand (", (cmd)), ") | hint: run 'dirt guide' for CLI syntax")));
     _if151 = 1ULL;
+  } else {
+    _if151 = fn_u__compile_file(src, out_path);
   }
     _if152 = _if151;
   }
     _if153 = _if152;
+  } else {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: UnknownCommand (", (cmd)), ") | hint: run 'dirt guide' for CLI syntax")));
+    _if153 = 1ULL;
   }
     _if154 = _if153;
   }
@@ -19636,7 +19656,13 @@ static uint64_t fn_u__run_cli(DirtArray* av) {
   }
     _if223 = _if222;
   }
-  return _if223;
+    _if224 = _if223;
+  }
+    _if225 = _if224;
+  }
+    _if226 = _if225;
+  }
+  return _if226;
 }
 
 static DirtArray* fn_u__cli_collect_args(uint64_t rem, uint64_t idx, uint64_t n, DirtArray* acc) {
@@ -19815,7 +19841,7 @@ static bool fn_u__cli_branch_exists(const char* db, const char* b) {
 static uint64_t fn_u__cli_cmd_class(const char* cmd) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("cli_cmd_class"); } }
   uint64_t _if4 = {0};
-  if ((((((((((((((((((((((((((((((((((((((((dirt_str_eq(cmd, "tee") || dirt_str_eq(cmd, "tee-batch")) || dirt_str_eq(cmd, "import")) || dirt_str_eq(cmd, "patch")) || dirt_str_eq(cmd, "put")) || dirt_str_eq(cmd, "fill")) || dirt_str_eq(cmd, "add")) || dirt_str_eq(cmd, "upgrade")) || dirt_str_eq(cmd, "grep")) || dirt_str_eq(cmd, "ls")) || dirt_str_eq(cmd, "cat")) || dirt_str_eq(cmd, "deps")) || dirt_str_eq(cmd, "callers")) || dirt_str_eq(cmd, "tree")) || dirt_str_eq(cmd, "find")) || dirt_str_eq(cmd, "eval")) || dirt_str_eq(cmd, "bundle")) || dirt_str_eq(cmd, "pull")) || dirt_str_eq(cmd, "propose")) || dirt_str_eq(cmd, "mv")) || dirt_str_eq(cmd, "rm")) || dirt_str_eq(cmd, "check")) || dirt_str_eq(cmd, "record")) || dirt_str_eq(cmd, "replay")) || dirt_str_eq(cmd, "mutate")) || dirt_str_eq(cmd, "build")) || dirt_str_eq(cmd, "build-wasm")) || dirt_str_eq(cmd, "emit-ts")) || dirt_str_eq(cmd, "export")) || dirt_str_eq(cmd, "dump")) || dirt_str_eq(cmd, "reindex")) || dirt_str_eq(cmd, "merge")) || dirt_str_eq(cmd, "diff")) || dirt_str_eq(cmd, "status")) || dirt_str_eq(cmd, "refactor")) || dirt_str_eq(cmd, "rebase")) || dirt_str_eq(cmd, "reset")) || dirt_str_eq(cmd, "batch")) || dirt_str_eq(cmd, "history")) || dirt_str_eq(cmd, "blame"))) {
+  if (((((((((((((((((((((((((((((((((((((((((dirt_str_eq(cmd, "tee") || dirt_str_eq(cmd, "tee-batch")) || dirt_str_eq(cmd, "import")) || dirt_str_eq(cmd, "patch")) || dirt_str_eq(cmd, "put")) || dirt_str_eq(cmd, "fill")) || dirt_str_eq(cmd, "add")) || dirt_str_eq(cmd, "upgrade")) || dirt_str_eq(cmd, "context")) || dirt_str_eq(cmd, "grep")) || dirt_str_eq(cmd, "ls")) || dirt_str_eq(cmd, "cat")) || dirt_str_eq(cmd, "deps")) || dirt_str_eq(cmd, "callers")) || dirt_str_eq(cmd, "tree")) || dirt_str_eq(cmd, "find")) || dirt_str_eq(cmd, "eval")) || dirt_str_eq(cmd, "bundle")) || dirt_str_eq(cmd, "pull")) || dirt_str_eq(cmd, "propose")) || dirt_str_eq(cmd, "mv")) || dirt_str_eq(cmd, "rm")) || dirt_str_eq(cmd, "check")) || dirt_str_eq(cmd, "record")) || dirt_str_eq(cmd, "replay")) || dirt_str_eq(cmd, "mutate")) || dirt_str_eq(cmd, "build")) || dirt_str_eq(cmd, "build-wasm")) || dirt_str_eq(cmd, "emit-ts")) || dirt_str_eq(cmd, "export")) || dirt_str_eq(cmd, "dump")) || dirt_str_eq(cmd, "reindex")) || dirt_str_eq(cmd, "merge")) || dirt_str_eq(cmd, "diff")) || dirt_str_eq(cmd, "status")) || dirt_str_eq(cmd, "refactor")) || dirt_str_eq(cmd, "rebase")) || dirt_str_eq(cmd, "reset")) || dirt_str_eq(cmd, "batch")) || dirt_str_eq(cmd, "history")) || dirt_str_eq(cmd, "blame"))) {
     _if4 = 2ULL;
   } else {
   uint64_t _if3 = {0};
@@ -34861,6 +34887,166 @@ _tco:;
   return _if13;
 }
 
+static const char* fn_u__pkg_contract_summary_loop(uint64_t rem, SplitRes sr, uint64_t idx, DirtStrBuf* acc) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("pkg_contract_summary_loop"); } }
+_tco:;
+  const char* _if8 = {0};
+  if (((rem == 0ULL) || (idx >= dirt_array_len((sr).names)))) {
+    _if8 = dirt_strbuf_finish(acc);
+  } else {
+  __auto_type nm = dirt_array_get_str((sr).names, idx);
+  __auto_type kd = dirt_array_get_str((sr).kinds, idx);
+  __auto_type ds = dirt_array_get_str((sr).srcs, idx);
+  DirtStrBuf* _if1 = {0};
+  if ((dirt_str_starts_with(nm, "_") || dirt_str_eq(kd, "host_test"))) {
+    _if1 = acc;
+  } else {
+    _if1 = dirt_strbuf_push(dirt_strbuf_push(dirt_strbuf_push(dirt_strbuf_push(dirt_strbuf_push(dirt_strbuf_push(acc, kd), "\t"), nm), "\t"), fn_u__extract_contract_sig(ds)), "\n");
+  }
+  __auto_type a1 = _if1;
+  uint64_t _sa2 = (uint64_t)(rem);
+  uint64_t _sb3 = (uint64_t)(1ULL);
+  __auto_type _ta4 = ((_sa2 < _sb3) ? (uint64_t)0 : (uint64_t)(_sa2 - _sb3));
+  __auto_type _ta5 = sr;
+  __auto_type _ta6 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta7 = a1;
+  rem = _ta4;
+  sr = _ta5;
+  idx = _ta6;
+  acc = _ta7;
+  goto _tco;
+    _if8 = (const char*){0};
+  }
+  return _if8;
+}
+
+static const char* fn_u__pkg_contract_summary(const char* src) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("pkg_contract_summary"); } }
+  __auto_type ts = fn_u__lex_source_unexpanded(src);
+  __auto_type sr = fn_u__split_decls_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(2ULL))), src, ts, 0ULL, 0ULL, false, fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_strs(), fn_u__empty_u64s(), fn_u__empty_u64s(), fn_u__empty_u64_map());
+  return fn_u__pkg_contract_summary_loop(((uint64_t)((uint64_t)(dirt_array_len((sr).names)) + (uint64_t)(1ULL))), sr, 0ULL, dirt_strbuf_new());
+}
+
+static uint64_t fn_u__db_guide_pkg(const char* db, const char* pkg_name) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_guide_pkg"); } }
+  __auto_type _t = fn_u__pkg_ensure_table(db);
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type row = eff__Sqlite__exec(db, "SELECT namespace || '\t' || version || '\t' || needs_csv || '\t' || ffi_libs FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+  uint64_t _if7 = {0};
+  if (((dirt_str_eq(row, "") || dirt_str_eq(row, "OK")) || dirt_str_starts_with(row, "ERROR"))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat("error: PkgNotFound (", (pkg_name)), ")")));
+    _if7 = 1ULL;
+  } else {
+  __auto_type ps = dirt_str_split(row, "\t");
+  dirt_rc_retain(ps);
+  __auto_type ns = dirt_array_get_str(ps, 0ULL);
+  const char* _if1 = {0};
+  if ((dirt_array_len(ps) > 1ULL)) {
+    _if1 = dirt_array_get_str(ps, 1ULL);
+  } else {
+    _if1 = "0.1.0";
+  }
+  __auto_type ver = _if1;
+  const char* _if2 = {0};
+  if ((dirt_array_len(ps) > 2ULL)) {
+    _if2 = dirt_array_get_str(ps, 2ULL);
+  } else {
+    _if2 = "";
+  }
+  __auto_type ncsv = _if2;
+  const char* _if3 = {0};
+  if ((dirt_array_len(ps) > 3ULL)) {
+    _if3 = dirt_array_get_str(ps, 3ULL);
+  } else {
+    _if3 = "";
+  }
+  __auto_type fcsv = _if3;
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type body = eff__Sqlite__exec(db, "SELECT src FROM defs WHERE name = ?1 LIMIT 1", (dirt_str_concat(dirt_str_concat("", (ns)), ".bundle")), "", "");
+  const char* _if4 = {0};
+  if (dirt_str_eq(ncsv, "")) {
+    _if4 = "pure (no needs)";
+  } else {
+    _if4 = (dirt_str_concat(dirt_str_concat("needs { ", (ncsv)), " }"));
+  }
+  __auto_type needs_lbl = _if4;
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _h = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("guide/", (pkg_name)), " v"), (ver)), " | "), (needs_lbl)), " | ffi=["), (fcsv)), "]")));
+  bool _if5 = {0};
+  if ((((!dirt_str_eq(body, "")) && (!dirt_str_eq(body, "OK"))) && (dirt_str_starts_with(body, "ERROR") == false))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if5 = eff__Io__println(fn_u__pkg_contract_summary(body));
+  } else {
+    _if5 = true;
+  }
+  __auto_type _c = _if5;
+  __auto_type _rv6 = 0ULL;
+  dirt_rc_release(ps);
+    _if7 = _rv6;
+  }
+  return _if7;
+}
+
+static uint64_t fn_u__db_context_loop(uint64_t rem, const char* db, const char* branch, DirtArray* names, uint64_t idx, bool contracts_only) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_context_loop"); } }
+_tco:;
+  uint64_t _if10 = {0};
+  if (((rem == 0ULL) || (idx >= dirt_array_len(names)))) {
+    _if10 = 0ULL;
+  } else {
+  __auto_type nm = dirt_array_get_str(names, idx);
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type src = eff__Sqlite__exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+  bool _if1 = {0};
+  if (contracts_only) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if1 = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (nm)), "\t"), (fn_u__extract_contract_sig(src))), "")));
+  } else {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if1 = eff__Io__println(src);
+  }
+  __auto_type _p = _if1;
+  uint64_t _sa2 = (uint64_t)(rem);
+  uint64_t _sb3 = (uint64_t)(1ULL);
+  __auto_type _ta4 = ((_sa2 < _sb3) ? (uint64_t)0 : (uint64_t)(_sa2 - _sb3));
+  __auto_type _ta5 = db;
+  __auto_type _ta6 = branch;
+  __auto_type _ta7 = names;
+  __auto_type _ta8 = ((uint64_t)((uint64_t)(idx) + (uint64_t)(1ULL)));
+  __auto_type _ta9 = contracts_only;
+  rem = _ta4;
+  db = _ta5;
+  branch = _ta6;
+  names = _ta7;
+  idx = _ta8;
+  contracts_only = _ta9;
+  goto _tco;
+    _if10 = (uint64_t){0};
+  }
+  return _if10;
+}
+
+static uint64_t fn_u__db_context_contracts(const char* db, const char* branch, const char* def_name, bool contracts_only) {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_context_contracts"); } }
+  __auto_type sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
+  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type raw = eff__Sqlite__exec(db, sql, branch, def_name, "");
+  uint64_t _if2 = {0};
+  if (((dirt_str_eq(raw, "") || dirt_str_eq(raw, "OK")) || dirt_str_starts_with(raw, "ERROR"))) {
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("error: DefNotFound (", (branch)), "/"), (def_name)), ")")));
+    _if2 = 1ULL;
+  } else {
+  __auto_type ns = dirt_str_split(raw, "\n");
+  dirt_rc_retain(ns);
+  __auto_type _rv1 = fn_u__db_context_loop(((uint64_t)((uint64_t)(dirt_array_len(ns)) + (uint64_t)(1ULL))), db, branch, ns, 0ULL, contracts_only);
+  dirt_rc_release(ns);
+    _if2 = _rv1;
+  }
+  return _if2;
+}
+
 static uint64_t fn_u__selftest_quote() {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_quote"); } }
   uint64_t _if1 = {0};
@@ -40876,11 +41062,77 @@ static uint64_t fn_u__selftest_pkg_semver_and_ffi_meta() {
   return _prov26;
 }
 
+static uint64_t fn_u__selftest_pkg_guide_and_contracts_context() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_pkg_guide_and_contracts_context"); } }
+  __auto_type _sav1 = eff__Fs__read_file;
+  eff__Fs__read_file = dirt_host_fs_read;
+  __auto_type _sav2 = eff__Fs__write_file;
+  eff__Fs__write_file = dirt_host_fs_write;
+  __auto_type _sav3 = eff__Process__compile_c;
+  eff__Process__compile_c = dirt_host_compile_c;
+  __auto_type _sav4 = eff__Process__compile_c_fast;
+  eff__Process__compile_c_fast = dirt_host_compile_c_fast;
+  __auto_type _sav5 = eff__Process__compile_wasm;
+  eff__Process__compile_wasm = dirt_host_compile_wasm;
+  __auto_type _sav6 = eff__Process__run_z3;
+  eff__Process__run_z3 = dirt_host_run_z3;
+  __auto_type _sav7 = eff__Process__run_bin_out;
+  eff__Process__run_bin_out = dirt_host_run_bin_out;
+  __auto_type _sav8 = eff__Process__run_bin_env;
+  eff__Process__run_bin_env = dirt_host_run_bin_env;
+  __auto_type _sav9 = eff__Process__run_bin_stdin;
+  eff__Process__run_bin_stdin = dirt_host_run_bin_stdin;
+  __auto_type _sav10 = eff__Process__git_mirror;
+  eff__Process__git_mirror = dirt_host_git_mirror;
+  __auto_type _sav11 = eff__Sqlite__exec;
+  eff__Sqlite__exec = dirt_host_sqlite_exec;
+  __auto_type _sav12 = eff__Io__println;
+  eff__Io__println = dirt_host_println;
+  __auto_type _sav13 = eff__Io__read_line;
+  eff__Io__read_line = dirt_host_read_line;
+  __auto_type pub_db = "/tmp/dt_gpkg_pub.db";
+  __auto_type con_db = "/tmp/dt_gpkg_con.db";
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _rm = eff__Process__run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_gpkg.bag", "");
+  __auto_type _i1 = fn_u__db_init(pub_db);
+  __auto_type _i2 = fn_u__db_init(con_db);
+  __auto_type src = "fn Math.inc(x: U64) -> U64 { let +secret_impl_detail = 1; x.wrap_add(secret_impl_detail) }\nfn _hidden() -> U64 { 0 }\n";
+  __auto_type _t1 = fn_u__db_tee_src_core(pub_db, "v1", "Math.inc", "fn Math.inc(x: U64) -> U64 { let +secret_impl_detail = 1; x.wrap_add(secret_impl_detail) }", "init");
+  __auto_type _pb = fn_u__db_pkg_publish(pub_db, "v1", "@acme/math", "Math.", "/tmp/dt_gpkg.bag");
+  __auto_type _im = fn_u__db_pkg_import(con_db, "dev", "/tmp/dt_gpkg.bag", "");
+  __auto_type sum = fn_u__pkg_contract_summary(src);
+  __auto_type rg = fn_u__db_guide_pkg(con_db, "@acme/math");
+  __auto_type rc = fn_u__db_context_contracts(pub_db, "v1", "Math.inc", true);
+  uint64_t _as14 = 0; if (!(dirt_str_contains(sum, "Math.inc"))) { _as14 = 1; printf("assert failed: %s\n", "contract summary includes public fn"); }
+  uint64_t _as15 = 0; if (!((dirt_str_contains(sum, "secret_impl_detail") == false))) { _as15 = 1; printf("assert failed: %s\n", "contract summary strips implementation body"); }
+  uint64_t _as16 = 0; if (!((dirt_str_contains(sum, "_hidden") == false))) { _as16 = 1; printf("assert failed: %s\n", "contract summary skips _hidden helpers"); }
+  unsigned long long _aa17 = (unsigned long long)(rg); unsigned long long _ab17 = (unsigned long long)(0ULL); uint64_t _ae17 = 0; if (_aa17 != _ab17) { _ae17 = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", "dirt guide @acme/math ok", _aa17, _ab17); }
+  unsigned long long _aa18 = (unsigned long long)(rc); unsigned long long _ab18 = (unsigned long long)(0ULL); uint64_t _ae18 = 0; if (_aa18 != _ab18) { _ae18 = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", "dirt context --contracts-only ok", _aa18, _ab18); }
+  __auto_type _prov19 = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_as14) + (uint64_t)(_as15)))) + (uint64_t)(_as16)))) + (uint64_t)(_ae17)))) + (uint64_t)(_ae18)));
+  eff__Io__println = _sav12;
+  eff__Io__read_line = _sav13;
+  __auto_type _prov20 = _prov19;
+  eff__Sqlite__exec = _sav11;
+  __auto_type _prov21 = _prov20;
+  eff__Process__compile_c = _sav3;
+  eff__Process__compile_c_fast = _sav4;
+  eff__Process__compile_wasm = _sav5;
+  eff__Process__run_z3 = _sav6;
+  eff__Process__run_bin_out = _sav7;
+  eff__Process__run_bin_env = _sav8;
+  eff__Process__run_bin_stdin = _sav9;
+  eff__Process__git_mirror = _sav10;
+  __auto_type _prov22 = _prov21;
+  eff__Fs__read_file = _sav1;
+  eff__Fs__write_file = _sav2;
+  return _prov22;
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown, fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex, fn_u__selftest_direct_elf_and_wasm_no_clang, fn_u__selftest_dirt_shovel_cli, fn_u__selftest_queue_and_cron, fn_u__selftest_dirt_db_query_compiler, fn_u__selftest_dag_visibility, fn_u__selftest_provenance_blame_and_contract_log, fn_u__selftest_contract_gated_pr_workflow, fn_u__selftest_semantic_merge_and_rollback, fn_u__selftest_hash_sync_and_ci_worker, fn_u__selftest_hermetic_toolchain_hashes, fn_u__selftest_config_transitions, fn_u__selftest_reapi_action_cache, fn_u__selftest_pkg_blake3_namespaces, fn_u__selftest_pkg_add_git_and_http, fn_u__selftest_pkg_upgrade_cap_escalation, fn_u__selftest_pkg_semver_and_ffi_meta };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown", "selftest_stdlib_backend_crypto_jwt_rfc3339_regex", "selftest_direct_elf_and_wasm_no_clang", "selftest_dirt_shovel_cli", "selftest_queue_and_cron", "selftest_dirt_db_query_compiler", "selftest_dag_visibility", "selftest_provenance_blame_and_contract_log", "selftest_contract_gated_pr_workflow", "selftest_semantic_merge_and_rollback", "selftest_hash_sync_and_ci_worker", "selftest_hermetic_toolchain_hashes", "selftest_config_transitions", "selftest_reapi_action_cache", "selftest_pkg_blake3_namespaces", "selftest_pkg_add_git_and_http", "selftest_pkg_upgrade_cap_escalation", "selftest_pkg_semver_and_ffi_meta" };
-  _fails = dirt_ht_run(_htf, _htn, 135);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown, fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex, fn_u__selftest_direct_elf_and_wasm_no_clang, fn_u__selftest_dirt_shovel_cli, fn_u__selftest_queue_and_cron, fn_u__selftest_dirt_db_query_compiler, fn_u__selftest_dag_visibility, fn_u__selftest_provenance_blame_and_contract_log, fn_u__selftest_contract_gated_pr_workflow, fn_u__selftest_semantic_merge_and_rollback, fn_u__selftest_hash_sync_and_ci_worker, fn_u__selftest_hermetic_toolchain_hashes, fn_u__selftest_config_transitions, fn_u__selftest_reapi_action_cache, fn_u__selftest_pkg_blake3_namespaces, fn_u__selftest_pkg_add_git_and_http, fn_u__selftest_pkg_upgrade_cap_escalation, fn_u__selftest_pkg_semver_and_ffi_meta, fn_u__selftest_pkg_guide_and_contracts_context };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown", "selftest_stdlib_backend_crypto_jwt_rfc3339_regex", "selftest_direct_elf_and_wasm_no_clang", "selftest_dirt_shovel_cli", "selftest_queue_and_cron", "selftest_dirt_db_query_compiler", "selftest_dag_visibility", "selftest_provenance_blame_and_contract_log", "selftest_contract_gated_pr_workflow", "selftest_semantic_merge_and_rollback", "selftest_hash_sync_and_ci_worker", "selftest_hermetic_toolchain_hashes", "selftest_config_transitions", "selftest_reapi_action_cache", "selftest_pkg_blake3_namespaces", "selftest_pkg_add_git_and_http", "selftest_pkg_upgrade_cap_escalation", "selftest_pkg_semver_and_ffi_meta", "selftest_pkg_guide_and_contracts_context" };
+  _fails = dirt_ht_run(_htf, _htn, 136);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }

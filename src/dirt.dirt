@@ -6466,9 +6466,20 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             let +out = if cli_has_flag(av, "--ebnf") { dirt_ebnf_text() } else { dirt_skill_text() };
             let _p = Io.println(out);
             0
+        } else if cmd == "context" {
+            if argc < 5 {
+                let _p = Io.println("usage: dirt context [db] [branch] <def> [--contracts-only]");
+                1
+            } else {
+                db_context_contracts(av.get_str(2), av.get_str(3), av.get_str(4), cli_has_flag(av, "--contracts-only"))
+            }
         } else if cmd == "guide" || cmd == "--help" || cmd == "-h" || cmd == "help" {
             let +topic = if argc >= 3 { av.get_str(2) } else { "" };
-            print_guide_topic(topic)
+            if topic.starts_with("@") {
+                db_guide_pkg("dirt.db", topic)
+            } else {
+                print_guide_topic(topic)
+            }
         } else if cmd == "init" {
             if argc < 3 { let _p = Io.println("usage: dirt init <db>"); 1 } else { db_init(av.get_str(2)) }
         } else if cmd == "config" {
@@ -7026,7 +7037,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "context" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
@@ -13791,6 +13802,79 @@ fn check_ffi_libs_loop(rem: U64, +libs: Array<String>, idx: U64) -> String needs
     }
 }
 
+fn pkg_contract_summary_loop(rem: U64, +sr: SplitRes, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc.finish()
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +kd = sr.kinds.get_str(idx);
+        let +ds = sr.srcs.get_str(idx);
+        let a1 = if nm.starts_with("_") || kd == "host_test" {
+            acc
+        } else {
+            acc.push(kd).push("\t").push(nm).push("\t").push(extract_contract_sig(ds)).push("\n")
+        };
+        pkg_contract_summary_loop(rem.sat_sub(1), sr, idx.wrap_add(1), a1)
+    }
+}
+
+fn pkg_contract_summary(+src: String) -> String {
+    let +ts = lex_source_unexpanded(src);
+    let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    pkg_contract_summary_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new())
+}
+
+fn db_guide_pkg(+db: String, +pkg_name: String) -> U64 needs { Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +row = Sqlite.exec(db, "SELECT namespace || '\t' || version || '\t' || needs_csv || '\t' || ffi_libs FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
+        let _e = Io.println(f"error: PkgNotFound (${pkg_name})");
+        1
+    } else {
+        let +ps = row.split("\t");
+        let +ns = ps.get_str(0);
+        let +ver = if ps.len() > 1 { ps.get_str(1) } else { "0.1.0" };
+        let +ncsv = if ps.len() > 2 { ps.get_str(2) } else { "" };
+        let +fcsv = if ps.len() > 3 { ps.get_str(3) } else { "" };
+        let +body = Sqlite.exec(db, "SELECT src FROM defs WHERE name = ?1 LIMIT 1", f"${ns}.bundle", "", "");
+        let +needs_lbl = if ncsv == "" { "pure (no needs)" } else { f"needs { ${ncsv} }" };
+        let _h = Io.println(f"guide/${pkg_name} v${ver} | ${needs_lbl} | ffi=[${fcsv}]");
+        let _c = if body != "" && body != "OK" && body.starts_with("ERROR") == false {
+            Io.println(pkg_contract_summary(body))
+        } else {
+            true
+        };
+        0
+    }
+}
+
+fn db_context_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let _p = if contracts_only {
+            Io.println(f"${nm}\t${extract_contract_sig(src)}")
+        } else {
+            Io.println(src)
+        };
+        db_context_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), contracts_only)
+    }
+}
+
+fn db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
+    let +raw = Sqlite.exec(db, sql, branch, def_name, "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
+        1
+    } else {
+        let +ns = raw.split("\n");
+        db_context_loop(ns.len().wrap_add(1), db, branch, ns, 0, contracts_only)
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -15042,6 +15126,28 @@ host_test selftest_pkg_semver_and_ffi_meta() {
             .wrap_add(assert_eq(ffis, "libm.so.6", "extracted @ffi lib"))
             .wrap_add(assert_eq(miss_ok, "", "libm.so.6 found on host"))
             .wrap_add(assert_eq(miss_bad, "libnonexistent_dirt_999.so", "missing native lib caught upfront"))
+    } } } }
+}
+
+host_test selftest_pkg_guide_and_contracts_context() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pub_db = "/tmp/dt_gpkg_pub.db";
+        let +con_db = "/tmp/dt_gpkg_con.db";
+        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_gpkg.bag", "");
+        let _i1 = db_init(pub_db);
+        let _i2 = db_init(con_db);
+        let +src = "fn Math.inc(x: U64) -> U64 { let +secret_impl_detail = 1; x.wrap_add(secret_impl_detail) }\nfn _hidden() -> U64 { 0 }\n";
+        let _t1 = db_tee_src_core(pub_db, "v1", "Math.inc", "fn Math.inc(x: U64) -> U64 { let +secret_impl_detail = 1; x.wrap_add(secret_impl_detail) }", "init");
+        let _pb = db_pkg_publish(pub_db, "v1", "@acme/math", "Math.", "/tmp/dt_gpkg.bag");
+        let _im = db_pkg_import(con_db, "dev", "/tmp/dt_gpkg.bag", "");
+        let +sum = pkg_contract_summary(src);
+        let +rg = db_guide_pkg(con_db, "@acme/math");
+        let +rc = db_context_contracts(pub_db, "v1", "Math.inc", true);
+        assert(sum.contains("Math.inc"), "contract summary includes public fn")
+            .wrap_add(assert(sum.contains("secret_impl_detail") == false, "contract summary strips implementation body"))
+            .wrap_add(assert(sum.contains("_hidden") == false, "contract summary skips _hidden helpers"))
+            .wrap_add(assert_eq(rg, 0, "dirt guide @acme/math ok"))
+            .wrap_add(assert_eq(rc, 0, "dirt context --contracts-only ok"))
     } } } }
 }
 
