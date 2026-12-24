@@ -79,6 +79,37 @@ host_test Test.SelfCollab.selftest_cache_export_import_and_urls() {
     }
 }
 
+host_test Test.SelfCollab.selftest_toml_bags_roundtrip() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = "/tmp/dt_toml_bags/";
+        let +db1 = "/tmp/dt_toml_bags/a.db";
+        let +db2 = "/tmp/dt_toml_bags/b.db";
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+        let _i1 = Db.Store.db_init(db1);
+        let _i2 = Db.Store.db_init(db2);
+        let _p1 = Db.Pkg.pkg_ensure_table(db1);
+        let _ins = Core.Sql.exec(db1, "INSERT INTO packages(pkg_name, root_hash, namespace, version, needs_csv, ffi_libs) VALUES ('@dirt/ui', 'abc123def456', 'Ui', '0.2.0', 'Io,Fs', 'libssl')", "", "", "");
+        let +wrc = Db.Repo.write_dirt_toml(db1, dir);
+        let +toml = Core.Fs.read_or(f"${dir}dirt.toml", "");
+        let +lrc1 = Db.Repo.load_dirt_toml(db2, dir);
+        let +got = Core.Sql.exec(db2, "SELECT version || '|' || namespace || '|' || root_hash || '|' || needs_csv || '|' || ffi_libs FROM packages WHERE pkg_name = '@dirt/ui'", "", "", "");
+        let +lrc_list = Db.Bags.list_installed(db2);
+        let _tamper = Core.Fs.write_ok(f"${dir}dirt.toml", toml.replace("abc123def456", "evil999").replace("Io,Fs", "Io,Fs,Process"));
+        let +lrc2 = Db.Repo.load_dirt_toml(db2, dir);
+        let +after_tamper = Core.Sql.exec(db2, "SELECT root_hash || '|' || needs_csv FROM packages WHERE pkg_name = '@dirt/ui'", "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert_eq(wrc, 0, "write_dirt_toml ok")
+            .wrap_add(assert(toml.contains("[bags]"), "toml has [bags]"))
+            .wrap_add(assert(toml.contains("@dirt/ui = \"0.2.0|Ui|abc123def456|Io,Fs|libssl\""), f"toml bag line: ${toml}"))
+            .wrap_add(assert_eq(lrc1, 0, "load_dirt_toml ok"))
+            .wrap_add(assert_eq(got, "0.2.0|Ui|abc123def456|Io,Fs|libssl", "bag metadata hydrated"))
+            .wrap_add(assert_eq(lrc_list, 0, "dirt bag list succeeds"))
+            .wrap_add(assert_eq(lrc2, 0, "ratchet reload ok"))
+            .wrap_add(assert_eq(after_tamper, "abc123def456|Io,Fs", "ratchet blocks bag tamper/escalation via dirt.toml"))
+    }
+}
+
 host_test Test.SelfCollab.selftest_why_attr_hash_invariant() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +plain = "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
