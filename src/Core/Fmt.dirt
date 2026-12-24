@@ -244,6 +244,41 @@ fn Core.Fmt.dirt_unescape(+s: String) -> String {
     Core.Fmt.dirt_unescape_loop(s.len().wrap_add(1), s, 0, StrBuf::new())
 }
 
+fn Core.Fmt.dirt_ty_to_ts(fuel: U64, +ty: String) -> String {
+    let +t = ty.trim();
+    if fuel == 0 {
+        "unknown"
+    } else if t == "U8" || t == "U32" || t == "U64" || t == "I64" || t == "F64" {
+        "number"
+    } else if t == "Bool" {
+        "boolean"
+    } else if t == "String" || t == "Bytes" || t == "StrBuf" {
+        "string"
+    } else if t == "Unit" {
+        "void"
+    } else if t.starts_with("Array<") && t.len() > 7 {
+        f"${Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), t.slice(6, t.len().sat_sub(1)))}[]"
+    } else if t.starts_with("Set<") && t.len() > 5 {
+        f"Set<${Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), t.slice(4, t.len().sat_sub(1)))}>"
+    } else if t.starts_with("Option<") && t.len() > 8 {
+        f"(${Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), t.slice(7, t.len().sat_sub(1)))} | null)"
+    } else if t.starts_with("Result<") && t.len() > 8 {
+        let +inner = t.slice(7, t.len().sat_sub(1));
+        let +cm = Core.Str.find_sub_loop(inner.len().wrap_add(1), inner, ",", 0);
+        let +ok_t = Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), inner.slice(0, cm));
+        let +err_t = if cm < inner.len() { Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), inner.slice(cm.wrap_add(1), inner.len())) } else { "unknown" };
+        f"({ ok: true; value: ${ok_t} } | { ok: false; error: ${err_t} })"
+    } else if t.starts_with("Map<") && t.len() > 5 {
+        let +inner = t.slice(4, t.len().sat_sub(1));
+        let +cm = Core.Str.find_sub_loop(inner.len().wrap_add(1), inner, ",", 0);
+        let +k_t = Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), inner.slice(0, cm));
+        let +v_t = if cm < inner.len() { Core.Fmt.dirt_ty_to_ts(fuel.sat_sub(1), inner.slice(cm.wrap_add(1), inner.len())) } else { "unknown" };
+        f"Record<${k_t}, ${v_t}>"
+    } else {
+        t
+    }
+}
+
 fn Core.Fmt.ts_tok(+acc: TokStream, k: U64, +t: String, line: U64, col: U64, off: U64) -> TokStream {
     TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
 }

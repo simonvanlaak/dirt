@@ -457,11 +457,11 @@ fn Db.Topology.check_ratchet(+db: String, +branch: String, +roles: Map<String, S
         let +ns_raw = Core.Sql.exec(db, "SELECT DISTINCT substr(name, 1, instr(name || '.', '.') - 1) FROM defs WHERE branch = ?1 AND instr(name, '.') > 0 ORDER BY 1", branch, "", "");
         let +ns_list = if ns_raw == "" || ns_raw == "OK" || ns_raw.starts_with("ERROR") { Array::new() } else { ns_raw.split("\n") };
         let +v0 = Db.Topology.check_ratchet_ns_loop(ns_list.len().wrap_add(1), ns_list, 0, roles, Array::new());
-        let +c_cli = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps WHERE branch = ?1 AND def_name NOT LIKE 'Cli.%' AND def_name NOT LIKE 'Test.%' AND dep_name LIKE 'Cli.%'", branch, "", ""));
+        let +c_cli = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name NOT LIKE 'Cli.%' AND d.def_name NOT LIKE 'Test.%' AND d.dep_name LIKE 'Cli.%'", branch, "", ""));
         let +v1 = if c_cli > 35 { v0.push(f"error: TopologyRatchet (non_cli_to_cli=${c_cli.to_str()}, max=35) | hint: do not add new compiler deps on Cli.*; move shared helpers to Core.*") } else { v0 };
-        let +c_core = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps WHERE branch = ?1 AND def_name LIKE 'Core.%' AND dep_name NOT LIKE 'Core.%' AND instr(dep_name, '.') > 0", branch, "", ""));
+        let +c_core = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name LIKE 'Core.%' AND d.dep_name NOT LIKE 'Core.%' AND instr(d.dep_name, '.') > 0", branch, "", ""));
         let +v2 = if c_core > 68 { v1.push(f"error: TopologyRatchet (core_to_non_core=${c_core.to_str()}, max=68) | hint: Core.* is a platform and must not gain new deps on non-Core namespaces") } else { v1 };
-        let +c_test = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps WHERE branch = ?1 AND def_name NOT LIKE 'Test.%' AND dep_name LIKE 'Test.%'", branch, "", ""));
+        let +c_test = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name NOT LIKE 'Test.%' AND d.dep_name LIKE 'Test.%'", branch, "", ""));
         if c_test > 0 { v2.push(f"error: TopologyRatchet (prod_to_test=${c_test.to_str()}, max=0) | hint: production code cannot depend on Test.*") } else { v2 }
     }
 }
