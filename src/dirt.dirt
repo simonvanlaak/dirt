@@ -10886,13 +10886,18 @@ fn db_covers(+db: String, +def_name: String) -> U64 needs { Sqlite, Io } {
 }
 
 fn db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +full = db_load_branch_src(db, branch);
-    if full.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
+    let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    let +sl = test_slice_src(db, branch, only);
+    let +needs_full = selfhost && (sl.contains("suite_dirt_bin") || sl.contains("DIRT_BRANCH_BIN"));
+    let +s_rc = if sl != "" && needs_full == false { run_test_slice(sl, only) } else { 999 };
+    if s_rc != 999 {
+        s_rc
     } else {
-        let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
-        if selfhost {
+        let +full = db_load_branch_src(db, branch);
+        if full.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if selfhost {
             run_test_selfhost(full, f"|${only}")
         } else {
             run_test_src_env(full, "DIRT_HOST_TESTS", f"|${only}")
@@ -14151,6 +14156,48 @@ fn db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
     0
 }
 
+fn test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
+    if only == "" {
+        ""
+    } else {
+        let +seeds = f",${only},";
+        let +cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0", branch, seeds, "");
+        if cnt == "0" || cnt == "" || cnt == "OK" || cnt.starts_with("ERROR") {
+            ""
+        } else {
+            let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+            let +res = Sqlite.exec(db, sql, branch, seeds, "");
+            if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+        }
+    }
+}
+
+fn run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
+    let +out_bin = "/tmp/dirt_test_slice_".concat(content_hash(slice));
+    let +ready = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+        true
+    } else {
+        let +cr = compile_dirt_source(slice);
+        if cr.err != "" {
+            false
+        } else {
+            let +c_path = out_bin.concat(".c");
+            Fs.write_file(c_path, cr.c_code) && Process.compile_c_fast(c_path, out_bin) == 0
+        }
+    };
+    if ready == false {
+        999
+    } else {
+        let +res = Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "");
+        let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println("test_exit: ".concat(code.to_str()));
+        code
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -15556,6 +15603,25 @@ host_test selftest_astra_b_vcs_safety() {
             .wrap_add(assert(tc_ok == 0, "toolchain pin and check agree"))
             .wrap_add(assert_eq(v_latest, "0.1.1", "published version persisted and bumped"))
             .wrap_add(assert(mg_miss == 7, "missing mirror file flagged as drift in strict mode"))
+    } } } }
+}
+
+host_test selftest_fast_test_only_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_test_only.db";
+        let +sf = "/tmp/dt_fast_test_only.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _w = Fs.write_file(sf, "struct Pair { a: U64, b: U64 }\nfn helper(p: Pair) -> U64 { p.a.wrap_add(p.b) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(77) }\nhost_test t_target() { assert_eq(helper(Pair { a: 19, b: 23 }), 42, \"sum\") }\nhost_test t_other() { assert_eq(unrelated(1), 78, \"other\") }\n");
+        let _t = db_tee_batch(db, "dev", sf, "init");
+        let +sl = test_slice_src(db, "dev", "t_target");
+        let +rc = db_test_only(db, "dev", "t_target");
+        assert(sl.contains("host_test t_target("), "slice includes target test")
+            .wrap_add(assert(sl.contains("fn helper("), "slice includes transitive helper"))
+            .wrap_add(assert(sl.contains("struct Pair"), "slice includes struct decl"))
+            .wrap_add(assert(sl.contains("fn unrelated(") == false, "slice excludes unrelated fn"))
+            .wrap_add(assert(sl.contains("host_test t_other(") == false, "slice excludes unrelated test"))
+            .wrap_add(assert_eq(rc, 0, "db_test_only passes via slice"))
     } } } }
 }
 
