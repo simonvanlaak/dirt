@@ -6,6 +6,28 @@ fn Db.QueryCli.append_strs(rem: U64, +src: Array<String>, idx: U64, +dst: Array<
     }
 }
 
+fn Db.QueryCli.cat_lines_fit(rem: U64, +lines: Array<String>, idx: U64, start_l: U64, end_l: U64, used: U64, max_chars: U64, last_l: U64, +buf: StrBuf) -> (String, U64) {
+    if rem == 0 || idx >= lines.len() {
+        (buf.finish(), last_l)
+    } else {
+        let +lnum = idx.wrap_add(1);
+        if lnum < start_l {
+            Db.QueryCli.cat_lines_fit(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, used, max_chars, last_l, buf)
+        } else if lnum > end_l {
+            (buf.finish(), last_l)
+        } else {
+            let +ln = lines.get_str(idx);
+            let +add_len = ln.len().wrap_add(8);
+            if last_l > 0 && used.wrap_add(add_len) > max_chars {
+                (buf.finish(), last_l)
+            } else {
+                let +nb = buf.push(lnum.to_str()).push(": ").push(ln).push("\n");
+                Db.QueryCli.cat_lines_fit(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, used.wrap_add(add_len), max_chars, lnum, nb)
+            }
+        }
+    }
+}
+
 fn Db.QueryCli.collect_only_flags(rem: U64, +av: Array<String>, idx: U64, +acc: Array<String>) -> Array<String> {
     if rem == 0 || idx >= av.len() {
         acc
@@ -61,6 +83,10 @@ fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: A
 }
 
 fn Db.QueryCli.db_cat_many(rem: U64, +db: String, +branch: String, +av: Array<String>, idx: U64, printed: U64) -> U64 needs { Sqlite, Io } {
+    Db.QueryCli.db_cat_many_fit(rem, db, branch, av, idx, printed, 0)
+}
+
+fn Db.QueryCli.db_cat_many_fit(rem: U64, +db: String, +branch: String, +av: Array<String>, idx: U64, printed: U64, used: U64) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= av.len() {
         0
     } else {
@@ -71,7 +97,7 @@ fn Db.QueryCli.db_cat_many(rem: U64, +db: String, +branch: String, +av: Array<St
         } else if arg.len() > 1 && arg.slice(arg.len().sat_sub(1), arg.len()) == "*" {
             let _sep = if printed > 0 { Io.println("") } else { true };
             let +rc = Db.Query.db_cat_prefix(db, branch, arg.slice(0, arg.len().sat_sub(1)));
-            if rc != 0 { rc } else { Db.QueryCli.db_cat_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1)) }
+            if rc != 0 { rc } else { Db.QueryCli.db_cat_many_fit(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1), used.wrap_add(1000)) }
         } else {
             let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, arg, "");
             if src.starts_with("ERROR") {
@@ -80,10 +106,21 @@ fn Db.QueryCli.db_cat_many(rem: U64, +db: String, +branch: String, +av: Array<St
             } else if src == "" || src == "OK" {
                 let _e = Io.println(f"error: DefNotFound (${arg})");
                 3
+            } else if printed > 0 && used.wrap_add(src.len()) > 2100 {
+                let _f = Io.println(f"... [budget reached; next def: dirt cat ${arg} --lines 1..]");
+                0
+            } else if src.len() > 2100 {
+                let +rc = Db.Query.db_cat_lines(db, branch, arg, "1..");
+                if rc == 0 && idx.wrap_add(1) < av.len() {
+                    let _m = Io.println(f"... [remaining defs omitted for budget; next: dirt cat ${av.get_str(idx.wrap_add(1))} --lines 1..]");
+                    0
+                } else {
+                    rc
+                }
             } else {
                 let _sep = if printed > 0 { Io.println("") } else { true };
                 let _p = Io.println(src);
-                Db.QueryCli.db_cat_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1))
+                Db.QueryCli.db_cat_many_fit(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1), used.wrap_add(src.len()))
             }
         }
     }
@@ -229,6 +266,17 @@ fn Db.QueryCli.db_rm_many(rem: U64, +db: String, +branch: String, +av: Array<Str
             let +rc = Db.Vcs.db_rm(db, branch, tok);
             if rc != 0 { rc } else { Db.QueryCli.db_rm_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1)) }
         }
+    }
+}
+
+fn Db.QueryCli.db_sql_err(+query: String) -> U64 needs { Io } {
+    let +is_wr = query.contains("DELETE") || query.contains("delete") || query.contains("INSERT") || query.contains("insert") || query.contains("UPDATE") || query.contains("update") || query.contains("DROP") || query.contains("drop") || query.contains("ALTER") || query.contains("alter") || query.contains("CREATE") || query.contains("create") || query.contains("REPLACE") || query.contains("replace") || query.contains("ATTACH") || query.contains("attach") || query.contains("VACUUM") || query.contains("vacuum") || query.contains("PRAGMA") || query.contains("pragma");
+    if is_wr {
+        let _e = Io.println("error: ReadOnlySql");
+        7
+    } else {
+        let _e = Io.println("error: SqlError (read-only query failed; defs columns: branch, name, kind, src, hash, ord)");
+        3
     }
 }
 
