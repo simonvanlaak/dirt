@@ -799,3 +799,24 @@ host_test Test.SelfDb.selftest_native_prover_and_kernel() {
         .wrap_add(assert(ce2.starts_with("sat:"), f"native counterexample found for i64 nonneg: ${ce2}"))
 }
 
+host_test Test.SelfDb.selftest_test_cov_b_branch_cleanup() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_cov_cleanup.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "tmp_br");
+        let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+        let _ins = Core.Sql.exec(db, "INSERT INTO test_cov_b(branch, test, def, hash) VALUES ('tmp_br', 't1', 'd1', 'h1')", "", "", "");
+        let +rc_rm = Db.Vcs.db_branch_rm(db, "tmp_br");
+        let +rem_rm = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'tmp_br'", "", "", "");
+        let _b2 = Db.Vcs.db_branch_create(db, "tmp_drop");
+        let _ins2 = Core.Sql.exec(db, "INSERT INTO test_cov_b(branch, test, def, hash) VALUES ('tmp_drop', 't1', 'd1', 'h1')", "", "", "");
+        let _dr = Db.Vcs.db_drop_branch_quiet(db, "tmp_drop");
+        let +rem_dr = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'tmp_drop'", "", "", "");
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_rm, 0, "db_branch_rm succeeds")
+            .wrap_add(assert_eq(rem_rm, "0", "db_branch_rm purges test_cov_b rows"))
+            .wrap_add(assert_eq(rem_dr, "0", "db_drop_branch_quiet purges test_cov_b rows"))
+    } } } } }
+}
+
