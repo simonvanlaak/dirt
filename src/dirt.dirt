@@ -4962,6 +4962,7 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 
             } else {
                 let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;";
                 let _rt0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+                let _sn0 = if src_branch != "main" { db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
                 let +pr = Sqlite.exec(db, prom_tx, st, src_branch, "");
                 if pr.starts_with("ERROR") {
                     let _e = Io.println("error: DbMergeFailed");
@@ -6673,6 +6674,8 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             if argc < 5 { let _p = Io.println("usage: dirt rm <db> <branch> <def>"); 1 } else { db_rm(av.get_str(2), av.get_str(3), av.get_str(4)) }
         } else if cmd == "history" || cmd == "blame" {
             if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        } else if cmd == "rollback" {
+            if argc < 3 { let _p = Io.println("usage: dirt rollback [db] <sN|hash|--list>"); 1 } else { db_rollback(av.get_str(2), if argc >= 4 { av.get_str(3) } else { "--list" }) }
         } else if cmd == "covers" {
             if argc < 4 { let _p = Io.println("usage: dirt covers [db] <def>"); 1 } else { db_covers(av.get_str(2), av.get_str(3)) }
         } else if cmd == "diff" {
@@ -6972,7 +6975,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 fn cli_cmd_class(+cmd: String) -> U64 {
     if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
-    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" {
+    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" {
         1
     } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" {
         3
@@ -13162,6 +13165,53 @@ fn db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -
     }
 }
 
+fn trunk_ensure_tables(+db: String) -> String needs { Sqlite } {
+    let _t1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS trunk_history (id INTEGER PRIMARY KEY AUTOINCREMENT, snap_hash TEXT NOT NULL, msg TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS trunk_defs (snap_id INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, ord INTEGER NOT NULL, src TEXT NOT NULL, PRIMARY KEY (snap_id, name))", "", "", "")
+}
+
+fn db_snapshot_main(+db: String, +msg: String) -> String needs { Sqlite } {
+    let _t = trunk_ensure_tables(db);
+    let +hraw = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = 'main' ORDER BY name)", "", "", "");
+    let +sh = content_hash(hraw).slice(0, 16);
+    let _i1 = Sqlite.exec(db, "INSERT INTO trunk_history(snap_hash, msg) VALUES (?1, ?2)", sh, msg, "");
+    let +sid = Sqlite.exec(db, "SELECT MAX(id) FROM trunk_history", "", "", "");
+    let _cp = Sqlite.exec(db, "INSERT INTO trunk_defs(snap_id, name, kind, hash, ord, src) SELECT CAST(?1 AS INTEGER), name, kind, hash, ord, src FROM defs WHERE branch = 'main'", sid, "", "");
+    sid
+}
+
+fn db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } {
+    let _t = trunk_ensure_tables(db);
+    if target == "" || target == "--list" {
+        let +rows = Sqlite.exec(db, "SELECT 's' || id || '\t' || snap_hash || '\t' || ts || '\t' || msg FROM trunk_history ORDER BY id DESC LIMIT 20", "", "", "");
+        let _p = Io.println(if rows == "" || rows == "OK" { "rollback: (no trunk snapshots yet)" } else { rows });
+        0
+    } else {
+        let +tid = if target.starts_with("s") && target.len() > 1 { target.slice(1, target.len()) } else { target };
+        let +sid = if is_uint_str(tid) {
+            Sqlite.exec(db, "SELECT id FROM trunk_history WHERE id = CAST(?1 AS INTEGER) LIMIT 1", tid, "", "")
+        } else {
+            Sqlite.exec(db, "SELECT id FROM trunk_history WHERE snap_hash LIKE ?1 || '%' ORDER BY id DESC LIMIT 1", target, "", "")
+        };
+        if sid == "" || sid == "OK" || sid.starts_with("ERROR") {
+            let _e = Io.println(f"error: SnapshotNotFound (${target})");
+            1
+        } else {
+            let _save = db_snapshot_main(db, f"before rollback to s${sid}");
+            let +tx = "TX:DELETE FROM defs WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM trunk_defs WHERE snap_id = CAST(?1 AS INTEGER); INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'rollback', 's' || ?1);";
+            let +r = Sqlite.exec(db, tx, sid, "", "");
+            if r.starts_with("ERROR") {
+                let _e = Io.println("error: RollbackFailed");
+                3
+            } else {
+                let _rx = db_reindex(db, "main");
+                let _p = Io.println(f"rolled_back: main -> s${sid}");
+                0
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14224,6 +14274,30 @@ host_test selftest_contract_gated_pr_workflow() {
             .wrap_add(assert_eq(c_out, "OUTDATED", "comment flips to OUTDATED after def edit"))
             .wrap_add(assert_eq(rc_app, 0, "pr approve ok"))
             .wrap_add(assert_eq(rc_shw, 0, "pr show ok"))
+    } } } }
+}
+
+host_test selftest_semantic_merge_and_rollback() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_rb_test.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _co = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
+        let _m0 = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.base', 'fn', 'h0', 1, 'fn App.base() -> U64 { 1 }')", "", "", "");
+        let _br1 = db_branch_create(db, "agent_a");
+        let _br2 = db_branch_create(db, "agent_b");
+        let _t1 = db_tee_src_core(db, "agent_a", "App.a", "fn App.a() -> U64 { App.base().wrap_add(1) }", "add a");
+        let _t2 = db_tee_src_core(db, "agent_b", "App.b", "fn App.b() -> U64 { App.base().wrap_add(2) }", "add b");
+        let +m1 = db_merge(db, "agent_a", false, false);
+        let +m2 = db_merge(db, "agent_b", false, false);
+        let +cnt_after = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
+        let +rb = db_rollback(db, "s1");
+        let +cnt_rb = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
+        assert_eq(m1, 0, "agent_a merges cleanly")
+            .wrap_add(assert_eq(m2, 0, "agent_b merges cleanly without conflict"))
+            .wrap_add(assert_eq(cnt_after, "3", "main has base + a + b"))
+            .wrap_add(assert_eq(rb, 0, "rollback s1 ok"))
+            .wrap_add(assert_eq(cnt_rb, "1", "main restored to pre-merge state"))
     } } } }
 }
 
