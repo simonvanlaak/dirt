@@ -4,7 +4,7 @@ fn Db.Store.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map
         0
     } else {
         let +ts = Lex.lex_source(src);
-        let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        let _a = Db.Store.index_def_attrs(db, branch, dname, src); let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
         Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
     }
 }
@@ -28,7 +28,7 @@ fn Db.Store.store_split_defs_loop(
         let _r1 = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
         let _r2a = Core.Sql.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
         let _r2b = Core.Sql.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
-        let _r3 = Core.Sql.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
+        let _r3 = Core.Sql.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname); let _ia = Db.Store.index_def_attrs(db, branch, dname, dsrc);
         let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
         let +t0 = sr.tstarts.get_u64(idx);
         let +t1 = sr.tends.get_u64(idx);
@@ -209,7 +209,7 @@ fn Db.Store.db_patch(+db: String, +branch: String, +name: String, +old_arg: Stri
 fn Db.Store.db_init(+db: String) -> U64 needs { Sqlite, Io } {
     let _wal = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
     let +r1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r1b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", "");
+    let +r1b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", ""); let _r1a = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
     let +r1c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
     let +r2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
     let +r3 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
@@ -609,5 +609,70 @@ fn Db.Store.db_batch_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Sqlit
     let +farg = if argc >= 5 && av.get_str(4) != "-" && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "" };
     let +raw_in = if farg != "" { Core.Fs.read_or(farg, "") } else { Core.Util.read_stdin_all() };
     Db.Store.db_batch_src(av.get_str(2), av.get_str(3), raw_in, Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false)
+}
+
+fn Db.Store.index_def_attrs_loop(rem: U64, +db: String, +branch: String, +dname: String, +src: String, pos: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || pos >= src.len() {
+        0
+    } else {
+        let +b = src.byte_at(pos);
+        if Lex.is_ws(b) {
+            Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, pos.wrap_add(1))
+        } else if b != 64 {
+            0
+        } else {
+            let +a_end = Lex.Util.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(1));
+            let +attr = src.slice(pos.wrap_add(1), a_end);
+            if a_end < src.len() && src.byte_at(a_end) == 40 {
+                let +cp = Core.Str.find_sub_loop(src.len().sat_sub(a_end).wrap_add(1), src, ")", a_end.wrap_add(1));
+                let +raw_args = if cp < src.len() { src.slice(a_end.wrap_add(1), cp) } else { "" };
+                let +cm = Core.Str.find_sub_loop(raw_args.len().wrap_add(1), raw_args, ",", 0);
+                let +arg = (if cm < raw_args.len() { raw_args.slice(0, cm) } else { raw_args }).trim();
+                let +pair = f"${attr}:${arg}";
+                let _ins = Core.Sql.exec(db, "INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) VALUES (?1, ?2, substr(?3, 1, instr(?3, ':') - 1), substr(?3, instr(?3, ':') + 1))", branch, dname, pair);
+                let +npos = if cp < src.len() { cp.wrap_add(1) } else { src.len() };
+                Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, npos)
+            } else {
+                let _ins = Core.Sql.exec(db, "INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) VALUES (?1, ?2, ?3, '')", branch, dname, attr);
+                Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, a_end)
+            }
+        }
+    }
+}
+
+fn Db.Store.index_def_attrs(+db: String, +branch: String, +dname: String, +src: String) -> U64 needs { Sqlite } {
+    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
+    let _del = Core.Sql.exec(db, "DELETE FROM def_attrs WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+    Db.Store.index_def_attrs_loop(32, db, branch, dname, src, 0)
+}
+
+fn Db.Store.backfill_attrs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let _x = if nm != "" && nm != "OK" {
+            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+            Db.Store.index_def_attrs_loop(32, db, branch, nm, src, 0)
+        } else {
+            0
+        };
+        Db.Store.backfill_attrs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1))
+    }
+}
+
+fn Db.Store.ensure_def_attrs(+db: String, +branch: String) -> U64 needs { Sqlite } {
+    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
+    if Core.Sql.exec(db, "SELECT 1 FROM def_attrs WHERE branch = ?1 LIMIT 1", branch, "", "") == "1" {
+        0
+    } else {
+        let +raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND substr(ltrim(src), 1, 1) = '@' ORDER BY name", branch, "", "");
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            0
+        } else {
+            let +names = raw.split("\n");
+            Db.Store.backfill_attrs_loop(names.len().wrap_add(1), db, branch, names, 0)
+        }
+    }
 }
 

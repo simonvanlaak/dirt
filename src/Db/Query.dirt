@@ -143,7 +143,7 @@ fn Db.Query.db_bundle(+db: String, +branch: String, +out_path: String) -> U64 ne
 
 fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
-    let _ctb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+    let _ctb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", ""); let _ea = Db.Store.ensure_def_attrs(db, branch);
     let +full = Db.Store.db_load_branch_src(db, branch);
     let +ht_total = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", branch, "", "");
     if full.starts_with("ERROR") {
@@ -168,7 +168,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
         let +sel = if fp_changed {
             Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
         } else {
-            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.name)))", branch, "", "")
+            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.def_name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.def_name)))", branch, "", "")
         };
         if sel == "" || sel == "OK" {
             let _uf = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
@@ -665,13 +665,17 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
     if ln == "" {
         0
     } else {
+        let _ea = Db.Store.ensure_def_attrs(db, branch);
         let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
         if tab < ln.len() {
             let +test = ln.slice(0, tab);
             let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-            let _rb = Core.Sql.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
+            let +rt_cond = "EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?2 AND a.def_name = d.name AND a.attr = 'runtime' AND (a.arg IN ('core', 'core2', 'sys') OR (a.arg = 'wasm' AND (instr(?3, 'Wasm') > 0 OR instr(?3, 'wasm') > 0 OR instr(?1, 'wasm') > 0 OR instr(?1, 'coro') > 0)) OR (a.arg = 'ext' AND (instr(?3, 'Ir.Amd64Link') > 0 OR instr(?3, 'Ir.RtBundle') > 0 OR instr(?3, 'Emit.Core') > 0 OR instr(?1, 'http') > 0 OR instr(?1, 'net') > 0 OR instr(?1, 'pg') > 0 OR instr(?1, 'queue') > 0 OR instr(?1, 'crypto') > 0 OR instr(?1, 'archive') > 0 OR instr(?1, 'ops') > 0 OR instr(?1, 'coro') > 0 OR instr(?1, 'web') > 0 OR instr(?1, 'stdlib') > 0 OR instr(?1, 'db_pool') > 0))))";
+            let +q_b = f"TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR ${rt_cond}); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;";
+            let _rb = Core.Sql.exec(db, q_b, test, branch, csv);
             let _rs = if update_shared {
-                Core.Sql.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv)
+                let +q_s = f"TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR ${rt_cond}); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;";
+                Core.Sql.exec(db, q_s, test, branch, csv)
             } else { "OK" };
             1
         } else {
@@ -679,9 +683,12 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
             if test == "" {
                 0
             } else {
-                let _rb = Core.Sql.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "");
+                let +rt_base = "EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?2 AND a.def_name = d.name AND a.attr = 'runtime' AND a.arg IN ('core', 'core2', 'sys'))";
+                let +q_b = f"TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR ${rt_base});";
+                let _rb = Core.Sql.exec(db, q_b, test, branch, "");
                 let _rs = if update_shared {
-                    Core.Sql.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "")
+                    let +q_s = f"TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR ${rt_base});";
+                    Core.Sql.exec(db, q_s, test, branch, "")
                 } else { "OK" };
                 1
             }

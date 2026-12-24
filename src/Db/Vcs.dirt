@@ -72,7 +72,7 @@ fn Db.Vcs.db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqli
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +r = Core.Sql.exec(db, "DELETE FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +r = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1 AND def_name = ?2;", branch, name, "");
         let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2)", branch, name, "");
         let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rm', ?2)", branch, name, "");
         if r.starts_with("ERROR") {
@@ -93,7 +93,7 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Fs, Process, 
         let _e = Io.println(f"error: BranchAlreadyExists (${b}) | hint: use 'dirt switch ${b}' or 'dirt branch rm ${b}'");
         7
     } else {
-        let +tx = "TX:CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); INSERT INTO branches(name) VALUES (?1); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = 'main';";
+        let +tx = "TX:CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); INSERT INTO branches(name) VALUES (?1); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) SELECT ?1, def_name, attr, arg FROM def_attrs WHERE branch = 'main'; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = 'main';";
         let +r = Core.Sql.exec(db, tx, b, "", "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
@@ -231,11 +231,11 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
 
 fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _tm = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let +cov_pol = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
+    let _ea = Db.Store.ensure_def_attrs(db, st); let +cov_pol = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
     let +uncov = if cov_pol == "off" {
         "OK"
     } else {
-        Core.Sql.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.src NOT LIKE '@runtime%' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
+        Core.Sql.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
     };
     let +law_req = if cov_pol == "off" || (uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false) {
         ""
@@ -417,7 +417,7 @@ fn Db.Vcs.db_branch_rm(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
+        let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
         let +r = Core.Sql.exec(db, tx, b, "", "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
@@ -453,7 +453,7 @@ fn Db.Vcs.db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
 }
 
 fn Db.Vcs.db_drop_branch_quiet(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
-    let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
+    let +tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1; DELETE FROM branches WHERE name = ?1; UPDATE meta SET value = 'main' WHERE key = 'head' AND value = ?1;";
     let +r = Core.Sql.exec(db, tx, b, "", "");
     if r.starts_with("ERROR") { 3 } else { let _p = Io.println(f"branch_removed: ${b} (merged; pass --keep to retain)"); 0 }
 }

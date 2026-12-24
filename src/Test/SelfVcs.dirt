@@ -260,3 +260,34 @@ host_test Test.SelfVcs.selftest_trunk_defs_cap() {
     } } }
 }
 
+host_test Test.SelfVcs.selftest_def_attrs_and_no_wildcard_scrape() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_def_attrs_test.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _s1 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Rt.core_f', 'fn', 'hc1', 1, '@runtime(core) fn Rt.core_f() -> U64 { 1 }')", "", "", "");
+        let _s2 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Rt.wasm_f', 'fn', 'hw1', 2, '@runtime(wasm) fn Rt.wasm_f() -> U64 { 2 }')", "", "", "");
+        let _s3 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Api.h', 'fn', 'ha1', 3, '@public @register(HttpRoute, \"GET /h\") fn Api.h() -> U64 { 0 }')", "", "", "");
+        let _s4 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 't_pure', 'host_test', 'ht1', 4, 'host_test t_pure() { 0 }')", "", "", "");
+        let _ea = Db.Store.ensure_def_attrs(db, "main");
+        let +a_core = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Rt.core_f' AND attr = 'runtime'", "", "", "");
+        let +a_wasm = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Rt.wasm_f' AND attr = 'runtime'", "", "", "");
+        let +a_reg = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Api.h' AND attr = 'register'", "", "", "");
+        let +a_pub = Core.Sql.exec(db, "SELECT COUNT(*) FROM def_attrs WHERE branch = 'main' AND def_name = 'Api.h' AND attr = 'public'", "", "", "");
+        let _ctb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+        let _rec = Db.Query.record_cov_entry(db, "main", "t_pure\tApi.h", false);
+        let +has_core = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'main' AND test = 't_pure' AND def = 'Rt.core_f'", "", "", "");
+        let +has_wasm = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'main' AND test = 't_pure' AND def = 'Rt.wasm_f'", "", "", "");
+        let +bad_src = "fn Bad.q() -> String { \"SELECT name FROM defs WHERE src LIKE '@runtime%'\" }\n";
+        let +brc = Db.Policy.src_check_budgets(bad_src, false);
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(a_core, "core", "def_attrs indexes @runtime(core)")
+            .wrap_add(assert_eq(a_wasm, "wasm", "def_attrs indexes @runtime(wasm)"))
+            .wrap_add(assert_eq(a_reg, "HttpRoute", "def_attrs indexes @register(HttpRoute, ...)"))
+            .wrap_add(assert_eq(a_pub, "1", "def_attrs indexes @public"))
+            .wrap_add(assert_eq(has_core, "1", "pure test records @runtime(core)"))
+            .wrap_add(assert_eq(has_wasm, "0", "pure test does not record @runtime(wasm)"))
+            .wrap_add(assert_eq(brc, 7, "src_check_budgets deterministically blocks LIKE '@runtime%'"))
+    } } }
+}
+
