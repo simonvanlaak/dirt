@@ -3872,7 +3872,7 @@ fn emit_c_runtime() -> String {
     let +p17 = "static const char* dirt_host_pg_exec(const char* conn, const char* sql, const char* p1, const char* p2, const char* p3);\nstatic const char* dirt_host_sqlite_exec(const char* db_path, const char* sql, const char* p1, const char* p2, const char* p3) { if (!db_path || !sql) return \"ERROR\"; if (strncmp(db_path, \"postgres://\", 11) == 0 || strncmp(db_path, \"postgresql://\", 13) == 0) { const char* s = (strncmp(sql, \"RO:\", 3) == 0 || strncmp(sql, \"TX:\", 3) == 0) ? sql + 3 : sql; size_t sl = strlen(s); char* pg_sql = (char*)malloc(sl + 1); for (size_t i = 0; i < sl; i++) { if (s[i] == '?' && i + 1 < sl && s[i+1] >= '1' && s[i+1] <= '9') pg_sql[i] = '$'; else pg_sql[i] = s[i]; } pg_sql[sl] = '\\0'; const char* pr = dirt_host_pg_exec(db_path, pg_sql, p1, p2, p3); free(pg_sql); return pr; } static void* sq_lib = NULL; if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so.0\", RTLD_LAZY); if (!sq_lib) sq_lib = dlopen(\"libsqlite3.so\", RTLD_LAZY); if (!sq_lib) return \"ERROR\"; typedef int (*fn_open)(const char*, void**); typedef int (*fn_open_v2)(const char*, void**, int, const char*); typedef int (*fn_close)(void*); typedef int (*fn_busy)(void*, int); typedef int (*fn_exec)(void*, const char*, void*, void*, char**); typedef int (*fn_prep)(void*, const char*, int, void**, const char**); typedef int (*fn_ro)(void*); typedef int (*fn_bcount)(void*); typedef int (*fn_btext)(void*, int, const char*, int, void(*)(void*)); typedef int (*fn_step)(void*); typedef int (*fn_ccount)(void*); typedef const unsigned char* (*fn_ctext)(void*, int); typedef int (*fn_fin)(void*); fn_open s_open = (fn_open)dlsym(sq_lib, \"sqlite3_open\"); fn_open_v2 s_open_v2 = (fn_open_v2)dlsym(sq_lib, \"sqlite3_open_v2\"); fn_close s_close = (fn_close)dlsym(sq_lib, \"sqlite3_close\"); fn_busy s_busy = (fn_busy)dlsym(sq_lib, \"sqlite3_busy_timeout\"); fn_exec s_exec = (fn_exec)dlsym(sq_lib, \"sqlite3_exec\"); fn_prep s_prep = (fn_prep)dlsym(sq_lib, \"sqlite3_prepare_v2\"); fn_ro s_ro = (fn_ro)dlsym(sq_lib, \"sqlite3_stmt_readonly\"); fn_bcount s_bcount = (fn_bcount)dlsym(sq_lib, \"sqlite3_bind_parameter_count\"); fn_btext s_btext = (fn_btext)dlsym(sq_lib, \"sqlite3_bind_text\"); fn_step s_step = (fn_step)dlsym(sq_lib, \"sqlite3_step\"); fn_ccount s_ccount = (fn_ccount)dlsym(sq_lib, \"sqlite3_column_count\"); fn_ctext s_ctext = (fn_ctext)dlsym(sq_lib, \"sqlite3_column_text\"); fn_fin s_fin = (fn_fin)dlsym(sq_lib, \"sqlite3_finalize\"); if (!s_open || !s_close || !s_prep || !s_bcount || !s_btext || !s_step || !s_ccount || !s_ctext || !s_fin) return \"ERROR\"; bool is_ro = (strncmp(sql, \"RO:\", 3) == 0); if (is_ro) sql += 3; void* db = NULL; if (is_ro) { if (!s_open_v2 || s_open_v2(db_path, &db, 1, NULL) != 0) { if (db) s_close(db); return \"ERROR\"; } if (s_exec && s_exec(db, \"PRAGMA query_only = ON;\", NULL, NULL, NULL) != 0) { s_close(db); return \"ERROR\"; } } else { if (s_open(db_path, &db) != 0) { if (db) s_close(db); return \"ERROR\"; } } if (s_busy) s_busy(db, 5000); const char* ps[3] = { p1 ? p1 : \"\", p2 ? p2 : \"\", p3 ? p3 : \"\" }; if (!is_ro && strncmp(sql, \"TX:\", 3) == 0) { if (!s_exec || s_exec(db, \"BEGIN IMMEDIATE;\", NULL, NULL, NULL) != 0) { s_close(db); return \"ERROR\"; } const char* cur = sql + 3; bool tx_ok = true; while (*cur && tx_ok) { while (*cur == ' ' || *cur == '\\n' || *cur == '\\t' || *cur == ';') cur++; if (!*cur) break; const char* semi = strchr(cur, ';'); size_t slen = semi ? (size_t)(semi - cur) : strlen(cur); char* one = (char*)malloc(slen + 1); memcpy(one, cur, slen); one[slen] = '\\0'; void* st = NULL; if (s_prep(db, one, -1, &st, NULL) != 0) { free(one); tx_ok = false; break; } int bc = s_bcount(st); for (int i = 1; i <= bc && i <= 3; i++) s_btext(st, i, ps[i - 1], -1, NULL); int r = 0; while ((r = s_step(st)) == 100) {} s_fin(st); free(one); if (r != 101) { tx_ok = false; break; } cur = semi ? semi + 1 : cur + slen; } if (tx_ok) { if (s_exec(db, \"COMMIT;\", NULL, NULL, NULL) != 0) { (void)s_exec(db, \"ROLLBACK;\", NULL, NULL, NULL); tx_ok = false; } } else { (void)s_exec(db, \"ROLLBACK;\", NULL, NULL, NULL); } s_close(db); return tx_ok ? \"OK\" : \"ERROR\"; } void* stmt = NULL; const char* tail = NULL; if (s_prep(db, sql, -1, &stmt, &tail) != 0) { s_close(db); return \"ERROR\"; } if (is_ro) { if (!s_ro || !s_ro(stmt)) { s_fin(stmt); s_close(db); return \"ERROR\"; } if (tail) { while (*tail == ' ' || *tail == '\\t' || *tail == '\\n' || *tail == '\\r' || *tail == ';') tail++; if (*tail != '\\0') { s_fin(stmt); s_close(db); return \"ERROR\"; } } } int bc = s_bcount(stmt); for (int i = 1; i <= bc && i <= 3; i++) s_btext(stmt, i, ps[i - 1], -1, NULL); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; int rc = 0; int rows = 0; while ((rc = s_step(stmt)) == 100) { int cc = s_ccount(stmt); if (rows > 0) { if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } acc[len++] = '\\n'; } for (int c = 0; c < cc; c++) { const char* t = (const char*)s_ctext(stmt, c); if (!t) t = \"\"; size_t tl = strlen(t); while (len + tl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } if (c > 0) acc[len++] = '\\t'; memcpy(acc + len, t, tl); len += tl; } acc[len] = '\\0'; rows++; } s_fin(stmt); s_close(db); if (rc != 101) { free(acc); return \"ERROR\"; } if (rows == 0) { free(acc); return \"OK\"; } char* out = dirt_str_alloc(len + 1); memcpy(out, acc, len + 1); free(acc); return out; }\n\n";
     let +p18 = "static void dirt_sha256_raw(const uint8_t* data, size_t len, uint8_t out[32]) { static const uint32_t K[64] = {0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2}; uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}; size_t pad = ((len + 9 + 63) / 64) * 64; uint8_t* msg = (uint8_t*)calloc(1, pad); if (len) memcpy(msg, data, len); msg[len] = 0x80; uint64_t bits = (uint64_t)len * 8ULL; for (int i=0;i<8;i++) msg[pad - 1 - i] = (uint8_t)(bits >> (8 * i)); for (size_t o=0; o<pad; o+=64) { uint32_t w[64]; for (int i=0;i<16;i++) w[i]=((uint32_t)msg[o+4*i]<<24)|((uint32_t)msg[o+4*i+1]<<16)|((uint32_t)msg[o+4*i+2]<<8)|msg[o+4*i+3]; for (int i=16;i<64;i++) { uint32_t s0=dirt_rotr32(w[i-15],7)^dirt_rotr32(w[i-15],18)^(w[i-15]>>3); uint32_t s1=dirt_rotr32(w[i-2],17)^dirt_rotr32(w[i-2],19)^(w[i-2]>>10); w[i]=w[i-16]+s0+w[i-7]+s1; } uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7]; for (int i=0;i<64;i++) { uint32_t S1=dirt_rotr32(e,6)^dirt_rotr32(e,11)^dirt_rotr32(e,25); uint32_t ch=(e&f)^((~e)&g); uint32_t t1=hh+S1+ch+K[i]+w[i]; uint32_t S0=dirt_rotr32(a,2)^dirt_rotr32(a,13)^dirt_rotr32(a,22); uint32_t maj=(a&b)^(a&c)^(b&c); uint32_t t2=S0+maj; hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2; } h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh; } free(msg); for (int i=0;i<8;i++) { out[4*i]=(uint8_t)(h[i]>>24); out[4*i+1]=(uint8_t)(h[i]>>16); out[4*i+2]=(uint8_t)(h[i]>>8); out[4*i+3]=(uint8_t)h[i]; } }\nstatic const char* dirt_hex32(const uint8_t d[32]) { static const char* H=\"0123456789abcdef\"; char* r=dirt_str_alloc(65); for (int i=0;i<32;i++) { r[2*i]=H[d[i]>>4]; r[2*i+1]=H[d[i]&15]; } r[64]='\\0'; return r; }\nstatic const char* dirt_sha256_hex(const char* s) { uint8_t out[32]; dirt_sha256_raw((const uint8_t*)(s ? s : \"\"), s ? strlen(s) : 0, out); return dirt_hex32(out); }\nstatic const char* dirt_hmac_sha256_hex(const char* key, const char* data) { uint8_t kb[64]; memset(kb, 0, 64); size_t kl = key ? strlen(key) : 0; if (kl > 64) dirt_sha256_raw((const uint8_t*)key, kl, kb); else if (kl) memcpy(kb, key, kl); uint8_t ipad[64], opad[64]; for (int i=0;i<64;i++) { ipad[i]=kb[i]^0x36; opad[i]=kb[i]^0x5c; } size_t dl = data ? strlen(data) : 0; uint8_t* ib = (uint8_t*)malloc(64 + dl); memcpy(ib, ipad, 64); if (dl) memcpy(ib + 64, data, dl); uint8_t ih[32]; dirt_sha256_raw(ib, 64 + dl, ih); free(ib); uint8_t ob[96]; memcpy(ob, opad, 64); memcpy(ob + 64, ih, 32); uint8_t oh[32]; dirt_sha256_raw(ob, 96, oh); return dirt_hex32(oh); }\nstatic uint64_t dirt_host_random_u64(void) { uint64_t v = 0; FILE* f = fopen(\"/dev/urandom\", \"rb\"); if (f) { size_t _r = fread(&v, 1, 8, f); (void)_r; fclose(f); } return v; }\n";
     let +p19 = "static const char* dirt_host_run_bin_env(const char* bin, const char* ek, const char* ev, const char* a1, const char* a2) { if (!bin) return \"127\\n\"; int pfd[2]; if (pipe(pfd) != 0) return \"127\\n\"; pid_t pid = fork(); if (pid < 0) { close(pfd[0]); close(pfd[1]); return \"127\\n\"; } if (pid == 0) { dup2(pfd[1], STDOUT_FILENO); dup2(pfd[1], STDERR_FILENO); close(pfd[0]); close(pfd[1]); if (ek && ek[0]) setenv(ek, ev ? ev : \"\", 1); char* argv[4]; int k = 0; argv[k++] = (char*)bin; if (a1 && a1[0]) argv[k++] = (char*)a1; if (a2 && a2[0]) argv[k++] = (char*)a2; argv[k] = NULL; execvp(bin, argv); _exit(127); } close(pfd[1]); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; ssize_t n = 0; char chunk[1024]; while ((n = read(pfd[0], chunk, sizeof(chunk))) > 0) { while (len + (size_t)n + 32 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } memcpy(acc + len, chunk, (size_t)n); len += (size_t)n; acc[len] = '\\0'; } close(pfd[0]); int st = 0; (void)waitpid(pid, &st, 0); int code = WIFEXITED(st) ? WEXITSTATUS(st) : 127; char* r = dirt_str_alloc(len + 32); snprintf(r, len + 32, \"%d\\n%s\", code, acc); free(acc); return r; }\nstatic const char* dirt_host_http_get(const char* url) { if (!url) return \"\"; const char* rep = dirt_flight_replay_next(\"http_get\"); if (rep) return rep; const char* p = strncmp(url, \"http://\", 7) == 0 ? url + 7 : url; const char* sl = strchr(p, '/'); const char* path = sl ? sl : \"/\"; size_t hlen = sl ? (size_t)(sl - p) : strlen(p); char host[256]; char port[16] = \"80\"; const char* col = memchr(p, ':', hlen); if (col) { size_t hl = (size_t)(col - p); if (hl >= sizeof(host)) hl = sizeof(host) - 1; memcpy(host, p, hl); host[hl] = '\\0'; size_t pl = hlen - hl - 1; if (pl >= sizeof(port)) pl = sizeof(port) - 1; memcpy(port, col + 1, pl); port[pl] = '\\0'; } else { if (hlen >= sizeof(host)) hlen = sizeof(host) - 1; memcpy(host, p, hlen); host[hlen] = '\\0'; } struct addrinfo hints, *res = NULL; memset(&hints, 0, sizeof(hints)); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM; if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return \"ERROR:DnsFailed\"; int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol); if (fd < 0) { freeaddrinfo(res); return \"ERROR:SocketFailed\"; } if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); freeaddrinfo(res); return \"ERROR:ConnectFailed\"; } freeaddrinfo(res); char req[1024]; snprintf(req, sizeof(req), \"GET %s HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n\", path, host); ssize_t _w = write(fd, req, strlen(req)); (void)_w; char buf[4096]; size_t tot = 0; ssize_t nr = 0; while (tot + 1 < sizeof(buf) && (nr = read(fd, buf + tot, sizeof(buf) - 1 - tot)) > 0) tot += (size_t)nr; close(fd); buf[tot] = '\\0'; const char* body = strstr(buf, \"\\r\\n\\r\\n\"); const char* out_p = body ? body + 4 : buf; char* r = dirt_str_alloc(strlen(out_p) + 1); strcpy(r, out_p); dirt_flight_record(\"http_get\", r); return r; }\nstatic const char* dirt_host_http_serve_once(uint64_t port, const char* body) { int sfd = socket(AF_INET, SOCK_STREAM, 0); if (sfd < 0) return \"ERROR:SocketFailed\"; int one = 1; setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in addr; memset(&addr, 0, sizeof(addr)); addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); addr.sin_port = htons((uint16_t)port); if (bind(sfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(sfd, 4) != 0) { close(sfd); return \"ERROR:BindFailed\"; } int cfd = accept(sfd, NULL, NULL); if (cfd < 0) { close(sfd); return \"ERROR:AcceptFailed\"; } char req[1024]; ssize_t nr = read(cfd, req, sizeof(req) - 1); req[nr > 0 ? nr : 0] = '\\0'; const char* b = body ? body : \"ok\"; char resp[2048]; snprintf(resp, sizeof(resp), \"HTTP/1.1 200 OK\\r\\nContent-Length: %zu\\r\\nConnection: close\\r\\n\\r\\n%s\", strlen(b), b); ssize_t _w = write(cfd, resp, strlen(resp)); (void)_w; close(cfd); close(sfd); char* nl = strchr(req, '\\r'); if (nl) *nl = '\\0'; char* r = dirt_str_alloc(strlen(req) + 1); strcpy(r, req); return r; }\nstatic const char* dirt_host_pg_exec(const char* conn, const char* sql, const char* p1, const char* p2, const char* p3) { static void* pq = NULL; if (!pq) pq = dlopen(\"libpq.so.5\", RTLD_LAZY); if (!pq) pq = dlopen(\"libpq.so\", RTLD_LAZY); if (!pq) return \"ERROR:LibPqUnavailable\"; typedef void* (*f_conn)(const char*); typedef int (*f_stat)(void*); typedef void (*f_fin)(void*); typedef void* (*f_execp)(void*, const char*, int, const void*, const char* const*, const int*, const int*, int); typedef int (*f_rstat)(void*); typedef int (*f_ntup)(void*); typedef int (*f_nfld)(void*); typedef char* (*f_val)(void*, int, int); typedef void (*f_clr)(void*); f_conn p_conn = (f_conn)dlsym(pq, \"PQconnectdb\"); f_stat p_stat = (f_stat)dlsym(pq, \"PQstatus\"); f_fin p_fin = (f_fin)dlsym(pq, \"PQfinish\"); f_execp p_execp = (f_execp)dlsym(pq, \"PQexecParams\"); f_rstat p_rstat = (f_rstat)dlsym(pq, \"PQresultStatus\"); f_ntup p_ntup = (f_ntup)dlsym(pq, \"PQntuples\"); f_nfld p_nfld = (f_nfld)dlsym(pq, \"PQnfields\"); f_val p_val = (f_val)dlsym(pq, \"PQgetvalue\"); f_clr p_clr = (f_clr)dlsym(pq, \"PQclear\"); if (!p_conn || !p_stat || !p_fin || !p_execp || !p_rstat || !p_ntup || !p_nfld || !p_val || !p_clr) return \"ERROR:LibPqSymbols\"; void* c = p_conn(conn ? conn : \"\"); if (!c || p_stat(c) != 0) { if (c) p_fin(c); return \"ERROR:PgConnectFailed\"; } const char* pv[3] = { p1, p2, p3 }; int np = (p3 && p3[0]) ? 3 : ((p2 && p2[0]) ? 2 : ((p1 && p1[0]) ? 1 : 0)); void* res = p_execp(c, sql ? sql : \"\", np, NULL, pv, NULL, NULL, 0); if (!res) { p_fin(c); return \"ERROR:PgExecFailed\"; } int st = p_rstat(res); if (st != 1 && st != 2) { p_clr(res); p_fin(c); return \"ERROR:PgQueryFailed\"; } int rows = p_ntup(res), cols = p_nfld(res); size_t cap = 4096, len = 0; char* acc = (char*)malloc(cap); acc[0] = '\\0'; for (int r=0; r<rows; r++) { if (r > 0) { if (len + 2 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } acc[len++] = '\\n'; } for (int cl=0; cl<cols; cl++) { const char* v = p_val(res, r, cl); if (!v) v = \"\"; size_t vl = strlen(v); while (len + vl + 4 >= cap) { cap *= 2; acc = (char*)realloc(acc, cap); } if (cl > 0) acc[len++] = '\\t'; memcpy(acc + len, v, vl); len += vl; } acc[len] = '\\0'; } p_clr(res); p_fin(c); if (rows == 0) { free(acc); return \"OK\"; } char* out = dirt_str_alloc(len + 1); memcpy(out, acc, len + 1); free(acc); return out; }\ntypedef struct { pthread_mutex_t mu; pthread_cond_t cv; const char* buf[64]; int head; int tail; int count; } DirtChan;\nstatic DirtChan g_dirt_chans[16];\nstatic _Atomic uint64_t g_dirt_chan_next = 0;\nstatic uint64_t dirt_host_chan_new(void) { uint64_t id = atomic_fetch_add(&g_dirt_chan_next, 1ULL); if (id >= 16) return 0; pthread_mutex_init(&g_dirt_chans[id].mu, NULL); pthread_cond_init(&g_dirt_chans[id].cv, NULL); g_dirt_chans[id].head = g_dirt_chans[id].tail = g_dirt_chans[id].count = 0; return id + 1; }\nstatic bool dirt_host_chan_send(uint64_t cid, const char* msg) { if (cid == 0 || cid > 16) return false; DirtChan* ch = &g_dirt_chans[cid - 1]; pthread_mutex_lock(&ch->mu); while (ch->count >= 64) pthread_cond_wait(&ch->cv, &ch->mu); ch->buf[ch->tail] = msg ? msg : \"\"; ch->tail = (ch->tail + 1) & 63; ch->count++; pthread_cond_signal(&ch->cv); pthread_mutex_unlock(&ch->mu); return true; }\nstatic const char* dirt_host_chan_recv(uint64_t cid) { if (cid == 0 || cid > 16) return \"\"; DirtChan* ch = &g_dirt_chans[cid - 1]; pthread_mutex_lock(&ch->mu); while (ch->count == 0) pthread_cond_wait(&ch->cv, &ch->mu); const char* m = ch->buf[ch->head]; ch->head = (ch->head + 1) & 63; ch->count--; pthread_cond_signal(&ch->cv); pthread_mutex_unlock(&ch->mu); return m; }\ntypedef struct { uint64_t cid; const char* bin; const char* a1; const char* a2; } DirtTaskArg;\nstatic void* dirt_task_worker(void* vp) { DirtTaskArg* ta = (DirtTaskArg*)vp; const char* out = dirt_host_run_bin_out(ta->bin, ta->a1, ta->a2, \"\", \"\", \"\"); dirt_host_chan_send(ta->cid, out); free(ta); return NULL; }\nstatic bool dirt_host_tasks_spawn_exec(uint64_t cid, const char* bin, const char* a1, const char* a2) { DirtTaskArg* ta = (DirtTaskArg*)malloc(sizeof(DirtTaskArg)); ta->cid = cid; ta->bin = bin; ta->a1 = a1; ta->a2 = a2; pthread_t th; if (pthread_create(&th, NULL, dirt_task_worker, ta) != 0) { free(ta); return false; } pthread_detach(th); return true; }\n\n";
-    let +p20 = "static const char* dirt_rt_dup(const char* s) { const char* v = s ? s : \"\"; size_t l = strlen(v); char* r = dirt_str_alloc(l + 1); memcpy(r, v, l + 1); return r; }\ntypedef struct { int used; char method[16]; char path[1024]; char* body; } DirtHttpReq;\nstatic DirtHttpReq g_dirt_http_reqs[1024];\nstatic uint64_t dirt_host_http_listen(uint64_t port) { int sfd = socket(AF_INET, SOCK_STREAM, 0); if (sfd < 0) return 0; int one = 1; setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons((uint16_t)port); if (bind(sfd, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(sfd, 64) != 0) { close(sfd); return 0; } return (uint64_t)sfd + 1; }\nstatic uint64_t dirt_host_http_accept(uint64_t sh) { if (sh == 0) return 0; int cfd = accept((int)(sh - 1), NULL, NULL); if (cfd < 0) return 0; if (cfd >= 1024) { close(cfd); return 0; } DirtHttpReq* r = &g_dirt_http_reqs[cfd]; free(r->body); memset(r, 0, sizeof(*r)); size_t cap = 8192, len = 0; char* buf = (char*)malloc(cap); if (!buf) abort(); buf[0] = '\\0'; char* hend = NULL; while (!hend) { if (len + 1 >= cap) { if (cap >= 65536) break; cap *= 2; buf = (char*)realloc(buf, cap); if (!buf) abort(); } ssize_t n = read(cfd, buf + len, cap - 1 - len); if (n <= 0) break; len += (size_t)n; buf[len] = '\\0'; hend = strstr(buf, \"\\r\\n\\r\\n\"); } if (!hend) { free(buf); close(cfd); return 0; } if (sscanf(buf, \"%15s %1023s\", r->method, r->path) != 2) { free(buf); close(cfd); return 0; } size_t clen = 0; const char* cl = strstr(buf, \"Content-Length:\"); if (!cl) cl = strstr(buf, \"content-length:\"); if (cl && cl < hend) clen = (size_t)strtoull(cl + 15, NULL, 10); if (clen > 1048576) clen = 1048576; size_t have = len - (size_t)(hend + 4 - buf); r->body = (char*)malloc(clen + 1); if (!r->body) abort(); size_t take = have < clen ? have : clen; if (take) memcpy(r->body, hend + 4, take); while (take < clen) { ssize_t n = read(cfd, r->body + take, clen - take); if (n <= 0) break; take += (size_t)n; } r->body[take] = '\\0'; r->used = 1; free(buf); dirt_flight_record(\"http_accept\", r->path); return (uint64_t)cfd + 1; }\nstatic const char* dirt_host_http_req_method(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].method); }\nstatic const char* dirt_host_http_req_path(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].path); }\nstatic const char* dirt_host_http_req_body(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].body); }\nstatic bool dirt_host_http_respond(uint64_t ch, uint64_t status, const char* body) { if (ch == 0 || ch > 1024) return false; int cfd = (int)(ch - 1); const char* b = body ? body : \"\"; const char* reason = status == 200 ? \"OK\" : status == 201 ? \"Created\" : status == 204 ? \"No Content\" : status == 400 ? \"Bad Request\" : status == 401 ? \"Unauthorized\" : status == 403 ? \"Forbidden\" : status == 404 ? \"Not Found\" : status == 500 ? \"Internal Server Error\" : \"Status\"; size_t bl = strlen(b); char hdr[256]; int hl = snprintf(hdr, sizeof(hdr), \"HTTP/1.1 %llu %s\\r\\nContent-Length: %zu\\r\\nConnection: close\\r\\n\\r\\n\", (unsigned long long)status, reason, bl); bool ok = send(cfd, hdr, (size_t)hl, MSG_NOSIGNAL) == (ssize_t)hl; size_t off = 0; while (ok && off < bl) { ssize_t n = send(cfd, b + off, bl - off, MSG_NOSIGNAL); if (n <= 0) { ok = false; break; } off += (size_t)n; } close(cfd); DirtHttpReq* r = &g_dirt_http_reqs[cfd]; free(r->body); memset(r, 0, sizeof(*r)); return ok; }\nstatic bool dirt_host_http_close(uint64_t sh) { if (sh == 0) return false; return close((int)(sh - 1)) == 0; }\nstatic const char* dirt_host_https_get(const char* url) { if (!url || strncmp(url, \"https://\", 8) != 0) return \"ERROR:NotHttps\"; const char* rep = dirt_flight_replay_next(\"https_get\"); if (rep) return rep; static void* ssl = NULL; if (!ssl) ssl = dlopen(\"libssl.so.3\", RTLD_LAZY); if (!ssl) ssl = dlopen(\"libssl.so\", RTLD_LAZY); if (!ssl) return \"ERROR:LibSslUnavailable\"; typedef void* (*f_meth)(void); typedef void* (*f_ctxnew)(void*); typedef int (*f_ctxvp)(void*); typedef void (*f_ctxsv)(void*, int, void*); typedef void* (*f_new)(void*); typedef int (*f_setfd)(void*, int); typedef long (*f_ctrl)(void*, int, long, void*); typedef int (*f_set1host)(void*, const char*); typedef int (*f_conn)(void*); typedef int (*f_rw)(void*, void*, int); typedef void (*f_free)(void*); f_meth p_meth = (f_meth)dlsym(ssl, \"TLS_client_method\"); f_ctxnew p_ctxnew = (f_ctxnew)dlsym(ssl, \"SSL_CTX_new\"); f_ctxvp p_vp = (f_ctxvp)dlsym(ssl, \"SSL_CTX_set_default_verify_paths\"); f_ctxsv p_sv = (f_ctxsv)dlsym(ssl, \"SSL_CTX_set_verify\"); f_new p_new = (f_new)dlsym(ssl, \"SSL_new\"); f_setfd p_setfd = (f_setfd)dlsym(ssl, \"SSL_set_fd\"); f_ctrl p_ctrl = (f_ctrl)dlsym(ssl, \"SSL_ctrl\"); f_set1host p_host = (f_set1host)dlsym(ssl, \"SSL_set1_host\"); f_conn p_conn = (f_conn)dlsym(ssl, \"SSL_connect\"); f_rw p_write = (f_rw)dlsym(ssl, \"SSL_write\"); f_rw p_read = (f_rw)dlsym(ssl, \"SSL_read\"); f_free p_free = (f_free)dlsym(ssl, \"SSL_free\"); f_free p_ctxfree = (f_free)dlsym(ssl, \"SSL_CTX_free\"); if (!p_meth || !p_ctxnew || !p_vp || !p_sv || !p_new || !p_setfd || !p_ctrl || !p_host || !p_conn || !p_write || !p_read || !p_free || !p_ctxfree) return \"ERROR:LibSslSymbols\"; const char* p = url + 8; const char* sl = strchr(p, '/'); const char* path = sl ? sl : \"/\"; size_t hlen = sl ? (size_t)(sl - p) : strlen(p); char host[256]; char port[16] = \"443\"; const char* col = memchr(p, ':', hlen); if (col) { size_t hl = (size_t)(col - p); if (hl >= sizeof(host)) hl = sizeof(host) - 1; memcpy(host, p, hl); host[hl] = '\\0'; size_t pl = hlen - hl - 1; if (pl >= sizeof(port)) pl = sizeof(port) - 1; memcpy(port, col + 1, pl); port[pl] = '\\0'; } else { if (hlen >= sizeof(host)) hlen = sizeof(host) - 1; memcpy(host, p, hlen); host[hlen] = '\\0'; } struct addrinfo hints, *res = NULL; memset(&hints, 0, sizeof(hints)); hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return \"ERROR:DnsFailed\"; int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol); if (fd < 0) { freeaddrinfo(res); return \"ERROR:SocketFailed\"; } if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); freeaddrinfo(res); return \"ERROR:ConnectFailed\"; } freeaddrinfo(res); void* ctx = p_ctxnew(p_meth()); if (!ctx) { close(fd); return \"ERROR:TlsInitFailed\"; } p_vp(ctx); p_sv(ctx, 1, NULL); void* s = p_new(ctx); if (!s) { p_ctxfree(ctx); close(fd); return \"ERROR:TlsInitFailed\"; } p_setfd(s, fd); p_ctrl(s, 55, 0, (void*)host); p_host(s, host); if (p_conn(s) != 1) { p_free(s); p_ctxfree(ctx); close(fd); return \"ERROR:TlsHandshakeFailed\"; } char req[1536]; int rl = snprintf(req, sizeof(req), \"GET %s HTTP/1.0\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n\", path, host); if (p_write(s, req, rl) != rl) { p_free(s); p_ctxfree(ctx); close(fd); return \"ERROR:TlsWriteFailed\"; } size_t cap = 8192, len = 0; char* acc = (char*)malloc(cap); if (!acc) abort(); int n = 0; while ((n = p_read(s, acc + len, (int)(cap - 1 - len))) > 0) { len += (size_t)n; if (len + 1 >= cap) { if (cap >= 4194304) break; cap *= 2; acc = (char*)realloc(acc, cap); if (!acc) abort(); } } acc[len] = '\\0'; p_free(s); p_ctxfree(ctx); close(fd); const char* body = strstr(acc, \"\\r\\n\\r\\n\"); const char* out = dirt_rt_dup(body ? body + 4 : acc); free(acc); dirt_flight_record(\"https_get\", out); return out; }\ntypedef struct { char* k; char* v; } DirtMemEnt;\nstatic DirtMemEnt g_dirt_memfs[256];\nstatic DirtMemEnt g_dirt_memkv[256];\nstatic DirtMemEnt g_dirt_memhttp[64];\nstatic uint64_t g_dirt_mem_fail_next = 0;\nstatic bool g_dirt_mem_cleanup_reg = false;\nstatic void dirt_mem_clear(DirtMemEnt* t, size_t n) { for (size_t i = 0; i < n; i++) { free(t[i].k); free(t[i].v); t[i].k = NULL; t[i].v = NULL; } }\nstatic void dirt_mem_cleanup(void) { dirt_mem_clear(g_dirt_memfs, 256); dirt_mem_clear(g_dirt_memkv, 256); dirt_mem_clear(g_dirt_memhttp, 64); }\nstatic DirtMemEnt* dirt_mem_find(DirtMemEnt* t, size_t n, const char* k, bool create) { if (!g_dirt_mem_cleanup_reg) { g_dirt_mem_cleanup_reg = true; atexit(dirt_mem_cleanup); } const char* kk = k ? k : \"\"; for (size_t i = 0; i < n; i++) { if (t[i].k && strcmp(t[i].k, kk) == 0) return &t[i]; } if (!create) return NULL; for (size_t i = 0; i < n; i++) { if (!t[i].k) { t[i].k = strdup(kk); return &t[i]; } } return NULL; }\nstatic bool dirt_mem_should_fail(void) { if (g_dirt_mem_fail_next > 0) { g_dirt_mem_fail_next--; return true; } return false; }\nstatic bool dirt_mem_put(DirtMemEnt* t, size_t n, const char* k, const char* v) { if (dirt_mem_should_fail()) return false; DirtMemEnt* e = dirt_mem_find(t, n, k, true); if (!e) return false; free(e->v); e->v = strdup(v ? v : \"\"); return true; }\nstatic const char* dirt_mem_get(DirtMemEnt* t, size_t n, const char* k) { if (dirt_mem_should_fail()) return \"\"; DirtMemEnt* e = dirt_mem_find(t, n, k, false); return (e && e->v) ? dirt_rt_dup(e->v) : \"\"; }\nstatic const char* dirt_memfs_read(const char* p) { return dirt_mem_get(g_dirt_memfs, 256, p); }\nstatic bool dirt_memfs_write(const char* p, const char* c) { return dirt_mem_put(g_dirt_memfs, 256, p, c); }\nstatic const char* dirt_memkv_get(const char* k) { return dirt_mem_get(g_dirt_memkv, 256, k); }\nstatic bool dirt_memkv_put(const char* k, const char* v) { return dirt_mem_put(g_dirt_memkv, 256, k, v); }\nstatic const char* dirt_memhttp_get(const char* url) { if (dirt_mem_should_fail()) return \"ERROR:InjectedFailure\"; DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, false); return (e && e->v) ? dirt_rt_dup(e->v) : \"ERROR:NoStub\"; }\nstatic bool dirt_memctl_stub_http(const char* url, const char* body) { DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, true); if (!e) return false; free(e->v); e->v = strdup(body ? body : \"\"); return true; }\nstatic bool dirt_memctl_fail_next(uint64_t n) { g_dirt_mem_fail_next = n; return true; }\nstatic const char* dirt_scoped_path(const char* p) { if (!p || !p[0] || p[0] == '/') return NULL; const char* s = p; while (*s) { if (s[0] == '.' && s[1] == '.' && (s[2] == '/' || s[2] == '\\0') && (s == p || s[-1] == '/')) return NULL; s++; } const char* root = getenv(\"DIRT_FS_ROOT\"); if (!root || !root[0]) root = \".\"; size_t rl = strlen(root), pl = strlen(p); char* full = dirt_str_alloc(rl + pl + 2); memcpy(full, root, rl); full[rl] = '/'; memcpy(full + rl + 1, p, pl + 1); return full; }\nstatic const char* dirt_scoped_fs_read(const char* p) { const char* full = dirt_scoped_path(p); if (!full) { fprintf(stderr, \"error: CapabilityDenied (ScopedFs.read_file %s)\\n\", p ? p : \"\"); return \"\"; } return dirt_host_fs_read(full); }\nstatic bool dirt_scoped_fs_write(const char* p, const char* c) { const char* full = dirt_scoped_path(p); if (!full) { fprintf(stderr, \"error: CapabilityDenied (ScopedFs.write_file %s)\\n\", p ? p : \"\"); return false; } return dirt_host_fs_write(full, c ? c : \"\"); }";
+    let +p20 = "static const char* dirt_rt_dup(const char* s) { const char* v = s ? s : \"\"; size_t l = strlen(v); char* r = dirt_str_alloc(l + 1); memcpy(r, v, l + 1); return r; }\ntypedef struct { int used; char method[16]; char path[1024]; char* body; } DirtHttpReq;\nstatic DirtHttpReq g_dirt_http_reqs[1024];\nstatic uint64_t dirt_host_http_listen(uint64_t port) { int sfd = socket(AF_INET, SOCK_STREAM, 0); if (sfd < 0) return 0; int one = 1; setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons((uint16_t)port); if (bind(sfd, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(sfd, 64) != 0) { close(sfd); return 0; } return (uint64_t)sfd + 1; }\nstatic uint64_t dirt_host_http_accept(uint64_t sh) { if (sh == 0) return 0; int cfd = accept((int)(sh - 1), NULL, NULL); if (cfd < 0) return 0; if (cfd >= 1024) { close(cfd); return 0; } DirtHttpReq* r = &g_dirt_http_reqs[cfd]; free(r->body); memset(r, 0, sizeof(*r)); size_t cap = 8192, len = 0; char* buf = (char*)malloc(cap); if (!buf) abort(); buf[0] = '\\0'; char* hend = NULL; while (!hend) { if (len + 1 >= cap) { if (cap >= 65536) break; cap *= 2; buf = (char*)realloc(buf, cap); if (!buf) abort(); } ssize_t n = read(cfd, buf + len, cap - 1 - len); if (n <= 0) break; len += (size_t)n; buf[len] = '\\0'; hend = strstr(buf, \"\\r\\n\\r\\n\"); } if (!hend) { free(buf); close(cfd); return 0; } if (sscanf(buf, \"%15s %1023s\", r->method, r->path) != 2) { free(buf); close(cfd); return 0; } size_t clen = 0; const char* cl = strstr(buf, \"Content-Length:\"); if (!cl) cl = strstr(buf, \"content-length:\"); if (cl && cl < hend) clen = (size_t)strtoull(cl + 15, NULL, 10); if (clen > 1048576) clen = 1048576; size_t have = len - (size_t)(hend + 4 - buf); r->body = (char*)malloc(clen + 1); if (!r->body) abort(); size_t take = have < clen ? have : clen; if (take) memcpy(r->body, hend + 4, take); while (take < clen) { ssize_t n = read(cfd, r->body + take, clen - take); if (n <= 0) break; take += (size_t)n; } r->body[take] = '\\0'; r->used = 1; free(buf); dirt_flight_record(\"http_accept\", r->path); return (uint64_t)cfd + 1; }\nstatic const char* dirt_host_http_req_method(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].method); }\nstatic const char* dirt_host_http_req_path(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].path); }\nstatic const char* dirt_host_http_req_body(uint64_t ch) { if (ch == 0 || ch > 1024 || !g_dirt_http_reqs[ch - 1].used) return \"\"; return dirt_rt_dup(g_dirt_http_reqs[ch - 1].body); }\nstatic bool dirt_host_http_respond(uint64_t ch, uint64_t status, const char* body) { if (ch == 0 || ch > 1024) return false; int cfd = (int)(ch - 1); const char* b = body ? body : \"\"; const char* reason = status == 200 ? \"OK\" : status == 201 ? \"Created\" : status == 204 ? \"No Content\" : status == 400 ? \"Bad Request\" : status == 401 ? \"Unauthorized\" : status == 403 ? \"Forbidden\" : status == 404 ? \"Not Found\" : status == 500 ? \"Internal Server Error\" : \"Status\"; size_t bl = strlen(b); char hdr[256]; int hl = snprintf(hdr, sizeof(hdr), \"HTTP/1.1 %llu %s\\r\\nContent-Length: %zu\\r\\nConnection: close\\r\\n\\r\\n\", (unsigned long long)status, reason, bl); bool ok = send(cfd, hdr, (size_t)hl, MSG_NOSIGNAL) == (ssize_t)hl; size_t off = 0; while (ok && off < bl) { ssize_t n = send(cfd, b + off, bl - off, MSG_NOSIGNAL); if (n <= 0) { ok = false; break; } off += (size_t)n; } close(cfd); DirtHttpReq* r = &g_dirt_http_reqs[cfd]; free(r->body); memset(r, 0, sizeof(*r)); return ok; }\nstatic bool dirt_host_http_close(uint64_t sh) { if (sh == 0) return false; return close((int)(sh - 1)) == 0; }\nstatic const char* dirt_host_https_get(const char* url) { if (!url || strncmp(url, \"https://\", 8) != 0) return \"ERROR:NotHttps\"; const char* rep = dirt_flight_replay_next(\"https_get\"); if (rep) return rep; static void* ssl = NULL; if (!ssl) ssl = dlopen(\"libssl.so.3\", RTLD_LAZY); if (!ssl) ssl = dlopen(\"libssl.so\", RTLD_LAZY); if (!ssl) return \"ERROR:LibSslUnavailable\"; typedef void* (*f_meth)(void); typedef void* (*f_ctxnew)(void*); typedef int (*f_ctxvp)(void*); typedef void (*f_ctxsv)(void*, int, void*); typedef void* (*f_new)(void*); typedef int (*f_setfd)(void*, int); typedef long (*f_ctrl)(void*, int, long, void*); typedef int (*f_set1host)(void*, const char*); typedef int (*f_conn)(void*); typedef int (*f_rw)(void*, void*, int); typedef void (*f_free)(void*); f_meth p_meth = (f_meth)dlsym(ssl, \"TLS_client_method\"); f_ctxnew p_ctxnew = (f_ctxnew)dlsym(ssl, \"SSL_CTX_new\"); f_ctxvp p_vp = (f_ctxvp)dlsym(ssl, \"SSL_CTX_set_default_verify_paths\"); f_ctxsv p_sv = (f_ctxsv)dlsym(ssl, \"SSL_CTX_set_verify\"); f_new p_new = (f_new)dlsym(ssl, \"SSL_new\"); f_setfd p_setfd = (f_setfd)dlsym(ssl, \"SSL_set_fd\"); f_ctrl p_ctrl = (f_ctrl)dlsym(ssl, \"SSL_ctrl\"); f_set1host p_host = (f_set1host)dlsym(ssl, \"SSL_set1_host\"); f_conn p_conn = (f_conn)dlsym(ssl, \"SSL_connect\"); f_rw p_write = (f_rw)dlsym(ssl, \"SSL_write\"); f_rw p_read = (f_rw)dlsym(ssl, \"SSL_read\"); f_free p_free = (f_free)dlsym(ssl, \"SSL_free\"); f_free p_ctxfree = (f_free)dlsym(ssl, \"SSL_CTX_free\"); if (!p_meth || !p_ctxnew || !p_vp || !p_sv || !p_new || !p_setfd || !p_ctrl || !p_host || !p_conn || !p_write || !p_read || !p_free || !p_ctxfree) return \"ERROR:LibSslSymbols\"; const char* p = url + 8; const char* sl = strchr(p, '/'); const char* path = sl ? sl : \"/\"; size_t hlen = sl ? (size_t)(sl - p) : strlen(p); char host[256]; char port[16] = \"443\"; const char* col = memchr(p, ':', hlen); if (col) { size_t hl = (size_t)(col - p); if (hl >= sizeof(host)) hl = sizeof(host) - 1; memcpy(host, p, hl); host[hl] = '\\0'; size_t pl = hlen - hl - 1; if (pl >= sizeof(port)) pl = sizeof(port) - 1; memcpy(port, col + 1, pl); port[pl] = '\\0'; } else { if (hlen >= sizeof(host)) hlen = sizeof(host) - 1; memcpy(host, p, hlen); host[hlen] = '\\0'; } struct addrinfo hints, *res = NULL; memset(&hints, 0, sizeof(hints)); hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return \"ERROR:DnsFailed\"; int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol); if (fd < 0) { freeaddrinfo(res); return \"ERROR:SocketFailed\"; } if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); freeaddrinfo(res); return \"ERROR:ConnectFailed\"; } freeaddrinfo(res); void* ctx = p_ctxnew(p_meth()); if (!ctx) { close(fd); return \"ERROR:TlsInitFailed\"; } p_vp(ctx); p_sv(ctx, 1, NULL); void* s = p_new(ctx); if (!s) { p_ctxfree(ctx); close(fd); return \"ERROR:TlsInitFailed\"; } p_setfd(s, fd); p_ctrl(s, 55, 0, (void*)host); p_host(s, host); if (p_conn(s) != 1) { p_free(s); p_ctxfree(ctx); close(fd); return \"ERROR:TlsHandshakeFailed\"; } char req[1536]; int rl = snprintf(req, sizeof(req), \"GET %s HTTP/1.0\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n\", path, host); if (p_write(s, req, rl) != rl) { p_free(s); p_ctxfree(ctx); close(fd); return \"ERROR:TlsWriteFailed\"; } size_t cap = 8192, len = 0; char* acc = (char*)malloc(cap); if (!acc) abort(); int n = 0; while ((n = p_read(s, acc + len, (int)(cap - 1 - len))) > 0) { len += (size_t)n; if (len + 1 >= cap) { if (cap >= 4194304) break; cap *= 2; acc = (char*)realloc(acc, cap); if (!acc) abort(); } } acc[len] = '\\0'; p_free(s); p_ctxfree(ctx); close(fd); const char* body = strstr(acc, \"\\r\\n\\r\\n\"); const char* out = dirt_rt_dup(body ? body + 4 : acc); free(acc); dirt_flight_record(\"https_get\", out); return out; }\ntypedef struct { char* k; char* v; } DirtMemEnt;\nstatic DirtMemEnt g_dirt_memfs[256];\nstatic DirtMemEnt g_dirt_memkv[256];\nstatic DirtMemEnt g_dirt_memhttp[64];\nstatic uint64_t g_dirt_mem_fail_next = 0;\nstatic bool g_dirt_mem_cleanup_reg = false;\nstatic void dirt_mem_clear(DirtMemEnt* t, size_t n) { for (size_t i = 0; i < n; i++) { free(t[i].k); free(t[i].v); t[i].k = NULL; t[i].v = NULL; } }\nstatic void dirt_mem_cleanup(void) { dirt_mem_clear(g_dirt_memfs, 256); dirt_mem_clear(g_dirt_memkv, 256); dirt_mem_clear(g_dirt_memhttp, 64); }\nstatic DirtMemEnt* dirt_mem_find(DirtMemEnt* t, size_t n, const char* k, bool create) { if (!g_dirt_mem_cleanup_reg) { g_dirt_mem_cleanup_reg = true; atexit(dirt_mem_cleanup); } const char* kk = k ? k : \"\"; for (size_t i = 0; i < n; i++) { if (t[i].k && strcmp(t[i].k, kk) == 0) return &t[i]; } if (!create) return NULL; for (size_t i = 0; i < n; i++) { if (!t[i].k) { t[i].k = strdup(kk); return &t[i]; } } return NULL; }\nstatic bool dirt_mem_should_fail(void) { if (g_dirt_mem_fail_next > 0) { g_dirt_mem_fail_next--; return true; } return false; }\nstatic bool dirt_mem_put(DirtMemEnt* t, size_t n, const char* k, const char* v) { if (dirt_mem_should_fail()) return false; DirtMemEnt* e = dirt_mem_find(t, n, k, true); if (!e) return false; free(e->v); e->v = strdup(v ? v : \"\"); return true; }\nstatic const char* dirt_mem_get(DirtMemEnt* t, size_t n, const char* k) { if (dirt_mem_should_fail()) return \"\"; DirtMemEnt* e = dirt_mem_find(t, n, k, false); return (e && e->v) ? dirt_rt_dup(e->v) : \"\"; }\nstatic const char* dirt_memfs_read(const char* p) { return dirt_mem_get(g_dirt_memfs, 256, p); }\nstatic bool dirt_memfs_write(const char* p, const char* c) { return dirt_mem_put(g_dirt_memfs, 256, p, c); }\nstatic const char* dirt_memkv_get(const char* k) { return dirt_mem_get(g_dirt_memkv, 256, k); }\nstatic bool dirt_memkv_put(const char* k, const char* v) { return dirt_mem_put(g_dirt_memkv, 256, k, v); }\nstatic const char* dirt_memhttp_get(const char* url) { if (dirt_mem_should_fail()) return \"ERROR:InjectedFailure\"; DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, false); return (e && e->v) ? dirt_rt_dup(e->v) : \"ERROR:NoStub\"; }\nstatic bool dirt_memctl_stub_http(const char* url, const char* body) { DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, true); if (!e) return false; free(e->v); e->v = strdup(body ? body : \"\"); return true; }\nstatic bool dirt_memctl_fail_next(uint64_t n) { g_dirt_mem_fail_next = n; return true; }\nstatic const char* dirt_scoped_path(const char* p) { if (!p || !p[0] || p[0] == '/') return NULL; const char* s = p; while (*s) { if (s[0] == '.' && s[1] == '.' && (s[2] == '/' || s[2] == '\\0') && (s == p || s[-1] == '/')) return NULL; s++; } const char* root = getenv(\"DIRT_FS_ROOT\"); if (!root || !root[0]) root = \".\"; size_t rl = strlen(root), pl = strlen(p); char* full = dirt_str_alloc(rl + pl + 2); memcpy(full, root, rl); full[rl] = '/'; memcpy(full + rl + 1, p, pl + 1); return full; }\nstatic const char* dirt_scoped_fs_read(const char* p) { const char* full = dirt_scoped_path(p); if (!full) { fprintf(stderr, \"error: CapabilityDenied (ScopedFs.read_file %s)\\n\", p ? p : \"\"); return \"\"; } return dirt_host_fs_read(full); }\nstatic bool dirt_scoped_fs_write(const char* p, const char* c) { const char* ro = getenv(\"DIRT_FS_READONLY\"); if (ro && ro[0] == '1') { fprintf(stderr, \"error: CapabilityDenied (ReadOnly ScopedFs.write_file %s)\\n\", p ? p : \"\"); return false; } const char* full = dirt_scoped_path(p); if (!full) { fprintf(stderr, \"error: CapabilityDenied (ScopedFs.write_file %s)\\n\", p ? p : \"\"); return false; } return dirt_host_fs_write(full, c ? c : \"\"); }";
     let +p21 = "\n#include <signal.h>\ntypedef uint64_t (*DirtHt)(void);\nstatic int dirt_ht_selected(const char* only, const char* name) { if (!only) return 1; size_t nl = strlen(name); const char* p = only; while ((p = strstr(p, name)) != NULL) { int lb = (p == only) || p[-1] == ','; int rb = p[nl] == ',' || p[nl] == '\\0'; if (lb && rb) return 1; p += nl; } return 0; }\nstatic uint64_t dirt_ht_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L); }\nstatic bool dirt_host_sleep_ms(uint64_t ms) { struct timespec ts; ts.tv_sec = (time_t)(ms / 1000ULL); ts.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL); nanosleep(&ts, NULL); return true; }\ntypedef struct { int (*fn)(void); int rc; } DirtBigStackArg;\nstatic void* dirt_big_stack_tramp(void* p) { DirtBigStackArg* a = (DirtBigStackArg*)p; a->rc = a->fn(); return NULL; }\nstatic int dirt_run_big_stack(int (*fn)(void)) { size_t mb = 1024; const char* e = getenv(\"DIRT_STACK_MB\"); if (e && e[0]) mb = (size_t)strtoull(e, NULL, 10); if (mb < 8) mb = 8; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, mb * 1024 * 1024); DirtBigStackArg a = { fn, 0 }; pthread_t th; if (pthread_create(&th, &at, dirt_big_stack_tramp, &a) != 0) { pthread_attr_destroy(&at); return fn(); } pthread_join(th, NULL); pthread_attr_destroy(&at); return a.rc; }\nstatic uint64_t dirt_ht_run(DirtHt* fns, const char** names, int k) { long jobs = sysconf(_SC_NPROCESSORS_ONLN); const char* ej = getenv(\"DIRT_TEST_JOBS\"); if (ej && ej[0]) jobs = atol(ej); if (jobs < 1) jobs = 1; uint64_t tmo = 300000ULL; const char* et = getenv(\"DIRT_TEST_TIMEOUT\"); if (et && et[0]) tmo = (uint64_t)strtoull(et, NULL, 10) * 1000ULL; if (!getenv(\"DIRT_BRANCH_BIN\")) { char self[4096]; ssize_t sl = readlink(\"/proc/self/exe\", self, sizeof(self) - 1); if (sl > 0) { self[sl] = '\\0'; setenv(\"DIRT_BRANCH_BIN\", self, 1); } } pid_t* pids = (pid_t*)calloc((size_t)k + 1, sizeof(pid_t)); int* st = (int*)calloc((size_t)k + 1, sizeof(int)); int* done = (int*)calloc((size_t)k + 1, sizeof(int)); uint64_t* t0 = (uint64_t*)calloc((size_t)k + 1, sizeof(uint64_t)); char** logs = (char**)calloc((size_t)k + 1, sizeof(char*)); if (!pids || !st || !done || !t0 || !logs) abort(); char* covout = NULL; char* only = NULL; if (g_dirt_ht_spec && strchr(g_dirt_ht_spec, '|')) { char* sp = strdup(g_dirt_ht_spec); char* bar = strchr(sp, '|'); *bar = '\\0'; covout = sp; only = bar + 1; } int next = 0, running = 0; fflush(stdout); fflush(stderr); while (next < k || running > 0) { if (next < k && running < jobs && only && !dirt_ht_selected(only, names[next])) { st[next] = 3; done[next] = 1; next++; continue; } if (next < k && running < jobs) { char path[128]; char cdir[128]; snprintf(cdir, sizeof(cdir), \"/tmp/dirt_cov_%ld_%d\", (long)getpid(), next); snprintf(path, sizeof(path), \"/tmp/dirt_ht_%ld_%d.log\", (long)getpid(), next); logs[next] = strdup(path); t0[next] = dirt_ht_now_ms(); pid_t pid = fork(); if (pid == 0) { setpgid(0, 0); int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600); if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); } if (covout) { mkdir(cdir, 0700); setenv(\"DIRT_COV_DIR\", cdir, 1); g_dirt_cov_on = 1; g_dirt_cov_gen++; g_dirt_cov_n = 0; } uint64_t r = fns[next](); dirt_cov_dump(); fflush(stdout); fflush(stderr); _exit(r == 0 ? 0 : 1); } if (pid < 0) { st[next] = 1; done[next] = 1; next++; continue; } setpgid(pid, pid); pids[next] = pid; next++; running++; } else { int s = 0; pid_t w = waitpid(-1, &s, WNOHANG); if (w < 0) break; if (w == 0) { uint64_t now = dirt_ht_now_ms(); for (int i = 0; i < next; i++) { if (!done[i] && pids[i] > 0 && st[i] != 2 && now - t0[i] > tmo) { kill(-pids[i], SIGKILL); st[i] = 2; } } struct timespec nap = { 0, 5000000L }; nanosleep(&nap, NULL); continue; } running--; for (int i = 0; i < k; i++) { if (pids[i] == w && !done[i]) { if (st[i] != 2) st[i] = (WIFEXITED(s) && WEXITSTATUS(s) == 0) ? 0 : 1; done[i] = 1; kill(-pids[i], SIGKILL); break; } } } } uint64_t fails = 0; int nsel = 0; FILE* cvf = covout ? fopen(covout, \"w\") : NULL; for (int i = 0; i < k; i++) { if (st[i] == 3) continue; nsel++; if (cvf) { char cdir2[128]; snprintf(cdir2, sizeof(cdir2), \"/tmp/dirt_cov_%ld_%d\", (long)getpid(), i); FILE* o = st[i] == 0 ? cvf : NULL; if (o) fprintf(o, \"%s\\t\", names[i]); dirt_cov_collect(o, cdir2); if (o) fprintf(o, \"\\n\"); } if (logs[i]) { FILE* f = fopen(logs[i], \"rb\"); if (f && st[i] == 0 && !getenv(\"DIRT_TEST_VERBOSE\")) { fclose(f); f = NULL; unlink(logs[i]); } if (f) { char buf[4096]; size_t n = 0; while ((n = fread(buf, 1, sizeof(buf), f)) > 0) fwrite(buf, 1, n, stdout); fclose(f); unlink(logs[i]); } free(logs[i]); } if (st[i] == 2) printf(\"host_test_timeout: %s (killed after %llus; DIRT_TEST_TIMEOUT)\\n\", names[i], (unsigned long long)(tmo / 1000ULL)); else printf(\"%s: %s\\n\", st[i] == 0 ? \"host_test_pass\" : \"host_test_fail\", names[i]); if (st[i]) fails++; } if (cvf) fclose(cvf); printf(\"host_tests: %d/%d passed\\n\", nsel - (int)fails, nsel); free(pids); free(st); free(done); free(t0); free(logs); fflush(stdout); return fails; }";
     let +p22 = "\n#include <dirent.h>\n#include <sys/stat.h>\nstatic int g_dirt_cov_on = 0;\nstatic unsigned g_dirt_cov_gen = 1;\nstatic const char** g_dirt_cov_names = NULL;\nstatic size_t g_dirt_cov_n = 0, g_dirt_cov_cap = 0;\nstatic const char* g_dirt_ht_spec = NULL;\nstatic void dirt_cov_mark(const char* n) { if (g_dirt_cov_n >= g_dirt_cov_cap) { g_dirt_cov_cap = g_dirt_cov_cap ? g_dirt_cov_cap * 2 : 256; g_dirt_cov_names = (const char**)realloc((void*)g_dirt_cov_names, g_dirt_cov_cap * sizeof(const char*)); if (!g_dirt_cov_names) abort(); } g_dirt_cov_names[g_dirt_cov_n++] = n; }\nstatic void dirt_cov_dump(void) { if (!g_dirt_cov_on) return; const char* d = getenv(\"DIRT_COV_DIR\"); if (!d || !d[0]) return; char p[600]; snprintf(p, sizeof(p), \"%s/%ld.cov\", d, (long)getpid()); FILE* f = fopen(p, \"w\"); if (!f) return; for (size_t i = 0; i < g_dirt_cov_n; i++) fprintf(f, \"%s\\n\", g_dirt_cov_names[i]); fclose(f); }\nstatic void dirt_cov_init(void) { const char* d = getenv(\"DIRT_COV_DIR\"); if (d && d[0]) { g_dirt_cov_on = 1; atexit(dirt_cov_dump); } }\nstatic void dirt_cov_collect(FILE* out, const char* dir) { DIR* dh = opendir(dir); if (!dh) return; struct dirent* de; while ((de = readdir(dh)) != NULL) { if (de->d_name[0] == '.') continue; char p[700]; snprintf(p, sizeof(p), \"%s/%s\", dir, de->d_name); FILE* f = fopen(p, \"r\"); if (f) { char line[512]; while (fgets(line, sizeof(line), f)) { size_t l = strlen(line); while (l > 0 && (line[l - 1] == '\\n' || line[l - 1] == '\\r')) line[--l] = '\\0'; if (l && out) fprintf(out, \"%s,\", line); } fclose(f); } unlink(p); } closedir(dh); rmdir(dir); }";
     let +pa = rt_async();
@@ -3887,7 +3887,8 @@ fn emit_c_runtime() -> String {
     let +pcol = rt_collections();
     let +pns = rt_net_sync();
     let +pch = rt_crash_handler();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${phc}${pa}${pp}${po}${ps}${pcr}${pq}${par}${pcol}${pns}${pch}${p22}${p21}"
+    let +pevd = rt_eval_dbg();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${phc}${pa}${pp}${po}${ps}${pcr}${pq}${par}${pcol}${pns}${pch}${pevd}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -5300,37 +5301,7 @@ fn db_find(+db: String, +branch: String, +flag: String, +val: String) -> U64 nee
 }
 
 fn db_eval(+db: String, +branch: String, +expr_str: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = eval_slice_src(db, branch, expr_str);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +wrap = f"${src}\nfn main() -> String { (${expr_str}).to_str() }\n";
-        let +out_bin = "/tmp/dirt_eval_".concat(content_hash(wrap));
-        if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
-            eval_run_bin(out_bin)
-        } else {
-            let +cr = compile_dirt_source(wrap);
-            if cr.err != "" {
-                let +wrap_s = f"${src}\nfn main() -> String { ${expr_str} }\n";
-                let +cr2 = compile_dirt_source(wrap_s);
-                if cr2.err != "" {
-                    let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
-                    5
-                } else if Fs.write_file(out_bin.concat(".c"), cr2.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
-                    eval_run_bin(out_bin)
-                } else {
-                    let _e = Io.println("error: CompileError");
-                    4
-                }
-            } else if Fs.write_file(out_bin.concat(".c"), cr.c_code) && Process.compile_c_fast(out_bin.concat(".c"), out_bin) == 0 {
-                eval_run_bin(out_bin)
-            } else {
-                let _e = Io.println("error: CompileError");
-                4
-            }
-        }
-    }
+    db_eval_opts(db, branch, expr_str, "", true, false, false)
 }
 
 fn bundle_emit_loop(rem: U64, +db: String, +branch: String, +names_rows: String, idx: U64, +acc: String) -> String needs { Sqlite } {
@@ -6887,7 +6858,7 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 db_find(av.get_str(2), av.get_str(3), fl, vl)
             }
         } else if cmd == "eval" {
-            if argc < 5 { let _p = Io.println("usage: dirt eval <db> <branch> <expr>"); 1 } else { db_eval(av.get_str(2), av.get_str(3), av.get_str(4)) }
+            db_eval_cli(av)
         } else if cmd == "bench" {
             if argc < 5 {
                 let _p = Io.println("usage: dirt bench [db] [branch] <fn_name> [--iters N]");
@@ -10030,6 +10001,44 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         let +fbody = emit_struct_to_json_fields_loop(flds.len().wrap_add(1), flds, 0, sv, bv, StrBuf::new());
                         let +jst = f"${lhs_stmts}${ar.stmts}  ${c_type_of(lhs_ty)} ${sv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"{\");\n${fbody}  dirt_strbuf_push(${bv}, \"}\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", jst, "")
+                    } else if mname == "to_dbg" {
+                        if syms.struct_fields.contains(f"$fields:${lhs_ty}") {
+                            let +fl_csv = syms.struct_fields.get_str(f"$fields:${lhs_ty}");
+                            let +flds = fl_csv.split(",");
+                            let +sv = f"_ds${ar.counter}";
+                            let +bv = f"_db${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +fbody = emit_struct_to_json_fields_loop(flds.len().wrap_add(1), flds, 0, sv, bv, StrBuf::new());
+                            let +jst = f"${lhs_stmts}${ar.stmts}  ${c_type_of(lhs_ty)} ${sv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"{\");\n${fbody}  dirt_strbuf_push(${bv}, \"}\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", jst, "")
+                        } else if lhs_ty.starts_with("Tuple<") {
+                            let +t0 = tup_first(lhs_ty);
+                            let +t1 = tup_second(lhs_ty);
+                            let +tv = f"_dt${ar.counter}";
+                            let +bv = f"_db${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +e0 = emit_val_to_dbg_expr(f"${tv}._0", t0, true);
+                            let +e1 = emit_val_to_dbg_expr(f"${tv}._1", t1, true);
+                            let +tst = f"${st}  ${c_type_of(lhs_ty)} ${tv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"(\");\n  dirt_strbuf_push(${bv}, ${e0});\n  dirt_strbuf_push(${bv}, \", \");\n  dirt_strbuf_push(${bv}, ${e1});\n  dirt_strbuf_push(${bv}, \")\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", tst, "")
+                        } else if lhs_ty.starts_with("Option<") {
+                            let +it = opt_inner(lhs_ty);
+                            let +ov = f"_do${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +ie = emit_val_to_dbg_expr(f"${ov}.val", it, true);
+                            let +ost = f"${st}  ${c_type_of(lhs_ty)} ${ov} = ${lhs_expr};\n  const char* ${rv} = ${ov}.is_some ? dirt_str_concat(\"Some(\", dirt_str_concat(${ie}, \")\")) : \"None\";\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", ost, "")
+                        } else if lhs_ty.starts_with("Result<") {
+                            let +ok_t = res_ok_ty(lhs_ty);
+                            let +rv_s = f"_drs${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +oke = emit_val_to_dbg_expr(f"${rv_s}.data.ok", ok_t, true);
+                            let +rst = f"${st}  ${c_type_of(lhs_ty)} ${rv_s} = ${lhs_expr};\n  const char* ${rv} = ${rv_s}.is_ok ? dirt_str_concat(\"Ok(\", dirt_str_concat(${oke}, \")\")) : \"Err(...)\";\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", rst, "")
+                        } else {
+                            let +call = emit_val_to_dbg_expr(lhs_expr, lhs_ty, false);
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
                     } else if mname == "to_str" {
                         let +call = if lhs_ty == "String" {
                             lhs_expr
@@ -17107,6 +17116,216 @@ fn c_split_fns_chunks_loop(
     }
 }
 
+fn rt_eval_dbg() -> String {
+    let +d1 = "\n";
+    let +d2 = "static const char* dirt_bool_to_str(bool b) { return b ? \"true\" : \"false\"; }\n";
+    let +d3 = "static const char* dirt_arr_str_to_dbg(DirtArray* a) { DirtStrBuf* b = dirt_strbuf_new(); dirt_strbuf_push(b, \"[\"); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_strbuf_push(b, \", \"); const char* s = (const char*)(uintptr_t)a->data[i]; dirt_strbuf_push(b, \"\\\"\"); dirt_strbuf_push(b, dirt_str_json_escape(s ? s : \"\")); dirt_strbuf_push(b, \"\\\"\"); } } dirt_strbuf_push(b, \"]\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    let +d4 = "static const char* dirt_arr_u64_to_dbg(DirtArray* a) { DirtStrBuf* b = dirt_strbuf_new(); dirt_strbuf_push(b, \"[\"); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_strbuf_push(b, \", \"); dirt_strbuf_push(b, dirt_u64_to_str(a->data[i])); } } dirt_strbuf_push(b, \"]\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    let +d5 = "static const char* dirt_arr_i64_to_dbg(DirtArray* a) { DirtStrBuf* b = dirt_strbuf_new(); dirt_strbuf_push(b, \"[\"); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_strbuf_push(b, \", \"); dirt_strbuf_push(b, dirt_i64_to_str((int64_t)a->data[i])); } } dirt_strbuf_push(b, \"]\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    let +d6 = "static const char* dirt_arr_bool_to_dbg(DirtArray* a) { DirtStrBuf* b = dirt_strbuf_new(); dirt_strbuf_push(b, \"[\"); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_strbuf_push(b, \", \"); dirt_strbuf_push(b, dirt_bool_to_str(a->data[i] != 0)); } } dirt_strbuf_push(b, \"]\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    let +d7 = "static const char* dirt_map_to_dbg(DirtMap* m) { DirtStrBuf* b = dirt_strbuf_new(); dirt_strbuf_push(b, \"{\"); if (m && m->entries) { bool first = true; for (uint64_t i = 0; i < m->cap; i++) { const char* k = m->entries[i].key; if (k && k != (const char*)(uintptr_t)1) { if (!first) dirt_strbuf_push(b, \", \"); first = false; dirt_strbuf_push(b, \"\\\"\"); dirt_strbuf_push(b, dirt_str_json_escape(k)); dirt_strbuf_push(b, \"\\\": \\\"\"); const char* v = (const char*)(uintptr_t)m->entries[i].val; dirt_strbuf_push(b, dirt_str_json_escape(v ? v : \"\")); dirt_strbuf_push(b, \"\\\"\"); } } } dirt_strbuf_push(b, \"}\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    let +d8 = "static const char* dirt_bytes_to_dbg(DirtBytes* bs) { DirtStrBuf* b = dirt_strbuf_new(); uint64_t n = bs ? bs->len : 0; dirt_strbuf_push(b, \"Bytes(len=\"); dirt_strbuf_push(b, dirt_u64_to_str(n)); dirt_strbuf_push(b, \", hex=\"); uint64_t show = n < 32 ? n : 32; static const char hx[] = \"0123456789abcdef\"; char pair[3]; pair[2] = '\\0'; for (uint64_t i = 0; i < show; i++) { uint8_t v = bs->data[i]; pair[0] = hx[(v >> 4) & 0xF]; pair[1] = hx[v & 0xF]; dirt_strbuf_push(b, pair); } if (n > 32) dirt_strbuf_push(b, \"...\"); dirt_strbuf_push(b, \")\"); const char* r = dirt_strbuf_finish(b); dirt_rc_release(b); return r; }\n";
+    f"${d1}${d2}${d3}${d4}${d5}${d6}${d7}${d8}"
+}
+
+fn emit_val_to_dbg_expr(+vexpr: String, +vty: String, quote_str: Bool) -> String {
+    if vty == "String" {
+        if quote_str {
+            f"dirt_str_concat(\"\\\"\", dirt_str_concat(dirt_str_json_escape(${vexpr}), \"\\\"\"))"
+        } else {
+            vexpr
+        }
+    } else if vty == "Bool" {
+        f"dirt_bool_to_str(${vexpr})"
+    } else if vty == "F64" {
+        f"dirt_f64_to_str(${vexpr})"
+    } else if vty == "I64" || vty == "I32" || vty == "I16" || vty == "I8" {
+        f"dirt_i64_to_str((int64_t)(${vexpr}))"
+    } else if vty == "Array<String>" {
+        f"dirt_arr_str_to_dbg(${vexpr})"
+    } else if vty == "Array<I64>" || vty == "Array<I32>" || vty == "Array<I16>" || vty == "Array<I8>" {
+        f"dirt_arr_i64_to_dbg(${vexpr})"
+    } else if vty == "Array<Bool>" {
+        f"dirt_arr_bool_to_dbg(${vexpr})"
+    } else if vty == "Array" || vty.starts_with("Array<") {
+        f"dirt_arr_u64_to_dbg(${vexpr})"
+    } else if vty == "Map" || vty.starts_with("Map<") {
+        f"dirt_map_to_dbg(${vexpr})"
+    } else if vty == "Bytes" {
+        f"dirt_bytes_to_dbg(${vexpr})"
+    } else {
+        f"dirt_u64_to_str((uint64_t)(${vexpr}))"
+    }
+}
+
+fn eval_compile_fast(+c_code: String, +out_path: String) -> U64 needs { Fs, Process } {
+    if c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
+        if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+    } else {
+        let +secs = c_code.split("\n#define DIRT_SEC_");
+        if secs.len() < 5 {
+            if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+        } else {
+            let +rt_part = secs.get_str(0);
+            let +tail = f"#define DIRT_SEC_${secs.get_str(1)}\n#define DIRT_SEC_${secs.get_str(2)}\n#define DIRT_SEC_${secs.get_str(3)}\n#define DIRT_SEC_${secs.get_str(4)}\n";
+            let +cache_dir = "/var/tmp/dirt_obj_cache";
+            let +rth = content_hash(f"eval-rt-v1\n${rt_part}");
+            let +pch_path = f"${cache_dir}/eval_rt_${rth}.pch";
+            let +obj_path = f"${cache_dir}/eval_rt_${rth}.o";
+            let +rt_ready = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", obj_path, "", "", "").starts_with("0\n") {
+                true
+            } else {
+                let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
+                let +hdr_path = f"${cache_dir}/eval_rt_${rth}.h";
+                let +rtc_path = f"${cache_dir}/eval_rt_${rth}.c";
+                let +rt_ls = rt_part.split("\n");
+                let +rt_res = c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
+                let (h1, c1) = rt_res;
+                let _w1 = Fs.write_file(hdr_path, h1);
+                let _w2 = Fs.write_file(rtc_path, c1);
+                let +bcmd = f"clang -O0 -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}' && clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -c '${rtc_path}' -o '${obj_path}.tmp.$$' && mv -f '${obj_path}.tmp.$$' '${obj_path}'";
+                Process.run_bin_out("sh", "-c", bcmd, "", "", "").starts_with("0\n")
+            };
+            if rt_ready == false {
+                if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+            } else {
+                let +ec = out_path.concat(".c");
+                if Fs.write_file(ec, tail) == false {
+                    1
+                } else {
+                    let +ccmd = f"(clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -fuse-ld=lld -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
+                    if Process.run_bin_out("sh", "-c", ccmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+                }
+            }
+        }
+    }
+}
+
+fn eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool) -> U64 needs { Process, Io } {
+    let +res = if fs_root == "" {
+        Process.run_bin_out(out_bin, "", "", "", "", "")
+    } else {
+        let +ro_v = if fs_ro { "1" } else { "0" };
+        Process.run_bin_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
+    };
+    let +nl = find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +rc_s = if nl < res.len() { res.slice(0, nl) } else { "1" };
+    let +body0 = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let +body = if body0.len() > 0 && body0.byte_at(body0.len().sat_sub(1)) == 10 { body0.slice(0, body0.len().sat_sub(1)) } else { body0 };
+    let _p = Io.println(body);
+    if rc_s == "0" { 0 } else { 1 }
+}
+
+fn db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = eval_slice_src(db, branch, expr_str);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +b0 = f"({ ${expr_str} }).to_dbg()";
+
+        let +b1 = if fs_root != "" { f"provide { ScopedFs } { ${b0} }" } else { b0 };
+        let +b2 = if allow_sql { f"provide { RealSqlite } { ${b1} }" } else { b1 };
+        let +b3 = if allow_env { f"provide { RealEnv } { ${b2} }" } else { b2 };
+        let +b4 = if src.contains("layer RealIo") { f"provide { RealIo } { ${b3} }" } else { b3 };
+        let +wrap = f"${src}\nfn main() -> String { ${b4} }\n";
+        let +out_bin = "/tmp/dirt_eval_".concat(content_hash(wrap));
+        if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+            eval_run_bin_caps(out_bin, fs_root, fs_ro)
+        } else {
+            let +cr = compile_dirt_source(wrap);
+            if cr.err != "" {
+                let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+                5
+            } else if eval_compile_fast(cr.c_code, out_bin) == 0 {
+                eval_run_bin_caps(out_bin, fs_root, fs_ro)
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+
+fn db_eval_repl_loop(rem: U64, +db: String, +branch: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else {
+            let +tr = line.trim();
+            if tr == "" || tr.starts_with("//") {
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr == ":q" || tr == ":quit" {
+                0
+            } else if tr.starts_with(":branch ") {
+                let +nb = tr.slice(8, tr.len()).trim();
+                let _p = Io.println(f"branch: ${nb}");
+                db_eval_repl_loop(rem.sat_sub(1), db, nb, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr.starts_with(":deps ") {
+                let +ex = tr.slice(6, tr.len()).trim();
+                let +ts = lex_source(ex);
+                let +seeds = eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+                let _p = Io.println(f"seeds: ${seeds}");
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else {
+                let _rc = db_eval_opts(db, branch, tr, fs_root, fs_ro, allow_sql, allow_env);
+                db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            }
+        }
+    }
+}
+
+fn db_eval_cli_loop(rem: U64, +av: Array<String>, idx: U64, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool, repl: Bool, +expr: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        let +db = av.get_str(2);
+        let +branch = av.get_str(3);
+        if repl {
+            db_eval_repl_loop(10000, db, branch, fs_root, fs_ro, allow_sql, allow_env)
+        } else if expr == "" {
+            let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+            1
+        } else {
+            db_eval_opts(db, branch, expr, fs_root, fs_ro, allow_sql, allow_env)
+        }
+    } else {
+        let +a = av.get_str(idx);
+        if a == "--allow-read" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", true, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-read=") {
+            let +dir = a.slice(13, a.len());
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, true, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-write" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", false, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-write=") {
+            let +dir = a.slice(14, a.len());
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, false, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-sqlite" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, true, allow_env, repl, expr)
+        } else if a == "--allow-env" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, true, repl, expr)
+        } else if a == "--repl" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, true, expr)
+        } else if a == "-e" {
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, expr)
+        } else {
+            let +ne = if expr == "" { a } else { f"${expr} ${a}" };
+            db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, ne)
+        }
+    }
+}
+
+fn db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if av.len() < 5 {
+        let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+        1
+    } else {
+        db_eval_cli_loop(av.len().wrap_add(1), av, 4, "", true, false, false, false, "")
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -19049,6 +19268,45 @@ host_test selftest_incr_c_split_lld() {
             .wrap_add(assert(r_run.starts_with("42\n"), "split binary runs and returns 42"))
             .wrap_add(assert(bk != "", "bucket key non-empty"))
             .wrap_add(assert(ext.contains("extern size_t a;") && ext.contains("extern size_t b;"), "multi-var extern decl"))
+    } } } }
+}
+
+host_test selftest_fast_eval_probe() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_eval_probe.db";
+        let +sf = "/tmp/dt_eval_probe.dirt";
+        let +rdir = "/tmp/dt_eval_probe_dir";
+        let _rm = Process.run_bin_out("rm", "-rf", db, rdir, "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", rdir, "", "", "");
+        let _wf = Fs.write_file(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
+        let _i = db_init(db);
+        let +prog = "struct Point { x: U64, label: String }\nfn make_pt(v: U64) -> Point { Point { x: v, label: \"ok\" } }\nfn neg_val(z: I64) -> I64 { z.wrap_sub(7) }\nfn mk_pair() -> (U64, String) { (9, \"hi\") }\nfn mk_opt(f: Bool) -> Option<U64> { if f { Option::Some(42) } else { Option::None } }\n";
+        let _w = Fs.write_file(sf, prog);
+        let _t = db_tee_batch(db, "dev", sf, "init");
+        let +r_u64 = db_eval_opts(db, "dev", "20.wrap_add(22)", "", true, false, false);
+        let +r_bool = db_eval_opts(db, "dev", "true", "", true, false, false);
+        let +r_neg = db_eval_opts(db, "dev", "neg_val(0)", "", true, false, false);
+        let +r_arr = db_eval_opts(db, "dev", "Array::new().push(\"a\").push(\"b\")", "", true, false, false);
+        let +r_pt = db_eval_opts(db, "dev", "make_pt(5)", "", true, false, false);
+        let +r_tup = db_eval_opts(db, "dev", "mk_pair()", "", true, false, false);
+        let +r_opt = db_eval_opts(db, "dev", "mk_opt(true)", "", true, false, false);
+        let +r_let = db_eval_opts(db, "dev", "let +a = 10; a.wrap_mul(3)", "", true, false, false);
+        let +r_ro = db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\").split(\"\\n\").len()", rdir, true, false, false);
+        let +r_wr_ro = db_eval_opts(db, "dev", "Fs.write_file(\"nope.txt\", \"x\")", rdir, true, false, false);
+        let +r_nocap = db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\")", "", true, false, false);
+        let +nope_exists = Process.run_bin_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
+        assert_eq(r_u64, 0, "eval u64")
+            .wrap_add(assert_eq(r_bool, 0, "eval bool"))
+            .wrap_add(assert_eq(r_neg, 0, "eval neg i64"))
+            .wrap_add(assert_eq(r_arr, 0, "eval array"))
+            .wrap_add(assert_eq(r_pt, 0, "eval struct"))
+            .wrap_add(assert_eq(r_tup, 0, "eval tuple"))
+            .wrap_add(assert_eq(r_opt, 0, "eval option"))
+            .wrap_add(assert_eq(r_let, 0, "eval multi-stmt let"))
+            .wrap_add(assert_eq(r_ro, 0, "eval --allow-read"))
+            .wrap_add(assert_eq(r_wr_ro, 0, "eval write under read-only returns false"))
+            .wrap_add(assert(nope_exists == false, "read-only blocked file creation"))
+            .wrap_add(assert(r_nocap != 0, "without --allow-read Fs fails"))
     } } } }
 }
 
