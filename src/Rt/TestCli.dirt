@@ -1,0 +1,29 @@
+host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "./bin/dirt" };
+        if dirt.contains("dirt_test_slice_") {
+            assert(false, f"refusing to self-exec slice binary: ${dirt}")
+        } else {
+            let +db = "/tmp/dt_sql_obe_lines.db";
+            let _rm0 = Core.Fs.rm_quiet(db);
+            let _init = Db.Store.db_init(db);
+            let +q120 = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n < 120) SELECT 'Rt.Async.ext__handler_item_' || n, 'Rt.Test.helper_symbol_' || n FROM c";
+            let +obe_many = Core.Proc.run_out(dirt, "sql", db, q120, "", "");
+            let +q_pg = q120.concat(" LIMIT 40 OFFSET 0");
+            let +pg_out = Core.Proc.run_out(dirt, "sql", db, q_pg, "", "");
+            let +q_one = "SELECT replace(hex(zeroblob(3000)), '00', 'a b ')";
+            let +obe_one = Core.Proc.run_out(dirt, "sql", db, q_one, "", "");
+            let +q_small = "SELECT 'row1' UNION ALL SELECT 'row2'";
+            let +small_out = Core.Proc.run_out(dirt, "sql", db, q_small, "", "");
+            let _rm1 = Core.Fs.rm_quiet(db);
+            let +pg_lines = pg_out.slice(2, pg_out.len()).strip_suffix("\n").split("\n").len();
+            assert(obe_many.starts_with("7\n") && obe_many.contains("OutputBudgetExceeded") && obe_many.contains("verb=sql") && obe_many.contains("lines=120") && obe_many.contains("LIMIT ") && obe_many.contains("OFFSET 0") && obe_many.contains("--lines") == false, f"sql OBE reports total lines and LIMIT/OFFSET: ${obe_many}")
+                .wrap_add(assert(pg_out.starts_with("0\n") && pg_lines == 40, f"paginated sql LIMIT 40 OFFSET 0 succeeds with 40 lines (got ${pg_lines})"))
+                .wrap_add(assert(obe_one.starts_with("7\n") && obe_one.contains("OutputBudgetExceeded") && obe_one.contains("lines=1") && obe_one.contains("narrow SELECT columns"), f"single-line sql OBE reports lines=1 and column hint: ${obe_one}"))
+                .wrap_add(assert(small_out == "0\nrow1\nrow2\n", f"small sql succeeds unchanged: ${small_out}"))
+        }
+    } } } }
+}
+

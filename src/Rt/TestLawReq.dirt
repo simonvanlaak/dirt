@@ -1,0 +1,33 @@
+host_test Rt.TestLawReq.selftest_law_required_unprovable_pure() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "dirt" };
+        let +db = "/tmp/dt_lr_unprov.dirt.db";
+        let _cl = Core.Proc.run_out("rm", "-rf", db, "", "", "");
+        let _in = Core.Proc.run_out(dirt, "init", db, "", "", "");
+        let +repro = "@public\nfn Demo.ascii_to_lower(s: String) -> String {\n    let +src = s;\n    let +alpha = \"abcdefghijklmnopqrstuvwxyz\";\n    let n = src.len();\n    let +buf = for acc = StrBuf::new(); i in 0..n {\n        let b = src.byte_at(i);\n        if b >= 65 && b <= 90 {\n            let idx = b.wrap_sub(65);\n            acc.push(alpha.slice(idx, idx.wrap_add(1)))\n        } else {\n            acc.push(src.slice(i, i.wrap_add(1)))\n        }\n    };\n    buf.finish()\n}\nhost_test Demo.test_lower() {\n    if Demo.ascii_to_lower(\"AbC\") == \"abc\" { 0 } else { 1 }\n}\n";
+        let _w1 = Core.Fs.write_ok("/tmp/dt_lr_unprov_repro.dirt", repro);
+        let _t1 = Core.Proc.run_out(dirt, "tee-batch", db, "repro_br", "/tmp/dt_lr_unprov_repro.dirt", "");
+        let +f1 = Check.Types.check_out("unprovable_for_strbuf_check_ok", Core.Proc.run_out(dirt, "check", db, "repro_br", "", ""), "0\n", "check: ok");
+        let _p1 = Core.Proc.run_out(dirt, "merge", db, "repro_br", "", "");
+        let _a1 = Core.Proc.run_out(dirt, "pr", "approve", db, "1", "");
+        let +f2 = Check.Types.check_out("unprovable_for_strbuf_merge_ok", Core.Proc.run_out(dirt, "merge", db, "repro_br", "", ""), "0\n", "merged: repro_br -> main");
+        let +extra = "fn Demo.fmt_kv(k: String, v: U64) -> String { let +m = Map::new().insert(k, v.to_str()); let +xs = m.get_str(k).split(\",\"); f\"${k}=${xs.get_str(0)}\" }\nhost_test Demo.test_kv() { if Demo.fmt_kv(\"n\", 7) == \"n=7\" { 0 } else { 1 } }\n";
+        let _w2 = Core.Fs.write_ok("/tmp/dt_lr_unprov_extra.dirt", extra);
+        let _b2 = Core.Proc.run_out(dirt, "branch", "create", db, "extra_br", "");
+        let _t2 = Core.Proc.run_out(dirt, "tee-batch", db, "extra_br", "/tmp/dt_lr_unprov_extra.dirt", "");
+        let +f3 = Check.Types.check_out("unprovable_fstr_map_split_check_ok", Core.Proc.run_out(dirt, "check", db, "extra_br", "", ""), "0\n", "check: ok");
+        let +f4 = Check.Types.check_out("unprovable_fstr_map_split_merge_ok", Core.Proc.run_out(dirt, "merge", db, "extra_br", "", ""), "0\n", "merged: extra_br -> main");
+        let +uncov = "fn Demo.uncov_loop(n: U64) -> String { let +b = for acc = StrBuf::new(); i in 0..n { acc.push(\"x\") }; b.finish() }\n";
+        let _w3 = Core.Fs.write_ok("/tmp/dt_lr_unprov_uncov.dirt", uncov);
+        let _t3 = Core.Proc.run_out(dirt, "tee-batch", db, "uncov_loop_br", "/tmp/dt_lr_unprov_uncov.dirt", "");
+        let +f5 = Check.Types.check_out("uncovered_unprovable_still_blocked", Core.Proc.run_out(dirt, "merge", db, "uncov_loop_br", "", ""), "6\n", "UncoveredDef (Demo.uncov_loop)");
+        let +mixed = "fn Demo.provable_inc(x: U64) -> U64 { x.wrap_add(1) }\nfn Demo.unprov_fmt(x: U64) -> String { f\"v=${x}\" }\nhost_test Demo.test_mixed() { if Demo.provable_inc(1) == 2 && Demo.unprov_fmt(2) == \"v=2\" { 0 } else { 1 } }\n";
+        let _w4 = Core.Fs.write_ok("/tmp/dt_lr_unprov_mixed.dirt", mixed);
+        let _t4 = Core.Proc.run_out(dirt, "tee-batch", db, "mixed_br", "/tmp/dt_lr_unprov_mixed.dirt", "");
+        let +f6 = Check.Types.check_out("provable_fn_still_requires_law_when_mixed", Core.Proc.run_out(dirt, "check", db, "mixed_br", "", ""), "6\n", "LawRequired (Demo.provable_inc)");
+        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6)
+    } } } }
+}
+

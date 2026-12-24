@@ -18,6 +18,25 @@ fn Cli.Out.cap_path() -> String needs { Fs } {
     f"/tmp/dirt_cli_cap_${pid}.log"
 }
 
+fn Cli.Out.count_lines(+s: String) -> U64 {
+    let +n = s.len();
+    if n == 0 {
+        0
+    } else {
+        let +last = if s.byte_at(n.sat_sub(1)) == 10 { n.sat_sub(1) } else { n };
+        Cli.Out.count_lines_loop(last.wrap_add(1), s, 0, last, 1)
+    }
+}
+
+fn Cli.Out.count_lines_loop(rem: U64, +s: String, i: U64, n: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= n {
+        acc
+    } else {
+        let +nacc = if s.byte_at(i) == 10 { acc.wrap_add(1) } else { acc };
+        Cli.Out.count_lines_loop(rem.sat_sub(1), s, i.wrap_add(1), n, nacc)
+    }
+}
+
 fn Cli.Out.err(code: U64, +verb: String, +text: String) -> (U64, String) {
     Cli.Out.res(code, verb, text)
 }
@@ -100,9 +119,20 @@ fn Cli.Out.res(code: U64, +verb: String, +text: String) -> (U64, String) {
     if Cli.Out.fits(text) {
         (code, text)
     } else {
+        let +lines = Cli.Out.count_lines(text);
         let +t = Cli.Out.est_tokens(text);
         let +lim = Cli.Out.max_tokens();
-        (7, f"error: OutputBudgetExceeded (verb=${verb}, tokens=${t}, limit=${lim}) | hint: narrow output (e.g. --lines A..B, --ns, --limit N, or --def NAME)")
+        let +hint = if verb == "sql" {
+            if lines <= 1 {
+                "narrow SELECT columns (e.g. omit src or use substr) or filter WHERE"
+            } else {
+                let +page = Cli.Out.suggest_page(lines, t, lim);
+                f"paginate with LIMIT ${page} OFFSET 0 (or narrow WHERE / SELECT)"
+            }
+        } else {
+            "narrow output (e.g. --lines A..B, --ns, --limit N, or --def NAME)"
+        };
+        (7, f"error: OutputBudgetExceeded (verb=${verb}, lines=${lines}, tokens=${t}, limit=${lim}) | hint: ${hint}")
     }
 }
 
@@ -116,6 +146,15 @@ fn Cli.Out.res_prioritized(code: U64, +verb: String, +text: String) -> (U64, Str
         } else {
             (code, Core.Text.cap_line(sum, 2400))
         }
+    }
+}
+
+fn Cli.Out.suggest_page(lines: U64, tokens: U64, limit: U64) -> U64 {
+    if lines <= 1 || tokens <= limit {
+        lines
+    } else {
+        let +scaled = limit.wrap_mul(lines).wrap_mul(4).wrap_div(tokens.wrap_mul(5));
+        if scaled < 1 { 1 } else { scaled }
     }
 }
 
@@ -159,6 +198,26 @@ fn Cli.Out.top_lines_loop(rem: U64, +lines: Array<String>, i: U64, lim: U64, +sb
 
 law Cli.Out.budget_monotone(a: U64) -> {
     if a <= 1200 { Cli.Out.token_budget_ok(a) == true } else { Cli.Out.token_budget_ok(a) == false }
+}
+
+law Cli.Out.count_lines_empty(s: String) -> {
+    if s == "" { Cli.Out.count_lines(s) == 0 } else { true }
+}
+
+law Cli.Out.suggest_page_fit(lines: U64, tokens: U64, limit: U64) -> {
+    if lines == 1 || tokens <= limit { Cli.Out.suggest_page(lines, tokens, limit) == lines } else { true }
+}
+
+law Cli.Out.suggest_page_pos(lines: U64, tokens: U64, limit: U64) -> {
+    if lines >= 1 { Cli.Out.suggest_page(lines, tokens, limit) >= 1 } else { true }
+}
+
+law Cli.Out.suggest_page_sample(x: U64) -> {
+    Cli.Out.suggest_page(149, 2012, 1200) == 71 && Cli.Out.suggest_page(2, 10000, 1200) == 1
+}
+
+law Cli.Out.suggest_page_zero(tokens: U64, limit: U64) -> {
+    Cli.Out.suggest_page(0, tokens, limit) == 0
 }
 
 law Cli.Out.word_not_ws(b: U64) -> {
