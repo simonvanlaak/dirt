@@ -1,0 +1,109 @@
+fn Smt.Prove.goal_b(fuel: U64, steps: U64, +goal: String, +nonneg: Map<String, String>) -> (Bool, U64) {
+    if fuel == 0 || steps == 0 {
+        (false, 0)
+    } else if nonneg.contains("$contra") {
+        (true, steps.sat_sub(1))
+    } else {
+        let +s0 = steps.sat_sub(1);
+        let +tr = Smt.Native.fast_norm_expr(fuel.sat_sub(1), goal);
+        if tr == "true" {
+            (true, s0)
+        } else if tr == "false" {
+            (false, s0)
+        } else {
+            let +ps = Core.Util.sexp_args(tr);
+            if ps.len() == 2 && ps.get_str(0) == "not" {
+                (Smt.fast_prove_not(fuel.sat_sub(1), ps.get_str(1).trim(), nonneg), s0)
+            } else if ps.len() == 4 && ps.get_str(0) == "ite" {
+                let +c = ps.get_str(1).trim();
+                let (ok1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, f"(=> ${c} ${ps.get_str(2)})", nonneg);
+                if ok1 == false || s1 == 0 { (false, s1) } else {
+                    Smt.Prove.goal_b(fuel.sat_sub(1), s1, f"(=> ${Smt.Native.neg_cond(c)} ${ps.get_str(3)})", nonneg)
+                }
+            } else if ps.len() == 3 {
+                let +op = ps.get_str(0);
+                let +a = ps.get_str(1).trim();
+                let +b = ps.get_str(2).trim();
+                if op == "=" {
+                    if a == b || Smt.Native.lin_eq(a, b, nonneg) {
+                        (true, s0)
+                    } else if b == "true" {
+                        let (o1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, a, nonneg);
+                        if o1 { (true, s1) } else { (Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg), s1) }
+                    } else if a == "true" {
+                        let (o1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, b, nonneg);
+                        if o1 { (true, s1) } else { (Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg), s1) }
+                    } else if b == "false" {
+                        (Smt.fast_prove_not(fuel.sat_sub(1), a, nonneg) || Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg), s0)
+                    } else if a == "false" {
+                        (Smt.fast_prove_not(fuel.sat_sub(1), b, nonneg) || Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg), s0)
+                    } else {
+                        (Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg), s0)
+                    }
+                } else if op == "and" {
+                    let (ok1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, a, nonneg);
+                    if ok1 == false || s1 == 0 { (false, s1) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s1, b, nonneg) }
+                } else if op == "or" {
+                    if a == f"(not ${b})" || b == f"(not ${a})" {
+                        (true, s0)
+                    } else {
+                        let (ok1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, a, nonneg);
+                        if ok1 { (true, s1) } else {
+                            let (ok2, s2) = Smt.Prove.goal_b(fuel.sat_sub(1), s1, b, nonneg);
+                            if ok2 { (true, s2) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s2, f"(=> ${Smt.Native.neg_cond(a)} ${b})", nonneg) }
+                        }
+                    }
+                } else if op == "=>" {
+                    Smt.Prove.imp_b(fuel, s0, a, b, nonneg)
+                } else if op == ">=" {
+                    (Smt.fast_ge_proved(fuel.sat_sub(1), a, b, nonneg), s0)
+                } else if op == "<=" {
+                    (Smt.fast_ge_proved(fuel.sat_sub(1), b, a, nonneg), s0)
+                } else if op == ">" || op == "<" {
+                    (Smt.fast_prove_strict_cmp(fuel.sat_sub(1), op, a, b, nonneg), s0)
+                } else {
+                    (false, s0)
+                }
+            } else {
+                (false, s0)
+            }
+        }
+    }
+}
+
+fn Smt.Prove.imp_b(fuel: U64, steps: U64, +a: String, +b: String, +nonneg: Map<String, String>) -> (Bool, U64) {
+    if fuel == 0 || steps == 0 {
+        (false, 0)
+    } else {
+        let +s0 = steps.sat_sub(1);
+        let +ap = Core.Util.sexp_args(a);
+        let +bp = Core.Util.sexp_args(b);
+        if a == "false" || a == b || Smt.Native.hyp_implies(a, b) {
+            (true, s0)
+        } else if bp.len() == 3 && bp.get_str(0) == "=" && bp.get_str(2).trim() == "true" {
+            Smt.Prove.goal_b(fuel.sat_sub(1), s0, f"(=> ${a} ${bp.get_str(1)})", nonneg)
+        } else if ap.len() == 3 && ap.get_str(0) == "=" && (Lex.is_uint_str(ap.get_str(2).trim()) || Smt.Str.is_lit(ap.get_str(2).trim())) && ap.get_str(1).trim().contains(" ") == false && b.contains(ap.get_str(1).trim()) {
+            Smt.Prove.goal_b(fuel.sat_sub(1), s0, b.replace(ap.get_str(1).trim(), ap.get_str(2).trim()), Smt.fast_add_hyp(a, nonneg))
+        } else if ap.len() == 3 && ap.get_str(0) == "and" {
+            Smt.Prove.goal_b(fuel.sat_sub(1), s0, f"(=> ${ap.get_str(1)} (=> ${ap.get_str(2)} ${b}))", nonneg)
+        } else if ap.len() == 3 && ap.get_str(0) == "or" {
+            let (ok1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, f"(=> ${ap.get_str(1)} ${b})", nonneg);
+            if ok1 == false || s1 == 0 { (false, s1) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s1, f"(=> ${ap.get_str(2)} ${b})", nonneg) }
+        } else {
+            let (or_ok, s_or) = if bp.len() == 3 && bp.get_str(0) == "or" {
+                let (o1, s1) = Smt.Prove.goal_b(fuel.sat_sub(1), s0, f"(=> ${a} ${bp.get_str(1)})", nonneg);
+                if o1 { (true, s1) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s1, f"(=> ${a} ${bp.get_str(2)})", nonneg) }
+            } else {
+                (false, s0)
+            };
+            if or_ok {
+                (true, s_or)
+            } else {
+                let +neg_a = Smt.Native.neg_cond(a);
+                let (ok1, s1) = if neg_a != f"(not ${a})" { Smt.Prove.goal_b(fuel.sat_sub(1), s_or, neg_a, nonneg) } else { (false, s_or) };
+                if ok1 { (true, s1) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s1, b, Smt.fast_add_hyp(a, nonneg)) }
+            }
+        }
+    }
+}
+

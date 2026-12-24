@@ -119,65 +119,93 @@ fn Smt.Eval.eval_ctor_args(fuel: U64, +ps: Array<String>, idx: U64, +env: Map<St
     }
 }
 
-fn Smt.Eval.eval_expr(fuel: U64, +e: String, +env: Map<String, String>) -> String {
-    if fuel == 0 {
-        ""
+fn Smt.Eval.eval_ctor_args_b(fuel: U64, steps: U64, +ps: Array<String>, idx: U64, +env: Map<String, String>, +acc: String) -> (String, U64) {
+    if fuel == 0 || steps == 0 {
+        ("", 0)
+    } else if idx >= ps.len() {
+        (acc, steps)
     } else {
+        let (v, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), steps.sat_sub(1), ps.get_str(idx), env);
+        if v == "" || s1 == 0 {
+            ("", s1)
+        } else {
+            Smt.Eval.eval_ctor_args_b(fuel.sat_sub(1), s1, ps, idx.wrap_add(1), env, f"${acc} ${v}")
+        }
+    }
+}
+
+fn Smt.Eval.eval_expr(fuel: U64, +e: String, +env: Map<String, String>) -> String {
+    Smt.Eval.eval_expr_b(fuel, 8192, e, env).0
+}
+
+fn Smt.Eval.eval_expr_b(fuel: U64, steps: U64, +e: String, +env: Map<String, String>) -> (String, U64) {
+    if fuel == 0 || steps == 0 {
+        ("", 0)
+    } else {
+        let +s0 = steps.sat_sub(1);
         let +tr = e.trim();
         if tr == "true" || tr == "false" || Smt.Eval.is_int_str(tr) || Smt.Native.is_ctor_atom(tr) || Smt.Str.is_lit(tr) {
-            tr
+            (tr, s0)
         } else if env.contains(tr) {
-            env.get_str(tr)
+            (env.get_str(tr), s0)
         } else {
             let +ps = Core.Util.sexp_args(tr);
             if ps.len() >= 2 && ps.get_str(0).starts_with("mk__") {
-                let +args = Smt.Eval.eval_ctor_args(fuel.sat_sub(1), ps, 1, env, "");
-                if args == "" { "" } else { f"(${ps.get_str(0)}${args})" }
+                let (args, s1) = Smt.Eval.eval_ctor_args_b(fuel.sat_sub(1), s0, ps, 1, env, "");
+                if args == "" { ("", s1) } else { (f"(${ps.get_str(0)}${args})", s1) }
             } else if ps.len() == 2 && ps.get_str(0) == "not" {
-                let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                if v == "true" { "false" } else if v == "false" { "true" } else { "" }
+                let (v, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                if v == "true" { ("false", s1) } else if v == "false" { ("true", s1) } else { ("", s1) }
             } else if ps.len() == 2 && ps.get_str(0) == "-" {
-                let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                if v == "9223372036854775808" { "-9223372036854775808" }
-                else if Smt.Eval.is_safe_i64(v) { 0.to_i64().wrap_sub(Smt.Native.str_to_i64(v)).to_str() }
-                else { "" }
+                let (v, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                if v == "9223372036854775808" { ("-9223372036854775808", s1) }
+                else if Smt.Eval.is_safe_i64(v) { (0.to_i64().wrap_sub(Smt.Native.str_to_i64(v)).to_str(), s1) }
+                else { ("", s1) }
             } else if ps.len() == 2 {
-                let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                Smt.Eval.eval_adt_unary(ps.get_str(0), v)
+                let (v, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                (Smt.Eval.eval_adt_unary(ps.get_str(0), v), s1)
             } else if ps.len() == 4 && ps.get_str(0) == "ite" {
-                let +c = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                if c == "true" { Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(2), env) }
-                else if c == "false" { Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(3), env) }
-                else { "" }
+                let (c, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                if c == "true" { Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ps.get_str(2), env) }
+                else if c == "false" { Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ps.get_str(3), env) }
+                else { ("", s1) }
             } else if ps.len() == 3 {
                 let +op = ps.get_str(0);
                 if op == "mod" && ps.get_str(2).trim() == "18446744073709551616" {
-                    let +ip = Core.Util.sexp_args(ps.get_str(1).trim());
-                    if ip.len() == 3 && ip.get_str(0) == "+" && ip.get_str(2).trim() == "18446744073709551616" {
-                        let +iv = Smt.Eval.eval_expr(fuel.sat_sub(1), ip.get_str(1), env);
-                        if Smt.Eval.is_safe_i64(iv) { Smt.Native.str_to_i64(iv).to_u64().to_str() } else { "" }
-                    } else if ip.len() == 3 && (ip.get_str(0) == "+" || ip.get_str(0) == "*") {
-                        let +x1 = Smt.Eval.eval_expr(fuel.sat_sub(1), ip.get_str(1), env);
-                        let +x2 = Smt.Eval.eval_expr(fuel.sat_sub(1), ip.get_str(2), env);
-                        if Lex.is_uint_str(x1) && Lex.is_uint_str(x2) {
-                            let +u1 = Core.Str.str_to_u64(x1);
-                            let +u2 = Core.Str.str_to_u64(x2);
-                            if ip.get_str(0) == "+" { u1.wrap_add(u2).to_str() } else { u1.wrap_mul(u2).to_str() }
-                        } else {
-                            ""
-                        }
-                    } else {
-                        let +va = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                        if Lex.is_uint_str(va) { va } else if Smt.Eval.is_safe_i64(va) && Smt.Native.str_to_i64(va) >= 0 { va } else { "" }
-                    }
+                    Smt.Eval.eval_mod64_b(fuel, s0, ps.get_str(1), env)
                 } else {
-                    let +va = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
-                    let +vb = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(2), env);
-                    Smt.Eval.eval_binop(op, va, vb)
+                    let (va, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                    let (vb, s2) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ps.get_str(2), env);
+                    (Smt.Eval.eval_binop(op, va, vb), s2)
                 }
             } else {
-                ""
+                ("", s0)
             }
+        }
+    }
+}
+
+fn Smt.Eval.eval_mod64_b(fuel: U64, steps: U64, +arg: String, +env: Map<String, String>) -> (String, U64) {
+    if fuel == 0 || steps == 0 {
+        ("", 0)
+    } else {
+        let +ip = Core.Util.sexp_args(arg.trim());
+        if ip.len() == 3 && ip.get_str(0) == "+" && ip.get_str(2).trim() == "18446744073709551616" {
+            let (iv, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), steps.sat_sub(1), ip.get_str(1), env);
+            if Smt.Eval.is_safe_i64(iv) { (Smt.Native.str_to_i64(iv).to_u64().to_str(), s1) } else { ("", s1) }
+        } else if ip.len() == 3 && (ip.get_str(0) == "+" || ip.get_str(0) == "*") {
+            let (x1, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), steps.sat_sub(1), ip.get_str(1), env);
+            let (x2, s2) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ip.get_str(2), env);
+            if Lex.is_uint_str(x1) && Lex.is_uint_str(x2) {
+                let +u1 = Core.Str.str_to_u64(x1);
+                let +u2 = Core.Str.str_to_u64(x2);
+                (if ip.get_str(0) == "+" { u1.wrap_add(u2).to_str() } else { u1.wrap_mul(u2).to_str() }, s2)
+            } else {
+                ("", s2)
+            }
+        } else {
+            let (va, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), steps.sat_sub(1), arg, env);
+            if Lex.is_uint_str(va) { (va, s1) } else if Smt.Eval.is_safe_i64(va) && Smt.Native.str_to_i64(va) >= 0 { (va, s1) } else { ("", s1) }
         }
     }
 }

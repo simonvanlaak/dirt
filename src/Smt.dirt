@@ -244,65 +244,8 @@ fn Smt.fast_inline_one(fuel: U64, +expr: String, +fdefs: Map<String, String>) ->
 fn Smt.fast_prove_goal(fuel: U64, +goal: String, +nonneg: Map<String, String>) -> Bool {
     if fuel == 0 {
         false
-    } else if nonneg.contains("$contra") {
-        true
     } else {
-        let +tr = Smt.Native.fast_norm_expr(fuel.sat_sub(1), goal);
-        if tr == "true" {
-            true
-        } else if tr == "false" {
-            false
-        } else {
-            let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 2 && ps.get_str(0) == "not" {
-                Smt.fast_prove_not(fuel.sat_sub(1), ps.get_str(1).trim(), nonneg)
-            } else if ps.len() == 4 && ps.get_str(0) == "ite" {
-                let +c = ps.get_str(1).trim();
-                Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${c} ${ps.get_str(2)})", nonneg)
-                    && Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${Smt.Native.neg_cond(c)} ${ps.get_str(3)})", nonneg)
-            } else if ps.len() == 3 {
-                let +op = ps.get_str(0);
-                let +a = ps.get_str(1).trim();
-                let +b = ps.get_str(2).trim();
-                if op == "=" {
-                    a == b || Smt.Native.lin_eq(a, b, nonneg) || (b == "true" && Smt.fast_prove_goal(fuel.sat_sub(1), a, nonneg)) || (a == "true" && Smt.fast_prove_goal(fuel.sat_sub(1), b, nonneg)) || (b == "false" && Smt.fast_prove_not(fuel.sat_sub(1), a, nonneg)) || (a == "false" && Smt.fast_prove_not(fuel.sat_sub(1), b, nonneg)) || Smt.fast_split_ite(fuel.sat_sub(1), "=", a, b, nonneg)
-                } else if op == "and" {
-                    Smt.fast_prove_goal(fuel.sat_sub(1), a, nonneg) && Smt.fast_prove_goal(fuel.sat_sub(1), b, nonneg)
-                } else if op == "or" {
-                    Smt.fast_prove_goal(fuel.sat_sub(1), a, nonneg) || Smt.fast_prove_goal(fuel.sat_sub(1), b, nonneg) || a == f"(not ${b})" || b == f"(not ${a})" || Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${Smt.Native.neg_cond(a)} ${b})", nonneg)
-                } else if op == "=>" {
-                    let +ap = Core.Util.sexp_args(a);
-                    let +bp = Core.Util.sexp_args(b);
-                    if a == "false" || a == b || Smt.Native.hyp_implies(a, b) {
-                        true
-                    } else if bp.len() == 3 && bp.get_str(0) == "=" && bp.get_str(2).trim() == "true" {
-                        Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${a} ${bp.get_str(1)})", nonneg)
-                    } else if ap.len() == 3 && ap.get_str(0) == "=" && (Lex.is_uint_str(ap.get_str(2).trim()) || Smt.Str.is_lit(ap.get_str(2).trim())) && ap.get_str(1).trim().contains(" ") == false && b.contains(ap.get_str(1).trim()) {
-                        Smt.fast_prove_goal(fuel.sat_sub(1), b.replace(ap.get_str(1).trim(), ap.get_str(2).trim()), Smt.fast_add_hyp(a, nonneg))
-                    } else if ap.len() == 3 && ap.get_str(0) == "and" {
-                        Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${ap.get_str(1)} (=> ${ap.get_str(2)} ${b}))", nonneg)
-                    } else if ap.len() == 3 && ap.get_str(0) == "or" {
-                        Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${ap.get_str(1)} ${b})", nonneg)
-                            && Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${ap.get_str(2)} ${b})", nonneg)
-                    } else if bp.len() == 3 && bp.get_str(0) == "or" && (Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${a} ${bp.get_str(1)})", nonneg) || Smt.fast_prove_goal(fuel.sat_sub(1), f"(=> ${a} ${bp.get_str(2)})", nonneg)) {
-                        true
-                    } else {
-                        let +neg_a = Smt.Native.neg_cond(a);
-                        (neg_a != f"(not ${a})" && Smt.fast_prove_goal(fuel.sat_sub(1), neg_a, nonneg)) || Smt.fast_prove_goal(fuel.sat_sub(1), b, Smt.fast_add_hyp(a, nonneg))
-                    }
-                } else if op == ">=" {
-                    Smt.fast_ge_proved(fuel.sat_sub(1), a, b, nonneg)
-                } else if op == "<=" {
-                    Smt.fast_ge_proved(fuel.sat_sub(1), b, a, nonneg)
-                } else if op == ">" || op == "<" {
-                    Smt.fast_prove_strict_cmp(fuel.sat_sub(1), op, a, b, nonneg)
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
+        Smt.Prove.goal_b(fuel, 32768, goal, nonneg).0
     }
 }
 
