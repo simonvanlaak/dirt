@@ -4,7 +4,7 @@ High-ROI benchmark harness for Dirt (inspired by anomalyco/blood/bench).
 
 Stdlib-only Python 3. Compiles bench/*.dirt into an isolated temp directory,
 runs warmup + N timed iterations, verifies byte-exact stdout parity against
-optional native/scripting rivals (C -O2, Node.js, Python 3), and measures
+optional native/scripting rivals (C -O2, Blood, Node.js, Python 3), and measures
 Dirt toolchain + Z3 cold/cached verification latency in an isolated temp DB.
 """
 
@@ -41,6 +41,19 @@ def find_dirt_bin() -> str:
     if found:
         return found
     raise RuntimeError("Could not find 'dirt' binary (checked $DIRT_BIN, ./bin/dirt, PATH)")
+
+
+def find_blood_bin() -> str | None:
+    env_bin = os.environ.get("BLOOD_BIN")
+    if env_bin and os.access(env_bin, os.X_OK):
+        return env_bin
+    found = shutil.which("blood")
+    if found:
+        return found
+    home_bin = Path.home() / ".blood" / "bin" / "blood"
+    if home_bin.is_file() and os.access(home_bin, os.X_OK):
+        return str(home_bin)
+    return None
 
 
 def find_c_compiler() -> str | None:
@@ -134,6 +147,7 @@ def run_runtime_benchmarks(
     include_rivals: bool,
 ) -> list[dict[str, Any]]:
     cc = find_c_compiler()
+    blood_bin = find_blood_bin()
     node_bin = shutil.which("node")
     py_bin = sys.executable
     results: list[dict[str, Any]] = []
@@ -170,6 +184,20 @@ def run_runtime_benchmarks(
                         rbin = tmp_dir / f"{bid}_{rname}.bin"
                         r_compile_ms, _, _ = run_cmd(
                             [cc, "-O2", "-std=c11", str(rsrc), "-o", str(rbin)]
+                        )
+                        r_bin_bytes = rbin.stat().st_size
+                        rcmd = [str(rbin)]
+                    elif rkind == "blood":
+                        if not blood_bin:
+                            continue
+                        bpkg = tmp_dir / f"blood_{bid}_{rname}"
+                        (bpkg / "src").mkdir(parents=True, exist_ok=True)
+                        (bpkg / "package.blood").write_text('Package { name: "bench" }\n', encoding="utf-8")
+                        shutil.copyfile(rsrc, bpkg / "src" / "main.blood")
+                        rbin = tmp_dir / f"{bid}_{rname}.bin"
+                        r_compile_ms, _, _ = run_cmd(
+                            [blood_bin, "build", "bench.main", "--release", "--opt=3", "-o", str(rbin)],
+                            cwd=bpkg,
                         )
                         r_bin_bytes = rbin.stat().st_size
                         rcmd = [str(rbin)]
@@ -373,7 +401,7 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=5, help="Timed iterations per benchmark (default: 5)")
     parser.add_argument("--warmup", type=int, default=1, help="Warmup runs per benchmark (default: 1)")
     parser.add_argument("--suite", type=str, default="all", help="Comma-separated benchmark IDs or 'all'")
-    parser.add_argument("--no-rivals", action="store_true", help="Skip C/Node/Python rival comparisons")
+    parser.add_argument("--no-rivals", action="store_true", help="Skip C/Blood/Node/Python rival comparisons")
     parser.add_argument("--no-toolchain", action="store_true", help="Skip toolchain/Z3 microbenchmarks")
     parser.add_argument("--json", nargs="?", const="-", default=None, help="Write JSON report to path or '-' for stdout")
     args = parser.parse_args()

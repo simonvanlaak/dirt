@@ -1,0 +1,41 @@
+namespace bench
+
+@derive(std.Json)
+struct Event {
+    id: u64,
+    service: str,
+    level: str,
+    latency_us: u64,
+    ok: bool,
+}
+
+@overflow(wrap)
+fn run_json() -> u64 {
+    let total: u64 = 0u64
+    for i in 0u64..50000u64 {
+        let ev = Event {
+            id: i,
+            service: "checkout-api",
+            level: "info",
+            latency_us: i * 13u64 + 42u64,
+            ok: (i % 2u64) == 0u64,
+        }
+        let encoded = std.json.encode(ev)
+        let delta = try {
+            let parsed = std.json.decode<Event>(encoded)?
+            let b: u64 = if parsed.ok { 1u64 } else { 0u64 }
+            parsed.id + parsed.latency_us + b
+        } catch {
+            _ => 0u64,
+        }
+        total = total + delta
+    }
+    total
+}
+
+pub fn main() -> () {
+    provide { std.sys.Host } {
+        let out = run_json()
+        let _ = try { std.sys.Stdio.write_out("${out}\n")? } catch { _ => () }
+    }
+}

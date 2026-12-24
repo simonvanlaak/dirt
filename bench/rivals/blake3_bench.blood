@@ -1,0 +1,158 @@
+namespace bench
+
+@overflow(wrap)
+fn rotr32(x: u32, n: u32) -> u32 {
+    (x >> n) | (x << (32u32 - n))
+}
+
+@overflow(wrap)
+fn sha256_raw(data: [u8]) -> [u8; 32] {
+    let k: [u32; 64] = [
+        0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
+        0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+        0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
+        0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+        0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32,
+        0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+        0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32,
+        0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+        0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32,
+        0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+        0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32,
+        0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+        0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
+        0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+        0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
+        0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+    ]
+    let h: [u32; 8] = [
+        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+    ]
+    let dlen = data.len()
+    let pad = ((dlen + 9u64 + 63u64) / 64u64) * 64u64
+    let msg = Vec.with_capacity<u8>(pad)
+    for i in 0u64..dlen {
+        msg.push(data[i])
+    }
+    msg.push(0x80u8)
+    while msg.len() < pad - 8u64 {
+        msg.push(0u8)
+    }
+    let bits = dlen * 8u64
+    for s in 0u64..8u64 {
+        let shift = (7u64 - s) * 8u64
+        msg.push(((bits >> shift) & 255u64).to_u8())
+    }
+    let w: [u32; 64] = [0u32; 64]
+    let off: u64 = 0u64
+    while off < pad {
+        for i in 0u64..16u64 {
+            let b0 = msg[off + 4u64 * i].to_u32() << 24u32
+            let b1 = msg[off + 4u64 * i + 1u64].to_u32() << 16u32
+            let b2 = msg[off + 4u64 * i + 2u64].to_u32() << 8u32
+            let b3 = msg[off + 4u64 * i + 3u64].to_u32()
+            w[i] = b0 | b1 | b2 | b3
+        }
+        for i in 16u64..64u64 {
+            let w15 = w[i - 15u64]
+            let w2 = w[i - 2u64]
+            let s0 = rotr32(w15, 7u32) ^ rotr32(w15, 18u32) ^ (w15 >> 3u32)
+            let s1 = rotr32(w2, 17u32) ^ rotr32(w2, 19u32) ^ (w2 >> 10u32)
+            w[i] = w[i - 16u64] + s0 + w[i - 7u64] + s1
+        }
+        let a = h[0]
+        let b = h[1]
+        let c = h[2]
+        let d = h[3]
+        let e = h[4]
+        let f = h[5]
+        let g = h[6]
+        let hh = h[7]
+        for i in 0u64..64u64 {
+            let s1 = rotr32(e, 6u32) ^ rotr32(e, 11u32) ^ rotr32(e, 25u32)
+            let ch = (e & f) ^ ((e ^ 0xffffffffu32) & g)
+            let t1 = hh + s1 + ch + k[i] + w[i]
+            let s0 = rotr32(a, 2u32) ^ rotr32(a, 13u32) ^ rotr32(a, 22u32)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 + maj
+            hh = g
+            g = f
+            f = e
+            e = d + t1
+            d = c
+            c = b
+            b = a
+            a = t1 + t2
+        }
+        h[0] = h[0] + a
+        h[1] = h[1] + b
+        h[2] = h[2] + c
+        h[3] = h[3] + d
+        h[4] = h[4] + e
+        h[5] = h[5] + f
+        h[6] = h[6] + g
+        h[7] = h[7] + hh
+        off = off + 64u64
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..8u64 {
+        out[4u64 * i] = ((h[i] >> 24u32) & 255u32).to_u8()
+        out[4u64 * i + 1u64] = ((h[i] >> 16u32) & 255u32).to_u8()
+        out[4u64 * i + 2u64] = ((h[i] >> 8u32) & 255u32).to_u8()
+        out[4u64 * i + 3u64] = (h[i] & 255u32).to_u8()
+    }
+    out
+}
+
+@overflow(wrap)
+fn hmac_sha256_raw(key: [u8], data: [u8]) -> [u8; 32] {
+    let kb: [u8; 64] = [0u8; 64]
+    if key.len() > 64u64 {
+        let kh = sha256_raw(key)
+        for i in 0u64..32u64 { kb[i] = kh[i] }
+    } else {
+        for i in 0u64..key.len() { kb[i] = key[i] }
+    }
+    let ib = Vec.with_capacity<u8>(64u64 + data.len())
+    for i in 0u64..64u64 { ib.push(kb[i] ^ 0x36u8) }
+    for i in 0u64..data.len() { ib.push(data[i]) }
+    let ih = sha256_raw(ib.view_of())
+    let ob = Vec.with_capacity<u8>(96u64)
+    for i in 0u64..64u64 { ob.push(kb[i] ^ 0x5cu8) }
+    for i in 0u64..32u64 { ob.push(ih[i]) }
+    sha256_raw(ob.view_of())
+}
+
+fn hex_char0(b: u8) -> u64 {
+    let n = (b >> 4u8).to_u64()
+    if n < 10u64 { 48u64 + n } else { 87u64 + n }
+}
+
+@overflow(wrap)
+fn run_crypto() -> (u64, u64) {
+    let payload = std.bytes.Bytes.with_capacity(4096u64)
+    for _ in 0u64..64u64 {
+        payload.push_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    }
+    let pview = payload.view_of()
+    let b3_acc: u64 = 0u64
+    for _ in 0u64..2500u64 {
+        let d = std.hash.blake3(pview)
+        b3_acc = b3_acc + hex_char0(d[0]).black_box()
+    }
+    let key: [u8] = "bench-secret-key"
+    let hm_acc: u64 = 0u64
+    for _ in 0u64..500u64 {
+        let d = hmac_sha256_raw(key, pview)
+        hm_acc = hm_acc + hex_char0(d[0]).black_box()
+    }
+    (b3_acc, hm_acc)
+}
+
+pub fn main() -> () {
+    provide { std.sys.Host } {
+        let (b3_acc, hm_acc) = run_crypto()
+        let _ = try { std.sys.Stdio.write_out("${b3_acc}:${hm_acc}\n")? } catch { _ => () }
+    }
+}

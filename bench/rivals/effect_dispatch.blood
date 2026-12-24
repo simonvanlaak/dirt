@@ -1,0 +1,31 @@
+namespace bench
+
+service Step {
+    fn mix(acc: u64, i: u64) -> u64;
+}
+
+layer FastStep: Step {
+    @overflow(wrap)
+    fn mix(acc: u64, i: u64) -> u64 {
+        (acc * 31u64 + i) ^ (acc >> 7u64)
+    }
+}
+
+@overflow(wrap)
+fn run_effect(rem: u64, acc: u64, i: u64) -> u64 needs { Step } {
+    loop (r: u64 = rem, a: u64 = acc, idx: u64 = i) {
+        if r == 0u64 {
+            break a
+        }
+        let next = Step.mix(a, idx)
+        continue(r - 1u64, next, idx + 1u64)
+    }
+}
+
+pub fn main() -> () {
+    provide { std.sys.Host, FastStep } {
+        let n = 25000000u64.black_box()
+        let out = run_effect(n, 1u64, 0u64)
+        let _ = try { std.sys.Stdio.write_out("${out}\n")? } catch { _ => () }
+    }
+}
