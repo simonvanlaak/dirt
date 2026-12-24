@@ -488,19 +488,20 @@ fn Core.Ast.grep_defs_ctx_loop(rem: U64, +db: String, +branch: String, +names: A
     }
 }
 
-fn Core.Ast.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
+fn Core.Ast.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +udefs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
     if rem == 0 || i >= ts.kinds.len() {
         TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: ts.err }
     } else {
         let +t = ts.texts.get_str(i);
         let +prev_dot = kinds.len() > 0 && kinds.get_u64(kinds.len().sat_sub(1)) == 14;
-        let +can = prev_dot == false && effs.contains(t) == false && Db.Vcs.ns_std_effect(t) == false && Db.Vcs.ns_link(ts, i);
+        let +is_lnk = prev_dot == false && Db.Vcs.ns_link(ts, i);
+        let +j = if is_lnk { Db.Vcs.ns_chain_end(16, ts, i) } else { i };
+        let +mt = if is_lnk { Db.Vcs.ns_join(16, ts, i, j, "") } else { "" };
+        let +can = is_lnk && (udefs.contains(mt) || (effs.contains(t) == false && Db.Vcs.ns_std_effect(t) == false));
         if can {
-            let +j = Db.Vcs.ns_chain_end(16, ts, i);
-            let +mt = Db.Vcs.ns_join(16, ts, i, j, "");
-            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, udefs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
         } else {
-            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, udefs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
         }
     }
 }

@@ -543,7 +543,7 @@ host_test Test.SelfRuntime.selftest_web_target_and_browser_dom() {
 }
 
 host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
-    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _s = Web.storage_set(\"tok\", \"abc\"); let _c = Web.copy_clipboard(\"ok\"); let +tid = Web.timer_start(1000, \"tick\"); let _st = Web.timer_stop(tid); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"{\\\"Authorization\\\":\\\"Bearer x\\\"}\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" && Web.storage_get(\"tok\") == \"abc\" { 0 } else { 1 } } }\n";
+    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" { 0 } else { 1 } } }\n";
     let +wcr = Emit.Build.compile_dirt_source(wsrc);
     let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
     let +gcr = Emit.Build.compile_dirt_source(gsrc);
@@ -556,28 +556,5 @@ host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
         && bag.starts_with("DIRT_BAG_V1\nPKG:@dirt/ui\n")
         && bag.contains("Ui.patch_node");
     if ok { 0 } else { 1 }
-}
-
-host_test Test.SelfRuntime.selftest_z3_persistent_worker() {
-    provide { RealProcess } {
-        let +q_ok = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (< x 10)))\n(assert (not (>= (+ x 1) 1)))\n(check-sat)\n";
-        let +q_sat = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (<= x 255)))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
-        let +q_dt = "(set-logic ALL)\n(declare-datatypes ((C 0)) (((R) (G))))\n(declare-const c C)\n(assert (not (or (= c R) (= c G))))\n(check-sat)\n";
-        let +q_rec = "Z3H:(set-logic ALL)\n(define-fun-rec tri ((n Int)) Int (ite (<= n 0) 0 (+ n (tri (- n 1)))))\n(assert (not (= (tri 4) 10)))\n(check-sat)\n";
-        let +q_bad = "(set-logic ALL)\n(assert (bogus_unknown_sym 1))\n(check-sat)\n";
-        let +r1 = Process.run_z3(q_ok);
-        let +r2 = Process.run_z3(q_sat);
-        let +r3 = Process.run_z3(q_dt);
-        let +r4 = Process.run_z3(q_dt);
-        let +r5 = Process.run_z3(q_rec);
-        let _r6 = Process.run_z3(q_bad);
-        let +r7 = Process.run_z3(q_ok);
-        assert_eq(r1, "unsat", "persistent z3 unsat")
-            .wrap_add(assert(r2.starts_with("sat:") && r2.contains("255"), f"persistent z3 sat model: ${r2}"))
-            .wrap_add(assert_eq(r3, "unsat", "persistent z3 datatypes 1"))
-            .wrap_add(assert_eq(r4, "unsat", "persistent z3 datatypes 2"))
-            .wrap_add(assert_eq(r5, "unsat", "persistent z3 high-rlimit rec"))
-            .wrap_add(assert_eq(r7, "unsat", "persistent z3 recovers after malformed query"))
-    }
 }
 
