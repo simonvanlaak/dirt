@@ -2,22 +2,27 @@
 fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 4 {
-        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [--kind K|--needs E|--ns Ns|--dup|--complex|--unproved]")
+        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [pattern|--kind K|--needs E|--ns Ns|--no-tests|--dup|--complex|--unproved]")
     } else {
         let +db = av.get_str(2);
         let +branch = av.get_str(3);
         let +flag = if argc >= 5 { av.get_str(4) } else { "" };
         let +val = if argc >= 6 { av.get_str(5) } else { "" };
-        if flag != "" && flag != "--kind" && flag != "--needs" && flag != "--ns" && flag != "--dup" && flag != "--complex" && flag != "--unproved" {
-            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: valid flags are --kind K, --needs E, --ns Ns, --dup, --complex, --unproved")
+        let +is_pos = flag != "" && flag.starts_with("-") == false;
+        if is_pos == false && flag != "" && flag != "--kind" && flag != "--needs" && flag != "--ns" && flag != "--no-tests" && flag != "--dup" && flag != "--complex" && flag != "--unproved" {
+            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: pass a name pattern or --kind K, --needs E, --ns Ns, --no-tests, --dup, --complex, --unproved")
         } else {
-            let +rows = if flag == "--kind" {
+            let +rows = if is_pos {
+                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND name LIKE ('%' || ?2 || '%') ORDER BY name", branch, flag, "")
+            } else if flag == "--kind" {
                 Core.Sql.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, "")
             } else if flag == "--needs" {
                 Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, "")
             } else if flag == "--ns" {
                 let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
                 Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre)
+            } else if flag == "--no-tests" {
+                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND substr(name, 1, 5) != 'Test.' ORDER BY name", branch, "", "")
             } else if flag == "--dup" {
                 Core.Sql.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", "")
             } else if flag == "--complex" {
@@ -32,7 +37,7 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
             } else if rows == "" || rows == "OK" {
                 Cli.Out.ok("find", "")
             } else {
-                Cli.Out.summarize_lines("find", rows.trim().split("\n"), 40, "filter with --ns, --kind, or --needs")
+                Cli.Out.summarize_lines("find", rows.trim().split("\n"), 40, "filter with a name pattern, --ns, --kind, or --needs")
             }
         }
     }
@@ -41,21 +46,67 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
 @register(CliVerb, "grep")
 fn Cli.Verb.grep(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
-    if argc < 5 {
-        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)")
+    let +pat = if argc >= 5 { Cli.Verb.grep_pat(argc.wrap_add(1), av, 4) } else { "" };
+    if argc < 5 || pat == "" {
+        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-E|--regex] [-A N] [-B N] [-C N] [--def NAME] [--no-tests] [--limit N]")
     } else {
+        let +db = av.get_str(2);
+        let +br = av.get_str(3);
         let +c = Core.Str.str_to_u64(Core.Args.flag_value(av, "-C"));
         let +a0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-A"));
         let +b0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-B"));
         let +a = if a0 > 0 { a0 } else { c };
         let +b = if b0 > 0 { b0 } else { c };
-        let +out = Db.Query.db_grep_ctx_core(av.get_str(2), av.get_str(3), av.get_str(4), b, a, Core.Args.flag_value(av, "--def"));
+        let +only_def = Core.Args.flag_value(av, "--def");
+        let +exc0 = Core.Args.flag_value(av, "--exclude-ns");
+        let +exc_ns = if exc0 != "" { exc0 } else if Core.Args.has_flag(av, "--no-tests") { "Test." } else { "" };
+        let +lim0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "--limit"));
+        let +lim1 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-n"));
+        let +lim = if lim0 > 0 { lim0 } else { lim1 };
+        let +use_rx = Core.Args.has_flag(av, "-E") || Core.Args.has_flag(av, "--regex") || pat.contains("\\|");
+        let +out = if use_rx {
+            let +rx_pat = pat.replace("\\|", "|");
+            let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR name = ?2) ORDER BY ord, name", br, only_def, "");
+            if rows.starts_with("ERROR") {
+                "error: DbReadFailed"
+            } else if rows == "OK" || rows == "" {
+                ""
+            } else {
+                let +names = rows.split("\n");
+                Db.QueryCli.grep_regex_defs(names.len().wrap_add(1), db, br, names, 0, rx_pat, exc_ns, lim, 0, StrBuf::new())
+            }
+        } else {
+            let +lit = Db.Query.db_grep_ctx_core(db, br, pat, b, a, only_def);
+            if lit == "" || lit.starts_with("error:") || (exc_ns == "" && lim == 0) {
+                lit
+            } else {
+                let +ls = lit.trim().split("\n");
+                Db.QueryCli.grep_filter_lines(ls.len().wrap_add(1), ls, 0, exc_ns, lim, 0, StrBuf::new())
+            }
+        };
         if out.starts_with("error:") {
             Cli.Out.err(3, "grep", out)
-        } else if out == "" {
-            Cli.Out.err(1, "grep", "")
+        } else if out.trim() == "" {
+            let +looks_rx = use_rx == false && (pat.contains("|") || pat.contains(".*") || pat.contains("\\.") || pat.starts_with("^"));
+            let +msg = if looks_rx { "hint: dirt grep is literal by default; pass -E for regex" } else { "" };
+            Cli.Out.err(1, "grep", msg)
         } else {
             Cli.Out.summarize_lines("grep", out.trim().split("\n"), 30, "narrow the search pattern or pass --def NAME")
+        }
+    }
+}
+
+fn Cli.Verb.grep_pat(rem: U64, +av: Array<String>, idx: U64) -> String {
+    if rem == 0 || idx >= av.len() {
+        ""
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--def" || tok == "-A" || tok == "-B" || tok == "-C" || tok == "--exclude-ns" || tok == "--limit" || tok == "-n" {
+            Cli.Verb.grep_pat(rem.sat_sub(1), av, idx.wrap_add(2))
+        } else if tok == "-E" || tok == "--regex" || tok == "--no-tests" {
+            Cli.Verb.grep_pat(rem.sat_sub(1), av, idx.wrap_add(1))
+        } else {
+            tok
         }
     }
 }

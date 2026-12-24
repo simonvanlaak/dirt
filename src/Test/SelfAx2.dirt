@@ -229,3 +229,28 @@ host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
     } } } }
 }
 
+host_test Test.SelfAx2.selftest_find_positional_and_grep_flags() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_find_grep_ax.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Foo.alpha_fn", "fn Foo.alpha_fn(x: U64) -> U64 { x.wrap_add(11) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Bar.beta_fn", "fn Bar.beta_fn(x: U64) -> U64 { x.wrap_add(22) }", "b");
+        let +dirt = Test.SuiteLang.suite_dirt_bin();
+        let +f_pos = Core.Proc.run_out(dirt, "find", db, "dev", "alpha", "");
+        let +f_ns = Core.Proc.run_out(dirt, "find", db, "dev", "Foo.", "");
+        let +g_def = Core.Proc.run_out(dirt, "grep", db, "dev", "--def", "Foo.alpha_fn");
+        let +g_bre = Core.Proc.run_out(dirt, "grep", db, "dev", "wrap_add(11)\\|wrap_add(22)", "");
+        let +g_def_ok = Cli.Verb.grep(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("--def").push("Foo.alpha_fn").push("wrap_add"));
+        let +g_rx_ok = Cli.Verb.grep(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("-E").push("11|22"));
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(f_pos.starts_with("0\n") && f_pos.contains("Foo.alpha_fn") && f_pos.contains("Bar.beta_fn") == false, f"positional find matches substring: ${f_pos}")
+            .wrap_add(assert(f_ns.starts_with("0\n") && f_ns.contains("Foo.alpha_fn"), f"positional find matches namespace prefix: ${f_ns}"))
+            .wrap_add(assert(g_def.starts_with("1\n"), f"grep without pattern errors cleanly: ${g_def}"))
+            .wrap_add(assert(g_bre.starts_with("0\n") && g_bre.contains("Foo.alpha_fn") && g_bre.contains("Bar.beta_fn"), f"grep BRE alternation matches both: ${g_bre}"))
+            .wrap_add(assert(g_def_ok.0 == 0 && g_def_ok.1.contains("Foo.alpha_fn") && g_def_ok.1.contains("Bar.beta_fn") == false, f"grep --def before pattern works: ${g_def_ok.1}"))
+            .wrap_add(assert(g_rx_ok.0 == 0 && g_rx_ok.1.contains("Foo.alpha_fn") && g_rx_ok.1.contains("Bar.beta_fn"), f"grep -E works: ${g_rx_ok.1}"))
+    } } } }
+}
+
