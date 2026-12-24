@@ -196,25 +196,35 @@ fn Smt.verify_laws_quiet_loop(
     } else {
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
-        let +sh = Core.Hash.content_hash("dirt-v2\n".concat(smt));
-        let +cached = if db_path != "" {
+        let +ro = tmp_prefix.starts_with("RO:");
+        let +skip_unrel = ro && branch != "" && branch.contains(f",${lname},") == false;
+        let +sh = if skip_unrel {
+            ""
+        } else if ro {
+            Db.Ops.z3_verdict_key(smt, tmp_prefix.slice(3, tmp_prefix.len()), "500000")
+        } else if db_path != "" {
+            Db.Ops.z3_verdict_key(smt, Db.Ops.probe_z3_version(), "500000")
+        } else {
+            ""
+        };
+        let +cached = if skip_unrel == false && db_path != "" {
             Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
         } else {
             ""
         };
-        if cached == "pass" || smt.starts_with("REFL:") {
+        if skip_unrel || cached == "pass" || smt.starts_with("REFL:") || Smt.fast_prove_smt(smt) {
             Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
         } else {
             let +res = Process.run_z3(smt);
             if res == "unsat" {
-                let _u = if db_path != "" {
+                let _u = if db_path != "" && ro == false {
                     Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
                 } else {
                     "OK"
                 };
                 Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
             } else {
-                let _u = if db_path != "" {
+                let _u = if db_path != "" && ro == false {
                     Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
                 } else {
                     "OK"
@@ -354,7 +364,7 @@ fn Smt.fast_prove_smt(+smt: String) -> Bool {
     }
 }
 
-fn Smt.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>) -> U64 needs { Fs, Process, Sqlite } {
+fn Smt.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>, +db: String, +ro_tag: String, +rel_laws: String) -> U64 needs { Fs, Process, Sqlite } {
     if rem == 0 || idx >= muts.len() {
         0
     } else {
@@ -365,13 +375,13 @@ fn Smt.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>) -> U64 n
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "");
+            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws);
             if vrc == 6 { 1 } else { 0 }
         };
         if is_killed > 0 {
             1
         } else {
-            Smt.run_mutations_any_loop(rem.sat_sub(1), idx.wrap_add(1), muts)
+            Smt.run_mutations_any_loop(rem.sat_sub(1), idx.wrap_add(1), muts, db, ro_tag, rel_laws)
         }
     }
 }
@@ -431,7 +441,12 @@ fn Smt.verify_laws_inner(
             let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
             Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
         } else {
-            let +res = Process.run_z3(smt);
+            let +res0 = Process.run_z3(smt);
+            let +res = if (res0 == "unknown" || res0.starts_with("unknown")) && smt.starts_with("Z3H:") == false {
+                Process.run_z3("Z3H:".concat(smt))
+            } else {
+                res0
+            };
             if res == "unsat" {
                 let _p = Io.println(f"law_pass: ${lname},z3,${lbl}");
                 let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);

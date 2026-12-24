@@ -219,7 +219,9 @@ fn Check.Types.check_merge_mutants_loop(
             if total == 0 {
                 Check.Types.check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
             } else {
-                let +killed = Smt.run_mutations_any_loop(total.wrap_add(1), 0, muts);
+                let +rel = Sqlite.exec(db, "WITH RECURSIVE rev(name) AS (SELECT ?1 UNION SELECT d.def_name FROM def_deps d JOIN rev r ON d.dep_name = r.name WHERE d.branch = ?2) SELECT COALESCE(',' || GROUP_CONCAT(d.name, ',') || ',', '') FROM defs d JOIN rev r ON d.name = r.name WHERE d.branch = ?2 AND d.kind = 'law'", fname, st, "");
+                let +rel_ok = if rel.starts_with(",") { rel } else { "" };
+                let +killed = Smt.run_mutations_any_loop(total.wrap_add(1), 0, muts, db, "RO:".concat(Db.Ops.probe_z3_version()), rel_ok);
                 if killed == 0 {
                     let _e = Io.println(f"error: WeakLaw (${fname}): killed=0/${total.to_str()} | hint: all operator/branch mutations of ${fname} still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
                     6

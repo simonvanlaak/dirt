@@ -595,3 +595,42 @@ fn Emit.Build.emit_web_html(+title: String, +wasm_b64: String) -> String {
     f"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>${title}</title>\n<style>${css}</style>\n</head>\n<body>\n<div id=\"app\"></div>\n<script>\n${js}\n(function(){const b=atob(\"${wasm_b64}\"),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);mountDirtWeb(u.buffer,document.getElementById(\"app\"));})();\n</script>\n</body>\n</html>\n"
 }
 
+fn Emit.Build.compile_file_db(+src: String, +out_path: String, +db: String, +branch: String, +opt_flag: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +cr = Emit.Build.compile_dirt_source(src);
+    if cr.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(cr.err));
+        2
+    } else if cr.err != "" {
+        let _e = Io.println("error: ".concat(cr.err));
+        5
+    } else {
+        let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
+        if vrc != 0 {
+            vrc
+        } else {
+            let +c_path = out_path.concat(".c");
+            if Fs.write_file(c_path, cr.c_code) {
+                let +src_rc = if cr.c_code.len() >= 524288 { Emit.Build.compile_c_split(cr.c_code, out_path, opt_flag) } else { 1 };
+                if src_rc == 0 {
+                    let _ok = Io.println("compiled_by_dirtc: ok");
+                    0
+                } else {
+                    let +cres = Process.run_bin_out("clang", opt_flag, "-w", c_path, "-lpthread", f"-o${out_path}");
+                    if cres.starts_with("0\n") {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let +lines = cres.split("\n");
+                        let +head = Core.Str.cat_lines_loop(lines.len().wrap_add(1), lines, 0, 2, 9, StrBuf::new());
+                        let _e = Io.println(f"error: CompileError (clang rejected generated C: ${c_path}) | hint: this is a dirt codegen bug; first clang lines:\n${head}");
+                        4
+                    }
+                }
+            } else {
+                let _e = Io.println("error: IoFailed");
+                3
+            }
+        }
+    }
+}
+
