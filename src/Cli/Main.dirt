@@ -10,9 +10,9 @@ fn Cli.Main.fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +
     }
 }
 
-fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +from_db = db_arg != "";
-    let +env_br = provide { RealEnv } { Env.get("DIRT_BRANCH") };
+    let +env_br = Env.get("DIRT_BRANCH");
     let +env_exists = if from_db && env_br != "" && env_br != "main" {
         Core.Sql.exec(db_arg, "SELECT 1 FROM branches WHERE name = ?1 LIMIT 1", env_br, "", "") == "1"
     } else {
@@ -137,7 +137,7 @@ fn Cli.Main.dirt_quote(+s: String) -> String {
     "\"".concat(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")).concat("\"")
 }
 
-fn Cli.Main.run_cli(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+fn Cli.Main.run_cli(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io } {
     let +argc = av.len();
     if argc < 2 {
         Cli.Verb.run_legacy_cli(av, "")
@@ -183,7 +183,7 @@ fn Cli.Main.cli_looks_like_db(+s: String) -> Bool {
     (l > 3 && s.slice(l.sat_sub(3), l) == ".db") || s.starts_with("postgres://") || s.starts_with("postgresql://")
 }
 
-fn Cli.Main.cli_default_db() -> String needs { Env, Process } {
+fn Cli.Main.cli_default_db() -> String needs { Env, Process, Fs } {
     let +f = Cli.Main.cli_find_db();
     if f != "" {
         f
@@ -193,7 +193,7 @@ fn Cli.Main.cli_default_db() -> String needs { Env, Process } {
     }
 }
 
-fn Cli.Main.cli_current_branch(+db: String) -> String needs { Sqlite, Env, Process } {
+fn Cli.Main.cli_current_branch(+db: String) -> String needs { Fs, Sqlite, Env, Process } {
     let +e = Env.get("DIRT_BRANCH");
     if e != "" {
         e
@@ -228,7 +228,7 @@ fn Cli.Main.cli_cmd_class(+cmd: String) -> U64 {
     }
 }
 
-fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqlite, Env, Process } {
+fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqlite, Env, Process, Fs } {
     let +flag_br = Cli.Args.flag_branch(av);
     let +av0 = Cli.Args.strip_flag_branch(av);
     let +cmd = if av0.len() >= 2 { av0.get_str(1) } else { "" };
@@ -287,7 +287,7 @@ fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Proces
     }
 }
 
-fn Cli.Main.cli_find_db() -> String needs { Env, Process } {
+fn Cli.Main.cli_find_db() -> String needs { Env, Process, Fs } {
     let +e = Env.get("DIRT_DB");
     if e != "" {
         e
@@ -526,7 +526,7 @@ fn Cli.Main.cli_sanitize_branch(+s: String) -> String {
     s.trim().replace("/", "_").replace("-", "_").replace(".", "_")
 }
 
-fn Cli.Main.cli_git_common_dir() -> String needs { Process } {
+fn Cli.Main.cli_git_common_dir() -> String needs { Process, Fs, Env } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
@@ -535,7 +535,7 @@ fn Cli.Main.cli_git_common_dir() -> String needs { Process } {
     }
 }
 
-fn Cli.Main.cli_git_toplevel() -> String needs { Process } {
+fn Cli.Main.cli_git_toplevel() -> String needs { Process, Fs, Env } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
@@ -544,7 +544,7 @@ fn Cli.Main.cli_git_toplevel() -> String needs { Process } {
     }
 }
 
-fn Cli.Main.cli_git_common_db() -> String needs { Process } {
+fn Cli.Main.cli_git_common_db() -> String needs { Process, Fs, Env } {
     let +gd = Cli.Main.cli_git_common_dir();
     if gd == "" {
         ""
@@ -560,7 +560,7 @@ fn Cli.Main.cli_git_common_db() -> String needs { Process } {
     }
 }
 
-fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process } {
+fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process, Fs, Env } {
     if Core.Util.has_git_marker() == false {
         false
     } else {
@@ -575,12 +575,12 @@ fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process } {
     }
 }
 
-fn Cli.Main.cli_worktree_branch() -> String needs { Process } {
+fn Cli.Main.cli_worktree_branch() -> String needs { Process, Fs, Env } {
     let +d1 = Db.Vcs.worktree_git_dir();
     if d1 == "" {
         ""
     } else {
-        let +saved = provide { RealFs } { Core.Fs.read_or(d1.concat("/dirt_branch"), "") }.trim();
+        let +saved = Core.Fs.read_or(d1.concat("/dirt_branch"), "").trim();
         if saved != "" {
             saved
         } else {

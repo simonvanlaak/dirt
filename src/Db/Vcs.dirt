@@ -85,7 +85,7 @@ fn Db.Vcs.db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqli
     }
 }
 
-fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if b == "main" {
         let _e = Io.println("error: ProtectedBranch");
         7
@@ -154,7 +154,7 @@ fn Db.Vcs.db_remote_set(+db: String, +export_path: String, +git_remote: String, 
     }
 }
 
-fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +exp_raw = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
     let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
@@ -285,11 +285,11 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, S
     }
 }
 
-fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     Db.Merge.merge_with_retries(2, db, src_branch, do_push, keep, "")
 }
 
-fn Db.Vcs.db_merge_entry(+db: String, +target_or_prop: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Vcs.db_merge_entry(+db: String, +target_or_prop: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +is_prop = target_or_prop.starts_with("p") && target_or_prop.len() > 1 && Lex.is_digit(target_or_prop.byte_at(1)) && Cli.Main.cli_branch_exists(db, target_or_prop) == false;
     if is_prop {
         let +id_s = target_or_prop.slice(1, target_or_prop.len());
@@ -421,7 +421,7 @@ fn Db.Vcs.db_branch_rm(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     }
 }
 
-fn Db.Vcs.db_switch(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
+fn Db.Vcs.db_switch(+db: String, +b: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +rc = if Cli.Main.cli_branch_exists(db, b) { 0 } else { Db.Vcs.db_branch_create(db, b) };
     if rc != 0 {
         rc
@@ -626,7 +626,7 @@ fn Db.Vcs.db_write_skill_mirror(+db: String) -> String needs { Fs, Process } {
     if Core.Fs.write_ok(spath, Cli.Tools.dirt_skill_md().concat("\n")) { spath } else { "" }
 }
 
-fn Db.Vcs.worktree_git_dir() -> String needs { Process } {
+fn Db.Vcs.worktree_git_dir() -> String needs { Process, Fs, Env } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
@@ -640,12 +640,12 @@ fn Db.Vcs.worktree_git_dir() -> String needs { Process } {
     }
 }
 
-fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool {
-    let +gd = provide { RealProcess } { Db.Vcs.worktree_git_dir() };
+fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool needs { Process, Fs, Env } {
+    let +gd = Db.Vcs.worktree_git_dir();
     if gd == "" || (db.starts_with("/tmp/") && gd.starts_with("/tmp/") == false) {
         false
     } else {
-        provide { RealFs } { Core.Fs.write_ok(gd.concat("/dirt_branch"), b.concat("\n")) }
+        Core.Fs.write_ok(gd.concat("/dirt_branch"), b.concat("\n"))
     }
 }
 

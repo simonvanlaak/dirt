@@ -1,4 +1,4 @@
-fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "skill" {
         if Cli.Main.cli_has_flag(av, "--install") {
             let +dest = Cli.Main.cli_flag_value(av, "--install");
@@ -81,7 +81,7 @@ fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 nee
     }
 }
 
-fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "config" {
         if argc < 4 {
             let _p = Io.println("usage: dirt config <db> <key> [value]");
@@ -157,7 +157,7 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     }
 }
 
-fn Cli.Cmd.dispatch_edit_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_edit_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "tee" && (argc == 4 || (argc >= 5 && (av.get_str(4) == "-" || av.get_str(4).contains(".dirt") || av.get_str(4).starts_with("--")))) {
         let +src_arg = if argc >= 5 && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "-" };
         let +msg = Cli.Main.cli_flag_value(av, "--msg");
@@ -301,7 +301,7 @@ fn Cli.Cmd.dispatch_query(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     }
 }
 
-fn Cli.Cmd.dispatch_vcs_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_vcs_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "bundle" {
         if argc < 5 { let _p = Io.println("usage: dirt bundle <db> <branch> <out.dirt.bundle>"); 1 } else { Db.Query.db_bundle(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "pull" {
@@ -340,7 +340,7 @@ fn Cli.Cmd.dispatch_vcs_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     }
 }
 
-fn Cli.Cmd.dispatch_ops(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_ops(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "sql" {
         if argc < 4 { let _p = Io.println("usage: dirt sql <db> <SELECT ...>"); 1 } else { Db.Store.db_sql(av.get_str(2), av.get_str(3)) }
     } else if cmd == "dump" {
@@ -510,7 +510,7 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
     }
 }
 
-fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "mutate" {
         if argc < 5 { let _p = Io.println("usage: dirt mutate <db> <branch> <fn_name>"); 1 } else { Db.Query.db_mutate(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "merge" {
@@ -570,7 +570,7 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     }
 }
 
-fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
     if cmd == "add" {
         if argc < 5 {
             let _p = Io.println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
@@ -593,16 +593,14 @@ fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 need
             if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
                 Db.Pkg.db_pkg_add(av.get_str(3), av.get_str(4), av.get_str(5), Cli.Main.cli_flag_value(av, "--ns"))
             } else if argc >= 4 {
-                provide { RealEnv } {
-                    let +d = Cli.Main.cli_default_db();
-                    Db.Pkg.db_pkg_add(d, Cli.Main.cli_current_branch(d), av.get_str(3), Cli.Main.cli_flag_value(av, "--ns"))
-                }
+                let +d = Cli.Main.cli_default_db();
+                Db.Pkg.db_pkg_add(d, Cli.Main.cli_current_branch(d), av.get_str(3), Cli.Main.cli_flag_value(av, "--ns"))
             } else {
                 let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>]");
                 1
             }
         } else if av.get_str(2) == "check-libs" {
-            let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { provide { RealEnv } { Cli.Main.cli_default_db() } };
+            let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
             Db.Pkg.db_bag_check_libs(d)
         } else if av.get_str(2) == "audit" && argc >= 4 {
             Cli.Main.cmd_pkg_audit(av.get_str(3))

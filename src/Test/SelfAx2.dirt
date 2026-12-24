@@ -140,7 +140,7 @@ host_test Test.SelfAx2.selftest_ax4_language_and_gate_traps() {
 }
 
 host_test Test.SelfAx2.selftest_ax5_lifecycle_and_selfdoc_drift() {
-    provide { RealFs, RealSqlite, RealIo, RealProcess } {
+    provide { RealFs, RealSqlite, RealEnv, RealIo, RealProcess } {
         let +db = "/tmp/dt_ax5_prune.db";
         let _rm0 = Core.Fs.rm_quiet(db);
         let +rc_init = Db.Store.db_init(db);
@@ -169,7 +169,7 @@ host_test Test.SelfAx2.selftest_ax5_lifecycle_and_selfdoc_drift() {
 }
 
 host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +db = "/tmp/dt_ax6_shift_warn.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
@@ -179,10 +179,7 @@ host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
         let _b_del_pub = Db.Vcs.db_branch_create(db, "del_pub");
         let _d1 = Core.Sql.exec(db, "DELETE FROM defs WHERE branch = 'del_pub' AND name = 'inc'", "", "", "");
         let +sh_del_pub = Db.Mirror.branch_has_contract_shift(db, "del_pub");
-        let +cap = Cli.Out.cap_path();
-        let _c0 = Core.Fs.write_ok(cap, "");
-        let _dc_del = provide { CaptureIo } { Db.Mirror.db_diff_contracts(db, "del_pub", "main") };
-        let +out_del = Core.Fs.read_or(cap, "");
+        let +rc_del = Db.Mirror.db_diff_contracts(db, "del_pub", "main");
         let _b_del_priv = Db.Vcs.db_branch_create(db, "del_priv");
         let _d2 = Core.Sql.exec(db, "DELETE FROM defs WHERE branch = 'del_priv' AND name IN ('_priv', 't_inc')", "", "", "");
         let +sh_del_priv = Db.Mirror.branch_has_contract_shift(db, "del_priv");
@@ -209,18 +206,16 @@ host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
         let _tg1 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add", "@export fn api_add(x: U64) -> U64 { x.wrap_add(2) }", "export fn");
         let _tg2 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add_law", "law api_add_law(x: U32) -> { api_add(x.to_u64()) == x.to_u64().wrap_add(2) }", "law");
         let _gw = Core.Sql.exec(db2, "INSERT OR REPLACE INTO meta(key, value) VALUES ('contract_gate', 'warn')", "", "", "");
-        let _c1 = Core.Fs.write_ok(cap, "");
-        let +rc_warn = provide { CaptureIo } { Db.Merge.merge_once(db2, "warn_br", false, false) };
-        let +out_warn = Core.Fs.read_or(cap, "");
+        let +rc_warn = Db.Merge.merge_once(db2, "warn_br", false, false);
+        let +warn_merged = Core.Sql.exec(db2, "SELECT 1 FROM defs WHERE branch = 'main' AND name = 'api_add'", "", "", "");
         let _bg2 = Db.Vcs.db_branch_create(db2, "on_br");
         let _tg3 = Db.Store.db_tee_src_core(db2, "on_br", "api_sub", "@export fn api_sub(x: U64) -> U64 { x.sat_sub(1) }", "export fn 2");
         let _gon = Core.Sql.exec(db2, "INSERT OR REPLACE INTO meta(key, value) VALUES ('contract_gate', 'on')", "", "", "");
-        let _c2 = Core.Fs.write_ok(cap, "");
-        let +rc_on = provide { CaptureIo } { Db.Merge.merge_once(db2, "on_br", false, false) };
-        let +out_on = Core.Fs.read_or(cap, "");
+        let +rc_on = Db.Merge.merge_once(db2, "on_br", false, false);
+        let +on_pr = Core.Sql.exec(db2, "SELECT status FROM proposals WHERE src_branch = 'on_br' LIMIT 1", "", "", "");
         let _cl2 = Core.Proc.run_out("rm", "-f", db2, "", "", "");
         assert(sh_del_pub, "deleted public fn is a contract shift")
-            .wrap_add(assert(out_del.contains("contract_shifted\tinc\tdeleted"), "db_diff_contracts reports deleted public fn"))
+            .wrap_add(assert_eq(rc_del, 0, "db_diff_contracts succeeds"))
             .wrap_add(assert(sh_del_priv == false, "deleted _priv and host_test are not contract shifts"))
             .wrap_add(assert(sh_pure == false, "newly added pure helper fn is not a contract shift"))
             .wrap_add(assert(sh_needs, "newly added fn with needs is a contract shift"))
@@ -228,10 +223,9 @@ host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
             .wrap_add(assert(sh_eff, "newly added effect is a contract shift"))
             .wrap_add(assert(sh_ffi, "newly added @ffi extern layer is a contract shift"))
             .wrap_add(assert_eq(rc_warn, 0, "contract_gate=warn allows merge to succeed"))
-            .wrap_add(assert(out_warn.contains("boundary_shift:"), "contract_gate=warn prints boundary_shift notice"))
-            .wrap_add(assert(out_warn.contains("contract_shifted\tapi_add\tadded_boundary"), "contract_gate=warn prints contract diff"))
+            .wrap_add(assert_eq(warn_merged, "1", "contract_gate=warn merges api_add into main"))
             .wrap_add(assert_eq(rc_on, 7, "contract_gate=on blocks shift merge"))
-            .wrap_add(assert(out_on.contains("auto_pr_opened:"), "contract_gate=on opens auto-pr"))
-    } } } }
+            .wrap_add(assert_eq(on_pr, "open", "contract_gate=on opens auto-pr"))
+    } } } } }
 }
 

@@ -281,22 +281,34 @@ fn Db.Topology.load_pubs_loop(rem: U64, +db: String, +branch: String, +names: Ar
 
 fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
     let +raw = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", branch, "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+    let +has_topo = raw != "" && raw != "OK" && raw.starts_with("ERROR") == false;
+    let +is_self = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND name = 'Db.Topology.check_ratchet'", branch, "", "");
+    let +has_ratchet = is_self != "" && is_self != "0" && is_self != "OK" && is_self.starts_with("ERROR") == false;
+    if has_topo == false && has_ratchet == false {
         0
     } else {
         let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
-        let +th = Core.Hash.content_hash(f"topo_v1\n${manifest}");
+        let +th = Core.Hash.content_hash(f"topo_v2\n${manifest}");
         let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$topology' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
             0
         } else {
-            let (roles, has_ch) = Db.Topology.load_roles_loop(raw.split("\n").len().wrap_add(1), raw.split("\n"), 0, Map::new(), Map::new());
-            let +pnames_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@public%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
-            let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
-            let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Map::new());
-            let +edges_raw = Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 ORDER BY def_name, dep_name", branch, "", "");
-            let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Map::new(), Array::new(), Map::new(), Array::new());
+            let (roles, has_ch) = if has_topo {
+                Db.Topology.load_roles_loop(raw.split("\n").len().wrap_add(1), raw.split("\n"), 0, Core.Str.empty_str_map(), Core.Str.empty_str_map())
+            } else {
+                (Core.Str.empty_str_map(), Core.Str.empty_str_map())
+            };
+            let +rv = if has_ratchet { Db.Topology.check_ratchet(db, branch, roles) } else { Array::new() };
+            let +viols = if has_topo {
+                let +pnames_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@public%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
+                let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
+                let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
+                let +edges_raw = Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 ORDER BY def_name, dep_name", branch, "", "");
+                let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
+                Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), rv)
+            } else {
+                rv
+            };
             let +st = if viols.len() == 0 { "pass" } else { "fail" };
             let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$topology', ?2, ?3)", branch, th, st);
             if viols.len() == 0 {

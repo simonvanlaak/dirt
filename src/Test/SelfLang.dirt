@@ -329,7 +329,7 @@ host_test Test.SelfLang.selftest_typed_ir_pipeline() {
         let +vrc = if cr.err == "" { Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, "", "") } else { 99 };
         let +ok_bin = cr.err == "" && vrc == 0 && Emit.Build.compile_direct_bin(prog, "/tmp/dt_ir_pipe.bin") == 0;
         let +run_r = if ok_bin { Core.Proc.run_out("/tmp/dt_ir_pipe.bin", "", "", "", "", "") } else { "fail" };
-        let +eff_prog = "fn f() -> Result<String, HttpErr> { provide { MemHttp } { HttpClient.get(\"http://x\") } }\nfn main() -> U64 { 0 }\n";
+        let +eff_prog = "fn f() -> Result<String, HttpErr> needs { HttpClient } { HttpClient.get(\"http://x\") }\nfn main() -> U64 { provide { MemHttp } { match f() { Result::Ok(_s) => 0, Result::Err(_e) => 1 } } }\n";
         let +em = Emit.Build.lower_dirt_ir(eff_prog);
         let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_ir_pipe.c", "/tmp/dt_ir_pipe.bin", "", "");
         assert_eq(im.err, "", "typed IR lowers cleanly")
@@ -342,5 +342,31 @@ host_test Test.SelfLang.selftest_typed_ir_pipeline() {
             .wrap_add(assert(im.used_rt.contains("effects") == false, "pure IR reports no effects"))
             .wrap_add(assert(em.used_rt.contains("http"), "effectful IR reports http runtime usage"))
     } } } }
+}
+
+host_test Test.SelfLang.selftest_extern_layer_outside_entrypoint() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +bad_real = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
+        let +bad_mem = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { MemFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
+        let +bad_law = Emit.Build.compile_dirt_source("law bad_ext(x: U64) -> { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { 0 }\n");
+        let +pure_src = "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn helper() -> U64 { provide { FixedClock } { Clock.now() } }\nfn main() -> U64 { helper() }\n";
+        let +pure_ok = Emit.Build.compile_dirt_source(pure_src);
+        let +pure_bin = "/tmp/dt_ax4_pure_layer.bin";
+        let _rm0 = Core.Fs.rm_quiet(pure_bin);
+        let +crc = Emit.Build.compile_file(pure_src, pure_bin);
+        let +run_out = if crc == 0 { Core.Proc.run_out(pure_bin, "", "", "", "", "") } else { "" };
+        let _rm1 = Core.Fs.rm_quiet(pure_bin);
+        let +ok_main = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\n");
+        let +ok_ht = Emit.Build.compile_dirt_source("host_test t_real() { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
+        let +ok_exp = Emit.Build.compile_dirt_source("@export fn api_entry() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
+        assert(bad_real.err.contains("ExternLayerOutsideEntrypoint") && bad_real.err.contains("needs { Fs }"), "RealFs in non-entry fn rejected with hint")
+            .wrap_add(assert(bad_mem.err.contains("ExternLayerOutsideEntrypoint"), "MemFs in non-entry fn rejected"))
+            .wrap_add(assert(bad_law.err.contains("ExternLayerInPure"), "RealFs in law still returns ExternLayerInPure"))
+            .wrap_add(assert(pure_ok.err == "", "pure user layer in non-entry fn compiles"))
+            .wrap_add(assert(crc == 0 && run_out.starts_with("42\n"), "pure user layer in non-entry fn runs and returns 42"))
+            .wrap_add(assert(ok_main.err == "", "RealFs in main compiles"))
+            .wrap_add(assert(ok_ht.err == "", "RealFs in host_test compiles"))
+            .wrap_add(assert(ok_exp.err == "", "RealFs in @export compiles"))
+    }
 }
 
