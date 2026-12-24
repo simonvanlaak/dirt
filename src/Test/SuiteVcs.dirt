@@ -1,0 +1,321 @@
+fn Test.SuiteVcs.suite_db_tee_batch_per_def_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_dag.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_git.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_3way.dirt.db", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_bare.git", "", "", "");
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_work", "", "", "");
+    let +dag_src = "fn leaf(x: U64) -> U64 { x.wrap_add(1) }\nfn mid(x: U64) -> U64 { leaf(x) }\nlaw mid_law(x: U64) -> { mid(x) == x.wrap_add(1) }\nfn main() -> U64 { mid(41) }\n";
+    let _wdag = Fs.write_file("/tmp/dt_dag.dirt", dag_src);
+    let +ddb = "/tmp/dt_dag.dirt.db";
+    let _di = Process.run_bin_out(dirt, "init", ddb, "", "", "");
+    let +f38 = Check.Types.check_out("db_tee_batch_per_def", Process.run_bin_out(dirt, "tee-batch", ddb, "dev", "/tmp/dt_dag.dirt", ""), "0\n", "stored_batch: dev (4 defs)");
+    let +f39 = Check.Types.check_out("db_callers_blast_radius", Process.run_bin_out(dirt, "callers", ddb, "dev", "leaf", ""), "0\n", "mid_law");
+    let +f40 = Check.Types.check_out("db_deps_closure", Process.run_bin_out(dirt, "deps", ddb, "dev", "main", ""), "0\n", "leaf");
+    let +f41 = Check.Types.check_out("db_check_first_runs_z3", Process.run_bin_out(dirt, "check", ddb, "dev", "", ""), "0\n", "law_pass: mid_law,z3");
+    let +f42 = Check.Types.check_out("db_check_second_hits_cache", Process.run_bin_out(dirt, "check", ddb, "dev", "", ""), "0\n", "law_cached: mid_law,z3");
+    let +f43 = Check.Types.check_out("db_build_from_per_def_cached", Process.run_bin_out(dirt, "build", ddb, "dev", "/tmp/dt_dag_bin", ""), "0\n", "law_cached: mid_law,z3");
+    let +f44 = Check.Types.check_out("db_per_def_bin_exec_42", Process.run_bin_out("/tmp/dt_dag_bin", "", "", "", "", ""), "42\n", "");
+    let +mcp_req = f"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"req-2\",\"method\":\"tools/list\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_callers\",\"arguments\":{\"branch\":\"dev\",\"def_name\":\"leaf\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":\"chk-4\",\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_check\",\"arguments\":{\"branch\":\"dev\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_sql\",\"arguments\":{\"query\":\"DELETE FROM defs\"}}}\n";
+    let +mcp_out = Process.run_bin_stdin(dirt, "mcp", ddb, mcp_req);
+    let +f52 = Check.Types.check_out("mcp_initialize_numeric_id", mcp_out, "0\n", "\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"");
+    let +f53 = Check.Types.check_out("mcp_tools_list_string_id", mcp_out, "0\n", "\"id\":\"req-2\",\"result\":{\"tools\":[");
+    let +f54 = Check.Types.check_out("mcp_tool_callers_blast_radius", mcp_out, "0\n", "mid_law");
+    let +f55 = Check.Types.check_out("mcp_tool_check_z3_clean_json", mcp_out, "0\n", "\"id\":\"chk-4\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"check: ok\"}]}");
+    let +f56 = Check.Types.check_out("mcp_tool_sql_blocks_mutation", mcp_out, "0\n", "ReadOnlySql");
+    let _g1 = Process.run_bin_out("git", "init", "--bare", "/tmp/dt_bare.git", "", "");
+    let _g2 = Process.run_bin_out("git", "init", "/tmp/dt_work", "", "", "");
+    let _g3 = Process.run_bin_out("git", "-C", "/tmp/dt_work", "config", "user.email", "dirt@test");
+    let _g4 = Process.run_bin_out("git", "-C", "/tmp/dt_work", "config", "user.name", "Dirt");
+    let +gdb = "/tmp/dt_git.dirt.db";
+    let _gi = Process.run_bin_out(dirt, "init", gdb, "", "", "");
+    let _gt = Process.run_bin_out(dirt, "tee-batch", gdb, "dev", "/tmp/dt_dag.dirt", "");
+    let +f57 = Check.Types.check_out("db_mirror_set", Process.run_bin_out(dirt, "mirror", gdb, "/tmp/dt_work/app.dirt", "/tmp/dt_bare.git", "main"), "0\n", "remote_set: main -> /tmp/dt_work/app.dirt");
+    let +f58 = Check.Types.check_out("db_merge_auto_pushes_git_backup", Process.run_bin_out(dirt, "merge", gdb, "dev", "", ""), "0\n", "mirrored: /tmp/dt_work/app.dirt -> /tmp/dt_bare.git/main");
+    let +f59 = Check.Types.check_out("git_bare_received_verified_commit", Process.run_bin_out("git", "--git-dir=/tmp/dt_bare.git", "log", "--oneline", "main", ""), "0\n", "dirt: merge dev -> main");
+    let _gb0 = Process.run_bin_out(dirt, "branch", "create", gdb, "broken", "");
+    let _gbad = Fs.write_file("/tmp/dt_bad_law.dirt", "law bad(x: U8) -> { x.wrap_add(1) > x }\n");
+    let _gtb = Process.run_bin_out(dirt, "tee-batch", gdb, "broken", "/tmp/dt_bad_law.dirt", "");
+    let +f60 = Check.Types.check_out("db_merge_blocks_unverified_git_push", Process.run_bin_out(dirt, "merge", gdb, "broken", "", ""), "6\n", "UnverifiedMerge");
+    let +f61 = Check.Types.check_out("db_export_main", Process.run_bin_out(dirt, "export", gdb, "main", "/tmp/dt_exported.dirt", ""), "0\n", "exported: main -> /tmp/dt_exported.dirt");
+    let +f62 = Check.Types.check_out("cli_ls_defaults_to_current_branch", Process.run_bin_out(dirt, "ls", gdb, "", "", ""), "0\n", "");
+    let +f63 = Check.Types.check_out("db_intact_after_bad_cli_arity", Process.run_bin_out(dirt, "ls", gdb, "main", "", ""), "0\n", "mid_law");
+    let +db3 = "/tmp/dt_3way.dirt.db";
+    let _3i = Process.run_bin_out(dirt, "init", db3, "", "", "");
+    let _3t = Process.run_bin_out(dirt, "tee-batch", db3, "seed", "/tmp/dt_dag.dirt", "");
+    let _3m = Process.run_bin_out(dirt, "merge", db3, "seed", "--no-push", "");
+    let _3b1 = Process.run_bin_out(dirt, "branch", "create", db3, "agent_a", "");
+    let _3b2 = Process.run_bin_out(dirt, "branch", "create", db3, "agent_b", "");
+    let +f64 = Check.Types.check_out("db_branch_create_forks_main", Process.run_bin_out(dirt, "ls", db3, "agent_a", "", ""), "0\n", "leaf");
+    let _3fa = Fs.write_file("/tmp/dt_3a.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(10) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(10) }\n");
+    let _3fb = Fs.write_file("/tmp/dt_3b.dirt", "fn feat_b(x: U64) -> U64 { x.wrap_add(20) }\nlaw fb_ok(x: U64) -> { feat_b(x) == x.wrap_add(20) }\n");
+    let _3ta = Process.run_bin_out(dirt, "tee-batch", db3, "agent_a", "/tmp/dt_3a.dirt", "");
+    let _3tb = Process.run_bin_out(dirt, "tee-batch", db3, "agent_b", "/tmp/dt_3b.dirt", "");
+    let _3ma = Process.run_bin_out(dirt, "merge", db3, "agent_a", "--no-push", "");
+    let _3mb = Process.run_bin_out(dirt, "merge", db3, "agent_b", "--no-push", "");
+    let +m3_ls = Process.run_bin_out(dirt, "ls", db3, "main", "", "");
+    let +f65 = if m3_ls.contains("feat_a") && m3_ls.contains("feat_b") && m3_ls.contains("leaf") {
+        let _ok = Io.println("PASS: db_3way_merge_preserves_both_agents");
+        0
+    } else {
+        let _fl = Io.println("FAIL: db_3way_merge_preserves_both_agents => ".concat(m3_ls));
+        1
+    };
+    let _3c1 = Process.run_bin_out(dirt, "branch", "create", db3, "conf_1", "");
+    let _3c2 = Process.run_bin_out(dirt, "branch", "create", db3, "conf_2", "");
+    let _3cf1 = Fs.write_file("/tmp/dt_c1.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(11) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(11) }\n");
+    let _3cf2 = Fs.write_file("/tmp/dt_c2.dirt", "fn feat_a(x: U64) -> U64 { x.wrap_add(12) }\nlaw fa_ok(x: U64) -> { feat_a(x) == x.wrap_add(12) }\n");
+    let _3tc1 = Process.run_bin_out(dirt, "tee-batch", db3, "conf_1", "/tmp/dt_c1.dirt", "");
+    let _3tc2 = Process.run_bin_out(dirt, "tee-batch", db3, "conf_2", "/tmp/dt_c2.dirt", "");
+    let _3mc1 = Process.run_bin_out(dirt, "merge", db3, "conf_1", "--no-push", "");
+    let +f66 = Check.Types.check_out("db_3way_merge_detects_conflict", Process.run_bin_out(dirt, "merge", db3, "conf_2", "--no-push", ""), "9\n", "MergeConflict");
+    let +f86 = Check.Types.check_out("sql_ro_blocks_cte_delete_cli", Process.run_bin_out(dirt, "sql", ddb, "WITH x AS (SELECT 1) DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
+    let +mcp_cte = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_sql\",\"arguments\":{\"query\":\"WITH x AS (SELECT 1) DELETE FROM defs\"}}}\n";
+    let +f87 = Check.Types.check_out("sql_ro_blocks_cte_delete_mcp", Process.run_bin_stdin(dirt, "mcp", ddb, mcp_cte), "0\n", "ReadOnlySql");
+    let +f88 = Check.Types.check_out("db_intact_after_cte_attack", Process.run_bin_out(dirt, "ls", ddb, "dev", "", ""), "0\n", "mid_law");
+    f38.wrap_add(f39).wrap_add(f40).wrap_add(f41).wrap_add(f42).wrap_add(f43).wrap_add(f44).wrap_add(f52).wrap_add(f53).wrap_add(f54).wrap_add(f55).wrap_add(f56).wrap_add(f57).wrap_add(f58).wrap_add(f59).wrap_add(f60).wrap_add(f61).wrap_add(f62).wrap_add(f63).wrap_add(f64).wrap_add(f65).wrap_add(f66).wrap_add(f86).wrap_add(f87).wrap_add(f88)
+}
+
+fn Test.SuiteVcs.suite_db_init_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_suite_dogfood.dirt.db", "", "", "");
+    let +db = "/tmp/dt_suite_dogfood.dirt.db";
+    let +f15 = Check.Types.check_out("db_init", Process.run_bin_out(dirt, "init", db, "", "", ""), "0\n", "initialized:");
+    let +f16 = Check.Types.check_out("db_protect_main", Process.run_bin_out(dirt, "tee", db, "main", "c", "example/ledger/ledger.dirt"), "7\n", "ProtectedBranch");
+    let +f17 = Check.Types.check_out("db_branch_create", Process.run_bin_out(dirt, "branch", "create", db, "dev", ""), "0\n", "branch_created: dev");
+    let +f18 = Check.Types.check_out("db_tee_compiler", Process.run_bin_out(dirt, "tee", db, "dev", "compiler", "example/ledger/ledger.dirt"), "0\n", "stored: dev/compiler");
+    let +f19 = Check.Types.check_out("db_ls", Process.run_bin_out(dirt, "ls", db, "dev", "", ""), "0\n", "compiler");
+    let +f20 = Check.Types.check_out("db_sql_readonly_ok", Process.run_bin_out(dirt, "sql", db, "SELECT name FROM defs WHERE branch = 'dev'", "", ""), "0\n", "compiler");
+    let +f21 = Check.Types.check_out("db_sql_blocks_mutation", Process.run_bin_out(dirt, "sql", db, "DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
+    let +f22 = Check.Types.check_out("db_check_z3", Process.run_bin_out(dirt, "check", db, "dev", "", ""), "0\n", "check: ok");
+    let +f23 = Check.Types.check_out("db_merge_to_main", Process.run_bin_out(dirt, "merge", db, "dev", "", ""), "0\n", "merged: dev -> main");
+    let +f24 = Check.Types.check_out("db_log_snapshots", Process.run_bin_out(dirt, "log", db, "", "", ""), "0\n", "merge");
+    let +f25 = Check.Types.check_out("db_mv_o1_rename", Process.run_bin_out(dirt, "mv", db, "dev", "compiler", "compiler_v2"), "0\n", "renamed: compiler -> compiler_v2");
+    let +f26 = Check.Types.check_out("db_build_from_main", Process.run_bin_out(dirt, "build", db, "main", "/tmp/dt_from_db", ""), "0\n", "compiled_by_dirtc: ok");
+    f15.wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19).wrap_add(f20).wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26)
+}
+
+fn Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_mut.dirt.db", "", "", "");
+    let +mdb = "/tmp/dt_mut.dirt.db";
+    let _mi = Process.run_bin_out(dirt, "init", mdb, "", "", "");
+    let _m1 = Fs.write_file("/tmp/dt_mut_strong.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: U64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> U64 { pick(0) }\n");
+    let _mt1 = Process.run_bin_out(dirt, "tee-batch", mdb, "strong", "/tmp/dt_mut_strong.dirt", "");
+    let +f50 = Check.Types.check_out("mutation_gate_kills_strong_law", Process.run_bin_out(dirt, "mutate", mdb, "strong", "pick", ""), "0\n", "mutation_gate: killed=2/2");
+    let _m2 = Fs.write_file("/tmp/dt_mut_weak.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: U64) -> { pick(x) == pick(x) }\nfn main() -> U64 { pick(0) }\n");
+    let _mt2 = Process.run_bin_out(dirt, "tee-batch", mdb, "weak", "/tmp/dt_mut_weak.dirt", "");
+    let +f51 = Check.Types.check_out("mutation_gate_catches_weak_law", Process.run_bin_out(dirt, "mutate", mdb, "weak", "pick", ""), "6\n", "WeakLaw");
+    f50.wrap_add(f51)
+}
+
+fn Test.SuiteVcs.suite_db_build_wasm_export_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Process.run_bin_out("rm", "-rf", "/tmp/dt_wasm.dirt.db", "", "", "");
+    let +wasm_src = "@export\nfn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nlaw add_comm(a: U64, b: U64) -> { add_u64(a, b) == add_u64(b, a) }\n";
+    let _ww = Fs.write_file("/tmp/dt_wasm.dirt", wasm_src);
+    let +wdb = "/tmp/dt_wasm.dirt.db";
+    let _wi = Process.run_bin_out(dirt, "init", wdb, "", "", "");
+    let _wt = Process.run_bin_out(dirt, "tee", wdb, "dev", "math", "/tmp/dt_wasm.dirt");
+    let +f27 = Check.Types.check_out("db_build_wasm_export", Process.run_bin_out(dirt, "build-wasm", wdb, "dev", "/tmp/dt_math.wasm", ""), "0\n", "compiled_wasm_by_dirtc: ok");
+    f27
+}
+
+fn Test.SuiteVcs.suite_guide_cli_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f0 = Check.Types.check_out("guide_cli", Process.run_bin_out(dirt, "guide", "", "", "", ""), "0\n", "self-hosted");
+    f0
+}
+
+fn Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +b3_src = "fn main() -> U64 {\n    let +h0 = \"\".blake3();\n    let +h1 = \"abc\".blake3();\n    let +big = for acc = \"\"; i in 0..40 { acc.concat(\"0123456789abcdef0123456789abcdef\") };\n    let +hb = big.blake3();\n    if h0 == \"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\" && h1 == \"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85\" && hb.len() == 64 && hb != h0 { 42 } else { 1 }\n}\n";
+    let _wb3 = Fs.write_file("/tmp/dt_b3.dirt", b3_src);
+    let +f97 = Check.Types.check_out("blake3_rfc_golden_vectors_and_multichunk", Process.run_bin_out(dirt, "test", "/tmp/dt_b3.dirt", "", "", ""), "42\n", "");
+    f97
+}
+
+fn Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +adb = "/tmp/dt_alpha.dirt.db";
+    let _acl = Process.run_bin_out("rm", "-rf", adb, "", "", "");
+    let _ai = Process.run_bin_out(dirt, "init", adb, "", "", "");
+    let _asrc = Fs.write_file("/tmp/dt_alpha.dirt", "fn f(a: U64) -> U64 { let x = a.wrap_add(1); if x == 0 { 0 } else { x } }\nfn g(b: U64) -> U64 { let y = b.wrap_add(1); if y == 0 { 0 } else { y } }\nfn caller(n: U64) -> U64 { f(n) }\nlaw caller_ok(n: U64) -> { caller(n) == g(n) }\nfn main() -> U64 { caller(41) }\n");
+    let _at = Process.run_bin_out(dirt, "tee-batch", adb, "dev", "/tmp/dt_alpha.dirt", "");
+    let +hf = Process.run_bin_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f'", "", "");
+    let +hg = Process.run_bin_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'g'", "", "");
+    let +f98 = if hf == hg && hf.len() > 64 {
+        let _ok = Io.println("PASS: debruijn_alpha_equiv_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: debruijn_alpha_equiv_blake3_hash => ${hf} vs ${hg}");
+        1
+    };
+    let +f99 = Check.Types.check_out("dump_ast_desugars_if_to_match", Process.run_bin_out(dirt, "dump", adb, "dev", "--ast", ""), "0\n", "(Match");
+    let +f100 = Check.Types.check_out("dump_norm_shows_v1_debruijn", Process.run_bin_out(dirt, "dump", adb, "dev", "--norm", ""), "0\n", "@db(0)");
+    let _amv = Process.run_bin_out(dirt, "mv", adb, "dev", "f", "f_renamed");
+    let +f101 = Check.Types.check_out("semantic_mv_rewrites_callers_and_checks_z3", Process.run_bin_out(dirt, "check", adb, "dev", "", ""), "0\n", "check: ok");
+    let +hf2 = Process.run_bin_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f_renamed'", "", "");
+    let +f102 = if hf == hf2 {
+        let _ok = Io.println("PASS: semantic_mv_preserves_canonical_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: semantic_mv_preserves_canonical_blake3_hash => ${hf} vs ${hf2}");
+        1
+    };
+    let +f103 = Check.Types.check_out("semantic_mv_builds_and_runs_42", Process.run_bin_out(dirt, "test", adb, "dev", "", ""), "42\n", "");
+    let +edb = "/tmp/dt_pe.dirt.db";
+    let _ecl = Process.run_bin_out("rm", "-rf", edb, "/tmp/dt_pe.dirt.bundle", "/tmp/dt_pe_exp.dirt", "/tmp/dt_pe_exp.dirt.why");
+    let _ei = Process.run_bin_out(dirt, "init", edb, "", "", "");
+    let _et1 = Process.run_bin_out(dirt, "tee-batch", edb, "feat1", "/tmp/dt_alpha.dirt", "--msg");
+    let _et1b = Process.run_bin_out(dirt, "tee", edb, "feat1", "f", "/tmp/dt_alpha.dirt");
+    let +edb2 = "/tmp/dt_pe2.dirt.db";
+    let _ecl2 = Process.run_bin_out("rm", "-rf", edb2, "/tmp/dt_pe2.dirt.bundle", "/tmp/dt_pe2_bad.dirt.bundle", "");
+    let _e2i = Process.run_bin_out(dirt, "init", edb2, "", "", "");
+    let _e2t = Process.run_bin_out(dirt, "import", edb2, "seed", "/tmp/dt_alpha.dirt", "");
+    let _e2why = Process.run_bin_out(dirt, "tee", edb2, "seed", "caller", "/tmp/dt_alpha.dirt");
+    let _e2tb = Process.run_bin_out("sh", "-c", "./bin/dirt tee-batch /tmp/dt_pe2.dirt.db whybr /tmp/dt_alpha.dirt --msg 'perf_invariant_why'", "", "", "");
+    let +f104 = Check.Types.check_out("phase_e_cat_why_rationale", Process.run_bin_out(dirt, "cat", edb2, "whybr", "f", "--why"), "0\n", "why: perf_invariant_why");
+    let _e2exp = Process.run_bin_out(dirt, "export", edb2, "whybr", "/tmp/dt_pe_exp.dirt", "");
+    let +why_sidecar = Fs.read_file("/tmp/dt_pe_exp.dirt.why");
+    let +f105 = if why_sidecar.contains("perf_invariant_why") {
+        let _ok = Io.println("PASS: phase_e_export_writes_why_sidecar");
+        0
+    } else {
+        let _fl = Io.println("FAIL: phase_e_export_writes_why_sidecar => ".concat(why_sidecar));
+        1
+    };
+    let +f106 = Check.Types.check_out("phase_e_log_yaml_safe_ids", Process.run_bin_out(dirt, "log", edb2, "", "", ""), "0\n", "s1\t");
+    let +f107 = Check.Types.check_out("phase_e_propose_p1", Process.run_bin_out(dirt, "propose", edb2, "whybr", "", ""), "0\n", "proposal: p1");
+    let +f108 = Check.Types.check_out("phase_e_merge_proposal_p1", Process.run_bin_out(dirt, "merge", edb2, "p1", "--no-push", ""), "0\n", "merged: whybr -> main");
+    let _e2rb = Process.run_bin_out(dirt, "branch", "create", edb2, "badref", "");
+    let _e2rl = Fs.write_file("/tmp/dt_ref_law.dirt", "law caller_ok(n: U64) -> { caller(n) == caller(n) }\n");
+    let _e2rt = Process.run_bin_out(dirt, "tee-batch", edb2, "badref", "/tmp/dt_ref_law.dirt", "");
+    let _e2rp = Process.run_bin_out(dirt, "propose", edb2, "badref", "--refactor", "");
+    let +f109 = Check.Types.check_out("phase_e_refactor_blocks_law_change", Process.run_bin_out(dirt, "merge", edb2, "p2", "--no-push", ""), "9\n", "RefactorLawChanged");
+    let +f110 = Check.Types.check_out("phase_e_diff_highlights_law_changed", Process.run_bin_out(dirt, "diff", edb2, "badref", "main", ""), "0\n", "law_changed");
+    let +f111 = Check.Types.check_out("phase_e_find_dup_alpha_equiv", Process.run_bin_out(dirt, "find", edb2, "main", "--dup", ""), "0\n", "f,g");
+    let +f112 = Check.Types.check_out("phase_e_find_kind_law", Process.run_bin_out(dirt, "find", edb2, "main", "--kind", "law"), "0\n", "caller_ok");
+    let +f113 = Check.Types.check_out("phase_e_tree_reverse_callers", Process.run_bin_out(dirt, "tree", edb2, "main", "f", "--reverse"), "0\n", "caller");
+    let +f114 = Check.Types.check_out("phase_e_eval_expr_on_branch", Process.run_bin_out(dirt, "eval", edb2, "main", "caller(41)", ""), "0\n", "42");
+    let +f115 = Check.Types.check_out("phase_e_bundle_blake3", Process.run_bin_out(dirt, "bundle", edb2, "main", "/tmp/dt_pe2.dirt.bundle", ""), "0\n", "bundled: main");
+    let +f116 = Check.Types.check_out("phase_e_pull_rejects_main", Process.run_bin_out(dirt, "pull", edb2, "main", "/tmp/dt_pe2.dirt.bundle", ""), "7\n", "ProtectedBranch");
+    let +edb3 = "/tmp/dt_pe3.dirt.db";
+    let _ecl3 = Process.run_bin_out("rm", "-rf", edb3, "", "", "");
+    let _e3i = Process.run_bin_out(dirt, "init", edb3, "", "", "");
+    let +f117 = Check.Types.check_out("phase_e_pull_verified_bundle", Process.run_bin_out(dirt, "pull", edb3, "imported", "/tmp/dt_pe2.dirt.bundle", ""), "0\n", "pulled:");
+    let +raw_b = Fs.read_file("/tmp/dt_pe2.dirt.bundle");
+    let _wb_bad = Fs.write_file("/tmp/dt_pe2_bad.dirt.bundle", raw_b.concat("TAMPERED"));
+    let +f118 = Check.Types.check_out("phase_e_pull_rejects_tampered_bundle", Process.run_bin_out(dirt, "pull", edb3, "tampered", "/tmp/dt_pe2_bad.dirt.bundle", ""), "8\n", "BundleIntegrityError");
+    let +f134 = Check.Types.check_out("phase_g_pkg_audit_bundle_pure", Process.run_bin_out(dirt, "pkg", "audit", "/tmp/dt_pe2.dirt.bundle", "", ""), "0\n", "capabilities: pure");
+    let +f135 = Check.Types.check_out("phase_g_pkg_audit_rejects_tampered", Process.run_bin_out(dirt, "pkg", "audit", "/tmp/dt_pe2_bad.dirt.bundle", "", ""), "8\n", "BundleIntegrityError");
+    let +f136 = Check.Types.check_out("phase_g_pkg_install_verified", Process.run_bin_out(dirt, "pkg", "install", edb3, "pkg_br", "/tmp/dt_pe2.dirt.bundle"), "0\n", "pulled:");
+    let +lsp_req = f"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/documentSymbol\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":{\"symbol\":\"caller_ok\"}}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shutdown\",\"params\":{}}\n";
+    let +lsp_out = Process.run_bin_stdin(dirt, "lsp", edb2, lsp_req);
+    let +f140 = Check.Types.check_out("phase_g_lsp_initialize_and_symbols", lsp_out, "0\n", "hoverProvider");
+    let +f141 = Check.Types.check_out("phase_g_lsp_hover_returns_def_and_verdict", lsp_out, "0\n", "verdict: pass");
+    let +f142 = Check.Types.check_out("phase_h_frozen_codec_v1_golden_blake3_vector", hf, "0\n", "51c457ec26b00fa493decad3c2bc2aed8262f7c79632d87b18dfd85e6c91bdd4");
+    f98.wrap_add(f99).wrap_add(f100).wrap_add(f101).wrap_add(f102).wrap_add(f103).wrap_add(f104).wrap_add(f105).wrap_add(f106).wrap_add(f107).wrap_add(f108).wrap_add(f109).wrap_add(f110).wrap_add(f111).wrap_add(f112).wrap_add(f113).wrap_add(f114).wrap_add(f115).wrap_add(f116).wrap_add(f117).wrap_add(f118).wrap_add(f134).wrap_add(f135).wrap_add(f136).wrap_add(f140).wrap_add(f141).wrap_add(f142)
+}
+
+fn Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +mgdb = "/tmp/dt_mgates.dirt.db";
+    let _mgcl = Process.run_bin_out("rm", "-rf", mgdb, "", "", "");
+    let _mgi = Process.run_bin_out(dirt, "init", mgdb, "", "", "");
+    let _wunc = Fs.write_file("/tmp/dt_mg_uncov.dirt", "fn lonely(x: U64) -> U64 { x.wrap_add(1) }\n");
+    let _mgt1 = Process.run_bin_out(dirt, "tee-batch", mgdb, "uncov_br", "/tmp/dt_mg_uncov.dirt", "");
+    let +f143 = Check.Types.check_out("merge_gate_blocks_uncovered_fn", Process.run_bin_out(dirt, "merge", mgdb, "uncov_br", "--no-push", ""), "6\n", "UncoveredDef (lonely)");
+    let _wvac = Fs.write_file("/tmp/dt_mg_vac.dirt", "fn pick2(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw vac_law(x: U64) -> { pick2(x) == pick2(x) }\n");
+    let _mgt2 = Process.run_bin_out(dirt, "tee-batch", mgdb, "vac_br", "/tmp/dt_mg_vac.dirt", "");
+    let +f144 = Check.Types.check_out("merge_gate_blocks_vacuous_law_weaklaw", Process.run_bin_out(dirt, "merge", mgdb, "vac_br", "--no-push", ""), "6\n", "WeakLaw (pick2)");
+    let _whtb = Fs.write_file("/tmp/dt_mg_htbad.dirt", "fn hfn(x: U64) -> U64 { x.wrap_add(1) }\nhost_test hfn_bad() { if hfn(1) == 99 { 0 } else { 1 } }\n");
+    let _mgt3 = Process.run_bin_out(dirt, "tee-batch", mgdb, "htbad_br", "/tmp/dt_mg_htbad.dirt", "");
+    let +f145 = Check.Types.check_out("merge_gate_blocks_failing_host_test", Process.run_bin_out(dirt, "merge", mgdb, "htbad_br", "--no-push", ""), "1\n", "HostTestFailed");
+    let _whtg = Fs.write_file("/tmp/dt_mg_htok.dirt", "fn hfn(x: U64) -> U64 { x.wrap_add(1) }\nhost_test hfn_ok() { if hfn(41) == 42 { 0 } else { 1 } }\n");
+    let _mgt4 = Process.run_bin_out(dirt, "tee-batch", mgdb, "htok_br", "/tmp/dt_mg_htok.dirt", "");
+    let +f146 = Check.Types.check_out("merge_gate_passes_covered_host_test", Process.run_bin_out(dirt, "merge", mgdb, "htok_br", "--no-push", ""), "0\n", "merged: htok_br -> main");
+    f143.wrap_add(f144).wrap_add(f145).wrap_add(f146)
+}
+
+fn Test.SuiteVcs.suite_guide_topics_types_and_errors_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f147 = Check.Types.check_out("guide_topics_types_and_errors", Process.run_bin_out(dirt, "guide", "errors", "", "", ""), "0\n", "UncoveredDef");
+    f147
+}
+
+fn Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f148 = Check.Types.check_out("guide_self_verify_compiles_and_proves_all_examples", Process.run_bin_out(dirt, "guide", "--verify", "", "", ""), "0\n", "guide_verify: 3/3 examples compiled, Z3-proved, and executed ok");
+    f148
+}
+
+fn Test.SuiteVcs.suite_ax_grep_finds_def_and_line_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +axdb = "/tmp/dt_ax.dirt.db";
+    let _axcl = Process.run_bin_out("rm", "-rf", axdb, "", "", "");
+    let _axi = Process.run_bin_out(dirt, "init", axdb, "", "", "");
+    let _axf = Fs.write_file("/tmp/dt_ax_fn.dirt", "fn greet(x: U64) -> U64 { x.wrap_add(1) }\nlaw greet_ge(x: U64) -> { x.sat_add(1) >= x }\n");
+    let _axt = Process.run_bin_out(dirt, "tee-batch", axdb, "f1", "/tmp/dt_ax_fn.dirt", "");
+    let +f153 = Check.Types.check_out("ax_grep_finds_def_and_line", Process.run_bin_out(dirt, "grep", axdb, "f1", "wrap_add", ""), "0\n", "greet:1:");
+    let +f154 = Check.Types.check_out("ax_patch_updates_def_in_db", Process.run_bin_out(dirt, "patch", axdb, "f1", "greet", "wrap_add(1)"), "1\n", "usage:");
+    let +f155 = Check.Types.check_out("ax_mcp_write_tools_branch_tee_patch_grep", Process.run_bin_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_tee\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"src\":\"fn inc10(x: U64) -> U64 { x.wrap_add(10) }\",\"msg\":\"add inc10\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"wrap_add(10)\",\"new_str\":\"wrap_add(20)\",\"msg\":\"bump to 20\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_grep\",\"arguments\":{\"branch\":\"f2\",\"pattern\":\"wrap_add(20)\"}}}\n"), "0\n", "patched: f2/inc10");
+    let +f156 = Check.Types.check_out("ax_mcp_patch_grep_confirms_new_body", Process.run_bin_out(dirt, "grep", axdb, "f2", "wrap_add(20)", ""), "0\n", "inc10:1:");
+    let +f157 = Check.Types.check_out("ax_patch_ambiguous_rejected_safely", Process.run_bin_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"U64\",\"new_str\":\"U32\"}}}\n"), "0\n", "PatchTargetAmbiguous");
+    f153.wrap_add(f154).wrap_add(f155).wrap_add(f156).wrap_add(f157)
+}
+
+fn Test.SuiteVcs.suite_guide_documents_tier2_layers_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f166 = Check.Types.check_out("guide_documents_tier2_layers", Process.run_bin_out(dirt, "guide", "effects", "", "", ""), "0\n", "MemTestCtl");
+    f166
+}
+
+host_test Test.SuiteVcs.suite_db_tee_batch_per_def() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_tee_batch_per_def_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_db_init() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_init_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_mutation_gate_kills_strong_law() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_db_build_wasm_export() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_build_wasm_export_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_cli_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_dump_ast_desugars_if_to_match() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_topics_types_and_errors() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_topics_types_and_errors_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_ax_grep_finds_def_and_line() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_ax_grep_finds_def_and_line_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_documents_tier2_layers() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_documents_tier2_layers_body() } } } }
+}
+

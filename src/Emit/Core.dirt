@@ -1,0 +1,661 @@
+fn Emit.Core.c_type_of(+bty: String) -> String {
+    if bty == "Bool" {
+        "bool"
+    } else if bty == "Unit" || bty == "()" {
+        "uint8_t"
+    } else if bty == "U8" {
+        "uint8_t"
+    } else if bty == "U32" {
+        "uint32_t"
+    } else if bty == "U64" || bty == "Nat" || bty == "IntLit" {
+        "uint64_t"
+    } else if bty == "I64" {
+        "int64_t"
+    } else if bty == "F64" {
+        "double"
+    } else if bty == "String" {
+        "const char*"
+    } else if bty == "Array" || bty.starts_with("Array<") {
+        "DirtArray*"
+    } else if bty == "Map" || bty.starts_with("Map<") {
+        "DirtMap*"
+    } else if bty == "Set" || bty.starts_with("Set<") {
+        "DirtSet*"
+    } else if bty == "Bytes" {
+        "DirtBytes*"
+    } else if bty == "Tape" {
+        "DirtTape*"
+    } else if bty == "StrBuf" {
+        "DirtStrBuf*"
+    } else if bty == "Box" || bty.starts_with("Box<") {
+        "void*"
+    } else if bty.starts_with("Option<") {
+        "Opt__".concat(Core.Ast.mangle_type_name(Core.Ast.opt_inner(bty)))
+    } else if bty.starts_with("Result<") {
+        f"Res__${Core.Ast.mangle_type_name(Core.Util.res_ok_ty(bty))}__${Core.Ast.mangle_type_name(Core.Util.res_err_ty(bty))}"
+    } else if bty.starts_with("Tuple<") {
+        let +n = Check.Types.tup_arity(bty);
+        let +m0 = Core.Ast.mangle_type_name(Check.Types.tup_elem_at(bty, 0));
+        let +m1 = Core.Ast.mangle_type_name(Check.Types.tup_elem_at(bty, 1));
+        if n == 4 {
+            f"Tuple__${m0}__${m1}__${Core.Ast.mangle_type_name(Check.Types.tup_elem_at(bty, 2))}__${Core.Ast.mangle_type_name(Check.Types.tup_elem_at(bty, 3))}"
+        } else if n == 3 {
+            f"Tuple__${m0}__${m1}__${Core.Ast.mangle_type_name(Check.Types.tup_elem_at(bty, 2))}"
+        } else {
+            f"Tuple__${m0}__${m1}"
+        }
+    } else if bty.contains("<") {
+        Core.Ast.mangle_type_name(bty)
+    } else if bty.contains("|") {
+        "ErrU__".concat(Core.Ast.mangle_type_name(bty))
+    } else {
+        bty
+    }
+}
+
+fn Emit.Core.host_fn_for(+lname: String, +mname: String) -> String {
+    if lname == "RealFs" && mname == "read_file" {
+        "dirt_host_fs_read"
+    } else if lname == "RealFs" && mname == "write_file" {
+        "dirt_host_fs_write"
+    } else if lname == "RealFs" && mname == "exists" {
+        "dirt_host_fs_exists"
+    } else if lname == "RealFs" && mname == "mkdir_all" {
+        "dirt_host_fs_mkdir_all"
+    } else if lname == "RealFs" && mname == "remove_file" {
+        "dirt_host_fs_remove_file"
+    } else if lname == "RealFs" && mname == "rename" {
+        "dirt_host_fs_rename"
+    } else if lname == "RealFs" && mname == "file_size" {
+        "dirt_host_fs_file_size"
+    } else if lname == "RealFs" && mname == "read_dir" {
+        "dirt_host_fs_read_dir"
+    } else if lname == "RealProcess" && mname == "compile_c" {
+        "dirt_host_compile_c"
+    } else if lname == "RealProcess" && mname == "compile_c_fast" {
+        "dirt_host_compile_c_fast"
+    } else if lname == "RealProcess" && mname == "compile_wasm" {
+        "dirt_host_compile_wasm"
+    } else if lname == "RealProcess" && mname == "run_z3" {
+        "dirt_host_run_z3"
+    } else if lname == "RealProcess" && mname == "run_bin_out" {
+        "dirt_host_run_bin_out"
+    } else if lname == "RealProcess" && mname == "run_bin_env" {
+        "dirt_host_run_bin_env"
+    } else if lname == "RealProcess" && mname == "run_bin_stdin" {
+        "dirt_host_run_bin_stdin"
+    } else if lname == "RealProcess" && mname == "git_mirror" {
+        "dirt_host_git_mirror"
+    } else if lname == "RealProcess" && mname == "run_to_files" {
+        "dirt_host_run_to_files"
+    } else if lname == "RealArchive" && mname == "gzip_compress_file" {
+        "dirt_host_archive_gzip_compress_file"
+    } else if lname == "RealArchive" && mname == "gzip_decompress_file" {
+        "dirt_host_archive_gzip_decompress_file"
+    } else if lname == "RealArchive" && mname == "tar_extract_gz" {
+        "dirt_host_archive_tar_extract_gz"
+    } else if lname == "RealArchive" && mname == "zip_extract" {
+        "dirt_host_archive_zip_extract"
+    } else if lname == "RealSqlite" && mname == "exec" {
+        "dirt_host_sqlite_exec"
+    } else if lname == "RealArgs" && mname == "arg" {
+        "dirt_host_arg"
+    } else if lname == "RealArgs" && mname == "arg_count" {
+        "dirt_host_arg_count"
+    } else if lname == "RealIo" && mname == "println" {
+        "dirt_host_println"
+    } else if lname == "RealIo" && mname == "read_line" {
+        "dirt_host_read_line"
+    } else if lname == "RealClock" && mname == "sleep_ms" {
+        "dirt_host_sleep_ms"
+    } else if lname == "RealClock" && mname == "now" {
+        "dirt_host_clock_now"
+    } else if lname == "RealEnv" && mname == "get" {
+        "dirt_host_env_get"
+    } else if lname == "RealCrypto" && mname == "blake3" {
+        "dirt_blake3_hex"
+    } else if lname == "RealCrypto" && mname == "sha256" {
+        "dirt_sha256_hex"
+    } else if lname == "RealCrypto" && (mname == "hmac_sha256" || mname == "hmac_sha256_hex") {
+        "dirt_hmac_sha256_hex"
+    } else if lname == "RealCrypto" && mname == "hmac_sha256_verify" {
+        "dirt_host_hmac_sha256_verify"
+    } else if lname == "RealCrypto" && mname == "random_u64" {
+        "dirt_host_random_u64"
+    } else if lname == "RealCrypto" && mname == "uuid_v4" {
+        "dirt_host_uuid_v4"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_hs256" {
+        "dirt_host_jwt_sign_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_hs256" {
+        "dirt_host_jwt_verify_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_rs256" {
+        "dirt_host_jwt_sign_rs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_rs256" {
+        "dirt_host_jwt_verify_rs256"
+    } else if lname == "RealCrypto" && mname == "pw_hash" {
+        "dirt_host_pw_hash"
+    } else if lname == "RealCrypto" && mname == "pw_verify" {
+        "dirt_host_pw_verify"
+    } else if lname == "RealCrypto" && mname == "url_encode" {
+        "dirt_host_url_encode"
+    } else if lname == "RealCrypto" && mname == "regex_match" {
+        "dirt_host_regex_match"
+    } else if lname == "RealClock" && mname == "now_rfc3339" {
+        "dirt_host_now_rfc3339"
+    } else if lname == "RealClock" && mname == "format_rfc3339" {
+        "dirt_host_format_rfc3339"
+    } else if lname == "RealHttp" && mname == "get" {
+        "dirt_host_http_get"
+    } else if lname == "RealHttp" && mname == "serve_once" {
+        "dirt_host_http_serve_once"
+    } else if lname == "RealPg" && mname == "exec" {
+        "dirt_host_pg_exec"
+    } else if lname == "RealTasks" && mname == "chan_new" {
+        "dirt_host_chan_new"
+    } else if lname == "RealTasks" && mname == "chan_send" {
+        "dirt_host_chan_send"
+    } else if lname == "RealTasks" && mname == "chan_recv" {
+        "dirt_host_chan_recv"
+    } else if lname == "RealTasks" && mname == "spawn_exec" {
+        "dirt_host_tasks_spawn_exec"
+    } else if lname == "RealHttp" && mname == "get_tls" {
+        "dirt_host_https_get"
+    } else if lname == "RealHttp" && mname == "get_tls_insecure" {
+        "dirt_host_https_get_insecure"
+    } else if lname == "RealHttp" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttp" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
+    } else if lname == "RealHttp" && mname == "listen_tls" {
+        "dirt_host_http_listen_tls"
+    } else if lname == "RealHttp" && mname == "accept_tls" {
+        "dirt_host_http_accept_tls"
+    } else if lname == "RealHttp" && mname == "respond_hdr" {
+        "dirt_host_http_respond_hdr"
+    } else if lname == "RealHttp" && mname == "ws_upgrade" {
+        "dirt_host_ws_upgrade"
+    } else if lname == "RealHttp" && mname == "ws_send" {
+        "dirt_host_ws_send"
+    } else if lname == "RealHttp" && mname == "ws_recv" {
+        "dirt_host_ws_recv"
+    } else if lname == "RealHttp" && mname == "listen" {
+        "dirt_host_http_listen"
+    } else if lname == "RealHttp" && mname == "accept" {
+        "dirt_host_http_accept"
+    } else if lname == "RealHttp" && mname == "req_method" {
+        "dirt_host_http_req_method"
+    } else if lname == "RealHttp" && mname == "req_path" {
+        "dirt_host_http_req_path"
+    } else if lname == "RealHttp" && mname == "req_body" {
+        "dirt_host_http_req_body"
+    } else if lname == "RealHttp" && mname == "respond" {
+        "dirt_host_http_respond"
+    } else if lname == "RealHttp" && mname == "close" {
+        "dirt_host_http_close"
+    } else if lname == "RealHttpClient" && mname == "get" {
+        "dirt_host_http_get"
+    } else if lname == "RealHttpClient" && mname == "get_tls" {
+        "dirt_host_https_get"
+    } else if lname == "RealHttpClient" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttpClient" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
+    } else if lname == "MemHttp" && (mname == "get" || mname == "get_tls") {
+        "dirt_memhttp_get"
+    } else if lname == "MemHttp" && mname == "request" {
+        "dirt_memhttp_request"
+    } else if lname == "MemHttp" && mname == "request_stream" {
+        "dirt_memhttp_request_stream"
+    } else if lname == "RealFsRead" && mname == "read_file" {
+        "dirt_host_fs_read"
+    } else if lname == "RealFsWrite" && mname == "write_file" {
+        "dirt_host_fs_write"
+    } else if lname == "ScopedFs" && mname == "read_file" {
+        "dirt_scoped_fs_read"
+    } else if lname == "ScopedFs" && mname == "write_file" {
+        "dirt_scoped_fs_write"
+    } else if lname == "ScopedFs" && mname == "exists" {
+        "dirt_scoped_fs_exists"
+    } else if lname == "ScopedFs" && mname == "mkdir_all" {
+        "dirt_scoped_fs_mkdir_all"
+    } else if lname == "ScopedFs" && mname == "remove_file" {
+        "dirt_scoped_fs_remove_file"
+    } else if lname == "ScopedFs" && mname == "rename" {
+        "dirt_scoped_fs_rename"
+    } else if lname == "ScopedFs" && mname == "file_size" {
+        "dirt_scoped_fs_file_size"
+    } else if lname == "ScopedFs" && mname == "read_dir" {
+        "dirt_scoped_fs_read_dir"
+    } else if lname == "MemFs" && mname == "read_file" {
+        "dirt_memfs_read"
+    } else if lname == "MemFs" && mname == "write_file" {
+        "dirt_memfs_write"
+    } else if lname == "MemFs" && mname == "exists" {
+        "dirt_memfs_exists"
+    } else if lname == "MemFs" && mname == "mkdir_all" {
+        "dirt_memfs_mkdir_all"
+    } else if lname == "MemFs" && mname == "remove_file" {
+        "dirt_memfs_remove_file"
+    } else if lname == "MemFs" && mname == "rename" {
+        "dirt_memfs_rename"
+    } else if lname == "MemFs" && mname == "file_size" {
+        "dirt_memfs_file_size"
+    } else if lname == "MemFs" && mname == "read_dir" {
+        "dirt_memfs_read_dir"
+    } else if lname == "MemKv" && mname == "get" {
+        "dirt_memkv_get"
+    } else if lname == "MemKv" && mname == "put" {
+        "dirt_memkv_put"
+    } else if lname == "MemTestCtl" && mname == "stub_http" {
+        "dirt_memctl_stub_http"
+    } else if lname == "MemTestCtl" && mname == "fail_next" {
+        "dirt_memctl_fail_next"
+    } else if lname == "RealAsync" && mname == "scope_new" {
+        "dirt_async_scope_new"
+    } else if lname == "RealAsync" && mname == "scope_spawn" {
+        "dirt_async_scope_spawn"
+    } else if lname == "RealAsync" && mname == "scope_await" {
+        "dirt_async_scope_await"
+    } else if lname == "RealAsync" && mname == "scope_cancel" {
+        "dirt_async_scope_cancel"
+    } else if lname == "RealAsync" && mname == "scope_close" {
+        "dirt_async_scope_close"
+    } else if lname == "RealAsync" && mname == "poll_read" {
+        "dirt_async_poll_read"
+    } else if lname == "RealAsync" && mname == "scope_active" {
+        "dirt_async_scope_active"
+    } else if lname == "MemAsync" && mname == "scope_new" {
+        "dirt_memasync_scope_new"
+    } else if lname == "MemAsync" && mname == "scope_spawn" {
+        "dirt_memasync_scope_spawn"
+    } else if lname == "MemAsync" && mname == "scope_await" {
+        "dirt_memasync_scope_await"
+    } else if lname == "MemAsync" && mname == "scope_cancel" {
+        "dirt_memasync_scope_cancel"
+    } else if lname == "MemAsync" && mname == "scope_close" {
+        "dirt_memasync_scope_close"
+    } else if lname == "MemAsync" && mname == "poll_read" {
+        "dirt_memasync_poll_read"
+    } else if lname == "MemAsync" && mname == "scope_active" {
+        "dirt_memasync_scope_active"
+    } else if lname == "RealDbPool" && mname == "open" {
+        "dirt_dbpool_open"
+    } else if lname == "RealDbPool" && mname == "query" {
+        "dirt_dbpool_query"
+    } else if lname == "RealDbPool" && mname == "tx_begin" {
+        "dirt_dbpool_tx_begin"
+    } else if lname == "RealDbPool" && mname == "tx_commit" {
+        "dirt_dbpool_tx_commit"
+    } else if lname == "RealDbPool" && mname == "tx_rollback" {
+        "dirt_dbpool_tx_rollback"
+    } else if lname == "RealDbPool" && mname == "migrate" {
+        "dirt_dbpool_migrate"
+    } else if lname == "RealDbPool" && mname == "active" {
+        "dirt_dbpool_active"
+    } else if lname == "RealDbPool" && mname == "close" {
+        "dirt_dbpool_close"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "log_json" {
+        "dirt_ops_log_json"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_start" {
+        "dirt_ops_span_start"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_end" {
+        "dirt_ops_span_end"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "metric_inc" {
+        "dirt_ops_metric_inc"
+    } else if lname == "RealOps" && mname == "install_shutdown" {
+        "dirt_ops_install_shutdown"
+    } else if lname == "MemOps" && mname == "install_shutdown" {
+        "dirt_memops_install_shutdown"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "is_shutting_down" {
+        "dirt_ops_is_shutting_down"
+    } else if lname == "RealOps" && mname == "trigger_shutdown" {
+        "dirt_ops_trigger_shutdown"
+    } else if lname == "MemOps" && mname == "trigger_shutdown" {
+        "dirt_memops_trigger_shutdown"
+    } else if lname == "RealQueue" && mname == "init" {
+        "dirt_queue_init"
+    } else if lname == "RealQueue" && mname == "enqueue" {
+        "dirt_queue_enqueue"
+    } else if lname == "RealQueue" && mname == "claim" {
+        "dirt_queue_claim"
+    } else if lname == "RealQueue" && mname == "ack" {
+        "dirt_queue_ack"
+    } else if lname == "RealQueue" && mname == "fail" {
+        "dirt_queue_fail"
+    } else if lname == "RealQueue" && mname == "cron_register" {
+        "dirt_queue_cron_register"
+    } else if lname == "RealQueue" && mname == "pending_count" {
+        "dirt_queue_pending_count"
+    } else if lname == "MemQueue" && mname == "init" {
+        "dirt_memq_init"
+    } else if lname == "MemQueue" && mname == "enqueue" {
+        "dirt_memq_enqueue"
+    } else if lname == "MemQueue" && mname == "claim" {
+        "dirt_memq_claim"
+    } else if lname == "MemQueue" && mname == "ack" {
+        "dirt_memq_ack"
+    } else if lname == "MemQueue" && mname == "fail" {
+        "dirt_memq_fail"
+    } else if lname == "MemQueue" && mname == "cron_register" {
+        "dirt_memq_cron_register"
+    } else if lname == "MemQueue" && mname == "pending_count" {
+        "dirt_memq_pending_count"
+    } else if lname == "RealArena" && mname == "mark" {
+        "dirt_arena_mark"
+    } else if lname == "RealArena" && mname == "reset" {
+        "dirt_arena_reset_bool"
+    } else if lname == "RealNet" && mname == "tcp_listen" {
+        "dirt_net_tcp_listen"
+    } else if lname == "RealNet" && mname == "tcp_accept" {
+        "dirt_net_tcp_accept"
+    } else if lname == "RealNet" && mname == "tcp_connect" {
+        "dirt_net_tcp_connect"
+    } else if lname == "RealNet" && mname == "tcp_write" {
+        "dirt_net_tcp_write"
+    } else if lname == "RealNet" && mname == "tcp_read" {
+        "dirt_net_tcp_read"
+    } else if lname == "RealNet" && mname == "tcp_close" {
+        "dirt_net_tcp_close"
+    } else if lname == "RealNet" && mname == "dns_resolve" {
+        "dirt_net_dns_resolve"
+    } else if lname == "RealSync" && mname == "mutex_new" {
+        "dirt_sync_mutex_new"
+    } else if lname == "RealSync" && mname == "mutex_lock" {
+        "dirt_sync_mutex_lock"
+    } else if lname == "RealSync" && mname == "mutex_unlock" {
+        "dirt_sync_mutex_unlock"
+    } else if lname == "RealSync" && mname == "atomic_new" {
+        "dirt_sync_atomic_new"
+    } else if lname == "RealSync" && mname == "atomic_load" {
+        "dirt_sync_atomic_load"
+    } else if lname == "RealSync" && mname == "atomic_store" {
+        "dirt_sync_atomic_store"
+    } else if lname == "RealSync" && mname == "atomic_fetch_add" {
+        "dirt_sync_atomic_fetch_add"
+    } else {
+        "NULL"
+    }
+}
+
+fn Emit.Core.emit_provide_setup(
+    rem: U64,
+    +mlist: String,
+    idx: U64,
+    +ename: String,
+    +lname: String,
+    is_ext: U64,
+    counter: U64,
+    +setup_acc: String,
+    +restore_acc: String,
+) -> ExprRes {
+    let +mlen = mlist.len();
+    if rem == 0 || idx >= mlen {
+        ExprRes {
+            pos: 0,
+            stmts: setup_acc,
+            expr: restore_acc,
+            ty: "",
+            counter: counter,
+            err: "",
+        }
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
+        let +mname = mlist.slice(idx, end);
+        let +ptr = f"eff__${ename}__${mname}";
+        let +sav = "_sav".concat(counter.to_str());
+        let +hfn = if is_ext == 2 {
+            f"ffi__${lname}__${mname}"
+        } else if is_ext == 1 {
+            Emit.Core.host_fn_for(lname, mname)
+        } else {
+            f"layer__${lname}__${mname}"
+        };
+        if hfn == "NULL" {
+            ExprRes {
+                pos: 0,
+                stmts: "",
+                expr: "",
+                ty: "",
+                counter: counter,
+                err: f"UnknownExternOp (${lname}.${mname}) | hint: extern layers map to built-in host ops; bind custom C symbols with @ffi(\"lib.so\") extern layer",
+            }
+        } else {
+            let +s1 = f"  __auto_type ${sav} = ${ptr};\n  ${ptr} = ${hfn};\n";
+            let +r1 = f"  ${ptr} = ${sav};\n";
+            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
+            Emit.Core.emit_provide_setup(rem.sat_sub(1), mlist, next_i, ename, lname, is_ext, counter.wrap_add(1), setup_acc.concat(s1), restore_acc.concat(r1))
+        }
+    }
+}
+
+fn Emit.Core.emit_binop_c(k: U64, +l: String, +lty: String, +r: String, +rty: String, is_enum: Bool) -> String {
+    if (k == 18 || k == 19) && (lty == "String" || rty == "String") {
+        if k == 18 {
+            f"dirt_str_eq(${l}, ${r})"
+        } else {
+            f"(!dirt_str_eq(${l}, ${r}))"
+        }
+    } else if (k == 18 || k == 19) && is_enum {
+        let +sym = if k == 18 { "==" } else { "!=" };
+        f"((${l}).tag ${sym} (${r}).tag)"
+    } else {
+        let +sym = if k == 23 { "||" }
+        else if k == 22 { "&&" }
+        else if k == 18 { "==" }
+        else if k == 19 { "!=" }
+        else if k == 8 { "<" }
+        else if k == 9 { ">" }
+        else if k == 20 { "<=" }
+        else if k == 21 { ">=" }
+        else { "+" };
+        f"(${l} ${sym} ${r})"
+    }
+}
+
+fn Emit.Core.emit_binop_smt(k: U64, +l: String, +r: String) -> String {
+    if k == 23 {
+        f"(or ${l} ${r})"
+    } else if k == 22 {
+        f"(and ${l} ${r})"
+    } else if k == 18 {
+        f"(= ${l} ${r})"
+    } else if k == 19 {
+        f"(not (= ${l} ${r}))"
+    } else if k == 8 {
+        f"(< ${l} ${r})"
+    } else if k == 9 {
+        f"(> ${l} ${r})"
+    } else if k == 20 {
+        f"(<= ${l} ${r})"
+    } else if k == 21 {
+        f"(>= ${l} ${r})"
+    } else {
+        f"(+ ${l} ${r})"
+    }
+}
+
+fn Emit.Core.emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
+    acc.concat(Core.Ast.ht_lists_loop(rem, csv, idx, "", "", 0))
+}
+
+fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: String, +edecl: String) -> String {
+    let +used = src.contains(f"{ ${lname} }");
+    if used == false || src.contains(f"layer ${lname} ") {
+        acc
+    } else {
+        let +need_eff = src.contains(f"effect ${ename} ") == false && acc.contains(f"effect ${ename} ") == false;
+        let +a1 = if need_eff { f"${acc}\n${edecl}" } else { acc };
+        f"${a1}\nextern layer ${lname} : ${ename} { }"
+    }
+}
+
+fn Emit.Core.std_prelude_for(+src: String) -> String {
+    let +e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; fn now_rfc3339() -> String; fn format_rfc3339(epoch_s: U64) -> String; }";
+    let +e_env = "effect Env { fn get(key: String) -> String; }";
+    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn hmac_sha256_hex(secret: String, msg: String) -> String; fn hmac_sha256_verify(secret: String, msg: String, expected_hex: String) -> Bool; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn jwt_sign_rs256(pem_privkey: String, payload_json: String) -> String; fn jwt_verify_rs256(pem_pubkey: String, token: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
+    let +e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
+    let +e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; }";
+    let +e_fs = "effect Fs { fn read_file(path: String) -> String; fn write_file(path: String, content: String) -> Bool; fn exists(path: String) -> Bool; fn mkdir_all(path: String) -> Bool; fn remove_file(path: String) -> Bool; fn rename(src: String, dst: String) -> Bool; fn file_size(path: String) -> U64; fn read_dir(path: String) -> Array<String>; }";
+    let +e_fsr = "effect FsRead { fn read_file(path: String) -> String; }";
+    let +e_fsw = "effect FsWrite { fn write_file(path: String, content: String) -> Bool; }";
+    let +e_kv = "effect Kv { fn get(key: String) -> String; fn put(key: String, val: String) -> Bool; }";
+    let +e_ctl = "effect TestCtl { fn stub_http(url: String, body: String) -> Bool; fn fail_next(n: U64) -> Bool; }";
+    let +e_pg = "effect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> String; }";
+    let +e_tasks = "effect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }";
+    let +e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
+    let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
+    let +e_ops = "effect Ops { fn log_json(level: String, msg: String, fields_json: String) -> Bool; fn span_start(name: String, parent_trace: String) -> String; fn span_end(traceparent: String, status: String) -> Bool; fn metric_inc(name: String, delta: U64, labels: String) -> U64; fn install_shutdown() -> Bool; fn is_shutting_down() -> Bool; fn trigger_shutdown() -> Bool; }";
+    let +e_queue = "effect Queue { fn init(db_url: String) -> Bool; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> U64; fn claim(db_url: String, queue: String) -> String; fn ack(db_url: String, job_id: U64) -> Bool; fn fail(db_url: String, job_id: U64, err: String) -> Bool; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Bool; fn pending_count(db_url: String, queue: String) -> U64; }";
+    let +a1 = Emit.Core.prelude_entry(src, "", "RealClock", "Clock", e_clock);
+    let +a2 = Emit.Core.prelude_entry(src, a1, "RealEnv", "Env", e_env);
+    let +a3 = Emit.Core.prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
+    let +a4 = Emit.Core.prelude_entry(src, a3, "RealHttp", "Http", e_http);
+    let +a5 = Emit.Core.prelude_entry(src, a4, "RealHttpClient", "HttpClient", e_hcli);
+    let +a6 = Emit.Core.prelude_entry(src, a5, "MemHttp", "HttpClient", e_hcli);
+    let +a7 = Emit.Core.prelude_entry(src, a6, "RealFs", "Fs", e_fs);
+    let +a8 = Emit.Core.prelude_entry(src, a7, "ScopedFs", "Fs", e_fs);
+    let +a9 = Emit.Core.prelude_entry(src, a8, "MemFs", "Fs", e_fs);
+    let +a10 = Emit.Core.prelude_entry(src, a9, "RealFsRead", "FsRead", e_fsr);
+    let +a11 = Emit.Core.prelude_entry(src, a10, "RealFsWrite", "FsWrite", e_fsw);
+    let +a12 = Emit.Core.prelude_entry(src, a11, "MemKv", "Kv", e_kv);
+    let +a13 = Emit.Core.prelude_entry(src, a12, "MemTestCtl", "TestCtl", e_ctl);
+    let +a14 = Emit.Core.prelude_entry(src, a13, "RealPg", "Pg", e_pg);
+    let +a15 = Emit.Core.prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
+    let +a16 = Emit.Core.prelude_entry(src, a15, "RealAsync", "Async", e_async);
+    let +a17 = Emit.Core.prelude_entry(src, a16, "MemAsync", "Async", e_async);
+    let +a18 = Emit.Core.prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
+    let +a19 = Emit.Core.prelude_entry(src, a18, "RealOps", "Ops", e_ops);
+    let +a20 = Emit.Core.prelude_entry(src, a19, "MemOps", "Ops", e_ops);
+    let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Bool; fn gzip_decompress_file(in_path: String, out_path: String) -> Bool; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Bool; fn zip_extract(zip_path: String, dest_dir: String) -> Bool; }";
+    let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> I64; fn compile_c_fast(c_path: String, out_path: String) -> I64; fn compile_wasm(c_path: String, out_path: String) -> I64; fn run_z3(smt_path: String) -> String; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> String; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> String; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> String; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> I64; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> I64; }";
+    let +a21 = Emit.Core.prelude_entry(src, a20, "RealQueue", "Queue", e_queue);
+    let +a22 = Emit.Core.prelude_entry(src, a21, "MemQueue", "Queue", e_queue);
+    let +e_arena = "effect Arena { fn mark() -> U64; fn reset(mark: U64) -> Bool; }";
+    let +a23 = Emit.Core.prelude_entry(src, a22, "RealArchive", "Archive", e_archive);
+    let +e_net = "effect Net { fn tcp_listen(port: U64) -> U64; fn tcp_accept(listener: U64) -> U64; fn tcp_connect(host: String, port: U64) -> U64; fn tcp_write(fd: U64, data: String) -> I64; fn tcp_read(fd: U64, max_bytes: U64) -> String; fn tcp_close(fd: U64) -> Bool; fn dns_resolve(host: String) -> String; }";
+    let +e_sync = "effect Sync { fn mutex_new() -> U64; fn mutex_lock(id: U64) -> Bool; fn mutex_unlock(id: U64) -> Bool; fn atomic_new(init: U64) -> U64; fn atomic_load(id: U64) -> U64; fn atomic_store(id: U64, val: U64) -> Bool; fn atomic_fetch_add(id: U64, delta: U64) -> U64; }";
+    let +a24 = Emit.Core.prelude_entry(src, a23, "RealProcess", "Process", e_proc);
+    let +a25 = Emit.Core.prelude_entry(src, a24, "RealArena", "Arena", e_arena);
+    let +e_io = "effect Io { fn println(s: String) -> Bool; }";
+    let +a26 = Emit.Core.prelude_entry(src, a25, "RealNet", "Net", e_net);
+    let +a27 = Emit.Core.prelude_entry(src, a26, "RealSync", "Sync", e_sync);
+    Emit.Core.prelude_entry(src, a27, "RealIo", "Io", e_io)
+}
+
+fn Emit.Core.c_ident(+s: String) -> String {
+    s.replace(".", "__").replace("__", "__")
+}
+
+fn Emit.Core.cov_mark_c(+name: String) -> String {
+    r#"  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
+"#)
+}
+
+fn Emit.Core.emit_assert_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, is_eq: Bool) -> ExprRes {
+    let +vt = vtypes.insert("$tail", "0");
+    let +a = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(2), syms, vt, counter, "", "", "", "");
+    if a.err != "" { a } else {
+        let +p1 = if ts.kinds.get_u64(a.pos) == 10 { a.pos.wrap_add(1) } else { a.pos };
+        let +b = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, vt, a.counter, "", "", "", "");
+        if b.err != "" { b } else if is_eq == false {
+            if ts.kinds.get_u64(b.pos) != 5 {
+                ExprRes { pos: b.pos, stmts: "", expr: "0", ty: "U64", counter: b.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, b.pos, "assert(cond, label) takes 2 arguments", "") }
+            } else {
+                let +rv = f"_as${b.counter}";
+                let +st = a.stmts.concat(b.stmts).concat(fr#"  uint64_t ${rv} = 0; if (!(${a.expr})) { ${rv} = 1; printf("assert failed: %s\n", ${b.expr}); }
+"#);
+                ExprRes { pos: b.pos.wrap_add(1), stmts: st, expr: rv, ty: "U64", counter: b.counter.wrap_add(1), err: "" }
+            }
+        } else {
+            let +p2 = if ts.kinds.get_u64(b.pos) == 10 { b.pos.wrap_add(1) } else { b.pos };
+            let +l = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p2, syms, vt, b.counter, "", "", "", "");
+            let +ta = Check.Types.resolve_concrete_ty(a.ty);
+            let +tb = Check.Types.resolve_concrete_ty(b.ty);
+            if l.err != "" { l } else if ts.kinds.get_u64(l.pos) != 5 {
+                ExprRes { pos: l.pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, l.pos, "assert_eq(left, right, label) takes 3 arguments", "") }
+            } else if (ta == "String") != (tb == "String") {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"assert_eq compares '${ta}' with '${tb}'", "compare values of the same type") }
+            } else {
+                let +c = l.counter;
+                let +rv = f"_ae${c}";
+                let +cmp_print = if ta == "String" {
+                    fr#"  const char* _aa${c} = ${a.expr}; const char* _ab${c} = ${b.expr}; uint64_t ${rv} = 0; if (!dirt_str_eq(_aa${c}, _ab${c})) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", ${l.expr}, _aa${c}, _ab${c}); }
+"#
+                } else {
+                    fr#"  unsigned long long _aa${c} = (unsigned long long)(${a.expr}); unsigned long long _ab${c} = (unsigned long long)(${b.expr}); uint64_t ${rv} = 0; if (_aa${c} != _ab${c}) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", ${l.expr}, _aa${c}, _ab${c}); }
+"#
+                };
+                ExprRes { pos: l.pos.wrap_add(1), stmts: a.stmts.concat(b.stmts).concat(l.stmts).concat(cmp_print), expr: rv, ty: "U64", counter: c.wrap_add(1), err: "" }
+            }
+        }
+    }
+}
+
+fn Emit.Core.emit_ts_decls_loop(rem: U64, +sr: SplitRes, idx: U64, tbuf: StrBuf, cbuf: StrBuf) -> (String, String) {
+    if rem == 0 || idx >= sr.names.len() {
+        (tbuf.finish(), cbuf.finish())
+    } else {
+        let +kind = sr.kinds.get_str(idx);
+        let +nm = sr.names.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dts = Lex.lex_source_unexpanded(dsrc);
+        if (kind == "struct" || kind == "error") && dts.kinds.len() >= 4 {
+            let +flds = Cli.Tools.ts_struct_fields_loop(dts.kinds.len().wrap_add(1), dts, 3, StrBuf::new());
+            let t1 = tbuf.push(f"export interface ${nm} {\n${flds}}\n\n");
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
+        } else if kind == "type" && dts.kinds.len() >= 4 {
+            let +tr = Parse.Syntax.parse_type_ref(dts, 3);
+            let t1 = tbuf.push(f"export type ${nm} = ${Cli.Main.dirt_ty_to_ts(8, tr.bty)};\n\n");
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
+        } else if kind == "fn" && nm != "main" && nm.starts_with("_") == false && dts.kinds.len() >= 5 && dts.kinds.get_u64(2) == 4 {
+            let +pr = Cli.Tools.ts_fn_params_loop(dts.kinds.len().wrap_add(1), dts, 3, 0, StrBuf::new(), StrBuf::new());
+            let +rtr = if pr.pos < dts.kinds.len() && dts.kinds.get_u64(pr.pos) == 15 { Parse.Syntax.parse_type_ref(dts, pr.pos.wrap_add(1)) } else { TypeRes { bty: "Unit", cty: "void", pos: pr.pos } };
+            let +rts = Cli.Main.dirt_ty_to_ts(8, rtr.bty);
+            let +mname = nm.replace(".", "_");
+            let +url_expr = "this.baseUrl + \"/rpc/".concat(nm).concat("\"");
+            let +m_code = f"  async ${mname}(${pr.params}): Promise<${rts}> {\n    const res = await fetch(${url_expr}, { method: \"POST\", headers: { \"Content-Type\": \"application/json\" }, body: JSON.stringify({ ${pr.names} }) });\n    if (!res.ok) throw new Error(\"HTTP \" + res.status);\n    return (await res.json()) as ${rts};\n  }\n";
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf.push(m_code))
+        } else {
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf)
+        }
+    }
+}
+
+fn Emit.Core.emit_ts_source(+src: String) -> String {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +res = Emit.Core.emit_ts_decls_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new(), StrBuf::new());
+    let (types_s, methods_s) = res;
+    f"${types_s}export class DirtClient {\n  constructor(private readonly baseUrl: string) {}\n${methods_s}}\n"
+}
+
+fn Emit.Core.emit_val_to_dbg_expr(+vexpr: String, +vty: String, quote_str: Bool) -> String {
+    if vty == "String" {
+        if quote_str {
+            f"dirt_str_concat(\"\\\"\", dirt_str_concat(dirt_str_json_escape(${vexpr}), \"\\\"\"))"
+        } else {
+            vexpr
+        }
+    } else if vty == "Bool" {
+        f"dirt_bool_to_str(${vexpr})"
+    } else if vty == "F64" {
+        f"dirt_f64_to_str(${vexpr})"
+    } else if vty == "I64" || vty == "I32" || vty == "I16" || vty == "I8" {
+        f"dirt_i64_to_str((int64_t)(${vexpr}))"
+    } else if vty == "Array<String>" {
+        f"dirt_arr_str_to_dbg(${vexpr})"
+    } else if vty == "Array<I64>" || vty == "Array<I32>" || vty == "Array<I16>" || vty == "Array<I8>" {
+        f"dirt_arr_i64_to_dbg(${vexpr})"
+    } else if vty == "Array<Bool>" {
+        f"dirt_arr_bool_to_dbg(${vexpr})"
+    } else if vty == "Array" || vty.starts_with("Array<") {
+        f"dirt_arr_u64_to_dbg(${vexpr})"
+    } else if vty == "Map" || vty.starts_with("Map<") {
+        f"dirt_map_to_dbg(${vexpr})"
+    } else if vty == "Bytes" {
+        f"dirt_bytes_to_dbg(${vexpr})"
+    } else {
+        f"dirt_u64_to_str((uint64_t)(${vexpr}))"
+    }
+}
+

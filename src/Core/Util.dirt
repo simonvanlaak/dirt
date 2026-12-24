@@ -1,0 +1,545 @@
+fn Core.Util.empty_u64s() -> Array<U64> {
+    Array::new()
+}
+
+fn Core.Util.empty_u64_map() -> Map<String, U64> {
+    Map::new()
+}
+
+fn Core.Util.res_ok_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        inner.slice(0, ci)
+    } else {
+        "U64"
+    }
+}
+
+fn Core.Util.res_err_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+
+fn Core.Util.max_u64(a: U64, b: U64) -> U64 {
+    if a > b { a } else { b }
+}
+
+fn Core.Util.pat_binds_var(rem: U64, +ts: TokStream, pos: U64, arrow_pos: U64, +vname: String) -> Bool {
+    if rem == 0 || pos >= arrow_pos {
+        false
+    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+        if prev_k != 12 && next_k != 12 && next_k != 11 {
+            true
+        } else {
+            Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+        }
+    } else {
+        Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+    }
+}
+
+fn Core.Util.count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, count: U64, depth: U64) -> U64 {
+    count.wrap_add(Check.Types.count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
+}
+
+fn Core.Util.read_stdin_all() -> String needs { Io } {
+    Core.Ast.read_stdin_all_loop(200000, StrBuf::new(), true)
+}
+
+fn Core.Util.print_sql_rows(+rows: String) -> U64 needs { Io } {
+    if rows.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if rows == "OK" {
+        0
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+
+fn Core.Util.extract_json_id(+line: String) -> String {
+    let +slen = line.len();
+    let +v0 = Core.Ast.find_json_val_start(line, "id");
+    if v0 >= slen {
+        ""
+    } else {
+        let +b = line.byte_at(v0);
+        if b == 34 {
+            let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+            if end == 0 { "" } else { line.slice(v0, end) }
+        } else if Lex.is_digit(b) || b == 45 {
+            let +p_dig = if b == 45 { v0.wrap_add(1) } else { v0 };
+            let +end = Core.Ast.scan_int(slen.wrap_add(1), line, p_dig);
+            line.slice(v0, end)
+        } else {
+            ""
+        }
+    }
+}
+
+fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
+    let +tname = Core.Str.extract_json_str(line, "name");
+    let +br0 = Core.Str.extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    let +dname = Core.Str.extract_json_str(line, "def_name");
+    if tname == "dirt_ls" {
+        Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+    } else if tname == "dirt_cat" {
+        Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
+    } else if tname == "dirt_deps" {
+        Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
+    } else if tname == "dirt_callers" {
+        Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
+    } else if tname == "dirt_sql" {
+        let +q = Core.Str.extract_json_str(line, "query");
+        let +rows = Sqlite.exec(db, "RO:".concat(q), "", "", "");
+        if rows.starts_with("ERROR") {
+            "error: ReadOnlySql"
+        } else {
+            rows
+        }
+    } else if tname == "dirt_grep" {
+        let +pat = Core.Str.extract_json_str(line, "pattern");
+        Db.Query.db_grep_core(db, br, pat)
+    } else if tname == "dirt_branch_create" {
+        let +bname = Core.Str.extract_json_str(line, "branch");
+        if bname == "" || bname == "main" {
+            "error: InvalidBranch"
+        } else {
+            let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+            let +tx = "TX:INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'branch', 'from main');";
+            let +r = Sqlite.exec(db, tx, bname, "", "");
+            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { "branch_created: ".concat(bname) }
+        }
+    } else if tname == "dirt_tee" {
+        let +src = Core.Str.extract_json_str(line, "src");
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        Db.Store.db_tee_src_core(db, br, dname, src, msg)
+    } else if tname == "dirt_put" {
+        let +src = Core.Str.extract_json_str(line, "src");
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        Db.Store.db_put_core(db, br, dname, src, msg)
+    } else if tname == "dirt_fill" {
+        let +hole = Core.Str.extract_json_str(line, "hole");
+        let +repl = Core.Str.extract_json_str(line, "expr");
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        Db.Store.db_fill_core(db, br, dname, hole, repl, msg)
+    } else if tname == "dirt_patch" {
+        let +old_s = Core.Str.extract_json_str(line, "old_str");
+        let +new_s = Core.Str.extract_json_str(line, "new_str");
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        Db.Store.db_patch_core(db, br, dname, old_s, new_s, msg, false)
+    } else if tname == "dirt_propose" {
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        let _tp = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+        let +r = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
+        if r.starts_with("ERROR") {
+            "error: DbWriteFailed"
+        } else {
+            let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
+            f"proposed: p${pid} (${br} -> main)"
+        }
+    } else if tname == "dirt_check" {
+        let +src = Db.Store.db_load_branch_src(db, br);
+        if src.starts_with("ERROR") {
+            "error: DbReadFailed"
+        } else {
+            let +cr = Emit.Build.compile_dirt_source(src);
+            if cr.err != "" {
+                "error: ".concat(cr.err)
+            } else {
+                let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db.concat(".mcpchk"), db, br);
+                if vrc == 0 { "check: ok" } else { "error: LawFalsified" }
+            }
+        }
+    } else {
+        "error: UnknownTool"
+    }
+}
+
+fn Core.Util.guide_example_syntax() -> String {
+    "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
+}
+
+fn Core.Util.guide_example_laws() -> String {
+    "fn inc_sat(x: U8) -> U8 { x.sat_add(1) }\nlaw inc_sat_monotone(x: U8) -> { inc_sat(x) >= x }\nfn main() -> U64 { inc_sat(41).to_u64() }\n"
+}
+
+fn Core.Util.guide_example_effects() -> String {
+    "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
+}
+
+fn Core.Util.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
+    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    if src == "" || src == "OK" || src.starts_with("ERROR") {
+        0
+    } else {
+        let +ts = Lex.lex_source(src);
+        let _d = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
+    }
+}
+
+fn Core.Util.grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U64, end: U64, +buf: StrBuf) -> StrBuf {
+    if rem == 0 || i >= end || i >= lines.len() {
+        buf
+    } else {
+        Core.Util.grep_emit_ctx(rem.sat_sub(1), dname, lines, i.wrap_add(1), end, buf.push(dname).push("-").push(i.wrap_add(1).to_str()).push("- ").push(lines.get_str(i)).push("\n"))
+    }
+}
+
+fn Core.Util.resolve_rel_to_db(+db: String, +p: String) -> String {
+    if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") { p } else { Core.Str.path_dir(db).concat(p) }
+}
+
+fn Core.Util.merge_ns_tokens(+ts: TokStream) -> TokStream {
+    if ts.err != "" {
+        ts
+    } else {
+        let +effs = Db.Vcs.ns_collect_effects(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
+        Core.Ast.merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+    }
+}
+
+fn Core.Util.dt_next(s: U64) -> U64 {
+    s.wrap_add(11400714819323198485)
+}
+
+fn Core.Util.dt_mix(s: U64) -> U64 {
+    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
+    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
+    z2.bit_xor(z2.shr(31))
+}
+
+fn Core.Util.dt_max(+ty: String) -> String {
+    if ty == "U8" { "255" } else if ty == "U32" { "4294967295" } else { "18446744073709551615" }
+}
+
+fn Core.Util.dt_lit(s: U64, +ty: String) -> String {
+    let +r = Core.Util.dt_mix(s);
+    let +k = r.wrap_rem(5);
+    if k == 0 { "0" } else if k == 1 { "1" } else if k == 2 { Core.Util.dt_max(ty) } else if ty == "U8" { r.shr(8).wrap_rem(256).to_str() } else if ty == "U32" { r.shr(8).wrap_rem(4294967296).to_str() } else { r.shr(3).to_str() }
+}
+
+fn Core.Util.dt_method(k: U64) -> String {
+    if k == 0 { "wrap_add" } else if k == 1 { "wrap_sub" } else if k == 2 { "wrap_mul" } else if k == 3 { "sat_add" } else if k == 4 { "sat_sub" } else if k == 5 { "wrap_div" } else { "wrap_rem" }
+}
+
+fn Core.Util.dt_gen(depth: U64, s: U64, +ty: String, recv: Bool) -> DtGen {
+    let +r = Core.Util.dt_mix(s);
+    let +s1 = Core.Util.dt_next(s);
+    if depth == 0 || r.wrap_rem(10) < 2 {
+        let +v = if r.shr(4).wrap_rem(2) == 0 { "x" } else { "y" };
+        let +e = if recv || r.shr(5).wrap_rem(3) != 0 { v } else { Core.Util.dt_lit(s1, ty) };
+        DtGen { e: e, s: Core.Util.dt_next(s1) }
+    } else if r.shr(8).wrap_rem(8) == 7 && recv == false {
+        let +a = Core.Util.dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = Core.Util.dt_gen(depth.sat_sub(1), a.s, ty, false);
+        let +c = Core.Util.dt_gen(depth.sat_sub(1), b.s, ty, false);
+        let +d = Core.Util.dt_gen(depth.sat_sub(1), c.s, ty, false);
+        DtGen { e: "if ".concat(a.e).concat(" > ").concat(b.e).concat(" { ").concat(c.e).concat(" } else { ").concat(d.e).concat(" }"), s: d.s }
+    } else {
+        let +a = Core.Util.dt_gen(depth.sat_sub(1), s1, ty, true);
+        let +b = Core.Util.dt_gen(depth.sat_sub(1), a.s, ty, false);
+        DtGen { e: a.e.concat(".").concat(Core.Util.dt_method(r.shr(8).wrap_rem(7))).concat("(").concat(b.e).concat(")"), s: b.s }
+    }
+}
+
+fn Core.Util.dt_ty(s: U64) -> String {
+    let +k = Core.Util.dt_mix(s).wrap_rem(3);
+    if k == 0 { "U8" } else if k == 1 { "U32" } else { "U64" }
+}
+
+fn Core.Util.dt_calls_from(+fns: String, n: U64) -> Array<String> {
+    Core.Ast.dt_calls_loop(n.wrap_add(1), fns.split("\n"), 0, Core.Str.empty_strs())
+}
+
+fn Core.Util.fsr_tok_end(+ts: TokStream, j: U64) -> U64 {
+    ts.offsets.get_u64(j).wrap_add(ts.texts.get_str(j).len())
+}
+
+fn Core.Util.fsr_is_concat_at(+ts: TokStream, p: U64) -> Bool {
+    ts.kinds.get_u64(p) == 14 && ts.texts.get_str(p.wrap_add(1)) == "concat" && ts.kinds.get_u64(p.wrap_add(2)) == 4
+}
+
+fn Core.Util.fsr_lit_inner(+t: String) -> String {
+    t.slice(1, t.len().sat_sub(1))
+}
+
+fn Core.Util.fsr_chain(rem: U64, +src: String, +ts: TokStream, p: U64, +acc: String, pieces: U64, end_off: U64) -> FsChain {
+    if rem == 0 || Core.Util.fsr_is_concat_at(ts, p) == false {
+        FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: true }
+    } else {
+        let +q = Core.Ast.fsr_match_paren(ts.kinds.len(), ts, p.wrap_add(2), 0, false);
+        if q == 0 || q <= p.wrap_add(3) {
+            FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+        } else if q == p.wrap_add(4) && ts.kinds.get_u64(p.wrap_add(3)) == 3 {
+            let +inner = Core.Util.fsr_lit_inner(ts.texts.get_str(p.wrap_add(3)));
+            if inner.contains("${") {
+                FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+            } else {
+                Core.Util.fsr_chain(rem.sat_sub(1), src, ts, q.wrap_add(1), acc.concat(inner), pieces.wrap_add(1), Core.Util.fsr_tok_end(ts, q))
+            }
+        } else if Core.Str.fsr_range_has_str(q.wrap_add(1), ts, p.wrap_add(3), q) {
+            FsChain { end_tok: p, end_off: end_off, out: acc, pieces: pieces, ok: false }
+        } else {
+            let +e = src.slice(ts.offsets.get_u64(p.wrap_add(3)), Core.Util.fsr_tok_end(ts, q.sat_sub(1)));
+            Core.Util.fsr_chain(rem.sat_sub(1), src, ts, q.wrap_add(1), acc.concat("${").concat(e).concat("}"), pieces.wrap_add(1), Core.Util.fsr_tok_end(ts, q))
+        }
+    }
+}
+
+fn Core.Util.dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>, +vals: Array<String>, agree: U64, skipped: U64, +report: StrBuf) -> String needs { Fs, Process, Sqlite } {
+    if rem == 0 || i >= calls.len() || i >= vals.len() || i >= fdefs.len() {
+        f"${agree}|${skipped}|${report.finish()}"
+    } else {
+        let +prog = f"${fdefs.get_str(i)}\nlaw dt_agree(z: U8) -> { ${calls.get_str(i)} == ${vals.get_str(i)} }\nfn main() -> U64 { 0 }\n";
+        let +lr = Emit.Build.compile_dirt_source(prog);
+        if lr.err.contains("SmtUnsupported") || lr.law_smts.len() == 0 {
+            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped.wrap_add(1), report)
+        } else if lr.err != "" {
+            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"GEN_ERROR: ${calls.get_str(i)} => ${lr.err}\n"))
+        } else if Smt.verify_laws_quiet_loop(1, 0, lr.law_names, lr.law_smts, "/tmp/dirt_dt", "", "") == 0 {
+            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree.wrap_add(1), skipped, report)
+        } else {
+            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"DIVERGENCE: ${calls.get_str(i)} => c99=${vals.get_str(i)} but Z3 disagrees | ${fdefs.get_str(i)}\n"))
+        }
+    }
+}
+
+fn Core.Util.patch_miss_hint(+db: String, +branch: String, +name: String, +cur: String, +old_s: String) -> String needs { Sqlite } {
+    let +target = Core.Str.first_nonempty_line(old_s.split("\n").len().wrap_add(1), old_s.split("\n"), 0);
+    let +ls = cur.split("\n");
+    let +bi = Core.Str.closest_line_loop(ls.len().wrap_add(1), ls, 0, target.split(" "), 0, 0);
+    let +main_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", name, "", "");
+    let +on_main = if main_src.contains(old_s) && branch != "main" { " | note: the target text exists on main; this branch's version differs (rebase or re-read with dirt cat)" } else { "" };
+    let +ws = if cur.replace(" ", "").replace("\n", "").contains(old_s.replace(" ", "").replace("\n", "")) { " | note: matches if whitespace is ignored; copy exact indentation from dirt cat --lines" } else { "" };
+    f"closest: ${name} line ${bi.wrap_add(1)}: ${ls.get_str(bi).trim()}${ws}${on_main}"
+}
+
+fn Core.Util.src_has_host_effect(+src: String) -> Bool {
+    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Archive.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("Sync.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net") || src.contains("Sync"))
+}
+
+fn Core.Util.sexp_args(+s: String) -> Array<String> {
+    let +tr = s.trim();
+    if tr.len() >= 2 && tr.byte_at(0) == 40 && tr.byte_at(tr.len().sat_sub(1)) == 41 {
+        Core.Str.sexp_split_loop(tr.len().wrap_add(1), tr, 1, tr.len().sat_sub(1), 0, 1, false, Array::new())
+    } else {
+        Array::new()
+    }
+}
+
+fn Core.Util.fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +tr = e.trim();
+        if Lex.is_uint_str(tr) || nonneg.contains(tr) {
+            true
+        } else {
+            let +ps = Core.Util.sexp_args(tr);
+            if ps.len() == 3 {
+                let +op = ps.get_str(0);
+                if op == "+" || op == "*" {
+                    Core.Util.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(1), nonneg) && Core.Util.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg)
+                } else if op == "mod" {
+                    Lex.is_uint_str(ps.get_str(2)) && Core.Str.str_to_u64(ps.get_str(2)) > 0
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn Core.Util.fast_norm_expr(fuel: U64, +e: String) -> String {
+    if fuel == 0 {
+        e.trim()
+    } else {
+        let +tr = e.trim();
+        let +ps = Core.Util.sexp_args(tr);
+        if ps.len() == 3 {
+            let +op = ps.get_str(0);
+            let +a = Core.Util.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +b = Core.Util.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            if op == "+" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+                    Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str()
+                } else if a == "0" {
+                    b
+                } else if b == "0" {
+                    a
+                } else if Core.Str.str_lt(a, b) {
+                    f"(+ ${a} ${b})"
+                } else {
+                    f"(+ ${b} ${a})"
+                }
+            } else if op == "*" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+                    Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str()
+                } else if a == "0" || b == "0" {
+                    "0"
+                } else if a == "1" {
+                    b
+                } else if b == "1" {
+                    a
+                } else if Core.Str.str_lt(a, b) {
+                    f"(* ${a} ${b})"
+                } else {
+                    f"(* ${b} ${a})"
+                }
+            } else if op == "-" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) {
+                    Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str()
+                } else if b == "0" {
+                    a
+                } else if a == b {
+                    "0"
+                } else {
+                    f"(- ${a} ${b})"
+                }
+            } else if op == "mod" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(b) > 0 {
+                    Core.Str.str_to_u64(a).wrap_rem(Core.Str.str_to_u64(b)).to_str()
+                } else {
+                    f"(mod ${a} ${b})"
+                }
+            } else {
+                f"(${op} ${a} ${b})"
+            }
+        } else {
+            tr
+        }
+    }
+}
+
+fn Core.Util.hallucination_hint(+name: String) -> String {
+    if name == "mut" {
+        "Dirt has no 'mut' or '&mut'; use 'let +x = ...' (Perceus value semantics)"
+    } else if name == "println" || name == "print" || name == "eprintln" {
+        "Dirt has no println! macro; use Io.println(f\"...\") with 'needs { Io }'"
+    } else if name == "format" || name == "vec" {
+        "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)"
+    } else if name == "pub" || name == "impl" || name == "trait" || name == "mod" || name == "use" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use"
+    } else if name == "import" || name == "export" || name == "from" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export statements"
+    } else if name == "try" || name == "catch" || name == "throw" {
+        "Dirt uses Result<T, E> and '?' propagation instead of try/catch/throw"
+    } else if name == "async" || name == "await" {
+        "Dirt uses explicit capabilities (needs { ... }), not async/await"
+    } else if name == "null" || name == "nil" || name == "undefined" || name == "None" {
+        "use Option::None / Option::Some(v) (no null/nil/undefined)"
+    } else if name == "return" {
+        "Dirt is expression-oriented; the last expression in a block is its return value"
+    } else if name == "for" {
+        "use bounded tail recursion with a decreasing U64 measure (or .map/.filter/.fold)"
+    } else if name == "function" || name == "const" || name == "var" || name == "class" {
+        "use 'fn', 'let +x = ...', 'struct', 'enum' (not JS/TS keywords)"
+    } else {
+        ""
+    }
+}
+
+fn Core.Util.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String {
+    if mname == "unwrap" || mname == "expect" {
+        "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
+    } else if mname == "clone" || mname == "to_owned" || mname == "as_str" {
+        "Dirt uses Perceus value semantics; pass '+x' instead of .clone()/.as_str()"
+    } else if mname == "push_str" {
+        "use .push(...) on StrBuf/Array or .concat(...) / f\"...${x}...\" on String"
+    } else if mname == "to_string" {
+        "use .to_str() instead of .to_string()"
+    } else if mname == "is_empty" {
+        "use .len() == 0 instead of .is_empty()"
+    } else if mname == "ends_with" {
+        "use s.len() >= k && s.slice(s.len().sat_sub(k), s.len()) == suffix"
+    } else if lhs_ty == "String" && mname == "format" {
+        "use f\"...${x}...\" interpolated strings"
+    } else {
+        ""
+    }
+}
+
+fn Core.Util.prov_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS provenance (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, ast_hash TEXT NOT NULL, iface_hash TEXT NOT NULL, contract_changed INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL DEFAULT 'human', model TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '', intent TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn Core.Util.pg_rbac_schema_sql() -> String {
+    r#"CREATE ROLE dirt_agent NOLOGIN;
+CREATE ROLE dirt_ci_verifier NOLOGIN;
+CREATE TABLE IF NOT EXISTS ast_nodes (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, src TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS branch_heads (branch TEXT NOT NULL, def_name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, def_name));
+CREATE TABLE IF NOT EXISTS auth_verdicts (hash TEXT NOT NULL, toolchain_fp TEXT NOT NULL, status TEXT NOT NULL, sig TEXT NOT NULL DEFAULT '', PRIMARY KEY (hash, toolchain_fp));
+ALTER TABLE branch_heads ENABLE ROW LEVEL SECURITY;
+CREATE POLICY agent_branch_only ON branch_heads FOR ALL TO dirt_agent USING (branch LIKE 'agent/%') WITH CHECK (branch LIKE 'agent/%');
+GRANT SELECT, INSERT ON ast_nodes TO dirt_agent;
+GRANT SELECT ON auth_verdicts TO dirt_agent;
+REVOKE INSERT, UPDATE, DELETE ON auth_verdicts FROM dirt_agent;
+GRANT ALL ON ast_nodes, branch_heads, auth_verdicts TO dirt_ci_verifier;
+"#
+}
+
+fn Core.Util.c_last_space_pos(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i == 0 {
+        0
+    } else if s.byte_at(i.sat_sub(1)) == 32 {
+        i
+    } else {
+        Core.Util.c_last_space_pos(rem.sat_sub(1), s, i.sat_sub(1))
+    }
+}
+
+fn Core.Util.resolve_build_target(+target: String) -> String {
+    if target.starts_with("wasm32") {
+        "wasm"
+    } else if target == "x86_64-linux-gnu" || target == "aarch64-linux-gnu" {
+        "native"
+    } else {
+        "unsupported"
+    }
+}
+
+fn Core.Util.c_extern_var_decls(+rest: String) -> String {
+    let +tr = rest.trim();
+    let +b = if tr.len() > 0 && tr.slice(tr.len().sat_sub(1), tr.len()) == ";" { tr.slice(0, tr.len().sat_sub(1)) } else { tr };
+    if b.contains(",") && b.contains("=") && b.contains("(") == false {
+        let +parts = b.split(",");
+        let +p0 = parts.get_str(0);
+        let +e0 = Core.Str.find_sub_loop(p0.len().wrap_add(1), p0, "=", 0);
+        let +d0 = p0.slice(0, e0).trim();
+        let +sp = Core.Util.c_last_space_pos(d0.len().wrap_add(1), d0, d0.len());
+        let +ty = if sp > 0 { d0.slice(0, sp.sat_sub(1)).trim() } else { d0 };
+        let +acc0 = StrBuf::new().push("extern ").push(d0).push(";\n");
+        Core.Ast.c_extern_multi_loop(parts.len().wrap_add(1), parts, 1, ty, acc0)
+    } else {
+        let +eq = Core.Str.find_sub_loop(b.len().wrap_add(1), b, "=", 0);
+        let +decl = b.slice(0, eq).trim();
+        f"extern ${decl};\n"
+    }
+}
+
+fn Core.Util.c_fn_bucket_key(+line: String) -> String {
+    let +lp = Core.Str.find_sub_loop(line.len().wrap_add(1), line, "(", 0);
+    let +pre = line.slice(0, lp).trim();
+    let +sp = Core.Util.c_last_space_pos(pre.len().wrap_add(1), pre, pre.len());
+    let +nm = if sp < pre.len() { pre.slice(sp, pre.len()) } else { "misc" };
+    Core.Hash.content_hash(nm).slice(0, 1)
+}
+

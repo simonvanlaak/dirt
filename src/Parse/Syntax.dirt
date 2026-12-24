@@ -1,0 +1,403 @@
+fn Parse.Syntax.parse_type_ref_go(rem: U64, +ts: TokStream, pos: U64) -> TypeRes {
+    if rem == 0 {
+        TypeRes { pos: pos, bty: "U64", cty: "uint64_t" }
+    } else if ts.kinds.get_u64(pos) == 4 {
+        if ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
+            TypeRes { pos: pos.wrap_add(2), bty: "Unit", cty: "uint8_t" }
+        } else {
+            let +t1 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, pos.wrap_add(1));
+            if ts.kinds.get_u64(t1.pos) == 5 {
+                TypeRes { pos: t1.pos.wrap_add(1), bty: t1.bty, cty: t1.cty }
+            } else {
+                let +p2 = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
+                let +t2 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, p2);
+                if ts.kinds.get_u64(t2.pos) == 10 {
+                    let +t3 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t2.pos.wrap_add(1));
+                    if ts.kinds.get_u64(t3.pos) == 10 {
+                        let +t4 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t3.pos.wrap_add(1));
+                        let +p_end = if ts.kinds.get_u64(t4.pos) == 5 { t4.pos.wrap_add(1) } else { t4.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: Emit.Core.c_type_of(full) }
+                    } else {
+                        let +p_end = if ts.kinds.get_u64(t3.pos) == 5 { t3.pos.wrap_add(1) } else { t3.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: Emit.Core.c_type_of(full) }
+                    }
+                } else {
+                    let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
+                    let +full = f"Tuple<${t1.bty},${t2.bty}>";
+                    TypeRes { pos: p_end, bty: full, cty: Emit.Core.c_type_of(full) }
+                }
+            }
+        }
+    } else {
+        let +name = ts.texts.get_str(pos);
+        let +next = pos.wrap_add(1);
+        if ts.kinds.get_u64(next) == 8 {
+            let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, next.wrap_add(1), 1, "<");
+            let +full = name.concat(ar.expr);
+            TypeRes {
+                pos: ar.pos,
+                bty: full,
+                cty: Emit.Core.c_type_of(full),
+            }
+        } else if ts.kinds.get_u64(next) == 27 {
+            Parse.Syntax.parse_type_union_tail(16, ts, next, name)
+        } else {
+            TypeRes {
+                pos: next,
+                bty: name,
+                cty: Emit.Core.c_type_of(name),
+            }
+        }
+    }
+}
+
+fn Parse.Syntax.parse_type_ref(+ts: TokStream, pos: U64) -> TypeRes {
+    Parse.Syntax.parse_type_ref_go(16, ts, pos)
+}
+
+fn Parse.Syntax.parse_params_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +c_params: String,
+    +c_types: String,
+    +smt_params: String,
+    +smt_decls: String,
+    +first_param: String,
+    +pnames_csv: String,
+    +vtypes: Map<String, String>,
+    +enum_set: Map<String, U64>,
+    first: Bool,
+) -> ParamsRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        ParamsRes {
+            pos: pos.wrap_add(1),
+            c_params: c_params,
+            c_types: c_types,
+            smt_params: smt_params,
+            smt_decls: smt_decls,
+            first_param: first_param,
+            param_names_csv: pnames_csv,
+            vtypes: vtypes,
+        }
+    } else {
+        let +is_s0 = ts.kinds.get_u64(pos) == 26 && (ts.texts.get_str(pos.wrap_add(1)) == "secret" || ts.texts.get_str(pos.wrap_add(1)) == "public");
+        let +is_pub0 = ts.kinds.get_u64(pos) == 26 && ts.texts.get_str(pos.wrap_add(1)) == "public";
+        let +pa = if is_s0 { pos.wrap_add(2) } else { pos };
+        let +is_reuse = ts.kinds.get_u64(pa) == 24;
+        let +pb = if is_reuse || ts.kinds.get_u64(pa) == 25 { pa.wrap_add(1) } else { pa };
+        let +is_s1 = ts.kinds.get_u64(pb) == 26 && (ts.texts.get_str(pb.wrap_add(1)) == "secret" || ts.texts.get_str(pb.wrap_add(1)) == "public");
+        let +is_pub1 = ts.kinds.get_u64(pb) == 26 && ts.texts.get_str(pb.wrap_add(1)) == "public";
+        let +p0 = if is_s1 { pb.wrap_add(2) } else { pb };
+        let +is_pub = is_pub0 || is_pub1;
+        let +is_sec = (is_s0 || is_s1) && is_pub == false;
+        let +pname = ts.texts.get_str(p0);
+        let +tr = Parse.Syntax.parse_type_ref(ts, p0.wrap_add(2));
+        let +sep = if first { "" } else { ", " };
+        let +csep = if first { "" } else { "," };
+        let +ssep = if first { "" } else { " " };
+        let +bty = tr.bty;
+        let +cty = tr.cty;
+        let +np = f"${c_params}${sep}${cty} ${pname}";
+        let +nt = f"${c_types}${sep}${cty}";
+        let +npn = f"${pnames_csv}${csep}${pname}";
+        let +ssort = Smt.smt_sort_of(bty, enum_set);
+        let +nsp = if ssort == "" || smt_params == "SKIP" {
+            "SKIP"
+        } else {
+            f"${smt_params}${ssep}(v__${pname} ${ssort})"
+        };
+        let +nsd = if ssort == "" || smt_decls == "SKIP" {
+            "SKIP"
+        } else {
+            f"${smt_decls}(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, bty)}"
+        };
+        let +nv0 = vtypes.insert(pname, bty);
+        let +prev_ptys = vtypes.get_str("$ptys");
+        let +next_ptys = if prev_ptys == "" { bty } else { f"${prev_ptys};${bty}" };
+        let +nv0b = nv0.insert("$ptys", next_ptys);
+        let +nv1 = if is_sec { nv0b.insert("$secret:".concat(pname), "1") } else if is_pub { nv0b.insert("$public:".concat(pname), "1") } else { nv0b };
+        let +nv = if is_reuse || Lex.is_copy_type(bty) {
+            nv1.insert("$reuse:".concat(pname), "1")
+        } else {
+            nv1
+        };
+        let +fp = if first { pname } else { first_param };
+        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 {
+            tr.pos.wrap_add(1)
+        } else {
+            tr.pos
+        };
+        Parse.Syntax.parse_params_loop(rem.sat_sub(1), ts, p_after, np, nt, nsp, nsd, fp, npn, nv, enum_set, false)
+    }
+}
+
+fn Parse.Syntax.parse_params(+ts: TokStream, pos: U64, +enum_set: Map<String, U64>) -> ParamsRes {
+    Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), "", "", "", "", "", "", Core.Str.empty_str_map(), enum_set, true)
+}
+
+fn Parse.Syntax.parse_needs_csv(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: acc, ty: "", counter: 0, err: "" }
+    } else {
+        let +ename = ts.texts.get_str(pos);
+        let +sep = if acc == "" { "" } else { "," };
+        let +p1 = pos.wrap_add(1);
+        let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
+        Parse.Syntax.parse_needs_csv(rem.sat_sub(1), ts, p2, f"${acc}${sep}${ename}")
+    }
+}
+
+fn Parse.Syntax.parse_pat_fields(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +pfx: String,
+    +scr_v: String,
+    +vname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    +stmts_acc: String,
+) -> PatRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        PatRes { pos: pos.wrap_add(1), stmts: stmts_acc, vtypes: vtypes }
+    } else {
+        let +fname = ts.texts.get_str(pos);
+        let +p1 = pos.wrap_add(1);
+        let +has_alias = ts.kinds.get_u64(p1) == 11;
+        let +bname = if has_alias { ts.texts.get_str(p1.wrap_add(1)) } else { fname };
+        let +p_after = if has_alias { p1.wrap_add(2) } else { p1 };
+        let +p_next = if ts.kinds.get_u64(p_after) == 10 { p_after.wrap_add(1) } else { p_after };
+        let +fty = syms.struct_fields.get_str(f"${pfx}.${fname}");
+        let +nvt0 = vtypes.insert(bname, fty).insert("$subterm:".concat(bname), "1");
+        let +nvt = if Lex.is_copy_type(fty) { nvt0.insert("$reuse:".concat(bname), "1") } else { nvt0 };
+        let +bind = f"    __auto_type ${bname} = ${scr_v}.data.${vname}.${fname};\n";
+        Parse.Syntax.parse_pat_fields(rem.sat_sub(1), ts, p_next, pfx, scr_v, vname, syms, nvt, stmts_acc.concat(bind))
+    }
+}
+
+fn Parse.Syntax.parse_u64_str(rem: U64, +s: String, idx: U64, acc: U64) -> U64 {
+    if rem == 0 {
+        acc
+    } else {
+        let +b = s.byte_at(idx);
+        if Lex.is_digit(b) {
+            Parse.Syntax.parse_u64_str(rem.sat_sub(1), s, idx.wrap_add(1), acc.wrap_mul(10).wrap_add(b.sat_sub(48)))
+        } else {
+            acc
+        }
+    }
+}
+
+fn Parse.Syntax.parse_law_params_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +smt_decls: String,
+    +vtypes: Map<String, String>,
+) -> ParamsRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        ParamsRes { pos: pos.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: smt_decls, first_param: "", param_names_csv: "", vtypes: vtypes }
+    } else {
+        let +pa = if ts.kinds.get_u64(pos) == 24 || ts.kinds.get_u64(pos) == 25 { pos.wrap_add(1) } else { pos };
+        let +pname = ts.texts.get_str(pa);
+        let +tr = Parse.Syntax.parse_type_ref(ts, pa.wrap_add(2));
+        let +bty = tr.bty;
+        let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
+        let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
+        let +ssort = Smt.smt_sort_of(base_bty, syms.enum_set);
+        let +ref_assert = if is_ref {
+            let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(bty)));
+            if pstart > 0 {
+                let +pr = Smt.emit_smt_expr(ts.kinds.len().wrap_mul(4).wrap_add(32), 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", base_bty), 0, "", "", "");
+                if pr.err == "" {
+                    f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n"
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        let +nsd = if ssort == "" || smt_decls == "SKIP" {
+            "SKIP"
+        } else {
+            f"${smt_decls}(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}"
+        };
+        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        Parse.Syntax.parse_law_params_loop(rem.sat_sub(1), ts, p_after, syms, nsd, vtypes.insert(pname, bty))
+    }
+}
+
+fn Parse.Syntax.split_decls_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    attr_start: U64,
+    has_attr: Bool,
+    +names: Array<String>,
+    +kinds: Array<String>,
+    +srcs: Array<String>,
+    +tstarts: Array<U64>,
+    +tends: Array<U64>,
+    +name_set: Map<String, U64>,
+) -> SplitRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: tstarts, tends: tends, name_set: name_set, err: "" }
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        if kw == "@" {
+            let +p1 = pos.wrap_add(2);
+            let +p2 = if ts.kinds.get_u64(p1) == 4 { p1.wrap_add(3) } else { p1 };
+            let +as0 = if has_attr { attr_start } else { pos };
+            Parse.Syntax.split_decls_loop(rem.sat_sub(1), src, ts, p2, as0, true, names, kinds, srcs, tstarts, tends, name_set)
+        } else {
+            let +st_tok = if has_attr { attr_start } else { pos };
+            let +dname = if kw == "extern" {
+                ts.texts.get_str(pos.wrap_add(2))
+            } else if kw == "impl" {
+                f"${ts.texts.get_str(pos.wrap_add(3))}__${ts.texts.get_str(pos.wrap_add(1))}"
+            } else {
+                ts.texts.get_str(pos.wrap_add(1))
+            };
+            let +next_pos = if kw == "effect" || kw == "trait" {
+                Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1)
+            } else if kw == "impl" {
+                Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+            } else if kw == "enum" || kw == "struct" {
+                let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+                    Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
+                } else {
+                    pos.wrap_add(3)
+                };
+                Core.Ast.skip_braced(rem, ts, pb, 1)
+            } else if kw == "const" || kw == "type" {
+                let +ps = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), ts.kinds.len(), 13);
+                if ps == 0 { 0 } else { ps.wrap_add(1) }
+            } else if kw == "error" {
+                let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+                Core.Ast.skip_braced(rem, ts, pb.wrap_add(1), 1)
+            } else if kw == "extern" {
+                Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1)
+            } else if kw == "layer" {
+                Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+            } else if kw == "law" || kw == "proof" {
+                let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
+                let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+                Core.Ast.skip_braced(rem, ts, pb, 1)
+            } else if kw == "fn" || kw == "host_test" {
+                let +p_p = if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+                    Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
+                } else {
+                    pos.wrap_add(2)
+                };
+                let +pr = Parse.Syntax.parse_params(ts, p_p, Core.Util.empty_u64_map());
+                let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
+                    Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
+                } else {
+                    TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
+                };
+                let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+                    Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+                } else {
+                    ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+                };
+                Core.Ast.skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
+            } else {
+                0
+            };
+            if next_pos == 0 {
+                SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: tstarts, tends: tends, name_set: name_set, err: Cli.Main.fmt_diag("SyntaxError", ts, pos, "unexpected declaration in split", "") }
+            } else {
+                let +b0 = ts.offsets.get_u64(st_tok);
+                let +b1_raw = ts.offsets.get_u64(next_pos);
+                let +b1 = Core.Str.trim_ws_end(b1_raw.sat_sub(b0).wrap_add(1), src, b1_raw);
+                let +dsrc = src.slice(b0, b1);
+                Parse.Syntax.split_decls_loop(
+                    rem.sat_sub(1),
+                    src,
+                    ts,
+                    next_pos,
+                    0,
+                    false,
+                    names.push(dname),
+                    kinds.push(kw),
+                    srcs.push(dsrc),
+                    tstarts.push(st_tok),
+                    tends.push(next_pos),
+                    name_set.insert(dname, 1),
+                )
+            }
+        }
+    }
+}
+
+fn Parse.Syntax.parse_names_set_loop(rem: U64, +rows: String, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +nl = Core.Str.find_sub_loop(rows.len().sat_sub(idx).wrap_add(1), rows, "\n", idx);
+        let +nm = if nl <= rows.len() { rows.slice(idx, nl) } else { rows.slice(idx, rows.len()) };
+        let +ni = if nl < rows.len() { nl.wrap_add(1) } else { rows.len() };
+        let +nacc = if nm != "" && nm != "OK" { acc.insert(nm, 1) } else { acc };
+        Parse.Syntax.parse_names_set_loop(rem.sat_sub(1), rows, ni, nacc)
+    }
+}
+
+fn Parse.Syntax.parse_patch_block(+raw: String) -> (String, String) {
+    let +sep = "\n===NEW\n";
+    let +sp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, sep, 0);
+    if sp >= raw.len() {
+        ("", "")
+    } else {
+        let +p0 = if raw.starts_with("<<<OLD\n") { 7 } else { 0 };
+        let +after = sp.wrap_add(sep.len());
+        let +ep = Core.Str.find_sub_loop(raw.len().sat_sub(after).wrap_add(1), raw, "\n>>>END", after);
+        let +end_i = if ep < raw.len() { ep } else { raw.len() };
+        (raw.slice(p0, sp), raw.slice(after, end_i))
+    }
+}
+
+fn Parse.Syntax.parse_impl_params(+ts: TokStream, pos: U64, +self_ty: String, +enum_set: Map<String, U64>) -> ParamsRes {
+    let +p0 = pos.wrap_add(1);
+    let +has_p = ts.kinds.get_u64(p0) == 24 || ts.kinds.get_u64(p0) == 25;
+    let +p1 = if has_p { p0.wrap_add(1) } else { p0 };
+    if ts.texts.get_str(p1) == "self" && ts.kinds.get_u64(p1.wrap_add(1)) != 11 {
+        let +cty = Emit.Core.c_type_of(self_ty);
+        let +c_p0 = f"${cty} self";
+        let +vt0 = Core.Str.empty_str_map().insert("self", self_ty).insert("$reuse:self", "1").insert("$ptys", self_ty);
+        let +p_after = p1.wrap_add(1);
+        if ts.kinds.get_u64(p_after) == 10 {
+            Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, p_after.wrap_add(1), c_p0, cty, "SKIP", "SKIP", "self", "self", vt0, enum_set, false)
+        } else {
+            ParamsRes {
+                pos: p_after.wrap_add(1),
+                c_params: c_p0,
+                c_types: cty,
+                smt_params: "SKIP",
+                smt_decls: "SKIP",
+                first_param: "self",
+                param_names_csv: "self",
+                vtypes: vt0,
+            }
+        }
+    } else {
+        Parse.Syntax.parse_params(ts, pos, enum_set)
+    }
+}
+
+fn Parse.Syntax.parse_type_union_tail(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> TypeRes {
+    if rem == 0 || ts.kinds.get_u64(pos) != 27 {
+        TypeRes { pos: pos, bty: acc, cty: Emit.Core.c_type_of(acc) }
+    } else {
+        let +next_name = ts.texts.get_str(pos.wrap_add(1));
+        Parse.Syntax.parse_type_union_tail(rem.sat_sub(1), ts, pos.wrap_add(2), f"${acc}|${next_name}")
+    }
+}
+

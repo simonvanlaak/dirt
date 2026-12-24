@@ -1,0 +1,768 @@
+fn Emit.Postfix.emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +lhs_expr: String, +lhs_ty: String, +lhs_stmts: String) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "FuelExhausted" }
+    } else {
+        if ts.kinds.get_u64(pos) == 14 {
+            let +mname = ts.texts.get_str(pos.wrap_add(1));
+            let +p_after_m = pos.wrap_add(2);
+            if ts.kinds.get_u64(p_after_m) == 4 && (lhs_ty == "Array" || lhs_ty.starts_with("Array<")) && (mname == "map" || mname == "filter" || mname == "fold") {
+                let +ety = if lhs_ty.starts_with("Array<") { Check.Types.arr_inner(lhs_ty) } else { "U64" };
+                let +esrc = "_hs".concat(counter.to_str());
+                let +ei = "_hi".concat(counter.wrap_add(1).to_str());
+                let +eget = if ety == "String" {
+                    f"dirt_array_get_str(${esrc}, ${ei})"
+                } else if Lex.is_boxed_elem_ty(ety) {
+                    f"(*(${Emit.Core.c_type_of(ety)}*)(uintptr_t)dirt_array_get_u64(${esrc}, ${ei}))"
+                } else {
+                    f"((${Emit.Core.c_type_of(ety)})dirt_array_get_u64(${esrc}, ${ei}))"
+                };
+                if mname == "map" || mname == "filter" {
+                    let +p_pipe = p_after_m.wrap_add(1);
+                    let +is_cvar = ts.texts.get_str(p_pipe) != "|" && vtypes.get_str(ts.texts.get_str(p_pipe)) == "Closure";
+                    if ts.texts.get_str(p_pipe) == "|" || is_cvar {
+                        let +cname = if is_cvar { ts.texts.get_str(p_pipe) } else { "" };
+                        let +vparam = if is_cvar { vtypes.get_str("$closure_p1:".concat(cname)) } else { ts.texts.get_str(p_pipe.wrap_add(1)) };
+                        let +p_body = if is_cvar { Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(cname))) } else { p_pipe.wrap_add(3) };
+                        let +evc = "_he".concat(counter.wrap_add(2).to_str());
+                        let +bvt = vtypes.insert(vparam, ety).insert("$cvar:".concat(vparam), evc).insert("$reuse:".concat(vparam), "1").insert("$tail", "0");
+                        let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, counter.wrap_add(3), "", "", "", "");
+                        if br.err != "" {
+                            br
+                        } else if mname == "filter" && br.ty != "Bool" {
+                            ExprRes { pos: p_body, stmts: "", expr: "0", ty: "U64", counter: br.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_body, f"filter predicate must be Bool, got '${br.ty}'", "") }
+                        } else {
+                            let +p_end = if is_cvar {
+                                if ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 { p_pipe.wrap_add(2) } else { p_pipe.wrap_add(1) }
+                            } else if ts.kinds.get_u64(br.pos) == 5 {
+                                br.pos.wrap_add(1)
+                            } else {
+                                br.pos
+                            };
+                            let +out_v = "_ho".concat(br.counter.to_str());
+                            if mname == "map" {
+                                let +rty = Check.Types.resolve_concrete_ty(br.ty);
+                                let +push_st = if Lex.is_boxed_elem_ty(rty) {
+                                    let +bx = "_hbx".concat(br.counter.wrap_add(1).to_str());
+                                    f"    ${Emit.Core.c_type_of(rty)}* ${bx} = (${Emit.Core.c_type_of(rty)}*)dirt_rc_alloc_drop(sizeof(${Emit.Core.c_type_of(rty)}), NULL); *${bx} = ${br.expr}; ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)${bx});\n"
+                                } else {
+                                    f"    ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)(${br.expr}));\n"
+                                };
+                                let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${evc} = ${eget};\n${br.stmts}${push_st}  }\n";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(2), out_v, f"Array<${rty}>", code, "")
+                            } else {
+                                let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${evc} = ${eget};\n${br.stmts}    if (${br.expr}) ${out_v} = dirt_array_push(${out_v}, dirt_array_get_u64(${esrc}, ${ei}));\n  }\n";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(1), out_v, lhs_ty, code, "")
+                            }
+                        }
+                    } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
+                        Emit.Postfix.emit_array_hof_named(fuel.sat_sub(1), ts, p_pipe, mname, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts, ety, esrc, ei, eget)
+                    } else {
+                        ExprRes { pos: p_pipe, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("SyntaxError", ts, p_pipe, f"${mname} expects a function name or '|x| expr' closure", "") }
+                    }
+                } else {
+                    let +ir = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter.wrap_add(2), "", "", "", "");
+                    if ir.err != "" {
+                        ir
+                    } else {
+                        let +p_pipe = if ts.kinds.get_u64(ir.pos) == 10 { ir.pos.wrap_add(1) } else { ir.pos };
+                        let +is_cvar = ts.texts.get_str(p_pipe) != "|" && vtypes.get_str(ts.texts.get_str(p_pipe)) == "Closure";
+                        if ts.texts.get_str(p_pipe) == "|" || is_cvar {
+                            let +cname = if is_cvar { ts.texts.get_str(p_pipe) } else { "" };
+                            let +aparam = if is_cvar { vtypes.get_str("$closure_p1:".concat(cname)) } else { ts.texts.get_str(p_pipe.wrap_add(1)) };
+                            let +eparam = if is_cvar { vtypes.get_str("$closure_p2:".concat(cname)) } else { ts.texts.get_str(p_pipe.wrap_add(3)) };
+                            let +p_body = if is_cvar { Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(cname))) } else { p_pipe.wrap_add(5) };
+                            let +aty = Check.Types.resolve_concrete_ty(ir.ty);
+                            let +avc = "_ha".concat(ir.counter.to_str());
+                            let +evc = "_he".concat(ir.counter.wrap_add(1).to_str());
+                            let +bvt = vtypes
+                                .insert(aparam, aty).insert("$cvar:".concat(aparam), avc).insert("$reuse:".concat(aparam), "1")
+                                .insert(eparam, ety).insert("$cvar:".concat(eparam), evc).insert("$reuse:".concat(eparam), "1")
+                                .insert("$tail", "0");
+                            let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, ir.counter.wrap_add(2), "", "", "", "");
+                            if br.err != "" {
+                                br
+                            } else {
+                                let +p_end = if is_cvar {
+                                    if ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 { p_pipe.wrap_add(2) } else { p_pipe.wrap_add(1) }
+                                } else if ts.kinds.get_u64(br.pos) == 5 {
+                                    br.pos.wrap_add(1)
+                                } else {
+                                    br.pos
+                                };
+                                let +code = f"${lhs_stmts}${ir.stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  ${Emit.Core.c_type_of(aty)} ${avc} = ${ir.expr};\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${evc} = ${eget};\n${br.stmts}    ${avc} = ${br.expr};\n  }\n";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter, avc, aty, code, "")
+                            }
+                        } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
+                            Emit.Postfix.emit_array_fold_named(fuel.sat_sub(1), ts, p_pipe, syms, vtypes, ir, lhs_expr, lhs_stmts, ety, esrc, ei, eget)
+                        } else {
+                            ExprRes { pos: p_pipe, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, p_pipe, "fold expects a function name or '|acc, x| expr' closure", "") }
+                        }
+                    }
+                }
+            } else if ts.kinds.get_u64(p_after_m) == 4 && syms.struct_fields.contains(f"$method_fn:${lhs_ty}.${mname}") {
+                let +cfn = syms.struct_fields.get_str(f"$method_fn:${lhs_ty}.${mname}");
+                let +rty = syms.struct_fields.get_str(f"$method_ret:${lhs_ty}.${mname}");
+                let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 13, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "$ANY");
+                if ar.err != "" {
+                    ar
+                } else {
+                    let +call = if ar.expr == "" { f"${cfn}(${lhs_expr})" } else { f"${cfn}(${lhs_expr}, ${ar.expr})" };
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, rty, lhs_stmts.concat(ar.stmts), "")
+                }
+            } else if ts.kinds.get_u64(p_after_m) == 4 {
+                let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                if ar.err != "" {
+                    ar
+                } else {
+                    let +st = lhs_stmts.concat(ar.stmts);
+                    let +a0 = ar.expr;
+                    let +a1 = ar.ty;
+                    if mname == "len" {
+                        let +call = if lhs_ty == "String" {
+                            f"dirt_str_len(${lhs_expr})"
+                        } else if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                            f"dirt_map_len(${lhs_expr})"
+                        } else if lhs_ty == "Set" || lhs_ty.starts_with("Set<") {
+                            f"dirt_set_len(${lhs_expr})"
+                        } else if lhs_ty == "Bytes" {
+                            f"dirt_bytes_len(${lhs_expr})"
+                        } else if lhs_ty == "StrBuf" {
+                            f"dirt_strbuf_len(${lhs_expr})"
+                        } else {
+                            f"dirt_array_len(${lhs_expr})"
+                        };
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U64", st, "")
+                    } else if lhs_ty == "StrBuf" && (mname == "push" || mname == "finish") {
+                        if mname == "push" {
+                            let +call = f"dirt_strbuf_push(${lhs_expr}, ${a0})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "StrBuf", st, "")
+                        } else {
+                            let +call = f"dirt_strbuf_finish(${lhs_expr})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
+                    } else if mname == "is_valid_utf8" && lhs_ty == "String" {
+                        let +call = f"dirt_str_is_valid_utf8(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                    } else if mname == "blake3" && lhs_ty == "String" {
+                        let +call = f"dirt_blake3_hex(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "trim" && lhs_ty == "String" {
+                        let +call = f"dirt_str_trim(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "replace" && lhs_ty == "String" {
+                        let +call = f"dirt_str_replace(${lhs_expr}, ${a0}, ${a1})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "split" && lhs_ty == "String" {
+                        let +call = f"dirt_str_split(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Array<String>", st, "")
+                    } else if mname == "lines" && lhs_ty == "String" {
+                        let +call = f"dirt_str_lines(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Array<String>", st, "")
+                    } else if mname == "split_once" && lhs_ty == "String" {
+                        let +ov = "_so".concat(ar.counter.to_str());
+                        let +st2 = f"${st}  Opt__Tuple_String_String_ ${ov} = {0}; { const char* _sl = NULL; const char* _sr = NULL; if (dirt_str_split_once(${lhs_expr}, ${a0}, &_sl, &_sr)) { ${ov}.is_some = true; ${ov}.val._0 = _sl; ${ov}.val._1 = _sr; } }\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<Tuple<String,String>>", st2, "")
+                    } else if mname == "strip_prefix" && lhs_ty == "String" {
+                        let +call = f"dirt_str_strip_prefix(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "strip_suffix" && lhs_ty == "String" {
+                        let +call = f"dirt_str_strip_suffix(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "chars_len" && lhs_ty == "String" {
+                        let +call = f"dirt_str_chars_len(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U64", st, "")
+                    } else if mname == "parse_u64" && lhs_ty == "String" {
+                        let +ov = "_pu".concat(ar.counter.to_str());
+                        let +st2 = f"${st}  Opt__U64 ${ov} = {0}; { uint64_t _pv = 0; if (dirt_str_parse_u64(${lhs_expr}, &_pv)) { ${ov}.is_some = true; ${ov}.val = _pv; } }\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<U64>", st2, "")
+                    } else if mname == "parse_i64" && lhs_ty == "String" {
+                        let +ov = "_pi".concat(ar.counter.to_str());
+                        let +st2 = f"${st}  Opt__I64 ${ov} = {0}; { int64_t _pv = 0; if (dirt_str_parse_i64(${lhs_expr}, &_pv)) { ${ov}.is_some = true; ${ov}.val = _pv; } }\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<I64>", st2, "")
+                    } else if mname == "parse_f64" && lhs_ty == "String" {
+                        let +ov = "_pf".concat(ar.counter.to_str());
+                        let +st2 = f"${st}  Opt__F64 ${ov} = {0}; { double _pv = 0.0; if (dirt_str_parse_f64(${lhs_expr}, &_pv)) { ${ov}.is_some = true; ${ov}.val = _pv; } }\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<F64>", st2, "")
+                    } else if mname == "byte_at" && lhs_ty == "Bytes" {
+                        let +call = f"dirt_bytes_byte_at(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U8", st, "")
+                    } else if Lex.is_int_type(lhs_ty) && (mname == "to_u8" || mname == "to_u32" || mname == "to_u64" || mname == "to_i64" || mname == "to_nat") {
+                        if mname == "to_u8" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((uint8_t)(${lhs_expr}))", "U8", st, "")
+                        } else if mname == "to_u32" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((uint32_t)(${lhs_expr}))", "U32", st, "")
+                        } else if mname == "to_u64" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((uint64_t)(${lhs_expr}))", "U64", st, "")
+                        } else if mname == "to_i64" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((int64_t)(${lhs_expr}))", "I64", st, "")
+                        } else {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((uint64_t)(${lhs_expr}))", "Nat", st, "")
+                        }
+                    } else if mname == "concat" {
+                        let +call = f"dirt_str_concat(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "slice" {
+                        if lhs_ty == "Bytes" {
+                            let +call = f"dirt_bytes_slice(${lhs_expr}, ${a0}, ${a1})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bytes", st, "")
+                        } else {
+                            let +call = f"dirt_str_slice(${lhs_expr}, ${a0}, ${a1})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
+                    } else if mname == "contains" {
+                        let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                            f"dirt_map_contains(${lhs_expr}, ${a0})"
+                        } else if lhs_ty == "Set<String>" {
+                            f"dirt_set_contains_str(${lhs_expr}, ${a0})"
+                        } else if lhs_ty == "Set<U64>" {
+                            f"dirt_set_contains_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                        } else if lhs_ty == "Set" {
+                            let +p_v = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                            if Check.Types.resolve_concrete_ty(p_v.ty) == "String" {
+                                f"dirt_set_contains_str(${lhs_expr}, ${a0})"
+                            } else {
+                                f"dirt_set_contains_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                            }
+                        } else {
+                            f"dirt_str_contains(${lhs_expr}, ${a0})"
+                        };
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                    } else if mname == "starts_with" {
+                        let +call = f"dirt_str_starts_with(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                    } else if mname == "strip_quoted" {
+                        let +call = f"dirt_str_strip_quoted(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "is_uint" {
+                        let +call = f"dirt_str_is_uint(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                    } else if mname == "extract_between" {
+                        let +call = f"dirt_str_extract_between(${lhs_expr}, ${a0}, ${a1})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "byte_at" {
+                        let +call = f"dirt_str_byte_at(${lhs_expr}, ${a0})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U64", st, "")
+                    } else if mname == "escape_c" {
+                        let +call = f"dirt_str_escape_c(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "json_escape" {
+                        let +call = f"dirt_str_json_escape(${lhs_expr})";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "to_json" && syms.struct_fields.contains(f"$fields:${lhs_ty}") {
+                        let +fl_csv = syms.struct_fields.get_str(f"$fields:${lhs_ty}");
+                        let +flds = fl_csv.split(",");
+                        let +sv = f"_js${ar.counter}";
+                        let +bv = f"_jb${ar.counter}";
+                        let +rv = f"_jr${ar.counter}";
+                        let +fbody = Emit.Decls.emit_struct_to_json_fields_loop(flds.len().wrap_add(1), flds, 0, sv, bv, StrBuf::new());
+                        let +jst = f"${lhs_stmts}${ar.stmts}  ${Emit.Core.c_type_of(lhs_ty)} ${sv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"{\");\n${fbody}  dirt_strbuf_push(${bv}, \"}\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", jst, "")
+                    } else if mname == "to_dbg" {
+                        if syms.struct_fields.contains(f"$fields:${lhs_ty}") {
+                            let +fl_csv = syms.struct_fields.get_str(f"$fields:${lhs_ty}");
+                            let +flds = fl_csv.split(",");
+                            let +sv = f"_ds${ar.counter}";
+                            let +bv = f"_db${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +fbody = Emit.Decls.emit_struct_to_json_fields_loop(flds.len().wrap_add(1), flds, 0, sv, bv, StrBuf::new());
+                            let +jst = f"${lhs_stmts}${ar.stmts}  ${Emit.Core.c_type_of(lhs_ty)} ${sv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"{\");\n${fbody}  dirt_strbuf_push(${bv}, \"}\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", jst, "")
+                        } else if lhs_ty.starts_with("Tuple<") {
+                            let +t0 = Check.Types.tup_first(lhs_ty);
+                            let +t1 = Check.Types.tup_second(lhs_ty);
+                            let +tv = f"_dt${ar.counter}";
+                            let +bv = f"_db${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +e0 = Emit.Core.emit_val_to_dbg_expr(f"${tv}._0", t0, true);
+                            let +e1 = Emit.Core.emit_val_to_dbg_expr(f"${tv}._1", t1, true);
+                            let +tst = f"${st}  ${Emit.Core.c_type_of(lhs_ty)} ${tv} = ${lhs_expr};\n  DirtStrBuf* ${bv} = dirt_strbuf_new();\n  dirt_strbuf_push(${bv}, \"(\");\n  dirt_strbuf_push(${bv}, ${e0});\n  dirt_strbuf_push(${bv}, \", \");\n  dirt_strbuf_push(${bv}, ${e1});\n  dirt_strbuf_push(${bv}, \")\");\n  const char* ${rv} = dirt_strbuf_finish(${bv});\n  dirt_rc_release(${bv});\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", tst, "")
+                        } else if lhs_ty.starts_with("Option<") {
+                            let +it = Core.Ast.opt_inner(lhs_ty);
+                            let +ov = f"_do${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +ie = Emit.Core.emit_val_to_dbg_expr(f"${ov}.val", it, true);
+                            let +ost = f"${st}  ${Emit.Core.c_type_of(lhs_ty)} ${ov} = ${lhs_expr};\n  const char* ${rv} = ${ov}.is_some ? dirt_str_concat(\"Some(\", dirt_str_concat(${ie}, \")\")) : \"None\";\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", ost, "")
+                        } else if lhs_ty.starts_with("Result<") {
+                            let +ok_t = Core.Util.res_ok_ty(lhs_ty);
+                            let +rv_s = f"_drs${ar.counter}";
+                            let +rv = f"_dr${ar.counter}";
+                            let +oke = Emit.Core.emit_val_to_dbg_expr(f"${rv_s}.data.ok", ok_t, true);
+                            let +rst = f"${st}  ${Emit.Core.c_type_of(lhs_ty)} ${rv_s} = ${lhs_expr};\n  const char* ${rv} = ${rv_s}.is_ok ? dirt_str_concat(\"Ok(\", dirt_str_concat(${oke}, \")\")) : \"Err(...)\";\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, "String", rst, "")
+                        } else {
+                            let +call = Emit.Core.emit_val_to_dbg_expr(lhs_expr, lhs_ty, false);
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
+                    } else if mname == "to_str" {
+                        let +call = if lhs_ty == "String" {
+                            lhs_expr
+                        } else if lhs_ty == "F64" {
+                            f"dirt_f64_to_str(${lhs_expr})"
+                        } else if lhs_ty == "I64" {
+                            f"dirt_i64_to_str((int64_t)(${lhs_expr}))"
+                        } else {
+                            f"dirt_u64_to_str((uint64_t)(${lhs_expr}))"
+                        };
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if mname == "to_hex" && Lex.is_int_type(lhs_ty) {
+                        let +call = f"dirt_u64_to_hex((uint64_t)(${lhs_expr}))";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                    } else if lhs_ty == "Tape" && (mname == "next_u64" || mname == "next_bool" || mname == "next_u8") {
+                        if mname == "next_u64" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"dirt_tape_next_u64(${lhs_expr})", "U64", st, "")
+                        } else if mname == "next_bool" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"dirt_tape_next_bool(${lhs_expr})", "Bool", st, "")
+                        } else {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"dirt_tape_next_u8(${lhs_expr})", "U8", st, "")
+                        }
+                    } else if mname == "unbox" {
+                        if lhs_ty.starts_with("Box<") == false {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"unbox() requires Box<T>, got '${lhs_ty}'", "") }
+                        } else {
+                            let +inner = Check.Types.box_inner(lhs_ty);
+                            let +call = f"(*(${Emit.Core.c_type_of(inner)}*)(${lhs_expr}))";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, inner, st, "")
+                        }
+                    } else if lhs_ty.starts_with("Option<") && (mname == "is_some" || mname == "is_none" || mname == "unwrap_or") {
+                        if mname == "is_some" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((${lhs_expr}).is_some)", "Bool", st, "")
+                        } else if mname == "is_none" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"(!((${lhs_expr}).is_some))", "Bool", st, "")
+                        } else {
+                            let +inner = Core.Ast.opt_inner(lhs_ty);
+                            let +ov = "_uo".concat(ar.counter.to_str());
+                            let +rv = "_uov".concat(ar.counter.to_str());
+                            let +st2 = f"${st}  __auto_type ${ov} = ${lhs_expr};\n  ${Emit.Core.c_type_of(inner)} ${rv} = {0};\n  if (${ov}.is_some) { ${rv} = ${ov}.val; } else { ${rv} = ${a0}; }\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, inner, st2, "")
+                        }
+                    } else if lhs_ty.starts_with("Result<") && (mname == "is_ok" || mname == "is_err" || mname == "unwrap_or") {
+                        if mname == "is_ok" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((${lhs_expr}).is_ok)", "Bool", st, "")
+                        } else if mname == "is_err" {
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"(!((${lhs_expr}).is_ok))", "Bool", st, "")
+                        } else {
+                            let +ok_t = Core.Util.res_ok_ty(lhs_ty);
+                            let +ov = "_uo".concat(ar.counter.to_str());
+                            let +rv = "_uov".concat(ar.counter.to_str());
+                            let +st2 = f"${st}  __auto_type ${ov} = ${lhs_expr};\n  ${Emit.Core.c_type_of(ok_t)} ${rv} = {0};\n  if (${ov}.is_ok) { ${rv} = ${ov}.data.ok; } else { ${rv} = ${a0}; }\n";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, ok_t, st2, "")
+                        }
+                    } else if mname == "trace" {
+                        if syms.struct_fields.contains("$err_root:".concat(lhs_ty)) == false && lhs_ty.contains("|") == false {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"trace() requires an error value, got '${lhs_ty}'", "") }
+                        } else {
+                            let +call = f"dirt_trace_format((${lhs_expr})._trace_node)";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
+                    } else if mname == "ctx" && lhs_ty.starts_with("Result<") {
+                        let +arg_pos = p_after_m.wrap_add(1);
+                        let +arg_k = ts.kinds.get_u64(arg_pos);
+                        let +arg_tok = ts.texts.get_str(arg_pos);
+                        let +is_safe_lit = arg_k == 3;
+                        let +is_pub_arg = vtypes.contains("$public:".concat(arg_tok)) && vtypes.contains("$secret:".concat(arg_tok)) == false;
+                        let +msg_expr = if is_safe_lit || is_pub_arg { a0 } else { "\"<REDACTED>\"" };
+                        let +cv = "_ctx".concat(ar.counter.to_str());
+                        let +cfn = vtypes.get_str("$cur_fn");
+                        let +cln = ts.lines.get_u64(pos).to_str();
+                        let +cst = f"${st}  __auto_type ${cv} = ${lhs_expr};\n  if (!${cv}.is_ok) { ${cv}.data.err._trace_node = dirt_trace_push(${cv}.data.err._trace_node, \"${cfn}\", ${cln}U, ${msg_expr}); }\n";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), cv, lhs_ty, cst, "")
+                    } else if lhs_ty == "F64" && (mname == "add" || mname == "sub" || mname == "mul" || mname == "div" || mname == "eq_bits" || mname == "abs" || mname == "floor" || mname == "ceil" || mname == "sqrt") {
+                        if mname == "eq_bits" {
+                            let +call = f"dirt_f64_eq_bits(${lhs_expr}, ${a0})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bool", st, "")
+                        } else if mname == "abs" {
+                            let +call = f"dirt_f64_abs(${lhs_expr})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "F64", st, "")
+                        } else if mname == "floor" {
+                            let +call = f"dirt_f64_floor(${lhs_expr})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "F64", st, "")
+                        } else if mname == "ceil" {
+                            let +call = f"dirt_f64_ceil(${lhs_expr})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "F64", st, "")
+                        } else if mname == "sqrt" {
+                            let +call = f"dirt_f64_sqrt(${lhs_expr})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "F64", st, "")
+                        } else {
+                            let +op = if mname == "add" { "+" } else if mname == "sub" { "-" } else if mname == "mul" { "*" } else { "/" };
+                            let +call = f"((${lhs_expr}) ${op} (${a0}))";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "F64", st, "")
+                        }
+                    } else if mname == "value" && syms.struct_fields.contains("$ref_base:".concat(lhs_ty)) {
+                        let +bty = syms.struct_fields.get_str("$ref_base:".concat(lhs_ty));
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, lhs_expr, bty, st, "")
+                    } else if mname == "push" {
+                        let +p_elem = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +pe_ty = Check.Types.resolve_concrete_ty(p_elem.ty);
+                        let +out_arr_ty = if lhs_ty == "Array" {
+                            f"Array<${pe_ty}>"
+                        } else {
+                            lhs_ty
+                        };
+                        if lhs_ty != "Array" && lhs_ty != f"Array<${pe_ty}>" && (lhs_ty == "Array<U64>" && Check.Types.types_compat("U64", p_elem.ty)) == false {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"push element type '${p_elem.ty}' does not match '${lhs_ty}'", "") }
+                        } else if Lex.is_boxed_elem_ty(pe_ty) {
+                            let +bx = "_abx".concat(ar.counter.to_str());
+                            let +ecty = Emit.Core.c_type_of(pe_ty);
+                            let +bst = f"${st}  ${ecty}* ${bx} = (${ecty}*)dirt_rc_alloc_drop(sizeof(${ecty}), NULL); *${bx} = ${a0};\n";
+                            let +call = f"dirt_array_push(${lhs_expr}, (uint64_t)(uintptr_t)${bx})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), call, out_arr_ty, bst, "")
+                        } else {
+                            let +call = f"dirt_array_push(${lhs_expr}, (uint64_t)(uintptr_t)(${a0}))";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, out_arr_ty, st, "")
+                        }
+                    } else if mname == "set" {
+                        let +call = f"dirt_array_set(${lhs_expr}, ${a0}, (uint64_t)(uintptr_t)(${a1}))";
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
+                    } else if mname == "remove" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+                        let +p_v = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +pv_ty = Check.Types.resolve_concrete_ty(p_v.ty);
+                        let +call = if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
+                            f"dirt_set_remove_str(${lhs_expr}, ${a0})"
+                        } else {
+                            f"dirt_set_remove_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                        };
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
+                    } else if mname == "insert" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+                        let +p_v = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +pv_ty = Check.Types.resolve_concrete_ty(p_v.ty);
+                        if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
+                            if pv_ty != "String" {
+                                ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"Set<String>.insert expects String, got '${p_v.ty}'", "") }
+                            } else {
+                                let +call = f"dirt_set_insert_str(${lhs_expr}, ${a0})";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Set<String>", st, "")
+                            }
+                        } else if lhs_ty == "Set<U64>" || (lhs_ty == "Set" && (pv_ty == "U64" || pv_ty == "IntLit")) {
+                            if pv_ty != "U64" && pv_ty != "IntLit" {
+                                ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"Set<U64>.insert expects U64, got '${p_v.ty}'", "") }
+                            } else {
+                                let +call = f"dirt_set_insert_u64(${lhs_expr}, (uint64_t)(${a0}))";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Set<U64>", st, "")
+                            }
+                        } else {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"Set.insert only supports String or U64, got '${p_v.ty}'", "") }
+                        }
+                    } else if mname == "insert" {
+                        let +p_k = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +p_v = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, if ts.kinds.get_u64(p_k.pos) == 10 { p_k.pos.wrap_add(1) } else { p_k.pos }, syms, vtypes, p_k.counter, "", "", "", "");
+                        let +pv_ty = Check.Types.resolve_concrete_ty(p_v.ty);
+                        let +out_mty = if lhs_ty == "Map" { f"Map<String,${pv_ty}>" } else { lhs_ty };
+                        if Lex.is_boxed_elem_ty(pv_ty) {
+                            let +bx = "_mbx".concat(ar.counter.to_str());
+                            let +vcty = Emit.Core.c_type_of(pv_ty);
+                            let +bst = f"${st}  ${vcty}* ${bx} = (${vcty}*)dirt_rc_alloc_drop(sizeof(${vcty}), NULL); *${bx} = ${a1};\n";
+                            let +call = f"dirt_map_insert(${lhs_expr}, ${a0}, (uint64_t)(uintptr_t)${bx})";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), call, out_mty, bst, "")
+                        } else {
+                            let +call = f"dirt_map_insert(${lhs_expr}, ${a0}, (uint64_t)(uintptr_t)(${a1}))";
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, out_mty, st, "")
+                        }
+                    } else if mname == "get" && (lhs_ty.starts_with("Array<") || lhs_ty.starts_with("Map<")) {
+                        let +is_m = lhs_ty.starts_with("Map<");
+                        let +ety = if is_m { Check.Types.map_val_ty(lhs_ty) } else { Check.Types.arr_inner(lhs_ty) };
+                        let +raw_fn = if is_m { "dirt_map_get_u64(" } else { "dirt_array_get_u64(" };
+                        let +str_fn = if is_m { "dirt_map_get_str(" } else { "dirt_array_get_str(" };
+                        let +call = if ety == "String" {
+                            f"${str_fn}${lhs_expr}, ${a0})"
+                        } else if Lex.is_boxed_elem_ty(ety) {
+                            f"(*(${Emit.Core.c_type_of(ety)}*)(uintptr_t)${raw_fn}${lhs_expr}, ${a0}))"
+                        } else {
+                            f"((${Emit.Core.c_type_of(ety)})${raw_fn}${lhs_expr}, ${a0}))"
+                        };
+                        Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, ety, st, "")
+                    } else if mname == "get_opt_u64" {
+                        if lhs_ty == "Array<String>" || lhs_ty == "Map<String,String>" {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"get_opt_u64 called on String collection '${lhs_ty}'", "use get_opt_str") }
+                        } else {
+                            let +ov = "_go".concat(ar.counter.to_str());
+                            let +st2 = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                                f"${st}  Opt__U64 ${ov} = {0}; if (dirt_map_contains(${lhs_expr}, ${a0})) { ${ov}.is_some = true; ${ov}.val = dirt_map_get_u64(${lhs_expr}, ${a0}); }\n"
+                            } else {
+                                f"${st}  Opt__U64 ${ov} = {0}; if ((uint64_t)(${a0}) < dirt_array_len(${lhs_expr})) { ${ov}.is_some = true; ${ov}.val = dirt_array_get_u64(${lhs_expr}, ${a0}); }\n"
+                            };
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<U64>", st2, "")
+                        }
+                    } else if mname == "get_opt_str" {
+                        if lhs_ty == "Array<U64>" || lhs_ty == "Array<U32>" || lhs_ty == "Array<U8>" || lhs_ty == "Map<String,U64>" {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"get_opt_str called on integer collection '${lhs_ty}'", "use get_opt_u64") }
+                        } else {
+                            let +ov = "_go".concat(ar.counter.to_str());
+                            let +st2 = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                                f"${st}  Opt__String ${ov} = {0}; if (dirt_map_contains(${lhs_expr}, ${a0})) { ${ov}.is_some = true; ${ov}.val = dirt_map_get_str(${lhs_expr}, ${a0}); }\n"
+                            } else {
+                                f"${st}  Opt__String ${ov} = {0}; if ((uint64_t)(${a0}) < dirt_array_len(${lhs_expr})) { ${ov}.is_some = true; ${ov}.val = dirt_array_get_str(${lhs_expr}, ${a0}); }\n"
+                            };
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), ov, "Option<String>", st2, "")
+                        }
+                    } else if mname == "get_u64" {
+                        if lhs_ty == "Array<String>" || lhs_ty == "Map<String,String>" {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"get_u64 called on String collection '${lhs_ty}'", "use get_str") }
+                        } else {
+                            let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                                f"dirt_map_get_u64(${lhs_expr}, ${a0})"
+                            } else {
+                                f"dirt_array_get_u64(${lhs_expr}, ${a0})"
+                            };
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "U64", st, "")
+                        }
+                    } else if mname == "get_str" {
+                        if lhs_ty == "Array<U64>" || lhs_ty == "Array<U32>" || lhs_ty == "Array<U8>" || lhs_ty == "Map<String,U64>" {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"get_str called on integer collection '${lhs_ty}'", "use get_u64") }
+                        } else {
+                            let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
+                                f"dirt_map_get_str(${lhs_expr}, ${a0})"
+                            } else {
+                                f"dirt_array_get_str(${lhs_expr}, ${a0})"
+                            };
+                            Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
+                    } else if mname == "wrap_add" || mname == "wrap_sub" || mname == "wrap_mul" || mname == "wrap_div" || mname == "wrap_rem" || mname == "sat_add" || mname == "sat_sub" || mname == "checked_add" || mname == "checked_sub" || mname == "checked_mul" || mname == "checked_div" || mname == "checked_rem" || mname == "bit_xor" || mname == "bit_and" || mname == "bit_or" || mname == "shl" || mname == "shr" {
+                        if Lex.is_int_type(lhs_ty) {
+                            let +r_ty = Check.Types.resolve_concrete_ty(lhs_ty);
+                            let +cty = if r_ty == "U8" { "uint8_t" } else if r_ty == "U32" { "uint32_t" } else if r_ty == "I64" { "int64_t" } else { "uint64_t" };
+                            let +max_lit = if r_ty == "U8" { "UINT8_MAX" } else if r_ty == "U32" { "UINT32_MAX" } else { "UINT64_MAX" };
+                            let +smask = if r_ty == "U8" { "7U" } else if r_ty == "U32" { "31U" } else { "63U" };
+                            if mname == "sat_sub" {
+                                let +va = "_sa".concat(ar.counter.to_str());
+                                let +vb = "_sb".concat(ar.counter.wrap_add(1).to_str());
+                                let +vr = "_sr".concat(ar.counter.wrap_add(2).to_str());
+                                if r_ty == "I64" {
+                                    let +mat = f"  int64_t ${va} = (int64_t)(${lhs_expr});\n  int64_t ${vb} = (int64_t)(${a0});\n  int64_t ${vr} = 0;\n  if (__builtin_sub_overflow(${va}, ${vb}, &${vr})) ${vr} = (${vb} < 0) ? INT64_MAX : INT64_MIN;\n";
+                                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(3), vr, r_ty, st.concat(mat), "")
+                                } else {
+                                    let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
+                                    let +call = f"((${va} < ${vb}) ? (${cty})0 : (${cty})(${va} - ${vb}))";
+                                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                }
+                            } else if mname == "sat_add" {
+                                let +va = "_sa".concat(ar.counter.to_str());
+                                let +vb = "_sb".concat(ar.counter.wrap_add(1).to_str());
+                                let +vr = "_sr".concat(ar.counter.wrap_add(2).to_str());
+                                if r_ty == "I64" {
+                                    let +mat = f"  int64_t ${va} = (int64_t)(${lhs_expr});\n  int64_t ${vb} = (int64_t)(${a0});\n  int64_t ${vr} = 0;\n  if (__builtin_add_overflow(${va}, ${vb}, &${vr})) ${vr} = (${vb} < 0) ? INT64_MIN : INT64_MAX;\n";
+                                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(3), vr, r_ty, st.concat(mat), "")
+                                } else {
+                                    let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
+                                    let +call = f"((${va} > (${cty})(${max_lit} - ${vb})) ? (${cty})${max_lit} : (${cty})(${va} + ${vb}))";
+                                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                }
+                            } else if mname == "wrap_div" || mname == "wrap_rem" {
+                                let +va = "_da".concat(ar.counter.to_str());
+                                let +vb = "_db".concat(ar.counter.wrap_add(1).to_str());
+                                let +op = if mname == "wrap_div" { "/" } else { "%" };
+                                let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
+                                let +call = f"((${vb} == 0) ? (${cty})0 : (${cty})(${va} ${op} ${vb}))";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                            } else if mname.starts_with("checked_") {
+                                let +va = "_ca".concat(ar.counter.to_str());
+                                let +vb = "_cb".concat(ar.counter.wrap_add(1).to_str());
+                                let +co = "_co".concat(ar.counter.wrap_add(2).to_str());
+                                let +norm_ty = if r_ty == "Nat" { "U64" } else { r_ty };
+                                let +oty = f"Option<${norm_ty}>";
+                                let +octy = Emit.Core.c_type_of(oty);
+                                let +mat0 = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n  ${octy} ${co} = {0};\n";
+                                let +chk = if mname == "checked_add" {
+                                    f"  if (!__builtin_add_overflow(${va}, ${vb}, &${co}.val)) ${co}.is_some = true;\n"
+                                } else if mname == "checked_sub" {
+                                    f"  if (!__builtin_sub_overflow(${va}, ${vb}, &${co}.val)) ${co}.is_some = true;\n"
+                                } else if mname == "checked_mul" {
+                                    f"  if (!__builtin_mul_overflow(${va}, ${vb}, &${co}.val)) ${co}.is_some = true;\n"
+                                } else if mname == "checked_div" {
+                                    f"  if (${vb} != 0) { ${co}.is_some = true; ${co}.val = (${cty})(${va} / ${vb}); }\n"
+                                } else {
+                                    f"  if (${vb} != 0) { ${co}.is_some = true; ${co}.val = (${cty})(${va} % ${vb}); }\n"
+                                };
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(3), co, oty, f"${st}${mat0}${chk}", "")
+                            } else if mname == "shl" || mname == "shr" {
+                                let +op = if mname == "shl" { "<<" } else { ">>" };
+                                let +call = f"((${cty})((${cty})(${lhs_expr}) ${op} ((${a0}) & ${smask})))";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, r_ty, st, "")
+                            } else {
+                                let +op = if mname == "wrap_add" { "+" }
+                                else if mname == "wrap_sub" { "-" }
+                                else if mname == "wrap_mul" { "*" }
+                                else if mname == "bit_xor" { "^" }
+                                else if mname == "bit_and" { "&" }
+                                else { "|" };
+                                let +call = f"((${cty})((${cty})(${lhs_expr}) ${op} (${cty})(${a0})))";
+                                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, r_ty, st, "")
+                            }
+                        } else {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"integer method '${mname}' requires integer receiver, got '${lhs_ty}'", "") }
+                        }
+                    } else {
+                        ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", Core.Util.method_hallucination_hint(mname, lhs_ty)) }
+                    }
+                }
+            } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1" || mname == "2" || mname == "3") {
+                let +tidx = Core.Str.str_to_u64(mname);
+                if tidx >= Check.Types.tup_arity(lhs_ty) {
+                    ExprRes { pos: p_after_m, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos.wrap_add(1), f"tuple index '.${mname}' out of bounds for '${lhs_ty}'", "") }
+                } else {
+                    let +fty = Check.Types.tup_elem_at(lhs_ty, tidx);
+                    let +fexpr = f"(${lhs_expr})._${mname}";
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "")
+                }
+            } else {
+                let +key = f"${lhs_ty}.${mname}";
+                let +fty = syms.struct_fields.get_str(key);
+                let +fexpr = f"(${lhs_expr}).${mname}";
+                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "")
+            }
+        } else if ts.kinds.get_u64(pos) == 28 {
+            let +cur_ret = vtypes.get_str("$cur_ret");
+            if lhs_ty.starts_with("Option<") {
+                if cur_ret.starts_with("Option<") == false {
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"'?' on Option<T> requires enclosing fn to return Option<...>, got '${cur_ret}'", "") }
+                } else {
+                    let +tv = "_try".concat(counter.to_str());
+                    let +ov = "_tnone".concat(counter.to_str());
+                    let +unw = vtypes.get_str("$prov_unwind");
+                    let +inner = Core.Ast.opt_inner(lhs_ty);
+                    let +try_st = f"${lhs_stmts}  __auto_type ${tv} = ${lhs_expr};\n  if (!${tv}.is_some) {\n${unw}    ${Emit.Core.c_type_of(cur_ret)} ${ov} = {0};\n    ${ov}.is_some = false;\n    return ${ov};\n  }\n";
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".val"), inner, try_st, "")
+                }
+            } else if lhs_ty.starts_with("Result<") == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"'?' requires Result<T, E> or Option<T>, got '${lhs_ty}'", "") }
+            } else if cur_ret.starts_with("Result<") == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"'?' requires enclosing fn to return Result<..., E>, got '${cur_ret}'", "") }
+            } else {
+                let +lhs_err = Core.Util.res_err_ty(lhs_ty);
+                let +ret_err = Core.Util.res_err_ty(cur_ret);
+                let +uidx = Check.Types.err_union_index(ret_err, lhs_err);
+                if lhs_err != ret_err && uidx >= 999999 {
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"'?' error type '${lhs_err}' does not match fn error type '${ret_err}'", "") }
+                } else {
+                    let +tv = "_try".concat(counter.to_str());
+                    let +ev = "_terr".concat(counter.to_str());
+                    let +unw = vtypes.get_str("$prov_unwind");
+                    let +cfn = vtypes.get_str("$cur_fn");
+                    let +cln = ts.lines.get_u64(pos).to_str();
+                    let +ok_ty = Core.Util.res_ok_ty(lhs_ty);
+                    let +err_assign = if lhs_err == ret_err {
+                        f"    ${ev}.data.err = ${tv}.data.err;\n"
+                    } else {
+                        f"    ${ev}.data.err._tag = ${uidx.to_str()}U;\n    ${ev}.data.err.data._v${uidx.to_str()} = ${tv}.data.err;\n"
+                    };
+                    let +try_st = f"${lhs_stmts}  __auto_type ${tv} = ${lhs_expr};\n  if (!${tv}.is_ok) {\n${unw}    ${Emit.Core.c_type_of(cur_ret)} ${ev} = {0};\n    ${ev}.is_ok = false;\n${err_assign}    ${ev}.data.err._trace_node = dirt_trace_push(${tv}.data.err._trace_node, \"${cfn}\", ${cln}U, \"\");\n    return ${ev};\n  }\n";
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".data.ok"), ok_ty, try_st, "")
+                }
+            }
+        } else {
+            ExprRes { pos: pos, stmts: lhs_stmts, expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
+        }
+    }
+}
+
+fn Emit.Postfix.emit_array_hof_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_arg: U64,
+    +mname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    counter: U64,
+    +lhs_expr: String,
+    +lhs_ty: String,
+    +lhs_stmts: String,
+    +ety: String,
+    +esrc: String,
+    +ei: String,
+    +eget: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: "FuelExhausted" }
+    } else {
+        let +fname = ts.texts.get_str(p_arg);
+        if syms.fn_ret.contains(fname) == false {
+            ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("UnknownFn", ts, p_arg, f"undefined callback function '${fname}'", "") }
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si = Core.Ast.scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +rty = Check.Types.resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("MissingCapability", ts, p_arg, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide") }
+            } else if ptys == "" || si < ptys.len() {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("ArityMismatch", ts, p_arg, f"${mname} callback '${fname}' must take exactly 1 parameter", "") }
+            } else if Check.Types.gfn_arg_ok(syms, ptys, ety) == false {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_arg, f"${mname} callback '${fname}' expects '${ptys}', got element type '${ety}'", "") }
+            } else if mname == "filter" && rty != "Bool" {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_arg, f"filter callback '${fname}' must return Bool, got '${rty}'", "") }
+            } else {
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { Emit.Core.c_ident(fname) } else { "fn_u__".concat(Emit.Core.c_ident(fname)) };
+                let +out_v = "_ho".concat(counter.wrap_add(2).to_str());
+                let +ev = "_he".concat(counter.wrap_add(3).to_str());
+                let +p_end = p_arg.wrap_add(2);
+                if mname == "map" {
+                    let +rv = "_hr".concat(counter.wrap_add(4).to_str());
+                    let +push_st = if Lex.is_boxed_elem_ty(rty) {
+                        let +bx = "_hbx".concat(counter.wrap_add(5).to_str());
+                        f"    ${Emit.Core.c_type_of(rty)}* ${bx} = (${Emit.Core.c_type_of(rty)}*)dirt_rc_alloc_drop(sizeof(${Emit.Core.c_type_of(rty)}), NULL); *${bx} = ${rv}; ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)${bx});\n"
+                    } else {
+                        f"    ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)(${rv}));\n"
+                    };
+                    let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${ev} = ${eget};\n    ${Emit.Core.c_type_of(rty)} ${rv} = ${cname}(${ev});\n${push_st}  }\n";
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, counter.wrap_add(6), out_v, f"Array<${rty}>", code, "")
+                } else {
+                    let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${ev} = ${eget};\n    if (${cname}(${ev})) ${out_v} = dirt_array_push(${out_v}, dirt_array_get_u64(${esrc}, ${ei}));\n  }\n";
+                    Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, counter.wrap_add(4), out_v, lhs_ty, code, "")
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Postfix.emit_array_fold_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_cb: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    +ir: ExprRes,
+    +lhs_expr: String,
+    +lhs_stmts: String,
+    +ety: String,
+    +esrc: String,
+    +ei: String,
+    +eget: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: "FuelExhausted" }
+    } else {
+        let +fname = ts.texts.get_str(p_cb);
+        if syms.fn_ret.contains(fname) == false {
+            ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("UnknownFn", ts, p_cb, f"undefined callback function '${fname}'", "") }
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si0 = Core.Ast.scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +p0_ty = ptys.slice(0, si0);
+            let +rest = if si0 < ptys.len() { ptys.slice(si0.wrap_add(1), ptys.len()) } else { "" };
+            let +si1 = Core.Ast.scan_semi_item(rest.len().wrap_add(1), rest, 0);
+            let +rty = Check.Types.resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("MissingCapability", ts, p_cb, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide") }
+            } else if rest == "" || si1 < rest.len() {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("ArityMismatch", ts, p_cb, f"fold callback '${fname}' must take exactly 2 parameters (acc, elem)", "") }
+            } else if Check.Types.gfn_arg_ok(syms, p0_ty, ir.ty) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_cb, f"fold init type '${ir.ty}' does not match callback accumulator type '${p0_ty}'", "") }
+            } else if Check.Types.gfn_arg_ok(syms, rest, ety) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_cb, f"fold callback '${fname}' expects element '${rest}', got '${ety}'", "") }
+            } else if Check.Types.types_compat(p0_ty, rty) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, p_cb, f"fold callback '${fname}' returns '${rty}', expected accumulator type '${p0_ty}'", "") }
+            } else {
+                let +aty = Check.Types.resolve_concrete_ty(p0_ty);
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { Emit.Core.c_ident(fname) } else { "fn_u__".concat(Emit.Core.c_ident(fname)) };
+                let +acc_v = "_ha".concat(ir.counter.to_str());
+                let +ev = "_he".concat(ir.counter.wrap_add(1).to_str());
+                let +p_end = p_cb.wrap_add(2);
+                let +code = f"${lhs_stmts}${ir.stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  ${Emit.Core.c_type_of(aty)} ${acc_v} = ${ir.expr};\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${Emit.Core.c_type_of(ety)} ${ev} = ${eget};\n    ${acc_v} = ${cname}(${acc_v}, ${ev});\n  }\n";
+                Emit.Expr.emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, ir.counter.wrap_add(2), acc_v, aty, code, "")
+            }
+        }
+    }
+}
+

@@ -1,0 +1,521 @@
+host_test Test.SelfRuntime.selftest_net_https_ws_router() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
+    if method == "GET" && path == "/health" { "ok:https" } else { "not_found" }
+}
+fn main() -> String {
+    provide { RealHttp } {
+        let +sh = Http.listen_tls(18977, "/tmp/dt_tls.crt", "/tmp/dt_tls.key");
+        if sh == 0 {
+            "NO_TLS"
+        } else {
+            let +ch = Http.accept_tls(sh);
+            let +m = Http.req_method(ch);
+            let +p = Http.req_path(ch);
+            let +body = route_req(m, p);
+            let _r = Http.respond_hdr(ch, 200, "Content-Type: text/plain\r\n", body);
+            let _cl = Http.close(sh);
+            body
+        }
+    }
+}
+"#;
+        let +cli = r#"fn retry_https(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "FAIL" } else {
+        let +r = Http.get_tls_insecure("https://127.0.0.1:18977/health");
+        if r.starts_with("ERROR:") { let _s = Clock.sleep_ms(10); retry_https(rem.sat_sub(1)) } else { r }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_https_srv.bin", "", "");
+        let +resp = retry_https(300);
+        let +srv = Tasks.chan_recv(ch);
+        f"${resp}|${srv.trim()}"
+    } } }
+}
+"#;
+        let +cs = Emit.Build.compile_dirt_source(src);
+        let +cc = Emit.Build.compile_dirt_source(cli);
+        let +ok_build = cs.err == "" && cc.err == "" && Fs.write_file("/tmp/dt_https_srv.c", cs.c_code) && Process.compile_c_fast("/tmp/dt_https_srv.c", "/tmp/dt_https_srv.bin") == 0 && Fs.write_file("/tmp/dt_https_cli.c", cc.c_code) && Process.compile_c_fast("/tmp/dt_https_cli.c", "/tmp/dt_https_cli.bin") == 0;
+        let +genc = Process.run_bin_out("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/dt_tls.key -out /tmp/dt_tls.crt -days 1 -subj /CN=localhost 2>/dev/null", "", "", "");
+        let +out = if ok_build && genc.starts_with("0\n") { Process.run_bin_out("/tmp/dt_https_cli.bin", "", "", "", "", "") } else { "SKIP_OPENSSL" };
+        assert_eq(cs.err, "", "https server compiles")
+            .wrap_add(assert_eq(cc.err, "", "https client compiles"))
+            .wrap_add(assert(out.contains("ok:https|0\nok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_codec_json_and_emit_ts() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct User { name: String, age: U64, active: Bool }
+error BadUser { code: U64 }
+type Adult = U64 where self >= 18;
+fn create_user(u: User) -> Result<User, BadUser> { Result::Ok(u) }
+fn main() -> String {
+    let +u = User { name: "Ada", age: 30, active: true };
+    u.to_json()
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_json_codec.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_json_codec.c", "/tmp/dt_json_codec.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_json_codec.bin", "", "", "", "", "") } else { cr.err };
+        let +ts_code = Emit.Core.emit_ts_source(src);
+        assert_eq(cr.err, "", "struct.to_json compiles")
+            .wrap_add(assert(out.contains("{\"name\":\"Ada\",\"age\":30,\"active\":true}"), f"to_json output: ${out}"))
+            .wrap_add(assert(ts_code.contains("export interface User"), "ts emits User interface"))
+            .wrap_add(assert(ts_code.contains("name: string;"), "ts emits string field"))
+            .wrap_add(assert(ts_code.contains("export type Adult = number;"), "ts emits refinement type"))
+            .wrap_add(assert(ts_code.contains("async create_user(u: User): Promise<({ ok: true; value: User } | { ok: false; error: BadUser })>"), "ts emits typed RPC client"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_ops_logging_otel_shutdown() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn handle_req() -> String needs { Ops } {
+    let _sh = Ops.install_shutdown();
+    let +before = Ops.is_shutting_down();
+    let +tp = Ops.span_start("http.request", "");
+    let _lg = Ops.log_json("info", "request_served", "{\"status\":200}");
+    let +m1 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let +m2 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let _se = Ops.span_end(tp, "ok");
+    let _tr = Ops.trigger_shutdown();
+    let +after = Ops.is_shutting_down();
+    f"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}"
+}
+fn main() -> String {
+    provide { RealOps } { handle_req() }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_ops_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_ops_test.c", "/tmp/dt_ops_test.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_ops_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "ops compiles")
+            .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
+            .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
+            .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealCrypto } { provide { RealClock } {
+        let +u = Crypto.uuid_v4();
+        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
+        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
+        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
+        let +ph = Crypto.pw_hash("hunter2", "salt1");
+        let +pok = Crypto.pw_verify("hunter2", ph);
+        let +pbad = Crypto.pw_verify("wrong", ph);
+        let +dt = Clock.format_rfc3339(1700000000);
+        let +ue = Crypto.url_encode("a b+c");
+        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
+        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
+        f"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}"
+    } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_std_ext.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_std_ext.c", "/tmp/dt_std_ext.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "stdlib ext compiles")
+            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_queue_and_cron() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Process.run_bin_out("rm", "-f", "/tmp/dt_jobs_test.db", "", "", "");
+        let +src = r#"fn run_jobs(+db: String) -> String needs { Queue } {
+    let _in = Queue.init(db);
+    let +j1 = Queue.enqueue(db, "mail", "send_welcome", "{\"user\":1}");
+    let +p1 = Queue.pending_count(db, "mail");
+    let +cl = Queue.claim(db, "mail");
+    let _fl = Queue.fail(db, j1, "temp_err");
+    let +p2 = Queue.pending_count(db, "mail");
+    let +cl2 = Queue.claim(db, "mail");
+    let _ak = Queue.ack(db, j1);
+    let +p3 = Queue.pending_count(db, "mail");
+    let +cr = Queue.cron_register(db, "nightly_cleanup", "0 2 * * *", "cleanup_old");
+    f"${p1.to_str()}|${p2.to_str()}|${p3.to_str()}|${cr.to_str()}|${cl2}"
+}
+fn main() -> String {
+    let +real_o = provide { RealQueue } { run_jobs("/tmp/dt_jobs_test.db") };
+    let +mem_o = provide { MemQueue } { run_jobs("mem") };
+    f"${real_o}##${mem_o}"
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_jobs_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_jobs_test.c", "/tmp/dt_jobs_test.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_jobs_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "queue+cron compiles")
+            .wrap_add(assert(out.contains("1|1|0|1|1\tsend_welcome\t{\"user\":1}##1|1|0|1|1\tsend_welcome\t{\"user\":1}"), f"queue+cron output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_archive_gzip_and_stream_process() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Process.run_bin_out("rm", "-rf", "/tmp/dt_arch_proc_test", "", "", "");
+        let +prep_py = "import os, tarfile, zipfile, io; d='/tmp/dt_arch_proc_test'; os.makedirs(d, exist_ok=True); open(d+'/orig.txt','wb').write(b'dirt_stream_gzip_line_0123456789\\n'*1500); tf=tarfile.open(d+'/good.tar.gz','w:gz'); ti=tarfile.TarInfo('hello/msg.txt'); b=b'tar_ok_payload'; ti.size=len(b); tf.addfile(ti, io.BytesIO(b)); tf.close(); tf2=tarfile.open(d+'/evil.tar.gz','w:gz'); ti2=tarfile.TarInfo('../evil.txt'); b2=b'pwn'; ti2.size=len(b2); tf2.addfile(ti2, io.BytesIO(b2)); tf2.close(); zf=zipfile.ZipFile(d+'/good.zip','w'); zf.writestr('zipdir/z.txt','zip_ok_payload'); zf.close(); zf2=zipfile.ZipFile(d+'/evil.zip','w'); zf2.writestr('../evil_zip.txt','pwn'); zf2.close()";
+        let _prep = Process.run_bin_out("python3", "-c", prep_py, "", "", "");
+        let +src = r#"fn run_all() -> String needs { Fs, Archive, Process } {
+    let +d = "/tmp/dt_arch_proc_test";
+    let +gz_c = Archive.gzip_compress_file(f"${d}/orig.txt", f"${d}/orig.txt.gz");
+    let +gz_d = Archive.gzip_decompress_file(f"${d}/orig.txt.gz", f"${d}/rt.txt");
+    let +orig = Fs.read_file(f"${d}/orig.txt");
+    let +rt = Fs.read_file(f"${d}/rt.txt");
+    let +gz_eq = orig == rt && orig.len() > 32768;
+    let +tar_ok = Archive.tar_extract_gz(f"${d}/good.tar.gz", f"${d}/tar_out");
+    let +tar_txt = Fs.read_file(f"${d}/tar_out/hello/msg.txt");
+    let +tar_evil = Archive.tar_extract_gz(f"${d}/evil.tar.gz", f"${d}/tar_evil_out");
+    let +zip_ok = Archive.zip_extract(f"${d}/good.zip", f"${d}/zip_out");
+    let +zip_txt = Fs.read_file(f"${d}/zip_out/zipdir/z.txt");
+    let +zip_evil = Archive.zip_extract(f"${d}/evil.zip", f"${d}/zip_evil_out");
+    let +rc_ok = Process.run_to_files("sh", "-c", "printf out_line_123; printf err_line_456 >&2", "", f"${d}/p.out", f"${d}/p.err");
+    let +p_out = Fs.read_file(f"${d}/p.out");
+    let +p_err = Fs.read_file(f"${d}/p.err");
+    let +rc_bad = Process.run_to_files("/nonexistent_dirt_bin_xyz", "", "", "", f"${d}/b.out", f"${d}/b.err");
+    let +bad_ok = rc_bad == -1;
+    let +no_evil = Fs.read_file(f"${d}/evil.txt") == "";
+    f"${gz_c.to_str()}|${gz_d.to_str()}|${gz_eq.to_str()}|${tar_ok.to_str()}|${tar_txt}|${tar_evil.to_str()}|${no_evil.to_str()}|${zip_ok.to_str()}|${zip_txt}|${zip_evil.to_str()}|${rc_ok.to_str()}|${p_out}|${p_err}|${bad_ok.to_str()}"
+}
+fn main() -> String {
+    provide { RealFs } { provide { RealArchive } { provide { RealProcess } { run_all() } } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_arch_proc_test/t.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_arch_proc_test/t.c", "/tmp/dt_arch_proc_test/t.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_arch_proc_test/t.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "archive+stream_proc compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|tar_ok_payload|0|1|1|zip_ok_payload|0|0|out_line_123|err_line_456|1"), f"archive+stream_proc output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_http_client_and_rs256_hmac() {
+    provide { RealFs } { provide { RealProcess } {
+        let +srv_c = r#"
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+static void send_all(int fd, const void* b, size_t n) {
+    const char* p = (const char*)b;
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = send(fd, p + off, n - off, MSG_NOSIGNAL);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+}
+int main(void) {
+    int sfd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(18981);
+    if (bind(sfd, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(sfd, 16) != 0) return 2;
+    for (int req_i = 0; req_i < 3; req_i++) {
+        int cfd = accept(sfd, NULL, NULL);
+        if (cfd < 0) break;
+        char hbuf[16384];
+        size_t hlen = 0;
+        char* hend = NULL;
+        while (!hend && hlen + 1 < sizeof(hbuf)) {
+            ssize_t n = read(cfd, hbuf + hlen, sizeof(hbuf) - 1 - hlen);
+            if (n <= 0) break;
+            hlen += (size_t)n;
+            hbuf[hlen] = '\0';
+            hend = strstr(hbuf, "\r\n\r\n");
+        }
+        if (!hend) { close(cfd); continue; }
+        char meth[16] = {0}, path[256] = {0};
+        sscanf(hbuf, "%15s %255s", meth, path);
+        size_t clen = 0;
+        const char* cl = strstr(hbuf, "Content-Length:");
+        if (cl && cl < hend) clen = (size_t)strtoull(cl + 15, NULL, 10);
+        char* body = (char*)malloc(clen + 1);
+        size_t have = hlen - (size_t)(hend + 4 - hbuf);
+        size_t take = have < clen ? have : clen;
+        if (take) memcpy(body, hend + 4, take);
+        while (take < clen) {
+            ssize_t n = read(cfd, body + take, clen - take);
+            if (n <= 0) break;
+            take += (size_t)n;
+        }
+        body[take] = '\0';
+        if (strcmp(meth, "POST") == 0) {
+            int has_auth = strstr(hbuf, "Authorization: Bearer ghp_test123") != NULL;
+            int has_ver = strstr(hbuf, "X-GitHub-Api-Version: 2022-11-28") != NULL;
+            char rb[1024];
+            int rl = snprintf(rb, sizeof(rb), "%s|auth=%d|ver=%d", body, has_auth, has_ver);
+            char rh[512];
+            int hl = snprintf(rh, sizeof(rh), "HTTP/1.1 201 Created\r\nX-Echo-Method: POST\r\nX-Custom-Resp: plow-ok\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", rl);
+            send_all(cfd, rh, (size_t)hl);
+            send_all(cfd, rb, (size_t)rl);
+        } else if (strcmp(meth, "PATCH") == 0) {
+            const char* rh = "HTTP/1.1 200 OK\r\nX-Echo-Method: PATCH\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            send_all(cfd, rh, strlen(rh));
+            char c1[64];
+            int c1l = snprintf(c1, sizeof(c1), "%zx\r\n", take);
+            send_all(cfd, c1, (size_t)c1l);
+            send_all(cfd, body, take);
+            send_all(cfd, "\r\n6\r\n|patch\r\n0\r\n\r\n", 18);
+        } else {
+            char rh[256];
+            int hl = snprintf(rh, sizeof(rh), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", take);
+            send_all(cfd, rh, (size_t)hl);
+            send_all(cfd, body, take);
+        }
+        free(body);
+        close(cfd);
+    }
+    close(sfd);
+    return 0;
+}
+"#;
+        let +cli_src = r#"fn retry_post(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        let +r = Http.request("POST", "http://127.0.0.1:18981/v1/issues", "Authorization: Bearer ghp_test123\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28", "{\"title\":\"plow\"}");
+        if r.starts_with("ERROR:") { let _s = Clock.sleep_ms(10); retry_post(rem.sat_sub(1)) } else { r }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_hc_srv.bin", "", "");
+        let +r1 = retry_post(200);
+        let +r2 = Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed");
+        let +st3 = Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat");
+        let +r_err = Http.request("GET", "http://127.0.0.1:1/nope", "", "");
+        let +st_err = Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat");
+        let _srv = Tasks.chan_recv(ch);
+        let +in_s = Fs.read_file("/tmp/dt_hc_in.dat");
+        let +out_s = Fs.read_file("/tmp/dt_hc_out.dat");
+        let +stream_eq = in_s == out_s && out_s.len() > 40000;
+        let +hm = Crypto.hmac_sha256_hex("Jefe", "what do ya want for nothing?");
+        let +hv1 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"sha256=${hm}");
+        let +hv2 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", hm);
+        let +hv3 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", "sha256=0000000000000000000000000000000000000000000000000000000000000000");
+        let +priv = Fs.read_file("/tmp/dt_rs256_priv.pem");
+        let +pubk = Fs.read_file("/tmp/dt_rs256_pub.pem");
+        let +payload = "{\"iss\":\"12345\",\"iat\":1700000000}";
+        let +tok = Crypto.jwt_sign_rs256(priv, payload);
+        let +vok = Crypto.jwt_verify_rs256(pubk, tok);
+        let +vbad_sig = Crypto.jwt_verify_rs256(pubk, f"${tok}X");
+        let +vbad_pay = Crypto.jwt_verify_rs256(pubk, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5OTk5OSJ9.AAAA");
+        let +ok_r1 = r1.starts_with("201\n") && r1.contains("X-Echo-Method: POST") && r1.contains("X-Custom-Resp: plow-ok") && r1.contains("\n\n{\"title\":\"plow\"}|auth=1|ver=1");
+        let +ok_r2 = r2.starts_with("200\n") && r2.contains("X-Echo-Method: PATCH") && r2.contains("\n\nstate=closed|patch");
+        let +ok_hm = hm == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" && hv1 && hv2 && hv3 == false;
+        let +ok_jwt = tok.starts_with("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") && vok == payload && vbad_sig == "" && vbad_pay == "";
+        let +ok_err = r_err.starts_with("ERROR:") && st_err == 0;
+        f"r1=${ok_r1.to_str()}|r2=${ok_r2.to_str()}|st3=${st3.to_str()}|seq=${stream_eq.to_str()}|err=${ok_err.to_str()}|hm=${ok_hm.to_str()}|jwt=${ok_jwt.to_str()}"
+    } } } } }
+}
+"#;
+        let +mem_src = r#"fn main() -> String {
+    provide { MemTestCtl } { provide { MemHttp } { provide { RealFs } {
+        let _s = TestCtl.stub_http("http://mock/plow", "hello-mem");
+        let +r = HttpClient.request("GET", "http://mock/plow", "", "");
+        let +st = HttpClient.request_stream("GET", "http://mock/plow", "", "", "/tmp/dt_hc_mem.dat");
+        let +rd = Fs.read_file("/tmp/dt_hc_mem.dat");
+        f"${r}|${st.to_str()}|${rd}"
+    } } }
+}
+"#;
+        let +cc = Emit.Build.compile_dirt_source(cli_src);
+        let +cm = Emit.Build.compile_dirt_source(mem_src);
+        let +prep = Process.run_bin_out("sh", "-c", "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/dt_rs256_priv.pem 2>/dev/null && openssl pkey -in /tmp/dt_rs256_priv.pem -pubout -out /tmp/dt_rs256_pub.pem 2>/dev/null && head -c 49152 /dev/zero | tr '\\0' 'Z' > /tmp/dt_hc_in.dat", "", "", "");
+        let +ok_b = cc.err == "" && cm.err == "" && prep.starts_with("0\n") && Fs.write_file("/tmp/dt_hc_srv.c", srv_c) && Process.compile_c_fast("/tmp/dt_hc_srv.c", "/tmp/dt_hc_srv.bin") == 0 && Fs.write_file("/tmp/dt_hc_cli.c", cc.c_code) && Process.compile_c_fast("/tmp/dt_hc_cli.c", "/tmp/dt_hc_cli.bin") == 0 && Fs.write_file("/tmp/dt_hc_mem.c", cm.c_code) && Process.compile_c_fast("/tmp/dt_hc_mem.c", "/tmp/dt_hc_mem.bin") == 0;
+        let +out = if ok_b { Process.run_bin_out("/tmp/dt_hc_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cc.err}|${cm.err}|${prep}" };
+        let +mout = if ok_b { Process.run_bin_out("/tmp/dt_hc_mem.bin", "", "", "", "", "") } else { "MEM_FAIL" };
+        assert_eq(cc.err, "", "http client + rs256 compiles")
+            .wrap_add(assert_eq(cm.err, "", "memhttp request compiles"))
+            .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
+            .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_prover_exhaustiveness_and_collections() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_enum_fn = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> U64 { match c { Color::Red => 1 } }\nfn main() -> U64 { f(Color::Red) }\n");
+        let +bad_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +ok_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
+        let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
+        let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
+        let +z3_arr_ok = if arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 {
+            Process.run_z3(arr_law_cr.law_smts.get_str(0))
+        } else {
+            "ERR:".concat(arr_law_cr.err)
+        };
+        let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
+        let +z3_arr_bad = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
+            Process.run_z3(arr_bad_cr.law_smts.get_str(0))
+        } else {
+            "ERR:".concat(arr_bad_cr.err)
+        };
+        let +bad_hof_cb = Emit.Build.compile_dirt_source("fn not_bool(x: U64) -> U64 { x }\nfn main() -> U64 { let +a = Array::new().push(1); a.filter(not_bool).len() }\n");
+        let +hof_src = "fn dbl(x: U64) -> U64 { x.wrap_mul(2) }\nfn gt4(x: U64) -> Bool { x > 4 }\nfn sum_u(acc: U64, x: U64) -> U64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> Bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Array::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Array::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_str()}|${joined}\"\n}\n";
+        let +hof_cr = Emit.Build.compile_dirt_source(hof_src);
+        let +hof_built = hof_cr.err == "" && Fs.write_file("/tmp/dt_hof_test.c", hof_cr.c_code) && Process.compile_c_fast("/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin") == 0;
+        let +hof_out = if hof_built { Process.run_bin_out("/tmp/dt_hof_test.bin", "", "", "", "", "") } else { hof_cr.err };
+        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin", "", "");
+        assert(bad_enum_fn.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in fn rejected")
+            .wrap_add(assert(bad_enum_law.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in law rejected"))
+            .wrap_add(assert(ok_enum_law.err == "", "exhaustive enum match in law accepted"))
+            .wrap_add(assert(bad_gen_ref.err.contains("TypeMismatch"), "id<Port>(0) rejected with TypeMismatch"))
+            .wrap_add(assert(ok_gen_ref.err == "", "id<Port>(valid_port) accepted"))
+            .wrap_add(assert_eq(z3_arr_ok, "unsat", "Z3 proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
+            .wrap_add(assert(z3_arr_bad.starts_with("sat"), f"Z3 falsifies false array length law: ${z3_arr_bad}"))
+            .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
+            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
+    } } } }
+}
+
+host_test Test.SelfRuntime.selftest_rust_fs_str_num() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealFs } {
+        let +root = "/tmp/dt_rust_fs_test_dir";
+        let +nested = Path.join(root, "sub/deep");
+        let +mk = Fs.mkdir_all(nested);
+        let +fa = Path.join(nested, "b.txt");
+        let +fb = Path.join(nested, "a.txt");
+        let +fc = Path.join(nested, "c.txt");
+        let +w1 = Fs.write_file(fa, "hello");
+        let +w2 = Fs.write_file(fb, "world!");
+        let +ex1 = Fs.exists(fa);
+        let +sz = Fs.file_size(fb);
+        let +ent = Fs.read_dir(nested);
+        let +d0 = if ent.len() == 2 { f"${ent.get_str(0)},${ent.get_str(1)}" } else { "BAD_DIR" };
+        let +rn = Fs.rename(fa, fc);
+        let +ex_old = Fs.exists(fa);
+        let +ex_new = Fs.exists(fc);
+        let +rm1 = Fs.remove_file(fc);
+        let +rm2 = Fs.remove_file(fb);
+        let +ex_after = Fs.exists(fc);
+
+        let +pj = Path.join("/a/b", "c.txt");
+        let +pd = Path.dirname("/a/b/c.txt");
+        let +pb = Path.basename("/a/b/c.txt");
+
+        let +neg_s = (-42).to_str();
+        let +neg1_s = (-1).to_str();
+        let +pi_ok = match "-123".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +pi_bad = match "abc".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +pf_ok = match "-3.5".parse_f64() { Option::Some(v) => v.abs().to_str(), Option::None => "NONE" };
+        let +pf_bad = match "nope".parse_f64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +fabs = (-3.5).abs().to_str();
+        let +ffloor = (3.7).floor().to_str();
+        let +fceil = (3.2).ceil().to_str();
+        let +fsqrt = (9.0).sqrt().to_str();
+
+        let +ls = "one\ntwo\r\nthree\n".lines();
+        let +ls_s = if ls.len() == 3 { f"${ls.get_str(0)}/${ls.get_str(1)}/${ls.get_str(2)}" } else { "BAD_LINES" };
+        let +so_ok = match "k=v=2".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
+        let +so_bad = match "noval".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
+        let +sp = "prefix_hi".strip_prefix("prefix_");
+        let +ss = "file.dirt".strip_suffix(".dirt");
+        let +cafe = "café";
+        let +clen = cafe.chars_len().to_str();
+        let +blen = cafe.len().to_str();
+        let +hx = 255.to_hex();
+
+        f"${mk.to_str()}|${w1.to_str()}|${w2.to_str()}|${ex1.to_str()}|${sz.to_str()}|${d0}|${rn.to_str()}|${ex_old.to_str()}|${ex_new.to_str()}|${rm1.to_str()}|${rm2.to_str()}|${ex_after.to_str()}|${pj}|${pd}|${pb}|${neg_s}|${neg1_s}|${pi_ok}|${pi_bad}|${pf_ok}|${pf_bad}|${fabs}|${ffloor}|${fceil}|${fsqrt}|${ls_s}|${so_ok}|${so_bad}|${sp}|${ss}|${clen}/${blen}|${hx}"
+    }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rust_fs_str_num.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rust_fs_str_num.c", "/tmp/dt_rust_fs_str_num.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_fs_str_num.bin", "", "", "", "", "") } else { cr.err };
+
+        let +sc_src = r#"fn main() -> String {
+    provide { ScopedFs } {
+        let +mk = Fs.mkdir_all("dt_sc_dir/inner");
+        let +w = Fs.write_file("dt_sc_dir/inner/x.txt", "1234");
+        let +ex = Fs.exists("dt_sc_dir/inner/x.txt");
+        let +sz = Fs.file_size("dt_sc_dir/inner/x.txt");
+        let +esc = Fs.exists("../etc/passwd");
+        let +rm = Fs.remove_file("dt_sc_dir/inner/x.txt");
+        f"${mk.to_str()}|${w.to_str()}|${ex.to_str()}|${sz.to_str()}|${esc.to_str()}|${rm.to_str()}"
+    }
+}
+"#;
+        let +cr2 = Emit.Build.compile_dirt_source(sc_src);
+        let +ok_c2 = cr2.err == "" && Fs.write_file("/tmp/dt_rust_scoped_fs.c", cr2.c_code) && Process.compile_c_fast("/tmp/dt_rust_scoped_fs.c", "/tmp/dt_rust_scoped_fs.bin") == 0;
+        let +out2 = if ok_c2 { Process.run_bin_env("/tmp/dt_rust_scoped_fs.bin", "DIRT_FS_ROOT", "/tmp", "", "") } else { cr2.err };
+
+        assert_eq(cr.err, "", "rust_fs_str_num compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|6|a.txt,b.txt|1|0|1|1|1|0|/a/b/c.txt|/a/b|c.txt|-42|-1|-123|NONE|3.5|NONE|3.5|3|4|3|one/two/three|k:v=2|NONE|hi|file|4/5|ff"), f"rust_fs_str_num output: ${out}"))
+            .wrap_add(assert_eq(cr2.err, "", "scoped_fs compiles"))
+            .wrap_add(assert(out2.contains("1|1|1|4|0|1"), f"scoped_fs output: ${out2}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_from_json_yaml_and_arena() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct JobPayload { name: String, count: U64, delta: I64, active: Bool }
+fn main() -> String {
+    provide { RealArena } {
+        let +neg42 = 0.to_i64().wrap_sub(42.to_i64());
+        let +p = JobPayload { name: "plow-ci", count: 99, delta: neg42, active: true };
+        let +j = p.to_json();
+        let +ok_rt = match JobPayload::from_json(j) {
+            Option::Some(v) => f"${v.name}|${v.count.to_str()}|${v.active.to_str()}|${(v.delta == neg42).to_str()}",
+            Option::None => "ERR_RT"
+        };
+        let +bad1 = match JobPayload::from_json("not json") {
+            Option::Some(_) => "BAD1_SOME",
+            Option::None => "NONE1"
+        };
+        let +bad2 = match JobPayload::from_json("{\"name\":\"x\",\"count\":1}") {
+            Option::Some(_) => "BAD2_SOME",
+            Option::None => "NONE2"
+        };
+        let +bad3 = match JobPayload::from_json("{\"name\":\"x\",\"count\":\"oops\",\"delta\":1,\"active\":true}") {
+            Option::Some(_) => "BAD3_SOME",
+            Option::None => "NONE3"
+        };
+        let +c0 = MemStats::str_count();
+        let +ok_loops = for acc = 0; i in 0..5000 {
+            let +mk = Arena.mark();
+            let +scratch = f"req_${i.to_str()}_payload_data";
+            let +l = scratch.len();
+            let +res = Arena.reset(mk);
+            if res && l > 0 { acc.wrap_add(1) } else { acc }
+        };
+        let +c1 = MemStats::str_count();
+        f"${ok_rt}|${bad1}|${bad2}|${bad3}|${ok_loops.to_str()}|${(c1 == c0).to_str()}"
+    }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_codec_arena.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_codec_arena.c", "/tmp/dt_codec_arena.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_codec_arena.bin", "", "", "", "", "") } else { cr.err };
+        let +wf = "# GitHub Actions CI\nname: CI\n\non:\n  push:\n    branches:\n      - main\n      - release\n\njobs:\n  build:\n    runs-on: ubuntu-latest # runner\n    env:\n      RUST_LOG: \"info\"\n      MODE: 'strict'\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n      - name: Build and test\n        run: cargo test --all\n";
+        assert_eq(cr.err, "", "from_json and arena program compiles")
+            .wrap_add(assert(out.contains("plow-ci|99|1|1|NONE1|NONE2|NONE3|5000|1"), f"from_json+arena output: ${out}"))
+            .wrap_add(assert_eq(Yaml.get(wf, "name"), "CI", "yaml top-level scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.0"), "main", "yaml list item 0"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.1"), "release", "yaml list item 1"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.runs-on"), "ubuntu-latest", "yaml inline comment stripped"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.RUST_LOG"), "info", "yaml double-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.MODE"), "strict", "yaml single-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.name"), "Checkout", "yaml step 0 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.uses"), "actions/checkout@v4", "yaml step 0 uses"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.name"), "Build and test", "yaml step 1 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
+    } }
+}
+

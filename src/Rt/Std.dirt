@@ -1,0 +1,800 @@
+fn Rt.Std.rt_stdlib_ext() -> String {
+    r#"
+#include <regex.h>
+static void dirt_csprng_bytes(uint8_t* out, size_t n) {
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (f) { size_t r = fread(out, 1, n, f); fclose(f); if (r == n) return; }
+    for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(dirt_host_random_u64() & 0xFF);
+}
+static const char* dirt_host_uuid_v4(void) {
+    uint8_t b[16]; dirt_csprng_bytes(b, 16);
+    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);
+    char* s = dirt_str_alloc(40);
+    snprintf(s, 40, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+    return s;
+}
+static const char* dirt_b64url_enc(const uint8_t* d, size_t n) {
+    static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    char* out = dirt_str_alloc((n * 4) / 3 + 8);
+    size_t oi = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = ((uint32_t)d[i] << 16) | ((i+1<n ? (uint32_t)d[i+1] : 0) << 8) | (i+2<n ? (uint32_t)d[i+2] : 0);
+        out[oi++] = tbl[(v >> 18) & 63];
+        out[oi++] = tbl[(v >> 12) & 63];
+        if (i + 1 < n) out[oi++] = tbl[(v >> 6) & 63];
+        if (i + 2 < n) out[oi++] = tbl[v & 63];
+    }
+    out[oi] = '\0';
+    return out;
+}
+static int dirt_b64url_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+static const char* dirt_b64url_dec(const char* s) {
+    size_t sl = strlen(s);
+    char* out = dirt_str_alloc(sl + 4);
+    size_t oi = 0; uint32_t buf = 0; int bits = 0;
+    for (size_t i = 0; i < sl; i++) {
+        int v = dirt_b64url_val(s[i]);
+        if (v < 0) continue;
+        buf = (buf << 6) | (uint32_t)v; bits += 6;
+        if (bits >= 8) { bits -= 8; out[oi++] = (char)((buf >> bits) & 0xFF); }
+    }
+    out[oi] = '\0';
+    return out;
+}
+static bool dirt_ct_eq(const char* a, const char* b) {
+    if (!a || !b) return false;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+static const char* dirt_host_jwt_sign_hs256(const char* payload_json, const char* secret) {
+    const char* hdr = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const char* p = payload_json ? payload_json : "{}";
+    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, hdr); dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, p64);
+    const char* msg = dirt_strbuf_finish(sb);
+    const char* sig_hex = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, sig_hex);
+    const char* tok = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return tok;
+}
+static const char* dirt_host_jwt_verify_hs256(const char* token, const char* secret) {
+    if (!token) return "ERROR: InvalidToken";
+    const char* d1 = strchr(token, '.');
+    if (!d1) return "ERROR: InvalidToken";
+    const char* d2 = strchr(d1 + 1, '.');
+    if (!d2) return "ERROR: InvalidToken";
+    size_t mlen = (size_t)(d2 - token);
+    char* msg = (char*)malloc(mlen + 1);
+    memcpy(msg, token, mlen); msg[mlen] = '\0';
+    const char* expected = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    free(msg);
+    if (!dirt_ct_eq(expected, d2 + 1)) return "ERROR: InvalidSignature";
+    size_t plen = (size_t)(d2 - (d1 + 1));
+    char* pb = (char*)malloc(plen + 1);
+    memcpy(pb, d1 + 1, plen); pb[plen] = '\0';
+    const char* dec = dirt_b64url_dec(pb);
+    free(pb);
+    return dec;
+}
+static const char* dirt_host_pw_hash(const char* pw, const char* salt) {
+    const char* s = salt && salt[0] ? salt : "dirt_salt";
+    const char* cur = dirt_hmac_sha256_hex(s, pw ? pw : "");
+    for (int i = 0; i < 64; i++) cur = dirt_hmac_sha256_hex(s, cur);
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, "pbkdf2$"); dirt_strbuf_push(sb, s); dirt_strbuf_push(sb, "$"); dirt_strbuf_push(sb, cur);
+    const char* out = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return out;
+}
+static bool dirt_host_pw_verify(const char* pw, const char* stored) {
+    if (!stored || strncmp(stored, "pbkdf2$", 7) != 0) return false;
+    const char* d2 = strchr(stored + 7, '$');
+    if (!d2) return false;
+    size_t sl = (size_t)(d2 - (stored + 7));
+    char* salt = (char*)malloc(sl + 1);
+    memcpy(salt, stored + 7, sl); salt[sl] = '\0';
+    const char* cand = dirt_host_pw_hash(pw, salt);
+    free(salt);
+    return dirt_ct_eq(cand, stored);
+}
+static const char* dirt_host_format_rfc3339(uint64_t epoch_s) {
+    time_t t = (time_t)epoch_s;
+    struct tm g;
+    gmtime_r(&t, &g);
+    char* s = dirt_str_alloc(32);
+    snprintf(s, 32, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec);
+    return s;
+}
+static const char* dirt_host_now_rfc3339(void) {
+    return dirt_host_format_rfc3339((uint64_t)time(NULL));
+}
+static const char* dirt_host_url_encode(const char* s) {
+    if (!s) return "";
+    size_t l = strlen(s);
+    char* out = dirt_str_alloc(l * 3 + 2);
+    static const char* hex = "0123456789ABCDEF";
+    size_t j = 0;
+    for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~') out[j++] = (char)c;
+        else { out[j++] = '%'; out[j++] = hex[c >> 4]; out[j++] = hex[c & 15]; }
+    }
+    out[j] = '\0';
+    return out;
+}
+static bool dirt_host_regex_match(const char* pat, const char* text) {
+    if (!pat || !text) return false;
+    regex_t rx;
+    if (regcomp(&rx, pat, REG_EXTENDED | REG_NOSUB) != 0) return false;
+    int rc = regexec(&rx, text, 0, NULL, 0);
+    regfree(&rx);
+    return rc == 0;
+}
+"#
+}
+
+fn Rt.Std.rt_crypto_rs256() -> String {
+    r#"
+static void* g_dirt_crypto_lib = NULL;
+static void* dirt_crypto_sym(const char* name) {
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so.3", RTLD_LAZY);
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so.1.1", RTLD_LAZY);
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so", RTLD_LAZY);
+    return g_dirt_crypto_lib ? dlsym(g_dirt_crypto_lib, name) : NULL;
+}
+static int dirt_b64url_dec_bin(const char* s, size_t sl, uint8_t** out_buf, size_t* out_len) {
+    if (!s || sl == 0) return 0;
+    uint8_t* out = (uint8_t*)malloc(sl + 4);
+    if (!out) abort();
+    size_t oi = 0;
+    uint32_t buf = 0;
+    int bits = 0;
+    for (size_t i = 0; i < sl; i++) {
+        char c = s[i];
+        if (c == '=') break;
+        int v = dirt_b64url_val(c);
+        if (v < 0) { free(out); return 0; }
+        buf = (buf << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[oi++] = (uint8_t)((buf >> bits) & 0xFF);
+        }
+    }
+    *out_buf = out;
+    *out_len = oi;
+    return 1;
+}
+static bool dirt_host_hmac_sha256_verify(const char* secret, const char* msg, const char* expected_hex) {
+    if (!expected_hex) return false;
+    const char* exp = expected_hex;
+    if (strncmp(exp, "sha256=", 7) == 0) exp += 7;
+    if (strlen(exp) != 64) return false;
+    char norm[65];
+    for (int i = 0; i < 64; i++) {
+        char c = exp[i];
+        norm[i] = (c >= 'A' && c <= 'F') ? (char)(c + 32) : c;
+    }
+    norm[64] = '\0';
+    const char* computed = dirt_hmac_sha256_hex(secret ? secret : "", msg ? msg : "");
+    return dirt_ct_eq(computed, norm);
+}
+static const char* dirt_host_jwt_sign_rs256(const char* pem_privkey, const char* payload_json) {
+    if (!pem_privkey || !pem_privkey[0]) return "";
+    typedef void* (*f_bio_mem)(const void*, int);
+    typedef int (*f_bio_free)(void*);
+    typedef void* (*f_read_priv)(void*, void*, void*, void*);
+    typedef void (*f_pkey_free)(void*);
+    typedef void* (*f_ctx_new)(void);
+    typedef void (*f_ctx_free)(void*);
+    typedef const void* (*f_sha256)(void);
+    typedef int (*f_sign_init)(void*, void**, const void*, void*, void*);
+    typedef int (*f_sign_upd)(void*, const void*, size_t);
+    typedef int (*f_sign_fin)(void*, unsigned char*, size_t*);
+    f_bio_mem p_bio_mem = (f_bio_mem)dirt_crypto_sym("BIO_new_mem_buf");
+    f_bio_free p_bio_free = (f_bio_free)dirt_crypto_sym("BIO_free");
+    f_read_priv p_read_priv = (f_read_priv)dirt_crypto_sym("PEM_read_bio_PrivateKey");
+    f_pkey_free p_pkey_free = (f_pkey_free)dirt_crypto_sym("EVP_PKEY_free");
+    f_ctx_new p_ctx_new = (f_ctx_new)dirt_crypto_sym("EVP_MD_CTX_new");
+    f_ctx_free p_ctx_free = (f_ctx_free)dirt_crypto_sym("EVP_MD_CTX_free");
+    f_sha256 p_sha256 = (f_sha256)dirt_crypto_sym("EVP_sha256");
+    f_sign_init p_sign_init = (f_sign_init)dirt_crypto_sym("EVP_DigestSignInit");
+    f_sign_upd p_sign_upd = (f_sign_upd)dirt_crypto_sym("EVP_DigestSignUpdate");
+    if (!p_sign_upd) p_sign_upd = (f_sign_upd)dirt_crypto_sym("EVP_DigestUpdate");
+    f_sign_fin p_sign_fin = (f_sign_fin)dirt_crypto_sym("EVP_DigestSignFinal");
+    if (!p_bio_mem || !p_bio_free || !p_read_priv || !p_pkey_free || !p_ctx_new || !p_ctx_free || !p_sha256 || !p_sign_init || !p_sign_upd || !p_sign_fin) {
+        return "";
+    }
+    void* bio = p_bio_mem(pem_privkey, (int)strlen(pem_privkey));
+    if (!bio) return "";
+    void* pkey = p_read_priv(bio, NULL, NULL, NULL);
+    p_bio_free(bio);
+    if (!pkey) return "";
+    void* mctx = p_ctx_new();
+    if (!mctx) { p_pkey_free(pkey); return ""; }
+    const char* hdr = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9";
+    const char* p = payload_json ? payload_json : "{}";
+    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, hdr);
+    dirt_strbuf_push(sb, ".");
+    dirt_strbuf_push(sb, p64);
+    const char* msg = dirt_strbuf_finish(sb);
+    size_t mlen = strlen(msg);
+    size_t siglen = 0;
+    unsigned char* sig = NULL;
+    int ok = 0;
+    if (p_sign_init(mctx, NULL, p_sha256(), NULL, pkey) == 1 &&
+        p_sign_upd(mctx, msg, mlen) == 1 &&
+        p_sign_fin(mctx, NULL, &siglen) == 1 && siglen > 0) {
+        sig = (unsigned char*)malloc(siglen);
+        if (!sig) abort();
+        if (p_sign_fin(mctx, sig, &siglen) == 1) ok = 1;
+    }
+    p_ctx_free(mctx);
+    p_pkey_free(pkey);
+    if (!ok) {
+        free(sig);
+        dirt_rc_release(sb);
+        return "";
+    }
+    const char* sig64 = dirt_b64url_enc(sig, siglen);
+    free(sig);
+    dirt_strbuf_push(sb, ".");
+    dirt_strbuf_push(sb, sig64);
+    const char* tok = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return tok;
+}
+static const char* dirt_host_jwt_verify_rs256(const char* pem_pubkey, const char* token) {
+    if (!pem_pubkey || !pem_pubkey[0] || !token || !token[0]) return "";
+    const char* d1 = strchr(token, '.');
+    if (!d1) return "";
+    const char* d2 = strchr(d1 + 1, '.');
+    if (!d2 || strchr(d2 + 1, '.') != NULL) return "";
+    uint8_t* sig = NULL;
+    size_t siglen = 0;
+    if (!dirt_b64url_dec_bin(d2 + 1, strlen(d2 + 1), &sig, &siglen) || siglen == 0) {
+        free(sig);
+        return "";
+    }
+    typedef void* (*f_bio_mem)(const void*, int);
+    typedef int (*f_bio_free)(void*);
+    typedef void* (*f_read_pub)(void*, void*, void*, void*);
+    typedef void (*f_pkey_free)(void*);
+    typedef void* (*f_ctx_new)(void);
+    typedef void (*f_ctx_free)(void*);
+    typedef const void* (*f_sha256)(void);
+    typedef int (*f_ver_init)(void*, void**, const void*, void*, void*);
+    typedef int (*f_ver_upd)(void*, const void*, size_t);
+    typedef int (*f_ver_fin)(void*, const unsigned char*, size_t);
+    f_bio_mem p_bio_mem = (f_bio_mem)dirt_crypto_sym("BIO_new_mem_buf");
+    f_bio_free p_bio_free = (f_bio_free)dirt_crypto_sym("BIO_free");
+    f_read_pub p_read_pub = (f_read_pub)dirt_crypto_sym("PEM_read_bio_PUBKEY");
+    f_pkey_free p_pkey_free = (f_pkey_free)dirt_crypto_sym("EVP_PKEY_free");
+    f_ctx_new p_ctx_new = (f_ctx_new)dirt_crypto_sym("EVP_MD_CTX_new");
+    f_ctx_free p_ctx_free = (f_ctx_free)dirt_crypto_sym("EVP_MD_CTX_free");
+    f_sha256 p_sha256 = (f_sha256)dirt_crypto_sym("EVP_sha256");
+    f_ver_init p_ver_init = (f_ver_init)dirt_crypto_sym("EVP_DigestVerifyInit");
+    f_ver_upd p_ver_upd = (f_ver_upd)dirt_crypto_sym("EVP_DigestVerifyUpdate");
+    if (!p_ver_upd) p_ver_upd = (f_ver_upd)dirt_crypto_sym("EVP_DigestUpdate");
+    f_ver_fin p_ver_fin = (f_ver_fin)dirt_crypto_sym("EVP_DigestVerifyFinal");
+    if (!p_bio_mem || !p_bio_free || !p_read_pub || !p_pkey_free || !p_ctx_new || !p_ctx_free || !p_sha256 || !p_ver_init || !p_ver_upd || !p_ver_fin) {
+        free(sig);
+        return "";
+    }
+    void* bio = p_bio_mem(pem_pubkey, (int)strlen(pem_pubkey));
+    if (!bio) { free(sig); return ""; }
+    void* pkey = p_read_pub(bio, NULL, NULL, NULL);
+    p_bio_free(bio);
+    if (!pkey) { free(sig); return ""; }
+    void* mctx = p_ctx_new();
+    if (!mctx) { p_pkey_free(pkey); free(sig); return ""; }
+    size_t mlen = (size_t)(d2 - token);
+    int ok = (p_ver_init(mctx, NULL, p_sha256(), NULL, pkey) == 1 &&
+              p_ver_upd(mctx, token, mlen) == 1 &&
+              p_ver_fin(mctx, sig, siglen) == 1) ? 1 : 0;
+    p_ctx_free(mctx);
+    p_pkey_free(pkey);
+    free(sig);
+    if (!ok) return "";
+    size_t plen = (size_t)(d2 - (d1 + 1));
+    char* pb = (char*)malloc(plen + 1);
+    if (!pb) abort();
+    memcpy(pb, d1 + 1, plen);
+    pb[plen] = '\0';
+    const char* dec = dirt_b64url_dec(pb);
+    free(pb);
+    return dec;
+}
+"#
+}
+
+fn Rt.Std.rt_collections() -> String {
+    r#"
+typedef struct { uint8_t state; uint64_t hash; uint64_t key; } DirtSetEntry;
+typedef struct { uint64_t len; uint64_t cap; uint64_t tombs; bool is_str; DirtSetEntry* entries; } DirtSet;
+static void dirt_set_drop(void* p) { DirtSet* s = (DirtSet*)p; if (s && s->entries) { free(s->entries); s->entries = NULL; } }
+static uint64_t dirt_u64_hash(uint64_t k) {
+    k ^= k >> 30;
+    k *= 0xbf58476d1ce4e5b9ULL;
+    k ^= k >> 27;
+    k *= 0x94d049bb133111ebULL;
+    k ^= k >> 31;
+    return k ? k : 1ULL;
+}
+static DirtSet* dirt_set_new(void) {
+    DirtSet* s = (DirtSet*)dirt_rc_alloc_drop(sizeof(DirtSet), dirt_set_drop);
+    s->len = 0;
+    s->cap = 16;
+    s->tombs = 0;
+    s->is_str = false;
+    s->entries = (DirtSetEntry*)calloc(16, sizeof(DirtSetEntry));
+    return s;
+}
+static void dirt_set_put_raw(DirtSetEntry* ents, uint64_t cap, bool is_str, uint64_t key, uint64_t h, uint64_t* len_ptr, uint64_t* tombs_ptr) {
+    uint64_t mask = cap - 1;
+    uint64_t idx = h & mask;
+    uint64_t first_tomb = cap;
+    while (ents[idx].state != 0) {
+        if (ents[idx].state == 1) {
+            bool eq = is_str
+                ? (ents[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)ents[idx].key, (const char*)(uintptr_t)key))
+                : (ents[idx].key == key);
+            if (eq) return;
+        } else if (first_tomb == cap) {
+            first_tomb = idx;
+        }
+        idx = (idx + 1) & mask;
+    }
+    uint64_t dst = (first_tomb != cap) ? first_tomb : idx;
+    if (first_tomb != cap && tombs_ptr && *tombs_ptr > 0) (*tombs_ptr)--;
+    ents[dst].state = 1;
+    ents[dst].hash = h;
+    ents[dst].key = key;
+    (*len_ptr)++;
+}
+static void dirt_set_rehash(DirtSet* s, uint64_t ncap) {
+    DirtSetEntry* nents = (DirtSetEntry*)calloc((size_t)ncap, sizeof(DirtSetEntry));
+    uint64_t nlen = 0;
+    uint64_t ntombs = 0;
+    for (uint64_t i = 0; i < s->cap; i++) {
+        if (s->entries[i].state == 1) {
+            dirt_set_put_raw(nents, ncap, s->is_str, s->entries[i].key, s->entries[i].hash, &nlen, &ntombs);
+        }
+    }
+    free(s->entries);
+    s->entries = nents;
+    s->cap = ncap;
+    s->len = nlen;
+    s->tombs = 0;
+}
+static DirtSet* dirt_set_clone(DirtSet* s) {
+    DirtSet* n = (DirtSet*)dirt_rc_alloc_drop(sizeof(DirtSet), dirt_set_drop);
+    n->cap = s->cap ? s->cap : 16;
+    n->len = s->len;
+    n->tombs = s->tombs;
+    n->is_str = s->is_str;
+    n->entries = (DirtSetEntry*)malloc((size_t)n->cap * sizeof(DirtSetEntry));
+    memcpy(n->entries, s->entries, (size_t)n->cap * sizeof(DirtSetEntry));
+    return n;
+}
+static DirtSet* dirt_set_insert_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s) s = dirt_set_new();
+    DirtSet* dst = NULL;
+    if (dirt_rc_is_unique(s)) {
+        g_dirt_reuse_count++;
+        dst = s;
+    } else {
+        dst = dirt_set_clone(s);
+    }
+    if (dst->len == 0) dst->is_str = is_str;
+    if ((dst->len + dst->tombs + 1) * 10 >= dst->cap * 7) {
+        uint64_t ncap = (dst->len * 10 >= dst->cap * 5) ? (dst->cap ? dst->cap * 2 : 16) : (dst->cap ? dst->cap : 16);
+        dirt_set_rehash(dst, ncap);
+    }
+    dirt_set_put_raw(dst->entries, dst->cap, is_str, key, h, &dst->len, &dst->tombs);
+    return dst;
+}
+static DirtSet* dirt_set_insert_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_insert_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static DirtSet* dirt_set_insert_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_insert_raw(s, false, k, dirt_u64_hash(k));
+}
+static bool dirt_set_contains_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s || s->cap == 0 || s->len == 0) return false;
+    uint64_t mask = s->cap - 1;
+    uint64_t idx = h & mask;
+    while (s->entries[idx].state != 0) {
+        if (s->entries[idx].state == 1) {
+            bool eq = is_str
+                ? (s->entries[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)s->entries[idx].key, (const char*)(uintptr_t)key))
+                : (s->entries[idx].key == key);
+            if (eq) return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    return false;
+}
+static bool dirt_set_contains_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_contains_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static bool dirt_set_contains_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_contains_raw(s, false, k, dirt_u64_hash(k));
+}
+static DirtSet* dirt_set_remove_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s || s->cap == 0 || s->len == 0) return s;
+    DirtSet* dst = NULL;
+    if (dirt_rc_is_unique(s)) {
+        g_dirt_reuse_count++;
+        dst = s;
+    } else {
+        dst = dirt_set_clone(s);
+    }
+    uint64_t mask = dst->cap - 1;
+    uint64_t idx = h & mask;
+    while (dst->entries[idx].state != 0) {
+        if (dst->entries[idx].state == 1) {
+            bool eq = is_str
+                ? (dst->entries[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)dst->entries[idx].key, (const char*)(uintptr_t)key))
+                : (dst->entries[idx].key == key);
+            if (eq) {
+                dst->entries[idx].state = 2;
+                dst->entries[idx].key = 0;
+                dst->entries[idx].hash = 0;
+                if (dst->len > 0) dst->len--;
+                dst->tombs++;
+                return dst;
+            }
+        }
+        idx = (idx + 1) & mask;
+    }
+    return dst;
+}
+static DirtSet* dirt_set_remove_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_remove_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static DirtSet* dirt_set_remove_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_remove_raw(s, false, k, dirt_u64_hash(k));
+}
+static uint64_t dirt_set_len(DirtSet* s) { return s ? s->len : 0; }
+static DirtBytes* dirt_bytes_slice(DirtBytes* b, uint64_t start, uint64_t end) {
+    uint64_t l = b ? b->len : 0;
+    if (start > l) start = l;
+    if (end > l) end = l;
+    if (end < start) end = start;
+    uint64_t n = end - start;
+    DirtBytes* out = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop);
+    out->len = n;
+    out->data = (uint8_t*)malloc((size_t)n + 1);
+    if (n > 0 && b && b->data) memcpy(out->data, b->data + start, (size_t)n);
+    out->data[n] = 0;
+    return out;
+}
+"#
+}
+
+fn Rt.Std.rt_fs_str_num() -> String {
+    r#"
+#include <dirent.h>
+#include <sys/stat.h>
+#include <errno.h>
+static bool dirt_host_fs_exists(const char* path) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+static bool dirt_host_fs_mkdir_all(const char* path) {
+    if (!path || !path[0]) return false;
+    size_t len = strlen(path);
+    char* tmp = (char*)malloc(len + 1);
+    if (!tmp) return false;
+    memcpy(tmp, path, len + 1);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+    for (size_t i = 1; i < len; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return false; }
+            tmp[i] = '/';
+        }
+    }
+    bool ok = (mkdir(tmp, 0755) == 0 || errno == EEXIST);
+    if (ok) {
+        struct stat st;
+        if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) ok = false;
+    }
+    free(tmp);
+    return ok;
+}
+static bool dirt_host_fs_remove_file(const char* path) {
+    if (!path || !path[0]) return false;
+    return unlink(path) == 0;
+}
+static bool dirt_host_fs_rename(const char* src, const char* dst) {
+    if (!src || !dst || !src[0] || !dst[0]) return false;
+    return rename(src, dst) == 0;
+}
+static uint64_t dirt_host_fs_file_size(const char* path) {
+    if (!path || !path[0]) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return st.st_size > 0 ? (uint64_t)st.st_size : 0;
+}
+static int dirt_cstr_cmp(const void* a, const void* b) {
+    const char* sa = *(const char* const*)a;
+    const char* sb = *(const char* const*)b;
+    return strcmp(sa, sb);
+}
+static DirtArray* dirt_host_fs_read_dir(const char* path) {
+    DirtArray* out = dirt_array_new();
+    if (!path || !path[0]) return out;
+    DIR* d = opendir(path);
+    if (!d) return out;
+    size_t cap = 16, n = 0;
+    const char** names = (const char**)malloc(cap * sizeof(const char*));
+    if (!names) { closedir(d); return out; }
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        if (n >= cap) { cap *= 2; names = (const char**)realloc((void*)names, cap * sizeof(const char*)); if (!names) abort(); }
+        names[n++] = dirt_rt_dup(de->d_name);
+    }
+    closedir(d);
+    if (n > 1) qsort((void*)names, n, sizeof(const char*), dirt_cstr_cmp);
+    for (size_t i = 0; i < n; i++) out = dirt_array_push(out, (uint64_t)(uintptr_t)names[i]);
+    free((void*)names);
+    return out;
+}
+static bool dirt_scoped_fs_exists(const char* p) {
+    const char* full = dirt_scoped_path(p);
+    if (!full) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.exists %s)\n", p ? p : ""); return false; }
+    return dirt_host_fs_exists(full);
+}
+static bool dirt_scoped_fs_mkdir_all(const char* p) {
+    const char* full = dirt_scoped_path(p);
+    if (!full) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.mkdir_all %s)\n", p ? p : ""); return false; }
+    return dirt_host_fs_mkdir_all(full);
+}
+static bool dirt_scoped_fs_remove_file(const char* p) {
+    const char* full = dirt_scoped_path(p);
+    if (!full) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.remove_file %s)\n", p ? p : ""); return false; }
+    return dirt_host_fs_remove_file(full);
+}
+static bool dirt_scoped_fs_rename(const char* src, const char* dst) {
+    const char* fs = dirt_scoped_path(src);
+    const char* fd = dirt_scoped_path(dst);
+    if (!fs || !fd) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.rename %s -> %s)\n", src ? src : "", dst ? dst : ""); return false; }
+    return dirt_host_fs_rename(fs, fd);
+}
+static uint64_t dirt_scoped_fs_file_size(const char* p) {
+    const char* full = dirt_scoped_path(p);
+    if (!full) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.file_size %s)\n", p ? p : ""); return 0; }
+    return dirt_host_fs_file_size(full);
+}
+static DirtArray* dirt_scoped_fs_read_dir(const char* p) {
+    const char* full = dirt_scoped_path(p);
+    if (!full) { fprintf(stderr, "error: CapabilityDenied (ScopedFs.read_dir %s)\n", p ? p : ""); return dirt_array_new(); }
+    return dirt_host_fs_read_dir(full);
+}
+static bool dirt_memfs_exists(const char* p) {
+    return dirt_mem_find(g_dirt_memfs, 256, p, false) != NULL;
+}
+static bool dirt_memfs_mkdir_all(const char* p) {
+    return p && p[0] != '\0';
+}
+static bool dirt_memfs_remove_file(const char* p) {
+    DirtMemEnt* e = dirt_mem_find(g_dirt_memfs, 256, p, false);
+    if (!e) return false;
+    free(e->k); free(e->v); e->k = NULL; e->v = NULL;
+    return true;
+}
+static bool dirt_memfs_rename(const char* src, const char* dst) {
+    DirtMemEnt* e = dirt_mem_find(g_dirt_memfs, 256, src, false);
+    if (!e || !e->v) return false;
+    bool ok = dirt_mem_put(g_dirt_memfs, 256, dst, e->v);
+    if (ok && strcmp(src, dst) != 0) dirt_memfs_remove_file(src);
+    return ok;
+}
+static uint64_t dirt_memfs_file_size(const char* p) {
+    DirtMemEnt* e = dirt_mem_find(g_dirt_memfs, 256, p, false);
+    return (e && e->v) ? (uint64_t)strlen(e->v) : 0;
+}
+static DirtArray* dirt_memfs_read_dir(const char* p) {
+    (void)p;
+    return dirt_array_new();
+}
+static const char* dirt_path_join(const char* a, const char* b) {
+    if (!b || !b[0]) return a ? dirt_rt_dup(a) : "";
+    if (b[0] == '/') return dirt_rt_dup(b);
+    if (!a || !a[0]) return dirt_rt_dup(b);
+    size_t la = strlen(a), lb = strlen(b);
+    bool slash = a[la - 1] == '/';
+    char* r = dirt_str_alloc(la + lb + (slash ? 1 : 2));
+    memcpy(r, a, la);
+    size_t pos = la;
+    if (!slash) r[pos++] = '/';
+    memcpy(r + pos, b, lb + 1);
+    return r;
+}
+static const char* dirt_path_dirname(const char* p) {
+    if (!p || !p[0]) return "";
+    size_t l = strlen(p);
+    while (l > 1 && p[l - 1] == '/') l--;
+    if (l == 1 && p[0] == '/') return "/";
+    size_t i = l;
+    while (i > 0 && p[i - 1] != '/') i--;
+    if (i == 0) return "";
+    while (i > 1 && p[i - 1] == '/') i--;
+    char* r = dirt_str_alloc(i + 1);
+    memcpy(r, p, i);
+    r[i] = '\0';
+    return r;
+}
+static const char* dirt_path_basename(const char* p) {
+    if (!p || !p[0]) return "";
+    size_t l = strlen(p);
+    while (l > 1 && p[l - 1] == '/') l--;
+    if (l == 1 && p[0] == '/') return "";
+    size_t i = l;
+    while (i > 0 && p[i - 1] != '/') i--;
+    size_t n = l - i;
+    char* r = dirt_str_alloc(n + 1);
+    if (n) memcpy(r, p + i, n);
+    r[n] = '\0';
+    return r;
+}
+static const char* dirt_u64_to_hex(uint64_t v) {
+    char* buf = dirt_str_alloc(24);
+    snprintf(buf, 24, "%llx", (unsigned long long)v);
+    return buf;
+}
+static bool dirt_str_parse_i64(const char* s, int64_t* out) {
+    if (!s || !s[0]) return false;
+    size_t i = 0;
+    bool neg = false;
+    if (s[0] == '-') { neg = true; i = 1; }
+    else if (s[0] == '+') { i = 1; }
+    if (!s[i]) return false;
+    uint64_t acc = 0;
+    uint64_t lim = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+    for (; s[i]; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        uint64_t d = (uint64_t)(s[i] - '0');
+        if (acc > (lim - d) / 10ULL) return false;
+        acc = acc * 10ULL + d;
+    }
+    if (neg) *out = (acc == 9223372036854775808ULL) ? INT64_MIN : -(int64_t)acc;
+    else *out = (int64_t)acc;
+    return true;
+}
+static bool dirt_str_parse_f64(const char* s, double* out) {
+    if (!s || !s[0]) return false;
+    if (!((s[0] >= '0' && s[0] <= '9') || s[0] == '-' || s[0] == '+' || s[0] == '.')) return false;
+    char* end = NULL;
+    errno = 0;
+    double v = strtod(s, &end);
+    if (end == s || *end != '\0' || errno == ERANGE) return false;
+    *out = v;
+    return true;
+}
+static double dirt_f64_abs(double x) {
+    uint64_t u = 0;
+    memcpy(&u, &x, 8);
+    u &= 0x7FFFFFFFFFFFFFFFULL;
+    memcpy(&x, &u, 8);
+    return x;
+}
+static double dirt_f64_floor(double x) {
+    if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;
+    int64_t i = (int64_t)x;
+    double d = (double)i;
+    return (d > x) ? (d - 1.0) : d;
+}
+static double dirt_f64_ceil(double x) {
+    if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;
+    int64_t i = (int64_t)x;
+    double d = (double)i;
+    return (d < x) ? (d + 1.0) : d;
+}
+static double dirt_f64_sqrt(double x) {
+    if (x != x || x < 0.0) { uint64_t q = 0x7FF8000000000000ULL; double r = 0.0; memcpy(&r, &q, 8); return r; }
+    if (x == 0.0 || x == x * 2.0) return x;
+    double scale = 1.0;
+    if (x < 2.2250738585072014e-308) { x *= 18014398509481984.0; scale = 1.0 / 134217728.0; }
+    uint64_t u = 0;
+    memcpy(&u, &x, 8);
+    u = (u >> 1) + 0x1ff8000000000000ULL;
+    double g = 0.0;
+    memcpy(&g, &u, 8);
+    for (int i = 0; i < 6; i++) g = 0.5 * (g + x / g);
+    return g * scale;
+}
+static DirtArray* dirt_str_lines(const char* s) {
+    DirtArray* a = dirt_array_new();
+    if (!s || !s[0]) return a;
+    const char* cur = s;
+    while (*cur) {
+        const char* nl = strchr(cur, '\n');
+        size_t n = nl ? (size_t)(nl - cur) : strlen(cur);
+        size_t trim = (n > 0 && cur[n - 1] == '\r') ? n - 1 : n;
+        char* line = dirt_str_alloc(trim + 1);
+        if (trim) memcpy(line, cur, trim);
+        line[trim] = '\0';
+        a = dirt_array_push(a, (uint64_t)(uintptr_t)line);
+        if (!nl) break;
+        cur = nl + 1;
+    }
+    return a;
+}
+static bool dirt_str_split_once(const char* s, const char* sep, const char** out_l, const char** out_r) {
+    if (!s || !sep) return false;
+    const char* hit = strstr(s, sep);
+    if (!hit) return false;
+    size_t ln = (size_t)(hit - s);
+    char* l = dirt_str_alloc(ln + 1);
+    if (ln) memcpy(l, s, ln);
+    l[ln] = '\0';
+    const char* rs = hit + strlen(sep);
+    size_t rn = strlen(rs);
+    char* r = dirt_str_alloc(rn + 1);
+    memcpy(r, rs, rn + 1);
+    *out_l = l;
+    *out_r = r;
+    return true;
+}
+static const char* dirt_str_strip_prefix(const char* s, const char* pfx) {
+    if (!s) return "";
+    if (!pfx || !pfx[0]) return s;
+    size_t pl = strlen(pfx);
+    if (strncmp(s, pfx, pl) == 0) return dirt_rt_dup(s + pl);
+    return s;
+}
+static const char* dirt_str_strip_suffix(const char* s, const char* sfx) {
+    if (!s) return "";
+    if (!sfx || !sfx[0]) return s;
+    size_t sl = strlen(s), xl = strlen(sfx);
+    if (sl >= xl && memcmp(s + sl - xl, sfx, xl) == 0) {
+        size_t n = sl - xl;
+        char* r = dirt_str_alloc(n + 1);
+        if (n) memcpy(r, s, n);
+        r[n] = '\0';
+        return r;
+    }
+    return s;
+}
+static uint64_t dirt_str_chars_len(const char* s) {
+    if (!s) return 0;
+    uint64_t n = 0;
+    const unsigned char* p = (const unsigned char*)s;
+    while (*p) {
+        if (((*p) & 0xC0) != 0x80) n++;
+        p++;
+    }
+    return n;
+}
+"#
+}
+
+fn Rt.Std.rt_crash_handler() -> String {
+    "\n#include <signal.h>\n#ifdef __GLIBC__\n#include <execinfo.h>\nstatic inline void dirt_crash_handler(int sig) { void* frames[64]; int n = backtrace(frames, 64); const char* msg = (sig == SIGSEGV) ? \"dirt: fatal signal SIGSEGV\\n\" : \"dirt: fatal signal SIGABRT\\n\"; ssize_t _w = write(2, msg, strlen(msg)); (void)_w; backtrace_symbols_fd(frames, n, 2); _exit(128 + sig); }\nstatic inline void dirt_install_crash_handler(void) { signal(SIGSEGV, dirt_crash_handler); signal(SIGABRT, dirt_crash_handler); }\n#else\nstatic inline void dirt_install_crash_handler(void) {}\n#endif\n"
+}
+

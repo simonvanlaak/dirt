@@ -1,0 +1,620 @@
+fn Core.Str.empty_strs() -> Array<String> {
+    Array::new()
+}
+
+fn Core.Str.empty_str_map() -> Map<String, String> {
+    Map::new()
+}
+
+fn Core.Str.hex_nibble(n: U64) -> String {
+    let +v = n.bit_and(15);
+    if v == 0 { "0" }
+    else if v == 1 { "1" }
+    else if v == 2 { "2" }
+    else if v == 3 { "3" }
+    else if v == 4 { "4" }
+    else if v == 5 { "5" }
+    else if v == 6 { "6" }
+    else if v == 7 { "7" }
+    else if v == 8 { "8" }
+    else if v == 9 { "9" }
+    else if v == 10 { "a" }
+    else if v == 11 { "b" }
+    else if v == 12 { "c" }
+    else if v == 13 { "d" }
+    else if v == 14 { "e" }
+    else { "f" }
+}
+
+fn Core.Str.repeat_char(rem: U64, +ch: String, +acc: String) -> String {
+    if rem == 0 {
+        acc
+    } else {
+        Core.Str.repeat_char(rem.sat_sub(1), ch, acc.concat(ch))
+    }
+}
+
+fn Core.Str.scan_str(rem: U64, +src: String, pos: U64, escaped: Bool) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 0 {
+            0
+        } else if escaped {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        } else if b == 92 {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), true)
+        } else if b == 34 {
+            pos.wrap_add(1)
+        } else {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        }
+    }
+}
+
+fn Core.Str.scan_csv_item(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 || b == 44 {
+            idx
+        } else {
+            Core.Str.scan_csv_item(rem.sat_sub(1), s, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Core.Str.insert_effs_csv(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Map<String, String> {
+    let +clen = csv.len();
+    if rem == 0 || idx >= clen {
+        vt
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, csv, idx);
+        let +en = csv.slice(idx, end);
+        let +nvt = vt.insert("$eff:".concat(en), "1");
+        let +ni = if end < clen { end.wrap_add(1) } else { clen };
+        Core.Str.insert_effs_csv(rem.sat_sub(1), csv, ni, nvt)
+    }
+}
+
+fn Core.Str.str_to_u64(+s: String) -> U64 {
+    Parse.Syntax.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
+}
+
+fn Core.Str.trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
+    if rem == 0 || end == 0 {
+        end
+    } else if Lex.is_ws(s.byte_at(end.sat_sub(1))) {
+        Core.Str.trim_ws_end(rem.sat_sub(1), s, end.sat_sub(1))
+    } else {
+        end
+    }
+}
+
+fn Core.Str.str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= a.len() || idx >= b.len() {
+        a.len() < b.len()
+    } else {
+        let +ca = a.byte_at(idx);
+        let +cb = b.byte_at(idx);
+        if ca != cb { ca < cb } else { Core.Str.str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1)) }
+    }
+}
+
+fn Core.Str.str_lt(+a: String, +b: String) -> Bool {
+    Core.Str.str_lt_loop(a.len().wrap_add(1), a, b, 0)
+}
+
+fn Core.Str.insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= arr.len() {
+        if placed { out } else { out.push(item) }
+    } else {
+        let +cur = arr.get_str(idx);
+        if placed == false && Core.Str.str_lt(item, cur) {
+            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, true, out.push(item).push(cur))
+        } else {
+            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, placed, out.push(cur))
+        }
+    }
+}
+
+fn Core.Str.sort_csv_loop(rem: U64, +csv: String, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= csv.len() {
+        acc
+    } else {
+        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +item = csv.slice(idx, end);
+        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +nacc = Core.Str.insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, item, false, Core.Str.empty_strs());
+        Core.Str.sort_csv_loop(rem.sat_sub(1), csv, ni, nacc)
+    }
+}
+
+fn Core.Str.join_strs_loop(rem: U64, +arr: Array<String>, idx: U64, +sep: String, +acc: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc
+    } else {
+        let +s = if idx == 0 { "" } else { sep };
+        Core.Str.join_strs_loop(rem.sat_sub(1), arr, idx.wrap_add(1), sep, f"${acc}${s}${arr.get_str(idx)}")
+    }
+}
+
+fn Core.Str.count_sub_loop(rem: U64, +s: String, +pat: String, idx: U64, acc: U64) -> U64 {
+    if rem == 0 || pat == "" || idx >= s.len() {
+        acc
+    } else {
+        let +hit = Core.Str.find_sub_loop(s.len().sat_sub(idx).wrap_add(1), s, pat, idx);
+        if hit >= s.len() {
+            acc
+        } else {
+            Core.Str.count_sub_loop(rem.sat_sub(1), s, pat, hit.wrap_add(pat.len()), acc.wrap_add(1))
+        }
+    }
+}
+
+fn Core.Str.grep_lines_loop(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +ln = lines.get_str(idx);
+        let +nb = if ln.contains(pat) {
+            buf.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(ln.trim()).push("\n")
+        } else {
+            buf
+        };
+        Core.Str.grep_lines_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, nb)
+    }
+}
+
+fn Core.Str.store_split_defs_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +ts: TokStream,
+    +sr: SplitRes,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= sr.names.len() {
+        0
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dh = Core.Hash.content_hash(Db.Store.canon_decl_norm(dsrc));
+        let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
+        let _r1 = Sqlite.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
+        let _r2a = Sqlite.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
+        let _r2b = Sqlite.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
+        let _r3 = Sqlite.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
+        let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
+        let +t0 = sr.tstarts.get_u64(idx);
+        let +t1 = sr.tends.get_u64(idx);
+        let +full_set = Db.Store.db_load_branch_names_map(db, branch);
+        let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, full_set, Core.Util.empty_u64_map());
+        Core.Str.store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
+    }
+}
+
+fn Core.Str.strip_laws_loop(rem: U64, +src: String, +sr: SplitRes, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dk = sr.kinds.get_str(idx);
+        let +dn = sr.names.get_str(idx);
+        if dk == "law" || dk == "proof" || dn == "main" {
+            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), acc)
+        } else {
+            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), f"${acc}${sr.srcs.get_str(idx)}\n\n")
+        }
+    }
+}
+
+fn Core.Str.find_sub_loop(rem: U64, +s: String, +pat: String, idx: U64) -> U64 {
+    let +plen = pat.len();
+    let +slen = s.len();
+    if rem == 0 || idx.wrap_add(plen) > slen {
+        slen.wrap_add(1)
+    } else if s.slice(idx, idx.wrap_add(plen)) == pat {
+        idx
+    } else {
+        Core.Str.find_sub_loop(rem.sat_sub(1), s, pat, idx.wrap_add(1))
+    }
+}
+
+fn Core.Str.extract_json_str(+line: String, +key: String) -> String {
+    let +slen = line.len();
+    let +v0 = Core.Ast.find_json_val_start(line, key);
+    if v0 >= slen || line.byte_at(v0) != 34 {
+        ""
+    } else {
+        let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+        if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
+    }
+}
+
+fn Core.Str.mcp_handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +id = Core.Util.extract_json_id(line);
+    if id == "" {
+        0
+    } else {
+        let +method = Core.Str.extract_json_str(line, "method");
+        let +resp = if method == "initialize" {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dirt\",\"version\":\"0.2.0\"}}}"
+        } else if method == "ping" {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{}}"
+        } else if method == "tools/list" {
+            let +t1 = "{\"name\":\"dirt_ls\",\"description\":\"List defs on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t2 = "{\"name\":\"dirt_cat\",\"description\":\"Read source of one def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t3 = "{\"name\":\"dirt_deps\",\"description\":\"Transitive dependencies of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t4 = "{\"name\":\"dirt_callers\",\"description\":\"Transitive blast-radius callers of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
+            let +t5 = "{\"name\":\"dirt_check\",\"description\":\"Type-check and Z3-verify a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t6 = "{\"name\":\"dirt_sql\",\"description\":\"Read-only SQL query over Dirt DB\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}";
+            let +t7 = "{\"name\":\"dirt_grep\",\"description\":\"Search defs on a branch by substring\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}}}}";
+            let +t8 = "{\"name\":\"dirt_branch_create\",\"description\":\"Create a branch from main\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
+            let +t9 = "{\"name\":\"dirt_tee\",\"description\":\"Create or replace a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t10 = "{\"name\":\"dirt_patch\",\"description\":\"Surgically patch a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"old_str\":{\"type\":\"string\"},\"new_str\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t11 = "{\"name\":\"dirt_put\",\"description\":\"Canonicalize, store, verify, and echo a def in dirt.db (NEVER edit .dirt mirror files)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t12 = "{\"name\":\"dirt_fill\",\"description\":\"Fill a ?hole in a def in dirt.db and return canonicalized output\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"hole\":{\"type\":\"string\"},\"expr\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            let +t13 = "{\"name\":\"dirt_propose\",\"description\":\"Open a merge proposal for a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13}]}}"
+        } else if method == "tools/call" {
+            let +out = Core.Util.mcp_tool_call(db, line);
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"${out.json_escape()}\"}]}}"
+        } else {
+            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+        };
+        let _p = Io.println(resp);
+        0
+    }
+}
+
+fn Core.Str.fmt_indent(n: U64) -> String {
+    Core.Str.repeat_char(n, "    ", "")
+}
+
+fn Core.Str.fmt_tokens_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    indent: U64,
+    at_line_start: Bool,
+    prev_k: U64,
+    +acc: String,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        acc.concat("\n")
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = Core.Str.fmt_tok_text(ts.kinds.get_u64(pos), ts.texts.get_str(pos));
+        if k == 6 {
+            let +sp = if at_line_start { Core.Str.fmt_indent(indent) } else { " " };
+            let +ni = indent.wrap_add(1);
+            Core.Str.fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ni, true, k, f"${acc}${sp}{\n")
+        } else if k == 7 {
+            let +ni = indent.sat_sub(1);
+            let +pre = if at_line_start { Core.Str.fmt_indent(ni) } else { "\n".concat(Core.Str.fmt_indent(ni)) };
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nt = Core.Str.fmt_tok_text(ts.kinds.get_u64(pos.wrap_add(1)), ts.texts.get_str(pos.wrap_add(1)));
+            let +post = if nk == 10 || nk == 13 || nt == "else" { "" } else { "\n" };
+            let +next_ls = post == "\n";
+            Core.Str.fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), ni, next_ls, k, f"${acc}${pre}}${post}")
+        } else if k == 13 {
+            Core.Str.fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, true, k, acc.concat(";\n"))
+        } else if k == 10 {
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nl = if indent > 0 && (nk == 1 || nk == 7) && prev_k == 7 { ",\n" } else { ", " };
+            Core.Str.fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, nl == ",\n", k, acc.concat(nl))
+        } else {
+            let +no_sp = at_line_start || k == 5 || k == 14 || k == 12 || k == 11 || k == 28 || prev_k == 4 || prev_k == 14 || prev_k == 12 || prev_k == 26 || prev_k == 29 || (k == 4 && prev_k == 1);
+            let +pre = if at_line_start { Core.Str.fmt_indent(indent) } else if no_sp { "" } else { " " };
+            Core.Str.fmt_tokens_loop(rem.sat_sub(1), ts, pos.wrap_add(1), indent, false, k, f"${acc}${pre}${txt}")
+        }
+    }
+}
+
+fn Core.Str.cat_lines_loop(rem: U64, +lines: Array<String>, idx: U64, start_l: U64, end_l: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +lnum = idx.wrap_add(1);
+        let +nb = if lnum >= start_l && lnum <= end_l {
+            buf.push(lnum.to_str()).push(": ").push(lines.get_str(idx)).push("\n")
+        } else {
+            buf
+        };
+        Core.Str.cat_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, nb)
+    }
+}
+
+fn Core.Str.split_has_kind_loop(rem: U64, +kinds: Array<String>, idx: U64, +k: String) -> Bool {
+    if rem == 0 || idx >= kinds.len() { false } else if kinds.get_str(idx) == k { true } else { Core.Str.split_has_kind_loop(rem.sat_sub(1), kinds, idx.wrap_add(1), k) }
+}
+
+fn Core.Str.path_dir(+p: String) -> String {
+    let +parts = p.split("/");
+    if parts.len() <= 1 { "" } else { p.slice(0, p.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len())) }
+}
+
+fn Core.Str.split_has_host_tests(+src: String) -> Bool {
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" { false } else {
+        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+        sr.err == "" && Core.Str.split_has_kind_loop(sr.kinds.len().wrap_add(1), sr.kinds, 0, "host_test")
+    }
+}
+
+fn Core.Str.fstr_find_close(rem: U64, +s: String, i: U64, depth: U64, in_str: Bool) -> U64 {
+    if rem == 0 || i >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(i);
+        if in_str {
+            if c == 92 { Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(2), depth, true) } else if c == 34 { Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, false) } else { Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, true) }
+        } else if c == 34 {
+            Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, true)
+        } else if c == 123 {
+            Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth.wrap_add(1), false)
+        } else if c == 125 {
+            if depth == 0 { i } else { Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth.sat_sub(1), false) }
+        } else {
+            Core.Str.fstr_find_close(rem.sat_sub(1), s, i.wrap_add(1), depth, false)
+        }
+    }
+}
+
+fn Core.Str.fstr_parts_loop(rem: U64, +s: String, i: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i > s.len() {
+        acc
+    } else {
+        let +j = Core.Str.find_sub_loop(s.len().sat_sub(i).wrap_add(1), s, "${", i);
+        if j >= s.len() {
+            acc.push(s.slice(i, s.len()))
+        } else {
+            let +k = Core.Str.fstr_find_close(s.len().wrap_add(1), s, j.wrap_add(2), 0, false);
+            Core.Str.fstr_parts_loop(rem.sat_sub(1), s, k.wrap_add(1), acc.push(s.slice(i, j)).push(s.slice(j.wrap_add(2), k)))
+        }
+    }
+}
+
+fn Core.Str.fstr_emit(rem: U64, +acc: TokStream, +parts: Array<String>, idx: U64, raw: Bool, line: U64, col: U64, off: U64) -> TokStream {
+    if rem == 0 || idx >= parts.len() {
+        Cli.Tools.ts_tok(acc, 5, ")", line, col, off)
+    } else if idx.wrap_rem(2) == 0 {
+        let +lit = parts.get_str(idx);
+        let +txt = if raw { Cli.Main.dirt_quote(lit) } else { f"\"${lit}\"" };
+        let +a1 = if idx == 0 { Cli.Tools.ts_tok(Cli.Tools.ts_tok(acc, 4, "(", line, col, off), 3, txt, line, col, off) } else { Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 3, txt, line, col, off), 5, ")", line, col, off) };
+        Core.Str.fstr_emit(rem.sat_sub(1), a1, parts, idx.wrap_add(1), raw, line, col, off)
+    } else {
+        let +e0 = parts.get_str(idx);
+        let +e = if raw { e0 } else { e0.replace("\\\"", "\"").replace("\\\\", "\\") };
+        let +sub = Lex.lex_loop(e.len().wrap_add(4), e, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s());
+        let +a0 = Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 4, "(", line, col, off);
+        let +a1 = Cli.Tools.ts_append_sub(sub.kinds.len().wrap_add(1), a0, sub, 0, line, col, off);
+        let +a2 = Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(Cli.Tools.ts_tok(a1, 5, ")", line, col, off), 14, ".", line, col, off), 1, "to_str", line, col, off), 4, "(", line, col, off), 5, ")", line, col, off), 5, ")", line, col, off);
+        let +a3 = if sub.err != "" { TokStream { kinds: a2.kinds, texts: a2.texts, lines: a2.lines, cols: a2.cols, offsets: a2.offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: in f-string interpolation: ${sub.err}" } } else { a2 };
+        Core.Str.fstr_emit(rem.sat_sub(1), a3, parts, idx.wrap_add(1), raw, line, col, off)
+    }
+}
+
+fn Core.Str.expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        acc
+    } else if ts.kinds.get_u64(i) == 36 {
+        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Cli.Tools.ts_tok(acc, 3, Cli.Main.dirt_quote(ts.texts.get_str(i)), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    } else if ts.kinds.get_u64(i) == 35 {
+        let +t = ts.texts.get_str(i);
+        let +raw = t.starts_with("R");
+        let +content = if raw { t.slice(1, t.len()) } else { Cli.Main.dirt_unescape(t.slice(1, t.len())) };
+        let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
+        let +a = Core.Str.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
+        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
+    } else {
+        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Cli.Tools.ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    }
+}
+
+fn Core.Str.expand_fstrings(+ts: TokStream) -> TokStream {
+    if ts.err != "" || (Cli.Tools.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 35) == false && Cli.Tools.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 36) == false) {
+        ts
+    } else {
+        let +out = Core.Str.expand_fstrings_loop(ts.kinds.len().wrap_add(1), ts, 0, TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" });
+        TokStream { kinds: out.kinds, texts: out.texts, lines: out.lines, cols: out.cols, offsets: out.offsets, err: out.err }
+    }
+}
+
+fn Core.Str.fmt_tok_text(k: U64, +txt: String) -> String {
+    if k == 36 { f"r#\"${txt}\"#" } else if k == 35 && txt.starts_with("R") { f"fr#\"${txt.slice(1, txt.len())}\"#" } else if k == 35 { f"f\"${txt.slice(1, txt.len())}\"" } else { txt }
+}
+
+fn Core.Str.fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool {
+    if rem == 0 || a >= b { false } else if ts.kinds.get_u64(a) == 3 { true } else { Core.Str.fsr_range_has_str(rem.sat_sub(1), ts, a.wrap_add(1), b) }
+}
+
+fn Core.Str.fstring_rewrite(+src: String) -> String {
+    let +ts = Lex.lex_source_unexpanded(src);
+    if ts.err != "" { src } else { Core.Ast.fsr_rewrite_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, StrBuf::new(), 0) }
+}
+
+fn Core.Str.dt_join_lines(rem: U64, +a: Array<String>, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= a.len() { buf.finish() } else {
+        let +nb = if i == 0 { buf.push(a.get_str(i)) } else { buf.push("\n").push(a.get_str(i)) };
+        Core.Str.dt_join_lines(rem.sat_sub(1), a, i.wrap_add(1), nb)
+    }
+}
+
+fn Core.Str.defs_line_counts(+db: String, +branch: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "SELECT name || char(9) || (LENGTH(src) - LENGTH(REPLACE(src, char(10), ''))) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+}
+
+fn Core.Str.locate_line_loop(rem: U64, +rows: Array<String>, i: U64, start: U64, line: U64) -> String {
+    if rem == 0 || i >= rows.len() {
+        ""
+    } else {
+        let +r = rows.get_str(i);
+        let +tab = Core.Str.find_sub_loop(r.len().wrap_add(1), r, "\t", 0);
+        let +nl = Core.Str.str_to_u64(r.slice(tab.wrap_add(1), r.len()));
+        let +next = start.wrap_add(nl).wrap_add(2);
+        if line < next {
+            f"${r.slice(0, tab)}:${line.sat_sub(start).wrap_add(1)}"
+        } else {
+            Core.Str.locate_line_loop(rem.sat_sub(1), rows, i.wrap_add(1), next, line)
+        }
+    }
+}
+
+fn Core.Str.first_nonempty_line(rem: U64, +ls: Array<String>, i: U64) -> String {
+    if rem == 0 || i >= ls.len() { "" } else if ls.get_str(i).trim() != "" { ls.get_str(i).trim() } else { Core.Str.first_nonempty_line(rem.sat_sub(1), ls, i.wrap_add(1)) }
+}
+
+fn Core.Str.word_overlap_loop(rem: U64, +words: Array<String>, i: U64, +line: String, acc: U64) -> U64 {
+    if rem == 0 || i >= words.len() { acc } else {
+        let +w = words.get_str(i);
+        let +hit = w.len() > 1 && line.contains(w);
+        Core.Str.word_overlap_loop(rem.sat_sub(1), words, i.wrap_add(1), line, if hit { acc.wrap_add(1) } else { acc })
+    }
+}
+
+fn Core.Str.closest_line_loop(rem: U64, +ls: Array<String>, i: U64, +words: Array<String>, best_i: U64, best_s: U64) -> U64 {
+    if rem == 0 || i >= ls.len() { best_i } else {
+        let +s = Core.Str.word_overlap_loop(words.len().wrap_add(1), words, 0, ls.get_str(i), 0);
+        if s > best_s { Core.Str.closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, i, s) } else { Core.Str.closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, best_i, best_s) }
+    }
+}
+
+fn Core.Str.line_diff(+name: String, +a: String, +b: String) -> String {
+    let +al = a.split("\n");
+    let +bl = b.split("\n");
+    let +pre = Core.Str.common_prefix_lines(al.len().wrap_add(1), al, bl, 0);
+    let +suf = Core.Str.common_suffix_lines(al.len().wrap_add(1), al, bl, 0, pre);
+    let +ae = al.len().sat_sub(suf);
+    let +be = bl.len().sat_sub(suf);
+    let +minus = Core.Str.prefixed_lines(ae.wrap_add(1), al, pre, ae, "- ", StrBuf::new());
+    let +plus = Core.Str.prefixed_lines(be.wrap_add(1), bl, pre, be, "+ ", StrBuf::new());
+    f"@@ ${name} line ${pre.wrap_add(1)}\n${minus}${plus}"
+}
+
+fn Core.Str.common_prefix_lines(rem: U64, +a: Array<String>, +b: Array<String>, i: U64) -> U64 {
+    if rem == 0 || i >= a.len() || i >= b.len() || a.get_str(i) != b.get_str(i) { i } else { Core.Str.common_prefix_lines(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+}
+
+fn Core.Str.common_suffix_lines(rem: U64, +a: Array<String>, +b: Array<String>, n: U64, pre: U64) -> U64 {
+    if rem == 0 || n.wrap_add(pre) >= a.len() || n.wrap_add(pre) >= b.len() || a.get_str(a.len().sat_sub(n).sat_sub(1)) != b.get_str(b.len().sat_sub(n).sat_sub(1)) { n } else { Core.Str.common_suffix_lines(rem.sat_sub(1), a, b, n.wrap_add(1), pre) }
+}
+
+fn Core.Str.prefixed_lines(rem: U64, +ls: Array<String>, i: U64, end: U64, +pfx: String, +buf: StrBuf) -> String {
+    if rem == 0 || i >= end || i >= ls.len() { buf.finish() } else { Core.Str.prefixed_lines(rem.sat_sub(1), ls, i.wrap_add(1), end, pfx, buf.push(pfx).push(ls.get_str(i)).push("\n")) }
+}
+
+fn Core.Str.join_lines_loop(rem: U64, +arr: Array<String>, idx: U64, acc: StrBuf, +sep: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(sep) } else { acc };
+        Core.Str.join_lines_loop(rem.sat_sub(1), arr, idx.wrap_add(1), a1.push(arr.get_str(idx)), sep)
+    }
+}
+
+fn Core.Str.join_tok_range_loop(rem: U64, +ts: TokStream, idx: U64, end_i: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= end_i || idx >= ts.kinds.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(" ") } else { acc };
+        Core.Str.join_tok_range_loop(rem.sat_sub(1), ts, idx.wrap_add(1), end_i, a1.push(ts.texts.get_str(idx)))
+    }
+}
+
+fn Core.Str.first_out_line(+raw: String) -> String {
+    let +nl = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\n", 0);
+    let +body = if nl < raw.len() { raw.slice(nl.wrap_add(1), raw.len()) } else { "" };
+    let +nl2 = Core.Str.find_sub_loop(body.len().wrap_add(1), body, "\n", 0);
+    body.slice(0, nl2).trim()
+}
+
+fn Core.Str.sexp_split_loop(rem: U64, +s: String, idx: U64, end_i: U64, depth: U64, tok_start: U64, in_tok: Bool, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= end_i {
+        if in_tok { acc.push(s.slice(tok_start, end_i)) } else { acc }
+    } else {
+        let +ch = s.byte_at(idx);
+        let +is_ws = ch == 32 || ch == 9 || ch == 10 || ch == 13;
+        if ch == 40 {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth.wrap_add(1), nstart, true, acc)
+        } else if ch == 41 {
+            let +nd = depth.sat_sub(1);
+            if nd == 0 && in_tok {
+                Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx.wrap_add(1))))
+            } else {
+                Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, nd, tok_start, in_tok, acc)
+            }
+        } else if depth == 0 && is_ws {
+            if in_tok {
+                Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx)))
+            } else {
+                Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc)
+            }
+        } else {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            Core.Str.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth, nstart, true, acc)
+        }
+    }
+}
+
+fn Core.Str.skip_str_lit_loop(rem: U64, +s: String, pos: U64, acc: StrBuf) -> (U64, StrBuf) {
+    if rem == 0 || pos >= s.len() {
+        (pos, acc)
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 92 && pos.wrap_add(1) < s.len() {
+            Core.Str.skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(2), acc.push(s.slice(pos, pos.wrap_add(2))))
+        } else if c == 34 {
+            (pos.wrap_add(1), acc.push("\""))
+        } else {
+            Core.Str.skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.push(s.slice(pos, pos.wrap_add(1))))
+        }
+    }
+}
+
+fn Core.Str.hex_u16_le(v: U64) -> String {
+    Emit.Build.hex_byte(v.bit_and(255)).concat(Emit.Build.hex_byte(v.shr(8).bit_and(255)))
+}
+
+fn Core.Str.hex_u32_le(v: U64) -> String {
+    Core.Str.hex_u16_le(v.bit_and(65535)).concat(Core.Str.hex_u16_le(v.shr(16).bit_and(65535)))
+}
+
+fn Core.Str.hex_u64_le(v: U64) -> String {
+    Core.Str.hex_u32_le(v.bit_and(4294967295)).concat(Core.Str.hex_u32_le(v.shr(32).bit_and(4294967295)))
+}
+
+fn Core.Str.str_to_hex_loop(rem: U64, +s: String, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc.finish()
+    } else {
+        Core.Str.str_to_hex_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.push(Emit.Build.hex_byte(s.byte_at(idx))))
+    }
+}
+
+fn Core.Str.resolve_native_lib_path(+soname: String) -> String needs { Process } {
+    if soname == "" {
+        ""
+    } else {
+        let +cmd = f"p=$( (/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -F '${soname}' | head -n 1 | awk -F'=> ' '{print $2}'); if [ -n \"$p\" ] && [ -e \"$p\" ]; then readlink -f \"$p\"; else for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /usr/local/lib /opt/homebrew/lib; do if [ -e \"$d/${soname}\" ]; then readlink -f \"$d/${soname}\"; exit 0; fi; done; if [ -e '${soname}' ]; then readlink -f '${soname}'; fi; fi";
+        Core.Str.first_out_line(Process.run_bin_out("sh", "-c", cmd, "", "", ""))
+    }
+}
+
+fn Core.Str.join_names_csv_loop(rem: U64, +names: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc.push(",").finish()
+    } else {
+        Core.Str.join_names_csv_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.push(",").push(names.get_str(idx)))
+    }
+}
+
+fn Core.Str.c_strip_sec_hdr(+sec: String) -> String {
+    let +nl = Core.Str.find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
+    if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" }
+}
+

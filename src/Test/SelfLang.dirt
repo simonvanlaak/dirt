@@ -1,0 +1,300 @@
+host_test Test.SelfLang.selftest_quote() {
+    if Cli.Main.dirt_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_compile_tier1b() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> U64 { let +t = (1, 2); t.0 }\n");
+    if r.err == "" && r.c_code.contains("Tuple__U64__U64") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_ffi_thunk_codegen() {
+    let +r = Emit.Build.compile_dirt_source("effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }\n");
+    if r.err == "" && r.c_code.contains("ffi__LibM__cos") && r.c_code.contains("dlsym(_h, \"cos\")") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_std_prelude_and_unknown_layer() {
+    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { if Fs.write_file(\"a\", \"b\") { 42 } else { 1 } } }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
+    if ok.err == "" && ok.c_code.contains("dirt_memfs_write") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_effect_call_checks() {
+    let +unk = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.b(1) } }\n");
+    let +ari = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(1, 2) } }\n");
+    let +typ = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(\"s\") } }\n");
+    let +ok = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(41).wrap_add(1) } }\n");
+    if unk.err.contains("UnknownEffectOp") && ari.err.contains("ArityMismatch") && typ.err.contains("TypeMismatch") && ok.err == "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_raw_strings() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { r#\"a \"q\" \\ b\nline2\"# }\n");
+    let +r2 = Emit.Build.compile_dirt_source("fn main() -> String { r\"x\\y\" }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { r#\"open }\n");
+    if r.err == "" && r.c_code.contains("\"a \\\"q\\\" \\\\ b\\nline2\"") && r2.err == "" && r2.c_code.contains("\"x\\\\y\"") && bad.err.contains("unterminated raw string") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_grep_ctx() {
+    let +ls = "a\nb\nhit1\nc\nd\ne\nhit2\nf".split("\n");
+    let +out = Core.Ast.grep_ctx_loop(ls.len().wrap_add(1), "d", ls, 0, "hit", 1, 1, 0, 0, StrBuf::new());
+    if out == "d-2- b\nd:3: hit1\nd-4- c\n--\nd-6- e\nd:7: hit2\nd-8- f\n" && Cli.Main.cli_flag_value(Core.Str.empty_strs().push("-A").push("3"), "-A") == "3" && Cli.Main.cli_flag_value(Core.Str.empty_strs().push("-B7"), "-B") == "7" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_path_helpers() {
+    if Core.Str.path_dir("../../dirt.db") == "../../" && Core.Str.path_dir("dirt.db") == "" && Core.Util.resolve_rel_to_db("../dirt.db", "src/dirt.dirt") == "../src/dirt.dirt" && Core.Util.resolve_rel_to_db("x/dirt.db", "/abs/f") == "/abs/f" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_namespaces() {
+    let +r = Emit.Build.compile_dirt_source("fn Auth.hash(x: U64) -> U64 { x.wrap_mul(31) }\nfn Auth.Token.check(x: U64) -> Bool { Auth.hash(x) > 0 }\nlaw Auth.hash_mul(x: U64) -> { Auth.hash(x) == x.wrap_mul(31) }\nfn main() -> U64 { if Auth.Token.check(2) { Auth.hash(1).wrap_add(11) } else { 0 } }\n");
+    let +ts = Lex.lex_source("Io.println(Auth.verify(x)); a.b; Billing.Tax.rate");
+    if r.err == "" && r.c_code.contains("fn_u__Auth__hash(") && r.c_code.contains("fn_u__Auth__Token__check(") && ts.texts.get_str(0) == "Io" && ts.texts.get_str(1) == "." && ts.texts.get_str(4) == "Auth.verify" && Db.Vcs.ns_of("Billing.Tax.rate") == "Billing.Tax" && Db.Vcs.ns_of("plain") == "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_dual_mode_main() {
+    let +r = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x.wrap_add(1) }\nhost_test f_ok() { if f(1) == 2 { 0 } else { 1 } }\nfn main() -> U64 { f(41) }\n");
+    if r.err == "" && r.c_code.contains("DIRT_HOST_TESTS") && r.c_code.contains("unsetenv(\"DIRT_HOST_TESTS\")") && r.c_code.contains("dirt_run_big_stack(dirt_main_body)") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_cov_mark_codegen() {
+    let +r = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { f(1) }\n");
+    if r.err == "" && r.c_code.contains("dirt_cov_mark(\"f\")") && r.wasm_code.contains("dirt_cov_mark") == false && Emit.Core.cov_mark_c("a.b").contains("dirt_cov_mark(\"a.b\")") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_invalid_escape() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\u0000b\" }\n");
+    let +ok = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\n\\t\\\\\\\"b\" }\n");
+    if r.err.contains("InvalidEscape") && r.err.contains("\\u") && ok.err == "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstrings() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +n = 42; let +s = \"w\"; let +a = f\"a${n}b${s}c\"; let +b = fr#\"{${a}}=${s.concat(\"!\")}\"#; b }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { f\"x${1 +}\" }\n");
+    if r.err == "" && r.c_code.contains("dirt_str_concat") && bad.err != "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_raw_and_fstring_fmt_roundtrip() {
+    let +ts = Lex.lex_source_unexpanded("fn main() -> String { fr#\"a{${b}}\"# }");
+    if Core.Str.fmt_tok_text(ts.kinds.get_u64(7), ts.texts.get_str(7)) == "fr#\"a{${b}}\"#" && Core.Str.fmt_tok_text(36, "x\\y") == "r#\"x\\y\"#" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstring_rewrite() {
+    let +a = Core.Str.fstring_rewrite("fn f(+x: String, n: U64) -> String { \"a\".concat(x).concat(\"b\").concat(n.to_str()) }");
+    let +b = Core.Str.fstring_rewrite("fn g(+x: String) -> String { x.concat(\"q\") }");
+    let +c = Core.Str.fstring_rewrite("fn h(+x: String) -> String { \"a\".concat(x.replace(\"1\", \"2\")).concat(\"b\") }");
+    if a == "fn f(+x: String, n: U64) -> String { f\"a${x}b${n.to_str()}\" }" && b.contains("x.concat(\"q\")") && c.contains("x.replace") && c.contains(".concat(") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_tuple_value_not_type() {
+    let +r = Emit.Build.compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
+    if r.err == "" && r.c_code.contains("Tuple___") == false { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstring_inner_literals() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
+    if r.err == "" && Cli.Main.dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_locate_line() {
+    let +rows = "a\t2\nb\t0\nc\t4".split("\n");
+    if Core.Str.locate_line_loop(5, rows, 0, 1, 1) == "a:1" && Core.Str.locate_line_loop(5, rows, 0, 1, 3) == "a:3" && Core.Str.locate_line_loop(5, rows, 0, 1, 5) == "b:1" && Core.Str.locate_line_loop(5, rows, 0, 1, 8) == "c:2" && Lex.digits_end(9, "12ab", 0) == 2 { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fast_path_solver() {
+    let +ok_comm = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (>= x 0))\n(assert (>= y 0))\n(assert (not (= (mod (+ x y) 256) (mod (+ y x) 256))))\n(check-sat)\n";
+    let +ok_fold = "(set-logic ALL)\n(assert (not (= (mod (+ 2 3) 256) 5)))\n(check-sat)\n";
+    let +ok_bound = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (not (> (+ x 1) 0)))\n(check-sat)\n";
+    let +ok_taut = "(set-logic ALL)\n(declare-const b Bool)\n(assert (not (or b (not b))))\n(check-sat)\n";
+    let +bad_wrap = "(set-logic ALL)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (<= x 255))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
+    let +bad_eq = "(set-logic ALL)\n(declare-const x Int)\n(declare-const y Int)\n(assert (not (= x y)))\n(check-sat)\n";
+    assert(Smt.fast_prove_smt(ok_comm), "commutativity discharged by fast solver")
+        .wrap_add(assert(Smt.fast_prove_smt(ok_fold), "constant fold discharged by fast solver"))
+        .wrap_add(assert(Smt.fast_prove_smt(ok_bound), "linear bound x>=0 => x+1>0 discharged"))
+        .wrap_add(assert(Smt.fast_prove_smt(ok_taut), "excluded middle discharged"))
+        .wrap_add(assert(Smt.fast_prove_smt(bad_wrap) == false, "u8 wrap overflow NOT falsely proved"))
+        .wrap_add(assert(Smt.fast_prove_smt(bad_eq) == false, "unequal vars NOT falsely proved"))
+}
+
+host_test Test.SelfLang.selftest_reapi_action_cache() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +hub = "/tmp/dt_reapi_hub.db";
+        let +loc = "/tmp/dt_reapi_loc.db";
+        let _rm = Process.run_bin_out("rm", "-f", hub, loc, "", "");
+        let _i1 = Db.Store.db_init(hub);
+        let _i2 = Db.Store.db_init(loc);
+        let +ak = Db.Ops.reapi_action_key("z3_law", "ch1", "ih1", "fp_a", "500000");
+        let +p0 = Db.Ops.db_cache_put(hub, ak, "z3_law", "fp_a", "proved(z3)", "oh1");
+        let +sy = Db.Ops.db_cache_sync(loc, hub, "fp_a");
+        let +hit = Db.Ops.db_cache_get(loc, ak, "fp_a");
+        let +miss = Db.Ops.db_cache_get(loc, ak, "fp_other");
+        assert_eq(p0, 0, "cache put ok")
+            .wrap_add(assert_eq(sy, 0, "cache sync ok"))
+            .wrap_add(assert_eq(hit, "proved(z3)", "reapi cache hit on matching toolchain"))
+            .wrap_add(assert_eq(miss, "", "reapi cache miss on mismatched toolchain"))
+    } } } }
+}
+
+host_test Test.SelfLang.selftest_rust_traits_closures_patterns() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct Vec2 { x: U64, y: U64 }
+struct Tag { label: String, id: U64 }
+enum Color { Red, Green, Blue }
+
+trait Measure {
+    fn norm_sq(self) -> U64;
+    fn scaled_sum(self, k: U64) -> U64;
+}
+
+impl Measure for Vec2 {
+    fn norm_sq(self) -> U64 {
+        self.x.wrap_mul(self.x).wrap_add(self.y.wrap_mul(self.y))
+    }
+    fn scaled_sum(self, k: U64) -> U64 {
+        self.x.wrap_add(self.y).wrap_mul(k)
+    }
+}
+
+fn classify(n: U64) -> String {
+    match n {
+        1 | 2 | 3 => "small",
+        x if x > 10 => "big",
+        _ => "mid",
+    }
+}
+
+fn color_code(c: Color) -> U64 {
+    match c {
+        Color::Red | Color::Green => 1,
+        Color::Blue => 2,
+    }
+}
+
+fn mk_none() -> Option<U64> {
+    Option::None
+}
+
+fn unwrap_or_ret(o: Option<U64>) -> U64 {
+    let Option::Some(v) = o else { return 999; };
+    v.wrap_add(1)
+}
+
+fn unwrap_or_blk(o: Option<U64>) -> U64 {
+    let Option::Some(v) = o else { 777 };
+    v.wrap_mul(2)
+}
+
+fn opt_guard(o: Option<U64>) -> U64 {
+    match o {
+        Option::Some(v) if v > 10 => v.wrap_add(100),
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+}
+
+fn main() -> String {
+    let +v1 = Vec2 { x: 3, y: 4 };
+    let +v2 = Vec2 { x: 3, y: 4 };
+    let +v3 = Vec2 { x: 1, y: 2 };
+    let +nsq = v1.norm_sq();
+    let +ssum = v1.scaled_sum(10);
+    let +eq_ok = if (v1 == v2) && (v1 != v3) { 1 } else { 0 };
+    let +t1 = Tag { label: "ok", id: 7 };
+    let +t2 = Tag { label: "ok", id: 7 };
+    let +t3 = Tag { label: "no", id: 7 };
+    let +teq = if (t1 == t2) && (t1 != t3) { 1 } else { 0 };
+    let +offset = 10;
+    let +threshold = 12;
+    let +a0 = Array::new().push(1).push(2).push(3).push(4);
+    let +mapped = a0.map(|x| x.wrap_add(offset));
+    let +filtered = mapped.filter(|x| x > threshold);
+    let +folded = filtered.fold(0, |acc, x| acc.wrap_add(x));
+    let +add_off = |x| x.wrap_add(offset);
+    let +local_call = add_off(5);
+    let +sum_fn = |acc, x| acc.wrap_add(x);
+    let +local_fold = a0.map(add_off).fold(0, sum_fn);
+    let +c1 = classify(2);
+    let +c2 = classify(20);
+    let +c3 = classify(5);
+    let +cc = color_code(Color::Green).wrap_add(color_code(Color::Blue));
+    let +le1 = unwrap_or_ret(Option::Some(42));
+    let +le2 = unwrap_or_ret(mk_none());
+    let +le3 = unwrap_or_blk(Option::Some(5));
+    let +le4 = unwrap_or_blk(mk_none());
+    let +og1 = opt_guard(Option::Some(15));
+    let +og2 = opt_guard(Option::Some(5));
+    f"nsq=${nsq},ssum=${ssum},eq=${eq_ok},teq=${teq},fold=${folded},lc=${local_call},lf=${local_fold},c=${c1}/${c2}/${c3},cc=${cc},le=${le1}/${le2}/${le3}/${le4},og=${og1}/${og2}"
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rust_tcp.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rust_tcp.c", "/tmp/dt_rust_tcp.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_tcp.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "rust traits/closures/patterns compiles")
+            .wrap_add(assert(cr.c_code.contains("Vec2__Measure__norm_sq"), "trait method desugared"))
+            .wrap_add(assert(cr.c_code.contains("struct_eq__Vec2"), "derived struct eq emitted"))
+            .wrap_add(assert(out.contains("nsq=25,ssum=70,eq=1,teq=1,fold=27,lc=15,lf=50,c=small/big/mid,cc=3,le=43/999/10/777,og=115/5"), f"runtime output: ${out}"))
+    } }
+}
+
+host_test Test.SelfLang.selftest_rust_combinators_tuples_errors() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"error ErrA : NotFound { code: U64 }
+error ErrB : Timeout { ms: U64 }
+fn side_effect() -> () {
+    ()
+}
+fn opt_step(x: U64) -> Option<U64> {
+    if x == 0 { Option::None } else { Option::Some(x.wrap_add(10)) }
+}
+fn opt_chain(x: U64) -> Option<U64> {
+    let +a = opt_step(x)?;
+    let +b = opt_step(a)?;
+    Option::Some(b)
+}
+fn res_a(x: U64) -> Result<U64, ErrA> {
+    if x == 0 { Result::Err(ErrA { code: 404 }) } else { Result::Ok(x.wrap_add(1)) }
+}
+fn res_b(x: U64) -> Result<U64, ErrB> {
+    if x == 2 { Result::Err(ErrB { ms: 500 }) } else { Result::Ok(x.wrap_add(5)) }
+}
+fn res_combined(x: U64) -> Result<U64, ErrA | ErrB> {
+    let +a = res_a(x)?;
+    let +b = res_b(a)?;
+    Result::Ok(b)
+}
+fn make_triple() -> (U64, String, Bool) {
+    (20, "dirt", true)
+}
+fn make_quad() -> (U64, String, Bool, U64) {
+    (1, "ok", false, 9)
+}
+fn main() -> U64 {
+    let _u = side_effect();
+    let +o1 = opt_chain(5);
+    let +o2 = opt_chain(0);
+    let +ok_opt = o1.is_some() && o1.is_none() == false && o1.unwrap_or(0) == 25 && o2.is_none() && o2.is_some() == false && o2.unwrap_or(7) == 7;
+    let +r1 = res_combined(10);
+    let +r2 = res_combined(0);
+    let +r3 = res_combined(1);
+    let +ok_res = r1.is_ok() && r1.is_err() == false && r1.unwrap_or(0) == 16 && r2.is_err() && r2.is_ok() == false && r2.unwrap_or(99) == 99 && r3.is_err() && r3.unwrap_or(88) == 88;
+    let +tr_ok = match r2 { Result::Ok(_) => false, Result::Err(e) => e.trace().contains("res_combined") };
+    let +t3 = make_triple();
+    let (a3, b3, c3) = make_triple();
+    let +ok_t3 = t3.0 == 20 && t3.1 == "dirt" && t3.2 && a3 == 20 && b3 == "dirt" && c3;
+    let +t4 = make_quad();
+    let (a4, b4, c4, d4) = t4;
+    let +ok_t4 = t4.0 == 1 && t4.1 == "ok" && t4.2 == false && t4.3 == 9 && a4 == 1 && b4 == "ok" && c4 == false && d4 == 9;
+    if ok_opt && ok_res && tr_ok && ok_t3 && ok_t4 { 42 } else { 1 }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rust_ergo.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rust_ergo.c", "/tmp/dt_rust_ergo.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
+        let +bad_opt_try = Emit.Build.compile_dirt_source("fn f(x: Option<U64>) -> U64 { x? }\nfn main() -> U64 { 0 }\n");
+        let +bad_err_try = Emit.Build.compile_dirt_source("error E1 : NotFound { c: U64 }\nerror E2 : Timeout { c: U64 }\nerror E3 : Conflict { c: U64 }\nfn g() -> Result<U64, E3> { Result::Ok(1) }\nfn f() -> Result<U64, E1 | E2> { g()? }\nfn main() -> U64 { 0 }\n");
+        assert_eq(cr.err, "", "ergonomics program compiles")
+            .wrap_add(assert(out.starts_with("42\n"), f"ergonomics binary exits 42, got: ${out}"))
+            .wrap_add(assert(bad_opt_try.err.contains("TypeMismatch"), "Option ? in non-Option fn rejected"))
+            .wrap_add(assert(bad_err_try.err.contains("TypeMismatch"), "non-member error union ? rejected"))
+            .wrap_add(assert_eq(Check.Types.tup_first("Tuple<U64,String,Bool>"), "U64", "tup_first on 3-tuple"))
+            .wrap_add(assert_eq(Check.Types.tup_second("Tuple<U64,String,Bool>"), "String", "tup_second on 3-tuple"))
+    } }
+}
+

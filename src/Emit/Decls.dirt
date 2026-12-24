@@ -1,0 +1,469 @@
+fn Emit.Decls.emit_layer_methods(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +lname: String,
+    +syms: SymTables,
+    +c_acc: String,
+    +smt_acc: String,
+) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        ExprRes { pos: pos.wrap_add(1), stmts: smt_acc, expr: c_acc, ty: "", counter: 0, err: "" }
+    } else {
+        let +mname = ts.texts.get_str(pos.wrap_add(1));
+        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+        let +tr = Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1));
+        let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+        let +br = Emit.Expr.emit_expr(fuel, 0, ts, tr.pos.wrap_add(1), syms, pr.vtypes, 1, "", "", "", "");
+        if br.err != "" {
+            br
+        } else if Check.Types.types_compat(br.ty, tr.bty) == false {
+            ExprRes { pos: br.pos, stmts: "", expr: "", ty: "", counter: 0, err: "TypeMismatch" }
+        } else {
+            let +ps_s = if pr.c_params == "" { "void" } else { pr.c_params };
+            let +mc = f"static ${tr.cty} layer__${lname}__${mname}(${ps_s}) {\n${Emit.Core.cov_mark_c(lname)}${br.stmts}  return ${br.expr};\n}\n\n";
+            let +rsort = Smt.smt_sort_of(tr.bty, syms.enum_set);
+            let +nsmt = if rsort != "" && pr.smt_params != "SKIP" {
+                let +sf = Smt.emit_smt_expr(fuel, 0, ts, tr.pos.wrap_add(1), syms, pr.vtypes, 0, "", "", "");
+                if sf.err == "" {
+                    f"${smt_acc}(define-fun lm__${lname}__${mname} (${pr.smt_params}) ${rsort} ${sf.expr})\n"
+                } else {
+                    smt_acc
+                }
+            } else {
+                smt_acc
+            };
+            Emit.Decls.emit_layer_methods(rem.sat_sub(1), ts, br.pos.wrap_add(1), lname, syms, c_acc.concat(mc), nsmt)
+        }
+    }
+}
+
+fn Emit.Decls.emit_fns_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +acc: String,
+    +wasm_acc: String,
+    +smt_fns: String,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,
+) -> CompileRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        CompileRes { c_code: acc, wasm_code: wasm_acc, law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" }
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        if kw == "@" {
+            let +p1 = pos.wrap_add(2);
+            let +p2 = if ts.kinds.get_u64(p1) == 4 { p1.wrap_add(3) } else { p1 };
+            Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, p2, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        } else if kw == "type" {
+            let +tname = ts.texts.get_str(pos.wrap_add(1));
+            let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
+            let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
+            let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
+            let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(tname)));
+            let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+            let +pr = if pstart > 0 {
+                Emit.Expr.emit_expr(fuel, 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", btr.bty).insert("$reuse:self", "1"), 1, "", "", "", "")
+            } else {
+                ExprRes { pos: 0, stmts: "", expr: "true", ty: "Bool", counter: 1, err: "" }
+            };
+            if pr.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: pr.err }
+            } else if pr.ty != "Bool" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be Bool, got '${pr.ty}'", "return a Bool expression from 'where'") }
+            } else {
+                let +fn_c = f"static Opt__${tname} ref_new__${tname}(${btr.cty} self) {\n${pr.stmts}  Opt__${tname} _o = {0};\n  if (${pr.expr}) { _o.is_some = true; _o.val = self; }\n  return _o;\n}\n\n";
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(fn_c), wasm_acc, smt_fns, law_names, law_smts, law_labels)
+            }
+        } else if kw == "enum" || kw == "effect" || kw == "trait" {
+            let +p_b = if kw == "enum" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+                Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
+            } else {
+                pos.wrap_add(3)
+            };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_b, 1);
+            Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        } else if kw == "impl" {
+            let +tname = ts.texts.get_str(pos.wrap_add(1));
+            let +tyname = ts.texts.get_str(pos.wrap_add(3));
+            let +ir = Emit.Decls.emit_impl_methods(rem, ts, pos.wrap_add(5), tname, tyname, syms, "");
+            if ir.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ir.err }
+            } else {
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, ir.pos, syms, acc.concat(ir.stmts), wasm_acc.concat(ir.stmts), smt_fns, law_names, law_smts, law_labels)
+            }
+        } else if kw == "struct" {
+            let +sname = ts.texts.get_str(pos.wrap_add(1));
+            let +is_gen = ts.kinds.get_u64(pos.wrap_add(2)) == 8;
+            let +p_b = if is_gen {
+                Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
+            } else {
+                pos.wrap_add(3)
+            };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_b, 1);
+            let +fj_c = if is_gen == false && syms.struct_fields.contains("$has_from_json:".concat(sname)) {
+                Emit.Decls.emit_struct_from_json_fn(sname, syms.struct_fields.get_str(f"$fields:${sname}"))
+            } else {
+                ""
+            };
+            Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(fj_c), wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        } else if kw == "const" {
+            let +cname = ts.texts.get_str(pos.wrap_add(1));
+            let +tr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
+            let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+            let +er = Emit.Expr.emit_expr(fuel, 1, ts, tr.pos.wrap_add(1), syms, Core.Str.empty_str_map(), 1, "", "", "", "");
+            if er.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: er.err }
+            } else if syms.struct_fields.contains("$ref_base:".concat(tr.bty)) {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"const '${cname}' cannot forge refinement type '${tr.bty}' directly", "use the refinement constructor ::new") }
+            } else if Check.Types.types_compat(er.ty, tr.bty) == false {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"const '${cname}' expects '${tr.bty}', got '${er.ty}'", "") }
+            } else {
+                let +next_pos = if ts.kinds.get_u64(er.pos) == 13 { er.pos.wrap_add(1) } else { er.pos };
+                let +cd = f"static const ${tr.cty} const__${cname} = ${er.expr};\n";
+                let +rsort = Smt.smt_sort_of(tr.bty, syms.enum_set);
+                let +nsmt = if rsort != "" {
+                    let +sf = Smt.emit_smt_expr(fuel, 1, ts, tr.pos.wrap_add(1), syms, Core.Str.empty_str_map(), 0, "", "", "");
+                    if sf.err == "" {
+                        f"${smt_fns}(define-fun const__${cname} () ${rsort} ${sf.expr})\n"
+                    } else {
+                        smt_fns
+                    }
+                } else {
+                    smt_fns
+                };
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(cd), wasm_acc.concat(cd), nsmt, law_names, law_smts, law_labels)
+            }
+        } else if kw == "error" {
+            let +p_brace = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace.wrap_add(1), 1);
+            Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        } else if kw == "extern" {
+            let +next_pos = Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1);
+            Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        } else if kw == "layer" {
+            let +lname = ts.texts.get_str(pos.wrap_add(1));
+            let +lr = Emit.Decls.emit_layer_methods(rem, ts, pos.wrap_add(5), lname, syms, "", "");
+            if lr.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: lr.err }
+            } else {
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, lr.pos, syms, acc.concat(lr.expr), wasm_acc, smt_fns.concat(lr.stmts), law_names, law_smts, law_labels)
+            }
+        } else if kw == "proof" {
+            let +pname = ts.texts.get_str(pos.wrap_add(1));
+            let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+            let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
+            let +perr = Smt.validate_manual_proof(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos, pname, syms, false);
+            if perr != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: perr }
+            } else {
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+            }
+        } else if kw == "law" {
+            let +lname = ts.texts.get_str(pos.wrap_add(1));
+            let +pr = Parse.Syntax.parse_law_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), syms, "", Core.Str.empty_str_map());
+            let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
+            let +has_manual = syms.struct_fields.contains("$proof_pos:".concat(lname));
+            if pr.smt_decls == "SKIP" {
+                if has_manual && Lex.is_reflexive_law_body(ts, p_brace, next_pos) {
+                    Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names.push(lname), law_smts.push("REFL:".concat(lname)), law_labels.push("proved(refl)"))
+                } else if has_manual {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("ProofUnverified", ts, pos, f"manual proof for '${lname}' could not be discharged by definitional equality or SMT", "simplify law or provide a verifiable proposition") }
+                } else {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "SmtUnsupported" }
+                }
+            } else {
+                let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+                let +sr = Smt.emit_smt_expr(fuel, 0, ts, p_brace, syms, pr.vtypes, 0, "", "", "");
+                if sr.err != "" {
+                    if has_manual && sr.err == "SkipSmt" && Lex.is_reflexive_law_body(ts, p_brace, next_pos) {
+                        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names.push(lname), law_smts.push("REFL:".concat(lname)), law_labels.push("proved(refl)"))
+                    } else if has_manual && sr.err == "SkipSmt" {
+                        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("ProofUnverified", ts, pos, f"manual proof for '${lname}' could not be discharged by definitional equality or SMT", "") }
+                    } else if sr.err == "SkipSmt" {
+                        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("SmtUnsupported", ts, pos, f"law '${lname}' uses a construct the Z3 lowering does not support yet", "use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool and fieldless enums, or add a manual proof") }
+                    } else {
+                        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
+                    }
+                } else if ts.kinds.get_u64(sr.pos) != 7 {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("SyntaxError", ts, sr.pos, f"law '${lname}' body must be a single Bool expression ending with '}}'", "remove trailing tokens or statements") }
+                } else if sr.ty != "Bool" {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"law '${lname}' must have type Bool, got '${sr.ty}'", "") }
+                } else {
+                    let +base_lbl = Smt.find_law_layer(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos);
+                    let +lbl = if has_manual && base_lbl == "proved(z3)" { "proved(manual+z3)" } else { base_lbl };
+                    let +dt_hdr = if syms.smt_sorts == "" {
+                        ""
+                    } else {
+                        f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n"
+                    };
+                    let +raw_script = f"(set-logic ALL)\n${dt_hdr}${smt_fns}${pr.smt_decls}(assert (not ${sr.expr}))\n(check-sat)\n";
+                    let +script = if has_manual { "Z3H:".concat(raw_script) } else { raw_script };
+                    Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names.push(lname), law_smts.push(script), law_labels.push(lbl))
+                }
+            }
+        } else if kw == "fn" || kw == "host_test" {
+            let +fname = ts.texts.get_str(pos.wrap_add(1));
+            if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+                let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
+                let +pr = Parse.Syntax.parse_params(ts, ar.pos, syms.enum_set);
+                let +tr = Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1));
+                let +next_pos = Core.Ast.skip_braced(rem, ts, tr.pos.wrap_add(1), 1);
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
+            } else {
+            let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+            let +has_ret = ts.kinds.get_u64(pr.pos) == 15;
+            let +tr = if has_ret {
+                Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
+            } else {
+                TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
+            };
+            let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+                Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+            } else {
+                ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+            };
+            let +vt0 = Core.Str.insert_effs_csv(nr.expr.len().wrap_add(2), nr.expr, 0, pr.vtypes);
+            let +vt1 = vt0.insert("$cur_fn", fname).insert("$p0", pr.first_param).insert("$pnames", pr.param_names_csv).insert("$cur_ret", tr.bty).insert("$tail", "1");
+            let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+            let +br = Emit.Expr.emit_expr(fuel, 0, ts, nr.pos.wrap_add(1), syms, vt1, 1, "", "", "", "");
+            if br.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: br.err }
+            } else if ts.kinds.get_u64(br.pos) != 7 {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("SyntaxError", ts, br.pos, f"expected '}' at end of fn '${fname}'", "") }
+            } else if Check.Types.types_compat(br.ty, tr.bty) == false {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"fn '${fname}' returns '${br.ty}', expected '${tr.bty}'", "") }
+            } else {
+                let +is_exp = syms.fn_export.get_u64(fname);
+                let +vis = if is_exp == 1 { "DIRT_EXPORT " } else { "static " };
+                let +cname = if is_exp == 1 { Emit.Core.c_ident(fname) } else { "fn_u__".concat(Emit.Core.c_ident(fname)) };
+                let +tco_lbl = if br.stmts.contains("goto _tco;") { "_tco:;\n" } else { "" };
+                let +fn_c = f"${vis}${tr.cty} ${cname}(${pr.c_params}) {\n#line 1 \"${fname}\"\n${Emit.Core.cov_mark_c(fname)}${tco_lbl}${br.stmts}  return ${br.expr};\n}\n\n";
+                let +nwasm = if kw == "fn" && nr.expr == "" && Lex.is_copy_type(tr.bty) { wasm_acc.concat(fn_c.replace(Emit.Core.cov_mark_c(fname), "")) } else { wasm_acc };
+                let +ret_sort = Smt.smt_sort_of(tr.bty, syms.enum_set);
+                let +next_smt_fns = if kw == "fn" && nr.expr == "" && ret_sort != "" && pr.smt_params != "SKIP" {
+                    let +sf = Smt.emit_smt_expr(fuel, 0, ts, nr.pos.wrap_add(1), syms, pr.vtypes, 0, "", "", "");
+                    if sf.err == "" {
+                        let +def_kw = if sf.expr.contains(f"(fn__${fname} ") { "(define-fun-rec fn__" } else { "(define-fun fn__" };
+                        f"${smt_fns}${def_kw}${fname} (${pr.smt_params}) ${ret_sort} ${sf.expr})\n"
+                    } else {
+                        smt_fns
+                    }
+                } else {
+                    smt_fns
+                };
+                Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, br.pos.wrap_add(1), syms, acc.concat(fn_c), nwasm, next_smt_fns, law_names, law_smts, law_labels)
+            }
+            }
+        } else {
+            CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "SyntaxError" }
+        }
+    }
+}
+
+fn Emit.Decls.emit_main_c(+main_ret: String, +ht_csv: String) -> String {
+    let +pre = r#"int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_install_crash_handler(); dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); "#;
+    let +body_c = if main_ret == "String" {
+        r#"static int dirt_main_body(void) { printf("%s\n", fn_u__main()); return 0; }
+"#
+    } else if main_ret == "U64" {
+        r#"static int dirt_main_body(void) { return (int)fn_u__main(); }
+"#
+    } else if main_ret != "" {
+        r#"static int dirt_main_body(void) { (void)fn_u__main(); return 0; }
+"#
+    } else {
+        ""
+    };
+    let +ht_c = if ht_csv == "" { "" } else {
+        r#"static int dirt_ht_body(void) { uint64_t _fails = 0;
+"#.concat(Emit.Core.emit_host_test_calls(ht_csv.len().wrap_add(1), ht_csv, 0, "")).concat(r#"  return _fails == 0 ? 0 : 1;
+}
+"#)
+    };
+    if main_ret != "" && ht_csv != "" {
+        body_c.concat(ht_c).concat(pre).concat(r#"if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }
+"#)
+    } else if main_ret != "" {
+        body_c.concat(pre).concat(r#"return dirt_run_big_stack(dirt_main_body); }
+"#)
+    } else if ht_csv != "" {
+        ht_c.concat(pre).concat(r#"return dirt_run_big_stack(dirt_ht_body); }
+"#)
+    } else {
+        ""
+    }
+}
+
+fn Emit.Decls.emit_struct_to_json_fields_loop(rem: U64, +flds: Array<String>, idx: U64, +vvar: String, +bvar: String, acc: StrBuf) -> String {
+    if rem == 0 || idx >= flds.len() {
+        acc.finish()
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fnm = ent.slice(0, col);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let a1 = if idx > 0 { acc.push(f"  dirt_strbuf_push(${bvar}, \",\");\n") } else { acc };
+        let a2 = a1.push(f"  dirt_strbuf_push(${bvar}, \"\\\"${fnm}\\\":\");\n");
+        let +val_code = if fty == "String" {
+            f"  dirt_strbuf_push(${bvar}, \"\\\"\"); dirt_strbuf_push(${bvar}, dirt_str_json_escape(${vvar}.${fnm})); dirt_strbuf_push(${bvar}, \"\\\"\");\n"
+        } else if fty == "Bool" {
+            f"  dirt_strbuf_push(${bvar}, (${vvar}.${fnm}) ? \"true\" : \"false\");\n"
+        } else if fty == "F64" {
+            f"  dirt_strbuf_push(${bvar}, dirt_f64_to_str(${vvar}.${fnm}));\n"
+        } else if fty == "I64" {
+            f"  dirt_strbuf_push(${bvar}, dirt_i64_to_str((int64_t)(${vvar}.${fnm})));\n"
+        } else {
+            f"  dirt_strbuf_push(${bvar}, dirt_u64_to_str((uint64_t)(${vvar}.${fnm})));\n"
+        };
+        Emit.Decls.emit_struct_to_json_fields_loop(rem.sat_sub(1), flds, idx.wrap_add(1), vvar, bvar, a2.push(val_code))
+    }
+}
+
+fn Emit.Decls.struct_fields_json_decodable(rem: U64, +flds: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= flds.len() {
+        idx > 0
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
+        if fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" {
+            Emit.Decls.struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
+fn Emit.Decls.emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= flds.len() {
+        acc.finish()
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fnm = ent.slice(0, col);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +stmt = if fty == "String" {
+            f"  { const char* _fv = dirt_json_get_str(s, \"${fnm}\"); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "Bool" {
+            f"  { bool _fv = false; if (!dirt_json_get_bool(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else if fty == "I64" {
+            f"  { int64_t _fv = 0; if (!dirt_json_get_i64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        } else {
+            f"  { uint64_t _fv = 0; if (!dirt_json_get_u64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+        };
+        Emit.Decls.emit_struct_from_json_fields_loop(rem.sat_sub(1), flds, idx.wrap_add(1), acc.push(stmt))
+    }
+}
+
+fn Emit.Decls.emit_struct_from_json_fn(+sname: String, +fl_csv: String) -> String {
+    let +flds = fl_csv.split(",");
+    let +body = Emit.Decls.emit_struct_from_json_fields_loop(flds.len().wrap_add(1), flds, 0, StrBuf::new());
+    f"static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  if (!dirt_json_is_obj(s)) return _o;\n  ${sname} _v = {0};\n${body}  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
+}
+
+fn Emit.Decls.emit_struct_eq_body(
+    rem: U64,
+    +fields_csv: String,
+    pos: U64,
+    +sf: Map<String, String>,
+    +enum_set: Map<String, U64>,
+    +acc: String,
+) -> String {
+    if rem == 0 || pos >= fields_csv.len() {
+        if acc == "" { "true" } else { acc }
+    } else {
+        let +end = Core.Str.scan_csv_item(fields_csv.len().sat_sub(pos).wrap_add(1), fields_csv, pos);
+        let +item = fields_csv.slice(pos, end);
+        let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+        let +fname = item.slice(0, col);
+        let +fty = item.slice(col.wrap_add(1), item.len());
+        let +cmp = if fty == "String" {
+            f"dirt_str_eq(_a.${fname}, _b.${fname})"
+        } else if enum_set.contains(fty) {
+            f"(_a.${fname}.tag == _b.${fname}.tag)"
+        } else if sf.contains("$has_eq:".concat(fty)) {
+            f"struct_eq__${fty}(_a.${fname}, _b.${fname})"
+        } else if Lex.is_copy_type(fty) {
+            f"(_a.${fname} == _b.${fname})"
+        } else {
+            "$SKIP"
+        };
+        if cmp == "$SKIP" {
+            "$SKIP"
+        } else {
+            let +nacc = if acc == "" { cmp } else { f"${acc} && ${cmp}" };
+            let +npos = if end < fields_csv.len() { end.wrap_add(1) } else { end };
+            Emit.Decls.emit_struct_eq_body(rem.sat_sub(1), fields_csv, npos, sf, enum_set, nacc)
+        }
+    }
+}
+
+fn Emit.Decls.emit_impl_methods(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +trait_name: String,
+    +type_name: String,
+    +syms: SymTables,
+    +acc: String,
+) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        let +next_p = if ts.kinds.get_u64(pos) == 7 { pos.wrap_add(1) } else { pos };
+        ExprRes { pos: next_p, stmts: acc, expr: "", ty: "", counter: 0, err: "" }
+    } else if ts.texts.get_str(pos) == "fn" {
+        let +mname = ts.texts.get_str(pos.wrap_add(1));
+        let +pr = Parse.Syntax.parse_impl_params(ts, pos.wrap_add(2), type_name, syms.enum_set);
+        let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
+            Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
+        } else {
+            TypeRes { pos: pr.pos, bty: "Unit", cty: "uint8_t" }
+        };
+        let +cname = f"${type_name}__${trait_name}__${mname}";
+        let +vt = pr.vtypes.insert("$cur_fn", cname).insert("$cur_ret", tr.bty).insert("$tail", "0");
+        let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+        let +br = Emit.Expr.emit_expr(fuel, 0, ts, tr.pos.wrap_add(1), syms, vt, 1, "", "", "", "");
+        if br.err != "" {
+            br
+        } else if ts.kinds.get_u64(br.pos) != 7 {
+            ExprRes { pos: br.pos, stmts: "", expr: "0", ty: "U64", counter: br.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, br.pos, f"expected '}' at end of method '${mname}'", "") }
+        } else if Check.Types.types_compat(br.ty, tr.bty) == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: br.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"method '${mname}' returns '${br.ty}', expected '${tr.bty}'", "") }
+        } else {
+            let +fn_c = f"static ${tr.cty} ${cname}(${pr.c_params}) {\n${br.stmts}  return ${br.expr};\n}\n\n";
+            Emit.Decls.emit_impl_methods(rem.sat_sub(1), ts, br.pos.wrap_add(1), trait_name, type_name, syms, acc.concat(fn_c))
+        }
+    } else {
+        Emit.Decls.emit_impl_methods(rem.sat_sub(1), ts, pos.wrap_add(1), trait_name, type_name, syms, acc)
+    }
+}
+
+fn Emit.Decls.emit_tuple_typedef(+bty: String) -> String {
+    let +n = Check.Types.tup_arity(bty);
+    let +cty = Emit.Core.c_type_of(bty);
+    let +t0 = Check.Types.tup_elem_at(bty, 0);
+    let +t1 = Check.Types.tup_elem_at(bty, 1);
+    if n == 4 {
+        let +t2 = Check.Types.tup_elem_at(bty, 2);
+        let +t3 = Check.Types.tup_elem_at(bty, 3);
+        f"typedef struct { ${Emit.Core.c_type_of(t0)} _0; ${Emit.Core.c_type_of(t1)} _1; ${Emit.Core.c_type_of(t2)} _2; ${Emit.Core.c_type_of(t3)} _3; } ${cty};\n"
+    } else if n == 3 {
+        let +t2 = Check.Types.tup_elem_at(bty, 2);
+        f"typedef struct { ${Emit.Core.c_type_of(t0)} _0; ${Emit.Core.c_type_of(t1)} _1; ${Emit.Core.c_type_of(t2)} _2; } ${cty};\n"
+    } else {
+        f"typedef struct { ${Emit.Core.c_type_of(t0)} _0; ${Emit.Core.c_type_of(t1)} _1; } ${cty};\n"
+    }
+}
+
+fn Emit.Decls.emit_err_union_typedef(+bty: String) -> String {
+    let +parts = bty.split("|");
+    let +fields = Check.Types.err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
+    let +cty = Emit.Core.c_type_of(bty);
+    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
+}
+

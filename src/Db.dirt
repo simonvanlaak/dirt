@@ -1,524 +1,98 @@
-fn db_mv_callers_loop(
-    rem: U64,
-    +db: String,
-    +branch: String,
-    +rows: String,
-    idx: U64,
-    +old_name: String,
-    +new_name: String,
-) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= rows.len() {
-        0
+fn Db.from(+table: String) -> DbQuery {
+    DbQuery { op: "SELECT", table: table, cols: "*", filter_col: "", filter_op: "", has_tenant_filter: false, limit_n: 0 }
+}
+
+fn Db.delete_from(+table: String) -> DbQuery {
+    DbQuery { op: "DELETE", table: table, cols: "", filter_col: "", filter_op: "", has_tenant_filter: false, limit_n: 0 }
+}
+
+fn Db.filter(+q: DbQuery, +col: String, +op: String) -> DbQuery {
+    let +ht = q.has_tenant_filter || col == "tenant_id";
+    DbQuery { op: q.op, table: q.table, cols: q.cols, filter_col: col, filter_op: op, has_tenant_filter: ht, limit_n: q.limit_n }
+}
+
+fn Db.limit(+q: DbQuery, n: U64) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, filter_col: q.filter_col, filter_op: q.filter_op, has_tenant_filter: q.has_tenant_filter, limit_n: n }
+}
+
+fn Db.select(+q: DbQuery, +cols: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: cols, filter_col: q.filter_col, filter_op: q.filter_op, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n }
+}
+
+fn Db.query_is_safe(has_tenant: Bool, is_delete: Bool, has_filter: Bool, limit_n: U64, max_limit: U64) -> Bool {
+    has_tenant && (is_delete == false || has_filter) && (is_delete || (limit_n > 0 && limit_n <= max_limit))
+}
+
+fn Db.compile_sql(+q: DbQuery, +placeholder: String) -> String {
+    let +where_s = if q.filter_col != "" { f" WHERE ${q.filter_col} ${q.filter_op} ${placeholder}" } else { "" };
+    let +lim_s = if q.op == "SELECT" && q.limit_n > 0 { f" LIMIT ${q.limit_n.to_str()}" } else { "" };
+    if q.op == "DELETE" {
+        f"DELETE FROM ${q.table}${where_s}"
     } else {
-        let +nl = find_sub_loop(rows.len().sat_sub(idx).wrap_add(1), rows, "\n", idx);
-        let +cname = if nl <= rows.len() { rows.slice(idx, nl) } else { rows.slice(idx, rows.len()) };
-        let +_u = if cname != "" && cname != "OK" {
-            let +csrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, cname, "");
-            if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
-                let +rew = rewrite_ident_in_src(csrc, old_name, new_name);
-                let +nh = content_hash(canon_decl_norm(rew));
-                let _w = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", rew, branch, cname);
-                let _wh = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, cname);
-                0
-            } else {
-                0
-            }
+        f"SELECT ${q.cols} FROM ${q.table}${where_s}${lim_s}"
+    }
+}
+
+fn Db.compile_sqlite(+q: DbQuery) -> String {
+    Db.compile_sql(q, "?1")
+}
+
+fn Db.compile_pg(+q: DbQuery) -> String {
+    Db.compile_sql(q, "$1")
+}
+
+fn Db.diff_cols_loop(rem: U64, +tbl: String, +old_cols: String, +new_cols: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= new_cols.len() {
+        acc.finish()
+    } else {
+        let +c = new_cols.get_str(idx).trim();
+        let a1 = if c != "" && old_cols.contains(f",${c},") == false {
+            acc.push(f"ALTER TABLE ${tbl} ADD COLUMN ${c} TEXT;\n")
         } else {
-            0
+            acc
         };
-        let +next_i = if nl < rows.len() { nl.wrap_add(1) } else { rows.len() };
-        db_mv_callers_loop(rem.sat_sub(1), db, branch, rows, next_i, old_name, new_name)
+        Db.diff_cols_loop(rem.sat_sub(1), tbl, old_cols, new_cols, idx.wrap_add(1), a1)
     }
 }
-fn db_load_branch_names_map(+db: String, +branch: String) -> Map<String, U64> needs { Sqlite } {
-    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1", branch, "", "");
-    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
-        empty_u64_map()
+
+fn Db.schema_diff_loop(rem: U64, +old_sch: Map<String, String>, +new_stmts: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= new_stmts.len() {
+        acc.finish()
     } else {
-        parse_names_set_loop(rows.len().wrap_add(1), rows, 0, empty_u64_map())
-    }
-}
-fn db_next_or_keep_ord(+db: String, +branch: String, +dname: String) -> String needs { Sqlite } {
-    let +ex = Sqlite.exec(db, "SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
-    if ex != "" && ex != "OK" && ex.starts_with("ERROR") == false {
-        ex
-    } else {
-        let +mx = Sqlite.exec(db, "SELECT COALESCE(MAX(ord), 0) + 1 FROM defs WHERE branch = ?1", branch, "", "");
-        if mx != "" && mx != "OK" && mx.starts_with("ERROR") == false { mx } else { "1" }
-    }
-}
-fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +msg: String) -> String needs { Sqlite } {
-    if branch == "main" {
-        "error: ProtectedBranch"
-    } else {
-        let +cs = strip_comments(src);
-        let +clean_src = cs.src;
-        let +eff_msg = if msg != "" { msg } else { cs.lifted_msg };
-        let +ts = lex_source(clean_src);
-        if ts.err.starts_with("CommentsForbidden") {
-            "error: ".concat(ts.err)
-        } else if ts.err != "" {
-            "error: ".concat(ts.err)
+        let +s = new_stmts.get_str(idx).trim();
+        let +ct = Core.Str.find_sub_loop(s.len().wrap_add(1), s, "TABLE ", 0);
+        if ct >= s.len() {
+            Db.schema_diff_loop(rem.sat_sub(1), old_sch, new_stmts, idx.wrap_add(1), acc)
         } else {
-            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
-            let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
-            let +h = if clean_src.len() > 65536 || dkind == "module" { content_hash(clean_src) } else { content_hash(canon_decl_norm(clean_src)) };
-            let +ord_s = db_next_or_keep_ord(db, branch, name);
-            let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-            let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
-            let +r = Sqlite.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, name, dkind);
-            let +r2 = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
-            let +r2b = Sqlite.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
-            let +r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", clean_src, branch, name);
-            let _ti0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-            let +prev_ih = Sqlite.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
-            let _ih = db_record_iface(db, branch, name, clean_src, h);
-            let +cur_ih = Sqlite.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
-            let _pv = db_record_provenance(db, branch, name, h, cur_ih, prev_ih, eff_msg);
-            let +nset = db_load_branch_names_map(db, branch).insert(name, 1);
-            let _ix = index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, empty_u64_map());
-            let _rx = reindex_mentions_loop(2, db, branch, empty_strs().push(name), 0, nset, 0);
-            let _rm = if eff_msg != "" { Sqlite.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, eff_msg) } else { "OK" };
-            let +det = if eff_msg == "" { name } else { f"${name} | ${eff_msg}" };
-            let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
-            if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
-                "error: DbWriteFailed"
-            } else if cs.dropped > 0 {
-                f"stored: ${branch}/${name}\nwarn(A2): dropped ${cs.dropped.to_str()} comment(s); pass rationale via --msg"
+            let +rest = s.slice(ct.wrap_add(6), s.len()).trim();
+            let +rest2 = if rest.starts_with("IF NOT EXISTS ") { rest.slice(14, rest.len()).trim() } else { rest };
+            let +lp = Core.Str.find_sub_loop(rest2.len().wrap_add(1), rest2, "(", 0);
+            let +rp = Core.Str.find_sub_loop(rest2.len().sat_sub(lp).wrap_add(1), rest2, ")", lp);
+            let +tbl = rest2.slice(0, lp).trim();
+            if old_sch.contains(tbl) == false {
+                Db.schema_diff_loop(rem.sat_sub(1), old_sch, new_stmts, idx.wrap_add(1), acc.push(s).push(";\n"))
             } else {
-                f"stored: ${branch}/${name}"
+                let +inner = rest2.slice(lp.wrap_add(1), rp);
+                let +ncols_csv = Core.Ast.sql_parse_cols_loop(inner.split(",").len().wrap_add(1), inner.split(","), 0, "");
+                let +alts = Db.diff_cols_loop(ncols_csv.split(",").len().wrap_add(1), tbl, old_sch.get_str(tbl), ncols_csv.split(","), 0, StrBuf::new());
+                Db.schema_diff_loop(rem.sat_sub(1), old_sch, new_stmts, idx.wrap_add(1), acc.push(alts))
             }
         }
     }
 }
-fn db_patch_core(+db: String, +branch: String, +name: String, +old_s: String, +new_s: String, +msg: String, allow_multi: Bool) -> String needs { Sqlite } {
-    if branch == "main" {
-        "error: ProtectedBranch"
-    } else if old_s == "" {
-        "error: PatchTargetEmpty"
-    } else {
-        let +cur = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
-        if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
-            f"error: DefNotFound (${name})"
-        } else {
-            let +cnt = count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0);
-            if cnt == 0 {
-                f"error: PatchTargetNotFound (${name})"
-            } else if cnt > 1 && allow_multi == false {
-                f"error: PatchTargetAmbiguous (${cnt.to_str()} matches in ${name} | pass --all or add context)"
-            } else {
-                let +next_src = cur.replace(old_s, new_s);
-                let +res = db_tee_src_core(db, branch, name, next_src, msg);
-                if res.starts_with("stored: ") {
-                    "patched: ".concat(res.slice(8, res.len()))
-                } else {
-                    res
-                }
-            }
-        }
-    }
+
+fn Db.schema_diff_ddl(+old_ddl: String, +new_ddl: String) -> String {
+    let +ost = old_ddl.split(";");
+    let +old_sch = Core.Ast.sql_parse_schema_loop(ost.len().wrap_add(1), ost, 0, Map::new());
+    let +nst = new_ddl.split(";");
+    Db.schema_diff_loop(nst.len().wrap_add(1), old_sch, nst, 0, StrBuf::new())
 }
-fn db_grep_defs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        buf.finish()
-    } else {
-        let +dn = names.get_str(idx);
-        let +nb = if dn == "" || dn == "OK" {
-            buf
-        } else {
-            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
-            if src == "" || src == "OK" || src.starts_with("ERROR") {
-                buf
-            } else {
-                let +ls = src.split("\n");
-                let +hits = grep_lines_loop(ls.len().wrap_add(1), dn, ls, 0, pat, StrBuf::new());
-                buf.push(hits)
-            }
-        };
-        db_grep_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, nb)
-    }
+
+law Db.unfiltered_delete_rejected(has_t: Bool, lim: U64) -> {
+    Db.query_is_safe(has_t, true, false, lim, 100) == false
 }
-fn db_grep_core(+db: String, +branch: String, +pat: String) -> String needs { Sqlite } {
-    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 ORDER BY ord, name", branch, pat, "");
-    if rows.starts_with("ERROR") {
-        "error: DbReadFailed"
-    } else if rows == "OK" || rows == "" {
-        ""
-    } else {
-        let +names = rows.split("\n");
-        db_grep_defs_loop(names.len().wrap_add(1), db, branch, names, 0, pat, StrBuf::new())
-    }
+
+law Db.missing_tenant_rejected(is_del: Bool, has_f: Bool, lim: U64) -> {
+    Db.query_is_safe(false, is_del, has_f, lim, 100) == false
 }
-fn db_grep(+db: String, +branch: String, +pat: String) -> U64 needs { Sqlite, Io } {
-    let +out = db_grep_core(db, branch, pat);
-    if out.starts_with("error:") {
-        let _e = Io.println(out);
-        3
-    } else if out == "" {
-        0
-    } else {
-        let _p = Io.println(out);
-        0
-    }
-}
-fn db_patch(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool) -> U64 needs { Sqlite, Io } {
-    let +res = if old_arg == "-" {
-        let +raw = read_stdin_all();
-        let +sep = "\n===NEW\n";
-        let +sp = find_sub_loop(raw.len().wrap_add(1), raw, sep, 0);
-        if sp >= raw.len() {
-            "error: InvalidPatchFormat (expected <<<OLD\\n...\\n===NEW\\n...\\n>>>END)"
-        } else {
-            let +p0 = if raw.starts_with("<<<OLD\n") { 7 } else { 0 };
-            let +old_s = raw.slice(p0, sp);
-            let +after = sp.wrap_add(sep.len());
-            let +ep = find_sub_loop(raw.len().sat_sub(after).wrap_add(1), raw, "\n>>>END", after);
-            let +end_i = if ep < raw.len() { ep } else { raw.len() };
-            let +new_s = raw.slice(after, end_i);
-            db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi)
-        }
-    } else {
-        db_patch_core(db, branch, name, old_arg, new_arg, msg, allow_multi)
-    };
-    let _p = Io.println(res);
-    if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
-}
-fn db_init(+db: String) -> U64 needs { Sqlite, Io } {
-    let _wal = Sqlite.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
-    let +r1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r1b = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", "");
-    let +r1c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
-    let +r3 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
-    let +r4 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
-    let +r4b = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
-    let +r4c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-    let +r4d = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-    let +r4e = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let +r5 = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r1c.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r4b.starts_with("ERROR") || r4c.starts_with("ERROR") || r4d.starts_with("ERROR") || r4e.starts_with("ERROR") || r5.starts_with("ERROR") {
-        let _e = Io.println("error: DbInitFailed");
-        3
-    } else {
-        let _p = Io.println("initialized: ".concat(db));
-        0
-    }
-}
-fn db_tee_batch(+db: String, +branch: String, +file_path: String, +msg: String) -> U64 needs { Fs, Sqlite, Io } {
-    db_tee_batch_opt(db, branch, file_path, msg, true)
-}
-fn db_tee(+db: String, +branch: String, +name: String, +file_path: String, +msg: String, run_check: Bool) -> U64 needs { Fs, Sqlite, Io } {
-    let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
-    let +res = db_tee_src_core(db, branch, name, src, msg);
-    let _p = Io.println(res);
-    let _pc = if run_check && res.starts_with("stored:") { db_fast_precheck(db, branch, f",${name},") } else { 0 };
-    if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
-}
-fn db_mv(+db: String, +branch: String, +old_name: String, +new_name: String) -> U64 needs { Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +osrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, old_name, "");
-        let +nsrc = if osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false {
-            rewrite_ident_in_src(osrc, old_name, new_name)
-        } else {
-            osrc
-        };
-        let +callers = Sqlite.exec(db, "SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2", branch, old_name, "");
-        let +r = Sqlite.exec(db, "UPDATE defs SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
-        let _rs = if nsrc != "" && nsrc != "OK" && nsrc.starts_with("ERROR") == false {
-            Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", nsrc, branch, new_name)
-        } else {
-            "OK"
-        };
-        let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false {
-            db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
-        } else {
-            0
-        };
-        let _d1 = Sqlite.exec(db, "UPDATE def_deps SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
-        let _d2 = Sqlite.exec(db, "UPDATE def_deps SET dep_name = ?1 WHERE branch = ?2 AND dep_name = ?3", new_name, branch, old_name);
-        let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'mv', ?2)", branch, f"${old_name}->${new_name}", "");
-        if r.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
-            3
-        } else {
-            let _p = Io.println(f"renamed: ${old_name} -> ${new_name}");
-            0
-        }
-    }
-}
-fn db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +r = Sqlite.exec(db, "DELETE FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
-        let _d = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2)", branch, name, "");
-        let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rm', ?2)", branch, name, "");
-        if r.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
-            3
-        } else {
-            let _p = Io.println("removed: ".concat(name));
-            0
-        }
-    }
-}
-fn db_branch_create(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
-    if b == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else if Sqlite.exec(db, "SELECT 1 FROM branches WHERE name = ?1 LIMIT 1", b, "", "") == "1" {
-        let _e = Io.println(f"error: BranchAlreadyExists (${b}) | hint: use 'dirt switch ${b}' or 'dirt branch rm ${b}'");
-        7
-    } else {
-        let +tx = "TX:CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); INSERT INTO branches(name) VALUES (?1); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = 'main';";
-        let +r = Sqlite.exec(db, tx, b, "", "");
-        if r.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
-            3
-        } else {
-            let _hd = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
-            let _p = Io.println(f"branch_created: ${b} (now current)");
-            0
-        }
-    }
-}
-fn db_deps(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", branch, name, "");
-    print_sql_rows(rows)
-}
-fn db_callers(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", branch, name, "");
-    print_sql_rows(rows)
-}
-fn db_load_branch_src(+db: String, +branch: String) -> String needs { Sqlite } {
-    Sqlite.exec(db, "SELECT src || char(10) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
-}
-fn db_sql(+db: String, +query: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Sqlite.exec(db, "RO:".concat(query), "", "", "");
-    if rows.starts_with("ERROR") {
-        let _e = Io.println("error: ReadOnlySql");
-        7
-    } else {
-        let _p = Io.println(rows);
-        0
-    }
-}
-fn db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
-        let +cr = compile_dirt_source(if selfhost { blank_host_tests(src) } else { src });
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
-            5
-        } else {
-            let +vrc = verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-            if vrc != 0 {
-                vrc
-            } else {
-                let _p = Io.println("check: ok");
-                0
-            }
-        }
-    }
-}
-fn db_export_why(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Sqlite } {
-    let +wrows = Sqlite.exec(db, "SELECT def_name || ': ' || msg FROM rationale WHERE branch = ?1 ORDER BY def_name", branch, "", "");
-    if wrows != "" && wrows != "OK" && wrows.starts_with("ERROR") == false {
-        let _w = Fs.write_file(out_path.concat(".why"), wrows.concat("\n"));
-        0
-    } else {
-        0
-    }
-}
-fn db_export(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
-    let +src = db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if Fs.write_file(out_path, src.concat("\n")) {
-        let _wy = db_export_why(db, branch, out_path);
-        let _p = Io.println(f"exported: ${branch} -> ${out_path}");
-        0
-    } else {
-        let _e = Io.println("error: IoFailed");
-        3
-    }
-}
-fn db_remote_set(+db: String, +export_path: String, +git_remote: String, +git_branch: String) -> U64 needs { Sqlite, Io } {
-    let _c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
-    let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, ?2, ?3)", export_path, git_remote, git_branch);
-    if r.starts_with("ERROR") {
-        let _e = Io.println("error: DbWriteFailed");
-        3
-    } else {
-        let _p = Io.println(f"remote_set: main -> ${export_path} (${git_remote}/${git_branch})");
-        0
-    }
-}
-fn db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +exp_path = resolve_rel_to_db(db, Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
-    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
-        0
-    } else {
-        let +grem = Sqlite.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
-        let +gbr = Sqlite.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
-        let +src = db_load_branch_src(db, "main");
-        let +is_dir_mirror = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
-        if src.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else if is_dir_mirror == false && mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else if is_dir_mirror && db_export_dir(db, "main", exp_path) != 0 {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else {
-            let _wy = if is_dir_mirror { 0 } else { db_export_why(db, "main", exp_path) };
-            let _pr = if seed_is_stale(db) { cmd_promote(db) } else { 0 };
-            let +why_p = if is_dir_mirror == false && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
-            let +seed_p = "";
-            let +rc = git_mirror_batch(exp_path, why_p, seed_p, commit_msg, grem, gbr);
-            if rc == 0 {
-                let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
-                let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
-                0
-            } else {
-                let _e = Io.println("error: GitPushFailed");
-                8
-            }
-        }
-    }
-}
-fn db_config(+db: String, +key: String, +val: String) -> U64 needs { Sqlite, Io } {
-    let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    if val == "" {
-        print_sql_rows(Sqlite.exec(db, "SELECT key, value FROM meta WHERE key = ?1", key, "", ""))
-    } else {
-        let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)", key, val, "");
-        if r.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
-            3
-        } else {
-            let _p = Io.println(f"config: ${key} = ${val}");
-            0
-        }
-    }
-}
-fn db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let +ht_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", st, "", "");
-    let +ht_rc = if ht_cnt != "0" && ht_cnt != "" && ht_cnt != "OK" && ht_cnt.starts_with("ERROR") == false {
-        db_test_cached(db, st)
-    } else {
-        0
-    };
-    if ht_rc != 0 {
-        let _e = Io.println("error: HostTestFailed");
-        ht_rc
-    } else {
-        let +cov_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
-        let +uncov = if cov_pol == "off" {
-            "OK"
-        } else {
-            Sqlite.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
-        };
-        let +brc = if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false { 0 } else { db_check_budgets(db, st, false) };
-        if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false {
-            let _e = Io.println("error: UncoveredDef (".concat(uncov.replace("\n", ", ")).concat(") | hint: cover every changed fn with a law or host_test (or dirt config <db> coverage_policy off)"));
-            6
-        } else if brc != 0 {
-            let _e = Io.println("error: BudgetExceeded");
-            brc
-        } else if db_check_visibility(db, st) != 0 {
-            7
-        } else {
-            let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
-            if mut_pol == "off" {
-                0
-            } else {
-                let +lcov_fns = Sqlite.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.hash != COALESCE(m.hash, '') ORDER BY s.name", st, "", "");
-                if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {
-                    0
-                } else {
-                    let +src = db_load_branch_src(db, st);
-                    let +ts = lex_source(src);
-                    check_merge_mutants_loop(lcov_fns.len().wrap_add(1), db, st, src, ts, lcov_fns, 0)
-                }
-            }
-        }
-    }
-}
-fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +cgate = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'contract_gate'", "", "", "") == "on";
-    let _pt0 = pr_ensure_tables(db);
-    let +src_h = if cgate && src_branch != "main" { content_hash(db_load_branch_src(db, src_branch)) } else { "" };
-    let +appr = Sqlite.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
-    let +gate_block = cgate && src_branch != "main" && (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && branch_has_contract_shift(db, src_branch);
-    if gate_block {
-        let _pt = pr_ensure_tables(db);
-        let _ip = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', 'auto-pr: boundary/capability shift')", src_branch, "", "");
-        let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", src_branch, "", "");
-        let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; contract shift requires `dirt pr approve ${pid}`)");
-        let _cd = db_diff_contracts(db, src_branch, "main");
-        7
-    } else {
-    let +conflict_sql = "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash UNION SELECT b.name FROM base_defs b JOIN defs s ON s.branch = ?1 AND s.name = b.name LEFT JOIN defs m ON m.branch = 'main' AND m.name = b.name WHERE b.branch = ?1 AND m.name IS NULL AND s.hash != b.hash) ORDER BY name";
-    let +conflicts = Sqlite.exec(db, conflict_sql, src_branch, "", "");
-    if conflicts.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if conflicts != "OK" && conflicts != "" {
-        let _e = Io.println(f"error: MergeConflict (${conflicts}) | hint: both main and ${src_branch} modified the same definition | run `dirt rebase` (and `dirt reset <def>` for conflicts)");
-        9
-    } else {
-        let +main_h0 = content_hash(db_load_branch_src(db, "main"));
-        let +st = "_m_".concat(src_branch);
-        let +stage_tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM defs WHERE branch = ?1 AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT ?1, d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, '');";
-        let +sr = Sqlite.exec(db, stage_tx, st, src_branch, "");
-        if sr.starts_with("ERROR") {
-            let _e = Io.println("error: DbMergeFailed");
-            3
-        } else {
-            let +crc = db_check(db, st);
-            let +grc = if crc == 0 { db_merge_gates(db, st) } else { crc };
-            if grc != 0 {
-                let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
-                let _e = Io.println("error: UnverifiedMerge");
-                grc
-            } else if content_hash(db_load_branch_src(db, "main")) != main_h0 {
-                let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
-                let _e = Io.println("error: ConcurrentMergeConflict (main changed during merge verification; retry dirt merge)");
-                9
-            } else {
-                let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;";
-                let _rt0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-                let _sn0 = if src_branch != "main" { db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
-                let +pr = Sqlite.exec(db, prom_tx, st, src_branch, "");
-                if pr.starts_with("ERROR") {
-                    let _e = Io.println("error: DbMergeFailed");
-                    3
-                } else {
-                    let _p = Io.println(f"merged: ${src_branch} -> main");
-                    let _dr = if keep || src_branch == "main" { 0 } else { db_drop_branch_quiet(db, src_branch) };
-                    let _pr = if seed_is_stale(db) { cmd_promote(db) } else { 0 };
-                    if do_push {
-                        db_push_mirror(db, f"dirt: merge ${src_branch} -> main")
-                    } else {
-                        db_write_mirror_local(db)
-                    }
-                }
-            }
-        }
-    }
-    }
-}
+

@@ -1,0 +1,274 @@
+host_test Test.SelfTooling.selftest_cli_guide() {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { SelftestArgs } { provide { RealEnv } {
+                    provide { RealIo } {
+                        Core.Runner.run_compiler() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+host_test Test.SelfTooling.selftest_cli_arg_defaults() {
+    let +ins = Cli.Main.cli_insert(Core.Str.empty_strs().push("dirt").push("ls"), 2, "x.db");
+    let +ins2 = Cli.Main.cli_insert(Core.Str.empty_strs().push("a").push("b").push("c"), 1, "z");
+    if ins.len() == 3 && ins.get_str(2) == "x.db" && ins2.get_str(1) == "z" && ins2.get_str(3) == "c" && Cli.Main.cli_looks_like_db("/tmp/a.dirt.db") && Cli.Main.cli_looks_like_db("emit_expr") == false && Cli.Main.cli_cmd_class("patch") == 2 && Cli.Main.cli_cmd_class("branch") == 3 && Cli.Main.cli_has_flag(Core.Str.empty_strs().push("--keep"), "--keep") && Cli.Main.cli_looks_like_db("dirt.db") { 0 } else { 1 }
+}
+
+host_test Test.SelfTooling.selftest_smt_wrap_mul_and_diag() {
+    let +ok = Emit.Build.compile_dirt_source("law mul_comm(x: U8, y: U8) -> { x.wrap_mul(y) == y.wrap_mul(x) }\nfn main() -> U64 { 0 }\n");
+    let +bad = Emit.Build.compile_dirt_source("law uses_str(x: U64) -> { x.to_str().len() > 0 }\nfn main() -> U64 { 0 }\n");
+    let +s = Emit.Build.compile_dirt_source("fn main() -> String { \"hi\".to_str() }\n");
+    if ok.err == "" && ok.law_smts.len() == 1 && bad.err.contains("SmtUnsupported") && bad.err.contains("uses_str") && s.err == "" && s.c_code.contains("dirt_u64_to_str((uint64_t)(\"hi\"))") == false { 0 } else { 1 }
+}
+
+host_test Test.SelfTooling.selftest_diff_test_c99_vs_z3() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { Core.Runner.run_diff_test(24, 7) } } } }
+}
+
+host_test Test.SelfTooling.selftest_mutual_recursion_measures() {
+    let +ok = Emit.Build.compile_dirt_source("fn ev(n: U64) -> Bool { if n == 0 { true } else { od(n.sat_sub(1)) } }\nfn od(n: U64) -> Bool { if n == 0 { false } else { ev(n.sat_sub(1)) } }\nfn main() -> U64 { if ev(10) { 42 } else { 1 } }\n");
+    let +eq_ok = Emit.Build.compile_dirt_source("fn a(f: U64, x: U64) -> U64 { if f == 0 { x } else { b(f, x) } }\nfn b(f: U64, x: U64) -> U64 { a(f.sat_sub(1), x.wrap_add(1)) }\nfn main() -> U64 { a(3, 0) }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { q(n.wrap_add(1)) }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +noguard = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { q(n.sat_sub(1)) }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +eqloop = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { if n == 0 { 0 } else { q(n) } }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +r = ok.err == "" && eq_ok.err == "" && bad.err.contains("MutualRecursionUnproven") && noguard.err.contains("base case") && eqloop.err.contains("never decreases");
+    if r { 0 } else { let _p = provide { RealIo } { Io.println(f"ok=${ok.err} | eq_ok=${eq_ok.err} | bad=${bad.err} | noguard=${noguard.err} | eqloop=${eqloop.err}") }; 1 }
+}
+
+host_test Test.SelfTooling.selftest_low_entropy_outputs() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_low_ent.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "f1", "fn f1(x: U64) -> U64 { x }", "init");
+        let +r2 = Db.Store.db_patch_core(db, "dev", "f1", "{ x }", "{ x.wrap_add(1) }", "inc", false);
+        assert_eq(r1, "stored: dev/f1", "tee output has no hash")
+            .wrap_add(assert_eq(r2, "patched: dev/f1", "patch output has no hash"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_comment_strip_and_hints() {
+    let +cs = Cli.Main.strip_comments("// lift me\nfn f(x: U64) -> String { /* inline */ \"http://keep.me\" }\n");
+    let +bad_ref = Emit.Build.compile_dirt_source("fn f(x: &mut U64) -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+    let +bad_lt = Emit.Build.compile_dirt_source("fn f<'a>(x: U64) -> U64 { x }\nfn main() -> U64 { 0 }\n");
+    let +bad_imp = Emit.Build.compile_dirt_source("fn f() -> U64 { import }\nfn main() -> U64 { 0 }\n");
+    assert_eq(cs.dropped, 2, "dropped 2 comments")
+        .wrap_add(assert_eq(cs.lifted_msg, "lift me", "lifted leading comment"))
+        .wrap_add(assert(cs.src.contains("http://keep.me"), "preserved // inside string literal"))
+        .wrap_add(assert(cs.src.contains("lift me") == false, "stripped // comment"))
+        .wrap_add(assert(bad_ref.err.contains("Perceus value semantics"), "&mut hint"))
+        .wrap_add(assert(bad_lt.err.contains("lifetimes ('a)"), "lifetime hint"))
+        .wrap_add(assert(bad_imp.err.contains("no import/export"), "import hint"))
+}
+
+host_test Test.SelfTooling.selftest_surgical_put_and_fill() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_put_fill.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_put_core(db, "dev", "double_x", "// doubles x\nfn double_x(x: U64) -> U64 { ?body }", "");
+        let +r2 = Db.Store.db_fill_core(db, "dev", "double_x", "body", "x.wrap_mul(2)", "implement double");
+        let +r3 = Db.Store.db_fill_core(db, "dev", "double_x", "missing", "0", "");
+        assert(r1.starts_with("stored: dev/double_x"), "put stored")
+            .wrap_add(assert(r1.contains("warn(A2): dropped 1 comment"), "put stripped comment with warn"))
+            .wrap_add(assert(r1.contains("HoleGoal"), "put reports hole goal"))
+            .wrap_add(assert(r2.contains("verify: ok"), "fill verifies ok"))
+            .wrap_add(assert(r2.contains("x.wrap_mul(2)"), "fill echoes canonical src"))
+            .wrap_add(assert(r3.contains("HoleNotFound"), "missing hole fails cleanly"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_direct_elf_and_wasm_no_clang() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +r1 = Emit.Build.build_direct_elf("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.elf");
+        let +e1 = Process.run_bin_out("/tmp/dt_direct_42.elf", "", "", "", "", "");
+        let +r2 = Emit.Build.build_direct_elf("fn main() -> String { \"hello_elf\" }\n", "/tmp/dt_direct_str.elf");
+        let +e2 = Process.run_bin_out("/tmp/dt_direct_str.elf", "", "", "", "", "");
+        let +r3 = Emit.Build.build_direct_wasm("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.wasm");
+        let +wh = Emit.Build.emit_wasm32_hex(42);
+        assert_eq(r1, 0, "direct elf u64 builds with zero clang")
+            .wrap_add(assert_eq(e1.trim(), "42", "direct elf exits with 42"))
+            .wrap_add(assert_eq(r2, 0, "direct elf string builds with zero clang"))
+            .wrap_add(assert(e2.contains("hello_elf"), f"direct elf prints hello_elf: ${e2}"))
+            .wrap_add(assert_eq(r3, 0, "direct wasm32 builds with zero clang"))
+            .wrap_add(assert(wh.starts_with("0061736d01000000"), "valid wasm32 magic+version"))
+    } } }
+}
+
+host_test Test.SelfTooling.selftest_dirt_shovel_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_shovel.db";
+        let +app_db = "/tmp/dt_shovel_app.db";
+        let +sch = "/tmp/dt_shovel_schema.sql";
+        let _rm = Process.run_bin_out("rm", "-f", db, app_db, sch, "");
+        let _i = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "dev", "Api.health", "fn Api.health() -> String needs { Http } { \"ok\" }", "route");
+        let _ws = Fs.write_file(sch, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\n");
+        let +r_help = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("--help"));
+        let +r_rt = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
+        let +r_dry = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch).push("--dry-run"));
+        let +r_mig = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch));
+        let +tbl_chk = Sqlite.exec(app_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='items'", "", "", "");
+        let +r_wrk = Cli.Main.shovel_work_once(app_db);
+        assert_eq(r_help, 0, "shovel --help")
+            .wrap_add(assert_eq(r_rt, 0, "shovel routes"))
+            .wrap_add(assert_eq(r_dry, 0, "shovel migrate --dry-run"))
+            .wrap_add(assert_eq(r_mig, 0, "shovel migrate"))
+            .wrap_add(assert_eq(tbl_chk, "items", "items table created by shovel migrate"))
+            .wrap_add(assert_eq(r_wrk, 0, "shovel work"))
+    } } } } }
+}
+
+host_test Test.SelfTooling.selftest_config_transitions() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +k_rel = Emit.Build.config_key(Emit.Build.config_of_name("release"));
+        let +k_asan = Emit.Build.config_key(Emit.Build.config_of_name("asan"));
+        let +k_wasm = Emit.Build.config_key(Emit.Build.config_of_name("wasm32"));
+        let +k_boot = Emit.Build.config_key(Emit.Build.config_of_name("bootstrap"));
+        let +db = "/tmp/dt_cfg_test.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_cfg_asan.bin", "", "");
+        let _i = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> U64 { 0 }", "init");
+        let +rc_a = Db.Query.db_build_config(db, "dev", "/tmp/dt_cfg_asan.bin", "asan");
+        let +run_a = if rc_a == 0 { Process.run_bin_out("/tmp/dt_cfg_asan.bin", "", "", "", "", "") } else { "1\n" };
+        assert(k_rel != k_asan && k_asan != k_wasm && k_wasm != k_boot, "distinct config keys")
+            .wrap_add(assert_eq(rc_a, 0, "asan config transition builds"))
+            .wrap_add(assert(run_a.starts_with("0\n"), f"asan binary runs with 0 errors: ${run_a}"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_astra_a_soundness() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_refl = Emit.Build.compile_dirt_source("law bad_r(x: Bool, _s: String) -> { x && false == x && false }\nproof bad_r(x: Bool, _s: String) { == }\nfn main() -> U64 { 0 }\n");
+        let +bad_partial = Emit.Build.compile_dirt_source("law partial(x: U64) -> { x == x; false }\nfn main() -> U64 { 0 }\n");
+        let +bad_nonbool = Emit.Build.compile_dirt_source("law nonbool(x: U64) -> { x.wrap_add(1) }\nfn main() -> U64 { 0 }\n");
+        let +bad_spin = Emit.Build.compile_dirt_source("fn spin(n: U64) -> U64 { if n == 0 { 0 } else { spin(n.sat_sub(1).wrap_add(1)) } }\nfn main() -> U64 { spin(1) }\n");
+        let +bad_const_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nconst BAD: Port = 0;\nfn main() -> U64 { 0 }\n");
+        let +bad_tail_arity = Emit.Build.compile_dirt_source("fn r(n: U64, b: U64) -> U64 { if n == 0 { b } else { r(n.sat_sub(1)) } }\nfn main() -> U64 { r(1, 0) }\n");
+        let +bad_eff_law = Emit.Build.compile_dirt_source("effect Clock { fn now() -> U64; }\nfn read(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw eq_read(x: U64) -> { read(x) == read(x) }\nfn main() -> U64 { 0 }\n");
+        let +sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
+        let +cr_sat = Emit.Build.compile_dirt_source(sat_i64_src);
+        let +ok_sat = cr_sat.err == "" && Fs.write_file("/tmp/dt_sat_i64.c", cr_sat.c_code) && Process.compile_c_fast("/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin") == 0;
+        let +out_sat = if ok_sat { Process.run_bin_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
+        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
+        assert(bad_refl.err != "", "false reflexive {==} with && rejected")
+            .wrap_add(assert(bad_partial.err != "", "partial law { x == x; false } rejected"))
+            .wrap_add(assert(bad_nonbool.err.contains("TypeMismatch"), "non-Bool law rejected"))
+            .wrap_add(assert(bad_spin.err != "", "spin(n.sat_sub(1).wrap_add(1)) rejected"))
+            .wrap_add(assert(bad_const_ref.err.contains("TypeMismatch"), "const BAD: Port = 0 rejected"))
+            .wrap_add(assert(bad_tail_arity.err.contains("ArityMismatch"), "tail call missing arg rejected"))
+            .wrap_add(assert(bad_eff_law.err.contains("MissingCapability"), "unprovided effectful fn in law rejected"))
+            .wrap_add(assert(out_sat.contains("OK_NEG1"), f"I64(0).sat_sub(1) == -1 in C99: ${out_sat}"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_astra_b_vcs_safety() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_astra_b.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        let _i = Db.Store.db_init(db);
+        let +b1 = Db.Vcs.db_branch_create(db, "feat");
+        let _t1 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 1 }", "init");
+        let +b_dup = Db.Vcs.db_branch_create(db, "feat");
+        let +still = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = 'feat' AND name = 'keep_me'", "", "", "");
+        let _m1 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 2 }\n", "v1");
+        let +h1 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let _m2 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 99 }\n", "v2");
+        let +h2 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let _mv_a = Db.Store.db_tee_src_core(db, "feat", "callee", "fn callee() -> U64 { 1 }", "init");
+        let _mv_b = Db.Store.db_tee_src_core(db, "feat", "caller", "fn caller() -> U64 { callee() }", "init");
+        let +ch1 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let _mv = Db.Vcs.db_mv(db, "feat", "callee", "callee2");
+        let +ch2 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let _tp = Db.Ops.db_toolchain_pin(db);
+        let +tc_ok = Db.Ops.db_toolchain_check(db, true);
+        let _p1 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg1.bag");
+        let _t2 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 2 }", "bump");
+        let _p2 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg2.bag");
+        let +v_latest = Sqlite.exec(db, "SELECT version FROM packages WHERE pkg_name = '@acme/ver' ORDER BY rowid DESC LIMIT 1", "", "", "");
+        let _rm_rem = Db.Vcs.db_remote_set(db, "main", "origin", "/tmp/dt_b_mir.dirt");
+        let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', 'abc123')", "", "", "");
+        let +mg_miss = Db.Query.db_check_mirror_guard(db, true);
+        let _cl = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        assert(b1 == 0, "first branch create ok")
+            .wrap_add(assert(b_dup == 7, "duplicate branch create rejected"))
+            .wrap_add(assert_eq(still, "keep_me", "existing branch defs preserved"))
+            .wrap_add(assert(h1 != h2, "multi-def module hash changes on second decl edit"))
+            .wrap_add(assert(ch1 != ch2, "db_mv updates caller hash"))
+            .wrap_add(assert(tc_ok == 0, "toolchain pin and check agree"))
+            .wrap_add(assert_eq(v_latest, "0.1.1", "published version persisted and bumped"))
+            .wrap_add(assert(mg_miss == 7, "missing mirror file flagged as drift in strict mode"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +tdb = "/tmp/dirt_selftest_tooling_bench_fuzz.db";
+        let _rm = Process.run_bin_out("rm", "-f", tdb, "", "", "");
+        let +init_rc = Db.Store.db_init(tdb);
+        let _s1 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'double_u64', 'fn', 'h1', 1, 'fn double_u64(x: U64) -> U64 {\n    x.wrap_add(x)\n}')", "", "", "");
+        let _s2 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'law_double_ok', 'law', 'h2', 2, 'law law_double_ok(x: U64) -> Bool { double_u64(x) == x.wrap_add(x) }')", "", "", "");
+        let _s3 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'law_double_bad', 'law', 'h3', 3, 'law law_double_bad(x: U64) -> Bool { x < 5 }')", "", "", "");
+        let _s4 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) VALUES ('main', 'law_double_ok', 'double_u64')", "", "", "");
+        let _s5 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES ('main', 'double_u64', 'doubles a u64')", "", "", "");
+        let _s6 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('main', 'law_double_ok', 'h2', 'proved(z3)')", "", "", "");
+
+        let +bench_rc = Db.Query.db_bench(tdb, "main", "double_u64", "20");
+        let +bh_cnt = Sqlite.exec(tdb, "SELECT count(*) FROM bench_history WHERE branch = 'main' AND fn_name = 'double_u64' AND iters = 20", "", "", "").trim();
+        let +fuzz_fn_rc = Db.Query.db_fuzz(tdb, "main", "double_u64", "25", "42");
+        let +fuzz_ok_rc = Db.Query.db_fuzz(tdb, "main", "law_double_ok", "25", "42");
+        let +fuzz_bad_rc = Db.Query.db_fuzz(tdb, "main", "law_double_bad", "25", "42");
+
+        let +rt_ok = Core.Util.resolve_build_target("x86_64-linux-gnu") == "native"
+            && Core.Util.resolve_build_target("aarch64-linux-gnu") == "native"
+            && Core.Util.resolve_build_target("wasm32-wasi") == "wasm"
+            && Core.Util.resolve_build_target("riscv64-unknown") == "unsupported"
+            && Db.Query.db_build_target(tdb, "main", "/tmp/dirt_tgt_bad.bin", "riscv64-unknown") == 2;
+
+        let +hover_req = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"symbol\":\"double_u64\",\"branch\":\"main\"}";
+        let +hover_resp = Cli.Tools.lsp_format_response(tdb, hover_req);
+        let +hover_ok = hover_resp.contains("fn double_u64") && hover_resp.contains("doubles a u64") && hover_resp.contains("law_double_ok:proved(z3)");
+
+        let +def_req = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\",\"symbol\":\"double_u64\",\"branch\":\"main\"}";
+        let +def_resp = Cli.Tools.lsp_format_response(tdb, def_req);
+        let +def_ok = def_resp.contains("dirt://main/double_u64") && def_resp.contains("\"range\":") && def_resp.contains("\"kind\":\"fn\"");
+
+        let +cr = Emit.Build.compile_dirt_source("fn double_u64(x: U64) -> U64 { x.wrap_add(x) }\nfn main() -> U64 { double_u64(5) }\n");
+        let +dbg_ok = cr.err == "" && cr.c_code.contains("#line 1 \"double_u64\"") && cr.c_code.contains("dirt_install_crash_handler()") && cr.c_code.contains("backtrace_symbols_fd");
+
+        let _rm2 = Process.run_bin_out("rm", "-f", tdb, "", "", "");
+        assert_eq(init_rc, 0, "db_init")
+            .wrap_add(assert_eq(bench_rc, 0, "db_bench"))
+            .wrap_add(assert_eq(bh_cnt, "1", "bench_history row"))
+            .wrap_add(assert_eq(fuzz_fn_rc, 0, "db_fuzz fn"))
+            .wrap_add(assert_eq(fuzz_ok_rc, 0, "db_fuzz ok law"))
+            .wrap_add(assert_eq(fuzz_bad_rc, 1, "db_fuzz bad law"))
+            .wrap_add(assert(rt_ok, "build --target routing"))
+            .wrap_add(assert(hover_ok, "lsp hover"))
+            .wrap_add(assert(def_ok, "lsp definition"))
+            .wrap_add(assert(dbg_ok, "debug #line and crash handler"))
+    } } } }
+}
+
+host_test Test.SelfTooling.selftest_incr_c_split_lld() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +src = "fn greet() -> String { \"hi\" }\nfn inc(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { inc(41) }\n";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +out = "/tmp/dt_incr_split_test";
+        let +rc_split = Emit.Build.compile_c_split(cr.c_code, out, "-O0").wrap_add(Emit.Build.compile_c_split(cr.c_code, out, "-O0"));
+        let +r_run = Process.run_bin_out(out, "", "", "", "", "");
+        let +bk = Core.Util.c_fn_bucket_key("static uint64_t fn_u__inc(uint64_t x) {");
+        let +ext = Core.Util.c_extern_var_decls("size_t a = 0, b = 0;").concat(Core.Util.c_extern_var_decls("bool (*eff__F)(uint64_t, const char*) = NULL;"));
+        assert_eq(cr.err, "", "compile_dirt_source ok")
+            .wrap_add(assert(cr.c_code.contains("#define DIRT_SEC_FNS 1"), "emits section marker"))
+            .wrap_add(assert_eq(rc_split, 0, "compile_c_split builds standalone binary"))
+            .wrap_add(assert(r_run.starts_with("42\n"), "split binary runs and returns 42"))
+            .wrap_add(assert(bk != "", "bucket key non-empty"))
+            .wrap_add(assert(ext.contains("extern size_t a;") && ext.contains("extern size_t b;"), "multi-var extern decl"))
+    } } } }
+}
+

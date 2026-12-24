@@ -1,0 +1,275 @@
+fn Check.Term.cond_zero_guard_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +p0: String,
+    pdepth: U64,
+    has_and: Bool,
+    has_or: Bool,
+    has_eq0: Bool,
+    has_gt0: Bool,
+) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        if has_eq0 && has_and == false {
+            2
+        } else if has_gt0 && has_or == false {
+            1
+        } else {
+            0
+        }
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 4 {
+            Check.Term.cond_zero_guard_loop(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, p0, pdepth.wrap_add(1), has_and, has_or, has_eq0, has_gt0)
+        } else if k == 5 {
+            Check.Term.cond_zero_guard_loop(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, p0, pdepth.sat_sub(1), has_and, has_or, has_eq0, has_gt0)
+        } else if pdepth == 0 {
+            let +na = has_and || k == 22;
+            let +no = has_or || k == 23;
+            let +prev_not = pos > 0 && ts.kinds.get_u64(pos.sat_sub(1)) == 29;
+            let +t0 = ts.texts.get_str(pos);
+            let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
+            let +k2 = ts.kinds.get_u64(pos.wrap_add(2));
+            let +t2 = ts.texts.get_str(pos.wrap_add(2));
+            let +after_dot = ts.kinds.get_u64(pos.wrap_add(3)) == 14;
+            let +eq0_a = prev_not == false && after_dot == false && t0 == p0 && (k1 == 18 || k1 == 20) && k2 == 2 && Core.Str.str_to_u64(t2) == 0;
+            let +eq0_b = prev_not == false && after_dot == false && k == 2 && Core.Str.str_to_u64(t0) == 0 && k1 == 18 && t2 == p0;
+            let +gt0_a = prev_not == false && after_dot == false && t0 == p0 && (k1 == 9 || k1 == 19) && k2 == 2 && Core.Str.str_to_u64(t2) == 0;
+            let +gt0_b = prev_not == false && after_dot == false && t0 == p0 && k1 == 21 && k2 == 2 && Core.Str.str_to_u64(t2) >= 1;
+            let +gt0_c = prev_not == false && after_dot == false && k == 2 && Core.Str.str_to_u64(t0) == 0 && (k1 == 8 || k1 == 19) && t2 == p0;
+            Check.Term.cond_zero_guard_loop(
+                rem.sat_sub(1),
+                ts,
+                pos.wrap_add(1),
+                end_pos,
+                p0,
+                pdepth,
+                na,
+                no,
+                has_eq0 || eq0_a || eq0_b,
+                has_gt0 || gt0_a || gt0_b || gt0_c,
+            )
+        } else {
+            Check.Term.cond_zero_guard_loop(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, p0, pdepth, has_and, has_or, has_eq0, has_gt0)
+        }
+    }
+}
+
+fn Check.Term.cond_proves_zero_guard(+ts: TokStream, pos: U64, end_pos: U64, +p0: String) -> U64 {
+    if p0 == "" {
+        0
+    } else {
+        Check.Term.cond_zero_guard_loop(end_pos.sat_sub(pos).wrap_add(1), ts, pos, end_pos, p0, 0, false, false, false, false)
+    }
+}
+
+fn Check.Term.check_sat_sub_descent(+ts: TokStream, arg_pos: U64, +p0: String, +vtypes: Map<String, String>) -> Bool {
+    if p0 == "" {
+        false
+    } else if Lex.is_unsigned_int_type(vtypes.get_str(p0)) == false {
+        false
+    } else if vtypes.get_str("$nonzero:".concat(p0)) != "1" {
+        false
+    } else {
+        let +t0 = ts.texts.get_str(arg_pos);
+        let +k1 = ts.kinds.get_u64(arg_pos.wrap_add(1));
+        let +t2 = ts.texts.get_str(arg_pos.wrap_add(2));
+        let +k3 = ts.kinds.get_u64(arg_pos.wrap_add(3));
+        let +k4 = ts.kinds.get_u64(arg_pos.wrap_add(4));
+        let +t4 = ts.texts.get_str(arg_pos.wrap_add(4));
+        let +k5 = ts.kinds.get_u64(arg_pos.wrap_add(5));
+        let +k6 = ts.kinds.get_u64(arg_pos.wrap_add(6));
+        let +dec = Core.Str.str_to_u64(t4);
+        let +p_ty = vtypes.get_str(p0);
+        let +in_range = dec >= 1 && (p_ty != "U8" || dec < 256);
+        if t0 == p0 && k1 == 14 && t2 == "sat_sub" && k3 == 4 && k4 == 2 && k5 == 5 && (k6 == 10 || k6 == 5) && in_range {
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn Check.Term.check_structural_descent(+ts: TokStream, arg_pos: U64, +p0: String, +vtypes: Map<String, String>) -> Bool {
+    if Check.Term.check_sat_sub_descent(ts, arg_pos, p0, vtypes) {
+        true
+    } else {
+        let +t0 = ts.texts.get_str(arg_pos);
+        vtypes.contains("$subterm:".concat(t0))
+    }
+}
+
+fn Check.Term.dfs_reaches_target(
+    fuel: U64,
+    +target: String,
+    +csv: String,
+    idx: U64,
+    +cg: Map<String, String>,
+    +vis: Map<String, U64>,
+) -> Bool {
+    if fuel == 0 {
+        true
+    } else if idx >= csv.len() {
+        false
+    } else {
+        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +nb = csv.slice(idx, end);
+        let +next_i = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        if nb == target {
+            true
+        } else if vis.contains(nb) {
+            Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, csv, next_i, cg, vis)
+        } else {
+            let +sub_csv = cg.get_str(nb);
+            if Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, sub_csv, 0, cg, vis.insert(nb, 1)) {
+                true
+            } else {
+                Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, csv, next_i, cg, vis.insert(nb, 1))
+            }
+        }
+    }
+}
+
+fn Check.Term.check_mutual_rec_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +cg: Map<String, String>,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        ""
+    } else if ts.texts.get_str(pos) == "fn" {
+        let +fname = ts.texts.get_str(pos.wrap_add(1));
+        let +callees = cg.get_str(fname);
+        if callees != "" && Check.Term.dfs_reaches_target(256, fname, callees, 0, cg, Core.Util.empty_u64_map()) {
+            Cli.Main.fmt_diag("MutualRecursionForbidden", ts, pos, f"mutual recursion cycle involving '${fname}'", "combine into one structurally recursive function")
+        } else {
+            Check.Term.check_mutual_rec_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg)
+        }
+    } else {
+        Check.Term.check_mutual_rec_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg)
+    }
+}
+
+fn Check.Term.rec_first_arg_class(+ts: TokStream, i: U64, +p0: String) -> String {
+    let +a = i.wrap_add(1);
+    let +ka = ts.kinds.get_u64(a);
+    let +ta = ts.texts.get_str(a);
+    let +ends_eq = ts.kinds.get_u64(a.wrap_add(1)) == 10 || ts.kinds.get_u64(a.wrap_add(1)) == 5;
+    let +is_dec = ka == 1 && ta == p0 && ts.kinds.get_u64(a.wrap_add(1)) == 14 && ts.texts.get_str(a.wrap_add(2)) == "sat_sub" && ts.kinds.get_u64(a.wrap_add(3)) == 4 && ts.kinds.get_u64(a.wrap_add(4)) == 2 && Core.Str.str_to_u64(ts.texts.get_str(a.wrap_add(4))) >= 1 && ts.kinds.get_u64(a.wrap_add(5)) == 5 && (ts.kinds.get_u64(a.wrap_add(6)) == 10 || ts.kinds.get_u64(a.wrap_add(6)) == 5);
+    if p0 != "" && ka == 1 && ta == p0 && ends_eq { "eq" } else if p0 != "" && is_dec { "dec" } else { "bad" }
+}
+
+fn Check.Term.rec_worse(+a: String, +b: String) -> String {
+    if a == "bad" || b == "bad" { "bad" } else if a == "eq" || b == "eq" { "eq" } else { "dec" }
+}
+
+fn Check.Term.rec_scan_body(rem: U64, +ts: TokStream, pos: U64, end: U64, +f: String, +p0: String, +fnset: Map<String, String>, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || pos >= end {
+        acc
+    } else {
+        let +t = ts.texts.get_str(pos);
+        let +is_call = ts.kinds.get_u64(pos) == 1 && t != f && fnset.contains(t) && ts.kinds.get_u64(pos.wrap_add(1)) == 4 && (pos == 0 || ts.kinds.get_u64(pos.sat_sub(1)) != 14);
+        if is_call {
+            let +key = f"${f}>${t}";
+            let +cls = Check.Term.rec_first_arg_class(ts, pos.wrap_add(1), p0);
+            let +prev = if acc.contains(key) { acc.get_str(key) } else { "dec" };
+            Check.Term.rec_scan_body(rem.sat_sub(1), ts, pos.wrap_add(1), end, f, p0, fnset, acc.insert(key, Check.Term.rec_worse(prev, cls)))
+        } else {
+            Check.Term.rec_scan_body(rem.sat_sub(1), ts, pos.wrap_add(1), end, f, p0, fnset, acc)
+        }
+    }
+}
+
+fn Check.Term.rec_collect(rem: U64, +ts: TokStream, pos: U64, +fnset: Map<String, String>, +info: RecInfo) -> RecInfo {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        info
+    } else if ts.texts.get_str(pos) == "trait" {
+        let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, pos.wrap_add(3), 1);
+        Check.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, info)
+    } else if ts.texts.get_str(pos) == "impl" {
+        let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, pos.wrap_add(5), 1);
+        Check.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, info)
+    } else if ts.texts.get_str(pos) == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
+        let +fname = ts.texts.get_str(pos.wrap_add(1));
+        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
+        let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" } };
+        let +nr = if ts.texts.get_str(tr.pos) == "needs" { Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "") } else { ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" } };
+        let +b = nr.pos;
+        let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, b.wrap_add(1), 1);
+        let +p0 = pr.first_param;
+        let +g = p0 != "" && ts.texts.get_str(b.wrap_add(1)) == "if" && ts.texts.get_str(b.wrap_add(2)) == p0 && ts.kinds.get_u64(b.wrap_add(3)) == 18 && ts.texts.get_str(b.wrap_add(4)) == "0";
+        let +edges = Check.Term.rec_scan_body(end.sat_sub(b).wrap_add(1), ts, b, end, fname, p0, fnset, info.edges);
+        Check.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, RecInfo { edges: edges, guards: info.guards.insert(fname, if g { 1 } else { 0 }), p0s: info.p0s.insert(fname, p0) })
+    } else {
+        Check.Term.rec_collect(rem.sat_sub(1), ts, pos.wrap_add(1), fnset, info)
+    }
+}
+
+fn Check.Term.rec_eq_graph_loop(rem: U64, +csv: String, i: U64, +f: String, +info: RecInfo, +acc: String) -> String {
+    if rem == 0 || i >= csv.len() { acc } else {
+        let +e = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, i);
+        let +g = csv.slice(i, e);
+        let +ni = if e < csv.len() { e.wrap_add(1) } else { csv.len() };
+        let +keep = g != f && info.edges.get_str(f"${f}>${g}") == "eq";
+        Check.Term.rec_eq_graph_loop(rem.sat_sub(1), csv, ni, f, info, if keep { if acc == "" { g } else { f"${acc},${g}" } } else { acc })
+    }
+}
+
+fn Check.Term.rec_build_eq_cg(rem: U64, +ts: TokStream, pos: U64, +cg: Map<String, String>, +info: RecInfo, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 { acc } else if ts.texts.get_str(pos) == "fn" {
+        let +f = ts.texts.get_str(pos.wrap_add(1));
+        let +csv = cg.get_str(f);
+        Check.Term.rec_build_eq_cg(rem.sat_sub(1), ts, pos.wrap_add(1), cg, info, acc.insert(f, Check.Term.rec_eq_graph_loop(csv.len().wrap_add(1), csv, 0, f, info, "")))
+    } else {
+        Check.Term.rec_build_eq_cg(rem.sat_sub(1), ts, pos.wrap_add(1), cg, info, acc)
+    }
+}
+
+fn Check.Term.rec_check_edges(rem: U64, +csv: String, i: U64, +f: String, +cg: Map<String, String>, +info: RecInfo) -> String {
+    if rem == 0 || i >= csv.len() { "" } else {
+        let +e = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, i);
+        let +g = csv.slice(i, e);
+        let +ni = if e < csv.len() { e.wrap_add(1) } else { csv.len() };
+        let +on_cycle = g != f && (g == f || Check.Term.dfs_reaches_target(256, f, cg.get_str(g), 0, cg, Core.Util.empty_u64_map()));
+        let +cls = info.edges.get_str(f"${f}>${g}");
+        let +p0 = info.p0s.get_str(f);
+        if on_cycle && cls == "bad" {
+            f"MutualRecursionUnproven: call '${f}' -> '${g}' is on a recursion cycle but does not pass '${p0}' or '${p0}.sat_sub(k)' as its first argument | hint: thread a shared decreasing measure (e.g. fuel) as the first parameter of every function in the cycle"
+        } else if on_cycle && cls == "dec" && info.guards.get_u64(g) != 1 {
+            f"MutualRecursionUnproven: '${g}' is reached with a decremented measure from '${f}' but has no base case | hint: start '${g}' with `if ${info.p0s.get_str(g)} == 0 { ... }`"
+        } else {
+            Check.Term.rec_check_edges(rem.sat_sub(1), csv, ni, f, cg, info)
+        }
+    }
+}
+
+fn Check.Term.rec_check_loop(rem: U64, +ts: TokStream, pos: U64, +cg: Map<String, String>, +eqcg: Map<String, String>, +info: RecInfo) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 { "" } else if ts.texts.get_str(pos) == "fn" {
+        let +f = ts.texts.get_str(pos.wrap_add(1));
+        let +callees = cg.get_str(f);
+        if callees == "" || Check.Term.dfs_reaches_target(256, f, callees, 0, cg, Core.Util.empty_u64_map()) == false {
+            Check.Term.rec_check_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg, eqcg, info)
+        } else {
+            let +e1 = Check.Term.rec_check_edges(callees.len().wrap_add(1), callees, 0, f, cg, info);
+            let +eqc = eqcg.get_str(f);
+            if e1 != "" {
+                Cli.Main.fmt_diag("MutualRecursionUnproven", ts, pos, e1.slice(25, e1.len()), "")
+            } else if eqc != "" && Check.Term.dfs_reaches_target(256, f, eqc, 0, eqcg, Core.Util.empty_u64_map()) {
+                Cli.Main.fmt_diag("MutualRecursionUnproven", ts, pos, f"recursion cycle through '${f}' never decreases its measure", "make at least one call in the cycle pass p0.sat_sub(1)")
+            } else {
+                Check.Term.rec_check_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg, eqcg, info)
+            }
+        }
+    } else {
+        Check.Term.rec_check_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg, eqcg, info)
+    }
+}
+
+fn Check.Term.check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fnset: Map<String, String>) -> String {
+    let +info = Check.Term.rec_collect(ts.kinds.len().wrap_add(2), ts, 0, fnset, RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
+    let +eqcg = Check.Term.rec_build_eq_cg(ts.kinds.len().wrap_add(2), ts, 0, cg, info, Core.Str.empty_str_map());
+    Check.Term.rec_check_loop(ts.kinds.len().wrap_add(2), ts, 0, cg, eqcg, info)
+}
+

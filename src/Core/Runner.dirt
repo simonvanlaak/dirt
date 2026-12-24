@@ -1,0 +1,283 @@
+fn Core.Runner.run_test_src(+src: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if Core.Str.split_has_host_tests(src) { Core.Runner.run_test_src_env(src, "DIRT_HOST_TESTS", "1") } else { Core.Runner.run_test_src_env(src, "", "") }
+}
+
+fn Core.Runner.find_first_law_for_falsify(rem: U64, +ts: TokStream, pos: U64) -> U64 {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        ts.kinds.len().wrap_add(1)
+    } else if ts.texts.get_str(pos) == "law" {
+        pos
+    } else {
+        Core.Runner.find_first_law_for_falsify(rem.sat_sub(1), ts, pos.wrap_add(1))
+    }
+}
+
+fn Core.Runner.run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { Fs, Process, Io } {
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        let _e = Io.println("error: ".concat(ts.err));
+        5
+    } else {
+        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+        let +lp = Core.Runner.find_first_law_for_falsify(ts.kinds.len().wrap_add(1), ts, 0);
+        if lp > ts.kinds.len() {
+            let _p = Io.println("falsifier: no laws to test");
+            0
+        } else {
+            let +lname = ts.texts.get_str(lp.wrap_add(1));
+            let +pname = ts.texts.get_str(lp.wrap_add(3));
+            let +tr = Parse.Syntax.parse_type_ref(ts, lp.wrap_add(5));
+            let +p_brace = if ts.kinds.get_u64(tr.pos.wrap_add(1)) == 15 { tr.pos.wrap_add(3) } else { tr.pos.wrap_add(2) };
+            let +b_end = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
+            let +b0 = ts.offsets.get_u64(p_brace);
+            let +b1 = ts.offsets.get_u64(b_end);
+            let +body_s = src.slice(b0, b1);
+            let +base_src = Core.Str.strip_laws_loop(sr.names.len().wrap_add(1), src, sr, 0, "");
+            let +seed = if seed_s == "" { "42" } else { seed_s };
+            let +harness = if tr.bty == "String" {
+                f"fn _falsify_pred(+${pname}: String) -> Bool { ${body_s} }\nfn _gen_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { let +ch = if t.next_bool() { \"a\" } else { \"b\" }; _gen_str(rem.sat_sub(1), t, acc.concat(ch)) } }\nfn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _falsify_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { s } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +slen = t.next_u8().to_u64().wrap_rem(16); let +cand = _gen_str(slen, t, \"\"); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_str(16, cand)) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(\"\") == false { \"FAIL:\" } else { _run_f(256, t) } }\n"
+            } else if tr.bty == "U8" {
+                f"fn _falsify_pred(${pname}: U8) -> Bool { ${body_s} }\nfn _shrink_u8(rem: U64, v: U8) -> U8 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u8(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u8(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u8(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u8(16, cand).to_u64().to_str()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else if _falsify_pred(255) == false { \"FAIL:\".concat(_shrink_u8(16, 255).to_u64().to_str()) } else { _run_f(256, t) } }\n"
+            } else {
+                f"fn _falsify_pred(${pname}: U64) -> Bool { ${body_s} }\nfn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u64(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else { _run_f(256, t) } }\n"
+            };
+            let +full_src = f"${base_src}\n${harness}";
+            let +cr = Emit.Build.compile_dirt_source(full_src);
+            if cr.err != "" {
+                let _e = Io.println(f"error: FalsifierCompileError (${cr.err})");
+                5
+            } else {
+                let +fbin = "/tmp/dirt_falsify_".concat(Core.Hash.content_hash(full_src));
+                if Fs.write_file(fbin.concat(".c"), cr.c_code) && Process.compile_c_fast(fbin.concat(".c"), fbin) == 0 {
+                    let +res = Process.run_bin_out(fbin, "", "", "", "", "");
+                    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+                    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+                    if body.starts_with("FAIL:") {
+                        let +ce = body.slice(5, body.len().sat_sub(1));
+                        let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${ce})");
+                        6
+                    } else {
+                        let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)");
+                        0
+                    }
+                } else {
+                    let _e = Io.println("error: CompileError");
+                    4
+                }
+            }
+        }
+    }
+}
+
+fn Core.Runner.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Io } {
+    let +n = Args.arg_count();
+    let +raw = Cli.Main.cli_collect_args(n.wrap_add(1), 0, n, Core.Str.empty_strs());
+    Cli.Main.run_cli(Cli.Main.normalize_cli_args(raw))
+}
+
+fn Core.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(src));
+    let +crc = Emit.Build.compile_file(src, out_bin);
+    if crc != 0 {
+        crc
+    } else {
+        let +res = Process.run_bin_env(out_bin, ek, ev, "", "");
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println("test_exit: ".concat(code.to_str()));
+        code
+    }
+}
+
+fn Core.Runner.run_negative_case(+dirt: String, +label: String, +path: String, +src: String, +exp_code: String, +exp_err: String) -> U64 needs { Fs, Process, Io } {
+    let _w = Fs.write_file(path, src);
+    let +res = Process.run_bin_out(dirt, path, path.concat(".bin"), "", "", "");
+    Check.Types.check_out(label, res, exp_code, exp_err)
+}
+
+fn Core.Runner.run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +packed = Core.Ast.dt_cases_loop(n.wrap_add(1), 0, n, Core.Util.dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), Core.Str.empty_strs());
+    let +parts = packed.split("@@DT@@");
+    let +fns = parts.get_str(0);
+    let +calls_expr = parts.get_str(1);
+    let +calls = parts.get_str(2).split("\n");
+    let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
+    let +cr = Emit.Build.compile_dirt_source(cprog);
+    let +bin = f"/tmp/dirt_dt_${Core.Hash.content_hash(cprog)}";
+    if cr.err != "" {
+        let _e = Io.println(f"error: DiffTestGenFailed (${cr.err})\n${cprog}");
+        5
+    } else if Fs.write_file(f"${bin}.c", cr.c_code) == false || Process.run_bin_out("clang", "-w", f"${bin}.c", "-lpthread", "-o", bin).starts_with("0\n") == false {
+        let _e = Io.println("error: DiffTestCompileFailed");
+        4
+    } else {
+        let +out = Process.run_bin_out(bin, "", "", "", "", "");
+        let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+        let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
+        let +fdefs = Core.Util.dt_calls_from(fns, n);
+        let +rp = Core.Util.dt_check_cases(n.wrap_add(1), 0, fdefs, calls, vals, 0, 0, StrBuf::new()).split("|");
+        let +agree = Core.Str.str_to_u64(rp.get_str(0));
+        let +skipped = Core.Str.str_to_u64(rp.get_str(1));
+        let +report = rp.get_str(2);
+        let +div = n.sat_sub(agree).sat_sub(skipped);
+        let _r = if report != "" { Io.println(report.trim()) } else { true };
+        let _p = Io.println(f"diff_test: seed ${seed} | cases ${n} | agree ${agree} | diverge ${div} | smt_unsupported ${skipped}");
+        if div == 0 { 0 } else { 6 }
+    }
+}
+
+fn Core.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = Core.Hash.content_hash(full);
+    let +sp = f"/tmp/dirt_sh_${h}.dirt";
+    let +s1 = f"/tmp/dirt_sh1_${h}";
+    let +s2 = f"/tmp/dirt_sh2_${h}";
+    let _w = Fs.write_file(sp, full);
+    let +c1 = Emit.Build.compile_file(Cli.Main.blank_host_tests(full), s1);
+    if c1 != 0 {
+        let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+        c1
+    } else {
+        let +r2 = Process.run_bin_out(s1, sp, s2, "", "", "");
+        if r2.starts_with("0\n") == false {
+            let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
+            4
+        } else {
+            let +res = Process.run_bin_env(s2, "DIRT_HOST_TESTS", spec, "", "");
+            let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = Core.Str.str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            let _x = Io.println(f"test_exit: ${code}");
+            code
+        }
+    }
+}
+
+fn Core.Runner.eval_collect_seeds_loop(rem: U64, +ts: TokStream, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= ts.kinds.len() {
+        acc.push(",").finish()
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +a1 = if k == 1 { acc.push(",").push(ts.texts.get_str(idx)) } else { acc };
+        Core.Runner.eval_collect_seeds_loop(rem.sat_sub(1), ts, idx.wrap_add(1), a1)
+    }
+}
+
+fn Core.Runner.eval_slice_src(+db: String, +branch: String, +expr_str: String) -> String needs { Sqlite } {
+    let +ts = Lex.lex_source(expr_str);
+    let +seeds = Core.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'host_test' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+    let +res = Sqlite.exec(db, sql, branch, seeds, "");
+    if res == "OK" { "" } else { res }
+}
+
+fn Core.Runner.eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
+    let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
+    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let _p = Io.println(body);
+    0
+}
+
+fn Core.Runner.test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
+    if only == "" {
+        ""
+    } else {
+        let +seeds = f",${only},";
+        let +cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0", branch, seeds, "");
+        if cnt == "0" || cnt == "" || cnt == "OK" || cnt.starts_with("ERROR") {
+            ""
+        } else {
+            let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+            let +res = Sqlite.exec(db, sql, branch, seeds, "");
+            if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+        }
+    }
+}
+
+fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
+    let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(slice));
+    let +ready = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+        true
+    } else {
+        let +cr = Emit.Build.compile_dirt_source(slice);
+        if cr.err != "" {
+            false
+        } else {
+            let +c_path = out_bin.concat(".c");
+            Fs.write_file(c_path, cr.c_code) && Process.compile_c_fast(c_path, out_bin) == 0
+        }
+    };
+    if ready == false {
+        999
+    } else {
+        let +res = Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "");
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println("test_exit: ".concat(code.to_str()));
+        code
+    }
+}
+
+fn Core.Runner.eval_compile_fast(+c_code: String, +out_path: String) -> U64 needs { Fs, Process } {
+    if c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
+        if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+    } else {
+        let +secs = c_code.split("\n#define DIRT_SEC_");
+        if secs.len() < 5 {
+            if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+        } else {
+            let +rt_part = secs.get_str(0);
+            let +tail = f"#define DIRT_SEC_${secs.get_str(1)}\n#define DIRT_SEC_${secs.get_str(2)}\n#define DIRT_SEC_${secs.get_str(3)}\n#define DIRT_SEC_${secs.get_str(4)}\n";
+            let +cache_dir = "/var/tmp/dirt_obj_cache";
+            let +rth = Core.Hash.content_hash(f"eval-rt-v1\n${rt_part}");
+            let +pch_path = f"${cache_dir}/eval_rt_${rth}.pch";
+            let +obj_path = f"${cache_dir}/eval_rt_${rth}.o";
+            let +rt_ready = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", obj_path, "", "", "").starts_with("0\n") {
+                true
+            } else {
+                let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
+                let +hdr_path = f"${cache_dir}/eval_rt_${rth}.h";
+                let +rtc_path = f"${cache_dir}/eval_rt_${rth}.c";
+                let +rt_ls = rt_part.split("\n");
+                let +rt_res = Emit.Build.c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
+                let (h1, c1) = rt_res;
+                let _w1 = Fs.write_file(hdr_path, h1);
+                let _w2 = Fs.write_file(rtc_path, c1);
+                let +bcmd = f"clang -O0 -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}' && clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -c '${rtc_path}' -o '${obj_path}.tmp.$$' && mv -f '${obj_path}.tmp.$$' '${obj_path}'";
+                Process.run_bin_out("sh", "-c", bcmd, "", "", "").starts_with("0\n")
+            };
+            if rt_ready == false {
+                if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
+            } else {
+                let +ec = out_path.concat(".c");
+                if Fs.write_file(ec, tail) == false {
+                    1
+                } else {
+                    let +ccmd = f"(clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -fuse-ld=lld -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
+                    if Process.run_bin_out("sh", "-c", ccmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+                }
+            }
+        }
+    }
+}
+
+fn Core.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool) -> U64 needs { Process, Io } {
+    let +res = if fs_root == "" {
+        Process.run_bin_out(out_bin, "", "", "", "", "")
+    } else {
+        let +ro_v = if fs_ro { "1" } else { "0" };
+        Process.run_bin_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
+    };
+    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +rc_s = if nl < res.len() { res.slice(0, nl) } else { "1" };
+    let +body0 = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let +body = if body0.len() > 0 && body0.byte_at(body0.len().sat_sub(1)) == 10 { body0.slice(0, body0.len().sat_sub(1)) } else { body0 };
+    let _p = Io.println(body);
+    if rc_s == "0" { 0 } else { 1 }
+}
+
