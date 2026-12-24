@@ -66,3 +66,22 @@ host_test Test.SelfTopology.selftest_topology_db_and_cli() {
     }
 }
 
+host_test Test.SelfTopology.selftest_collect_register() {
+    provide { RealProcess } {
+        provide { RealFs } {
+            provide { RealIo } {
+                let +src = "topology Core = platform;\n@register(Stage, \"a\") fn StreamA.emit(n: U64) -> U64 { n.wrap_add(10) }\n@register(Stage, \"b\") fn StreamB.emit(n: U64) -> U64 { n.wrap_add(20) }\nfn run_all(n: U64) -> U64 { let +xs = collect Stage(n); xs.len().wrap_mul(100).wrap_add(xs.get_u64(0)).wrap_add(xs.get_u64(1)) }\nfn main() -> U64 { let +e = collect Empty(); if e.len() == 0 { run_all(5) } else { 0 } }\n";
+                let +cr = Emit.Build.compile_dirt_source(src);
+                let +f0 = if cr.err == "" { 0 } else { let _e = Io.println(f"FAIL compile collect: ${cr.err}"); 1 };
+                let +f1 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(src), 0, "collect_topology_ok");
+                let +bin = "/tmp/dt_selftest_collect.bin";
+                let +brc = Emit.Build.compile_direct_bin(src, bin);
+                let +out = if brc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "BUILD_FAIL" };
+                let _rm = match Fs.remove_file(bin) { Result::Ok(_) => true, Result::Err(_) => false };
+                let +f2 = if out == "240\n" || out == "240" { 0 } else { let _e = Io.println(f"FAIL collect output: got='${out}' want='240'"); 1 };
+                f0.wrap_add(f1).wrap_add(f2)
+            }
+        }
+    }
+}
+

@@ -312,3 +312,94 @@ fn Ir.LowReg.provide_layers(
     }
 }
 
+fn Ir.LowReg.build_collect_chain(
+    rem: U64,
+    +gname: String,
+    +keys: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    ar: IrArena,
+    +apfx: String,
+    +arg_tys: Array<String>,
+    +elem_ty: String,
+    +arr_ty: String,
+    +prev_ty: String,
+    prev_nid: U64,
+) -> (IrArena, U64) {
+    if rem == 0 || idx >= keys.len() {
+        (ar, prev_nid)
+    } else {
+        let +k_j = keys.get_str(idx);
+        let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
+        let +rty = syms.fn_ret.get_str(fn_j);
+        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Emit.Core.c_ident(fn_j) } else { "fn_u__".concat(Emit.Core.c_ident(fn_j)) };
+        let (ar1, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar, apfx, arg_tys, 0);
+        let (ar2, call_nid) = Ir.Arena.push(ar1, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
+        let (ar3, push_nid) = Ir.Arena.push(ar2, 55, arr_ty, "push", prev_ty, elem_ty, prev_nid, call_nid, 0, 0);
+        Ir.LowReg.build_collect_chain(rem.sat_sub(1), gname, keys, idx.wrap_add(1), syms, ar3, apfx, arg_tys, elem_ty, arr_ty, arr_ty, push_nid)
+    }
+}
+
+fn Ir.LowReg.collect_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +gname = ts.texts.get_str(pos.wrap_add(1));
+        let +p_args = pos.wrap_add(3);
+        let +keys_s = syms.struct_fields.get_str("$reg_keys:".concat(gname));
+        if keys_s == "" {
+            let +ar_r = if ts.kinds.get_u64(p_args) == 5 {
+                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
+            } else {
+                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, "$ANY")
+            };
+            if ar_r.err != "" {
+                ar_r
+            } else {
+                let (ar1, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
+                Ir.Arena.low_ok(ar1, ar_r.decls, init_nid, ar_r.pos, "Array", ar_r.counter)
+            }
+        } else {
+            let +keys = keys_s.split("\n");
+            let +fn0 = syms.struct_fields.get_str(f"$reg_fn:${gname}:${keys.get_str(0)}");
+            let +exp_ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fn0));
+            let +rty0 = syms.fn_ret.get_str(fn0);
+            let +ar_r = if ts.kinds.get_u64(p_args) == 5 && exp_ptys == "" {
+                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
+            } else if ts.kinds.get_u64(p_args) == 5 {
+                Ir.Arena.low_err(ar, ds, p_args, counter, Cli.Main.fmt_diag("ArityMismatch", ts, p_args, f"collect '${gname}' expects arguments (${exp_ptys})", ""))
+            } else {
+                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, exp_ptys)
+            };
+            if ar_r.err != "" {
+                ar_r
+            } else {
+                let +chk = Ir.LowReg.check_handlers(keys.len().wrap_add(1), ts, pos, gname, keys, 0, syms, vtypes, ar_r.arena, ar_r.node, rty0, rty0);
+                if chk.err != "" {
+                    Ir.Arena.low_err(ar_r.arena, ar_r.decls, pos, ar_r.counter, chk.err)
+                } else {
+                    let +elem_ty = Check.Types.resolve_concrete_ty(chk.ty);
+                    let +arr_ty = f"Array<${elem_ty}>";
+                    let +apfx = "__col_a".concat(ar_r.counter.to_str());
+                    let +c_next = ar_r.counter.wrap_add(1);
+                    let +arg_nids = Ir.LowReg.collect_arg_nids(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, Core.Util.empty_u64s());
+                    let +arg_tys = Ir.LowReg.collect_arg_tys(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, exp_ptys, Core.Str.empty_strs());
+                    let (ar0, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
+                    let (ar1, col_nid) = Ir.LowReg.build_collect_chain(keys.len().wrap_add(1), gname, keys, 0, syms, ar0, apfx, arg_tys, elem_ty, arr_ty, "Array", init_nid);
+                    let (ar2, root_nid) = Ir.LowReg.wrap_arg_lets(arg_nids.len(), ar1, arg_nids, arg_tys, apfx, arr_ty, col_nid);
+                    Ir.Arena.low_ok(ar2, ar_r.decls, root_nid, ar_r.pos, arr_ty, c_next)
+                }
+            }
+        }
+    }
+}
+
