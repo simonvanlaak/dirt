@@ -266,52 +266,7 @@ fn Parse.Syntax.split_decls_loop(
             } else {
                 ts.texts.get_str(pos.wrap_add(1))
             };
-            let +next_pos = if kw == "effect" || kw == "trait" {
-                Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1)
-            } else if kw == "impl" {
-                Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
-            } else if kw == "enum" || kw == "struct" {
-                let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
-                    Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
-                } else {
-                    pos.wrap_add(3)
-                };
-                Core.Ast.skip_braced(rem, ts, pb, 1)
-            } else if kw == "const" || kw == "type" {
-                let +ps = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), ts.kinds.len(), 13);
-                if ps == 0 { 0 } else { ps.wrap_add(1) }
-            } else if kw == "error" {
-                let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
-                Core.Ast.skip_braced(rem, ts, pb.wrap_add(1), 1)
-            } else if kw == "extern" {
-                Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1)
-            } else if kw == "layer" {
-                Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
-            } else if kw == "law" || kw == "proof" {
-                let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
-                let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
-                Core.Ast.skip_braced(rem, ts, pb, 1)
-            } else if kw == "fn" || kw == "host_test" {
-                let +p_p = if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
-                    Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
-                } else {
-                    pos.wrap_add(2)
-                };
-                let +pr = Parse.Syntax.parse_params(ts, p_p, Core.Util.empty_u64_map());
-                let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
-                    Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
-                } else {
-                    TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
-                };
-                let +nr = if ts.texts.get_str(tr.pos) == "needs" {
-                    Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
-                } else {
-                    ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
-                };
-                Core.Ast.skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
-            } else {
-                0
-            };
+            let +next_pos = Parse.Syntax.split_decl_end(rem, ts, pos, kw);
             if next_pos == 0 {
                 SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: tstarts, tends: tends, name_set: name_set, err: Cli.Main.fmt_diag("SyntaxError", ts, pos, "unexpected declaration in split", "") }
             } else {
@@ -398,6 +353,55 @@ fn Parse.Syntax.parse_type_union_tail(rem: U64, +ts: TokStream, pos: U64, +acc: 
     } else {
         let +next_name = ts.texts.get_str(pos.wrap_add(1));
         Parse.Syntax.parse_type_union_tail(rem.sat_sub(1), ts, pos.wrap_add(2), f"${acc}|${next_name}")
+    }
+}
+
+fn Parse.Syntax.split_decl_end(rem: U64, +ts: TokStream, pos: U64, +kw: String) -> U64 {
+    if kw == "effect" || kw == "trait" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1)
+    } else if kw == "impl" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+    } else if kw == "enum" || kw == "struct" {
+        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
+        } else {
+            pos.wrap_add(3)
+        };
+        Core.Ast.skip_braced(rem, ts, pb, 1)
+    } else if kw == "const" || kw == "type" {
+        let +ps = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), ts.kinds.len(), 13);
+        if ps == 0 { 0 } else { ps.wrap_add(1) }
+    } else if kw == "error" {
+        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+        Core.Ast.skip_braced(rem, ts, pb.wrap_add(1), 1)
+    } else if kw == "extern" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1)
+    } else if kw == "layer" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+    } else if kw == "law" || kw == "proof" {
+        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
+        let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+        Core.Ast.skip_braced(rem, ts, pb, 1)
+    } else if kw == "fn" || kw == "host_test" {
+        let +p_p = if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
+        } else {
+            pos.wrap_add(2)
+        };
+        let +pr = Parse.Syntax.parse_params(ts, p_p, Core.Util.empty_u64_map());
+        let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
+            Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
+        } else {
+            TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
+        };
+        let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+            Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+        } else {
+            ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+        };
+        Core.Ast.skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
+    } else {
+        0
     }
 }
 

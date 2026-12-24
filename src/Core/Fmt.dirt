@@ -1,0 +1,200 @@
+fn Core.Fmt.fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +tr = e.trim();
+        if Lex.is_uint_str(tr) || nonneg.contains(tr) {
+            true
+        } else {
+            let +ps = Core.Util.sexp_args(tr);
+            if ps.len() == 3 {
+                let +op = ps.get_str(0);
+                if op == "+" || op == "*" {
+                    Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(1), nonneg) && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg)
+                } else if op == "mod" {
+                    Lex.is_uint_str(ps.get_str(2)) && Core.Str.str_to_u64(ps.get_str(2)) > 0
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn Core.Fmt.fast_norm_expr(fuel: U64, +e: String) -> String {
+    if fuel == 0 {
+        e.trim()
+    } else {
+        let +tr = e.trim();
+        let +ps = Core.Util.sexp_args(tr);
+        if ps.len() == 3 {
+            let +op = ps.get_str(0);
+            let +a = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +b = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            if op == "+" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+                    Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str()
+                } else if a == "0" {
+                    b
+                } else if b == "0" {
+                    a
+                } else if Core.Str.str_lt(a, b) {
+                    f"(+ ${a} ${b})"
+                } else {
+                    f"(+ ${b} ${a})"
+                }
+            } else if op == "*" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) {
+                    Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str()
+                } else if a == "0" || b == "0" {
+                    "0"
+                } else if a == "1" {
+                    b
+                } else if b == "1" {
+                    a
+                } else if Core.Str.str_lt(a, b) {
+                    f"(* ${a} ${b})"
+                } else {
+                    f"(* ${b} ${a})"
+                }
+            } else if op == "-" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) {
+                    Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str()
+                } else if b == "0" {
+                    a
+                } else if a == b {
+                    "0"
+                } else {
+                    f"(- ${a} ${b})"
+                }
+            } else if op == "mod" {
+                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(b) > 0 {
+                    Core.Str.str_to_u64(a).wrap_rem(Core.Str.str_to_u64(b)).to_str()
+                } else {
+                    f"(mod ${a} ${b})"
+                }
+            } else {
+                f"(${op} ${a} ${b})"
+            }
+        } else {
+            tr
+        }
+    }
+}
+
+fn Core.Fmt.hallucination_hint(+name: String) -> String {
+    if name == "mut" {
+        "Dirt has no 'mut' or '&mut'; use 'let +x = ...' (Perceus value semantics)"
+    } else if name == "println" || name == "print" || name == "eprintln" {
+        "Dirt has no println! macro; use Io.println(f\"...\") with 'needs { Io }'"
+    } else if name == "format" || name == "vec" {
+        "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)"
+    } else if name == "pub" || name == "impl" || name == "trait" || name == "mod" || name == "use" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use"
+    } else if name == "import" || name == "export" || name == "from" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export statements"
+    } else if name == "try" || name == "catch" || name == "throw" {
+        "Dirt uses Result<T, E> and '?' propagation instead of try/catch/throw"
+    } else if name == "async" || name == "await" {
+        "Dirt uses explicit capabilities (needs { ... }), not async/await"
+    } else if name == "null" || name == "nil" || name == "undefined" || name == "None" {
+        "use Option::None / Option::Some(v) (no null/nil/undefined)"
+    } else if name == "return" {
+        "Dirt is expression-oriented; the last expression in a block is its return value"
+    } else if name == "for" {
+        "use bounded tail recursion with a decreasing U64 measure (or .map/.filter/.fold)"
+    } else if name == "function" || name == "const" || name == "var" || name == "class" {
+        "use 'fn', 'let +x = ...', 'struct', 'enum' (not JS/TS keywords)"
+    } else {
+        ""
+    }
+}
+
+fn Core.Fmt.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String {
+    if mname == "unwrap" || mname == "expect" {
+        "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
+    } else if mname == "clone" || mname == "to_owned" || mname == "as_str" {
+        "Dirt uses Perceus value semantics; pass '+x' instead of .clone()/.as_str()"
+    } else if mname == "push_str" {
+        "use .push(...) on StrBuf/Array or .concat(...) / f\"...${x}...\" on String"
+    } else if mname == "to_string" {
+        "use .to_str() instead of .to_string()"
+    } else if mname == "is_empty" {
+        "use .len() == 0 instead of .is_empty()"
+    } else if mname == "ends_with" {
+        "use s.len() >= k && s.slice(s.len().sat_sub(k), s.len()) == suffix"
+    } else if lhs_ty == "String" && mname == "format" {
+        "use f\"...${x}...\" interpolated strings"
+    } else {
+        ""
+    }
+}
+
+fn Core.Fmt.prov_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS provenance (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, ast_hash TEXT NOT NULL, iface_hash TEXT NOT NULL, contract_changed INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL DEFAULT 'human', model TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '', intent TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn Core.Fmt.pg_rbac_schema_sql() -> String {
+    r#"CREATE ROLE dirt_agent NOLOGIN;
+CREATE ROLE dirt_ci_verifier NOLOGIN;
+CREATE TABLE IF NOT EXISTS ast_nodes (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, src TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS branch_heads (branch TEXT NOT NULL, def_name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, def_name));
+CREATE TABLE IF NOT EXISTS auth_verdicts (hash TEXT NOT NULL, toolchain_fp TEXT NOT NULL, status TEXT NOT NULL, sig TEXT NOT NULL DEFAULT '', PRIMARY KEY (hash, toolchain_fp));
+ALTER TABLE branch_heads ENABLE ROW LEVEL SECURITY;
+CREATE POLICY agent_branch_only ON branch_heads FOR ALL TO dirt_agent USING (branch LIKE 'agent/%') WITH CHECK (branch LIKE 'agent/%');
+GRANT SELECT, INSERT ON ast_nodes TO dirt_agent;
+GRANT SELECT ON auth_verdicts TO dirt_agent;
+REVOKE INSERT, UPDATE, DELETE ON auth_verdicts FROM dirt_agent;
+GRANT ALL ON ast_nodes, branch_heads, auth_verdicts TO dirt_ci_verifier;
+"#
+}
+
+fn Core.Fmt.c_last_space_pos(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i == 0 {
+        0
+    } else if s.byte_at(i.sat_sub(1)) == 32 {
+        i
+    } else {
+        Core.Fmt.c_last_space_pos(rem.sat_sub(1), s, i.sat_sub(1))
+    }
+}
+
+fn Core.Fmt.resolve_build_target(+target: String) -> String {
+    if target.starts_with("wasm32") {
+        "wasm"
+    } else if target == "x86_64-linux-gnu" || target == "aarch64-linux-gnu" {
+        "native"
+    } else {
+        "unsupported"
+    }
+}
+
+fn Core.Fmt.c_extern_var_decls(+rest: String) -> String {
+    let +tr = rest.trim();
+    let +b = if tr.len() > 0 && tr.slice(tr.len().sat_sub(1), tr.len()) == ";" { tr.slice(0, tr.len().sat_sub(1)) } else { tr };
+    if b.contains(",") && b.contains("=") && b.contains("(") == false {
+        let +parts = b.split(",");
+        let +p0 = parts.get_str(0);
+        let +e0 = Core.Str.find_sub_loop(p0.len().wrap_add(1), p0, "=", 0);
+        let +d0 = p0.slice(0, e0).trim();
+        let +sp = Core.Fmt.c_last_space_pos(d0.len().wrap_add(1), d0, d0.len());
+        let +ty = if sp > 0 { d0.slice(0, sp.sat_sub(1)).trim() } else { d0 };
+        let +acc0 = StrBuf::new().push("extern ").push(d0).push(";\n");
+        Core.Scan.c_extern_multi_loop(parts.len().wrap_add(1), parts, 1, ty, acc0)
+    } else {
+        let +eq = Core.Str.find_sub_loop(b.len().wrap_add(1), b, "=", 0);
+        let +decl = b.slice(0, eq).trim();
+        f"extern ${decl};\n"
+    }
+}
+
+fn Core.Fmt.c_fn_bucket_key(+line: String) -> String {
+    let +lp = Core.Str.find_sub_loop(line.len().wrap_add(1), line, "(", 0);
+    let +pre = line.slice(0, lp).trim();
+    let +sp = Core.Fmt.c_last_space_pos(pre.len().wrap_add(1), pre, pre.len());
+    let +nm = if sp < pre.len() { pre.slice(sp, pre.len()) } else { "misc" };
+    Core.Hash.content_hash(nm).slice(0, 1)
+}
+

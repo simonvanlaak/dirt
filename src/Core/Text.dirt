@@ -1,0 +1,181 @@
+fn Core.Text.dt_join_lines(rem: U64, +a: Array<String>, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= a.len() { buf.finish() } else {
+        let +nb = if i == 0 { buf.push(a.get_str(i)) } else { buf.push("\n").push(a.get_str(i)) };
+        Core.Text.dt_join_lines(rem.sat_sub(1), a, i.wrap_add(1), nb)
+    }
+}
+
+fn Core.Text.defs_line_counts(+db: String, +branch: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "SELECT name || char(9) || (LENGTH(src) - LENGTH(REPLACE(src, char(10), ''))) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+}
+
+fn Core.Text.locate_line_loop(rem: U64, +rows: Array<String>, i: U64, start: U64, line: U64) -> String {
+    if rem == 0 || i >= rows.len() {
+        ""
+    } else {
+        let +r = rows.get_str(i);
+        let +tab = Core.Str.find_sub_loop(r.len().wrap_add(1), r, "\t", 0);
+        let +nl = Core.Str.str_to_u64(r.slice(tab.wrap_add(1), r.len()));
+        let +next = start.wrap_add(nl).wrap_add(2);
+        if line < next {
+            f"${r.slice(0, tab)}:${line.sat_sub(start).wrap_add(1)}"
+        } else {
+            Core.Text.locate_line_loop(rem.sat_sub(1), rows, i.wrap_add(1), next, line)
+        }
+    }
+}
+
+fn Core.Text.first_nonempty_line(rem: U64, +ls: Array<String>, i: U64) -> String {
+    if rem == 0 || i >= ls.len() { "" } else if ls.get_str(i).trim() != "" { ls.get_str(i).trim() } else { Core.Text.first_nonempty_line(rem.sat_sub(1), ls, i.wrap_add(1)) }
+}
+
+fn Core.Text.word_overlap_loop(rem: U64, +words: Array<String>, i: U64, +line: String, acc: U64) -> U64 {
+    if rem == 0 || i >= words.len() { acc } else {
+        let +w = words.get_str(i);
+        let +hit = w.len() > 1 && line.contains(w);
+        Core.Text.word_overlap_loop(rem.sat_sub(1), words, i.wrap_add(1), line, if hit { acc.wrap_add(1) } else { acc })
+    }
+}
+
+fn Core.Text.closest_line_loop(rem: U64, +ls: Array<String>, i: U64, +words: Array<String>, best_i: U64, best_s: U64) -> U64 {
+    if rem == 0 || i >= ls.len() { best_i } else {
+        let +s = Core.Text.word_overlap_loop(words.len().wrap_add(1), words, 0, ls.get_str(i), 0);
+        if s > best_s { Core.Text.closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, i, s) } else { Core.Text.closest_line_loop(rem.sat_sub(1), ls, i.wrap_add(1), words, best_i, best_s) }
+    }
+}
+
+fn Core.Text.line_diff(+name: String, +a: String, +b: String) -> String {
+    let +al = a.split("\n");
+    let +bl = b.split("\n");
+    let +pre = Core.Text.common_prefix_lines(al.len().wrap_add(1), al, bl, 0);
+    let +suf = Core.Text.common_suffix_lines(al.len().wrap_add(1), al, bl, 0, pre);
+    let +ae = al.len().sat_sub(suf);
+    let +be = bl.len().sat_sub(suf);
+    let +minus = Core.Text.prefixed_lines(ae.wrap_add(1), al, pre, ae, "- ", StrBuf::new());
+    let +plus = Core.Text.prefixed_lines(be.wrap_add(1), bl, pre, be, "+ ", StrBuf::new());
+    f"@@ ${name} line ${pre.wrap_add(1)}\n${minus}${plus}"
+}
+
+fn Core.Text.common_prefix_lines(rem: U64, +a: Array<String>, +b: Array<String>, i: U64) -> U64 {
+    if rem == 0 || i >= a.len() || i >= b.len() || a.get_str(i) != b.get_str(i) { i } else { Core.Text.common_prefix_lines(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+}
+
+fn Core.Text.common_suffix_lines(rem: U64, +a: Array<String>, +b: Array<String>, n: U64, pre: U64) -> U64 {
+    if rem == 0 || n.wrap_add(pre) >= a.len() || n.wrap_add(pre) >= b.len() || a.get_str(a.len().sat_sub(n).sat_sub(1)) != b.get_str(b.len().sat_sub(n).sat_sub(1)) { n } else { Core.Text.common_suffix_lines(rem.sat_sub(1), a, b, n.wrap_add(1), pre) }
+}
+
+fn Core.Text.prefixed_lines(rem: U64, +ls: Array<String>, i: U64, end: U64, +pfx: String, +buf: StrBuf) -> String {
+    if rem == 0 || i >= end || i >= ls.len() { buf.finish() } else { Core.Text.prefixed_lines(rem.sat_sub(1), ls, i.wrap_add(1), end, pfx, buf.push(pfx).push(ls.get_str(i)).push("\n")) }
+}
+
+fn Core.Text.join_lines_loop(rem: U64, +arr: Array<String>, idx: U64, acc: StrBuf, +sep: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(sep) } else { acc };
+        Core.Text.join_lines_loop(rem.sat_sub(1), arr, idx.wrap_add(1), a1.push(arr.get_str(idx)), sep)
+    }
+}
+
+fn Core.Text.join_tok_range_loop(rem: U64, +ts: TokStream, idx: U64, end_i: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= end_i || idx >= ts.kinds.len() {
+        acc.finish()
+    } else {
+        let a1 = if idx > 0 { acc.push(" ") } else { acc };
+        Core.Text.join_tok_range_loop(rem.sat_sub(1), ts, idx.wrap_add(1), end_i, a1.push(ts.texts.get_str(idx)))
+    }
+}
+
+fn Core.Text.first_out_line(+raw: String) -> String {
+    let +nl = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\n", 0);
+    let +body = if nl < raw.len() { raw.slice(nl.wrap_add(1), raw.len()) } else { "" };
+    let +nl2 = Core.Str.find_sub_loop(body.len().wrap_add(1), body, "\n", 0);
+    body.slice(0, nl2).trim()
+}
+
+fn Core.Text.sexp_split_loop(rem: U64, +s: String, idx: U64, end_i: U64, depth: U64, tok_start: U64, in_tok: Bool, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= end_i {
+        if in_tok { acc.push(s.slice(tok_start, end_i)) } else { acc }
+    } else {
+        let +ch = s.byte_at(idx);
+        let +is_ws = ch == 32 || ch == 9 || ch == 10 || ch == 13;
+        if ch == 40 {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth.wrap_add(1), nstart, true, acc)
+        } else if ch == 41 {
+            let +nd = depth.sat_sub(1);
+            if nd == 0 && in_tok {
+                Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx.wrap_add(1))))
+            } else {
+                Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, nd, tok_start, in_tok, acc)
+            }
+        } else if depth == 0 && is_ws {
+            if in_tok {
+                Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc.push(s.slice(tok_start, idx)))
+            } else {
+                Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, 0, idx.wrap_add(1), false, acc)
+            }
+        } else {
+            let +nstart = if in_tok == false { idx } else { tok_start };
+            Core.Text.sexp_split_loop(rem.sat_sub(1), s, idx.wrap_add(1), end_i, depth, nstart, true, acc)
+        }
+    }
+}
+
+fn Core.Text.skip_str_lit_loop(rem: U64, +s: String, pos: U64, acc: StrBuf) -> (U64, StrBuf) {
+    if rem == 0 || pos >= s.len() {
+        (pos, acc)
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 92 && pos.wrap_add(1) < s.len() {
+            Core.Text.skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(2), acc.push(s.slice(pos, pos.wrap_add(2))))
+        } else if c == 34 {
+            (pos.wrap_add(1), acc.push("\""))
+        } else {
+            Core.Text.skip_str_lit_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.push(s.slice(pos, pos.wrap_add(1))))
+        }
+    }
+}
+
+fn Core.Text.hex_u16_le(v: U64) -> String {
+    Emit.Build.hex_byte(v.bit_and(255)).concat(Emit.Build.hex_byte(v.shr(8).bit_and(255)))
+}
+
+fn Core.Text.hex_u32_le(v: U64) -> String {
+    Core.Text.hex_u16_le(v.bit_and(65535)).concat(Core.Text.hex_u16_le(v.shr(16).bit_and(65535)))
+}
+
+fn Core.Text.hex_u64_le(v: U64) -> String {
+    Core.Text.hex_u32_le(v.bit_and(4294967295)).concat(Core.Text.hex_u32_le(v.shr(32).bit_and(4294967295)))
+}
+
+fn Core.Text.str_to_hex_loop(rem: U64, +s: String, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc.finish()
+    } else {
+        Core.Text.str_to_hex_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.push(Emit.Build.hex_byte(s.byte_at(idx))))
+    }
+}
+
+fn Core.Text.resolve_native_lib_path(+soname: String) -> String needs { Process } {
+    if soname == "" {
+        ""
+    } else {
+        let +cmd = f"p=$( (/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -F '${soname}' | head -n 1 | awk -F'=> ' '{print $2}'); if [ -n \"$p\" ] && [ -e \"$p\" ]; then readlink -f \"$p\"; else for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /usr/local/lib /opt/homebrew/lib; do if [ -e \"$d/${soname}\" ]; then readlink -f \"$d/${soname}\"; exit 0; fi; done; if [ -e '${soname}' ]; then readlink -f '${soname}'; fi; fi";
+        Core.Text.first_out_line(Process.run_bin_out("sh", "-c", cmd, "", "", ""))
+    }
+}
+
+fn Core.Text.join_names_csv_loop(rem: U64, +names: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc.push(",").finish()
+    } else {
+        Core.Text.join_names_csv_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.push(",").push(names.get_str(idx)))
+    }
+}
+
+fn Core.Text.c_strip_sec_hdr(+sec: String) -> String {
+    let +nl = Core.Str.find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
+    if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" }
+}
+

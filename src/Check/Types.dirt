@@ -165,41 +165,9 @@ fn Check.Types.count_uses_cf(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end
         let +k = ts.kinds.get_u64(pos);
         let +txt = ts.texts.get_str(pos);
         if txt == "let" {
-            let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
-            let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
-            let +is_reuse = ts.kinds.get_u64(p_r) == 24;
-            let +p_s1 = if is_reuse { p_r.wrap_add(1) } else { p_r };
-            let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
-            let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
-            let +bname = ts.texts.get_str(p_n);
-            let +rhs_start = p_n.wrap_add(2);
-            let +semi_p = Core.Ast.skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
-            let +rhs_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, rhs_start, semi_p, vname, 0);
-            if bname == vname {
-                acc.wrap_add(rhs_u)
-            } else {
-                let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
-                Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, next_p, end_pos, vname, acc.wrap_add(rhs_u))
-            }
+            Check.Types.count_uses_let(fuel, ts, pos, end_pos, vname, acc)
         } else if txt == "if" {
-            let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-            let +c_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), tb, vname, 0);
-            let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
-            let +t_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, tb.wrap_add(1), t_end.sat_sub(1), vname, 0);
-            if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
-                let +p_ae = t_end.wrap_add(1);
-                if ts.texts.get_str(p_ae) == "if" {
-                    let +e_end = Core.Ast.skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
-                    let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, p_ae, e_end, vname, 0);
-                    Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
-                } else {
-                    let +e_end = Core.Ast.skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
-                    let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, p_ae.wrap_add(1), e_end.sat_sub(1), vname, 0);
-                    Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
-                }
-            } else {
-                Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, t_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(t_u))
-            }
+            Check.Types.count_uses_if(fuel, ts, pos, end_pos, vname, acc)
         } else if txt == "match" {
             let +mb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
             let +s_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), mb, vname, 0);
@@ -414,6 +382,46 @@ fn Check.Types.err_union_fields_loop(rem: U64, +parts: Array<String>, idx: U64, 
         let +mt = parts.get_str(idx);
         let +line = f"    ${Emit.Core.c_type_of(mt)} _v${idx.to_str()};\n";
         Check.Types.err_union_fields_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc.concat(line))
+    }
+}
+
+fn Check.Types.count_uses_let(fuel: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
+    let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
+    let +is_reuse = ts.kinds.get_u64(p_r) == 24;
+    let +p_s1 = if is_reuse { p_r.wrap_add(1) } else { p_r };
+    let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
+    let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
+    let +bname = ts.texts.get_str(p_n);
+    let +rhs_start = p_n.wrap_add(2);
+    let +semi_p = Core.Ast.skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
+    let +rhs_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, rhs_start, semi_p, vname, 0);
+    if bname == vname {
+        acc.wrap_add(rhs_u)
+    } else {
+        let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
+        Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, next_p, end_pos, vname, acc.wrap_add(rhs_u))
+    }
+}
+
+fn Check.Types.count_uses_if(fuel: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+    let +c_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), tb, vname, 0);
+    let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+    let +t_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, tb.wrap_add(1), t_end.sat_sub(1), vname, 0);
+    if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+        let +p_ae = t_end.wrap_add(1);
+        if ts.texts.get_str(p_ae) == "if" {
+            let +e_end = Core.Ast.skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
+            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, p_ae, e_end, vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+        } else {
+            let +e_end = Core.Ast.skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
+            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, p_ae.wrap_add(1), e_end.sat_sub(1), vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+        }
+    } else {
+        Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, t_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(t_u))
     }
 }
 

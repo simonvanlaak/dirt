@@ -1,0 +1,112 @@
+host_test Test.SelfVcs.selftest_fast_eval_probe() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_eval_probe.db";
+        let +sf = "/tmp/dt_eval_probe.dirt";
+        let +rdir = "/tmp/dt_eval_probe_dir";
+        let _rm = Process.run_bin_out("rm", "-rf", db, rdir, "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", rdir, "", "", "");
+        let _wf = Fs.write_file(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
+        let _i = Db.Store.db_init(db);
+        let +prog = "struct Point { x: U64, label: String }\nfn make_pt(v: U64) -> Point { Point { x: v, label: \"ok\" } }\nfn neg_val(z: I64) -> I64 { z.wrap_sub(7) }\nfn mk_pair() -> (U64, String) { (9, \"hi\") }\nfn mk_opt(f: Bool) -> Option<U64> { if f { Option::Some(42) } else { Option::None } }\n";
+        let _w = Fs.write_file(sf, prog);
+        let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
+        let +r_u64 = Db.Inspect.db_eval_opts(db, "dev", "20.wrap_add(22)", "", true, false, false);
+        let +r_bool = Db.Inspect.db_eval_opts(db, "dev", "true", "", true, false, false);
+        let +r_neg = Db.Inspect.db_eval_opts(db, "dev", "neg_val(0)", "", true, false, false);
+        let +r_arr = Db.Inspect.db_eval_opts(db, "dev", "Array::new().push(\"a\").push(\"b\")", "", true, false, false);
+        let +r_pt = Db.Inspect.db_eval_opts(db, "dev", "make_pt(5)", "", true, false, false);
+        let +r_tup = Db.Inspect.db_eval_opts(db, "dev", "mk_pair()", "", true, false, false);
+        let +r_opt = Db.Inspect.db_eval_opts(db, "dev", "mk_opt(true)", "", true, false, false);
+        let +r_let = Db.Inspect.db_eval_opts(db, "dev", "let +a = 10; a.wrap_mul(3)", "", true, false, false);
+        let +r_ro = Db.Inspect.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\").split(\"\\n\").len()", rdir, true, false, false);
+        let +r_wr_ro = Db.Inspect.db_eval_opts(db, "dev", "Fs.write_file(\"nope.txt\", \"x\")", rdir, true, false, false);
+        let +r_nocap = Db.Inspect.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\")", "", true, false, false);
+        let +nope_exists = Process.run_bin_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
+        assert_eq(r_u64, 0, "eval u64")
+            .wrap_add(assert_eq(r_bool, 0, "eval bool"))
+            .wrap_add(assert_eq(r_neg, 0, "eval neg i64"))
+            .wrap_add(assert_eq(r_arr, 0, "eval array"))
+            .wrap_add(assert_eq(r_pt, 0, "eval struct"))
+            .wrap_add(assert_eq(r_tup, 0, "eval tuple"))
+            .wrap_add(assert_eq(r_opt, 0, "eval option"))
+            .wrap_add(assert_eq(r_let, 0, "eval multi-stmt let"))
+            .wrap_add(assert_eq(r_ro, 0, "eval --allow-read"))
+            .wrap_add(assert_eq(r_wr_ro, 0, "eval write under read-only returns false"))
+            .wrap_add(assert(nope_exists == false, "read-only blocked file creation"))
+            .wrap_add(assert(r_nocap != 0, "without --allow-read Fs fails"))
+    } } } }
+}
+
+host_test Test.SelfVcs.selftest_dora_ax_fixes() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +io_src = "fn main() -> U64 { provide { RealIo } { let _p = Io.println(\"HELLO_REALIO\"); 0 } }\n";
+        let +cr = Emit.Build.compile_dirt_source(io_src);
+        let +ok_io = cr.err == "" && Fs.write_file("/tmp/dt_realio.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_realio.c", "/tmp/dt_realio.bin") == 0;
+        let +out_io = if ok_io { Process.run_bin_out("/tmp/dt_realio.bin", "", "", "", "", "") } else { cr.err };
+        let +db = "/tmp/dt_dora_ax.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_realio.c", "/tmp/dt_realio.bin", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "p1");
+        let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
+        let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
+        let +skill = Cli.Tools.dirt_skill_text();
+        let _cl = Process.run_bin_out("rm", "-f", db, "", "", "");
+        assert(out_io.contains("HELLO_REALIO"), f"RealIo auto-declared: ${out_io}")
+            .wrap_add(assert(rc_m == 0, "branch named p1 merges directly without ProposalNotFound"))
+            .wrap_add(assert(skill.contains("Io.println(s: String) -> Bool"), "dirt skill documents Io.println"))
+            .wrap_add(assert(skill.contains("MyStruct::from_json(s: String) -> Option<MyStruct>"), "dirt skill documents from_json"))
+    } } } }
+}
+
+host_test Test.SelfVcs.selftest_auto_semver_versioning() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +b1 = Db.Pkg.semver_bump_auto("0.1.0", "patch") == "0.1.1";
+        let +b2 = Db.Pkg.semver_bump_auto("0.1.1", "minor") == "0.2.0";
+        let +b3 = Db.Pkg.semver_bump_auto("0.2.0", "major") == "0.3.0";
+        let +b4 = Db.Pkg.semver_bump_auto("1.2.3", "major") == "1.3.0";
+        let +v1 = Db.Pkg.semver_is_valid("1.0.0") && Db.Pkg.semver_is_valid("0.2.15") && Db.Pkg.semver_is_valid("1.0") == false && Db.Pkg.semver_is_valid("v1.0.0") == false;
+        let +dir = "/tmp/dt_semver_test";
+        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let +init_v = Db.Pkg.db_version_get(db);
+        let +v_patch = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
+        let +v_minor = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }\nfn g(x: U64) -> U64 { x }");
+        let +v_same = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }");
+        let +rc_set = Db.Pkg.db_version_set(db, "1.0.0");
+        let +set_v = Db.Pkg.db_version_get(db);
+        let +ver_file = Fs.read_file(f"${dir}/VERSION").trim();
+        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        if b1 && b2 && b3 && b4 && v1 && init_v == "0.1.0" && v_patch == "0.1.1" && v_minor == "0.2.0" && v_same == "0.2.0" && rc_set == 0 && set_v == "1.0.0" && ver_file == "1.0.0" { 0 } else { 1 }
+    } } } }
+}
+
+host_test Test.SelfVcs.selftest_version_derive_replay() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +dir = "/tmp/dt_ver_derive_test";
+        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let _v1 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
+        let _v2 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }\nfn g(x: U64) -> U64 { x }");
+        let _v3 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(2) }");
+        let _s1 = Db.Pkg.db_version_set(db, "1.0.0");
+        let _v4 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(3) }");
+        let _del = Sqlite.exec(db, "DELETE FROM meta WHERE key = 'version'", "", "", "");
+        let +derived = Db.Pkg.db_version_derive(db);
+        let +got = Db.Pkg.db_version_get(db);
+        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        if derived == "1.0.1" && got == "1.0.1" { 0 } else { 1 }
+    } } } }
+}
+
+host_test Test.SelfVcs.selftest_compiler_zero_budget_violations() {
+    provide { RealFs } { provide { RealIo } {
+        let +src = Db.Mirror.read_dirt_dir("src/");
+        if src == "" { 0 } else { Db.Policy.src_check_budgets(src, false) }
+    } }
+}
+

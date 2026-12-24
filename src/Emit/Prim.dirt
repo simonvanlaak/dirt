@@ -1,0 +1,419 @@
+fn Emit.Prim.emit_for(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    let +has_acc = ts.kinds.get_u64(pos.wrap_add(2)) == 17;
+    let +acc_name = if has_acc { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+    let +init_r = if has_acc {
+        Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(3), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "")
+    } else {
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: "0", ty: "Unit", counter: counter, err: "" }
+    };
+    if init_r.err != "" {
+        init_r
+    } else {
+        let +p_iter = if has_acc && ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
+        let +ivar = ts.texts.get_str(p_iter);
+        let +sr = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p_iter.wrap_add(2), syms, vtypes.insert("$tail", "0"), init_r.counter, "", "", "", "");
+        if sr.err != "" {
+            sr
+        } else if ts.kinds.get_u64(sr.pos) == 33 {
+            let +er = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.counter, "", "", "", "");
+            if er.err != "" {
+                er
+            } else {
+                let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
+                let +fvt0 = vtypes.insert(ivar, "U64").insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
+                let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
+                let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.counter, "", "", "", "");
+                if br.err != "" {
+                    br
+                } else {
+                    let +fs = "_fs".concat(br.counter.to_str());
+                    let +fe = "_fe".concat(br.counter.wrap_add(1).to_str());
+                    let +acc_decl = if has_acc {
+                        init_r.stmts.concat("  ").concat(Emit.Core.c_type_of(acc_ty)).concat(" ").concat(acc_name).concat(" = ").concat(init_r.expr).concat(";\n")
+                    } else {
+                        ""
+                    };
+                    let +upd = if has_acc { f"    ${acc_name} = ${br.expr};\n" } else { f"    (void)(${br.expr});\n" };
+                    let +code = f"${acc_decl}${sr.stmts}${er.stmts}  uint64_t ${fs} = (uint64_t)(${sr.expr});\n  uint64_t ${fe} = (uint64_t)(${er.expr});\n  for (uint64_t ${ivar} = ${fs}; ${ivar} < ${fe}; ${ivar}++) {\n${br.stmts}${upd}  }\n";
+                    let +out_e = if has_acc { acc_name } else { "0" };
+                    ExprRes { pos: br.pos.wrap_add(1), stmts: code, expr: out_e, ty: acc_ty, counter: br.counter.wrap_add(2), err: "" }
+                }
+            }
+        } else {
+            Emit.Prim.emit_for_arr(fuel, ts, syms, vtypes, ivar, acc_name, init_r, sr, has_acc)
+        }
+    }
+}
+
+fn Emit.Prim.emit_paren(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    if ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
+        ExprRes { pos: pos.wrap_add(2), stmts: "", expr: "0", ty: "Unit", counter: counter, err: "" }
+    } else {
+        let +ir = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ir.err != "" {
+            ir
+        } else if ts.kinds.get_u64(ir.pos) == 10 {
+            let +ir2 = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, ir.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir.counter, "", "", "", "");
+            if ir2.err != "" {
+                ir2
+            } else if ts.kinds.get_u64(ir2.pos) == 10 {
+                let +ir3 = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, ir2.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir2.counter, "", "", "", "");
+                if ir3.err != "" {
+                    ir3
+                } else if ts.kinds.get_u64(ir3.pos) == 10 {
+                    let +ir4 = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, ir3.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir3.counter, "", "", "", "");
+                    if ir4.err != "" {
+                        ir4
+                    } else if ts.kinds.get_u64(ir4.pos) != 5 {
+                        ExprRes { pos: ir4.pos, stmts: "", expr: "0", ty: "U64", counter: ir4.counter, err: "SyntaxError" }
+                    } else {
+                        let +t0 = Check.Types.resolve_concrete_ty(ir.ty);
+                        let +t1 = Check.Types.resolve_concrete_ty(ir2.ty);
+                        let +t2 = Check.Types.resolve_concrete_ty(ir3.ty);
+                        let +t3 = Check.Types.resolve_concrete_ty(ir4.ty);
+                        let +tty = f"Tuple<${t0},${t1},${t2},${t3}>";
+                        let +tv = "_tup".concat(ir4.counter.to_str());
+                        let +st = f"${ir.stmts}${ir2.stmts}${ir3.stmts}${ir4.stmts}  ${Emit.Core.c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr}, ._2 = ${ir3.expr}, ._3 = ${ir4.expr} };\n";
+                        ExprRes { pos: ir4.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir4.counter.wrap_add(1), err: "" }
+                    }
+                } else if ts.kinds.get_u64(ir3.pos) != 5 {
+                    ExprRes { pos: ir3.pos, stmts: "", expr: "0", ty: "U64", counter: ir3.counter, err: "SyntaxError" }
+                } else {
+                    let +t0 = Check.Types.resolve_concrete_ty(ir.ty);
+                    let +t1 = Check.Types.resolve_concrete_ty(ir2.ty);
+                    let +t2 = Check.Types.resolve_concrete_ty(ir3.ty);
+                    let +tty = f"Tuple<${t0},${t1},${t2}>";
+                    let +tv = "_tup".concat(ir3.counter.to_str());
+                    let +st = f"${ir.stmts}${ir2.stmts}${ir3.stmts}  ${Emit.Core.c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr}, ._2 = ${ir3.expr} };\n";
+                    ExprRes { pos: ir3.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir3.counter.wrap_add(1), err: "" }
+                }
+            } else if ts.kinds.get_u64(ir2.pos) != 5 {
+                ExprRes { pos: ir2.pos, stmts: "", expr: "0", ty: "U64", counter: ir2.counter, err: "SyntaxError" }
+            } else {
+                let +t0 = Check.Types.resolve_concrete_ty(ir.ty);
+                let +t1 = Check.Types.resolve_concrete_ty(ir2.ty);
+                let +tty = f"Tuple<${t0},${t1}>";
+                let +tv = "_tup".concat(ir2.counter.to_str());
+                let +st = f"${ir.stmts}${ir2.stmts}  ${Emit.Core.c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr} };\n";
+                ExprRes { pos: ir2.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir2.counter.wrap_add(1), err: "" }
+            }
+        } else if ts.kinds.get_u64(ir.pos) != 5 {
+            ExprRes { pos: ir.pos, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: "SyntaxError" }
+        } else {
+            ExprRes { pos: ir.pos.wrap_add(1), stmts: ir.stmts, expr: f"(${ir.expr})", ty: ir.ty, counter: ir.counter, err: "" }
+        }
+    }
+}
+
+fn Emit.Prim.emit_if(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    let +cr = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+    if cr.err != "" {
+        cr
+    } else if cr.ty != "Bool" {
+        ExprRes { pos: cr.pos, stmts: "", expr: "0", ty: "U64", counter: cr.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"if condition must be Bool, got '${cr.ty}'", "") }
+    } else {
+        let +p0 = vtypes.get_str("$p0");
+        let +zg = Check.Term.cond_proves_zero_guard(ts, pos.wrap_add(1), cr.pos, p0);
+        let +vt_then = if zg == 1 && p0 != "" { vtypes.insert("$nonzero:".concat(p0), "1") } else { vtypes };
+        let +vt_else = if zg == 2 && p0 != "" { vtypes.insert("$nonzero:".concat(p0), "1") } else { vtypes };
+        let +tr = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vt_then, cr.counter, "", "", "", "");
+        if tr.err != "" {
+            tr
+        } else {
+            let +p_else = tr.pos.wrap_add(2);
+            let +er = if ts.texts.get_str(p_else) == "if" {
+                Emit.Expr.emit_expr(fuel.sat_sub(1), 3, ts, p_else, syms, vt_else, tr.counter, "", "", "", "")
+            } else {
+                let +e_inner = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, p_else.wrap_add(1), syms, vt_else, tr.counter, "", "", "", "");
+                ExprRes { pos: e_inner.pos.wrap_add(1), stmts: e_inner.stmts, expr: e_inner.expr, ty: e_inner.ty, counter: e_inner.counter, err: e_inner.err }
+            };
+            if er.err != "" {
+                er
+            } else if Check.Types.types_compat(tr.ty, er.ty) == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: er.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"if branches have incompatible types '${tr.ty}' and '${er.ty}'", "") }
+            } else {
+                let +ity = Check.Types.unify_types(tr.ty, er.ty);
+                let +mvar = "_if".concat(er.counter.to_str());
+                let +cty = Emit.Core.c_type_of(ity);
+                let +code = cr.stmts
+                    .concat("  ").concat(cty).concat(" ").concat(mvar).concat(" = {0};\n")
+                    .concat("  if (").concat(cr.expr).concat(") {\n").concat(tr.stmts).concat("    ").concat(mvar).concat(" = ").concat(tr.expr).concat(";\n  } else {\n")
+                    .concat(er.stmts).concat("    ").concat(mvar).concat(" = ").concat(er.expr).concat(";\n  }\n");
+                ExprRes { pos: er.pos, stmts: code, expr: mvar, ty: ity, counter: er.counter.wrap_add(1), err: "" }
+            }
+        }
+    }
+}
+
+fn Emit.Prim.emit_match(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    let +sr = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+    if sr.err != "" {
+        sr
+    } else {
+        let +scr_v = "_scr".concat(sr.counter.to_str());
+        let +out_v = "_m".concat(sr.counter.wrap_add(1).to_str());
+        let +svar = if ts.kinds.get_u64(pos.wrap_add(1)) == 1 && sr.pos == pos.wrap_add(2) { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +mvt = vtypes.insert("$scr_ty", sr.ty).insert("$scr_var", svar).insert("$scr_has_zero", "0");
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, mvt, sr.counter.wrap_add(2), scr_v, "", "", out_v);
+        let +has_wild = ar.stmts.contains("else {") || ar.stmts.starts_with("  {\n");
+        let +enum_miss = if ar.err == "" && has_wild == false && syms.struct_fields.contains("$enum_variants:".concat(sr.ty)) {
+            let +vlist = syms.struct_fields.get_str("$enum_variants:".concat(sr.ty));
+            Check.Types.check_enum_variants_covered(vlist.len().wrap_add(2), vlist, 0, ar.stmts, f"(${scr_v}.tag == ${Emit.Core.c_type_of(sr.ty)}__", ")")
+        } else {
+            ""
+        };
+        if ar.err != "" {
+            ar
+        } else if (Lex.is_int_type(sr.ty) || sr.ty == "String") && has_wild == false {
+            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, f"match on '${sr.ty}' requires wildcard '_' arm", "add '_ => ...'") }
+        } else if sr.ty.starts_with("Option<") && has_wild == false && (ar.stmts.contains(f"(${scr_v}.is_some)") == false || ar.stmts.contains(f"(!${scr_v}.is_some)") == false) {
+            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, "match on Option must cover Some and None", "add Option::Some(...) and Option::None") }
+        } else if sr.ty.starts_with("Result<") && has_wild == false && (((ar.stmts.contains(f"(${scr_v}.is_ok)") || (ar.stmts.contains(f"(${scr_v}.is_ok && ${scr_v}.data.ok.is_some)") && ar.stmts.contains(f"(${scr_v}.is_ok && !${scr_v}.data.ok.is_some)"))) == false) || ar.stmts.contains(f"(!${scr_v}.is_ok)") == false) {
+            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, "match on Result must cover Ok and Err", "add Result::Ok(...) and Result::Err(...)") }
+        } else if enum_miss != "" {
+            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, f"match on enum '${sr.ty}' is missing variant '${sr.ty}::${enum_miss}'", f"add '${sr.ty}::${enum_miss} => ...' or '_ => ...'") }
+        } else {
+            let +cty = Emit.Core.c_type_of(ar.ty);
+            let +code = sr.stmts
+                .concat("  __auto_type ").concat(scr_v).concat(" = ").concat(sr.expr).concat(";\n")
+                .concat("  ").concat(cty).concat(" ").concat(out_v).concat(" = {0};\n")
+                .concat(ar.stmts);
+            ExprRes { pos: ar.pos, stmts: code, expr: out_v, ty: ar.ty, counter: ar.counter, err: "" }
+        }
+    }
+}
+
+fn Emit.Prim.emit_provide(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    let +lname = ts.texts.get_str(pos.wrap_add(2));
+    let +ename = syms.layer_eff.get_str(lname);
+    let +is_ext = if syms.struct_fields.contains("$ffi_lib:".concat(lname)) { 2 } else { syms.layer_extern.get_u64(lname) };
+    let +mlist = syms.eff_methods.get_str(ename);
+    let +pr = Emit.Core.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
+    if ename == "" {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("UnknownLayer", ts, pos.wrap_add(2), f"unknown layer '${lname}' in provide", f"declare 'layer ${lname} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)") }
+    } else if pr.err != "" {
+        pr
+    } else {
+        let +prev_unw = vtypes.get_str("$prov_unwind");
+        let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
+        let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, pr.counter, "", "", "", "");
+        if br.err != "" {
+            br
+        } else if ts.kinds.get_u64(br.pos) != 7 {
+            ExprRes { pos: br.pos, stmts: "", expr: "0", ty: "U64", counter: br.counter, err: "SyntaxError" }
+        } else {
+            let +pv = "_prov".concat(br.counter.to_str());
+            let +code = pr.stmts
+                .concat(br.stmts)
+                .concat("  __auto_type ").concat(pv).concat(" = ").concat(br.expr).concat(";\n")
+                .concat(pr.expr);
+            ExprRes { pos: br.pos.wrap_add(1), stmts: code, expr: pv, ty: br.ty, counter: br.counter.wrap_add(1), err: "" }
+        }
+    }
+}
+
+fn Emit.Prim.emit_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, k1: U64) -> ExprRes {
+    if vtypes.get_str(txt) == "Closure" {
+        Emit.Expr.emit_closure_call(fuel.sat_sub(1), ts, pos, syms, vtypes, counter, txt)
+    } else if syms.fn_ret.contains(txt) {
+        let +req_effs = syms.fn_needs.get_str(txt);
+        let +cur_fn = vtypes.get_str("$cur_fn");
+        let +p0 = vtypes.get_str("$p0");
+        if Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("MissingCapability", ts, pos, f"callee '${txt}' requires effects {${req_effs}}", "declare them in needs or provide") }
+        } else if cur_fn == txt && vtypes.contains("$eff:Diverge") == false && Check.Term.check_structural_descent(ts, pos.wrap_add(2), p0, vtypes) == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("NonTerminatingRecursion", ts, pos, f"recursive call to '${txt}' must shrink '${p0}' via sat_sub(k>=1) or ADT subterm", f"pass ${p0}.sat_sub(1) or declare 'needs { Diverge }'" ) }
+        } else if cur_fn == txt && vtypes.get_str("$tail") == "1" {
+            let +pnames = vtypes.get_str("$pnames");
+            let +tr = Emit.Expr.emit_expr(fuel.sat_sub(1), 16, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", pnames);
+            if tr.err != "" {
+                tr
+            } else {
+                let +nk = ts.kinds.get_u64(tr.pos);
+                if Core.Ast.binop_prec(nk) == 0 && nk != 14 && nk != 28 {
+                    let +rty = syms.fn_ret.get_str(txt);
+                    let +zero_e = f"(${Emit.Core.c_type_of(rty)}){0}";
+                    ExprRes { pos: tr.pos, stmts: tr.stmts, expr: zero_e, ty: rty, counter: tr.counter, err: "" }
+                } else {
+                    let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", syms.struct_fields.get_str("$fn_ptys:".concat(txt)));
+                    if ar.err != "" {
+                        ar
+                    } else {
+                        let +rty = syms.fn_ret.get_str(txt);
+                        let +cname = if syms.fn_export.get_u64(txt) == 1 { Emit.Core.c_ident(txt) } else { "fn_u__".concat(Emit.Core.c_ident(txt)) };
+                        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"${cname}(${ar.expr})", ty: rty, counter: ar.counter, err: "" }
+                    }
+                }
+            }
+        } else {
+            let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", syms.struct_fields.get_str("$fn_ptys:".concat(txt)));
+            if ar.err != "" {
+                ar
+            } else {
+                let +rty = syms.fn_ret.get_str(txt);
+                let +cname = if syms.fn_export.get_u64(txt) == 1 { Emit.Core.c_ident(txt) } else { "fn_u__".concat(Emit.Core.c_ident(txt)) };
+                ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"${cname}(${ar.expr})", ty: rty, counter: ar.counter, err: "" }
+            }
+        }
+    } else if txt == "Path.join" || txt == "Path.dirname" || txt == "Path.basename" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "", "");
+        if ar.err != "" {
+            ar
+        } else if txt == "Path.join" {
+            ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_path_join(${ar.expr}, ${ar.ty})", ty: "String", counter: ar.counter, err: "" }
+        } else if txt == "Path.dirname" {
+            ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_path_dirname(${ar.expr})", ty: "String", counter: ar.counter, err: "" }
+        } else {
+            ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_path_basename(${ar.expr})", ty: "String", counter: ar.counter, err: "" }
+        }
+    } else {
+        if txt == "assert_eq" || txt == "assert" { Emit.Core.emit_assert_call(fuel, ts, pos, syms, vtypes, counter, txt == "assert_eq") } else {
+            let +hh = Core.Fmt.hallucination_hint(txt);
+            let +fh = if hh != "" { hh } else { "test helpers are assert_eq(left, right, label) and assert(cond, label)" };
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", fh) }
+        }
+    }
+}
+
+fn Emit.Prim.emit_ident_tail(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, k1: U64) -> ExprRes {
+    if k1 == 8 && syms.struct_fields.contains("$gstruct_pos:".concat(txt)) {
+        let +tr = Parse.Syntax.parse_type_ref(ts, pos);
+        let +sv = "_st".concat(counter.to_str());
+        let +fr = Emit.Expr.emit_expr(fuel.sat_sub(1), 14, ts, tr.pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), "", "", "", sv);
+        if fr.err != "" {
+            fr
+        } else {
+            let +st = fr.stmts.concat("  ").concat(tr.cty).concat(" ").concat(sv).concat(" = {0};\n").concat(fr.expr);
+            ExprRes { pos: fr.pos, stmts: st, expr: sv, ty: tr.bty, counter: fr.counter, err: "" }
+        }
+    } else if k1 == 8 && syms.struct_fields.contains("$genum_pos:".concat(txt)) {
+        let +tr = Parse.Syntax.parse_type_ref(ts, pos);
+        let +vname = ts.texts.get_str(tr.pos.wrap_add(1));
+        let +p_after_v = tr.pos.wrap_add(2);
+        if ts.kinds.get_u64(p_after_v) == 6 {
+            let +ev = "_gev".concat(counter.to_str());
+            let +fr = Emit.Expr.emit_expr(fuel.sat_sub(1), 14, ts, p_after_v.wrap_add(1), syms, vtypes, counter.wrap_add(1), "", "", "", f"${ev}.data.${vname}");
+            if fr.err != "" {
+                fr
+            } else {
+                let +st = fr.stmts.concat("  ").concat(tr.cty).concat(" ").concat(ev).concat(" = {0}; ").concat(ev).concat(".tag = ").concat(tr.cty).concat("__").concat(vname).concat(";\n").concat(fr.expr);
+                ExprRes { pos: fr.pos, stmts: st, expr: ev, ty: tr.bty, counter: fr.counter, err: "" }
+            }
+        } else {
+            let +ev = "_gev".concat(counter.to_str());
+            let +st = f"  ${tr.cty} ${ev} = {0}; ${ev}.tag = ${tr.cty}__${vname};\n";
+            ExprRes { pos: p_after_v, stmts: st, expr: ev, ty: tr.bty, counter: counter.wrap_add(1), err: "" }
+        }
+    } else if k1 == 8 && syms.struct_fields.contains("$gfn_pos:".concat(txt)) {
+        Emit.Primary.emit_gfn_call(fuel.sat_sub(1), ts, pos, txt, syms, vtypes, counter)
+    } else if k1 == 6 && Lex.is_upper(txt.byte_at(0)) && syms.struct_fields.contains("$const:".concat(txt)) == false {
+        let +sv = "_st".concat(counter.to_str());
+        let +fr = Emit.Expr.emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(2), syms, vtypes, counter.wrap_add(1), "", "", "", sv);
+        if fr.err != "" {
+            fr
+        } else {
+            let +st = fr.stmts.concat("  ").concat(txt).concat(" ").concat(sv).concat(" = {0};\n").concat(fr.expr);
+            ExprRes { pos: fr.pos, stmts: st, expr: sv, ty: txt, counter: fr.counter, err: "" }
+        }
+    } else if vtypes.contains(txt) {
+        let +vty = vtypes.get_str(txt);
+        let +ce = if vtypes.contains("$cvar:".concat(txt)) { vtypes.get_str("$cvar:".concat(txt)) } else { txt };
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: ce, ty: vty, counter: counter, err: "" }
+    } else if syms.struct_fields.contains("$const:".concat(txt)) {
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: "const__".concat(txt), ty: syms.struct_fields.get_str("$const:".concat(txt)), counter: counter, err: "" }
+    } else {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("UnknownVar", ts, pos, f"undefined variable '${txt}'", Core.Fmt.hallucination_hint(txt)) }
+    }
+}
+
+fn Emit.Prim.emit_while(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    if vtypes.contains("$eff:Diverge") == false {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }' (forbidden in pure fns and laws)") }
+    } else {
+        let +cr = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if cr.err != "" {
+            cr
+        } else if cr.ty != "Bool" {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: cr.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"while condition must be Bool, got '${cr.ty}'", "") }
+        } else {
+            let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), cr.counter, "", "", "", "");
+            if br.err != "" {
+                br
+            } else {
+                let +wcode = f"  while (1) {\n${cr.stmts}    if (!(${cr.expr})) break;\n${br.stmts}    (void)(${br.expr});\n  }\n";
+                ExprRes { pos: br.pos.wrap_add(1), stmts: wcode, expr: "0", ty: "Unit", counter: br.counter, err: "" }
+            }
+        }
+    }
+}
+
+fn Emit.Prim.emit_eff_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String) -> ExprRes {
+    if vtypes.contains("$eff:".concat(txt)) == false {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("MissingCapability", ts, pos, f"effect '${txt}' not in scope", f"add 'needs { ${txt} }' or 'provide { ... }'") }
+    } else {
+        let +mname = ts.texts.get_str(pos.wrap_add(2));
+        let +ekey = f"${txt}.${mname}";
+        let +eptys = syms.struct_fields.get_str("$eff_ptys:".concat(ekey));
+        let +ar = if syms.eff_ret.contains(ekey) { Emit.Expr.emit_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", eptys) } else { ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "" } };
+        if syms.eff_ret.contains(ekey) == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("UnknownEffectOp", ts, pos.wrap_add(2), f"effect '${txt}' has no op '${mname}' (ops: ${syms.eff_methods.get_str(txt)})", f"add 'fn ${mname}(...) -> T;' to effect ${txt} or drop your effect decl to use the std prelude") }
+        } else if ar.err != "" {
+            ar
+        } else {
+            let +ptr = f"eff__${txt}__${mname}";
+            let +guard = f"  if (!${ptr}) { fprintf(stderr, \"error: MissingProvider\\n\"); exit(1); }\n";
+            let +rty = syms.eff_ret.get_str(f"${txt}.${mname}");
+            ExprRes { pos: ar.pos, stmts: ar.stmts.concat(guard), expr: f"${ptr}(${ar.expr})", ty: rty, counter: ar.counter, err: "" }
+        }
+    }
+}
+
+fn Emit.Prim.emit_for_arr(fuel: U64, +ts: TokStream, +syms: SymTables, +vtypes: Map<String, String>, +ivar: String, +acc_name: String, +init_r: ExprRes, +sr: ExprRes, has_acc: Bool) -> ExprRes {
+    let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
+    let +ety = if sr.ty.starts_with("Array<") { Check.Types.arr_inner(sr.ty) } else { "U64" };
+    let +fvt0 = vtypes.insert(ivar, ety).insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
+    let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
+    let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.counter, "", "", "", "");
+    if br.err != "" {
+        br
+    } else {
+        let +fa = "_fa".concat(br.counter.to_str());
+        let +fi = "_fi".concat(br.counter.wrap_add(1).to_str());
+        let +acc_decl = if has_acc {
+            init_r.stmts.concat("  ").concat(Emit.Core.c_type_of(acc_ty)).concat(" ").concat(acc_name).concat(" = ").concat(init_r.expr).concat(";\n")
+        } else {
+            ""
+        };
+        let +getter = if ety == "String" {
+            f"dirt_array_get_str(${fa}, ${fi})"
+        } else if Lex.is_boxed_elem_ty(ety) {
+            f"(*(${Emit.Core.c_type_of(ety)}*)(uintptr_t)dirt_array_get_u64(${fa}, ${fi}))"
+        } else {
+            f"((${Emit.Core.c_type_of(ety)})dirt_array_get_u64(${fa}, ${fi}))"
+        };
+        let +upd = if has_acc { f"    ${acc_name} = ${br.expr};\n" } else { f"    (void)(${br.expr});\n" };
+        let +code = f"${acc_decl}${sr.stmts}  DirtArray* ${fa} = ${sr.expr};\n  for (uint64_t ${fi} = 0; ${fi} < dirt_array_len(${fa}); ${fi}++) {\n    ${Emit.Core.c_type_of(ety)} ${ivar} = ${getter};\n${br.stmts}${upd}  }\n";
+        let +out_e = if has_acc { acc_name } else { "0" };
+        ExprRes { pos: br.pos.wrap_add(1), stmts: code, expr: out_e, ty: acc_ty, counter: br.counter.wrap_add(2), err: "" }
+    }
+}
+
+fn Emit.Prim.emit_unary(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, k: U64) -> ExprRes {
+    if k == 29 {
+        let +ur = Emit.Expr.emit_expr(fuel.sat_sub(1), 2, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ur.err != "" {
+            ur
+        } else if ur.ty != "Bool" {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ur.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"unary '!' requires Bool, got '${ur.ty}'", "") }
+        } else {
+            ExprRes { pos: ur.pos, stmts: ur.stmts, expr: f"(!(${ur.expr}))", ty: "Bool", counter: ur.counter, err: "" }
+        }
+    } else if k == 28 {
+        let +hname = ts.texts.get_str(pos.wrap_add(1));
+        let +cur_ret = vtypes.get_str("$cur_ret");
+        ExprRes { pos: pos.wrap_add(2), stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("HoleGoal", ts, pos, "typed hole ?".concat(hname).concat(" in fn '").concat(vtypes.get_str("$cur_fn")).concat("' (expected '").concat(cur_ret).concat("')"), f"replace ?${hname} with a value of type ${cur_ret}") }
+    } else {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "Unreachable" }
+    }
+}
+

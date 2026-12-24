@@ -16,7 +16,7 @@ fn Db.Vcs.db_mv_callers_loop(
             let +csrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, cname, "");
             if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
                 let +rew = Core.Ast.rewrite_ident_in_src(csrc, old_name, new_name);
-                let +nh = Core.Hash.content_hash(Db.Store.canon_decl_norm(rew));
+                let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(rew));
                 let _w = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", rew, branch, cname);
                 let _wh = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, cname);
                 0
@@ -155,7 +155,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
-        } else if is_dir_mirror == false && Db.Vcs.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
+        } else if is_dir_mirror == false && Db.Mirror.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println("error: IoFailed");
             3
         } else if is_dir_mirror && Db.Vcs.db_export_dir(db, "main", exp_path) != 0 {
@@ -167,7 +167,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
             let +why_p = if is_dir_mirror == false && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
             let +ver_p = if is_dir_mirror { Core.Util.resolve_rel_to_db(db, "VERSION") } else { "" };
             let _wv = if ver_p != "" { Fs.write_file(ver_p, Db.Pkg.db_version_get(db).concat("\n")) } else { true };
-            let +rc = Db.Vcs.git_mirror_batch(exp_path, why_p, ver_p, commit_msg, grem, gbr);
+            let +rc = Db.Mirror.git_mirror_batch(exp_path, why_p, ver_p, commit_msg, grem, gbr);
             if rc == 0 {
                 let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                 let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
@@ -231,13 +231,13 @@ fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) 
     let _pt0 = Db.Ops.pr_ensure_tables(db);
     let +src_h = if cgate && src_branch != "main" { Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch)) } else { "" };
     let +appr = Sqlite.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
-    let +gate_block = cgate && src_branch != "main" && (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && Db.Vcs.branch_has_contract_shift(db, src_branch);
+    let +gate_block = cgate && src_branch != "main" && (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && Db.Mirror.branch_has_contract_shift(db, src_branch);
     if gate_block {
         let _pt = Db.Ops.pr_ensure_tables(db);
         let _ip = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', 'auto-pr: boundary/capability shift')", src_branch, "", "");
         let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", src_branch, "", "");
         let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; contract shift requires `dirt pr approve ${pid}`)");
-        let _cd = Db.Vcs.db_diff_contracts(db, src_branch, "main");
+        let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
         7
     } else {
     let +conflict_sql = "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash UNION SELECT b.name FROM base_defs b JOIN defs s ON s.branch = ?1 AND s.name = b.name LEFT JOIN defs m ON m.branch = 'main' AND m.name = b.name WHERE b.branch = ?1 AND m.name IS NULL AND s.hash != b.hash) ORDER BY name";
@@ -466,7 +466,7 @@ fn Db.Vcs.db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite,
         } else if is_dir {
             let _wv = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), Db.Pkg.db_version_get(db).concat("\n"));
             Db.Vcs.db_export_dir(db, "main", exp_path)
-        } else if Db.Vcs.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
+        } else if Db.Mirror.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
             3
         } else {
@@ -591,7 +591,7 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 need
         let +names = rows.split("\n");
         let +nss = Db.Vcs.ns_collect_list(names.len().wrap_add(1), names, 0, Core.Util.empty_u64_map(), Core.Str.empty_strs());
         let +n = Db.Vcs.ns_export_loop(nss.len().wrap_add(1), db, branch, d, names, nss, 0, 0);
-        let +mf = Db.Vcs.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
+        let +mf = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
         let _wm = Fs.write_file(d.concat("_manifest.txt"), mf);
         let _p = Io.println(f"exported_dir: ${d} (${n.to_str()} namespace files)");
         0
@@ -601,254 +601,5 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 need
 fn Db.Vcs.seed_is_stale(+db: String) -> Bool needs { Sqlite } {
     let +sh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
     sh && Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", "") != Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))
-}
-
-fn Db.Vcs.db_rebase(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
-        if conflicts.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else if conflicts != "" && conflicts != "OK" {
-            let _e = Io.println(fr#"error: RebaseConflict (${conflicts.replace("\n", ", ")}) | hint: main and ${branch} both changed these; dirt reset <def> to take main's version, then rebase and re-apply your change"#);
-            9
-        } else {
-            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
-            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
-            let +r = Sqlite.exec(db, tx, branch, "", "");
-            if r.starts_with("ERROR") {
-                let _e = Io.println("error: DbWriteFailed");
-                3
-            } else {
-                let +ks = if keep == "" || keep == "OK" { Core.Str.empty_strs() } else { keep.split("\n") };
-                let _rx = Core.Ast.reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
-                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
-                0
-            }
-        }
-    }
-}
-
-fn Db.Vcs.db_reset_def(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name = ?2; INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name = ?2; INSERT OR REPLACE INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main' AND name = ?2;", branch, name, "");
-        if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
-    }
-}
-
-fn Db.Vcs.git_mirror_batch(+f1: String, +f2: String, +f3: String, +msg: String, +remote: String, +branch: String) -> U64 needs { Process } {
-    if f1 == "" || remote == "" || branch == "" {
-        1
-    } else {
-        let +dir = if f1.starts_with("/") { Core.Str.path_dir(f1) } else { "." };
-        let +a1 = Process.run_bin_out("git", "-C", dir, "add", "-A", f1);
-        if a1.starts_with("0\n") == false {
-            2
-        } else {
-            let +a2 = if f2 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f2) } else { "0\n" };
-            let +a3 = if f3 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f3) } else { "0\n" };
-            if a2.starts_with("0\n") == false || a3.starts_with("0\n") == false {
-                2
-            } else {
-                let +dq = Process.run_bin_out("git", "-C", dir, "diff", "--cached", "--quiet");
-                let +m = if msg != "" { msg } else { "dirt: merge main" };
-                let +cr = if dq.starts_with("1\n") { Process.run_bin_out("git", "-C", dir, "commit", "-m", m) } else if dq.starts_with("0\n") { "0\n" } else { "1\n" };
-                if cr.starts_with("0\n") == false {
-                    3
-                } else {
-                    let +pr = Process.run_bin_out("git", "-C", dir, "push", remote, f"HEAD:${branch}");
-                    if pr.starts_with("0\n") { 0 } else { 4 }
-                }
-            }
-        }
-    }
-}
-
-fn Db.Vcs.ns_depth(+name: String) -> U64 {
-    let +parts = name.split(".");
-    if parts.len() <= 1 { 0 } else { parts.len().sat_sub(1) }
-}
-
-fn Db.Vcs.db_diff_src_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || idx >= names.len() {
-        0
-    } else {
-        let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
-        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
-        let +s2 = if s2r == "OK" || s2r.starts_with("ERROR") { "" } else { s2r };
-        let _p = Io.println(Core.Str.line_diff(nm, s2, s1));
-        Db.Vcs.db_diff_src_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1))
-    }
-}
-
-fn Db.Vcs.db_diff_src(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
-    if raw.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if raw == "OK" || raw == "" {
-        0
-    } else {
-        let +ns = raw.split("\n");
-        Db.Vcs.db_diff_src_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0)
-    }
-}
-
-fn Db.Vcs.db_history(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
-    let +rat = Sqlite.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
-    let +cur = Sqlite.exec(db, "SELECT kind || '  hash=' || substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
-    let _p0 = if cur != "OK" && cur != "" && cur.starts_with("ERROR") == false {
-        Io.println(f"def: ${branch}/${def_name}  (${cur})")
-    } else {
-        Io.println(f"def: ${branch}/${def_name}  (not present on ${branch})")
-    };
-    let _p1 = if rat != "OK" && rat != "" && rat.starts_with("ERROR") == false {
-        Io.println(f"why: ${rat}")
-    } else {
-        true
-    };
-    let _tp = Core.Util.prov_ensure_table(db);
-    let +provs = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || actor || '/' || model || '\tcc=' || contract_changed || '\t' || intent FROM provenance WHERE def_name = ?1 ORDER BY id DESC LIMIT 20", def_name, "", "");
-    let _pp = if provs != "OK" && provs != "" && provs.starts_with("ERROR") == false { Io.println(provs) } else { true };
-    let +snaps = Sqlite.exec(db, "SELECT id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail FROM snapshots WHERE detail LIKE ?1 || '@%' OR detail LIKE '% ' || ?1 || ' %' ORDER BY id DESC LIMIT 20", def_name, "", "");
-    if snaps != "OK" && snaps != "" && snaps.starts_with("ERROR") == false {
-        let _p2 = Io.println(snaps);
-        0
-    } else {
-        let _p2 = Io.println("history: (no snapshots recorded)");
-        0
-    }
-}
-
-fn Db.Vcs.db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64, cutoffs: U64, shifts: U64) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || idx >= names.len() {
-        let _s = Io.println(f"summary: early_cutoff=${cutoffs.to_str()} contract_shifted=${shifts.to_str()}");
-        0
-    } else {
-        let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
-        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
-        let +ih1 = Db.Store.iface_hash_of(s1);
-        let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { Db.Store.iface_hash_of(s2r) };
-        if ih1 == ih2 {
-            let _p = Io.println(f"early_cutoff\t${nm}");
-            Db.Vcs.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
-        } else {
-            let +st = if ih2 == "MISSING" { "added" } else { "modified" };
-            let _p = Io.println(f"contract_shifted\t${nm}\t${st}");
-            Db.Vcs.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
-        }
-    }
-}
-
-fn Db.Vcs.db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
-    if raw.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if raw == "OK" || raw == "" {
-        let _p = Io.println("summary: early_cutoff=0 contract_shifted=0");
-        0
-    } else {
-        let +ns = raw.split("\n");
-        Db.Vcs.db_diff_contracts_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0, 0, 0)
-    }
-}
-
-fn Db.Vcs.mirror_write_guarded(+db: String, +exp_path: String, +content: String) -> Bool needs { Fs, Process, Sqlite } {
-    let _uw = Process.run_bin_out("chmod", "u+w", exp_path, "", "", "");
-    let +ok = Fs.write_file(exp_path, content);
-    if ok {
-        let _ro = Process.run_bin_out("chmod", "444", exp_path, "", "", "");
-        let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-        let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', ?1)", Core.Hash.content_hash(content), "", "");
-        true
-    } else {
-        false
-    }
-}
-
-fn Db.Vcs.db_log_contracts(+db: String) -> U64 needs { Sqlite, Io } {
-    let _tp = Core.Util.prov_ensure_table(db);
-    let +rows = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent FROM provenance WHERE contract_changed = 1 ORDER BY id DESC LIMIT 50", "", "", "");
-    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
-        let _p = Io.println("contracts: (no contract shifts recorded)");
-        0
-    } else {
-        let _p = Io.println(rows);
-        0
-    }
-}
-
-fn Db.Vcs.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64) -> Bool needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        false
-    } else {
-        let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, nm, "");
-        let +s2 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", nm, "", "");
-        if s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2) {
-            true
-        } else {
-            Db.Vcs.branch_contract_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1))
-        }
-    }
-}
-
-fn Db.Vcs.branch_has_contract_shift(+db: String, +br: String) -> Bool needs { Sqlite } {
-    let +del_law = Sqlite.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND m.kind = 'law' AND s.name IS NULL LIMIT 1", br, "", "");
-    if del_law != "" && del_law != "OK" && del_law.starts_with("ERROR") == false {
-        true
-    } else {
-        let +raw = Sqlite.exec(db, "SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash ORDER BY s.name", br, "", "");
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-            false
-        } else {
-            let +ns = raw.split("\n");
-            Db.Vcs.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0)
-        }
-    }
-}
-
-fn Db.Vcs.read_dirt_dir_loop(rem: U64, +dir: String, +files: Array<String>, idx: U64, acc: StrBuf) -> String needs { Fs } {
-    if rem == 0 || idx >= files.len() {
-        acc.finish()
-    } else {
-        let +rel = files.get_str(idx).trim();
-        if rel == "" {
-            Db.Vcs.read_dirt_dir_loop(rem.sat_sub(1), dir, files, idx.wrap_add(1), acc)
-        } else {
-            let +c = Fs.read_file(dir.concat(rel));
-            Db.Vcs.read_dirt_dir_loop(rem.sat_sub(1), dir, files, idx.wrap_add(1), acc.push(c).push("\n"))
-        }
-    }
-}
-
-fn Db.Vcs.read_dirt_dir(+dir0: String) -> String needs { Fs } {
-    let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
-    let +mf = Fs.read_file(d.concat("_manifest.txt"));
-    if mf == "" {
-        ""
-    } else {
-        let +fs = mf.split("\n");
-        Db.Vcs.read_dirt_dir_loop(fs.len().wrap_add(1), d, fs, 0, StrBuf::new())
-    }
-}
-
-fn Db.Vcs.ns_manifest_loop(rem: U64, +nss: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= nss.len() {
-        acc.finish()
-    } else {
-        let +ns = nss.get_str(idx);
-        let +rel = if ns == "" { "_root.dirt" } else { ns.replace(".", "/").concat(".dirt") };
-        Db.Vcs.ns_manifest_loop(rem.sat_sub(1), nss, idx.wrap_add(1), acc.push(rel).push("\n"))
-    }
 }
 

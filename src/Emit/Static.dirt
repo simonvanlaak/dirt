@@ -1,0 +1,168 @@
+fn Emit.Static.emit_static_b(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, +vname: String) -> ExprRes {
+    if txt == "Box" && vname == "new" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ar.err != "" {
+            ar
+        } else {
+            let +bv = "_box".concat(ar.counter.to_str());
+            let +cty = Emit.Core.c_type_of(ar.ty);
+            let +st = ar.stmts
+                .concat("  ").concat(cty).concat("* ").concat(bv).concat(" = (").concat(cty).concat("*)dirt_rc_alloc_drop(sizeof(").concat(cty).concat("), NULL);\n")
+                .concat("  *").concat(bv).concat(" = ").concat(ar.expr).concat(";\n");
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: "(void*)".concat(bv), ty: f"Box<${ar.ty}>", counter: ar.counter.wrap_add(1), err: "" }
+        }
+    } else if txt == "Option" && vname == "Some" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ar.err != "" {
+            ar
+        } else {
+            let +cur_ret = vtypes.get_str("$cur_ret");
+            let +oty = if cur_ret.starts_with("Option<") && Check.Types.types_compat(ar.ty, Core.Ast.opt_inner(cur_ret)) { cur_ret } else { f"Option<${Check.Types.resolve_concrete_ty(ar.ty)}>" };
+            let +ov = "_opt".concat(ar.counter.to_str());
+            let +st = ar.stmts.concat("  ").concat(Emit.Core.c_type_of(oty)).concat(" ").concat(ov).concat(" = {0}; ").concat(ov).concat(".is_some = true; ").concat(ov).concat(".val = ").concat(ar.expr).concat(";\n");
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: ov, ty: oty, counter: ar.counter.wrap_add(1), err: "" }
+        }
+    } else if txt == "Option" && vname == "None" {
+        let +cur_ret = vtypes.get_str("$cur_ret");
+        if cur_ret.starts_with("Option<") == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, "Option::None requires Option<T> return context", "") }
+        } else {
+            let +ov = "_opt".concat(counter.to_str());
+            let +st = f"  ${Emit.Core.c_type_of(cur_ret)} ${ov} = {0}; ${ov}.is_some = false;\n";
+            ExprRes { pos: pos.wrap_add(3), stmts: st, expr: ov, ty: cur_ret, counter: counter.wrap_add(1), err: "" }
+        }
+    } else if txt == "Result" && (vname == "Ok" || vname == "Err") {
+        Emit.Static.b_result(fuel, ts, pos, syms, vtypes, counter, txt, vname)
+    } else {
+        Emit.Static.b2(fuel, ts, pos, syms, vtypes, counter, txt, vname)
+    }
+}
+
+fn Emit.Static.emit_static_a(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, k1: U64) -> ExprRes {
+    let +vname = ts.texts.get_str(pos.wrap_add(2));
+    if txt == "Array" && vname == "new" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_array_new()", ty: "Array", counter: counter, err: "" }
+    } else if txt == "Map" && vname == "new" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_map_new()", ty: "Map", counter: counter, err: "" }
+    } else if txt == "Set" && vname == "new" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_set_new()", ty: "Set", counter: counter, err: "" }
+    } else if txt == "Bytes" && vname == "from_str" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_bytes_from_str(${ar.expr})", ty: "Bytes", counter: ar.counter, err: ar.err }
+    } else if txt == "Bytes" && vname == "from_utf8" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        let +ov = "_bu".concat(ar.counter.to_str());
+        let +st = ar.stmts.concat("  Opt__String ").concat(ov).concat(" = {0}; { const char* _bs = dirt_bytes_to_utf8(").concat(ar.expr).concat("); if (_bs) { ").concat(ov).concat(".is_some = true; ").concat(ov).concat(".val = _bs; } }\n");
+        ExprRes { pos: ar.pos, stmts: st, expr: ov, ty: "Option<String>", counter: ar.counter.wrap_add(1), err: ar.err }
+    } else if txt == "Arena" && vname == "mark" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_arena_mark()", ty: "U64", counter: counter, err: "" }
+    } else if txt == "Arena" && vname == "reset" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts.concat("  dirt_arena_reset(").concat(ar.expr).concat(");\n"), expr: "0", ty: "Unit", counter: ar.counter, err: ar.err }
+    } else {
+        Emit.Static.a2(fuel, ts, pos, syms, vtypes, counter, txt, vname)
+    }
+}
+
+fn Emit.Static.a2(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, +vname: String) -> ExprRes {
+    if txt == "Json" && vname == "get_str" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        let +ov = "_js".concat(ar.counter.to_str());
+        let +st = ar.stmts.concat("  Opt__String ").concat(ov).concat(" = {0}; { const char* _jv = dirt_json_get_str(").concat(ar.expr).concat(", ").concat(ar.ty).concat("); if (_jv) { ").concat(ov).concat(".is_some = true; ").concat(ov).concat(".val = _jv; } }\n");
+        ExprRes { pos: ar.pos, stmts: st, expr: ov, ty: "Option<String>", counter: ar.counter.wrap_add(1), err: ar.err }
+    } else if txt == "Json" && vname == "get_u64" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        let +ov = "_ju".concat(ar.counter.to_str());
+        let +st = ar.stmts.concat("  Opt__U64 ").concat(ov).concat(" = {0}; { uint64_t _jv = 0; if (dirt_json_get_u64(").concat(ar.expr).concat(", ").concat(ar.ty).concat(", &_jv)) { ").concat(ov).concat(".is_some = true; ").concat(ov).concat(".val = _jv; } }\n");
+        ExprRes { pos: ar.pos, stmts: st, expr: ov, ty: "Option<U64>", counter: ar.counter.wrap_add(1), err: ar.err }
+    } else if txt == "Json" && vname == "kv_str" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_json_kv_str(${ar.expr}, ${ar.ty})", ty: "String", counter: ar.counter, err: ar.err }
+    } else if txt == "Json" && vname == "kv_u64" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_json_kv_u64(${ar.expr}, ${ar.ty})", ty: "String", counter: ar.counter, err: ar.err }
+    } else if txt == "Json" && vname == "obj" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_str_concat(\"{\", dirt_str_concat(${ar.expr}, \"}\"))", ty: "String", counter: ar.counter, err: ar.err }
+    } else if txt == "MemStats" && vname == "str_count" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "g_dirt_str_count", ty: "U64", counter: counter, err: "" }
+    } else if txt == "Tape" && vname == "new" {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
+        ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_tape_new(${ar.expr})", ty: "Tape", counter: ar.counter, err: ar.err }
+    } else if txt == "StrBuf" && vname == "new" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_strbuf_new()", ty: "StrBuf", counter: counter, err: "" }
+    } else if txt == "MemStats" && vname == "reuse_count" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "g_dirt_reuse_count", ty: "U64", counter: counter, err: "" }
+    } else if txt == "MemStats" && vname == "free_count" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "g_dirt_free_count", ty: "U64", counter: counter, err: "" }
+    } else if txt == "MemStats" && vname == "alloc_count" {
+        ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "g_dirt_alloc_count", ty: "U64", counter: counter, err: "" }
+    } else {
+        Emit.Static.emit_static_b(fuel, ts, pos, syms, vtypes, counter, txt, vname)
+    }
+}
+
+fn Emit.Static.b2(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, +vname: String) -> ExprRes {
+    if vname == "new" && syms.struct_fields.contains("$ref_base:".concat(txt)) {
+        let +bty = syms.struct_fields.get_str("$ref_base:".concat(txt));
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ar.err != "" {
+            ar
+        } else if Check.Types.types_compat(bty, ar.ty) == false {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"refinement '${txt}::new' expects '${bty}', got '${ar.ty}'", "") }
+        } else {
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: ar.stmts, expr: f"ref_new__${txt}(${ar.expr})", ty: f"Option<${txt}>", counter: ar.counter, err: "" }
+        }
+    } else if vname == "from_json" && syms.struct_fields.contains("$has_from_json:".concat(txt)) {
+        let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+        if ar.err != "" {
+            ar
+        } else if Check.Types.types_compat("String", ar.ty) == false {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"'${txt}::from_json' expects 'String', got '${ar.ty}'", "") }
+        } else {
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: ar.stmts, expr: f"from_json__${txt}(${ar.expr})", ty: f"Option<${txt}>", counter: ar.counter, err: "" }
+        }
+    } else if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
+        let +ev = "_ev".concat(counter.to_str());
+        let +fr = Emit.Expr.emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(4), syms, vtypes, counter.wrap_add(1), "", "", "", f"${ev}.data.${vname}");
+        if fr.err != "" {
+            fr
+        } else {
+            let +st = fr.stmts.concat("  ").concat(txt).concat(" ").concat(ev).concat(" = {0}; ").concat(ev).concat(".tag = ").concat(txt).concat("__").concat(vname).concat(";\n").concat(fr.expr);
+            ExprRes { pos: fr.pos, stmts: st, expr: ev, ty: txt, counter: fr.counter, err: "" }
+        }
+    } else {
+        let +ev = "_ev".concat(counter.to_str());
+        let +st = f"  ${txt} ${ev} = {0}; ${ev}.tag = ${txt}__${vname};\n";
+        ExprRes { pos: pos.wrap_add(3), stmts: st, expr: ev, ty: txt, counter: counter.wrap_add(1), err: "" }
+    }
+}
+
+fn Emit.Static.b_result(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, +txt: String, +vname: String) -> ExprRes {
+    let +cur_ret = vtypes.get_str("$cur_ret");
+    let +is_ok_c = vname == "Ok";
+    let +exp_ty = if cur_ret.starts_with("Result<") { if is_ok_c { Core.Util.res_ok_ty(cur_ret) } else { Core.Util.res_err_ty(cur_ret) } } else { "" };
+    let +ar_vt = if exp_ty != "" { vtypes.insert("$tail", "0").insert("$cur_ret", exp_ty) } else { vtypes.insert("$tail", "0") };
+    let +ar = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, ar_vt, counter, "", "", "", "");
+    if ar.err != "" {
+        ar
+    } else {
+        if cur_ret.starts_with("Result<") == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} requires Result<T, E> return context", "") }
+        } else if is_ok_c == false && Check.Types.err_union_index(exp_ty, ar.ty) < 999999 {
+            let +uidx = Check.Types.err_union_index(exp_ty, ar.ty);
+            let +rv = "_res".concat(ar.counter.to_str());
+            let +st = f"${ar.stmts}  ${Emit.Core.c_type_of(cur_ret)} ${rv} = {0}; ${rv}.is_ok = false; ${rv}.data.err._tag = ${uidx.to_str()}U; ${rv}.data.err.data._v${uidx.to_str()} = ${ar.expr}; ${rv}.data.err._trace_node = (${ar.expr})._trace_node;\n";
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: rv, ty: cur_ret, counter: ar.counter.wrap_add(1), err: "" }
+        } else if Check.Types.types_compat(ar.ty, exp_ty) == false {
+            ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} got '${ar.ty}', expected '${exp_ty}'", "") }
+        } else {
+            let +rv = "_res".concat(ar.counter.to_str());
+            let +flg = if is_ok_c { "true" } else { "false" };
+            let +fld = if is_ok_c { ".data.ok" } else { ".data.err" };
+            let +st = ar.stmts.concat("  ").concat(Emit.Core.c_type_of(cur_ret)).concat(" ").concat(rv).concat(" = {0}; ").concat(rv).concat(".is_ok = ").concat(flg).concat("; ").concat(rv).concat(fld).concat(" = ").concat(ar.expr).concat(";\n");
+            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: rv, ty: cur_ret, counter: ar.counter.wrap_add(1), err: "" }
+        }
+    }
+}
+

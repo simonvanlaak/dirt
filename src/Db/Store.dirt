@@ -18,175 +18,6 @@ fn Db.Store.index_def_deps_loop(
     }
 }
 
-fn Db.Store.canon_sort_csv(+csv: String) -> String {
-    if csv == "" {
-        ""
-    } else {
-        let +sorted = Core.Str.sort_csv_loop(csv.len().wrap_add(1), csv, 0, Core.Str.empty_strs());
-        Core.Str.join_strs_loop(sorted.len().wrap_add(1), sorted, 0, ",", "")
-    }
-}
-
-fn Db.Store.canon_params_loop(
-    rem: U64,
-    +ts: TokStream,
-    pos: U64,
-    depth: U64,
-    +bmap: Map<String, U64>,
-    +sig_acc: String,
-) -> PatRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
-        PatRes { pos: pos.wrap_add(1), stmts: sig_acc, vtypes: Core.Str.empty_str_map().insert("$depth", depth.to_str()) }
-    } else {
-        let +is_s0 = ts.kinds.get_u64(pos) == 26 && ts.texts.get_str(pos.wrap_add(1)) == "secret";
-        let +pa = if is_s0 { pos.wrap_add(2) } else { pos };
-        let +is_r = ts.kinds.get_u64(pa) == 24;
-        let +pb = if is_r || ts.kinds.get_u64(pa) == 25 { pa.wrap_add(1) } else { pa };
-        let +is_s1 = ts.kinds.get_u64(pb) == 26 && ts.texts.get_str(pb.wrap_add(1)) == "secret";
-        let +p0 = if is_s1 { pb.wrap_add(2) } else { pb };
-        let +is_sec = is_s0 || is_s1;
-        let +pname = ts.texts.get_str(p0);
-        let +tr = Parse.Syntax.parse_type_ref(ts, p0.wrap_add(2));
-        let +qtag = if is_r { "+" } else { "1" };
-        let +stag = if is_sec { "@secret " } else { "" };
-        let +sep = if sig_acc == "" { "" } else { "," };
-        let +nsig = f"${sig_acc}${sep}${stag}${qtag}:${tr.bty}";
-        let +pafter = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
-        let +res = Db.Store.canon_params_loop(rem.sat_sub(1), ts, pafter, depth.wrap_add(1), bmap.insert(pname, depth), nsig);
-        PatRes { pos: res.pos, stmts: res.stmts, vtypes: res.vtypes.insert(pname, depth.to_str()) }
-    }
-}
-
-fn Db.Store.canon_expr_loop(
-    fuel: U64,
-    +ts: TokStream,
-    pos: U64,
-    end_pos: U64,
-    +self_name: String,
-    depth: U64,
-    +bmap: Map<String, String>,
-    +acc: String,
-) -> String {
-    if fuel == 0 || pos >= end_pos {
-        acc
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        let +txt = ts.texts.get_str(pos);
-        if txt == "let" {
-            let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
-            let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
-            let +is_r = ts.kinds.get_u64(p_r) == 24;
-            let +p_s1 = if is_r { p_r.wrap_add(1) } else { p_r };
-            let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
-            let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
-            let +is_sec = is_s0 || is_s1;
-            let +bname = ts.texts.get_str(p_n);
-            let +rhs_start = p_n.wrap_add(2);
-            let +semi_p = Core.Ast.skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
-            let +rhs_c = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, rhs_start, semi_p, self_name, depth, bmap, "");
-            let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
-            let +nbmap = bmap.insert(bname, depth.to_str());
-            let +body_c = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, next_p, end_pos, self_name, depth.wrap_add(1), nbmap, "");
-            let +qtag = if is_r { "+" } else { "1" };
-            let +stag = if is_sec { "S" } else { "" };
-            f"${acc}(let ${stag}${qtag} ${rhs_c} ${body_c})"
-        } else if txt == "if" {
-            let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-            let +cc = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), tb, self_name, depth, bmap, "");
-            let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
-            let +tc = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, tb.wrap_add(1), t_end.sat_sub(1), self_name, depth, bmap, "");
-            if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
-                let +p_ae = t_end.wrap_add(1);
-                if ts.texts.get_str(p_ae) == "if" {
-                    let +e_end = Core.Ast.skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
-                    let +ec = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, p_ae, e_end, self_name, depth, bmap, "");
-                    let +desug = f"(Match ${cc} (true ${tc}) (false ${ec}))";
-                    Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
-                } else {
-                    let +e_end = Core.Ast.skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
-                    let +ec = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, p_ae.wrap_add(1), e_end.sat_sub(1), self_name, depth, bmap, "");
-                    let +desug = f"(Match ${cc} (true ${tc}) (false ${ec}))";
-                    Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, e_end, end_pos, self_name, depth, bmap, acc.concat(desug))
-                }
-            } else {
-                let +desug = f"(Match ${cc} (true ${tc}))";
-                Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, t_end, end_pos, self_name, depth, bmap, acc.concat(desug))
-            }
-        } else if k == 6 {
-            let +b_end = Core.Ast.skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
-            let +bc = Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), b_end.sat_sub(1), self_name, depth, bmap, "");
-            Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, b_end, end_pos, self_name, depth, bmap, f"${acc}{${bc}}")
-        } else if k == 1 {
-            let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
-            let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
-            let +tok_c = if prev_k != 14 && next_k != 11 && txt == self_name {
-                "@self"
-            } else if prev_k != 14 && next_k != 11 && bmap.contains(txt) {
-                let +bd = Core.Str.str_to_u64(bmap.get_str(txt));
-                let +idx = depth.sat_sub(bd.wrap_add(1));
-                f"@db(${idx.to_str()})"
-            } else {
-                txt
-            };
-            let +sep = if acc == "" { "" } else { " " };
-            Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, f"${acc}${sep}${tok_c}")
-        } else {
-            let +sep = if acc == "" { "" } else { " " };
-            Db.Store.canon_expr_loop(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, self_name, depth, bmap, f"${acc}${sep}${txt}")
-        }
-    }
-}
-
-fn Db.Store.canon_decl_norm(+dsrc: String) -> String {
-    let +ts = Lex.lex_source(dsrc);
-    if ts.err != "" || ts.kinds.len() == 0 {
-        "v1|raw|".concat(dsrc)
-    } else {
-        let +has_attr = ts.texts.get_str(0) == "@";
-        let +attr_tag = if has_attr {
-            if ts.kinds.get_u64(2) == 4 {
-                f"@${ts.texts.get_str(1)}(${ts.texts.get_str(3)})|"
-            } else {
-                f"@${ts.texts.get_str(1)}|"
-            }
-        } else {
-            ""
-        };
-        let +p0 = if has_attr {
-            if ts.kinds.get_u64(2) == 4 { 5 } else { 2 }
-        } else {
-            0
-        };
-        let +kw = ts.texts.get_str(p0);
-        if kw == "fn" {
-            let +fname = ts.texts.get_str(p0.wrap_add(1));
-            let +cpr = Db.Store.canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, Core.Util.empty_u64_map(), "");
-            let +depth = Core.Str.str_to_u64(cpr.vtypes.get_str("$depth"));
-            let +tr = Parse.Syntax.parse_type_ref(ts, cpr.pos.wrap_add(1));
-            let +nr = if ts.texts.get_str(tr.pos) == "needs" {
-                Parse.Syntax.parse_needs_csv(ts.kinds.len().wrap_add(1), ts, tr.pos.wrap_add(2), "")
-            } else {
-                ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
-            };
-            let +b_start = nr.pos.wrap_add(1);
-            let +b_end = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, b_start, 1).sat_sub(1);
-            let +bc = Db.Store.canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, b_start, b_end, fname, depth, cpr.vtypes, "");
-            f"v1|fn|${attr_tag}(${cpr.stmts})->${tr.bty}|needs{${Db.Store.canon_sort_csv(nr.expr)}}|${bc}"
-        } else if kw == "law" || kw == "proof" {
-            let +lname = ts.texts.get_str(p0.wrap_add(1));
-            let +cpr = Db.Store.canon_params_loop(ts.kinds.len().wrap_add(1), ts, p0.wrap_add(3), 0, Core.Util.empty_u64_map(), "");
-            let +depth = Core.Str.str_to_u64(cpr.vtypes.get_str("$depth"));
-            let +p_brace = if ts.kinds.get_u64(cpr.pos) == 15 { cpr.pos.wrap_add(2) } else { cpr.pos.wrap_add(1) };
-            let +b_end = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
-            let +bc = Db.Store.canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p_brace, b_end, lname, depth, cpr.vtypes, "");
-            f"v1|${kw}|(${cpr.stmts})|${bc}"
-        } else {
-            let +bc = Db.Store.canon_expr_loop(ts.kinds.len().wrap_mul(4).wrap_add(16), ts, p0, ts.kinds.len(), "", 0, Core.Str.empty_str_map(), "");
-            f"v1|${kw}|${attr_tag}${bc}"
-        }
-    }
-}
-
 fn Db.Store.db_load_branch_names_map(+db: String, +branch: String) -> Map<String, U64> needs { Sqlite } {
     let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1", branch, "", "");
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
@@ -221,7 +52,7 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
         } else {
             let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
-            let +h = if clean_src.len() > 65536 || dkind == "module" { Core.Hash.content_hash(clean_src) } else { Core.Hash.content_hash(Db.Store.canon_decl_norm(clean_src)) };
+            let +h = if clean_src.len() > 65536 || dkind == "module" { Core.Hash.content_hash(clean_src) } else { Core.Hash.content_hash(Db.Canon.canon_decl_norm(clean_src)) };
             let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, name);
             let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
             let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
@@ -333,7 +164,7 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
     let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
     let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
     let _p = Io.println(res);
-    let _pc = if run_check && res.starts_with("stored:") { Db.Query.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+    let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
     if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
 }
 
@@ -452,14 +283,14 @@ fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: 
                 let _e = Io.println(f"error: PatchTargetAmbiguous (${cnt} matches in ${name} | pass --all or add context)");
                 5
             } else {
-                let _p = Io.println(Core.Str.line_diff(name, cur, cur.replace(old_s, new_s)));
+                let _p = Io.println(Core.Text.line_diff(name, cur, cur.replace(old_s, new_s)));
                 let _q = Io.println("dry-run: nothing written");
                 0
             }
         } else {
             let +res = Db.Store.db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
             let _p = Io.println(res);
-            let _pc = if run_check && res.starts_with("patched:") { Db.Query.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+            let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
             if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
         }
     }
@@ -529,7 +360,7 @@ fn Db.Store.db_batch(+db: String, +branch: String, +msg: String, dry: Bool, run_
         };
         let _sw = if ok && dry == false { Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
         let _pc = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
-            Db.Query.db_fast_precheck(db, if dry { tmp } else { branch }, f",${changed},")
+            Db.Inspect.db_fast_precheck(db, if dry { tmp } else { branch }, f",${changed},")
         } else {
             0
         };
@@ -546,10 +377,10 @@ fn Db.Store.extract_contract_sig(+src: String) -> String {
     } else {
         let +t0 = ts.texts.get_str(0);
         if t0 == "fn" || t0 == "extern" {
-            let +bi = Core.Ast.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, false);
-            Core.Str.join_tok_range_loop(bi.wrap_add(1), ts, 0, bi, StrBuf::new())
+            let +bi = Core.Scan.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, false);
+            Core.Text.join_tok_range_loop(bi.wrap_add(1), ts, 0, bi, StrBuf::new())
         } else {
-            Db.Store.canon_decl_norm(src)
+            Db.Canon.canon_decl_norm(src)
         }
     }
 }
@@ -619,7 +450,7 @@ fn Db.Store.db_fill_cli(+db: String, +branch: String, +name: String, +hole: Stri
 }
 
 fn Db.Store.db_record_provenance(+db: String, +branch: String, +name: String, +ast_h: String, +ih: String, +prev_ih: String, +intent: String) -> String needs { Sqlite } {
-    let _tp = Core.Util.prov_ensure_table(db);
+    let _tp = Core.Fmt.prov_ensure_table(db);
     let +actor0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'actor'", "", "", "");
     let +model0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'model'", "", "", "");
     let +harn0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'harness'", "", "", "");
@@ -661,7 +492,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
                 let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
                 let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
-                let _pc = if run_check { Db.Query.db_fast_precheck(db, branch, Core.Str.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new())) } else { 0 };
+                let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new())) } else { 0 };
                 0
             }
         }

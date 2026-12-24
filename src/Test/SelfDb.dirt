@@ -19,9 +19,9 @@ host_test Test.SelfDb.selftest_db_error_points_at_def() {
 host_test Test.SelfDb.selftest_safe_edit_helpers() {
     let +pr = Parse.Syntax.parse_patch_block("<<<OLD\na\nb\n===NEW\nc\n>>>END");
     let (o, n) = pr;
-    let +d = Core.Str.line_diff("f", "x\ny\nz", "x\nY\nz");
+    let +d = Core.Text.line_diff("f", "x\ny\nz", "x\nY\nz");
     let +ls = "fn f() {\n    let +total = a.wrap_add(b);\n}".split("\n");
-    let +bi = Core.Str.closest_line_loop(ls.len().wrap_add(1), ls, 0, "let +totl = a.wrap_add(b);".split(" "), 0, 0);
+    let +bi = Core.Text.closest_line_loop(ls.len().wrap_add(1), ls, 0, "let +totl = a.wrap_add(b);".split(" "), 0, 0);
     let +ae = Emit.Build.compile_dirt_source("host_test t() { assert_eq(1, 1, \"eq\").wrap_add(assert(true, \"ok\")) }\nfn main() -> U64 { 0 }\n");
     if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("assert_eq failed") && ae.c_code.contains("assert failed") { 0 } else { 1 }
 }
@@ -37,7 +37,7 @@ host_test Test.SelfDb.selftest_git_mirror_batch() {
         let _c2 = Process.run_bin_out("git", "-C", f"${base}/work", "config", "user.name", "T");
         let _w1 = Fs.write_file(f"${base}/work/a.dirt", "fn a() -> U64 { 1 }\n");
         let _w2 = Fs.write_file(f"${base}/work/a.dirt.why", "a: init\n");
-        let +rc = Db.Vcs.git_mirror_batch(f"${base}/work/a.dirt", f"${base}/work/a.dirt.why", "", "single commit", f"${base}/bare.git", "main");
+        let +rc = Db.Mirror.git_mirror_batch(f"${base}/work/a.dirt", f"${base}/work/a.dirt.why", "", "single commit", f"${base}/bare.git", "main");
         let +cnt = Process.run_bin_out("git", f"--git-dir=${base}/bare.git", "rev-list", "--count", "main", "");
         assert_eq(rc, 0, "git_mirror_batch rc").wrap_add(assert_eq(cnt.trim(), "0\n1", "single commit count"))
     } }
@@ -94,8 +94,8 @@ host_test Test.SelfDb.selftest_review_tools() {
         let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
-        let +r_diff = Db.Vcs.db_diff_src(db, "dev", "main");
-        let +r_hist = Db.Vcs.db_history(db, "dev", "foo");
+        let +r_diff = Db.Mirror.db_diff_src(db, "dev", "main");
+        let +r_hist = Db.Mirror.db_history(db, "dev", "foo");
         let _cov = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
         let _ins = Sqlite.exec(db, "INSERT OR REPLACE INTO test_cov(test, def, hash) VALUES ('test_foo', 'foo', 'h1')", "", "", "");
         let +r_cov = Db.Query.db_covers(db, "foo");
@@ -112,8 +112,8 @@ host_test Test.SelfDb.selftest_early_cutoff_interface_hash() {
     let +l_v2 = "law inc_gt(x: U8) -> { inc(x) > 0 }";
     let +ih1 = Db.Store.iface_hash_of(f_v1);
     let +ih2 = Db.Store.iface_hash_of(f_v2);
-    let +im1 = Core.Hash.content_hash(Db.Store.canon_decl_norm(f_v1));
-    let +im2 = Core.Hash.content_hash(Db.Store.canon_decl_norm(f_v2));
+    let +im1 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(f_v1));
+    let +im2 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(f_v2));
     assert_eq(ih1, ih2, "body refactor preserves iface_hash")
         .wrap_add(assert(im1 != im2, "body refactor changes impl_hash"))
         .wrap_add(assert(ih1 != Db.Store.iface_hash_of(f_cap), "capability shift changes iface_hash"))
@@ -168,7 +168,7 @@ host_test Test.SelfDb.selftest_readonly_mirror_guard() {
         let _rm = Process.run_bin_out("rm", "-f", db, mp, "", "");
         let _i = Db.Store.db_init(db);
         let _r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, 'origin', 'main')", mp, "", "");
-        let +w1 = Db.Vcs.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
+        let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
         let +g_ok = Db.Query.db_check_mirror_guard(db, true);
         let _uw = Process.run_bin_out("chmod", "u+w", mp, "", "", "");
         let _tamper = Fs.write_file(mp, "fn tampered() -> U64 { 999 }\n");
@@ -302,8 +302,8 @@ host_test Test.SelfDb.selftest_provenance_blame_and_contract_log() {
         let _t3 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 needs { Io } { x.wrap_add(1) }", "cap shift");
         let +p_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc'", "", "", "");
         let +cc_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc' AND contract_changed = 1", "", "", "");
-        let +rc_log = Db.Vcs.db_log_contracts(db);
-        let +rc_bl = Db.Vcs.db_history(db, "dev", "calc");
+        let +rc_log = Db.Mirror.db_log_contracts(db);
+        let +rc_bl = Db.Mirror.db_history(db, "dev", "calc");
         assert_eq(h1, h2, "identical ASTs from different models hash identically")
             .wrap_add(assert_eq(p_cnt, "3", "3 provenance records stored"))
             .wrap_add(assert_eq(cc_cnt, "2", "2 contract shifts (initial + cap shift)"))
@@ -320,8 +320,8 @@ host_test Test.SelfDb.selftest_contract_gated_pr_workflow() {
         let _m = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'f', 'fn', 'h0', 1, 'fn f(x: U64) -> U64 { x }')", "", "", "");
         let _b1 = Db.Store.db_tee_src_core(db, "refactor_br", "f", "fn f(x: U64) -> U64 { x.wrap_add(0) }", "body refactor");
         let _b2 = Db.Store.db_tee_src_core(db, "shift_br", "f", "fn f(x: U64) -> U64 needs { Fs } { x }", "cap shift");
-        let +s_ref = Db.Vcs.branch_has_contract_shift(db, "refactor_br");
-        let +s_shf = Db.Vcs.branch_has_contract_shift(db, "shift_br");
+        let +s_ref = Db.Mirror.branch_has_contract_shift(db, "refactor_br");
+        let +s_shf = Db.Mirror.branch_has_contract_shift(db, "shift_br");
         let _pr = Db.Ops.db_propose(db, "shift_br", "main", false, "needs Fs");
         let +rc_c = Db.Ops.db_pr_cli(db, "comment", "1", "f", "justify Fs cap");
         let +c_cur = Sqlite.exec(db, "SELECT CASE WHEN COALESCE(d.hash,'') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END FROM pr_comments c LEFT JOIN defs d ON d.branch='shift_br' AND d.name=c.def_name WHERE c.id=1", "", "", "");
@@ -377,7 +377,7 @@ host_test Test.SelfDb.selftest_hash_sync_and_ci_worker() {
         let +p2 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
         let +ci = Db.Ops.db_ci_worker_once(hdb);
         let +h_main = Sqlite.exec(hdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'add1'", "", "", "");
-        let +rbac = Core.Util.pg_rbac_schema_sql();
+        let +rbac = Core.Fmt.pg_rbac_schema_sql();
         assert_eq(bad_main, 7, "untrusted push to main blocked")
             .wrap_add(assert_eq(p1, 0, "first push succeeds"))
             .wrap_add(assert_eq(p2, 0, "idempotent second push succeeds"))
@@ -504,7 +504,7 @@ host_test Test.SelfDb.selftest_pkg_guide_and_contracts_context() {
         let _im = Db.Pkg.db_pkg_import(con_db, "dev", "/tmp/dt_gpkg.bag", "");
         let +sum = Db.Pkg.pkg_contract_summary(src);
         let +rg = Db.Query.db_guide_pkg(con_db, "@acme/math");
-        let +rc = Db.Query.db_context_contracts(pub_db, "v1", "Math.inc", true);
+        let +rc = Db.Inspect.db_context_contracts(pub_db, "v1", "Math.inc", true);
         assert(sum.contains("Math.inc"), "contract summary includes public fn")
             .wrap_add(assert(sum.contains("secret_impl_detail") == false, "contract summary strips implementation body"))
             .wrap_add(assert(sum.contains("_hidden") == false, "contract summary skips _hidden helpers"))
@@ -610,11 +610,11 @@ host_test Test.SelfDb.selftest_fast_precheck_slice() {
         let _w = Fs.write_file(sf, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\nfn bad_fn(x: U64) -> U64 { \"oops\" }\n");
         let _w2 = Fs.write_file(sf2, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\n");
         let _t = Db.Store.db_tee_batch_opt(db, "dev", sf, "init", false);
-        let +r_ok = Db.Query.db_fast_precheck(db, "dev", ",ok_fn,");
-        let +r_bad = Db.Query.db_fast_precheck(db, "dev", ",bad_fn,");
+        let +r_ok = Db.Inspect.db_fast_precheck(db, "dev", ",ok_fn,");
+        let +r_bad = Db.Inspect.db_fast_precheck(db, "dev", ",bad_fn,");
         let +r_tee = Db.Store.db_tee(db, "dev", "ok_fn", sf2, "upd", false);
         let +r_pat = Db.Store.db_patch_cli(db, "dev", "ok_fn", "x.wrap_add(1)", "x.wrap_add(2)", "bump", false, false, true);
-        let +sl = Core.Ast.precheck_slice_src(db, "dev", ",ok_fn,");
+        let +sl = Core.Scan.precheck_slice_src(db, "dev", ",ok_fn,");
         assert_eq(r_ok, 0, "valid fn passes precheck")
             .wrap_add(assert_eq(r_bad, 1, "type-error fn warns on precheck"))
             .wrap_add(assert_eq(r_tee, 0, "db_tee --no-check succeeds"))
@@ -701,110 +701,5 @@ fn main() -> String {
         assert_eq(cr.err, "", "rust_collections_net_sync compiles")
             .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
     } }
-}
-
-host_test Test.SelfDb.selftest_fast_eval_probe() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +db = "/tmp/dt_eval_probe.db";
-        let +sf = "/tmp/dt_eval_probe.dirt";
-        let +rdir = "/tmp/dt_eval_probe_dir";
-        let _rm = Process.run_bin_out("rm", "-rf", db, rdir, "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", rdir, "", "", "");
-        let _wf = Fs.write_file(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
-        let _i = Db.Store.db_init(db);
-        let +prog = "struct Point { x: U64, label: String }\nfn make_pt(v: U64) -> Point { Point { x: v, label: \"ok\" } }\nfn neg_val(z: I64) -> I64 { z.wrap_sub(7) }\nfn mk_pair() -> (U64, String) { (9, \"hi\") }\nfn mk_opt(f: Bool) -> Option<U64> { if f { Option::Some(42) } else { Option::None } }\n";
-        let _w = Fs.write_file(sf, prog);
-        let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
-        let +r_u64 = Db.Query.db_eval_opts(db, "dev", "20.wrap_add(22)", "", true, false, false);
-        let +r_bool = Db.Query.db_eval_opts(db, "dev", "true", "", true, false, false);
-        let +r_neg = Db.Query.db_eval_opts(db, "dev", "neg_val(0)", "", true, false, false);
-        let +r_arr = Db.Query.db_eval_opts(db, "dev", "Array::new().push(\"a\").push(\"b\")", "", true, false, false);
-        let +r_pt = Db.Query.db_eval_opts(db, "dev", "make_pt(5)", "", true, false, false);
-        let +r_tup = Db.Query.db_eval_opts(db, "dev", "mk_pair()", "", true, false, false);
-        let +r_opt = Db.Query.db_eval_opts(db, "dev", "mk_opt(true)", "", true, false, false);
-        let +r_let = Db.Query.db_eval_opts(db, "dev", "let +a = 10; a.wrap_mul(3)", "", true, false, false);
-        let +r_ro = Db.Query.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\").split(\"\\n\").len()", rdir, true, false, false);
-        let +r_wr_ro = Db.Query.db_eval_opts(db, "dev", "Fs.write_file(\"nope.txt\", \"x\")", rdir, true, false, false);
-        let +r_nocap = Db.Query.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\")", "", true, false, false);
-        let +nope_exists = Process.run_bin_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
-        assert_eq(r_u64, 0, "eval u64")
-            .wrap_add(assert_eq(r_bool, 0, "eval bool"))
-            .wrap_add(assert_eq(r_neg, 0, "eval neg i64"))
-            .wrap_add(assert_eq(r_arr, 0, "eval array"))
-            .wrap_add(assert_eq(r_pt, 0, "eval struct"))
-            .wrap_add(assert_eq(r_tup, 0, "eval tuple"))
-            .wrap_add(assert_eq(r_opt, 0, "eval option"))
-            .wrap_add(assert_eq(r_let, 0, "eval multi-stmt let"))
-            .wrap_add(assert_eq(r_ro, 0, "eval --allow-read"))
-            .wrap_add(assert_eq(r_wr_ro, 0, "eval write under read-only returns false"))
-            .wrap_add(assert(nope_exists == false, "read-only blocked file creation"))
-            .wrap_add(assert(r_nocap != 0, "without --allow-read Fs fails"))
-    } } } }
-}
-
-host_test Test.SelfDb.selftest_dora_ax_fixes() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +io_src = "fn main() -> U64 { provide { RealIo } { let _p = Io.println(\"HELLO_REALIO\"); 0 } }\n";
-        let +cr = Emit.Build.compile_dirt_source(io_src);
-        let +ok_io = cr.err == "" && Fs.write_file("/tmp/dt_realio.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_realio.c", "/tmp/dt_realio.bin") == 0;
-        let +out_io = if ok_io { Process.run_bin_out("/tmp/dt_realio.bin", "", "", "", "", "") } else { cr.err };
-        let +db = "/tmp/dt_dora_ax.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_realio.c", "/tmp/dt_realio.bin", "");
-        let _i = Db.Store.db_init(db);
-        let _b = Db.Vcs.db_branch_create(db, "p1");
-        let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
-        let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
-        let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
-        let +skill = Cli.Tools.dirt_skill_text();
-        let _cl = Process.run_bin_out("rm", "-f", db, "", "", "");
-        assert(out_io.contains("HELLO_REALIO"), f"RealIo auto-declared: ${out_io}")
-            .wrap_add(assert(rc_m == 0, "branch named p1 merges directly without ProposalNotFound"))
-            .wrap_add(assert(skill.contains("Io.println(s: String) -> Bool"), "dirt skill documents Io.println"))
-            .wrap_add(assert(skill.contains("MyStruct::from_json(s: String) -> Option<MyStruct>"), "dirt skill documents from_json"))
-    } } } }
-}
-
-host_test Test.SelfDb.selftest_auto_semver_versioning() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +b1 = Db.Pkg.semver_bump_auto("0.1.0", "patch") == "0.1.1";
-        let +b2 = Db.Pkg.semver_bump_auto("0.1.1", "minor") == "0.2.0";
-        let +b3 = Db.Pkg.semver_bump_auto("0.2.0", "major") == "0.3.0";
-        let +b4 = Db.Pkg.semver_bump_auto("1.2.3", "major") == "1.3.0";
-        let +v1 = Db.Pkg.semver_is_valid("1.0.0") && Db.Pkg.semver_is_valid("0.2.15") && Db.Pkg.semver_is_valid("1.0") == false && Db.Pkg.semver_is_valid("v1.0.0") == false;
-        let +dir = "/tmp/dt_semver_test";
-        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
-        let +db = f"${dir}/dirt.db";
-        let _i = Db.Store.db_init(db);
-        let +init_v = Db.Pkg.db_version_get(db);
-        let +v_patch = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
-        let +v_minor = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }\nfn g(x: U64) -> U64 { x }");
-        let +v_same = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }");
-        let +rc_set = Db.Pkg.db_version_set(db, "1.0.0");
-        let +set_v = Db.Pkg.db_version_get(db);
-        let +ver_file = Fs.read_file(f"${dir}/VERSION").trim();
-        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        if b1 && b2 && b3 && b4 && v1 && init_v == "0.1.0" && v_patch == "0.1.1" && v_minor == "0.2.0" && v_same == "0.2.0" && rc_set == 0 && set_v == "1.0.0" && ver_file == "1.0.0" { 0 } else { 1 }
-    } } } }
-}
-
-host_test Test.SelfDb.selftest_version_derive_replay() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +dir = "/tmp/dt_ver_derive_test";
-        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
-        let +db = f"${dir}/dirt.db";
-        let _i = Db.Store.db_init(db);
-        let _v1 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
-        let _v2 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }\nfn g(x: U64) -> U64 { x }");
-        let _v3 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(2) }");
-        let _s1 = Db.Pkg.db_version_set(db, "1.0.0");
-        let _v4 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(3) }");
-        let _del = Sqlite.exec(db, "DELETE FROM meta WHERE key = 'version'", "", "", "");
-        let +derived = Db.Pkg.db_version_derive(db);
-        let +got = Db.Pkg.db_version_get(db);
-        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        if derived == "1.0.1" && got == "1.0.1" { 0 } else { 1 }
-    } } } }
 }
 

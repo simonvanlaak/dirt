@@ -15,22 +15,22 @@ fn Db.Ops.db_propose(+db: String, +src_branch: String, +target: String, is_refac
 }
 
 fn Db.Ops.probe_z3_version() -> String needs { Process } {
-    let +v = Core.Str.first_out_line(Process.run_bin_out("z3", "--version", "", "", "", ""));
+    let +v = Core.Text.first_out_line(Process.run_bin_out("z3", "--version", "", "", "", ""));
     if v == "" { "unknown" } else { v }
 }
 
 fn Db.Ops.probe_clang_version() -> String needs { Process } {
-    let +v = Core.Str.first_out_line(Process.run_bin_out("clang", "--version", "", "", "", ""));
+    let +v = Core.Text.first_out_line(Process.run_bin_out("clang", "--version", "", "", "", ""));
     if v != "" { v } else {
-        let +g = Core.Str.first_out_line(Process.run_bin_out("cc", "--version", "", "", "", ""));
+        let +g = Core.Text.first_out_line(Process.run_bin_out("cc", "--version", "", "", "", ""));
         if g == "" { "unknown" } else { g }
     }
 }
 
 fn Db.Ops.probe_target_triple() -> String needs { Process } {
-    let +t = Core.Str.first_out_line(Process.run_bin_out("clang", "-dumpmachine", "", "", "", ""));
+    let +t = Core.Text.first_out_line(Process.run_bin_out("clang", "-dumpmachine", "", "", "", ""));
     if t != "" { t } else {
-        let +u = Core.Str.first_out_line(Process.run_bin_out("uname", "-sm", "", "", "", ""));
+        let +u = Core.Text.first_out_line(Process.run_bin_out("uname", "-sm", "", "", "", ""));
         if u == "" { "unknown" } else { u }
     }
 }
@@ -40,8 +40,8 @@ fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +li
 }
 
 fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
-    let +lsq = Core.Str.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
-    let +lpq = Core.Str.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
+    let +lsq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
+    let +lpq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
     Db.Ops.host_fp_of(triple, clang_v, lsq, lpq)
 }
 
@@ -138,7 +138,7 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
             1
         } else {
             let _h = Io.println(f"pr: p${id_s}  ${br} -> main  status=${st}");
-            let _cd = Db.Vcs.db_diff_contracts(db, br, "main");
+            let _cd = Db.Mirror.db_diff_contracts(db, br, "main");
             let +cmts = Sqlite.exec(db, "SELECT 'c' || c.id || '\t' || c.def_name || '\t' || CASE WHEN COALESCE(d.hash, '') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END || '\t' || c.body FROM pr_comments c LEFT JOIN defs d ON d.branch = ?2 AND d.name = c.def_name WHERE c.pr_id = CAST(?1 AS INTEGER) ORDER BY c.id", id_s, br, "");
             let _pc = if cmts != "" && cmts != "OK" && cmts.starts_with("ERROR") == false { Io.println(cmts) } else { true };
             0
@@ -323,7 +323,7 @@ fn Db.Ops.db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Io 
             let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
             let _p = Io.println(f"ci-worker: p${pid} (${br}) -> failed");
             crc
-        } else if Db.Vcs.branch_has_contract_shift(db, br) {
+        } else if Db.Mirror.branch_has_contract_shift(db, br) {
             let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'verified' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
             let _p = Io.println(f"ci-worker: p${pid} (${br}) -> verified (contract shift; awaiting human approval)");
             0
@@ -342,7 +342,7 @@ fn Db.Ops.db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Io 
 }
 
 fn Db.Ops.probe_bin_hash(+bin_name: String) -> String needs { Process } {
-    let +out = Core.Str.first_out_line(Process.run_bin_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
+    let +out = Core.Text.first_out_line(Process.run_bin_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
     if out == "" { "none" } else { out.slice(0, 16) }
 }
 
@@ -431,8 +431,8 @@ fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String,
 
 fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> String needs { Process, Sqlite } {
     let _nt = Db.Pkg.native_libs_ensure_table(db);
-    let +lsq = Core.Str.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
-    let +lpq = Core.Str.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
+    let +lsq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
+    let +lpq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
     let +raw = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '') FROM (SELECT soname, lib_hash FROM native_libs ORDER BY soname)", "", "", "");
     let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
     Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, nd)

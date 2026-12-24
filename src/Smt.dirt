@@ -106,32 +106,7 @@ fn Smt.emit_smt_expr(
             Smt.emit_smt_expr(fuel.sat_sub(1), 10, ts, lr.pos, syms, vtypes, lr.counter, lr.expr, lr.ty, "1")
         }
     } else if mode == 10 {
-        let +min_p = Core.Str.str_to_u64(aux_s);
-        let +k = ts.kinds.get_u64(pos);
-        let +prec = Core.Ast.binop_prec(k);
-        if prec >= min_p && prec > 0 {
-            let +rr = Smt.emit_smt_expr(fuel.sat_sub(1), 2, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if rr.err != "" {
-                rr
-            } else {
-                let +next_min = prec.wrap_add(1);
-                let +rr2 = Smt.emit_smt_expr(fuel.sat_sub(1), 10, ts, rr.pos, syms, vtypes, rr.counter, rr.expr, rr.ty, next_min.to_str());
-                if rr2.err != "" {
-                    rr2
-                } else if (k == 18 || k == 19) && (lhs_ty == "F64" || rr2.ty == "F64") {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: rr2.counter, err: Cli.Main.fmt_diag("FloatEqInLaw", ts, pos, "F64 excluded from propositional == in laws", "use F64.eq_bits") }
-                } else if Check.Types.check_binop_ok(k, lhs_ty, rr2.ty) == false {
-                    let +hint = if k == 24 { "bare '+' is only for Nat; use wrap_add, sat_add, or checked_add" } else { "use explicit conversion (.to_u8/.to_u32/.to_u64/.to_i64)" };
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: rr2.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"incompatible binary operand types '${lhs_ty}' and '${rr2.ty}'", hint) }
-                } else {
-                    let +comb = Emit.Core.emit_binop_smt(k, lhs_expr, rr2.expr);
-                    let +rty = if k == 24 { "Nat" } else { "Bool" };
-                    Smt.emit_smt_expr(fuel.sat_sub(1), 10, ts, rr2.pos, syms, vtypes, rr2.counter, comb, rty, aux_s)
-                }
-            }
-        } else {
-            ExprRes { pos: pos, stmts: "", expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
-        }
+        Smt.Expr.mode_10(fuel, ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, aux_s)
     } else if mode == 2 {
         let +pr = Smt.emit_smt_expr(fuel.sat_sub(1), 3, ts, pos, syms, vtypes, counter, "", "", "");
         if pr.err != "" {
@@ -140,93 +115,7 @@ fn Smt.emit_smt_expr(
             Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, pr.pos, syms, vtypes, pr.counter, pr.expr, pr.ty, "")
         }
     } else if mode == 11 {
-        if ts.kinds.get_u64(pos) == 14 {
-            let +mname = ts.texts.get_str(pos.wrap_add(1));
-            let +p_after_m = pos.wrap_add(2);
-            if ts.kinds.get_u64(p_after_m) == 4 {
-                if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && mname == "value" && syms.struct_fields.contains("$ref_base:".concat(lhs_ty)) {
-                    let +bty = syms.struct_fields.get_str("$ref_base:".concat(lhs_ty));
-                    Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_after_m.wrap_add(2), syms, vtypes, counter, lhs_expr, bty, "")
-                } else if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && mname == "len" && (lhs_ty == "Array" || lhs_ty.starts_with("Array<")) {
-                    Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_after_m.wrap_add(2), syms, vtypes, counter, lhs_expr, "U64", "")
-                } else if mname == "push" && (lhs_ty == "Array" || lhs_ty.starts_with("Array<")) {
-                    let +ar = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "");
-                    if ar.err != "" {
-                        ar
-                    } else if ts.kinds.get_u64(ar.pos) != 5 {
-                        ExprRes { pos: ar.pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: "SkipSmt" }
-                    } else if lhs_ty.starts_with("Array<") && Check.Types.types_compat(Check.Types.arr_inner(lhs_ty), ar.ty) == false {
-                        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"push element type '${ar.ty}' does not match '${lhs_ty}'", "") }
-                    } else {
-                        let +e = f"(mod (+ ${lhs_expr} 1) 18446744073709551616)";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, lhs_ty, "")
-                    }
-                } else if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && Lex.is_int_type(lhs_ty) && (mname == "to_u8" || mname == "to_u32" || mname == "to_u64" || mname == "to_i64" || mname == "to_nat") {
-                    let +p_next = p_after_m.wrap_add(2);
-                    if mname == "to_u8" {
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_next, syms, vtypes, counter, f"(mod ${lhs_expr} 256)", "U8", "")
-                    } else if mname == "to_u32" {
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_next, syms, vtypes, counter, f"(mod ${lhs_expr} 4294967296)", "U32", "")
-                    } else if mname == "to_u64" {
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_next, syms, vtypes, counter, f"(mod ${lhs_expr} 18446744073709551616)", "U64", "")
-                    } else if mname == "to_i64" {
-                        let +e = f"(let ((_sm (mod ${lhs_expr} 18446744073709551616))) (ite (>= _sm 9223372036854775808) (- _sm 18446744073709551616) _sm))";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_next, syms, vtypes, counter, e, "I64", "")
-                    } else {
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, p_next, syms, vtypes, counter, f"(ite (< ${lhs_expr} 0) 0 ${lhs_expr})", "Nat", "")
-                    }
-                } else {
-                let +ar = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "");
-                if ar.err != "" {
-                    ar
-                } else if ts.kinds.get_u64(ar.pos) != 5 {
-                    ExprRes { pos: ar.pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: "SkipSmt" }
-                } else if Check.Types.types_compat(lhs_ty, ar.ty) == false {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"method '${mname}' operand type '${ar.ty}' does not match receiver '${lhs_ty}'", "") }
-                } else {
-                    let +r_ty = Check.Types.resolve_concrete_ty(lhs_ty);
-                    let +is_signed = r_ty == "I8" || r_ty == "I16" || r_ty == "I32" || r_ty == "I64";
-                    let +modulus = if r_ty == "U8" || r_ty == "I8" { "256" } else if r_ty == "U16" || r_ty == "I16" { "65536" } else if r_ty == "U32" || r_ty == "I32" { "4294967296" } else { "18446744073709551616" };
-                    let +half = if r_ty == "I8" { "128" } else if r_ty == "I16" { "32768" } else if r_ty == "I32" { "2147483648" } else { "9223372036854775808" };
-                    let +maxv = if r_ty == "U8" { "255" } else if r_ty == "U16" { "65535" } else if r_ty == "U32" { "4294967295" } else if r_ty == "I8" { "127" } else if r_ty == "I16" { "32767" } else if r_ty == "I32" { "2147483647" } else if r_ty == "I64" { "9223372036854775807" } else { "18446744073709551615" };
-                    let +minv = if is_signed { f"(- ${half})" } else { "0" };
-                    if mname == "wrap_add" {
-                        let +raw = f"(+ ${lhs_expr} ${ar.expr})";
-                        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod ${raw} ${modulus})" };
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "wrap_mul" {
-                        let +raw = f"(* ${lhs_expr} ${ar.expr})";
-                        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod ${raw} ${modulus})" };
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "wrap_sub" {
-                        let +raw = f"(- ${lhs_expr} ${ar.expr})";
-                        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod (+ ${raw} ${modulus}) ${modulus})" };
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "sat_add" {
-                        let +raw = f"(+ ${lhs_expr} ${ar.expr})";
-                        let +e = f"(ite (> ${raw} ${maxv}) ${maxv} (ite (< ${raw} ${minv}) ${minv} ${raw}))";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "sat_sub" {
-                        let +raw = f"(- ${lhs_expr} ${ar.expr})";
-                        let +e = f"(ite (> ${raw} ${maxv}) ${maxv} (ite (< ${raw} ${minv}) ${minv} ${raw}))";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "wrap_div" && is_signed == false {
-                        let +e = f"(ite (= ${ar.expr} 0) 0 (div ${lhs_expr} ${ar.expr}))";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else if mname == "wrap_rem" && is_signed == false {
-                        let +e = f"(ite (= ${ar.expr} 0) 0 (mod ${lhs_expr} ${ar.expr}))";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, r_ty, "")
-                    } else {
-                        ExprRes { pos: ar.pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: "SkipSmt" }
-                    }
-                }
-                }
-            } else {
-                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
-            }
-        } else {
-            ExprRes { pos: pos, stmts: "", expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
-        }
+        Smt.Expr.mode_11(fuel, ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, aux_s)
     } else if mode == 13 {
         if ts.kinds.get_u64(pos) == 5 {
             ExprRes { pos: pos.wrap_add(1), stmts: "", expr: lhs_expr, ty: "", counter: counter, err: "" }
@@ -241,199 +130,9 @@ fn Smt.emit_smt_expr(
             }
         }
     } else if mode == 15 {
-        if ts.kinds.get_u64(pos) == 7 {
-            ExprRes { pos: pos.wrap_add(1), stmts: vtypes.get_str("$smt_cov"), expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
-        } else {
-            let +p_tok = ts.texts.get_str(pos);
-            if p_tok == "_" {
-                let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "");
-                if br.err != "" {
-                    br
-                } else {
-                    let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
-                    let +closed = lhs_expr.concat(br.expr).concat(Core.Str.repeat_char(counter, ")", ""));
-                    let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    ExprRes { pos: p1.wrap_add(1), stmts: "$WILD", expr: closed, ty: rty, counter: 0, err: "" }
-                }
-            } else {
-                let +vname = ts.texts.get_str(pos.wrap_add(2));
-                let +scr_ty = vtypes.get_str("$smt_scr_ty");
-                let +prev_cov = vtypes.get_str("$smt_cov");
-                let +cov = if p_tok == scr_ty { prev_cov.concat(vname).concat(",") } else { prev_cov };
-                let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "");
-                if br.err != "" {
-                    br
-                } else {
-                    let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
-                    let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    if ts.kinds.get_u64(p1) == 7 {
-                        let +closed = lhs_expr.concat(br.expr).concat(Core.Str.repeat_char(counter, ")", ""));
-                        ExprRes { pos: p1.wrap_add(1), stmts: cov, expr: closed, ty: rty, counter: 0, err: "" }
-                    } else {
-                        let +cond = f"(= ${aux_s} dt__${p_tok}__${vname})";
-                        let +piece = f"(ite ${cond} ${br.expr} ";
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes.insert("$smt_cov", cov), counter.wrap_add(1), lhs_expr.concat(piece), rty, aux_s)
-                    }
-                }
-            }
-        }
+        Smt.Expr.mode_15(fuel, ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, aux_s)
     } else {
-        let +k = ts.kinds.get_u64(pos);
-        let +txt = ts.texts.get_str(pos);
-        if k == 2 {
-            ExprRes { pos: pos.wrap_add(1), stmts: "", expr: Core.Str.str_to_u64(txt).to_str(), ty: "IntLit", counter: counter, err: "" }
-        } else if k == 34 {
-            ExprRes { pos: pos.wrap_add(1), stmts: "", expr: txt, ty: "F64", counter: counter, err: "" }
-        } else if k == 29 {
-            let +ur = Smt.emit_smt_expr(fuel.sat_sub(1), 2, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if ur.err != "" {
-                ur
-            } else {
-                ExprRes { pos: ur.pos, stmts: "", expr: f"(not ${ur.expr})", ty: "Bool", counter: ur.counter, err: "" }
-            }
-        } else if k == 28 {
-            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: Cli.Main.fmt_diag("HoleInLaw", ts, pos, "typed hole ?name cannot inhabit a law", "replace hole with a concrete term") }
-        } else if k == 25 {
-            let +num = Core.Str.str_to_u64(ts.texts.get_str(pos.wrap_add(1))).to_str();
-            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: f"(- ${num})", ty: "I64", counter: counter, err: "" }
-        } else if k == 4 {
-            let +ir = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if ir.err != "" {
-                ir
-            } else if ts.kinds.get_u64(ir.pos) != 5 {
-                ExprRes { pos: ir.pos, stmts: "", expr: "", ty: "", counter: ir.counter, err: "SkipSmt" }
-            } else {
-                ExprRes { pos: ir.pos.wrap_add(1), stmts: "", expr: ir.expr, ty: ir.ty, counter: ir.counter, err: "" }
-            }
-        } else if k == 6 {
-            let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if br.err != "" {
-                br
-            } else if ts.kinds.get_u64(br.pos) != 7 {
-                ExprRes { pos: br.pos, stmts: "", expr: "", ty: "", counter: br.counter, err: "SkipSmt" }
-            } else {
-                ExprRes { pos: br.pos.wrap_add(1), stmts: "", expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
-            }
-        } else if txt == "true" || txt == "false" {
-            ExprRes { pos: pos.wrap_add(1), stmts: "", expr: txt, ty: "Bool", counter: counter, err: "" }
-        } else if txt == "if" {
-            let +cr = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if cr.err != "" {
-                cr
-            } else {
-                let +tr = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vtypes, cr.counter, "", "", "");
-                if tr.err != "" {
-                    tr
-                } else {
-                    let +p_else = tr.pos.wrap_add(2);
-                    let +er = if ts.texts.get_str(p_else) == "if" {
-                        Smt.emit_smt_expr(fuel.sat_sub(1), 3, ts, p_else, syms, vtypes, tr.counter, "", "", "")
-                    } else {
-                        let +ei = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, p_else.wrap_add(1), syms, vtypes, tr.counter, "", "", "");
-                        ExprRes { pos: ei.pos.wrap_add(1), stmts: "", expr: ei.expr, ty: ei.ty, counter: ei.counter, err: ei.err }
-                    };
-                    if er.err != "" {
-                        er
-                    } else {
-                        let +e = f"(ite ${cr.expr} ${tr.expr} ${er.expr})";
-                        ExprRes { pos: er.pos, stmts: "", expr: e, ty: tr.ty, counter: er.counter, err: "" }
-                    }
-                }
-            }
-        } else if txt == "match" {
-            let +sr = Smt.emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes, counter, "", "", "");
-            if sr.err != "" {
-                sr
-            } else {
-                let +mvt = vtypes.insert("$smt_cov", ",").insert("$smt_scr_ty", sr.ty);
-                let +mr = Smt.emit_smt_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, mvt, 0, "", "", sr.expr);
-                if mr.err != "" {
-                    mr
-                } else if syms.struct_fields.contains("$enum_variants:".concat(sr.ty)) && mr.stmts != "$WILD" {
-                    let +vlist = syms.struct_fields.get_str("$enum_variants:".concat(sr.ty));
-                    let +miss = Check.Types.check_enum_variants_covered(vlist.len().wrap_add(2), vlist, 0, mr.stmts, ",", ",");
-                    if miss != "" {
-                        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: mr.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, f"match on enum '${sr.ty}' in law is missing variant '${sr.ty}::${miss}'", f"add '${sr.ty}::${miss} => ...' or '_ => ...'") }
-                    } else {
-                        ExprRes { pos: mr.pos, stmts: "", expr: mr.expr, ty: mr.ty, counter: mr.counter, err: "" }
-                    }
-                } else if (Lex.is_int_type(sr.ty) || sr.ty == "String") && mr.stmts != "$WILD" {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: mr.counter, err: Cli.Main.fmt_diag("NonExhaustiveMatch", ts, pos, f"match on '${sr.ty}' in law requires wildcard '_' arm", "add '_ => ...'") }
-                } else {
-                    ExprRes { pos: mr.pos, stmts: "", expr: mr.expr, ty: mr.ty, counter: mr.counter, err: "" }
-                }
-            }
-        } else if txt == "provide" {
-            let +lname = ts.texts.get_str(pos.wrap_add(2));
-            let +is_ext = syms.layer_extern.get_u64(lname);
-            if is_ext == 1 {
-                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "ExternLayerInPure" }
-            } else {
-                let +ename = syms.layer_eff.get_str(lname);
-                let +nvt = vtypes.insert("$layer:".concat(ename), lname);
-                let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, counter, "", "", "");
-                if br.err != "" {
-                    br
-                } else {
-                    ExprRes { pos: br.pos.wrap_add(1), stmts: "", expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
-                }
-            }
-        } else if k == 1 {
-            let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
-            if k1 == 12 {
-                let +vname = ts.texts.get_str(pos.wrap_add(2));
-                if txt == "Array" && vname == "new" {
-                    ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "0", ty: "Array", counter: counter, err: "" }
-                } else if syms.enum_set.contains(txt) {
-                    ExprRes { pos: pos.wrap_add(3), stmts: "", expr: f"dt__${txt}__${vname}", ty: txt, counter: counter, err: "" }
-                } else {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
-                }
-            } else if k1 == 14 && syms.eff_methods.contains(txt) {
-                let +lname = vtypes.get_str("$layer:".concat(txt));
-                if lname == "" {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
-                } else {
-                    let +mname = ts.texts.get_str(pos.wrap_add(2));
-                    let +ar = Smt.emit_smt_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "");
-                    if ar.err != "" {
-                        ar
-                    } else {
-                        let +rty = syms.eff_ret.get_str(f"${txt}.${mname}");
-                        let +sym = f"lm__${lname}__${mname}";
-                        let +e = if ar.expr == "" { sym } else { f"(${sym} ${ar.expr})" };
-                        ExprRes { pos: ar.pos, stmts: "", expr: e, ty: rty, counter: ar.counter, err: "" }
-                    }
-                }
-            } else if k1 == 4 && syms.fn_ret.contains(txt) {
-                let +ar = Smt.emit_smt_expr(fuel.sat_sub(1), 13, ts, pos.wrap_add(2), syms, vtypes, counter, "", "", "");
-                if ar.err != "" {
-                    ar
-                } else if syms.fn_needs.get_str(txt) != "" && ar.expr == "" && syms.struct_fields.contains("$fn_bpos:".concat(txt)) {
-                    let +bpos = Core.Str.str_to_u64(syms.struct_fields.get_str("$fn_bpos:".concat(txt)));
-                    let +ir = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, bpos, syms, vtypes, ar.counter, "", "", "");
-                    if ir.err != "" {
-                        ir
-                    } else {
-                        ExprRes { pos: ar.pos, stmts: "", expr: ir.expr, ty: syms.fn_ret.get_str(txt), counter: ir.counter, err: "" }
-                    }
-                } else if syms.fn_needs.get_str(txt) != "" {
-                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: Cli.Main.fmt_diag("MissingCapability", ts, pos, f"effectful fn '${txt}' needs {${syms.fn_needs.get_str(txt)}} and cannot be called unprovided in a law", "wrap in provide { ... } or call a pure fn") }
-                } else {
-                    let +rty = syms.fn_ret.get_str(txt);
-                    let +e = if ar.expr == "" { "fn__".concat(txt) } else { f"(fn__${txt} ${ar.expr})" };
-                    ExprRes { pos: ar.pos, stmts: "", expr: e, ty: rty, counter: ar.counter, err: "" }
-                }
-            } else if vtypes.contains(txt) {
-                ExprRes { pos: pos.wrap_add(1), stmts: "", expr: "v__".concat(txt), ty: vtypes.get_str(txt), counter: counter, err: "" }
-            } else if syms.struct_fields.contains("$const:".concat(txt)) {
-                ExprRes { pos: pos.wrap_add(1), stmts: "", expr: "const__".concat(txt), ty: syms.struct_fields.get_str("$const:".concat(txt)), counter: counter, err: "" }
-            } else {
-                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
-            }
-        } else {
-            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
-        }
+        Smt.Expr.primary(fuel, ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, aux_s)
     }
 }
 
@@ -610,8 +309,8 @@ fn Smt.fast_prove_goal(fuel: U64, +goal: String, +nonneg: Map<String, String>) -
                 let +a = ps.get_str(1).trim();
                 let +b = ps.get_str(2).trim();
                 if op == "=" {
-                    let +na = Core.Util.fast_norm_expr(fuel.sat_sub(1), a);
-                    let +nb = Core.Util.fast_norm_expr(fuel.sat_sub(1), b);
+                    let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
                     if na == nb {
                         true
                     } else if nb == "true" {
@@ -628,43 +327,43 @@ fn Smt.fast_prove_goal(fuel: U64, +goal: String, +nonneg: Map<String, String>) -
                 } else if op == "=>" {
                     a == "false" || a == b || Smt.fast_prove_goal(fuel.sat_sub(1), b, nonneg)
                 } else if op == ">=" {
-                    let +na = Core.Util.fast_norm_expr(fuel.sat_sub(1), a);
-                    let +nb = Core.Util.fast_norm_expr(fuel.sat_sub(1), b);
+                    let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
                     if na == nb {
                         true
                     } else if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
                         Core.Str.str_to_u64(na) >= Core.Str.str_to_u64(nb)
                     } else if nb == "0" {
-                        Core.Util.fast_is_nonneg(fuel.sat_sub(1), na, nonneg)
+                        Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), na, nonneg)
                     } else {
                         false
                     }
                 } else if op == "<=" {
-                    let +na = Core.Util.fast_norm_expr(fuel.sat_sub(1), a);
-                    let +nb = Core.Util.fast_norm_expr(fuel.sat_sub(1), b);
+                    let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
                     if na == nb {
                         true
                     } else if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
                         Core.Str.str_to_u64(na) <= Core.Str.str_to_u64(nb)
                     } else if na == "0" {
-                        Core.Util.fast_is_nonneg(fuel.sat_sub(1), nb, nonneg)
+                        Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), nb, nonneg)
                     } else {
                         false
                     }
                 } else if op == ">" {
-                    let +na = Core.Util.fast_norm_expr(fuel.sat_sub(1), a);
-                    let +nb = Core.Util.fast_norm_expr(fuel.sat_sub(1), b);
+                    let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
                     if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
                         Core.Str.str_to_u64(na) > Core.Str.str_to_u64(nb)
                     } else if nb == "0" {
                         let +aps = Core.Util.sexp_args(na);
-                        aps.len() == 3 && aps.get_str(0) == "+" && ((Lex.is_uint_str(aps.get_str(1)) && Core.Str.str_to_u64(aps.get_str(1)) > 0 && Core.Util.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg)) || (Lex.is_uint_str(aps.get_str(2)) && Core.Str.str_to_u64(aps.get_str(2)) > 0 && Core.Util.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(1), nonneg)))
+                        aps.len() == 3 && aps.get_str(0) == "+" && ((Lex.is_uint_str(aps.get_str(1)) && Core.Str.str_to_u64(aps.get_str(1)) > 0 && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg)) || (Lex.is_uint_str(aps.get_str(2)) && Core.Str.str_to_u64(aps.get_str(2)) > 0 && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(1), nonneg)))
                     } else {
                         false
                     }
                 } else if op == "<" {
-                    let +na = Core.Util.fast_norm_expr(fuel.sat_sub(1), a);
-                    let +nb = Core.Util.fast_norm_expr(fuel.sat_sub(1), b);
+                    let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
+                    let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
                     if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
                         Core.Str.str_to_u64(na) < Core.Str.str_to_u64(nb)
                     } else {
@@ -696,7 +395,7 @@ fn Smt.fast_prove_smt(+smt: String) -> Bool {
             } else {
                 let +goal = smt.slice(g0, ep);
                 let +lines = smt.slice(0, mp).split("\n");
-                let +nonneg = Core.Ast.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
+                let +nonneg = Core.Scan.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
                 Smt.fast_prove_goal(16, goal, nonneg)
             }
         }
