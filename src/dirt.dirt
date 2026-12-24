@@ -2058,6 +2058,24 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_hmac_sha256_hex"
     } else if lname == "RealCrypto" && mname == "random_u64" {
         "dirt_host_random_u64"
+    } else if lname == "RealCrypto" && mname == "uuid_v4" {
+        "dirt_host_uuid_v4"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_hs256" {
+        "dirt_host_jwt_sign_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_hs256" {
+        "dirt_host_jwt_verify_hs256"
+    } else if lname == "RealCrypto" && mname == "pw_hash" {
+        "dirt_host_pw_hash"
+    } else if lname == "RealCrypto" && mname == "pw_verify" {
+        "dirt_host_pw_verify"
+    } else if lname == "RealCrypto" && mname == "url_encode" {
+        "dirt_host_url_encode"
+    } else if lname == "RealCrypto" && mname == "regex_match" {
+        "dirt_host_regex_match"
+    } else if lname == "RealClock" && mname == "now_rfc3339" {
+        "dirt_host_now_rfc3339"
+    } else if lname == "RealClock" && mname == "format_rfc3339" {
+        "dirt_host_format_rfc3339"
     } else if lname == "RealHttp" && mname == "get" {
         "dirt_host_http_get"
     } else if lname == "RealHttp" && mname == "serve_once" {
@@ -3587,7 +3605,8 @@ fn emit_c_runtime() -> String {
     let +pn = rt_net_tls_ws();
     let +pp = rt_db_pool();
     let +po = rt_ops();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${p22}${p21}"
+    let +ps = rt_stdlib_ext();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${ps}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6275,9 +6294,9 @@ fn prelude_entry(+src: String, +acc: String, +lname: String, +ename: String, +ed
 }
 
 fn std_prelude_for(+src: String) -> String {
-    let +e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; }";
+    let +e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; fn now_rfc3339() -> String; fn format_rfc3339(epoch_s: U64) -> String; }";
     let +e_env = "effect Env { fn get(key: String) -> String; }";
-    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }";
+    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
     let +e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
     let +e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; }";
     let +e_fs = "effect Fs { fn read_file(path: String) -> String; fn write_file(path: String, content: String) -> Bool; }";
@@ -12195,6 +12214,156 @@ static bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return tru
 "#
 }
 
+fn rt_stdlib_ext() -> String {
+    r#"
+#include <regex.h>
+static void dirt_csprng_bytes(uint8_t* out, size_t n) {
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (f) { size_t r = fread(out, 1, n, f); fclose(f); if (r == n) return; }
+    for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(dirt_host_random_u64() & 0xFF);
+}
+static const char* dirt_host_uuid_v4(void) {
+    uint8_t b[16]; dirt_csprng_bytes(b, 16);
+    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);
+    char* s = dirt_str_alloc(40);
+    snprintf(s, 40, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+    return s;
+}
+static const char* dirt_b64url_enc(const uint8_t* d, size_t n) {
+    static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    char* out = dirt_str_alloc((n * 4) / 3 + 8);
+    size_t oi = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = ((uint32_t)d[i] << 16) | ((i+1<n ? (uint32_t)d[i+1] : 0) << 8) | (i+2<n ? (uint32_t)d[i+2] : 0);
+        out[oi++] = tbl[(v >> 18) & 63];
+        out[oi++] = tbl[(v >> 12) & 63];
+        if (i + 1 < n) out[oi++] = tbl[(v >> 6) & 63];
+        if (i + 2 < n) out[oi++] = tbl[v & 63];
+    }
+    out[oi] = '\0';
+    return out;
+}
+static int dirt_b64url_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+static const char* dirt_b64url_dec(const char* s) {
+    size_t sl = strlen(s);
+    char* out = dirt_str_alloc(sl + 4);
+    size_t oi = 0; uint32_t buf = 0; int bits = 0;
+    for (size_t i = 0; i < sl; i++) {
+        int v = dirt_b64url_val(s[i]);
+        if (v < 0) continue;
+        buf = (buf << 6) | (uint32_t)v; bits += 6;
+        if (bits >= 8) { bits -= 8; out[oi++] = (char)((buf >> bits) & 0xFF); }
+    }
+    out[oi] = '\0';
+    return out;
+}
+static bool dirt_ct_eq(const char* a, const char* b) {
+    if (!a || !b) return false;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+static const char* dirt_host_jwt_sign_hs256(const char* payload_json, const char* secret) {
+    const char* hdr = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const char* p = payload_json ? payload_json : "{}";
+    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, hdr); dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, p64);
+    const char* msg = dirt_strbuf_finish(sb);
+    const char* sig_hex = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, sig_hex);
+    const char* tok = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return tok;
+}
+static const char* dirt_host_jwt_verify_hs256(const char* token, const char* secret) {
+    if (!token) return "ERROR: InvalidToken";
+    const char* d1 = strchr(token, '.');
+    if (!d1) return "ERROR: InvalidToken";
+    const char* d2 = strchr(d1 + 1, '.');
+    if (!d2) return "ERROR: InvalidToken";
+    size_t mlen = (size_t)(d2 - token);
+    char* msg = (char*)malloc(mlen + 1);
+    memcpy(msg, token, mlen); msg[mlen] = '\0';
+    const char* expected = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    free(msg);
+    if (!dirt_ct_eq(expected, d2 + 1)) return "ERROR: InvalidSignature";
+    size_t plen = (size_t)(d2 - (d1 + 1));
+    char* pb = (char*)malloc(plen + 1);
+    memcpy(pb, d1 + 1, plen); pb[plen] = '\0';
+    const char* dec = dirt_b64url_dec(pb);
+    free(pb);
+    return dec;
+}
+static const char* dirt_host_pw_hash(const char* pw, const char* salt) {
+    const char* s = salt && salt[0] ? salt : "dirt_salt";
+    const char* cur = dirt_hmac_sha256_hex(s, pw ? pw : "");
+    for (int i = 0; i < 64; i++) cur = dirt_hmac_sha256_hex(s, cur);
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, "pbkdf2$"); dirt_strbuf_push(sb, s); dirt_strbuf_push(sb, "$"); dirt_strbuf_push(sb, cur);
+    const char* out = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return out;
+}
+static bool dirt_host_pw_verify(const char* pw, const char* stored) {
+    if (!stored || strncmp(stored, "pbkdf2$", 7) != 0) return false;
+    const char* d2 = strchr(stored + 7, '$');
+    if (!d2) return false;
+    size_t sl = (size_t)(d2 - (stored + 7));
+    char* salt = (char*)malloc(sl + 1);
+    memcpy(salt, stored + 7, sl); salt[sl] = '\0';
+    const char* cand = dirt_host_pw_hash(pw, salt);
+    free(salt);
+    return dirt_ct_eq(cand, stored);
+}
+static const char* dirt_host_format_rfc3339(uint64_t epoch_s) {
+    time_t t = (time_t)epoch_s;
+    struct tm g;
+    gmtime_r(&t, &g);
+    char* s = dirt_str_alloc(32);
+    snprintf(s, 32, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec);
+    return s;
+}
+static const char* dirt_host_now_rfc3339(void) {
+    return dirt_host_format_rfc3339((uint64_t)time(NULL));
+}
+static const char* dirt_host_url_encode(const char* s) {
+    if (!s) return "";
+    size_t l = strlen(s);
+    char* out = dirt_str_alloc(l * 3 + 2);
+    static const char* hex = "0123456789ABCDEF";
+    size_t j = 0;
+    for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~') out[j++] = (char)c;
+        else { out[j++] = '%'; out[j++] = hex[c >> 4]; out[j++] = hex[c & 15]; }
+    }
+    out[j] = '\0';
+    return out;
+}
+static bool dirt_host_regex_match(const char* pat, const char* text) {
+    if (!pat || !text) return false;
+    regex_t rx;
+    if (regcomp(&rx, pat, REG_EXTENDED | REG_NOSUB) != 0) return false;
+    int rc = regexec(&rx, text, 0, NULL, 0);
+    regfree(&rx);
+    return rc == 0;
+}
+"#
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -13059,6 +13228,33 @@ fn main() -> String {
             .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
             .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
             .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
+    } }
+}
+
+host_test selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealCrypto } { provide { RealClock } {
+        let +u = Crypto.uuid_v4();
+        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
+        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
+        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
+        let +ph = Crypto.pw_hash("hunter2", "salt1");
+        let +pok = Crypto.pw_verify("hunter2", ph);
+        let +pbad = Crypto.pw_verify("wrong", ph);
+        let +dt = Clock.format_rfc3339(1700000000);
+        let +ue = Crypto.url_encode("a b+c");
+        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
+        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
+        f"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}"
+    } }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_std_ext.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_std_ext.c", "/tmp/dt_std_ext.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "stdlib ext compiles")
+            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
     } }
 }
 

@@ -806,6 +806,152 @@ static uint64_t dirt_ops_metric_inc(const char* name, uint64_t delta, const char
 static bool dirt_memops_install_shutdown(void) { g_dirt_shutdown = 0; return true; }
 static bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return true; }
 
+#include <regex.h>
+static void dirt_csprng_bytes(uint8_t* out, size_t n) {
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (f) { size_t r = fread(out, 1, n, f); fclose(f); if (r == n) return; }
+    for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(dirt_host_random_u64() & 0xFF);
+}
+static const char* dirt_host_uuid_v4(void) {
+    uint8_t b[16]; dirt_csprng_bytes(b, 16);
+    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);
+    char* s = dirt_str_alloc(40);
+    snprintf(s, 40, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+    return s;
+}
+static const char* dirt_b64url_enc(const uint8_t* d, size_t n) {
+    static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    char* out = dirt_str_alloc((n * 4) / 3 + 8);
+    size_t oi = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = ((uint32_t)d[i] << 16) | ((i+1<n ? (uint32_t)d[i+1] : 0) << 8) | (i+2<n ? (uint32_t)d[i+2] : 0);
+        out[oi++] = tbl[(v >> 18) & 63];
+        out[oi++] = tbl[(v >> 12) & 63];
+        if (i + 1 < n) out[oi++] = tbl[(v >> 6) & 63];
+        if (i + 2 < n) out[oi++] = tbl[v & 63];
+    }
+    out[oi] = '\0';
+    return out;
+}
+static int dirt_b64url_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+static const char* dirt_b64url_dec(const char* s) {
+    size_t sl = strlen(s);
+    char* out = dirt_str_alloc(sl + 4);
+    size_t oi = 0; uint32_t buf = 0; int bits = 0;
+    for (size_t i = 0; i < sl; i++) {
+        int v = dirt_b64url_val(s[i]);
+        if (v < 0) continue;
+        buf = (buf << 6) | (uint32_t)v; bits += 6;
+        if (bits >= 8) { bits -= 8; out[oi++] = (char)((buf >> bits) & 0xFF); }
+    }
+    out[oi] = '\0';
+    return out;
+}
+static bool dirt_ct_eq(const char* a, const char* b) {
+    if (!a || !b) return false;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+static const char* dirt_host_jwt_sign_hs256(const char* payload_json, const char* secret) {
+    const char* hdr = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const char* p = payload_json ? payload_json : "{}";
+    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, hdr); dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, p64);
+    const char* msg = dirt_strbuf_finish(sb);
+    const char* sig_hex = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    dirt_strbuf_push(sb, "."); dirt_strbuf_push(sb, sig_hex);
+    const char* tok = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return tok;
+}
+static const char* dirt_host_jwt_verify_hs256(const char* token, const char* secret) {
+    if (!token) return "ERROR: InvalidToken";
+    const char* d1 = strchr(token, '.');
+    if (!d1) return "ERROR: InvalidToken";
+    const char* d2 = strchr(d1 + 1, '.');
+    if (!d2) return "ERROR: InvalidToken";
+    size_t mlen = (size_t)(d2 - token);
+    char* msg = (char*)malloc(mlen + 1);
+    memcpy(msg, token, mlen); msg[mlen] = '\0';
+    const char* expected = dirt_hmac_sha256_hex(secret ? secret : "", msg);
+    free(msg);
+    if (!dirt_ct_eq(expected, d2 + 1)) return "ERROR: InvalidSignature";
+    size_t plen = (size_t)(d2 - (d1 + 1));
+    char* pb = (char*)malloc(plen + 1);
+    memcpy(pb, d1 + 1, plen); pb[plen] = '\0';
+    const char* dec = dirt_b64url_dec(pb);
+    free(pb);
+    return dec;
+}
+static const char* dirt_host_pw_hash(const char* pw, const char* salt) {
+    const char* s = salt && salt[0] ? salt : "dirt_salt";
+    const char* cur = dirt_hmac_sha256_hex(s, pw ? pw : "");
+    for (int i = 0; i < 64; i++) cur = dirt_hmac_sha256_hex(s, cur);
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, "pbkdf2$"); dirt_strbuf_push(sb, s); dirt_strbuf_push(sb, "$"); dirt_strbuf_push(sb, cur);
+    const char* out = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return out;
+}
+static bool dirt_host_pw_verify(const char* pw, const char* stored) {
+    if (!stored || strncmp(stored, "pbkdf2$", 7) != 0) return false;
+    const char* d2 = strchr(stored + 7, '$');
+    if (!d2) return false;
+    size_t sl = (size_t)(d2 - (stored + 7));
+    char* salt = (char*)malloc(sl + 1);
+    memcpy(salt, stored + 7, sl); salt[sl] = '\0';
+    const char* cand = dirt_host_pw_hash(pw, salt);
+    free(salt);
+    return dirt_ct_eq(cand, stored);
+}
+static const char* dirt_host_format_rfc3339(uint64_t epoch_s) {
+    time_t t = (time_t)epoch_s;
+    struct tm g;
+    gmtime_r(&t, &g);
+    char* s = dirt_str_alloc(32);
+    snprintf(s, 32, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec);
+    return s;
+}
+static const char* dirt_host_now_rfc3339(void) {
+    return dirt_host_format_rfc3339((uint64_t)time(NULL));
+}
+static const char* dirt_host_url_encode(const char* s) {
+    if (!s) return "";
+    size_t l = strlen(s);
+    char* out = dirt_str_alloc(l * 3 + 2);
+    static const char* hex = "0123456789ABCDEF";
+    size_t j = 0;
+    for (size_t i = 0; i < l; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~') out[j++] = (char)c;
+        else { out[j++] = '%'; out[j++] = hex[c >> 4]; out[j++] = hex[c & 15]; }
+    }
+    out[j] = '\0';
+    return out;
+}
+static bool dirt_host_regex_match(const char* pat, const char* text) {
+    if (!pat || !text) return false;
+    regex_t rx;
+    if (regcomp(&rx, pat, REG_EXTENDED | REG_NOSUB) != 0) return false;
+    int rc = regexec(&rx, text, 0, NULL, 0);
+    regfree(&rx);
+    return rc == 0;
+}
+
 #include <dirent.h>
 #include <sys/stat.h>
 static int g_dirt_cov_on = 0;
@@ -1494,6 +1640,7 @@ static DirtMap* fn_u__sql_parse_schema_loop(uint64_t rem, DirtArray* stmts, uint
 static const char* fn_u__sql_check_col_list_loop(uint64_t rem, DirtArray* cols, uint64_t idx, const char* tbl, const char* known);
 static const char* fn_u__sql_validate_query(const char* schema_ddl, const char* query);
 static const char* fn_u__rt_ops();
+static const char* fn_u__rt_stdlib_ext();
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -1612,6 +1759,7 @@ static uint64_t fn_u__selftest_net_https_ws_router();
 static uint64_t fn_u__selftest_codec_json_and_emit_ts();
 static uint64_t fn_u__selftest_db_pool_migrations_and_sql_check();
 static uint64_t fn_u__selftest_ops_logging_otel_shutdown();
+static uint64_t fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -6179,93 +6327,129 @@ _tco:;
 
 static const char* fn_u__host_fn_for(const char* lname, const char* mname) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("host_fn_for"); } }
-  const char* _if88 = {0};
+  const char* _if97 = {0};
   if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "read_file"))) {
-    _if88 = "dirt_host_fs_read";
+    _if97 = "dirt_host_fs_read";
+  } else {
+  const char* _if96 = {0};
+  if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "write_file"))) {
+    _if96 = "dirt_host_fs_write";
+  } else {
+  const char* _if95 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c"))) {
+    _if95 = "dirt_host_compile_c";
+  } else {
+  const char* _if94 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c_fast"))) {
+    _if94 = "dirt_host_compile_c_fast";
+  } else {
+  const char* _if93 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_wasm"))) {
+    _if93 = "dirt_host_compile_wasm";
+  } else {
+  const char* _if92 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_z3"))) {
+    _if92 = "dirt_host_run_z3";
+  } else {
+  const char* _if91 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_out"))) {
+    _if91 = "dirt_host_run_bin_out";
+  } else {
+  const char* _if90 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_env"))) {
+    _if90 = "dirt_host_run_bin_env";
+  } else {
+  const char* _if89 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_stdin"))) {
+    _if89 = "dirt_host_run_bin_stdin";
+  } else {
+  const char* _if88 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "git_mirror"))) {
+    _if88 = "dirt_host_git_mirror";
   } else {
   const char* _if87 = {0};
-  if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "write_file"))) {
-    _if87 = "dirt_host_fs_write";
+  if ((dirt_str_eq(lname, "RealSqlite") && dirt_str_eq(mname, "exec"))) {
+    _if87 = "dirt_host_sqlite_exec";
   } else {
   const char* _if86 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c"))) {
-    _if86 = "dirt_host_compile_c";
+  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg"))) {
+    _if86 = "dirt_host_arg";
   } else {
   const char* _if85 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c_fast"))) {
-    _if85 = "dirt_host_compile_c_fast";
+  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg_count"))) {
+    _if85 = "dirt_host_arg_count";
   } else {
   const char* _if84 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_wasm"))) {
-    _if84 = "dirt_host_compile_wasm";
+  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "println"))) {
+    _if84 = "dirt_host_println";
   } else {
   const char* _if83 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_z3"))) {
-    _if83 = "dirt_host_run_z3";
+  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "read_line"))) {
+    _if83 = "dirt_host_read_line";
   } else {
   const char* _if82 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_out"))) {
-    _if82 = "dirt_host_run_bin_out";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "sleep_ms"))) {
+    _if82 = "dirt_host_sleep_ms";
   } else {
   const char* _if81 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_env"))) {
-    _if81 = "dirt_host_run_bin_env";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "now"))) {
+    _if81 = "dirt_host_clock_now";
   } else {
   const char* _if80 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_stdin"))) {
-    _if80 = "dirt_host_run_bin_stdin";
+  if ((dirt_str_eq(lname, "RealEnv") && dirt_str_eq(mname, "get"))) {
+    _if80 = "dirt_host_env_get";
   } else {
   const char* _if79 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "git_mirror"))) {
-    _if79 = "dirt_host_git_mirror";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "blake3"))) {
+    _if79 = "dirt_blake3_hex";
   } else {
   const char* _if78 = {0};
-  if ((dirt_str_eq(lname, "RealSqlite") && dirt_str_eq(mname, "exec"))) {
-    _if78 = "dirt_host_sqlite_exec";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "sha256"))) {
+    _if78 = "dirt_sha256_hex";
   } else {
   const char* _if77 = {0};
-  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg"))) {
-    _if77 = "dirt_host_arg";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "hmac_sha256"))) {
+    _if77 = "dirt_hmac_sha256_hex";
   } else {
   const char* _if76 = {0};
-  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg_count"))) {
-    _if76 = "dirt_host_arg_count";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "random_u64"))) {
+    _if76 = "dirt_host_random_u64";
   } else {
   const char* _if75 = {0};
-  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "println"))) {
-    _if75 = "dirt_host_println";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "uuid_v4"))) {
+    _if75 = "dirt_host_uuid_v4";
   } else {
   const char* _if74 = {0};
-  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "read_line"))) {
-    _if74 = "dirt_host_read_line";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "jwt_sign_hs256"))) {
+    _if74 = "dirt_host_jwt_sign_hs256";
   } else {
   const char* _if73 = {0};
-  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "sleep_ms"))) {
-    _if73 = "dirt_host_sleep_ms";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "jwt_verify_hs256"))) {
+    _if73 = "dirt_host_jwt_verify_hs256";
   } else {
   const char* _if72 = {0};
-  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "now"))) {
-    _if72 = "dirt_host_clock_now";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "pw_hash"))) {
+    _if72 = "dirt_host_pw_hash";
   } else {
   const char* _if71 = {0};
-  if ((dirt_str_eq(lname, "RealEnv") && dirt_str_eq(mname, "get"))) {
-    _if71 = "dirt_host_env_get";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "pw_verify"))) {
+    _if71 = "dirt_host_pw_verify";
   } else {
   const char* _if70 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "blake3"))) {
-    _if70 = "dirt_blake3_hex";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "url_encode"))) {
+    _if70 = "dirt_host_url_encode";
   } else {
   const char* _if69 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "sha256"))) {
-    _if69 = "dirt_sha256_hex";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "regex_match"))) {
+    _if69 = "dirt_host_regex_match";
   } else {
   const char* _if68 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "hmac_sha256"))) {
-    _if68 = "dirt_hmac_sha256_hex";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "now_rfc3339"))) {
+    _if68 = "dirt_host_now_rfc3339";
   } else {
   const char* _if67 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "random_u64"))) {
-    _if67 = "dirt_host_random_u64";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "format_rfc3339"))) {
+    _if67 = "dirt_host_format_rfc3339";
   } else {
   const char* _if66 = {0};
   if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get"))) {
@@ -6707,7 +6891,25 @@ static const char* fn_u__host_fn_for(const char* lname, const char* mname) {
   }
     _if88 = _if87;
   }
-  return _if88;
+    _if89 = _if88;
+  }
+    _if90 = _if89;
+  }
+    _if91 = _if90;
+  }
+    _if92 = _if91;
+  }
+    _if93 = _if92;
+  }
+    _if94 = _if93;
+  }
+    _if95 = _if94;
+  }
+    _if96 = _if95;
+  }
+    _if97 = _if96;
+  }
+  return _if97;
 }
 
 static ExprRes fn_u__emit_provide_setup(uint64_t rem, const char* mlist, uint64_t idx, const char* ename, const char* lname, uint64_t is_ext, uint64_t counter, const char* setup_acc, const char* restore_acc) {
@@ -11409,7 +11611,8 @@ static const char* fn_u__emit_c_runtime() {
   __auto_type pn = fn_u__rt_net_tls_ws();
   __auto_type pp = fn_u__rt_db_pool();
   __auto_type po = fn_u__rt_ops();
-  return (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (p1)), ""), (p2)), ""), (p3)), ""), (p4)), ""), (p5)), ""), (p6)), ""), (p7)), ""), (p8)), ""), (p9)), ""), (p10)), ""), (p11)), ""), (p11b)), ""), (p12)), ""), (p11c)), ""), (p13)), ""), (p14)), ""), (p15)), ""), (p16)), ""), (p16b)), ""), (p17)), ""), (p18)), ""), (p19)), ""), (p20)), ""), (pn)), ""), (pa)), ""), (pp)), ""), (po)), ""), (p22)), ""), (p21)), ""));
+  __auto_type ps = fn_u__rt_stdlib_ext();
+  return (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (p1)), ""), (p2)), ""), (p3)), ""), (p4)), ""), (p5)), ""), (p6)), ""), (p7)), ""), (p8)), ""), (p9)), ""), (p10)), ""), (p11)), ""), (p11b)), ""), (p12)), ""), (p11c)), ""), (p13)), ""), (p14)), ""), (p15)), ""), (p16)), ""), (p16b)), ""), (p17)), ""), (p18)), ""), (p19)), ""), (p20)), ""), (pn)), ""), (pa)), ""), (pp)), ""), (po)), ""), (ps)), ""), (p22)), ""), (p21)), ""));
 }
 
 static const char* fn_u__emit_host_test_calls(uint64_t rem, const char* csv, uint64_t idx, const char* acc) {
@@ -17391,9 +17594,9 @@ static const char* fn_u__prelude_entry(const char* src, const char* acc, const c
 
 static const char* fn_u__std_prelude_for(const char* src) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("std_prelude_for"); } }
-  __auto_type e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; }";
+  __auto_type e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; fn now_rfc3339() -> String; fn format_rfc3339(epoch_s: U64) -> String; }";
   __auto_type e_env = "effect Env { fn get(key: String) -> String; }";
-  __auto_type e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }";
+  __auto_type e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
   __auto_type e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
   __auto_type e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; }";
   __auto_type e_fs = "effect Fs { fn read_file(path: String) -> String; fn write_file(path: String, content: String) -> Bool; }";
@@ -31513,6 +31716,11 @@ static const char* fn_u__rt_ops() {
   return "\n#include <signal.h>\nstatic volatile sig_atomic_t g_dirt_shutdown = 0;\nstatic char g_dirt_trace_id[40] = \"00000000000000000000000000000000\";\nstatic char g_dirt_span_id[24] = \"0000000000000000\";\nstatic uint64_t g_dirt_span_seq = 1;\nstatic uint64_t g_dirt_span_t0 = 0;\ntypedef struct { char name[128]; uint64_t val; } DirtMetric;\nstatic DirtMetric g_dirt_metrics[128];\nstatic int g_dirt_metrics_n = 0;\nstatic void dirt_sig_shutdown(int sig) { (void)sig; g_dirt_shutdown = 1; }\nstatic bool dirt_ops_install_shutdown(void) {\n    g_dirt_shutdown = 0;\n    struct sigaction sa;\n    memset(&sa, 0, sizeof(sa));\n    sa.sa_handler = dirt_sig_shutdown;\n    sigaction(SIGTERM, &sa, NULL);\n    sigaction(SIGINT, &sa, NULL);\n    return true;\n}\nstatic bool dirt_ops_is_shutting_down(void) { return g_dirt_shutdown != 0; }\nstatic bool dirt_ops_trigger_shutdown(void) { raise(SIGTERM); return true; }\nstatic const char* dirt_ops_span_start(const char* name, const char* parent_tp) {\n    (void)name;\n    uint64_t seq = g_dirt_span_seq++;\n    if (parent_tp && strlen(parent_tp) >= 35 && strncmp(parent_tp, \"00-\", 3) == 0) {\n        memcpy(g_dirt_trace_id, parent_tp + 3, 32);\n        g_dirt_trace_id[32] = '\\0';\n    } else {\n        snprintf(g_dirt_trace_id, sizeof(g_dirt_trace_id), \"%016llx%016llx\", (unsigned long long)dirt_async_now_ms(), (unsigned long long)(seq * 0x9e3779b97f4a7c15ULL));\n    }\n    snprintf(g_dirt_span_id, sizeof(g_dirt_span_id), \"%016llx\", (unsigned long long)(seq ^ 0xa5a5a5a5ULL));\n    g_dirt_span_t0 = dirt_async_now_ms();\n    char* tp = dirt_str_alloc(64);\n    snprintf(tp, 64, \"00-%s-%s-01\", g_dirt_trace_id, g_dirt_span_id);\n    return tp;\n}\nstatic bool dirt_ops_log_json(const char* level, const char* msg, const char* fields_json) {\n    const char* lv = level && level[0] ? level : \"info\";\n    const char* em = dirt_str_json_escape(msg ? msg : \"\");\n    const char* fj = fields_json && fields_json[0] ? fields_json : \"{}\";\n    printf(\"{\\\"ts\\\":%llu,\\\"level\\\":\\\"%s\\\",\\\"trace_id\\\":\\\"%s\\\",\\\"span_id\\\":\\\"%s\\\",\\\"msg\\\":\\\"%s\\\",\\\"fields\\\":%s}\\n\",\n        (unsigned long long)dirt_async_now_ms(), lv, g_dirt_trace_id, g_dirt_span_id, em, fj);\n    fflush(stdout);\n    return true;\n}\nstatic bool dirt_ops_span_end(const char* tp, const char* status) {\n    uint64_t dur = dirt_async_now_ms() - g_dirt_span_t0;\n    const char* st = status && status[0] ? status : \"ok\";\n    printf(\"{\\\"otel\\\":\\\"span\\\",\\\"traceparent\\\":\\\"%s\\\",\\\"duration_ms\\\":%llu,\\\"status\\\":\\\"%s\\\"}\\n\",\n        tp ? tp : \"\", (unsigned long long)dur, dirt_str_json_escape(st));\n    fflush(stdout);\n    return true;\n}\nstatic uint64_t dirt_ops_metric_inc(const char* name, uint64_t delta, const char* labels) {\n    (void)labels;\n    if (!name || !name[0]) return 0;\n    for (int i = 0; i < g_dirt_metrics_n; i++) {\n        if (strcmp(g_dirt_metrics[i].name, name) == 0) {\n            g_dirt_metrics[i].val += delta;\n            return g_dirt_metrics[i].val;\n        }\n    }\n    if (g_dirt_metrics_n < 128) {\n        strncpy(g_dirt_metrics[g_dirt_metrics_n].name, name, 127);\n        g_dirt_metrics[g_dirt_metrics_n].name[127] = '\\0';\n        g_dirt_metrics[g_dirt_metrics_n].val = delta;\n        g_dirt_metrics_n++;\n        return delta;\n    }\n    return 0;\n}\nstatic bool dirt_memops_install_shutdown(void) { g_dirt_shutdown = 0; return true; }\nstatic bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return true; }\n";
 }
 
+static const char* fn_u__rt_stdlib_ext() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("rt_stdlib_ext"); } }
+  return "\n#include <regex.h>\nstatic void dirt_csprng_bytes(uint8_t* out, size_t n) {\n    FILE* f = fopen(\"/dev/urandom\", \"rb\");\n    if (f) { size_t r = fread(out, 1, n, f); fclose(f); if (r == n) return; }\n    for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(dirt_host_random_u64() & 0xFF);\n}\nstatic const char* dirt_host_uuid_v4(void) {\n    uint8_t b[16]; dirt_csprng_bytes(b, 16);\n    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);\n    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);\n    char* s = dirt_str_alloc(40);\n    snprintf(s, 40, \"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\",\n        b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);\n    return s;\n}\nstatic const char* dirt_b64url_enc(const uint8_t* d, size_t n) {\n    static const char* tbl = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_\";\n    char* out = dirt_str_alloc((n * 4) / 3 + 8);\n    size_t oi = 0;\n    for (size_t i = 0; i < n; i += 3) {\n        uint32_t v = ((uint32_t)d[i] << 16) | ((i+1<n ? (uint32_t)d[i+1] : 0) << 8) | (i+2<n ? (uint32_t)d[i+2] : 0);\n        out[oi++] = tbl[(v >> 18) & 63];\n        out[oi++] = tbl[(v >> 12) & 63];\n        if (i + 1 < n) out[oi++] = tbl[(v >> 6) & 63];\n        if (i + 2 < n) out[oi++] = tbl[v & 63];\n    }\n    out[oi] = '\\0';\n    return out;\n}\nstatic int dirt_b64url_val(char c) {\n    if (c >= 'A' && c <= 'Z') return c - 'A';\n    if (c >= 'a' && c <= 'z') return c - 'a' + 26;\n    if (c >= '0' && c <= '9') return c - '0' + 52;\n    if (c == '-' || c == '+') return 62;\n    if (c == '_' || c == '/') return 63;\n    return -1;\n}\nstatic const char* dirt_b64url_dec(const char* s) {\n    size_t sl = strlen(s);\n    char* out = dirt_str_alloc(sl + 4);\n    size_t oi = 0; uint32_t buf = 0; int bits = 0;\n    for (size_t i = 0; i < sl; i++) {\n        int v = dirt_b64url_val(s[i]);\n        if (v < 0) continue;\n        buf = (buf << 6) | (uint32_t)v; bits += 6;\n        if (bits >= 8) { bits -= 8; out[oi++] = (char)((buf >> bits) & 0xFF); }\n    }\n    out[oi] = '\\0';\n    return out;\n}\nstatic bool dirt_ct_eq(const char* a, const char* b) {\n    if (!a || !b) return false;\n    size_t la = strlen(a), lb = strlen(b);\n    if (la != lb) return false;\n    unsigned char diff = 0;\n    for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);\n    return diff == 0;\n}\nstatic const char* dirt_host_jwt_sign_hs256(const char* payload_json, const char* secret) {\n    const char* hdr = \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\";\n    const char* p = payload_json ? payload_json : \"{}\";\n    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));\n    DirtStrBuf* sb = dirt_strbuf_new();\n    dirt_strbuf_push(sb, hdr); dirt_strbuf_push(sb, \".\"); dirt_strbuf_push(sb, p64);\n    const char* msg = dirt_strbuf_finish(sb);\n    const char* sig_hex = dirt_hmac_sha256_hex(secret ? secret : \"\", msg);\n    dirt_strbuf_push(sb, \".\"); dirt_strbuf_push(sb, sig_hex);\n    const char* tok = dirt_strbuf_finish(sb);\n    dirt_rc_release(sb);\n    return tok;\n}\nstatic const char* dirt_host_jwt_verify_hs256(const char* token, const char* secret) {\n    if (!token) return \"ERROR: InvalidToken\";\n    const char* d1 = strchr(token, '.');\n    if (!d1) return \"ERROR: InvalidToken\";\n    const char* d2 = strchr(d1 + 1, '.');\n    if (!d2) return \"ERROR: InvalidToken\";\n    size_t mlen = (size_t)(d2 - token);\n    char* msg = (char*)malloc(mlen + 1);\n    memcpy(msg, token, mlen); msg[mlen] = '\\0';\n    const char* expected = dirt_hmac_sha256_hex(secret ? secret : \"\", msg);\n    free(msg);\n    if (!dirt_ct_eq(expected, d2 + 1)) return \"ERROR: InvalidSignature\";\n    size_t plen = (size_t)(d2 - (d1 + 1));\n    char* pb = (char*)malloc(plen + 1);\n    memcpy(pb, d1 + 1, plen); pb[plen] = '\\0';\n    const char* dec = dirt_b64url_dec(pb);\n    free(pb);\n    return dec;\n}\nstatic const char* dirt_host_pw_hash(const char* pw, const char* salt) {\n    const char* s = salt && salt[0] ? salt : \"dirt_salt\";\n    const char* cur = dirt_hmac_sha256_hex(s, pw ? pw : \"\");\n    for (int i = 0; i < 64; i++) cur = dirt_hmac_sha256_hex(s, cur);\n    DirtStrBuf* sb = dirt_strbuf_new();\n    dirt_strbuf_push(sb, \"pbkdf2$\"); dirt_strbuf_push(sb, s); dirt_strbuf_push(sb, \"$\"); dirt_strbuf_push(sb, cur);\n    const char* out = dirt_strbuf_finish(sb);\n    dirt_rc_release(sb);\n    return out;\n}\nstatic bool dirt_host_pw_verify(const char* pw, const char* stored) {\n    if (!stored || strncmp(stored, \"pbkdf2$\", 7) != 0) return false;\n    const char* d2 = strchr(stored + 7, '$');\n    if (!d2) return false;\n    size_t sl = (size_t)(d2 - (stored + 7));\n    char* salt = (char*)malloc(sl + 1);\n    memcpy(salt, stored + 7, sl); salt[sl] = '\\0';\n    const char* cand = dirt_host_pw_hash(pw, salt);\n    free(salt);\n    return dirt_ct_eq(cand, stored);\n}\nstatic const char* dirt_host_format_rfc3339(uint64_t epoch_s) {\n    time_t t = (time_t)epoch_s;\n    struct tm g;\n    gmtime_r(&t, &g);\n    char* s = dirt_str_alloc(32);\n    snprintf(s, 32, \"%04d-%02d-%02dT%02d:%02d:%02dZ\",\n        g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min, g.tm_sec);\n    return s;\n}\nstatic const char* dirt_host_now_rfc3339(void) {\n    return dirt_host_format_rfc3339((uint64_t)time(NULL));\n}\nstatic const char* dirt_host_url_encode(const char* s) {\n    if (!s) return \"\";\n    size_t l = strlen(s);\n    char* out = dirt_str_alloc(l * 3 + 2);\n    static const char* hex = \"0123456789ABCDEF\";\n    size_t j = 0;\n    for (size_t i = 0; i < l; i++) {\n        unsigned char c = (unsigned char)s[i];\n        if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~') out[j++] = (char)c;\n        else { out[j++] = '%'; out[j++] = hex[c >> 4]; out[j++] = hex[c & 15]; }\n    }\n    out[j] = '\\0';\n    return out;\n}\nstatic bool dirt_host_regex_match(const char* pat, const char* text) {\n    if (!pat || !text) return false;\n    regex_t rx;\n    if (regcomp(&rx, pat, REG_EXTENDED | REG_NOSUB) != 0) return false;\n    int rc = regexec(&rx, text, 0, NULL, 0);\n    regfree(&rx);\n    return rc == 0;\n}\n";
+}
+
 static uint64_t fn_u__selftest_quote() {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_quote"); } }
   uint64_t _if1 = {0};
@@ -36469,11 +36677,63 @@ static uint64_t fn_u__selftest_ops_logging_otel_shutdown() {
   return _prov17;
 }
 
+static uint64_t fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_stdlib_backend_crypto_jwt_rfc3339_regex"); } }
+  __auto_type _sav1 = eff__Fs__read_file;
+  eff__Fs__read_file = dirt_host_fs_read;
+  __auto_type _sav2 = eff__Fs__write_file;
+  eff__Fs__write_file = dirt_host_fs_write;
+  __auto_type _sav3 = eff__Process__compile_c;
+  eff__Process__compile_c = dirt_host_compile_c;
+  __auto_type _sav4 = eff__Process__compile_c_fast;
+  eff__Process__compile_c_fast = dirt_host_compile_c_fast;
+  __auto_type _sav5 = eff__Process__compile_wasm;
+  eff__Process__compile_wasm = dirt_host_compile_wasm;
+  __auto_type _sav6 = eff__Process__run_z3;
+  eff__Process__run_z3 = dirt_host_run_z3;
+  __auto_type _sav7 = eff__Process__run_bin_out;
+  eff__Process__run_bin_out = dirt_host_run_bin_out;
+  __auto_type _sav8 = eff__Process__run_bin_env;
+  eff__Process__run_bin_env = dirt_host_run_bin_env;
+  __auto_type _sav9 = eff__Process__run_bin_stdin;
+  eff__Process__run_bin_stdin = dirt_host_run_bin_stdin;
+  __auto_type _sav10 = eff__Process__git_mirror;
+  eff__Process__git_mirror = dirt_host_git_mirror;
+  __auto_type src = "fn main() -> String {\n    provide { RealCrypto } { provide { RealClock } {\n        let +u = Crypto.uuid_v4();\n        let +tok = Crypto.jwt_sign_hs256(\"{\\\"sub\\\":\\\"u1\\\"}\", \"s3cr3t\");\n        let +vok = Crypto.jwt_verify_hs256(tok, \"s3cr3t\");\n        let +vbad = Crypto.jwt_verify_hs256(tok, \"wrong\");\n        let +ph = Crypto.pw_hash(\"hunter2\", \"salt1\");\n        let +pok = Crypto.pw_verify(\"hunter2\", ph);\n        let +pbad = Crypto.pw_verify(\"wrong\", ph);\n        let +dt = Clock.format_rfc3339(1700000000);\n        let +ue = Crypto.url_encode(\"a b+c\");\n        let +rx1 = Crypto.regex_match(\"^[a-z]+@[a-z]+\\\\.[a-z]+$\", \"ada@dirt.dev\");\n        let +rx0 = Crypto.regex_match(\"^[0-9]+$\", \"abc\");\n        f\"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}\"\n    } }\n}\n";
+  __auto_type cr = fn_u__compile_dirt_source(src);
+  if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  if (!eff__Process__compile_c_fast) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type ok_c = ((dirt_str_eq((cr).err, "") && eff__Fs__write_file("/tmp/dt_std_ext.c", (cr).c_code)) && (eff__Process__compile_c_fast("/tmp/dt_std_ext.c", "/tmp/dt_std_ext.bin") == 0ULL));
+  const char* _if11 = {0};
+  if (ok_c) {
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if11 = eff__Process__run_bin_out("/tmp/dt_std_ext.bin", "", "", "", "", "");
+  } else {
+    _if11 = (cr).err;
+  }
+  __auto_type out = _if11;
+  const char* _aa12 = (cr).err; const char* _ab12 = ""; uint64_t _ae12 = 0; if (!dirt_str_eq(_aa12, _ab12)) { _ae12 = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", "stdlib ext compiles", _aa12, _ab12); }
+  uint64_t _as13 = 0; if (!(dirt_str_contains(out, "36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"))) { _as13 = 1; printf("assert failed: %s\n", (dirt_str_concat(dirt_str_concat("stdlib ext output: ", (out)), ""))); }
+  __auto_type _prov14 = ((uint64_t)((uint64_t)(_ae12) + (uint64_t)(_as13)));
+  eff__Process__compile_c = _sav3;
+  eff__Process__compile_c_fast = _sav4;
+  eff__Process__compile_wasm = _sav5;
+  eff__Process__run_z3 = _sav6;
+  eff__Process__run_bin_out = _sav7;
+  eff__Process__run_bin_env = _sav8;
+  eff__Process__run_bin_stdin = _sav9;
+  eff__Process__git_mirror = _sav10;
+  __auto_type _prov15 = _prov14;
+  eff__Fs__read_file = _sav1;
+  eff__Fs__write_file = _sav2;
+  return _prov15;
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown" };
-  _fails = dirt_ht_run(_htf, _htn, 118);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown, fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown", "selftest_stdlib_backend_crypto_jwt_rfc3339_regex" };
+  _fails = dirt_ht_run(_htf, _htn, 119);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }
