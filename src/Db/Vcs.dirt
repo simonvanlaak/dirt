@@ -115,10 +115,7 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> U64 need
         let +mf = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
         let _wm = Core.Fs.write_ok(d.concat("_manifest.txt"), mf);
         let _meta = if branch == "main" {
-            let +root = Db.Repo.repo_root_of(db);
-            let +gh = Db.Repo.git_head_sha(root);
-            let _mh = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('src_hash', ?1)", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d)), "", "");
-            if gh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', ?1)", gh, "", "") } else { "OK" }
+            Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('src_hash', ?1)", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d)), "", "")
         } else {
             "OK"
         };
@@ -430,6 +427,8 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
                 let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
                 if rc == 0 {
                     let _dm = Core.Sql.exec(db, "DELETE FROM meta WHERE key = 'mirror_hash'", "", "", "");
+                    let +gh = Db.Repo.git_head_sha(repo_dir);
+                    let _mgh = if gh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', ?1)", gh, "", "") } else { "OK" };
                     let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                     let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
                     0

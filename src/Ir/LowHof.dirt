@@ -1,0 +1,174 @@
+fn Ir.LowHof.hof_fold_closure(
+    fuel: U64,
+    +ts: TokStream,
+    p_pipe: U64,
+    +ety: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    lhs_id: U64,
+    ir: IrLowRes,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, "FuelExhausted")
+    } else {
+        let +is_cvar = ts.texts.get_str(p_pipe) != "|";
+        let +cname = if is_cvar { ts.texts.get_str(p_pipe) } else { "" };
+        let +cps = if is_cvar { vtypes.get_str("$closure_params:".concat(cname)).split(",") } else { Core.Str.empty_strs() };
+        let +aparam = if is_cvar { cps.get_str(0) } else { ts.texts.get_str(p_pipe.wrap_add(1)) };
+        let +eparam = if is_cvar { cps.get_str(1) } else { ts.texts.get_str(p_pipe.wrap_add(3)) };
+        let +p_body = if is_cvar { Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(cname))) } else { p_pipe.wrap_add(5) };
+        let +aty = Check.Types.resolve_concrete_ty(ir.ty);
+        let +avc = "_ha".concat(ir.counter.to_str());
+        let +evc = "_he".concat(ir.counter.wrap_add(1).to_str());
+        let +bvt = vtypes
+            .insert(aparam, aty).insert("$cvar:".concat(aparam), avc).insert("$reuse:".concat(aparam), "1")
+            .insert(eparam, ety).insert("$cvar:".concat(eparam), evc).insert("$reuse:".concat(eparam), "1")
+            .insert("$tail", "0");
+        let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, ir.arena, ir.decls, ir.counter.wrap_add(2), 0, "", 1);
+        if br.err != "" {
+            br
+        } else {
+            let +p_end = if is_cvar {
+                if ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 { p_pipe.wrap_add(2) } else { p_pipe.wrap_add(1) }
+            } else if ts.kinds.get_u64(br.pos) == 5 {
+                br.pos.wrap_add(1)
+            } else {
+                br.pos
+            };
+            let (ar1, nid) = Ir.Arena.push(br.arena, 35, aty, "fold", f"${avc},${evc}", f"${ety}|${aty}", lhs_id, ir.node, br.node, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_end, syms, vtypes, ar1, br.decls, br.counter, nid, aty)
+        }
+    }
+}
+
+fn Ir.LowHof.hof_fold_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_pipe: U64,
+    +ety: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    lhs_id: U64,
+    ir: IrLowRes,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, "FuelExhausted")
+    } else {
+        let +fname = ts.texts.get_str(p_pipe);
+        if syms.fn_ret.contains(fname) == false {
+            Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("UnknownFn", ts, p_pipe, f"undefined callback function '${fname}'", ""))
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si0 = Core.Ast.scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +p0_ty = ptys.slice(0, si0);
+            let +rest = if si0 < ptys.len() { ptys.slice(si0.wrap_add(1), ptys.len()) } else { "" };
+            let +si1 = Core.Ast.scan_semi_item(rest.len().wrap_add(1), rest, 0);
+            let +rty = Check.Types.resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("MissingCapability", ts, p_pipe, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide"))
+            } else if rest == "" || si1 < rest.len() {
+                Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("ArityMismatch", ts, p_pipe, f"fold callback '${fname}' must take exactly 2 parameters (acc, elem)", ""))
+            } else if Check.Types.gfn_arg_ok(syms, p0_ty, ir.ty) == false {
+                Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_pipe, f"fold init type '${ir.ty}' does not match callback accumulator type '${p0_ty}'", ""))
+            } else if Check.Types.gfn_arg_ok(syms, rest, ety) == false {
+                Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_pipe, f"fold callback '${fname}' expects element '${rest}', got '${ety}'", ""))
+            } else if Check.Types.types_compat(p0_ty, rty) == false {
+                Ir.Arena.low_err(ir.arena, ir.decls, p_pipe, ir.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_pipe, f"fold callback '${fname}' returns '${rty}', expected accumulator type '${p0_ty}'", ""))
+            } else {
+                let +aty = Check.Types.resolve_concrete_ty(p0_ty);
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { Core.Fmt.c_ident(fname) } else { "fn_u__".concat(Core.Fmt.c_ident(fname)) };
+                let (ar1, nid) = Ir.Arena.push(ir.arena, 35, aty, "fold", cname, f"${ety}|${aty}", lhs_id, ir.node, 0, 1);
+                Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_pipe.wrap_add(2), syms, vtypes, ar1, ir.decls, ir.counter, nid, aty)
+            }
+        }
+    }
+}
+
+fn Ir.LowHof.hof_mf_closure(
+    fuel: U64,
+    +ts: TokStream,
+    p_pipe: U64,
+    +mname: String,
+    +ety: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+    lhs_id: U64,
+    +lhs_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, p_pipe, counter, "FuelExhausted")
+    } else {
+        let +is_cvar = ts.texts.get_str(p_pipe) != "|";
+        let +cname = if is_cvar { ts.texts.get_str(p_pipe) } else { "" };
+        let +vparam = if is_cvar { vtypes.get_str("$closure_params:".concat(cname)).split(",").get_str(0) } else { ts.texts.get_str(p_pipe.wrap_add(1)) };
+        let +p_body = if is_cvar { Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(cname))) } else { p_pipe.wrap_add(3) };
+        let +evc = "_he".concat(counter.to_str());
+        let +bvt = vtypes.insert(vparam, ety).insert("$cvar:".concat(vparam), evc).insert("$reuse:".concat(vparam), "1").insert("$tail", "0");
+        let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, ar, ds, counter.wrap_add(1), 0, "", 1);
+        if br.err != "" {
+            br
+        } else if mname == "filter" && br.ty != "Bool" {
+            Ir.Arena.low_err(br.arena, br.decls, p_body, br.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_body, f"filter predicate must be Bool, got '${br.ty}'", ""))
+        } else {
+            let +p_end = if is_cvar {
+                if ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 { p_pipe.wrap_add(2) } else { p_pipe.wrap_add(1) }
+            } else if ts.kinds.get_u64(br.pos) == 5 {
+                br.pos.wrap_add(1)
+            } else {
+                br.pos
+            };
+            let +rty = Check.Types.resolve_concrete_ty(br.ty);
+            let +out_ty = if mname == "map" { f"Array<${rty}>" } else { lhs_ty };
+            let (ar1, nid) = Ir.Arena.push(br.arena, 35, out_ty, mname, evc, f"${ety}|${rty}", lhs_id, 0, br.node, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_end, syms, vtypes, ar1, br.decls, br.counter, nid, out_ty)
+        }
+    }
+}
+
+fn Ir.LowHof.hof_mf_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_pipe: U64,
+    +mname: String,
+    +ety: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+    lhs_id: U64,
+    +lhs_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, p_pipe, counter, "FuelExhausted")
+    } else {
+        let +fname = ts.texts.get_str(p_pipe);
+        if syms.fn_ret.contains(fname) == false {
+            Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("UnknownFn", ts, p_pipe, f"undefined callback function '${fname}'", ""))
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si = Core.Ast.scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +rty = Check.Types.resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("MissingCapability", ts, p_pipe, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide"))
+            } else if ptys == "" || si < ptys.len() {
+                Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, p_pipe, f"${mname} callback '${fname}' must take exactly 1 parameter", ""))
+            } else if Check.Types.gfn_arg_ok(syms, ptys, ety) == false {
+                Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_pipe, f"${mname} callback '${fname}' expects '${ptys}', got element type '${ety}'", ""))
+            } else if mname == "filter" && rty != "Bool" {
+                Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_pipe, f"filter callback '${fname}' must return Bool, got '${rty}'", ""))
+            } else {
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { Core.Fmt.c_ident(fname) } else { "fn_u__".concat(Core.Fmt.c_ident(fname)) };
+                let +out_ty = if mname == "map" { f"Array<${rty}>" } else { lhs_ty };
+                let (ar1, nid) = Ir.Arena.push(ar, 35, out_ty, mname, cname, f"${ety}|${rty}", lhs_id, 0, 0, 1);
+                Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_pipe.wrap_add(2), syms, vtypes, ar1, ds, counter, nid, out_ty)
+            }
+        }
+    }
+}
+
