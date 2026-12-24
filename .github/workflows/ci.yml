@@ -71,7 +71,7 @@ jobs:
       - name: "Install toolchain (core: sqlite; optional features/tests: libssl, git, curl)"
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-0 libssl3 git curl
+          sudo apt-get install -y libsqlite3-0 sqlite3 libssl3 git curl
           git config --global user.name "dirt-ci"
           git config --global user.email "dirt-ci@users.noreply.github.com"
 
@@ -131,15 +131,20 @@ jobs:
             rm -f /tmp/ci_bags_verify.db*
           fi
 
-      - name: Export verified proof cache artifact
+      - name: Export verified proof cache and prebuilt dirt.db artifacts
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        run: ./bin/dirt cache export /tmp/dirt-cache.tsv.gz
+        run: |
+          ./bin/dirt cache export /tmp/dirt-cache.tsv.gz
+          sqlite3 dirt.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"
+          gzip -c dirt.db > /tmp/dirt.db.gz
 
       - uses: actions/upload-artifact@v4
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         with:
           name: dirt-proof-cache
-          path: /tmp/dirt-cache.tsv.gz
+          path: |
+            /tmp/dirt-cache.tsv.gz
+            /tmp/dirt.db.gz
           retention-days: 1
 
       - name: Package verified Linux release artifact
@@ -226,6 +231,6 @@ jobs:
         run: |
           gh release view dirt-cache >/dev/null 2>&1 || \
             gh release create dirt-cache --prerelease --title "Dirt Proof Cache" \
-              --notes "Rolling proof & action cache (auto-updated by CI on main)" \
-              /tmp/dirt-cache.tsv.gz
-          gh release upload dirt-cache /tmp/dirt-cache.tsv.gz --clobber
+              --notes "Rolling prebuilt dirt.db.gz + proof/action cache (auto-updated by CI on main)" \
+              /tmp/dirt-cache.tsv.gz /tmp/dirt.db.gz
+          gh release upload dirt-cache /tmp/dirt-cache.tsv.gz /tmp/dirt.db.gz --clobber
