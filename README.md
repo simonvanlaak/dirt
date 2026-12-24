@@ -46,7 +46,7 @@ See [example/README.md](example/README.md) for all 5 examples (Double-Entry Ledg
 
 ### DB-First Workflow & Auto-SemVer
 
-Code lives in SQLite (`dirt.db`) — never edit read-only `.dirt` mirror files directly:
+Code lives in SQLite (`dirt.db`) — `.dirt` mirror files are hidden locally (via git sparse-checkout) and generated ephemerally in `/tmp` only during `dirt push` / `dirt merge`:
 
 ```bash
 dirt init                              # Initialize dirt.db (seeds version 0.1.0)
@@ -81,7 +81,7 @@ dirt version log                       # Inspect replayable SemVer history (manu
 
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
 - **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
-- **[src/](src/)** — Read-only (`chmod 444`) 1-to-1 per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (57 semantic namespace files + `src/_manifest.txt`, 0 budget violations; canonical source is `dirt.db`).
+- **[src/](src/)** — GitHub-only 1-to-1 per-namespace mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (generated ephemerally in `/tmp` on `dirt push` and hidden locally via git sparse-checkout so main checkouts and worktrees stay mirror-free; canonical source is `dirt.db`).
 - **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
 - **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64`.
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64`), bootstrapping directly from GitHub Releases.
