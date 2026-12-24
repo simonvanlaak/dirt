@@ -6917,6 +6917,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             } else {
                 db_pkg_add(av.get_str(2), av.get_str(3), av.get_str(4), cli_flag_value(av, "--ns"))
             }
+        } else if cmd == "upgrade" {
+            if argc < 5 {
+                let _p = Io.println("usage: dirt upgrade [db] [branch] <file.bag> [--approve-caps]");
+                1
+            } else {
+                db_pkg_upgrade(av.get_str(2), av.get_str(3), av.get_str(4), cli_has_flag(av, "--approve-caps"))
+            }
         } else if cmd == "pkg" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");
@@ -7019,7 +7026,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
@@ -13642,6 +13649,48 @@ fn db_pkg_add(+db: String, +branch: String, +spec: String, +ns_alias: String) ->
     }
 }
 
+fn cap_diff_loop(rem: U64, +old_csv: String, +new_caps: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= new_caps.len() {
+        acc.finish()
+    } else {
+        let +c = new_caps.get_str(idx).trim();
+        let +had = c == "" || f",${old_csv},".contains(f",${c},");
+        let a1 = if had { acc } else if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) };
+        cap_diff_loop(rem.sat_sub(1), old_csv, new_caps, idx.wrap_add(1), a1)
+    }
+}
+
+fn pkg_cap_diff(+old_csv: String, +new_csv: String) -> String {
+    if new_csv == "" {
+        ""
+    } else {
+        let +nc = new_csv.split(",");
+        cap_diff_loop(nc.len().wrap_add(1), old_csv, nc, 0, StrBuf::new())
+    }
+}
+
+fn db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps: Bool) -> U64 needs { Fs, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +bag = Fs.read_file(bag_path);
+    if bag.starts_with("DIRT_BAG_V1\n") == false {
+        let _e = Io.println(f"error: InvalidBag (${bag_path})");
+        2
+    } else {
+        let +pkg_name = bag_header_val(bag, "PKG");
+        let +body = bag_body(bag);
+        let +new_needs = pkg_extract_needs_csv(body);
+        let +old_needs0 = Sqlite.exec(db, "SELECT needs_csv FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+        let +old_needs = if old_needs0 == "OK" || old_needs0.starts_with("ERROR") { "" } else { old_needs0 };
+        let +added = pkg_cap_diff(old_needs, new_needs);
+        if added != "" && approve_caps == false {
+            let _e = Io.println(f"error: CapabilityEscalation (${pkg_name} upgrade adds needs { ${added} }; pass --approve-caps to allow)");
+            7
+        } else {
+            db_pkg_import(db, branch, bag_path, "")
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14849,6 +14898,26 @@ host_test selftest_pkg_add_git_and_http() {
         assert_eq(r1, 0, "dirt add from git repo ok")
             .wrap_add(assert_eq(r2, 0, "re-running dirt add is instant no-op"))
             .wrap_add(assert_eq(cnt, "1", "pinned once in packages"))
+    } } } }
+}
+
+host_test selftest_pkg_upgrade_cap_escalation() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pub_db = "/tmp/dt_upg_pub.db";
+        let +con_db = "/tmp/dt_upg_con.db";
+        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_p1.bag", "/tmp/dt_p2.bag");
+        let _i1 = db_init(pub_db);
+        let _i2 = db_init(con_db);
+        let _t1 = db_tee_src_core(pub_db, "v1", "Parse.ok", "fn Parse.ok(x: U64) -> U64 { x }", "pure v1");
+        let _t2 = db_tee_src_core(pub_db, "v2", "Parse.ok", "fn Parse.ok(x: U64) -> U64 needs { Fs } { let _r = Fs.read_file(\"/etc/passwd\"); x }", "escalated v2");
+        let _p1 = db_pkg_publish(pub_db, "v1", "@acme/parse", "Parse.", "/tmp/dt_p1.bag");
+        let _p2 = db_pkg_publish(pub_db, "v2", "@acme/parse", "Parse.", "/tmp/dt_p2.bag");
+        let +im1 = db_pkg_import(con_db, "dev", "/tmp/dt_p1.bag", "");
+        let +u_blk = db_pkg_upgrade(con_db, "dev", "/tmp/dt_p2.bag", false);
+        let +u_ok = db_pkg_upgrade(con_db, "dev", "/tmp/dt_p2.bag", true);
+        assert_eq(im1, 0, "import pure v1")
+            .wrap_add(assert_eq(u_blk, 7, "upgrade adding Fs blocked without approval"))
+            .wrap_add(assert_eq(u_ok, 0, "upgrade allowed with --approve-caps"))
     } } } }
 }
 
