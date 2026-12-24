@@ -1,0 +1,214 @@
+const Smt.ProofAst.LP: String = "(";
+
+const Smt.ProofAst.RP: String = ")";
+
+fn Smt.ProofAst.build_ctor_args(
+    rem: U64,
+    +ps: Array<String>,
+    +binds: Array<String>,
+    idx: U64,
+    +args_acc: String,
+) -> String {
+    if rem == 0 || idx >= ps.len() {
+        args_acc
+    } else {
+        let +fpair = Core.Util.sexp_args(ps.get_str(idx));
+        let +fnm = if fpair.len() >= 1 { fpair.get_str(0) } else { "f" };
+        let +bidx = idx.sat_sub(1);
+        let +bnm = if bidx < binds.len() && binds.get_str(bidx) != "_" { binds.get_str(bidx) } else { "f_".concat(fnm) };
+        Smt.ProofAst.build_ctor_args(rem.sat_sub(1), ps, binds, idx.wrap_add(1), args_acc.concat(" v__").concat(bnm))
+    }
+}
+
+fn Smt.ProofAst.ctor_env_lines(
+    rem: U64,
+    +ps: Array<String>,
+    +binds: Array<String>,
+    idx: U64,
+    +ename: String,
+    +vsym: String,
+    +goal: String,
+    +acc: Array<String>,
+) -> Array<String> {
+    if rem == 0 || idx >= ps.len() {
+        acc
+    } else {
+        let +fpair = Core.Util.sexp_args(ps.get_str(idx));
+        let +fnm = if fpair.len() >= 1 { fpair.get_str(0) } else { "f" };
+        let +fty = if fpair.len() >= 2 { fpair.get_str(1) } else { "" };
+        let +bidx = idx.sat_sub(1);
+        let +bnm = if bidx < binds.len() && binds.get_str(bidx) != "_" { binds.get_str(bidx) } else { "f_".concat(fnm) };
+        let +bsym = "v__".concat(bnm);
+        let +a1 = if fty == "U64" || fty == "U32" || fty == "U8" {
+            acc.push("(assert (>= ".concat(bsym).concat(" 0))"))
+        } else {
+            acc
+        };
+        let +a2 = if fty == ename {
+            let +ih_g = Smt.ProofAst.subst_term(64, goal, vsym, bsym);
+            a1.push(";LEMMA:IH||".concat(ih_g)).push(";LEMMA:IH_".concat(bnm).concat("||").concat(ih_g))
+        } else {
+            a1
+        };
+        Smt.ProofAst.ctor_env_lines(rem.sat_sub(1), ps, binds, idx.wrap_add(1), ename, vsym, goal, a2)
+    }
+}
+
+fn Smt.ProofAst.extract_ctor_specs(rem: U64, +lines: Array<String>, idx: U64, +ename: String) -> Array<String> {
+    if rem == 0 || idx >= lines.len() {
+        Array::new()
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +pref = "dt__".concat(ename).concat("__");
+        if ln.starts_with(Smt.ProofAst.LP.concat("declare-datatypes ")) && ln.contains(pref) {
+            Smt.ProofAst.scan_ctor_specs(ln.len().wrap_add(1), ln, pref, 0, Array::new())
+        } else {
+            Smt.ProofAst.extract_ctor_specs(rem.sat_sub(1), lines, idx.wrap_add(1), ename)
+        }
+    }
+}
+
+fn Smt.ProofAst.extract_pat_binds(+pat: String) -> Array<String> {
+    if pat == "" {
+        Array::new()
+    } else {
+        let +lb = Core.Str.find_sub_loop(pat.len().wrap_add(1), pat, "{", 0);
+        let +lp = Core.Str.find_sub_loop(pat.len().wrap_add(1), pat, Smt.ProofAst.LP, 0);
+        let +inner = if lb < pat.len() && Smt.Str.ends_with(pat, "}") {
+            pat.slice(lb.wrap_add(1), pat.len().sat_sub(1)).trim()
+        } else if lp < pat.len() && Smt.Str.ends_with(pat, Smt.ProofAst.RP) {
+            pat.slice(lp.wrap_add(1), pat.len().sat_sub(1)).trim()
+        } else {
+            ""
+        };
+        if inner == "" {
+            Array::new()
+        } else {
+            Smt.ProofAst.pat_binds_scan(inner.len().wrap_add(1), inner, 0, Array::new())
+        }
+    }
+}
+
+fn Smt.ProofAst.find_matching_rp(rem: U64, +s: String, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +b = s.byte_at(pos);
+        if b == 40 {
+            Smt.ProofAst.find_matching_rp(rem.sat_sub(1), s, pos.wrap_add(1), depth.wrap_add(1))
+        } else if b == 41 {
+            if depth <= 1 { pos } else { Smt.ProofAst.find_matching_rp(rem.sat_sub(1), s, pos.wrap_add(1), depth.sat_sub(1)) }
+        } else {
+            Smt.ProofAst.find_matching_rp(rem.sat_sub(1), s, pos.wrap_add(1), depth)
+        }
+    }
+}
+
+fn Smt.ProofAst.pat_binds_scan(rem: U64, +inner: String, pos: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || pos >= inner.len() {
+        acc
+    } else {
+        let +com = Core.Str.find_sub_loop(inner.len().sat_sub(pos).wrap_add(1), inner, ",", pos);
+        let +seg = inner.slice(pos, com).trim();
+        let +col = Core.Str.find_sub_loop(seg.len().wrap_add(1), seg, ":", 0);
+        let +bn = if col < seg.len() { seg.slice(col.wrap_add(1), seg.len()).trim() } else { seg };
+        let +nacc = if bn != "" { acc.push(bn) } else { acc };
+        let +npos = if com < inner.len() { com.wrap_add(1) } else { inner.len() };
+        Smt.ProofAst.pat_binds_scan(rem.sat_sub(1), inner, npos, nacc)
+    }
+}
+
+fn Smt.ProofAst.scan_ctor_specs(rem: U64, +ln: String, +pref: String, pos: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || pos >= ln.len() {
+        acc
+    } else {
+        let +p = Core.Str.find_sub_loop(ln.len().sat_sub(pos).wrap_add(1), ln, pref, pos);
+        if p >= ln.len() || p == 0 {
+            acc
+        } else {
+            let +lp = p.sat_sub(1);
+            let +rp = Smt.ProofAst.find_matching_rp(ln.len().sat_sub(lp).wrap_add(1), ln, lp, 0);
+            if rp >= ln.len() {
+                acc
+            } else {
+                let +spec = ln.slice(lp, rp.wrap_add(1));
+                Smt.ProofAst.scan_ctor_specs(rem.sat_sub(1), ln, pref, rp.wrap_add(1), acc.push(spec))
+            }
+        }
+    }
+}
+
+fn Smt.ProofAst.step_kind(+raw: String) -> U64 {
+    if raw == "{ == }" || raw == "{==}" {
+        1
+    } else {
+        let +st = raw.trim();
+        if st == "{ == }" || st == "{==}" {
+            1
+        } else if st.starts_with("rewrite ") {
+            let +r0 = st.slice(8, st.len()).trim();
+            if r0.starts_with("<- ") || r0.starts_with("< - ") { 3 } else { 2 }
+        } else if st.starts_with("use ") {
+            4
+        } else if st.starts_with("match ") {
+            5
+        } else {
+            0
+        }
+    }
+}
+
+fn Smt.ProofAst.step_target(+raw: String) -> String {
+    if raw == "" {
+        ""
+    } else {
+        let +st = raw.trim();
+        if st.starts_with("rewrite ") {
+            let +r0 = st.slice(8, st.len()).trim();
+            if r0.starts_with("<- ") {
+                r0.slice(3, r0.len()).trim()
+            } else if r0.starts_with("< - ") {
+                r0.slice(4, r0.len()).trim()
+            } else {
+                r0
+            }
+        } else if st.starts_with("use ") {
+            st.slice(4, st.len()).trim()
+        } else {
+            ""
+        }
+    }
+}
+
+fn Smt.ProofAst.subst_args(fuel: U64, +ps: Array<String>, idx: U64, +from: String, +to: String, +acc: String) -> String {
+    if fuel == 0 || idx >= ps.len() {
+        acc
+    } else {
+        let +sub = Smt.ProofAst.subst_term(fuel.sat_sub(1), ps.get_str(idx), from, to);
+        Smt.ProofAst.subst_args(fuel.sat_sub(1), ps, idx.wrap_add(1), from, to, acc.concat(" ").concat(sub))
+    }
+}
+
+fn Smt.ProofAst.subst_term(fuel: U64, +expr: String, +from: String, +to: String) -> String {
+    if fuel == 0 {
+        let +tr = expr.trim();
+        if tr == from { to } else { tr }
+    } else {
+        let +tr = expr.trim();
+        if tr == from {
+            to
+        } else if tr.starts_with(Smt.ProofAst.LP) == false {
+            tr
+        } else {
+            let +ps = Core.Util.sexp_args(tr);
+            if ps.len() == 0 {
+                tr
+            } else {
+                let +h = Smt.ProofAst.subst_term(fuel.sat_sub(1), ps.get_str(0), from, to);
+                let +rest = Smt.ProofAst.subst_args(fuel.sat_sub(1), ps, 1, from, to, "");
+                Smt.ProofAst.LP.concat(h).concat(rest).concat(Smt.ProofAst.RP)
+            }
+        }
+    }
+}
+
