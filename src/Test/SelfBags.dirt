@@ -1,0 +1,24 @@
+host_test Test.SelfBags.selftest_bag_deps_and_resolver() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealHttp } { provide { RealIo } {
+        let +base = "/tmp/dt_bag_deps_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Fs.mkdir_ok(base);
+        let +pub_db = f"${base}/pub.db";
+        let +con_db = f"${base}/con.db";
+        let _i1 = Db.Store.db_init(pub_db);
+        let _i2 = Db.Store.db_init(con_db);
+        let _t1 = Db.Store.db_tee_src_core(pub_db, "v1", "Base.inc", "fn Base.inc(x: U64) -> U64 { x.wrap_add(1) }", "base");
+        let _t2 = Db.Store.db_tee_src_core(pub_db, "v1", "Ext.inc2", "fn Ext.inc2(x: U64) -> U64 { Base.inc(Base.inc(x)) }", "ext");
+        let +base_bag = f"${base}/base.bag";
+        let +ext_bag = f"${base}/ext.bag";
+        let +p1 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/base", "Base.", base_bag, "");
+        let +p2 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ext", "Ext.", ext_bag, base_bag);
+        let +a1 = Db.Pkg.db_pkg_add(con_db, "dev", ext_bag, "Ext");
+        let +pkgs = Core.Sql.exec(con_db, "SELECT pkg_name FROM packages ORDER BY pkg_name", "", "", "");
+        assert_eq(p1, 0, "publish base bag")
+            .wrap_add(assert_eq(p2, 0, "publish ext bag with DEPS"))
+            .wrap_add(assert_eq(a1, 0, "add ext bag pulls base dep"))
+            .wrap_add(assert(pkgs.contains("@acme/base") && pkgs.contains("@acme/ext"), f"both bags imported: ${pkgs}"))
+    } } } } }
+}
+

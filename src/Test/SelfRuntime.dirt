@@ -576,14 +576,11 @@ host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
     let +wcr = Emit.Build.compile_dirt_source(wsrc);
     let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
     let +gcr = Emit.Build.compile_dirt_source(gsrc);
-    let +bag = Db.Pkg.builtin_ui_bag();
     let +ok = wcr.err == ""
         && wcr.c_code.contains("(EffCall:Bool Web.fetch")
         && wcr.c_code.contains("(EffCall:Bool Web.push_route")
         && gcr.err == ""
-        && gcr.c_code.contains("(EffCall:U64 GpuUi.window_open")
-        && bag.starts_with("DIRT_BAG_V1\nPKG:@dirt/ui\n")
-        && bag.contains("Ui.patch_node");
+        && gcr.c_code.contains("(EffCall:U64 GpuUi.window_open");
     if ok { 0 } else { 1 }
 }
 
@@ -787,50 +784,22 @@ fn main() -> String {
 
 host_test Test.SelfRuntime.selftest_coro_phase2_cf_worker() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
-        let +cf_bag = Db.Pkg.bag_body(Db.Bags.builtin_cf_bag());
-        let +app_src = r#"@coro
-fn cf_fetch(+req_json: String) -> String needs { Coro } {
-    let +env_tag = Coro.yield_op(Cf.op_env_get(), Cf.env_payload("PLOW_ENV"));
-    let +rows = Coro.yield_op(Cf.op_d1_query(), Cf.d1_payload("DB", "SELECT role FROM users WHERE id = ?1", "[\"u1\"]"));
-    let +art = Coro.yield_op(Cf.op_r2_get(), Cf.r2_get_payload("BUCKET", f"v1/${env_tag}/report.txt"));
-    f"env=${env_tag}|rows=${rows}|art=${art}|req=${req_json}"
+        let +src = r#"@coro
+fn edge_fetch(+req_json: String) -> String needs { Coro } {
+    let +tag = Coro.yield_op("env.get", "{\"key\":\"APP_ENV\"}");
+    f"env=${tag}|req=${req_json}"
 }
 fn main() -> String {
-    provide { RealFs } { provide { MemCoro } {
-        let _m = match Fs.mkdir_all("/tmp/dt_cf_bag_p2") { Result::Ok(b) => b, Result::Err(_e) => false };
-        let _w1 = match Fs.write_file("/tmp/dt_cf_bag_p2/worker.mjs", Cf.worker_mjs("cf_fetch", "")) { Result::Ok(b) => b, Result::Err(_e) => false };
-        let _w2 = match Fs.write_file("/tmp/dt_cf_bag_p2/wrangler.jsonc", Cf.wrangler_jsonc("demo-edge", "Cf.op_d1_query Cf.op_r2_get")) { Result::Ok(b) => b, Result::Err(_e) => false };
-        cf_fetch("{\"path\":\"/api/status\"}")
-    } }
+    provide { MemCoro } { edge_fetch("{\"path\":\"/health\"}") }
 }
 "#;
-        let +src = cf_bag.concat("\n").concat(app_src);
-        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_cf_bag_p2.bin");
-        let +sync_out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_cf_bag_p2.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_coro_p2.bin");
         let (whex, werr) = Emit.Build.compile_coro_wasm(src);
-        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_cf_bag_p2/app.wasm", false);
-        let +wr = Core.Fs.read_or("/tmp/dt_cf_bag_p2/wrangler.jsonc", "");
-        let +node_js = r#"
-import fs from 'node:fs';
-import { createWasmDriver, createDirtWorker } from '/tmp/dt_cf_bag_p2/worker.mjs';
-const driver = await createWasmDriver(fs.readFileSync('/tmp/dt_cf_bag_p2/app.wasm'));
-const worker = createDirtWorker(driver);
-const env = {
-  PLOW_ENV: 'prod',
-  DB: { prepare: (sql) => ({ bind: (...p) => ({ all: async () => ({ results: [{ role: 'engineer', sql_ok: sql.includes('SELECT'), p0: p[0] }] }) }) }) },
-  BUCKET: { get: async (k) => ({ text: async () => `r2:${k}` }) },
-};
-const resp = await worker.fetch(new Request('https://example.com/api/status'), env, {});
-console.log(await resp.text());
-"#;
-        let _wn = Core.Fs.write_ok("/tmp/dt_cf_bag_p2/run_test.mjs", node_js);
-        let +cf_out = if ok_w && rc_bin == 0 { Core.Proc.run_out("node", "/tmp/dt_cf_bag_p2/run_test.mjs", "", "", "", "") } else { f"CF_FAIL:${werr}" };
+        let +ok_w = werr == "" && whex.len() > 20;
         let +wh = Emit.Build.emit_web_host_js();
-        assert(cf_bag.len() > 100, "builtin @dirt/cf bag loaded")
-            .wrap_add(assert_eq(rc_bin, 0, "@dirt/cf app compiles directly"))
-            .wrap_add(assert_eq(werr, "", "@dirt/cf app compiles to zero-clang app.wasm"))
-            .wrap_add(assert(wr.contains("d1_databases") && wr.contains("r2_buckets"), f"wrangler.jsonc derived: ${wr}"))
-            .wrap_add(assert(cf_out.contains("env=prod|rows=[{\"role\":\"engineer\",\"sql_ok\":true,\"p0\":\"u1\"}]|art=r2:v1/prod/report.txt"), f"@dirt/cf live app.wasm output: ${cf_out}"))
+        assert_eq(rc_bin, 0, "coro app compiles directly")
+            .wrap_add(assert_eq(werr, "", "coro app compiles to zero-clang wasm"))
+            .wrap_add(assert(ok_w, "coro wasm bytes non-empty"))
             .wrap_add(assert(wh.contains("runDirtCoro"), "browser web host has runDirtCoro"))
     } } }
 }

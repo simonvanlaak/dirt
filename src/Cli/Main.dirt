@@ -135,7 +135,7 @@ fn Cli.Main.cli_current_branch(+db: String) -> String needs { Fs, Sqlite, Env, P
 }
 
 fn Cli.Main.cli_cmd_class(+cmd: String) -> U64 {
-    dispatch CliCmdClass(cmd) else if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "context" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bench" || cmd == "fuzz" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "run" || cmd == "build" || cmd == "build-wasm" || cmd == "build-web" || cmd == "build-coro-wasm" || cmd == "build-cf" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "batch-patch" || cmd == "history" || cmd == "blame" {
+    dispatch CliCmdClass(cmd) else if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "context" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bench" || cmd == "fuzz" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "run" || cmd == "build" || cmd == "build-wasm" || cmd == "build-web" || cmd == "build-coro-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "batch-patch" || cmd == "history" || cmd == "blame" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "release" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
@@ -263,13 +263,19 @@ fn Cli.Main.cli_git_common_db() -> String needs { Process, Fs, Env } {
     if gd == "" {
         ""
     } else {
-        let +c1 = f"${gd}/dirt.db";
-        if Core.Proc.run_out("test", "-f", c1, "", "", "").starts_with("0\n") {
-            c1
+        let +has_git_sfx = gd.len() > 5 && gd.slice(gd.len().sat_sub(5), gd.len()) == "/.git";
+        let +common_root = if has_git_sfx { gd.slice(0, gd.len().sat_sub(5)) } else { f"${gd}/.." };
+        let +sub_db = Cli.Main.cli_subdir_common_db(common_root);
+        if sub_db != "" {
+            sub_db
         } else {
-            let +has_git_sfx = gd.len() > 5 && gd.slice(gd.len().sat_sub(5), gd.len()) == "/.git";
-            let +c2 = if has_git_sfx { f"${gd.slice(0, gd.len().sat_sub(5))}/dirt.db" } else { f"${gd}/../dirt.db" };
-            if Core.Proc.run_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
+            let +c1 = f"${gd}/dirt.db";
+            if Core.Proc.run_out("test", "-f", c1, "", "", "").starts_with("0\n") {
+                c1
+            } else {
+                let +c2 = f"${common_root}/dirt.db";
+                if Core.Proc.run_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
+            }
         }
     }
 }
@@ -328,6 +334,21 @@ fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> Str
                 if parent == "" || parent == dir { "" } else { Cli.Main.cli_find_db_bounded(rem.sat_sub(1), parent, stop_at) }
             }
         }
+    }
+}
+
+fn Cli.Main.cli_subdir_common_db(+common_root: String) -> String needs { Process, Fs, Env } {
+    let +top = Cli.Main.cli_git_toplevel();
+    let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
+    let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
+    if top == "" || cwd == "" || cwd == top || cwd.starts_with(f"${top}/") == false {
+        ""
+    } else {
+        let +rel = cwd.slice(top.len().wrap_add(1), cwd.len());
+        let +slash = Core.Str.find_sub_loop(rel.len().wrap_add(1), rel, "/", 0);
+        let +sub = if slash < rel.len() { rel.slice(0, slash) } else { rel };
+        let +cand = f"${common_root}/${sub}/dirt.db";
+        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") { cand } else { "" }
     }
 }
 
