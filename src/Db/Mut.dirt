@@ -59,14 +59,35 @@ fn Db.Mut.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>, +db: 
         0
     } else {
         let +ms = muts.get_str(idx);
-        let +cr = Emit.Build.compile_dirt_source(ms);
-        let +is_killed = if cr.err != "" {
-            1
-        } else if cr.law_names.len() == 0 {
-            0
+        let +exe = Db.Runner.self_exe_path();
+        let +is_killed = if exe != "" {
+            let +mh = Core.Hash.content_hash(ms).slice(0, 16);
+            let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
+            let +tmp_out = f"/tmp/dt_mut_${mh}.bin";
+            let +src_m = if ms.contains("fn main(") { ms } else { ms.concat("\nfn main() -> U64 { 0 }\n") };
+            let _w = Core.Fs.write_ok(tmp_in, src_m);
+            let +out = Core.Proc.run_out(exe, tmp_in, tmp_out, "", "", "");
+            let _r1 = Core.Fs.rm_quiet(tmp_in);
+            let _r2 = Core.Fs.rm_quiet(tmp_out);
+            if out.starts_with("0\n") {
+                0
+            } else if out.starts_with("6\n") || out.contains("LawFalsified") || out.contains("ProofRequired") || out.contains("ProofUnverified") {
+                1
+            } else if out.contains("DirectX64Unsupported") {
+                0
+            } else {
+                1
+            }
         } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws, Core.Hash.probe_file_hash("/proc/self/exe"));
-            if vrc == 6 { 1 } else { 0 }
+            let +cr = Emit.Build.compile_dirt_source(ms);
+            if cr.err != "" {
+                1
+            } else if cr.law_names.len() == 0 {
+                0
+            } else {
+                let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws, Core.Hash.probe_file_hash("/proc/self/exe"));
+                if vrc == 6 { 1 } else { 0 }
+            }
         };
         if is_killed > 0 {
             1

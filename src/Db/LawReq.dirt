@@ -83,6 +83,37 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
     }
 }
 
+fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { Sqlite } {
+    let _ea = Db.Store.ensure_def_attrs(db, st);
+    let +lr_cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
+    let +ht_cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
+    let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
+    let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
+    if has_lr == false && has_ht == false {
+        ("", "")
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, st);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        if im.err != "" {
+            ("", "")
+        } else {
+            let +lr = if has_lr {
+                let +names = lr_cands.split("\n");
+                Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
+            } else {
+                ""
+            };
+            let +ht = if lr == "" && has_ht {
+                let +hnames = ht_cands.split("\n");
+                Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+            } else {
+                ""
+            };
+            (lr, ht)
+        }
+    }
+}
+
 fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
     let +cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
