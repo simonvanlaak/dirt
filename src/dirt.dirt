@@ -13544,7 +13544,10 @@ fn db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: Stri
     } else {
         let +rh = content_hash(body);
         let +ncsv = pkg_extract_needs_csv(body);
-        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nROOT:${rh}\nNEEDS:${ncsv}\n---BODY---\n${body}";
+        let +fcsv = pkg_extract_ffi_csv(body);
+        let +prev_v = Sqlite.exec(db, "SELECT version FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+        let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { semver_bump(prev_v, "patch") };
+        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n---BODY---\n${body}";
         if Fs.write_file(out_path, bag) == false {
             let _e = Io.println("error: IoFailed");
             3
@@ -13575,7 +13578,7 @@ fn bag_body(+bag: String) -> String {
     if p >= bag.len() { "" } else { bag.slice(p.wrap_add(m.len()), bag.len()) }
 }
 
-fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Sqlite, Io } {
+fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _t = pkg_ensure_table(db);
     let +bag = Fs.read_file(bag_path);
     if bag.starts_with("DIRT_BAG_V1\n") == false {
@@ -13585,10 +13588,15 @@ fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: Str
         let +pkg_name = bag_header_val(bag, "PKG");
         let +rh = bag_header_val(bag, "ROOT");
         let +ncsv = bag_header_val(bag, "NEEDS");
+        let +fcsv = bag_header_val(bag, "FFI");
         let +body = bag_body(bag);
+        let +miss_lib = if fcsv != "" { check_ffi_libs_loop(fcsv.split(",").len().wrap_add(1), fcsv.split(","), 0) } else { "" };
         if content_hash(body) != rh {
             let _e = Io.println(f"error: BagHashMismatch (${pkg_name})");
             7
+        } else if miss_lib != "" {
+            let _e = Io.println(f"error: MissingNativeLib (${miss_lib} required by ${pkg_name}) | hint: install system library '${miss_lib}' (zero install scripts)");
+            3
         } else {
             let +ns = if ns_alias != "" { ns_alias } else { f"Bag_${rh.slice(0, 8)}" };
             let +def_nm = f"${ns}.bundle";
@@ -13669,7 +13677,7 @@ fn pkg_cap_diff(+old_csv: String, +new_csv: String) -> String {
     }
 }
 
-fn db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps: Bool) -> U64 needs { Fs, Sqlite, Io } {
+fn db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _t = pkg_ensure_table(db);
     let +bag = Fs.read_file(bag_path);
     if bag.starts_with("DIRT_BAG_V1\n") == false {
@@ -13687,6 +13695,98 @@ fn db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps:
             7
         } else {
             db_pkg_import(db, branch, bag_path, "")
+        }
+    }
+}
+
+fn pkg_extract_ffi_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos >= src.len() {
+        acc.finish()
+    } else {
+        let +p = find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "@ffi(\"", pos);
+        if p >= src.len() {
+            acc.finish()
+        } else {
+            let +s = p.wrap_add(6);
+            let +e = find_sub_loop(src.len().sat_sub(s).wrap_add(1), src, "\"", s);
+            let +lib = src.slice(s, e);
+            let a1 = if lib == "" { acc } else if acc.finish() == "" { StrBuf::new().push(lib) } else { acc.push(",").push(lib) };
+            pkg_extract_ffi_loop(rem.sat_sub(1), src, e.wrap_add(1), a1)
+        }
+    }
+}
+
+fn pkg_extract_ffi_csv(+src: String) -> String {
+    pkg_extract_ffi_loop(32, src, 0, StrBuf::new())
+}
+
+fn pkg_collect_ifaces_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +ih = iface_hash_of(sr.srcs.get_str(idx));
+        pkg_collect_ifaces_loop(rem.sat_sub(1), sr, idx.wrap_add(1), acc.insert(nm, ih))
+    }
+}
+
+fn pkg_check_breaking_loop(rem: U64, +old_sr: SplitRes, idx: U64, +new_map: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= old_sr.names.len() {
+        false
+    } else {
+        let +nm = old_sr.names.get_str(idx);
+        let +old_ih = iface_hash_of(old_sr.srcs.get_str(idx));
+        if new_map.contains(nm) == false || new_map.get_str(nm) != old_ih {
+            true
+        } else {
+            pkg_check_breaking_loop(rem.sat_sub(1), old_sr, idx.wrap_add(1), new_map)
+        }
+    }
+}
+
+fn pkg_classify_semver(+old_src: String, +new_src: String) -> String {
+    let +ots = lex_source_unexpanded(old_src);
+    let +osr = split_decls_loop(ots.kinds.len().wrap_add(2), old_src, ots, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    let +nts = lex_source_unexpanded(new_src);
+    let +nsr = split_decls_loop(nts.kinds.len().wrap_add(2), new_src, nts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+    let +nmap = pkg_collect_ifaces_loop(nsr.names.len().wrap_add(1), nsr, 0, Map::new());
+    if pkg_check_breaking_loop(osr.names.len().wrap_add(1), osr, 0, nmap) {
+        "major"
+    } else if nsr.names.len() > osr.names.len() {
+        "minor"
+    } else {
+        "patch"
+    }
+}
+
+fn semver_bump(+ver: String, +kind: String) -> String {
+    let +ps = ver.split(".");
+    let +maj = if ps.len() >= 1 { str_to_u64(ps.get_str(0)) } else { 0 };
+    let +min = if ps.len() >= 2 { str_to_u64(ps.get_str(1)) } else { 1 };
+    let +pat = if ps.len() >= 3 { str_to_u64(ps.get_str(2)) } else { 0 };
+    if kind == "major" {
+        f"${maj.wrap_add(1).to_str()}.0.0"
+    } else if kind == "minor" {
+        f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
+    } else {
+        f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
+    }
+}
+
+fn check_ffi_libs_loop(rem: U64, +libs: Array<String>, idx: U64) -> String needs { Process } {
+    if rem == 0 || idx >= libs.len() {
+        ""
+    } else {
+        let +lib = libs.get_str(idx).trim();
+        if lib == "" {
+            check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
+        } else {
+            let +chk = Process.run_bin_out("sh", "-c", f"(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -Fq '${lib}' || [ -f '/usr/lib/x86_64-linux-gnu/${lib}' ] || [ -f '/lib/x86_64-linux-gnu/${lib}' ] || [ -f '${lib}' ]", "", "", "");
+            if chk.starts_with("0\n") {
+                check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
+            } else {
+                lib
+            }
         }
     }
 }
@@ -14918,6 +15018,30 @@ host_test selftest_pkg_upgrade_cap_escalation() {
         assert_eq(im1, 0, "import pure v1")
             .wrap_add(assert_eq(u_blk, 7, "upgrade adding Fs blocked without approval"))
             .wrap_add(assert_eq(u_ok, 0, "upgrade allowed with --approve-caps"))
+    } } } }
+}
+
+host_test selftest_pkg_semver_and_ffi_meta() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +s0 = "fn f(x: U64) -> U64 { x.wrap_add(1) }\n";
+        let +s_patch = "fn f(x: U64) -> U64 { x.wrap_add(2).sat_sub(1) }\n";
+        let +s_minor = "fn f(x: U64) -> U64 { x.wrap_add(1) }\nfn g(x: U64) -> U64 { x }\n";
+        let +s_major = "fn f(x: U64) -> U64 needs { Fs } { x.wrap_add(1) }\n";
+        let +k_pat = pkg_classify_semver(s0, s_patch);
+        let +k_min = pkg_classify_semver(s0, s_minor);
+        let +k_maj = pkg_classify_semver(s0, s_major);
+        let +ffis = pkg_extract_ffi_csv("@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }");
+        let +miss_ok = check_ffi_libs_loop(2, Array::new().push("libm.so.6"), 0);
+        let +miss_bad = check_ffi_libs_loop(2, Array::new().push("libnonexistent_dirt_999.so"), 0);
+        assert_eq(k_pat, "patch", "body refactor -> patch")
+            .wrap_add(assert_eq(k_min, "minor", "new def -> minor"))
+            .wrap_add(assert_eq(k_maj, "major", "capability shift -> major"))
+            .wrap_add(assert_eq(semver_bump("1.2.3", k_maj), "2.0.0", "major bump"))
+            .wrap_add(assert_eq(semver_bump("1.2.3", k_min), "1.3.0", "minor bump"))
+            .wrap_add(assert_eq(semver_bump("1.2.3", k_pat), "1.2.4", "patch bump"))
+            .wrap_add(assert_eq(ffis, "libm.so.6", "extracted @ffi lib"))
+            .wrap_add(assert_eq(miss_ok, "", "libm.so.6 found on host"))
+            .wrap_add(assert_eq(miss_bad, "libnonexistent_dirt_999.so", "missing native lib caught upfront"))
     } } } }
 }
 
