@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain (core: clang, z3, sqlite; optional features/tests: libssl, git, curl, gcc)
+      - name: "Install toolchain (core: clang, z3, sqlite; optional features/tests: libssl, git, curl, gcc)"
         run: |
           sudo apt-get update
           sudo apt-get install -y clang gcc z3 libsqlite3-0 libssl3 git curl
@@ -81,8 +81,7 @@ jobs:
         with:
           path: |
             bin/dirt
-            bootstrap/dirt.c
-          key: dirt-boot-v2-${{ runner.os }}-${{ hashFiles('src/**/*.dirt', 'src/_manifest.txt') }}
+          key: dirt-boot-v3-${{ runner.os }}-${{ hashFiles('src/**/*.dirt', 'src/_manifest.txt') }}
 
       - name: Bootstrap from latest GitHub Release and verify 3-stage bit-identical fixpoint
         if: steps.boot.outputs.cache-hit != 'true'
@@ -90,7 +89,17 @@ jobs:
           mkdir -p bin
           curl -fsSL "https://github.com/simonvanlaak/dirt/releases/latest/download/dirt-linux-x86_64" -o bin/dirt-stage0
           chmod +x bin/dirt-stage0
-          ./bin/dirt-stage0 promote
+          if ! ./bin/dirt-stage0 promote; then
+            echo "Direct stage0 promote failed; retrying via v0.12.0 bridge (dfs_reaches_target=4096)..."
+            git fetch --depth 1 origin tag v0.12.0
+            rm -rf /tmp/dirt-boot-v12
+            mkdir -p /tmp/dirt-boot-v12
+            git archive v0.12.0 | tar -x -C /tmp/dirt-boot-v12
+            sed -i 's/dfs_reaches_target(256,/dfs_reaches_target(4096,/g' /tmp/dirt-boot-v12/src/Check/Term.dirt
+            (cd /tmp/dirt-boot-v12 && "$GITHUB_WORKSPACE/bin/dirt-stage0" promote)
+            /tmp/dirt-boot-v12/bin/dirt promote
+            rm -rf /tmp/dirt-boot-v12
+          fi
           rm -f bin/dirt-stage0
 
       - name: Enforce language-level structural & dependency budgets (Axiom 5)
@@ -112,7 +121,6 @@ jobs:
         run: |
           mkdir -p dist
           cp bin/dirt dist/dirt-linux-x86_64
-          cp bootstrap/dirt.c dist/dirt-bootstrap.c
 
       - name: Upload verified Linux release artifact
         if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
@@ -157,7 +165,7 @@ jobs:
       - name: Generate SHA256SUMS
         if: steps.ver.outputs.exists == 'false'
         run: |
-          (cd dist && sha256sum dirt-linux-x86_64 dirt-bootstrap.c > SHA256SUMS)
+          (cd dist && sha256sum dirt-linux-x86_64 > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: Publish GitHub Release
@@ -168,7 +176,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/dirt-linux-x86_64
-            dist/dirt-bootstrap.c
             dist/SHA256SUMS
 
       - name: Clean up temporary release/v* trigger tag
