@@ -2214,6 +2214,34 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_ops_trigger_shutdown"
     } else if lname == "MemOps" && mname == "trigger_shutdown" {
         "dirt_memops_trigger_shutdown"
+    } else if lname == "RealQueue" && mname == "init" {
+        "dirt_queue_init"
+    } else if lname == "RealQueue" && mname == "enqueue" {
+        "dirt_queue_enqueue"
+    } else if lname == "RealQueue" && mname == "claim" {
+        "dirt_queue_claim"
+    } else if lname == "RealQueue" && mname == "ack" {
+        "dirt_queue_ack"
+    } else if lname == "RealQueue" && mname == "fail" {
+        "dirt_queue_fail"
+    } else if lname == "RealQueue" && mname == "cron_register" {
+        "dirt_queue_cron_register"
+    } else if lname == "RealQueue" && mname == "pending_count" {
+        "dirt_queue_pending_count"
+    } else if lname == "MemQueue" && mname == "init" {
+        "dirt_memq_init"
+    } else if lname == "MemQueue" && mname == "enqueue" {
+        "dirt_memq_enqueue"
+    } else if lname == "MemQueue" && mname == "claim" {
+        "dirt_memq_claim"
+    } else if lname == "MemQueue" && mname == "ack" {
+        "dirt_memq_ack"
+    } else if lname == "MemQueue" && mname == "fail" {
+        "dirt_memq_fail"
+    } else if lname == "MemQueue" && mname == "cron_register" {
+        "dirt_memq_cron_register"
+    } else if lname == "MemQueue" && mname == "pending_count" {
+        "dirt_memq_pending_count"
     } else {
         "NULL"
     }
@@ -3612,7 +3640,8 @@ fn emit_c_runtime() -> String {
     let +pp = rt_db_pool();
     let +po = rt_ops();
     let +ps = rt_stdlib_ext();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${ps}${p22}${p21}"
+    let +pq = rt_queue();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${ps}${pq}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6315,6 +6344,7 @@ fn std_prelude_for(+src: String) -> String {
     let +e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
     let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
     let +e_ops = "effect Ops { fn log_json(level: String, msg: String, fields_json: String) -> Bool; fn span_start(name: String, parent_trace: String) -> String; fn span_end(traceparent: String, status: String) -> Bool; fn metric_inc(name: String, delta: U64, labels: String) -> U64; fn install_shutdown() -> Bool; fn is_shutting_down() -> Bool; fn trigger_shutdown() -> Bool; }";
+    let +e_queue = "effect Queue { fn init(db_url: String) -> Bool; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> U64; fn claim(db_url: String, queue: String) -> String; fn ack(db_url: String, job_id: U64) -> Bool; fn fail(db_url: String, job_id: U64, err: String) -> Bool; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Bool; fn pending_count(db_url: String, queue: String) -> U64; }";
     let +a1 = prelude_entry(src, "", "RealClock", "Clock", e_clock);
     let +a2 = prelude_entry(src, a1, "RealEnv", "Env", e_env);
     let +a3 = prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
@@ -6334,7 +6364,9 @@ fn std_prelude_for(+src: String) -> String {
     let +a17 = prelude_entry(src, a16, "MemAsync", "Async", e_async);
     let +a18 = prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
     let +a19 = prelude_entry(src, a18, "RealOps", "Ops", e_ops);
-    prelude_entry(src, a19, "MemOps", "Ops", e_ops)
+    let +a20 = prelude_entry(src, a19, "MemOps", "Ops", e_ops);
+    let +a21 = prelude_entry(src, a20, "RealQueue", "Queue", e_queue);
+    prelude_entry(src, a21, "MemQueue", "Queue", e_queue)
 }
 
 fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
@@ -7928,7 +7960,7 @@ fn ns_is_pascal(+s: String) -> Bool {
 }
 
 fn ns_std_effect(+s: String) -> Bool {
-    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
+    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Queue" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
 }
 
 fn ns_collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
@@ -12653,6 +12685,104 @@ fn db_shovel_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
     }
 }
 
+fn rt_queue() -> String {
+    r#"
+static bool dirt_queue_init(const char* db) {
+    if (!db || !db[0]) return false;
+    const char* r1 = dirt_host_sqlite_exec(db, "CREATE TABLE IF NOT EXISTS _dirt_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', handler TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, run_at INTEGER NOT NULL DEFAULT 0, last_err TEXT NOT NULL DEFAULT '')", "", "", "");
+    const char* r2 = dirt_host_sqlite_exec(db, "CREATE TABLE IF NOT EXISTS _dirt_crons (name TEXT PRIMARY KEY, expr TEXT NOT NULL, handler TEXT NOT NULL, last_run INTEGER NOT NULL DEFAULT 0)", "", "", "");
+    return r1 && strncmp(r1, "ERROR", 5) != 0 && r2 && strncmp(r2, "ERROR", 5) != 0;
+}
+static uint64_t dirt_queue_enqueue(const char* db, const char* q, const char* handler, const char* payload) {
+    if (!db || !db[0] || !handler || !handler[0]) return 0;
+    (void)dirt_queue_init(db);
+    const char* qn = (q && q[0]) ? q : "default";
+    const char* pl = payload ? payload : "{}";
+    const char* r = dirt_host_sqlite_exec(db, "INSERT INTO _dirt_jobs(queue, handler, payload, status) VALUES (?1, ?2, ?3, 'pending')", qn, handler, pl);
+    if (!r || strncmp(r, "ERROR", 5) == 0) return 0;
+    const char* id_s = dirt_host_sqlite_exec(db, "SELECT MAX(id) FROM _dirt_jobs", "", "", "");
+    return id_s ? (uint64_t)strtoull(id_s, NULL, 10) : 0;
+}
+static const char* dirt_queue_claim(const char* db, const char* q) {
+    if (!db || !db[0]) return "";
+    const char* qn = (q && q[0]) ? q : "default";
+    const char* row = dirt_host_sqlite_exec(db, "SELECT id || char(9) || handler || char(9) || payload FROM _dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id LIMIT 1", qn, "", "");
+    if (!row || !row[0] || strcmp(row, "OK") == 0 || strncmp(row, "ERROR", 5) == 0) return "";
+    char idbuf[32]; int i = 0;
+    while (row[i] && row[i] != '\t' && i < 31) { idbuf[i] = row[i]; i++; }
+    idbuf[i] = '\0';
+    (void)dirt_host_sqlite_exec(db, "UPDATE _dirt_jobs SET status = 'running', attempts = attempts + 1 WHERE id = CAST(?1 AS INTEGER)", idbuf, "", "");
+    return row;
+}
+static bool dirt_queue_ack(const char* db, uint64_t jid) {
+    char idbuf[32]; snprintf(idbuf, sizeof(idbuf), "%llu", (unsigned long long)jid);
+    const char* r = dirt_host_sqlite_exec(db, "UPDATE _dirt_jobs SET status = 'done' WHERE id = CAST(?1 AS INTEGER)", idbuf, "", "");
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static bool dirt_queue_fail(const char* db, uint64_t jid, const char* err) {
+    char idbuf[32]; snprintf(idbuf, sizeof(idbuf), "%llu", (unsigned long long)jid);
+    const char* r = dirt_host_sqlite_exec(db, "UPDATE _dirt_jobs SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END, last_err = ?2 WHERE id = CAST(?1 AS INTEGER)", idbuf, err ? err : "", "");
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static bool dirt_queue_cron_register(const char* db, const char* name, const char* expr, const char* handler) {
+    if (!db || !name || !expr || !handler) return false;
+    (void)dirt_queue_init(db);
+    const char* r = dirt_host_sqlite_exec(db, "INSERT OR REPLACE INTO _dirt_crons(name, expr, handler) VALUES (?1, ?2, ?3)", name, expr, handler);
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static uint64_t dirt_queue_pending_count(const char* db, const char* q) {
+    const char* qn = (q && q[0]) ? q : "default";
+    const char* r = dirt_host_sqlite_exec(db, "SELECT COUNT(*) FROM _dirt_jobs WHERE queue = ?1 AND status = 'pending'", qn, "", "");
+    return (r && strncmp(r, "ERROR", 5) != 0) ? (uint64_t)strtoull(r, NULL, 10) : 0;
+}
+typedef struct { uint64_t id; char q[64]; char h[128]; char p[512]; int status; } DirtMemJob;
+static DirtMemJob g_dirt_mjobs[64];
+static int g_dirt_mjobs_n = 0;
+static bool dirt_memq_init(const char* db) { (void)db; g_dirt_mjobs_n = 0; return true; }
+static uint64_t dirt_memq_enqueue(const char* db, const char* q, const char* h, const char* p) {
+    (void)db;
+    if (g_dirt_mjobs_n >= 64) return 0;
+    DirtMemJob* j = &g_dirt_mjobs[g_dirt_mjobs_n++];
+    j->id = (uint64_t)g_dirt_mjobs_n; j->status = 0;
+    strncpy(j->q, q && q[0] ? q : "default", 63); j->q[63] = '\0';
+    strncpy(j->h, h ? h : "", 127); j->h[127] = '\0';
+    strncpy(j->p, p ? p : "{}", 511); j->p[511] = '\0';
+    return j->id;
+}
+static const char* dirt_memq_claim(const char* db, const char* q) {
+    (void)db; const char* qn = q && q[0] ? q : "default";
+    for (int i = 0; i < g_dirt_mjobs_n; i++) {
+        if (g_dirt_mjobs[i].status == 0 && strcmp(g_dirt_mjobs[i].q, qn) == 0) {
+            g_dirt_mjobs[i].status = 1;
+            char* out = dirt_str_alloc(700);
+            snprintf(out, 700, "%llu\t%s\t%s", (unsigned long long)g_dirt_mjobs[i].id, g_dirt_mjobs[i].h, g_dirt_mjobs[i].p);
+            return out;
+        }
+    }
+    return "";
+}
+static bool dirt_memq_ack(const char* db, uint64_t jid) {
+    (void)db;
+    if (jid == 0 || (int)jid > g_dirt_mjobs_n) return false;
+    g_dirt_mjobs[jid - 1].status = 2; return true;
+}
+static bool dirt_memq_fail(const char* db, uint64_t jid, const char* err) {
+    (void)db; (void)err;
+    if (jid == 0 || (int)jid > g_dirt_mjobs_n) return false;
+    g_dirt_mjobs[jid - 1].status = 0; return true;
+}
+static bool dirt_memq_cron_register(const char* db, const char* name, const char* expr, const char* h) {
+    (void)db; (void)name; (void)expr; (void)h; return true;
+}
+static uint64_t dirt_memq_pending_count(const char* db, const char* q) {
+    (void)db; const char* qn = q && q[0] ? q : "default";
+    uint64_t c = 0;
+    for (int i = 0; i < g_dirt_mjobs_n; i++) if (g_dirt_mjobs[i].status == 0 && strcmp(g_dirt_mjobs[i].q, qn) == 0) c++;
+    return c;
+}
+"#
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -13586,5 +13716,35 @@ host_test selftest_dirt_shovel_cli() {
             .wrap_add(assert_eq(tbl_chk, "items", "items table created by shovel migrate"))
             .wrap_add(assert_eq(r_wrk, 0, "shovel work"))
     } } } } }
+}
+
+host_test selftest_queue_and_cron() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Process.run_bin_out("rm", "-f", "/tmp/dt_jobs_test.db", "", "", "");
+        let +src = r#"fn run_jobs(+db: String) -> String needs { Queue } {
+    let _in = Queue.init(db);
+    let +j1 = Queue.enqueue(db, "mail", "send_welcome", "{\"user\":1}");
+    let +p1 = Queue.pending_count(db, "mail");
+    let +cl = Queue.claim(db, "mail");
+    let _fl = Queue.fail(db, j1, "temp_err");
+    let +p2 = Queue.pending_count(db, "mail");
+    let +cl2 = Queue.claim(db, "mail");
+    let _ak = Queue.ack(db, j1);
+    let +p3 = Queue.pending_count(db, "mail");
+    let +cr = Queue.cron_register(db, "nightly_cleanup", "0 2 * * *", "cleanup_old");
+    f"${p1.to_str()}|${p2.to_str()}|${p3.to_str()}|${cr.to_str()}|${cl2}"
+}
+fn main() -> String {
+    let +real_o = provide { RealQueue } { run_jobs("/tmp/dt_jobs_test.db") };
+    let +mem_o = provide { MemQueue } { run_jobs("mem") };
+    f"${real_o}##${mem_o}"
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_jobs_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_jobs_test.c", "/tmp/dt_jobs_test.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_jobs_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "queue+cron compiles")
+            .wrap_add(assert(out.contains("1|1|0|1|1\tsend_welcome\t{\"user\":1}##1|1|0|1|1\tsend_welcome\t{\"user\":1}"), f"queue+cron output: ${out}"))
+    } }
 }
 
