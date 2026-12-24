@@ -154,7 +154,20 @@ fn Cli.Main.run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io }
                 Cli.Tools.print_guide_topic(topic)
             }
         } else if cmd == "init" {
-            if argc < 3 { let _p = Io.println("usage: dirt init <db>"); 1 } else { Db.Store.db_init(av.get_str(2)) }
+            if argc < 3 {
+                let _p = Io.println("usage: dirt init <db>");
+                1
+            } else {
+                let +target = av.get_str(2);
+                let +is_shadow = (target == "dirt.db" || target == "./dirt.db") && Cli.Main.cli_has_flag(av, "--force") == false && Cli.Main.cli_is_linked_worktree();
+                let +shared = if is_shadow { Cli.Main.cli_git_common_db() } else { "" };
+                if shared != "" {
+                    let _e = Io.println(f"error: ShadowDbForbidden (${shared}) | hint: git worktrees share the repo dirt.db; use 'dirt branch create <br>' or pass --force");
+                    7
+                } else {
+                    Db.Store.db_init(target)
+                }
+            }
         } else if cmd == "config" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt config <db> <key> [value]");
@@ -737,16 +750,26 @@ fn Cli.Main.cli_looks_like_db(+s: String) -> Bool {
 
 fn Cli.Main.cli_default_db() -> String needs { Env, Process } {
     let +f = Cli.Main.cli_find_db();
-    if f != "" { f } else { "dirt.db" }
+    if f != "" {
+        f
+    } else {
+        let +gd = Cli.Main.cli_git_common_dir();
+        if gd != "" { f"${gd}/dirt.db" } else { "dirt.db" }
+    }
 }
 
-fn Cli.Main.cli_current_branch(+db: String) -> String needs { Sqlite, Env } {
+fn Cli.Main.cli_current_branch(+db: String) -> String needs { Sqlite, Env, Process } {
     let +e = Env.get("DIRT_BRANCH");
     if e != "" {
         e
     } else {
-        let +h = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
-        if h == "" || h == "OK" || h.starts_with("ERROR") || Cli.Main.cli_branch_exists(db, h) == false { "main" } else { h }
+        let +wb = Cli.Main.cli_worktree_branch();
+        if wb != "" && Cli.Main.cli_branch_exists(db, wb) {
+            wb
+        } else {
+            let +h = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
+            if h == "" || h == "OK" || h.starts_with("ERROR") || Cli.Main.cli_branch_exists(db, h) == false { "main" } else { h }
+        }
     }
 }
 
@@ -825,7 +848,19 @@ fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Proces
 
 fn Cli.Main.cli_find_db() -> String needs { Env, Process } {
     let +e = Env.get("DIRT_DB");
-    if e != "" { e } else { Cli.Main.cli_find_db_loop(12, "") }
+    if e != "" {
+        e
+    } else {
+        let +gdb = Cli.Main.cli_git_common_db();
+        if gdb != "" {
+            gdb
+        } else {
+            let +top = Cli.Main.cli_git_toplevel();
+            let +pwd_r = Process.run_bin_out("pwd", "", "", "", "", "");
+            let +cwd = if pwd_r.starts_with("0\n") { Core.Str.first_out_line(pwd_r).trim() } else { "" };
+            if cwd != "" { Cli.Main.cli_find_db_bounded(12, cwd, top) } else { Cli.Main.cli_find_db_loop(12, "") }
+        }
+    }
 }
 
 fn Cli.Main.dirt_unescape_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
@@ -1038,6 +1073,81 @@ fn Cli.Main.shovel_work_once(+app_db: String) -> U64 needs { Sqlite, Io } {
         let _u = Sqlite.exec(app_db, "UPDATE _dirt_jobs SET status = 'done', attempts = attempts + 1 WHERE id = CAST(?1 AS INTEGER)", jid, "", "");
         let _p = Io.println(f"JOB\t${jid}\t${h}\tdone");
         0
+    }
+}
+
+fn Cli.Main.cli_sanitize_branch(+s: String) -> String {
+    s.trim().replace("/", "_").replace("-", "_").replace(".", "_")
+}
+
+fn Cli.Main.cli_git_common_dir() -> String needs { Process } {
+    let +r = Process.run_bin_out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", "", "");
+    if r.starts_with("0\n") == false { "" } else { Core.Str.first_out_line(r).trim() }
+}
+
+fn Cli.Main.cli_git_toplevel() -> String needs { Process } {
+    let +r = Process.run_bin_out("git", "rev-parse", "--show-toplevel", "", "", "");
+    if r.starts_with("0\n") == false { "" } else { Core.Str.first_out_line(r).trim() }
+}
+
+fn Cli.Main.cli_git_common_db() -> String needs { Process } {
+    let +gd = Cli.Main.cli_git_common_dir();
+    if gd == "" {
+        ""
+    } else {
+        let +c1 = f"${gd}/dirt.db";
+        if Process.run_bin_out("test", "-f", c1, "", "", "").starts_with("0\n") {
+            c1
+        } else {
+            let +c2 = f"${gd}/../dirt.db";
+            if Process.run_bin_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
+        }
+    }
+}
+
+fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process } {
+    let +r1 = Process.run_bin_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
+    let +d2 = Cli.Main.cli_git_common_dir();
+    if r1.starts_with("0\n") == false || d2 == "" {
+        false
+    } else {
+        let +d1 = Core.Str.first_out_line(r1).trim();
+        d1 != "" && d1 != d2
+    }
+}
+
+fn Cli.Main.cli_worktree_branch() -> String needs { Process } {
+    if Cli.Main.cli_is_linked_worktree() == false {
+        ""
+    } else {
+        let +r = Process.run_bin_out("git", "rev-parse", "--abbrev-ref", "HEAD", "", "");
+        if r.starts_with("0\n") == false {
+            ""
+        } else {
+            let +b = Core.Str.first_out_line(r).trim();
+            if b == "" || b == "HEAD" || b == "main" { "" } else { Cli.Main.cli_sanitize_branch(b) }
+        }
+    }
+}
+
+fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> String needs { Process } {
+    if rem == 0 || dir == "" {
+        ""
+    } else {
+        let +cand = if dir == "/" { "/dirt.db" } else { f"${dir}/dirt.db" };
+        if Process.run_bin_out("test", "-f", cand, "", "", "").starts_with("0\n") {
+            cand
+        } else if dir == "/" || (stop_at != "" && dir == stop_at) {
+            ""
+        } else {
+            let +pr = Process.run_bin_out("dirname", dir, "", "", "", "");
+            if pr.starts_with("0\n") == false {
+                ""
+            } else {
+                let +parent = Core.Str.first_out_line(pr).trim();
+                if parent == "" || parent == dir { "" } else { Cli.Main.cli_find_db_bounded(rem.sat_sub(1), parent, stop_at) }
+            }
+        }
     }
 }
 

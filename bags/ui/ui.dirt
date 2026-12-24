@@ -1,0 +1,1126 @@
+enum UiTone {
+    Primary,
+    Secondary,
+    Destructive,
+    Outline,
+    Ghost,
+    Muted,
+    Success,
+    Warning,
+}
+
+enum UiSize {
+    Sm,
+    Md,
+    Lg,
+}
+
+enum UiSpace {
+    None,
+    Xs,
+    Sm,
+    Md,
+    Lg,
+    Xl,
+}
+
+enum UiAlign {
+    Start,
+    Center,
+    End,
+    Stretch,
+    Between,
+}
+
+enum UiDialogCmd {
+    Open,
+    Close,
+    Toggle,
+}
+
+error UiValidationErr {
+    field: String,
+    message: String,
+}
+
+struct UiAttr {
+    k: String,
+    v: String,
+}
+
+struct UiNode {
+    tag: String,
+    key: String,
+    text: String,
+    attrs: Array<UiAttr>,
+    events: Array<UiAttr>,
+    children: Array<UiNode>,
+}
+
+struct UiTabsState {
+    active: U64,
+    count: U64,
+}
+
+struct UiDialogState {
+    open: Bool,
+}
+
+struct UiSelectState {
+    open: Bool,
+    selected: U64,
+    highlighted: U64,
+    count: U64,
+}
+
+struct UiToastState {
+    count: U64,
+    max_toasts: U64,
+    latest: String,
+    tone: UiTone,
+}
+
+struct UiAccordionState {
+    has_open: Bool,
+    open_idx: U64,
+    count: U64,
+}
+
+struct UiPopoverState {
+    open: Bool,
+}
+
+effect UiDom {
+    fn mount_json(tree_json: String) -> Bool;
+    fn read_input(id: String) -> String;
+}
+
+layer UiMemDom : UiDom {
+    fn mount_json(+tree_json: String) -> Bool {
+        tree_json.starts_with("{") && tree_json.contains("\"tag\"")
+    }
+    fn read_input(+id: String) -> String {
+        f"mem:${id}"
+    }
+}
+
+fn Ui.empty_attrs() -> Array<UiAttr> {
+    Array::new()
+}
+
+fn Ui.empty_nodes() -> Array<UiNode> {
+    Array::new()
+}
+
+fn Ui.empty_strs() -> Array<String> {
+    Array::new()
+}
+
+fn Ui.attr(+k: String, +v: String) -> UiAttr {
+    UiAttr { k: k, v: v }
+}
+
+fn Ui.text(+t: String) -> UiNode {
+    UiNode {
+        tag: "#text",
+        key: "",
+        text: t,
+        attrs: Ui.empty_attrs(),
+        events: Ui.empty_attrs(),
+        children: Ui.empty_nodes(),
+    }
+}
+
+fn Ui.el(
+    +tag: String,
+    +key: String,
+    +attrs: Array<UiAttr>,
+    +events: Array<UiAttr>,
+    +children: Array<UiNode>,
+) -> UiNode {
+    UiNode {
+        tag: tag,
+        key: key,
+        text: "",
+        attrs: attrs,
+        events: events,
+        children: children,
+    }
+}
+
+fn Ui.el_class(+tag: String, +cls: String, +children: Array<UiNode>) -> UiNode {
+    let +a = Ui.empty_attrs().push(Ui.attr("class", cls));
+    Ui.el(tag, "", a, Ui.empty_attrs(), children)
+}
+
+fn Ui.el_text(+tag: String, +cls: String, +txt: String) -> UiNode {
+    let +a = Ui.empty_attrs().push(Ui.attr("class", cls));
+    let +c = Ui.empty_nodes().push(Ui.text(txt));
+    Ui.el(tag, "", a, Ui.empty_attrs(), c)
+}
+
+fn Ui.tone_class(t: UiTone) -> String {
+    match t {
+        UiTone::Primary => "dui-tone-primary",
+        UiTone::Secondary => "dui-tone-secondary",
+        UiTone::Destructive => "dui-tone-destructive",
+        UiTone::Outline => "dui-tone-outline",
+        UiTone::Ghost => "dui-tone-ghost",
+        UiTone::Muted => "dui-tone-muted",
+        UiTone::Success => "dui-tone-success",
+        UiTone::Warning => "dui-tone-warning",
+    }
+}
+
+fn Ui.size_class(s: UiSize) -> String {
+    match s {
+        UiSize::Sm => "dui-size-sm",
+        UiSize::Md => "dui-size-md",
+        UiSize::Lg => "dui-size-lg",
+    }
+}
+
+fn Ui.space_class(sp: UiSpace) -> String {
+    match sp {
+        UiSpace::None => "dui-gap-0",
+        UiSpace::Xs => "dui-gap-xs",
+        UiSpace::Sm => "dui-gap-sm",
+        UiSpace::Md => "dui-gap-md",
+        UiSpace::Lg => "dui-gap-lg",
+        UiSpace::Xl => "dui-gap-xl",
+    }
+}
+
+fn Ui.align_class(al: UiAlign) -> String {
+    match al {
+        UiAlign::Start => "dui-align-start",
+        UiAlign::Center => "dui-align-center",
+        UiAlign::End => "dui-align-end",
+        UiAlign::Stretch => "dui-align-stretch",
+        UiAlign::Between => "dui-align-between",
+    }
+}
+
+fn Ui.escape_html(+s: String) -> String {
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+}
+
+fn Ui.escape_json(+s: String) -> String {
+    s.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+}
+
+fn Ui.attrs_to_html_loop(rem: U64, +attrs: Array<UiAttr>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= attrs.len() {
+        acc
+    } else {
+        let +a = attrs.get(idx);
+        let +ev = Ui.escape_html(a.v);
+        let +part = f" ${a.k}=\"${ev}\"";
+        Ui.attrs_to_html_loop(rem.sat_sub(1), attrs, idx.wrap_add(1), acc.concat(part))
+    }
+}
+
+fn Ui.events_to_html_loop(rem: U64, +evs: Array<UiAttr>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= evs.len() {
+        acc
+    } else {
+        let +e = evs.get(idx);
+        let +ev = Ui.escape_html(e.v);
+        let +part = f" data-on-${e.k}=\"${ev}\"";
+        Ui.events_to_html_loop(rem.sat_sub(1), evs, idx.wrap_add(1), acc.concat(part))
+    }
+}
+
+fn Ui.is_void_tag(+tag: String) -> Bool {
+    tag == "input" || tag == "hr" || tag == "br" || tag == "img"
+}
+
+fn Ui.children_to_html_loop(rem: U64, +nodes: Array<UiNode>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= nodes.len() {
+        acc
+    } else {
+        let +ch = nodes.get(idx);
+        let +rendered = Ui.render_html_rec(rem.sat_sub(1), ch);
+        Ui.children_to_html_loop(rem.sat_sub(1), nodes, idx.wrap_add(1), acc.concat(rendered))
+    }
+}
+
+fn Ui.render_html_rec(rem: U64, +node: UiNode) -> String {
+    if rem == 0 {
+        ""
+    } else if node.tag == "#text" {
+        Ui.escape_html(node.text)
+    } else {
+        let +as_html = Ui.attrs_to_html_loop(node.attrs.len().wrap_add(1), node.attrs, 0, "");
+        let +ev_html = Ui.events_to_html_loop(node.events.len().wrap_add(1), node.events, 0, "");
+        let +ek = Ui.escape_html(node.key);
+        let +key_html = if node.key != "" { f" data-key=\"${ek}\"" } else { "" };
+        if Ui.is_void_tag(node.tag) {
+            f"<${node.tag}${key_html}${as_html}${ev_html} />"
+        } else {
+            let +inner = Ui.children_to_html_loop(rem.sat_sub(1), node.children, 0, "");
+            f"<${node.tag}${key_html}${as_html}${ev_html}>${inner}</${node.tag}>"
+        }
+    }
+}
+
+fn Ui.render_html(+node: UiNode) -> String {
+    Ui.render_html_rec(256, node)
+}
+
+fn Ui.attrs_to_json_loop(rem: U64, +attrs: Array<UiAttr>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= attrs.len() {
+        acc
+    } else {
+        let +a = attrs.get(idx);
+        let +sep = if idx > 0 { "," } else { "" };
+        let +ek = Ui.escape_json(a.k);
+        let +ev = Ui.escape_json(a.v);
+        let +part = f"${sep}\"${ek}\":\"${ev}\"";
+        Ui.attrs_to_json_loop(rem.sat_sub(1), attrs, idx.wrap_add(1), acc.concat(part))
+    }
+}
+
+fn Ui.children_to_json_loop(rem: U64, +nodes: Array<UiNode>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= nodes.len() {
+        acc
+    } else {
+        let +ch = nodes.get(idx);
+        let +sep = if idx > 0 { "," } else { "" };
+        let +part = Ui.render_json_rec(rem.sat_sub(1), ch);
+        Ui.children_to_json_loop(rem.sat_sub(1), nodes, idx.wrap_add(1), acc.concat(sep).concat(part))
+    }
+}
+
+fn Ui.render_json_rec(rem: U64, +node: UiNode) -> String {
+    if rem == 0 {
+        "{}"
+    } else if node.tag == "#text" {
+        let +et = Ui.escape_json(node.text);
+        f"{\"tag\":\"#text\",\"text\":\"${et}\"}"
+    } else {
+        let +as_j = Ui.attrs_to_json_loop(node.attrs.len().wrap_add(1), node.attrs, 0, "");
+        let +ev_j = Ui.attrs_to_json_loop(node.events.len().wrap_add(1), node.events, 0, "");
+        let +ch_j = Ui.children_to_json_loop(rem.sat_sub(1), node.children, 0, "");
+        let +etag = Ui.escape_json(node.tag);
+        let +ekey = Ui.escape_json(node.key);
+        f"{\"tag\":\"${etag}\",\"key\":\"${ekey}\",\"attrs\":{${as_j}},\"events\":{${ev_j}},\"children\":[${ch_j}]}"
+    }
+}
+
+fn Ui.render_json(+node: UiNode) -> String {
+    Ui.render_json_rec(256, node)
+}
+
+fn Ui.clamp_index(idx: U64, count: U64) -> U64 {
+    if count == 0 {
+        0
+    } else if idx >= count {
+        count.sat_sub(1)
+    } else {
+        idx
+    }
+}
+
+fn Ui.next_index(idx: U64, count: U64) -> U64 {
+    if count == 0 {
+        0
+    } else if idx.wrap_add(1) >= count {
+        0
+    } else {
+        idx.wrap_add(1)
+    }
+}
+
+fn Ui.prev_index(idx: U64, count: U64) -> U64 {
+    if count == 0 {
+        0
+    } else if idx == 0 {
+        count.sat_sub(1)
+    } else if idx >= count {
+        count.sat_sub(1)
+    } else {
+        idx.sat_sub(1)
+    }
+}
+
+fn Ui.progress_clamp(pct: U64) -> U64 {
+    if pct > 100 { 100 } else { pct }
+}
+
+fn Ui.dialog_apply(is_open: Bool, cmd: UiDialogCmd) -> Bool {
+    match cmd {
+        UiDialogCmd::Open => true,
+        UiDialogCmd::Close => false,
+        UiDialogCmd::Toggle => is_open == false,
+    }
+}
+
+fn Ui.toast_cap_add(count: U64, max_toasts: U64) -> U64 {
+    if max_toasts == 0 {
+        0
+    } else if count >= max_toasts {
+        max_toasts
+    } else {
+        count.sat_add(1)
+    }
+}
+
+fn Ui.range_is_valid(val: U64, min_v: U64, max_v: U64) -> Bool {
+    min_v <= max_v && val >= min_v && val <= max_v
+}
+
+law Ui.clamp_index_in_bounds(idx: U64, count: U64) -> {
+    count == 0 || Ui.clamp_index(idx, count) < count
+}
+
+law Ui.clamp_index_zero_when_empty(idx: U64) -> {
+    Ui.clamp_index(idx, 0) == 0
+}
+
+law Ui.next_index_in_bounds(idx: U64, count: U64) -> {
+    count == 0 || Ui.next_index(idx, count) < count
+}
+
+law Ui.prev_index_in_bounds(idx: U64, count: U64) -> {
+    count == 0 || Ui.prev_index(idx, count) < count
+}
+
+law Ui.progress_never_exceeds_100(pct: U64) -> {
+    Ui.progress_clamp(pct) <= 100
+}
+
+law Ui.progress_idempotent(pct: U64) -> {
+    Ui.progress_clamp(Ui.progress_clamp(pct)) == Ui.progress_clamp(pct)
+}
+
+law Ui.dialog_close_always_false(is_open: Bool) -> {
+    Ui.dialog_apply(is_open, UiDialogCmd::Close) == false
+}
+
+law Ui.dialog_open_always_true(is_open: Bool) -> {
+    Ui.dialog_apply(is_open, UiDialogCmd::Open) == true
+}
+
+law Ui.dialog_toggle_involution(is_open: Bool) -> {
+    Ui.dialog_apply(Ui.dialog_apply(is_open, UiDialogCmd::Toggle), UiDialogCmd::Toggle) == is_open
+}
+
+law Ui.toast_cap_bounded(count: U64, max_toasts: U64) -> {
+    Ui.toast_cap_add(count, max_toasts) <= max_toasts
+}
+
+law Ui.range_valid_implies_bounds(val: U64, min_v: U64, max_v: U64) -> {
+    Ui.range_is_valid(val, min_v, max_v) == false || (val >= min_v && val <= max_v)
+}
+
+fn Ui.tabs_new(count: U64) -> UiTabsState {
+    UiTabsState { active: 0, count: count }
+}
+
+fn Ui.tabs_select(st: UiTabsState, idx: U64) -> UiTabsState {
+    UiTabsState { active: Ui.clamp_index(idx, st.count), count: st.count }
+}
+
+fn Ui.tabs_next(st: UiTabsState) -> UiTabsState {
+    UiTabsState { active: Ui.next_index(st.active, st.count), count: st.count }
+}
+
+fn Ui.tabs_prev(st: UiTabsState) -> UiTabsState {
+    UiTabsState { active: Ui.prev_index(st.active, st.count), count: st.count }
+}
+
+fn Ui.dialog_new(open: Bool) -> UiDialogState {
+    UiDialogState { open: open }
+}
+
+fn Ui.dialog_send(st: UiDialogState, cmd: UiDialogCmd) -> UiDialogState {
+    UiDialogState { open: Ui.dialog_apply(st.open, cmd) }
+}
+
+fn Ui.select_new(count: U64) -> UiSelectState {
+    UiSelectState { open: false, selected: 0, highlighted: 0, count: count }
+}
+
+fn Ui.select_toggle(st: UiSelectState) -> UiSelectState {
+    UiSelectState {
+        open: st.open == false,
+        selected: Ui.clamp_index(st.selected, st.count),
+        highlighted: Ui.clamp_index(st.selected, st.count),
+        count: st.count,
+    }
+}
+
+fn Ui.select_move_next(st: UiSelectState) -> UiSelectState {
+    UiSelectState {
+        open: st.open,
+        selected: st.selected,
+        highlighted: Ui.next_index(st.highlighted, st.count),
+        count: st.count,
+    }
+}
+
+fn Ui.select_move_prev(st: UiSelectState) -> UiSelectState {
+    UiSelectState {
+        open: st.open,
+        selected: st.selected,
+        highlighted: Ui.prev_index(st.highlighted, st.count),
+        count: st.count,
+    }
+}
+
+fn Ui.select_commit(st: UiSelectState, idx: U64) -> UiSelectState {
+    let +c = Ui.clamp_index(idx, st.count);
+    UiSelectState { open: false, selected: c, highlighted: c, count: st.count }
+}
+
+fn Ui.toast_new(max_toasts: U64) -> UiToastState {
+    UiToastState { count: 0, max_toasts: max_toasts, latest: "", tone: UiTone::Primary }
+}
+
+fn Ui.toast_push(+st: UiToastState, +msg: String, tone: UiTone) -> UiToastState {
+    UiToastState {
+        count: Ui.toast_cap_add(st.count, st.max_toasts),
+        max_toasts: st.max_toasts,
+        latest: msg,
+        tone: tone,
+    }
+}
+
+fn Ui.toast_dismiss(+st: UiToastState) -> UiToastState {
+    UiToastState {
+        count: st.count.sat_sub(1),
+        max_toasts: st.max_toasts,
+        latest: if st.count <= 1 { "" } else { st.latest },
+        tone: st.tone,
+    }
+}
+
+fn Ui.accordion_new(count: U64) -> UiAccordionState {
+    UiAccordionState { has_open: false, open_idx: 0, count: count }
+}
+
+fn Ui.accordion_toggle(st: UiAccordionState, idx: U64) -> UiAccordionState {
+    let +c = Ui.clamp_index(idx, st.count);
+    if st.has_open && st.open_idx == c {
+        UiAccordionState { has_open: false, open_idx: 0, count: st.count }
+    } else {
+        UiAccordionState { has_open: st.count > 0, open_idx: c, count: st.count }
+    }
+}
+
+fn Ui.popover_new(open: Bool) -> UiPopoverState {
+    UiPopoverState { open: open }
+}
+
+fn Ui.popover_toggle(st: UiPopoverState) -> UiPopoverState {
+    UiPopoverState { open: st.open == false }
+}
+
+fn Ui.validate_required(+field: String, +val: String) -> Result<String, UiValidationErr> {
+    let +t = val.trim();
+    if t == "" {
+        Result::Err(UiValidationErr { field: field, message: f"${field} is required" })
+    } else {
+        Result::Ok(t)
+    }
+}
+
+fn Ui.validate_min_len(+field: String, +val: String, min_len: U64) -> Result<String, UiValidationErr> {
+    let +t = val.trim();
+    if t.len() < min_len {
+        Result::Err(UiValidationErr { field: field, message: f"${field} must be at least ${min_len.to_str()} characters" })
+    } else {
+        Result::Ok(t)
+    }
+}
+
+fn Ui.validate_max_len(+field: String, +val: String, max_len: U64) -> Result<String, UiValidationErr> {
+    let +t = val.trim();
+    if t.len() > max_len {
+        Result::Err(UiValidationErr { field: field, message: f"${field} must be at most ${max_len.to_str()} characters" })
+    } else {
+        Result::Ok(t)
+    }
+}
+
+fn Ui.validate_email(+field: String, +val: String) -> Result<String, UiValidationErr> {
+    let +t = val.trim();
+    if t.len() < 5 || t.contains("@") == false || t.contains(".") == false || t.contains(" ") {
+        Result::Err(UiValidationErr { field: field, message: f"${field} must be a valid email address" })
+    } else {
+        Result::Ok(t)
+    }
+}
+
+fn Ui.no_err() -> Option<UiValidationErr> {
+    Option::None
+}
+
+fn Ui.err_of(+r: Result<String, UiValidationErr>) -> Option<UiValidationErr> {
+    match r {
+        Result::Ok(_) => Option::None,
+        Result::Err(e) => Option::Some(e),
+    }
+}
+
+fn Ui.validate_range_u64(+field: String, val: U64, min_v: U64, max_v: U64) -> Result<U64, UiValidationErr> {
+    if Ui.range_is_valid(val, min_v, max_v) {
+        Result::Ok(val)
+    } else {
+        Result::Err(UiValidationErr { field: field, message: f"${field} must be between ${min_v.to_str()} and ${max_v.to_str()}" })
+    }
+}
+
+fn Ui.container(+children: Array<UiNode>) -> UiNode {
+    Ui.el_class("div", "dui-container", children)
+}
+
+fn Ui.stack(gap: UiSpace, align: UiAlign, +children: Array<UiNode>) -> UiNode {
+    let +gs = Ui.space_class(gap);
+    let +al = Ui.align_class(align);
+    Ui.el_class("div", f"dui-stack ${gs} ${al}", children)
+}
+
+fn Ui.row(gap: UiSpace, align: UiAlign, +children: Array<UiNode>) -> UiNode {
+    let +gs = Ui.space_class(gap);
+    let +al = Ui.align_class(align);
+    Ui.el_class("div", f"dui-row ${gs} ${al}", children)
+}
+
+fn Ui.grid(cols: U64, gap: UiSpace, +children: Array<UiNode>) -> UiNode {
+    let +c = if cols == 0 { 1 } else if cols > 4 { 4 } else { cols };
+    let +gs = Ui.space_class(gap);
+    Ui.el_class("div", f"dui-grid dui-cols-${c.to_str()} ${gs}", children)
+}
+
+fn Ui.card(+title: String, +description: String, +body: Array<UiNode>) -> UiNode {
+    let +hdr_ch = Ui.empty_nodes()
+        .push(Ui.el_text("h3", "dui-card-title", title));
+    let +hdr_ch2 = if description != "" {
+        hdr_ch.push(Ui.el_text("p", "dui-card-desc", description))
+    } else {
+        hdr_ch
+    };
+    let +hdr = Ui.el_class("div", "dui-card-header", hdr_ch2);
+    let +content = Ui.el_class("div", "dui-card-content", body);
+    let +all = Ui.empty_nodes().push(hdr).push(content);
+    Ui.el_class("section", "dui-card", all)
+}
+
+fn Ui.separator() -> UiNode {
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-separator"))
+        .push(Ui.attr("role", "separator"));
+    Ui.el("hr", "", a, Ui.empty_attrs(), Ui.empty_nodes())
+}
+
+fn Ui.heading(level: U64, +txt: String) -> UiNode {
+    let +tag = if level <= 1 { "h1" } else if level == 2 { "h2" } else if level == 3 { "h3" } else { "h4" };
+    Ui.el_text(tag, f"dui-heading dui-${tag}", txt)
+}
+
+fn Ui.prose(+txt: String) -> UiNode {
+    Ui.el_text("p", "dui-prose", txt)
+}
+
+fn Ui.badge(+txt: String, tone: UiTone) -> UiNode {
+    let +tc = Ui.tone_class(tone);
+    Ui.el_text("span", f"dui-badge ${tc}", txt)
+}
+
+fn Ui.alert(+title: String, +msg: String, tone: UiTone) -> UiNode {
+    let +tc = Ui.tone_class(tone);
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("class", f"dui-alert ${tc}"))
+        .push(Ui.attr("role", "alert"));
+    let +ch = Ui.empty_nodes()
+        .push(Ui.el_text("div", "dui-alert-title", title))
+        .push(Ui.el_text("div", "dui-alert-desc", msg));
+    Ui.el("div", "", a, Ui.empty_attrs(), ch)
+}
+
+fn Ui.avatar(+initials: String, size: UiSize) -> UiNode {
+    let +sc = Ui.size_class(size);
+    Ui.el_text("span", f"dui-avatar ${sc}", initials)
+}
+
+fn Ui.skeleton(size: UiSize) -> UiNode {
+    let +sc = Ui.size_class(size);
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("class", f"dui-skeleton ${sc}"))
+        .push(Ui.attr("aria-hidden", "true"));
+    Ui.el("div", "", a, Ui.empty_attrs(), Ui.empty_nodes())
+}
+
+fn Ui.progress(pct: U64, +label: String) -> UiNode {
+    let +clamped = Ui.progress_clamp(pct);
+    let +bar_a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-progress-fill"))
+        .push(Ui.attr("style", f"width:${clamped.to_str()}%"));
+    let +bar = Ui.el("div", "", bar_a, Ui.empty_attrs(), Ui.empty_nodes());
+    let +track_a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-progress"))
+        .push(Ui.attr("role", "progressbar"))
+        .push(Ui.attr("aria-valuenow", clamped.to_str()))
+        .push(Ui.attr("aria-valuemin", "0"))
+        .push(Ui.attr("aria-valuemax", "100"))
+        .push(Ui.attr("aria-label", label));
+    Ui.el("div", "", track_a, Ui.empty_attrs(), Ui.empty_nodes().push(bar))
+}
+
+fn Ui.button(+label: String, tone: UiTone, size: UiSize, disabled: Bool, +on_click: String) -> UiNode {
+    let +tc = Ui.tone_class(tone);
+    let +sc = Ui.size_class(size);
+    let +a0 = Ui.empty_attrs()
+        .push(Ui.attr("type", "button"))
+        .push(Ui.attr("class", f"dui-btn ${tc} ${sc}"));
+    let +a1 = if disabled { a0.push(Ui.attr("disabled", "true")) } else { a0 };
+    let +ev = if on_click != "" && disabled == false {
+        Ui.empty_attrs().push(Ui.attr("click", on_click))
+    } else {
+        Ui.empty_attrs()
+    };
+    Ui.el("button", "", a1, ev, Ui.empty_nodes().push(Ui.text(label)))
+}
+
+fn Ui.label(+for_id: String, +txt: String) -> UiNode {
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-label"))
+        .push(Ui.attr("for", for_id));
+    Ui.el("label", "", a, Ui.empty_attrs(), Ui.empty_nodes().push(Ui.text(txt)))
+}
+
+fn Ui.input(+id: String, +value: String, +placeholder: String, invalid: Bool, +on_input: String) -> UiNode {
+    let +cls = if invalid { "dui-input dui-invalid" } else { "dui-input" };
+    let +a0 = Ui.empty_attrs()
+        .push(Ui.attr("id", id))
+        .push(Ui.attr("type", "text"))
+        .push(Ui.attr("class", cls))
+        .push(Ui.attr("value", value))
+        .push(Ui.attr("placeholder", placeholder));
+    let +a1 = if invalid { a0.push(Ui.attr("aria-invalid", "true")) } else { a0 };
+    let +ev = if on_input != "" {
+        Ui.empty_attrs().push(Ui.attr("input", on_input))
+    } else {
+        Ui.empty_attrs()
+    };
+    Ui.el("input", id, a1, ev, Ui.empty_nodes())
+}
+
+fn Ui.textarea(+id: String, +value: String, +placeholder: String, invalid: Bool, +on_input: String) -> UiNode {
+    let +cls = if invalid { "dui-textarea dui-invalid" } else { "dui-textarea" };
+    let +a0 = Ui.empty_attrs()
+        .push(Ui.attr("id", id))
+        .push(Ui.attr("class", cls))
+        .push(Ui.attr("placeholder", placeholder));
+    let +a1 = if invalid { a0.push(Ui.attr("aria-invalid", "true")) } else { a0 };
+    let +ev = if on_input != "" {
+        Ui.empty_attrs().push(Ui.attr("input", on_input))
+    } else {
+        Ui.empty_attrs()
+    };
+    Ui.el("textarea", id, a1, ev, Ui.empty_nodes().push(Ui.text(value)))
+}
+
+fn Ui.checkbox(+id: String, +label: String, checked: Bool, +on_toggle: String) -> UiNode {
+    let +a0 = Ui.empty_attrs()
+        .push(Ui.attr("id", id))
+        .push(Ui.attr("type", "checkbox"))
+        .push(Ui.attr("class", "dui-checkbox"));
+    let +a1 = if checked { a0.push(Ui.attr("checked", "true")) } else { a0 };
+    let +ev = if on_toggle != "" {
+        Ui.empty_attrs().push(Ui.attr("change", on_toggle))
+    } else {
+        Ui.empty_attrs()
+    };
+    let +box_el = Ui.el("input", id, a1, ev, Ui.empty_nodes());
+    let +ch = Ui.empty_nodes().push(box_el).push(Ui.el_text("span", "dui-checkbox-label", label));
+    Ui.el_class("label", "dui-checkbox-wrap", ch)
+}
+
+fn Ui.switch_toggle(+id: String, +label: String, checked: Bool, +on_toggle: String) -> UiNode {
+    let +cls = if checked { "dui-switch dui-switch-on" } else { "dui-switch" };
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("id", id))
+        .push(Ui.attr("type", "button"))
+        .push(Ui.attr("role", "switch"))
+        .push(Ui.attr("aria-checked", if checked { "true" } else { "false" }))
+        .push(Ui.attr("class", cls));
+    let +ev = if on_toggle != "" {
+        Ui.empty_attrs().push(Ui.attr("click", on_toggle))
+    } else {
+        Ui.empty_attrs()
+    };
+    let +thumb = Ui.el_class("span", "dui-switch-thumb", Ui.empty_nodes());
+    let +btn = Ui.el("button", id, a, ev, Ui.empty_nodes().push(thumb));
+    Ui.row(UiSpace::Sm, UiAlign::Center, Ui.empty_nodes().push(btn).push(Ui.el_text("span", "dui-label", label)))
+}
+
+fn Ui.form_field(+id: String, +label: String, +control: UiNode, +err: Option<UiValidationErr>) -> UiNode {
+    let +ch0 = Ui.empty_nodes().push(Ui.label(id, label)).push(control);
+    let +ch1 = match err {
+        Option::Some(e) => ch0.push(Ui.el_text("p", "dui-field-error", e.message)),
+        Option::None => ch0,
+    };
+    Ui.el_class("div", "dui-field", ch1)
+}
+
+fn Ui.tabs_bar_loop(
+    rem: U64,
+    +labels: Array<String>,
+    idx: U64,
+    active: U64,
+    +ev_prefix: String,
+    +acc: Array<UiNode>,
+) -> Array<UiNode> {
+    if rem == 0 || idx >= labels.len() {
+        acc
+    } else {
+        let +is_act = idx == active;
+        let +cls = if is_act { "dui-tab dui-tab-active" } else { "dui-tab" };
+        let +a = Ui.empty_attrs()
+            .push(Ui.attr("type", "button"))
+            .push(Ui.attr("role", "tab"))
+            .push(Ui.attr("aria-selected", if is_act { "true" } else { "false" }))
+            .push(Ui.attr("class", cls));
+        let +ev = Ui.empty_attrs().push(Ui.attr("click", f"${ev_prefix}:${idx.to_str()}"));
+        let +btn = Ui.el("button", f"tab-${idx.to_str()}", a, ev, Ui.empty_nodes().push(Ui.text(labels.get_str(idx))));
+        Ui.tabs_bar_loop(rem.sat_sub(1), labels, idx.wrap_add(1), active, ev_prefix, acc.push(btn))
+    }
+}
+
+fn Ui.tabs(st: UiTabsState, +labels: Array<String>, +ev_prefix: String, +panel: UiNode) -> UiNode {
+    let +btns = Ui.tabs_bar_loop(labels.len().wrap_add(1), labels, 0, st.active, ev_prefix, Ui.empty_nodes());
+    let +list_a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-tabs-list"))
+        .push(Ui.attr("role", "tablist"));
+    let +bar = Ui.el("div", "", list_a, Ui.empty_attrs(), btns);
+    let +panel_a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-tabs-panel"))
+        .push(Ui.attr("role", "tabpanel"));
+    let +body = Ui.el("div", "", panel_a, Ui.empty_attrs(), Ui.empty_nodes().push(panel));
+    Ui.el_class("div", "dui-tabs", Ui.empty_nodes().push(bar).push(body))
+}
+
+fn Ui.dialog(st: UiDialogState, +title: String, +close_ev: String, +body: Array<UiNode>) -> UiNode {
+    if st.open == false {
+        Ui.el_class("div", "dui-dialog-closed", Ui.empty_nodes())
+    } else {
+        let +close_btn = Ui.button("Close", UiTone::Ghost, UiSize::Sm, false, close_ev);
+        let +hdr = Ui.row(UiSpace::Md, UiAlign::Between, Ui.empty_nodes().push(Ui.heading(3, title)).push(close_btn));
+        let +inner = Ui.el_class("div", "dui-dialog-surface", Ui.empty_nodes().push(hdr).push(Ui.stack(UiSpace::Md, UiAlign::Stretch, body)));
+        let +a = Ui.empty_attrs()
+            .push(Ui.attr("class", "dui-dialog"))
+            .push(Ui.attr("open", "true"))
+            .push(Ui.attr("role", "dialog"))
+            .push(Ui.attr("aria-modal", "true"));
+        Ui.el("dialog", "dui-modal", a, Ui.empty_attrs(), Ui.empty_nodes().push(inner))
+    }
+}
+
+fn Ui.select_opts_loop(
+    rem: U64,
+    +opts: Array<String>,
+    idx: U64,
+    selected: U64,
+    highlighted: U64,
+    +pick_prefix: String,
+    +acc: Array<UiNode>,
+) -> Array<UiNode> {
+    if rem == 0 || idx >= opts.len() {
+        acc
+    } else {
+        let +is_sel = idx == selected;
+        let +is_hi = idx == highlighted;
+        let +cls = if is_sel { "dui-select-opt dui-opt-selected" } else if is_hi { "dui-select-opt dui-opt-hi" } else { "dui-select-opt" };
+        let +a = Ui.empty_attrs()
+            .push(Ui.attr("type", "button"))
+            .push(Ui.attr("role", "option"))
+            .push(Ui.attr("aria-selected", if is_sel { "true" } else { "false" }))
+            .push(Ui.attr("class", cls));
+        let +ev = Ui.empty_attrs().push(Ui.attr("click", f"${pick_prefix}:${idx.to_str()}"));
+        let +item = Ui.el("button", f"opt-${idx.to_str()}", a, ev, Ui.empty_nodes().push(Ui.text(opts.get_str(idx))));
+        Ui.select_opts_loop(rem.sat_sub(1), opts, idx.wrap_add(1), selected, highlighted, pick_prefix, acc.push(item))
+    }
+}
+
+fn Ui.select(
+    st: UiSelectState,
+    +opts: Array<String>,
+    +toggle_ev: String,
+    +pick_prefix: String,
+) -> UiNode {
+    let +cur_lbl = if st.selected < opts.len() { opts.get_str(st.selected) } else { "Select..." };
+    let +trig_a = Ui.empty_attrs()
+        .push(Ui.attr("type", "button"))
+        .push(Ui.attr("role", "combobox"))
+        .push(Ui.attr("aria-expanded", if st.open { "true" } else { "false" }))
+        .push(Ui.attr("class", "dui-select-trigger"));
+    let +trig_ev = Ui.empty_attrs().push(Ui.attr("click", toggle_ev));
+    let +trig = Ui.el("button", "", trig_a, trig_ev, Ui.empty_nodes().push(Ui.text(cur_lbl)));
+    let +ch0 = Ui.empty_nodes().push(trig);
+    let +ch1 = if st.open {
+        let +items = Ui.select_opts_loop(opts.len().wrap_add(1), opts, 0, st.selected, st.highlighted, pick_prefix, Ui.empty_nodes());
+        let +menu_a = Ui.empty_attrs()
+            .push(Ui.attr("class", "dui-select-menu"))
+            .push(Ui.attr("role", "listbox"));
+        ch0.push(Ui.el("div", "", menu_a, Ui.empty_attrs(), items))
+    } else {
+        ch0
+    };
+    Ui.el_class("div", "dui-select", ch1)
+}
+
+fn Ui.accordion_items_loop(
+    rem: U64,
+    +titles: Array<String>,
+    +bodies: Array<String>,
+    idx: U64,
+    st: UiAccordionState,
+    +ev_prefix: String,
+    +acc: Array<UiNode>,
+) -> Array<UiNode> {
+    if rem == 0 || idx >= titles.len() {
+        acc
+    } else {
+        let +is_open = st.has_open && st.open_idx == idx;
+        let +ta = Ui.empty_attrs()
+            .push(Ui.attr("type", "button"))
+            .push(Ui.attr("aria-expanded", if is_open { "true" } else { "false" }))
+            .push(Ui.attr("class", "dui-accordion-trigger"));
+        let +tev = Ui.empty_attrs().push(Ui.attr("click", f"${ev_prefix}:${idx.to_str()}"));
+        let +trig = Ui.el("button", f"acc-t-${idx.to_str()}", ta, tev, Ui.empty_nodes().push(Ui.text(titles.get_str(idx))));
+        let +item_ch0 = Ui.empty_nodes().push(trig);
+        let +item_ch1 = if is_open && idx < bodies.len() {
+            item_ch0.push(Ui.el_text("div", "dui-accordion-body", bodies.get_str(idx)))
+        } else {
+            item_ch0
+        };
+        let +item = Ui.el("div", f"acc-${idx.to_str()}", Ui.empty_attrs().push(Ui.attr("class", "dui-accordion-item")), Ui.empty_attrs(), item_ch1);
+        Ui.accordion_items_loop(rem.sat_sub(1), titles, bodies, idx.wrap_add(1), st, ev_prefix, acc.push(item))
+    }
+}
+
+fn Ui.accordion(st: UiAccordionState, +titles: Array<String>, +bodies: Array<String>, +ev_prefix: String) -> UiNode {
+    let +items = Ui.accordion_items_loop(titles.len().wrap_add(1), titles, bodies, 0, st, ev_prefix, Ui.empty_nodes());
+    Ui.el_class("div", "dui-accordion", items)
+}
+
+fn Ui.popover(st: UiPopoverState, +trigger_lbl: String, +toggle_ev: String, +content: UiNode) -> UiNode {
+    let +trig = Ui.button(trigger_lbl, UiTone::Outline, UiSize::Sm, false, toggle_ev);
+    let +ch0 = Ui.empty_nodes().push(trig);
+    let +ch1 = if st.open {
+        let +pa = Ui.empty_attrs()
+            .push(Ui.attr("class", "dui-popover-panel"))
+            .push(Ui.attr("role", "dialog"));
+        ch0.push(Ui.el("div", "dui-pop", pa, Ui.empty_attrs(), Ui.empty_nodes().push(content)))
+    } else {
+        ch0
+    };
+    Ui.el_class("div", "dui-popover", ch1)
+}
+
+fn Ui.toast_bar(+st: UiToastState, +dismiss_ev: String) -> UiNode {
+    if st.count == 0 || st.latest == "" {
+        Ui.el_class("div", "dui-toast-empty", Ui.empty_nodes())
+    } else {
+        let +tc = Ui.tone_class(st.tone);
+        let +a = Ui.empty_attrs()
+            .push(Ui.attr("class", f"dui-toast ${tc}"))
+            .push(Ui.attr("role", "status"))
+            .push(Ui.attr("aria-live", "polite"));
+        let +ch = Ui.empty_nodes()
+            .push(Ui.el_text("span", "dui-toast-msg", st.latest))
+            .push(Ui.button("Dismiss", UiTone::Ghost, UiSize::Sm, false, dismiss_ev));
+        Ui.el("div", "dui-toast", a, Ui.empty_attrs(), ch)
+    }
+}
+
+fn Ui.table_header_loop(rem: U64, +cols: Array<String>, idx: U64, +acc: Array<UiNode>) -> Array<UiNode> {
+    if rem == 0 || idx >= cols.len() {
+        acc
+    } else {
+        let +th = Ui.el_text("th", "dui-th", cols.get_str(idx));
+        Ui.table_header_loop(rem.sat_sub(1), cols, idx.wrap_add(1), acc.push(th))
+    }
+}
+
+fn Ui.table_row_cells_loop(rem: U64, +cells: Array<String>, idx: U64, +acc: Array<UiNode>) -> Array<UiNode> {
+    if rem == 0 || idx >= cells.len() {
+        acc
+    } else {
+        let +td = Ui.el_text("td", "dui-td", cells.get_str(idx));
+        Ui.table_row_cells_loop(rem.sat_sub(1), cells, idx.wrap_add(1), acc.push(td))
+    }
+}
+
+fn Ui.table_row(+key: String, +cells: Array<String>) -> UiNode {
+    let +tds = Ui.table_row_cells_loop(cells.len().wrap_add(1), cells, 0, Ui.empty_nodes());
+    Ui.el("tr", key, Ui.empty_attrs().push(Ui.attr("class", "dui-tr")), Ui.empty_attrs(), tds)
+}
+
+fn Ui.table(+cols: Array<String>, +rows: Array<UiNode>) -> UiNode {
+    let +ths = Ui.table_header_loop(cols.len().wrap_add(1), cols, 0, Ui.empty_nodes());
+    let +thead = Ui.el_class("thead", "dui-thead", Ui.empty_nodes().push(Ui.el_class("tr", "dui-tr", ths)));
+    let +tbody = Ui.el_class("tbody", "dui-tbody", rows);
+    let +tbl = Ui.el_class("table", "dui-table", Ui.empty_nodes().push(thead).push(tbody));
+    Ui.el_class("div", "dui-table-wrap", Ui.empty_nodes().push(tbl))
+}
+
+fn Ui.stylesheet() -> String {
+    r#":root {
+  --dui-bg: #ffffff;
+  --dui-surface: #f8fafc;
+  --dui-fg: #0f172a;
+  --dui-muted: #64748b;
+  --dui-border: #e2e8f0;
+  --dui-primary: #0f172a;
+  --dui-primary-fg: #ffffff;
+  --dui-secondary: #f1f5f9;
+  --dui-secondary-fg: #0f172a;
+  --dui-destructive: #dc2626;
+  --dui-destructive-fg: #ffffff;
+  --dui-success: #16a34a;
+  --dui-warning: #d97706;
+  --dui-ring: #3b82f6;
+  --dui-radius: 8px;
+  --dui-font: ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+[data-theme="dark"] {
+  --dui-bg: #09090b;
+  --dui-surface: #18181b;
+  --dui-fg: #fafafa;
+  --dui-muted: #a1a1aa;
+  --dui-border: #27272a;
+  --dui-primary: #fafafa;
+  --dui-primary-fg: #09090b;
+  --dui-secondary: #27272a;
+  --dui-secondary-fg: #fafafa;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: var(--dui-font); background: var(--dui-bg); color: var(--dui-fg); line-height: 1.5; }
+.dui-container { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+.dui-stack { display: flex; flex-direction: column; }
+.dui-row { display: flex; flex-direction: row; flex-wrap: wrap; }
+.dui-grid { display: grid; }
+.dui-cols-1 { grid-template-columns: 1fr; }
+.dui-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dui-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dui-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dui-gap-0 { gap: 0; } .dui-gap-xs { gap: 4px; } .dui-gap-sm { gap: 8px; }
+.dui-gap-md { gap: 16px; } .dui-gap-lg { gap: 24px; } .dui-gap-xl { gap: 32px; }
+.dui-align-start { align-items: flex-start; } .dui-align-center { align-items: center; }
+.dui-align-end { align-items: flex-end; } .dui-align-stretch { align-items: stretch; }
+.dui-align-between { align-items: center; justify-content: space-between; }
+.dui-card { background: var(--dui-bg); border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.dui-card-title { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; }
+.dui-card-desc { margin: 0 0 14px; font-size: 0.875rem; color: var(--dui-muted); }
+.dui-separator { border: 0; border-top: 1px solid var(--dui-border); margin: 12px 0; }
+.dui-heading { margin: 0; font-weight: 700; letter-spacing: -0.02em; }
+.dui-h1 { font-size: 1.75rem; } .dui-h2 { font-size: 1.35rem; } .dui-h3 { font-size: 1.1rem; }
+.dui-prose { margin: 0; color: var(--dui-muted); font-size: 0.925rem; }
+.dui-btn { display: inline-flex; align-items: center; justify-content: center; border-radius: var(--dui-radius); font-weight: 500; cursor: pointer; border: 1px solid transparent; transition: opacity .15s, background .15s; font-family: inherit; }
+.dui-btn:focus-visible, .dui-input:focus-visible, .dui-textarea:focus-visible, .dui-tab:focus-visible { outline: 2px solid var(--dui-ring); outline-offset: 2px; }
+.dui-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dui-size-sm { font-size: 0.8rem; padding: 5px 10px; }
+.dui-size-md { font-size: 0.875rem; padding: 8px 14px; }
+.dui-size-lg { font-size: 0.95rem; padding: 10px 18px; }
+.dui-tone-primary { background: var(--dui-primary); color: var(--dui-primary-fg); }
+.dui-tone-secondary { background: var(--dui-secondary); color: var(--dui-secondary-fg); }
+.dui-tone-destructive { background: var(--dui-destructive); color: var(--dui-destructive-fg); }
+.dui-tone-outline { background: transparent; color: var(--dui-fg); border-color: var(--dui-border); }
+.dui-tone-ghost { background: transparent; color: var(--dui-fg); }
+.dui-tone-ghost:hover { background: var(--dui-secondary); }
+.dui-tone-muted { background: var(--dui-surface); color: var(--dui-muted); }
+.dui-tone-success { background: var(--dui-success); color: #fff; }
+.dui-tone-warning { background: var(--dui-warning); color: #fff; }
+.dui-badge { display: inline-flex; align-items: center; border-radius: 999px; font-size: 0.75rem; font-weight: 600; padding: 2px 9px; }
+.dui-alert { border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 12px 14px; }
+.dui-alert-title { font-weight: 600; font-size: 0.9rem; }
+.dui-alert-desc { font-size: 0.85rem; opacity: 0.9; }
+.dui-field { display: flex; flex-direction: column; gap: 6px; }
+.dui-label { font-size: 0.85rem; font-weight: 500; }
+.dui-input, .dui-textarea { width: 100%; border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 8px 10px; font-size: 0.875rem; background: var(--dui-bg); color: var(--dui-fg); font-family: inherit; }
+.dui-invalid { border-color: var(--dui-destructive); }
+.dui-field-error { margin: 0; font-size: 0.8rem; color: var(--dui-destructive); }
+.dui-checkbox-wrap { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.875rem; }
+.dui-switch { width: 40px; height: 22px; border-radius: 999px; border: 1px solid var(--dui-border); background: var(--dui-secondary); padding: 2px; cursor: pointer; display: inline-flex; align-items: center; }
+.dui-switch-on { background: var(--dui-primary); justify-content: flex-end; }
+.dui-switch-thumb { width: 16px; height: 16px; border-radius: 999px; background: var(--dui-bg); }
+.dui-tabs-list { display: inline-flex; gap: 4px; background: var(--dui-surface); padding: 4px; border-radius: var(--dui-radius); border: 1px solid var(--dui-border); }
+.dui-tab { border: 0; background: transparent; color: var(--dui-muted); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 500; }
+.dui-tab-active { background: var(--dui-bg); color: var(--dui-fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.dui-tabs-panel { margin-top: 14px; }
+.dui-dialog { position: fixed; inset: 0; margin: auto; border: 0; padding: 0; background: transparent; max-width: 480px; width: 92vw; z-index: 50; }
+.dui-dialog::backdrop { background: rgba(0,0,0,.45); }
+.dui-dialog-surface { background: var(--dui-bg); color: var(--dui-fg); border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 20px; box-shadow: 0 12px 32px rgba(0,0,0,.22); }
+.dui-select { position: relative; display: inline-block; min-width: 180px; }
+.dui-select-trigger { width: 100%; text-align: left; border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 8px 12px; background: var(--dui-bg); color: var(--dui-fg); cursor: pointer; font-size: 0.875rem; }
+.dui-select-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: var(--dui-bg); border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.12); z-index: 40; display: flex; flex-direction: column; gap: 2px; }
+.dui-select-opt { border: 0; background: transparent; color: var(--dui-fg); text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
+.dui-opt-selected, .dui-opt-hi, .dui-select-opt:hover { background: var(--dui-secondary); font-weight: 600; }
+.dui-progress { width: 100%; height: 8px; border-radius: 999px; background: var(--dui-secondary); overflow: hidden; }
+.dui-progress-fill { height: 100%; background: var(--dui-primary); transition: width .2s ease; }
+.dui-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--dui-border); border-radius: var(--dui-radius); }
+.dui-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+.dui-th, .dui-td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--dui-border); }
+.dui-th { font-weight: 600; color: var(--dui-muted); background: var(--dui-surface); }
+.dui-toast { position: fixed; bottom: 20px; right: 20px; display: inline-flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--dui-radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); z-index: 60; }
+.dui-avatar { display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--dui-secondary); font-weight: 600; }
+.dui-skeleton { border-radius: var(--dui-radius); background: var(--dui-secondary); min-height: 20px; }
+.dui-accordion { display: flex; flex-direction: column; border: 1px solid var(--dui-border); border-radius: var(--dui-radius); overflow: hidden; }
+.dui-accordion-item { border-bottom: 1px solid var(--dui-border); }
+.dui-accordion-item:last-child { border-bottom: 0; }
+.dui-accordion-trigger { width: 100%; text-align: left; border: 0; background: var(--dui-bg); color: var(--dui-fg); padding: 12px 14px; font-weight: 600; font-size: 0.9rem; cursor: pointer; }
+.dui-accordion-trigger:hover { background: var(--dui-surface); }
+.dui-accordion-body { padding: 0 14px 12px; font-size: 0.875rem; color: var(--dui-muted); }
+.dui-popover { position: relative; display: inline-block; }
+.dui-popover-panel { position: absolute; top: calc(100% + 6px); left: 0; min-width: 240px; background: var(--dui-bg); border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 14px; box-shadow: 0 10px 28px rgba(0,0,0,.14); z-index: 45; }"#
+}
+
+host_test selftest_dirt_ui_kit() {
+    let +t0 = Ui.tabs_new(3);
+    let +t1 = Ui.tabs_next(t0);
+    let +t2 = Ui.tabs_prev(t0);
+    let +d0 = Ui.dialog_new(false);
+    let +d1 = Ui.dialog_send(d0, UiDialogCmd::Open);
+    let +s0 = Ui.select_new(3);
+    let +s1 = Ui.select_commit(Ui.select_move_next(Ui.select_toggle(s0)), 2);
+    let +ts0 = Ui.toast_push(Ui.toast_new(2), "Saved", UiTone::Success);
+    let +ac1 = Ui.accordion_toggle(Ui.accordion_new(3), 1);
+    let +em_bad = Ui.validate_email("Email", "not-an-email");
+    let +em_ok = Ui.validate_email("Email", "ada@dirt.dev");
+    let +btn = Ui.button("Save", UiTone::Primary, UiSize::Md, false, "save");
+    let +html = Ui.render_html(btn);
+    let +json = Ui.render_json(btn);
+    let +mounted = provide { UiMemDom } { UiDom.mount_json(json) };
+    let +ok = t1.active == 1
+        && t2.active == 2
+        && d1.open
+        && s1.selected == 2
+        && s1.open == false
+        && ts0.count == 1
+        && ac1.has_open
+        && ac1.open_idx == 1
+        && match em_bad { Result::Err(_) => true, Result::Ok(_) => false }
+        && match em_ok { Result::Ok(_) => true, Result::Err(_) => false }
+        && html.contains("dui-tone-primary")
+        && html.contains("data-on-click=\"save\"")
+        && json.contains("\"tag\":\"button\"")
+        && mounted
+        && Ui.stylesheet().contains("--dui-primary");
+    if ok { 0 } else { 1 }
+}
+
+fn main() -> U64 {
+    0
+}
