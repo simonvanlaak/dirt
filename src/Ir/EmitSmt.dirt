@@ -247,7 +247,7 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
     +m: IrMod,
     idx: U64,
     +syms: SymTables,
-    +smt_fns: String,
+    +smt_fns: StrBuf,
     +law_names: Array<String>,
     +law_smts: Array<String>,
     +law_labels: Array<String>,) -> CompileRes {
@@ -258,7 +258,6 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
         let +nm = m.decls.names.get_str(idx);
         let +rty = m.decls.ret_tys.get_str(idx);
         let +sp = m.decls.smt_params.get_str(idx);
-        let +sd = m.decls.smt_decls.get_str(idx);
         let +ex = m.decls.extra.get_str(idx);
         let +root = m.decls.roots.get_u64(idx);
         let +fl = m.decls.flags.get_u64(idx);
@@ -267,7 +266,7 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
             let +rsort = Smt.Adt.sort_full(32, rty, syms);
             let +nsmt = if rsort != "" {
                 let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
-                if sf.err == "" { f"${smt_fns}(define-fun const__${nm} () ${rsort} ${sf.expr})\n" } else { smt_fns }
+                if sf.err == "" { smt_fns.push(f"(define-fun const__${nm} () ${rsort} ${sf.expr})\n") } else { smt_fns }
             } else {
                 smt_fns
             };
@@ -276,7 +275,7 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
             let +rsort = Smt.Adt.sort_full(32, rty, syms);
             let +nsmt = if rsort != "" && sp != "SKIP" {
                 let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
-                if sf.err == "" { f"${smt_fns}(define-fun lm__${ex}__${nm} (${sp}) ${rsort} ${sf.expr})\n" } else { smt_fns }
+                if sf.err == "" { smt_fns.push(f"(define-fun lm__${ex}__${nm} (${sp}) ${rsort} ${sf.expr})\n") } else { smt_fns }
             } else {
                 smt_fns
             };
@@ -287,7 +286,7 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
                 let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
                 if sf.err == "" {
                     let +def_kw = if sf.expr.contains(f"(fn__${nm} ") { "(define-fun-rec fn__" } else { "(define-fun fn__" };
-                    f"${smt_fns}${def_kw}${nm} (${sp}) ${rsort} ${sf.expr})\n"
+                    smt_fns.push(f"${def_kw}${nm} (${sp}) ${rsort} ${sf.expr})\n")
                 } else {
                     smt_fns
                 }
@@ -304,7 +303,7 @@ fn Ir.EmitSmt.mod_loop(rem: U64,
 }
 
 fn Ir.EmitSmt.mod(+m: IrMod, +syms: SymTables) -> CompileRes {
-    Ir.EmitSmt.mod_loop(m.decls.names.len().wrap_add(1), m, 0, syms, "", Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
+    Ir.EmitSmt.mod_loop(m.decls.names.len().wrap_add(1), m, 0, syms, StrBuf::new(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
 }
 
 fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
@@ -489,7 +488,7 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
     +m: IrMod,
     idx: U64,
     +syms: SymTables,
-    +smt_fns: String,
+    +smt_fns: StrBuf,
     +law_names: Array<String>,
     +law_smts: Array<String>,
     +law_labels: Array<String>,) -> CompileRes {
@@ -498,8 +497,6 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
     } else {
         let +kd = m.decls.kinds.get_str(idx);
         let +nm = m.decls.names.get_str(idx);
-        let +rty = m.decls.ret_tys.get_str(idx);
-        let +sp = m.decls.smt_params.get_str(idx);
         let +sd = m.decls.smt_decls.get_str(idx);
         let +ex = m.decls.extra.get_str(idx);
         let +root = m.decls.roots.get_u64(idx);
@@ -525,7 +522,8 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
                 let +p_arr = sd.split(";");
                 let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
                 let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
-                let +raw_script = f"(set-logic ALL)\n${dt_hdr}${smt_fns}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
+                let +sf_txt = smt_fns.finish();
+                let +raw_script = f"(set-logic ALL)\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
                 let +script = if has_manual { "Z3H:".concat(raw_script) } else { raw_script };
                 Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push(script), law_labels.push(ex))
             }

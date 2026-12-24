@@ -94,7 +94,7 @@ fn Lex.lex_loop(
 
 fn Lex.lex_source(+src: String) -> TokStream {
     let +lim = src.len().wrap_add(4);
-    Lex.Ns.merge_ns_tokens(Lex.Util.expand_fstrings(Lex.lex_loop(lim, src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())))
+    Lex.Ns.merge_ns_tokens(Lex.lex_loop_exp(lim, src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()))
 }
 
 fn Lex.is_boxed_elem_ty(+ety: String) -> Bool {
@@ -310,7 +310,7 @@ fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
             let +k1 = Lex.one_char_kind(b);
             if k1 > 0 && k1 != 99 {
                 let +nc = col.wrap_add(1);
-                ExprRes { pos: pos.wrap_add(1), stmts: "", expr: src.slice(pos, pos.wrap_add(1)), ty: "", counter: k1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+                let +ot = Lex.one_char_text(b); ExprRes { pos: pos.wrap_add(1), stmts: "", expr: if ot != "" { ot } else { src.slice(pos, pos.wrap_add(1)) }, ty: "", counter: k1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
             } else {
                 let +cmsg = if b == 38 {
                     f"SyntaxError at ${line.to_str()}:${col.to_str()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
@@ -326,6 +326,62 @@ fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
 }
 
 topology Lex = platform;
+
+fn Lex.lex_loop_exp(
+    rem: U64,
+    +src: String,
+    pos: U64,
+    line: U64,
+    col: U64,
+    +kinds: Array<U64>,
+    +texts: Array<String>,
+    +lines: Array<U64>,
+    +cols: Array<U64>,
+    +offsets: Array<U64>,
+) -> TokStream {
+    if rem == 0 || pos >= src.len() {
+        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
+    } else {
+        let +b = src.byte_at(pos);
+        if Lex.is_ws(b) {
+            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
+            Lex.lex_loop_exp(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
+        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
+            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
+        } else {
+            let +st = Lex.step_token(src, pos, line, col);
+            if st.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+            } else {
+                let +kd = st.counter.bit_and(255);
+                let +nl = st.counter.shr(8).bit_and(1048575);
+                let +nc = st.counter.shr(28);
+                if kd == 36 {
+                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(pos))
+                } else if kd == 35 {
+                    let +t = st.expr;
+                    let +raw = t.starts_with("R");
+                    let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
+                    let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
+                    let +acc = TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: "" };
+                    let +a = Lex.Util.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, line, col, pos);
+                    if a.err != "" { a } else { Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
+                } else {
+                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+                }
+            }
+        }
+    }
+}
+
+fn Lex.one_char_text(b: U64) -> String {
+    if b == 40 { "(" } else if b == 41 { ")" } else if b == 123 { "{" } else if b == 125 { "}" }
+    else if b == 44 { "," } else if b == 59 { ";" } else if b == 46 { "." } else if b == 58 { ":" }
+    else if b == 61 { "=" } else if b == 43 { "+" } else if b == 45 { "-" } else if b == 60 { "<" }
+    else if b == 62 { ">" } else if b == 64 { "@" } else if b == 63 { "?" } else if b == 91 { "[" }
+    else if b == 93 { "]" } else if b == 124 { "|" } else if b == 33 { "!" } else if b == 42 { "*" }
+    else if b == 47 { "/" } else if b == 37 { "%" } else { "" }
+}
 
 law Lex.upper_lower_disjoint(b: U64) -> {
     (Lex.is_upper(b) && Lex.is_lower(b)) == false
