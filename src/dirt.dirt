@@ -5390,7 +5390,7 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
         let _e = Io.println("error: DbReadFailed");
         3
     } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
-        let +hfp = probe_host_fp(probe_target_triple(), probe_clang_version());
+        let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
         let +th = content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
         let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_test' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
@@ -5402,8 +5402,16 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
             rc
         }
     } else {
-        let +sel = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND (NOT EXISTS (SELECT 1 FROM test_cov c WHERE c.test = d.name AND c.def = d.name AND c.hash = d.hash) OR EXISTS (SELECT 1 FROM test_cov c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "");
+        let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+        let +prev_fp = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'last_test_host_fp'", "", "", "");
+        let +fp_changed = prev_fp != "" && prev_fp != "OK" && prev_fp.starts_with("ERROR") == false && prev_fp != hfp;
+        let +sel = if fp_changed {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
+        } else {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND (NOT EXISTS (SELECT 1 FROM test_cov c WHERE c.test = d.name AND c.def = d.name AND c.hash = d.hash) OR EXISTS (SELECT 1 FROM test_cov c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "")
+        };
         if sel == "" || sel == "OK" {
+            let _uf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
             0
         } else {
@@ -5414,6 +5422,7 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
             let +rc = if selfhost { run_test_selfhost(full, f"${covout}|${sel}") } else { run_test_src_env(full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
             let +cov = Fs.read_file(covout);
             let _rec = if cov != "" { record_cov_loop(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0) } else { 0 };
+            let _uf = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
             rc
         }
     }
@@ -6934,6 +6943,33 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 1
             } else {
                 db_pkg_upgrade(av.get_str(2), av.get_str(3), av.get_str(4), cli_has_flag(av, "--approve-caps"))
+            }
+        } else if cmd == "bag" {
+            if argc < 3 {
+                let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>] | check-libs [db] | audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag>");
+                1
+            } else if av.get_str(2) == "add" {
+                if argc >= 6 && cli_looks_like_db(av.get_str(3)) {
+                    db_pkg_add(av.get_str(3), av.get_str(4), av.get_str(5), cli_flag_value(av, "--ns"))
+                } else if argc >= 4 {
+                    provide { RealEnv } {
+                        let +d = cli_default_db();
+                        db_pkg_add(d, cli_current_branch(d), av.get_str(3), cli_flag_value(av, "--ns"))
+                    }
+                } else {
+                    let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>]");
+                    1
+                }
+            } else if av.get_str(2) == "check-libs" {
+                let +d = if argc >= 4 && cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { provide { RealEnv } { cli_default_db() } };
+                db_bag_check_libs(d)
+            } else if av.get_str(2) == "audit" && argc >= 4 {
+                cmd_pkg_audit(av.get_str(3))
+            } else if av.get_str(2) == "publish" && argc >= 8 {
+                db_pkg_publish(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7))
+            } else {
+                let _p = Io.println("usage: dirt bag add|check-libs|audit|publish");
+                1
             }
         } else if cmd == "pkg" {
             if argc < 4 {
@@ -10940,7 +10976,7 @@ fn db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
     let +z3v = probe_z3_version();
     let +clv = probe_clang_version();
     let +tri = probe_target_triple();
-    let +hfp = probe_host_fp(tri, clv);
+    let +hfp = probe_host_fp_db(db, tri, clv);
     let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
     let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
     let _p = Io.println(f"toolchain_pinned: z3='${z3v}' rlimit=500000 target='${tri}' host_fp=${hfp.slice(0, 12)}");
@@ -13600,13 +13636,18 @@ fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: Str
         let +rh = bag_header_val(bag, "ROOT");
         let +ncsv = bag_header_val(bag, "NEEDS");
         let +fcsv = bag_header_val(bag, "FFI");
+        let +nat_csv = bag_header_val(bag, "NATIVE");
+        let +all_nat = if nat_csv != "" && fcsv != "" { f"${nat_csv},${fcsv}" } else if nat_csv != "" { nat_csv } else { fcsv };
         let +body = bag_body(bag);
-        let +miss_lib = if fcsv != "" { check_ffi_libs_loop(fcsv.split(",").len().wrap_add(1), fcsv.split(","), 0) } else { "" };
-        if content_hash(body) != rh {
+        let +miss_hint = if all_nat != "" { native_libs_check_loop(all_nat.split(",").len().wrap_add(1), all_nat.split(","), 0) } else { "" };
+        if bag_has_install_script(bag) {
+            let _e = Io.println(f"error: InstallScriptForbidden (${pkg_name}) | hint: Dirt bags never execute install scripts; declare system libraries via NATIVE: metadata");
+            7
+        } else if content_hash(body) != rh {
             let _e = Io.println(f"error: BagHashMismatch (${pkg_name})");
             7
-        } else if miss_lib != "" {
-            let _e = Io.println(f"error: MissingNativeLib (${miss_lib} required by ${pkg_name}) | hint: install system library '${miss_lib}' (zero install scripts)");
+        } else if miss_hint != "" {
+            let _e = Io.println(f"error: MissingNativeLib (${miss_hint})");
             3
         } else {
             let +ns = if ns_alias != "" { ns_alias } else { f"Bag_${rh.slice(0, 8)}" };
@@ -13616,9 +13657,14 @@ fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: Str
                 let _e = Io.println(res);
                 5
             } else {
+                let _nt = native_libs_ensure_table(db);
+                let _rn = if all_nat != "" { native_libs_record_loop(all_nat.split(",").len().wrap_add(1), db, pkg_name, all_nat.split(","), 0) } else { 0 };
                 let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns);
                 let _u1 = Sqlite.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
-                let _p = Io.println(f"imported_bag: ${pkg_name} -> ${branch}/${ns} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
+                let _u2 = Sqlite.exec(db, "UPDATE packages SET ffi_libs = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", all_nat, pkg_name, rh);
+                let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+                let _ut = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
+                let _p = Io.println(f"imported_bag: ${pkg_name} -> ${branch}/${ns} (root=${rh.slice(0, 12)}, needs=[${ncsv}], host_fp=${hfp.slice(0, 12)})");
                 0
             }
         }
@@ -13873,6 +13919,140 @@ fn db_context_contracts(+db: String, +branch: String, +def_name: String, contrac
         let +ns = raw.split("\n");
         db_context_loop(ns.len().wrap_add(1), db, branch, ns, 0, contracts_only)
     }
+}
+
+fn bag_has_install_script(+bag: String) -> Bool {
+    bag.contains("\nPOSTINSTALL:") || bag.contains("\nPREINSTALL:") || bag.contains("\nINSTALL_SCRIPT:") || bag.starts_with("POSTINSTALL:") || bag.starts_with("PREINSTALL:") || bag.starts_with("INSTALL_SCRIPT:")
+}
+
+fn native_spec_field(+spec: String, +key: String) -> String {
+    let +parts = spec.split("|");
+    native_spec_field_loop(parts.len().wrap_add(1), parts, 0, f"${key}=")
+}
+
+fn native_spec_field_loop(rem: U64, +parts: Array<String>, idx: U64, +pfx: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        ""
+    } else {
+        let +p = parts.get_str(idx).trim();
+        if p.starts_with(pfx) {
+            p.slice(pfx.len(), p.len()).trim()
+        } else {
+            native_spec_field_loop(rem.sat_sub(1), parts, idx.wrap_add(1), pfx)
+        }
+    }
+}
+
+fn native_spec_soname(+spec: String) -> String {
+    let +parts = spec.split("|");
+    if parts.len() == 0 { "" } else { parts.get_str(0).trim() }
+}
+
+fn resolve_native_lib_path(+soname: String) -> String needs { Process } {
+    if soname == "" {
+        ""
+    } else {
+        let +cmd = f"p=$( (/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -F '${soname}' | head -n 1 | awk -F'=> ' '{print $2}'); if [ -n \"$p\" ] && [ -e \"$p\" ]; then readlink -f \"$p\"; else for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /usr/local/lib /opt/homebrew/lib; do if [ -e \"$d/${soname}\" ]; then readlink -f \"$d/${soname}\"; exit 0; fi; done; if [ -e '${soname}' ]; then readlink -f '${soname}'; fi; fi";
+        first_out_line(Process.run_bin_out("sh", "-c", cmd, "", "", ""))
+    }
+}
+
+fn native_lib_install_hint(+spec: String) -> String needs { Process } {
+    let +so = native_spec_soname(spec);
+    let +apt_pkg = native_spec_field(spec, "apt");
+    let +brew_pkg = native_spec_field(spec, "brew");
+    let +pac_pkg = native_spec_field(spec, "pacman");
+    let +has_apt = Process.run_bin_out("sh", "-c", "command -v apt-get >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_brew = Process.run_bin_out("sh", "-c", "command -v brew >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_pac = Process.run_bin_out("sh", "-c", "command -v pacman >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +cmd = if has_apt && apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if has_brew && brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if has_pac && pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
+    } else if apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
+    } else {
+        f"install system library '${so}'"
+    };
+    f"missing native ${so} -> install via: ${cmd}"
+}
+
+fn native_libs_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS native_libs (soname TEXT PRIMARY KEY, resolved_path TEXT NOT NULL, lib_hash TEXT NOT NULL, pkg_name TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn native_libs_check_loop(rem: U64, +specs: Array<String>, idx: U64) -> String needs { Process } {
+    if rem == 0 || idx >= specs.len() {
+        ""
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = native_spec_soname(sp);
+        if so == "" {
+            native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+        } else {
+            let +rp = resolve_native_lib_path(so);
+            if rp == "" {
+                native_lib_install_hint(sp)
+            } else {
+                native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn native_libs_record_loop(rem: U64, +db: String, +pkg_name: String, +specs: Array<String>, idx: U64) -> U64 needs { Process, Sqlite } {
+    if rem == 0 || idx >= specs.len() {
+        0
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = native_spec_soname(sp);
+        if so == "" {
+            native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        } else {
+            let +rp = resolve_native_lib_path(so);
+            let +h = if rp != "" {
+                let +sh = first_out_line(Process.run_bin_out("sh", "-c", f"sha256sum '${rp}' 2>/dev/null | cut -d' ' -f1", "", "", ""));
+                if sh != "" { sh.slice(0, 16) } else { content_hash(rp).slice(0, 16) }
+            } else {
+                "missing"
+            };
+            let _i = Sqlite.exec(db, "INSERT OR REPLACE INTO native_libs(soname, resolved_path, lib_hash, pkg_name) VALUES (?1, ?2, ?3, '')", so, rp, h);
+            let _u = Sqlite.exec(db, "UPDATE native_libs SET pkg_name = ?1 WHERE soname = ?2", pkg_name, so, "");
+            native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        }
+    }
+}
+
+fn host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +native_digest: String) -> String {
+    if native_digest == "" {
+        host_fp_of(triple, clang_v, lib_sqlite, lib_pq)
+    } else {
+        content_hash(f"host-fp-v2\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${native_digest}")
+    }
+}
+
+fn probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> String needs { Process, Sqlite } {
+    let _nt = native_libs_ensure_table(db);
+    let +lsq = first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
+    let +lpq = first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
+    let +raw = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '') FROM (SELECT soname, lib_hash FROM native_libs ORDER BY soname)", "", "", "");
+    let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
+    host_fp_of_ext(triple, clang_v, lsq, lpq, nd)
+}
+
+fn db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
+    let _nt = native_libs_ensure_table(db);
+    let +rows = Sqlite.exec(db, "SELECT soname || ' | ' || resolved_path || ' | ' || lib_hash || ' | ' || pkg_name FROM native_libs ORDER BY soname", "", "", "");
+    let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
+    let _p1 = if rows != "" && rows != "OK" && rows.starts_with("ERROR") == false { Io.println(rows) } else { Io.println("native_libs: none") };
+    let _p2 = Io.println(f"host_fp: ${hfp.slice(0, 12)}");
+    0
 }
 
 law digit_not_ws(b: U64) -> {
@@ -15148,6 +15328,39 @@ host_test selftest_pkg_guide_and_contracts_context() {
             .wrap_add(assert(sum.contains("_hidden") == false, "contract summary skips _hidden helpers"))
             .wrap_add(assert_eq(rg, 0, "dirt guide @acme/math ok"))
             .wrap_add(assert_eq(rc, 0, "dirt context --contracts-only ok"))
+    } } } }
+}
+
+host_test selftest_bag_native_libs() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dirt_test_bag_native.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _b = db_branch_create(db, "dev");
+        let +fp_before = probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
+        let +body = "fn BagMath.add1(x: U64) -> U64 { x.wrap_add(1) }\n";
+        let +rh = content_hash(body);
+        let +bad_script = "/tmp/dirt_test_bad_script.bag";
+        let _w1 = Fs.write_file(bad_script, f"DIRT_BAG_V1\nPKG:@evil/script\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nPOSTINSTALL:rm -rf /\n---BODY---\n${body}");
+        let +rc_script = db_pkg_add(db, "dev", bad_script, "");
+        let +bad_lib = "/tmp/dirt_test_bad_lib.bag";
+        let _w2 = Fs.write_file(bad_lib, f"DIRT_BAG_V1\nPKG:@acme/pg\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libnonexistent_xyz.so.9|pkg_config=nonexistent|apt=libnonexistent-dev|brew=libnonexistent|pacman=libnonexistent\n---BODY---\n${body}");
+        let +rc_miss = db_pkg_add(db, "dev", bad_lib, "");
+        let +hint = native_lib_install_hint("libpq.so.5|pkg_config=libpq|apt=libpq-dev|brew=libpq|pacman=postgresql-libs");
+        let +good_bag = "/tmp/dirt_test_good_native.bag";
+        let _w3 = Fs.write_file(good_bag, f"DIRT_BAG_V1\nPKG:@acme/math\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libm.so.6|apt=libc6\n---BODY---\n${body}");
+        let +rc_ok = db_pkg_add(db, "dev", good_bag, "MathNat");
+        let +fp_after = probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
+        let +rec_hash = Sqlite.exec(db, "SELECT lib_hash FROM native_libs WHERE soname = 'libm.so.6'", "", "", "");
+        let _upg = Sqlite.exec(db, "UPDATE native_libs SET lib_hash = 'deadbeef00000001' WHERE soname = 'libm.so.6'", "", "", "");
+        let +fp_upgraded = probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
+        let +rc_chk = db_bag_check_libs(db);
+        let _cl = Process.run_bin_out("rm", "-f", db, bad_script, bad_lib, good_bag);
+        if rc_script == 7 && rc_miss == 3 && hint.contains("missing native libpq.so.5 -> install via:") && rc_ok == 0 && rec_hash != "" && rec_hash != "missing" && fp_before != fp_after && fp_after != fp_upgraded && rc_chk == 0 {
+            0
+        } else {
+            1
+        }
     } } } }
 }
 
