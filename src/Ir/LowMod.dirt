@@ -312,13 +312,19 @@ fn Ir.LowMod.mod_loop_p3(rem: U64,
             let +pr = Ir.LowMod.law_params(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), syms, "", Core.Str.empty_str_map());
             let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
+            let +has_inline = next_pos > 0 && ts.texts.get_str(next_pos) == "proof" && ts.kinds.get_u64(next_pos.wrap_add(1)) == 6;
+            let +pp_brace = next_pos.wrap_add(2);
+            let +final_next = if has_inline { Core.Ast.skip_braced(rem, ts, pp_brace, 1) } else { next_pos };
+            let +perr = if has_inline { Smt.validate_manual_proof(final_next.sat_sub(pp_brace).wrap_add(1), ts, pp_brace, final_next, lname, syms, false) } else { "" };
             let +has_manual = syms.struct_fields.contains("$proof_pos:".concat(lname));
             let +psrc = syms.struct_fields.get_str("$proof_src:".concat(lname));
             let +simple_refl_proof = psrc == "" || psrc == "{ == }" || psrc == "{==}";
-            if pr.smt_decls == "SKIP" {
+            if perr != "" {
+                Ir.Arena.low_err(ar, ds, next_pos, 0, perr)
+            } else if pr.smt_decls == "SKIP" {
                 if has_manual && simple_refl_proof && Lex.is_reflexive_law_body(ts, p_brace, next_pos) {
                     let +ds1 = Ir.Arena.decls_push(ds, "law_refl", lname, "Bool", "", "", "", "proved(refl)", "", 0, 0);
-                    Ir.Arena.low_ok(ar, ds1, 0, next_pos, "", 0)
+                    Ir.Arena.low_ok(ar, ds1, 0, final_next, "", 0)
                 } else if has_manual {
                     Ir.Arena.low_err(ar, ds, pos, 0, Core.Fmt.fmt_diag("ProofUnverified", ts, pos, f"manual proof for '${lname}' could not be discharged by definitional equality or SMT", "simplify law or provide a verifiable proposition"))
                 } else {
@@ -340,7 +346,7 @@ fn Ir.LowMod.mod_loop_p3(rem: U64,
                     let +is_refl = has_manual && simple_refl_proof && Lex.is_reflexive_law_body(ts, p_brace, next_pos);
                     let +lfl = (if has_manual { 4 } else { 0 }).bit_or(if is_refl { 8 } else { 0 });
                     let +ds1 = Ir.Arena.decls_push(lr.decls, "law", lname, "Bool", "", "", pr.smt_decls, lbl, f"${ts.lines.get_u64(pos).to_str()}:${ts.cols.get_u64(pos).to_str()}", lr.node, lfl);
-                    Ir.Arena.low_ok(lr.arena, ds1, 0, next_pos, "", 0)
+                    Ir.Arena.low_ok(lr.arena, ds1, 0, final_next, "", 0)
                 }
             }
         } else {
