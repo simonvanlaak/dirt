@@ -157,24 +157,31 @@ fn Smt.Kernel.poly_eq(+a: String, +b: String) -> Bool {
 }
 
 fn Smt.Kernel.prove_manual_smt(+smt: String) -> Bool {
-    let +raw = if smt.starts_with("Z3H:") { smt.slice(4, smt.len()) } else { smt };
-    if Smt.fast_prove_smt(raw) {
-        true
+    let +raw0 = if smt.starts_with("Z3H:") { smt.slice(4, smt.len()) } else { smt };
+    let +has_psrc = raw0.starts_with(";PROOF:");
+    let +nl = if has_psrc { Core.Str.find_sub_loop(raw0.len().wrap_add(1), raw0, "\n", 0) } else { 0 };
+    let +psrc = if has_psrc && nl < raw0.len() { raw0.slice(7, nl).trim() } else { "" };
+    let +raw = if has_psrc && nl < raw0.len() { raw0.slice(nl.wrap_add(1), raw0.len()) } else { raw0 };
+    let +marker = "(assert (not ";
+    let +mp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, marker, 0);
+    if mp >= raw.len() {
+        false
     } else {
-        let +marker = "(assert (not ";
-        let +mp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, marker, 0);
-        if mp >= raw.len() {
+        let +g0 = mp.wrap_add(marker.len());
+        let +ep = Core.Str.find_sub_loop(raw.len().sat_sub(g0).wrap_add(1), raw, "))\n(check-sat)", g0);
+        if ep >= raw.len() {
             false
         } else {
-            let +g0 = mp.wrap_add(marker.len());
-            let +ep = Core.Str.find_sub_loop(raw.len().sat_sub(g0).wrap_add(1), raw, "))\n(check-sat)", g0);
-            if ep >= raw.len() {
-                false
+            let +lines = raw.slice(0, mp).split("\n");
+            let +bounds = Smt.Native.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
+            let +fdefs = Smt.fast_extract_defs_loop(lines.len().wrap_add(1), lines, 0, Map::new());
+            let +lemmas = Smt.Proof.extract_lemmas(lines.len().wrap_add(1), lines, 0, Map::new());
+            let +raw_goal = raw.slice(g0, ep).trim();
+            if psrc != "" && psrc != "{ == }" && psrc != "{==}" {
+                Smt.Proof.check_steps(24, psrc, raw_goal, "", "", fdefs, bounds, lemmas, lines)
+            } else if Smt.fast_prove_smt(raw) {
+                true
             } else {
-                let +lines = raw.slice(0, mp).split("\n");
-                let +bounds = Smt.Native.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
-                let +fdefs = Smt.fast_extract_defs_loop(lines.len().wrap_add(1), lines, 0, Map::new());
-                let +raw_goal = raw.slice(g0, ep).trim();
                 let +goal = Smt.fast_inline_one(48, raw_goal, fdefs);
                 let +ps = Core.Util.sexp_args(goal.trim());
                 let +rps = Core.Util.sexp_args(raw_goal);

@@ -1,0 +1,94 @@
+fn Smt.Str.ends_with(+s: String, +suf: String) -> Bool {
+    s.len() >= suf.len() && s.slice(s.len().sat_sub(suf.len()), s.len()) == suf
+}
+
+fn Smt.Str.is_lit(+s: String) -> Bool {
+    s.len() >= 2 && s.starts_with("\"") && Smt.Str.ends_with(s, "\"")
+}
+
+fn Smt.Str.unquote(+s: String) -> String {
+    if Smt.Str.is_lit(s) { s.slice(1, s.len().sat_sub(1)) } else { s }
+}
+
+fn Smt.Str.norm_len(fuel: U64, +sub: String) -> String {
+    if fuel == 0 {
+        f"(str.len ${sub})"
+    } else if Smt.Str.is_lit(sub) {
+        Smt.Str.unquote(sub).len().to_str()
+    } else {
+        let +sp = Core.Util.sexp_args(sub);
+        if sp.len() == 3 && sp.get_str(0) == "str.++" {
+            let +la = Smt.Str.norm_len(fuel.sat_sub(1), sp.get_str(1).trim());
+            let +lb = Smt.Str.norm_len(fuel.sat_sub(1), sp.get_str(2).trim());
+            if Lex.is_uint_str(la) && Lex.is_uint_str(lb) {
+                Core.Str.str_to_u64(la).wrap_add(Core.Str.str_to_u64(lb)).to_str()
+            } else if la == "0" {
+                lb
+            } else if lb == "0" {
+                la
+            } else if Core.Str.str_lt(la, lb) {
+                f"(+ ${la} ${lb})"
+            } else {
+                f"(+ ${lb} ${la})"
+            }
+        } else {
+            f"(str.len ${sub})"
+        }
+    }
+}
+
+fn Smt.Str.norm_binop(fuel: U64, +op: String, +a: String, +b: String) -> String {
+    if op == "str.++" {
+        if a == "\"\"" {
+            b
+        } else if b == "\"\"" {
+            a
+        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
+            f"\"${Smt.Str.unquote(a)}${Smt.Str.unquote(b)}\""
+        } else {
+            let +ap = Core.Util.sexp_args(a);
+            if ap.len() == 3 && ap.get_str(0) == "str.++" && fuel > 0 {
+                let +rhs = Smt.Str.norm_binop(fuel.sat_sub(1), "str.++", ap.get_str(2).trim(), b);
+                Smt.Str.norm_binop(fuel.sat_sub(1), "str.++", ap.get_str(1).trim(), rhs)
+            } else {
+                f"(str.++ ${a} ${b})"
+            }
+        }
+    } else if op == "str.prefixof" {
+        let +bp = Core.Util.sexp_args(b);
+        if a == "\"\"" || a == b {
+            "true"
+        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
+            if Smt.Str.unquote(b).starts_with(Smt.Str.unquote(a)) { "true" } else { "false" }
+        } else if bp.len() == 3 && bp.get_str(0) == "str.++" && bp.get_str(1).trim() == a {
+            "true"
+        } else {
+            f"(str.prefixof ${a} ${b})"
+        }
+    } else if op == "str.suffixof" {
+        let +bp = Core.Util.sexp_args(b);
+        if a == "\"\"" || a == b {
+            "true"
+        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
+            if Smt.Str.ends_with(Smt.Str.unquote(b), Smt.Str.unquote(a)) { "true" } else { "false" }
+        } else if bp.len() == 3 && bp.get_str(0) == "str.++" && bp.get_str(2).trim() == a {
+            "true"
+        } else {
+            f"(str.suffixof ${a} ${b})"
+        }
+    } else if op == "str.contains" {
+        let +ap = Core.Util.sexp_args(a);
+        if b == "\"\"" || a == b {
+            "true"
+        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
+            if Smt.Str.unquote(a).contains(Smt.Str.unquote(b)) { "true" } else { "false" }
+        } else if ap.len() == 3 && ap.get_str(0) == "str.++" && (ap.get_str(1).trim() == b || ap.get_str(2).trim() == b) {
+            "true"
+        } else {
+            f"(str.contains ${a} ${b})"
+        }
+    } else {
+        Smt.Native.fast_norm_bool(op, a, b)
+    }
+}
+

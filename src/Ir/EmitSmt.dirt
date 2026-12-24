@@ -358,11 +358,12 @@ fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
         } else if op == 49 {
             let +vr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
             if vr.err != "" { vr } else { ExprRes { pos: 0, stmts: "", expr: f"(res__err ${vr.expr})", ty: ty, counter: 0, err: "" } }
-        } else if op == 55 && s1 == "push" && (s2 == "Array" || s2.starts_with("Array<")) {
-            let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
-            if lr.err != "" { lr } else { ExprRes { pos: 0, stmts: "", expr: f"(mod (+ ${lr.expr} 1) 18446744073709551616)", ty: ty, counter: 0, err: "" } }
+        } else if op == 55 {
+            Ir.EmitSmtAdt.method_str(fuel, m, nid, syms, lmap)
         } else if op == 56 && s1 == "Array" && s2 == "new" {
             ExprRes { pos: 0, stmts: "", expr: "0", ty: "Array", counter: 0, err: "" }
+        } else if op == 56 && s1 == "Map" && s2 == "new" {
+            ExprRes { pos: 0, stmts: "", expr: "0", ty: "Map", counter: 0, err: "" }
         } else {
             ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
         }
@@ -512,20 +513,23 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
                 } else if has_manual && sr.err == "SkipSmt" {
                     CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT" }
                 } else if sr.err == "SkipSmt" {
-                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the Z3 lowering does not support yet | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool and fieldless enums, or add a manual proof" }
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the Z3 lowering does not support yet | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool, String, Array, Map and ADTs, or add a manual proof" }
                 } else {
                     CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
                 }
             } else if has_manual && is_refl {
-                Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
+                let +nsmt = smt_fns.push(f";LEMMA:${nm}|${sd}|${sr.expr}\n");
+                Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, nsmt, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
             } else {
                 let +p_arr = sd.split(";");
                 let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
                 let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
                 let +sf_txt = smt_fns.finish();
+                let +psrc = syms.struct_fields.get_str("$proof_src:".concat(nm));
                 let +raw_script = f"(set-logic ALL)\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
-                let +script = if has_manual { "Z3H:".concat(raw_script) } else { raw_script };
-                Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push(script), law_labels.push(ex))
+                let +script = if has_manual { f"Z3H:;PROOF:${psrc}\n${raw_script}" } else { raw_script };
+                let +nsmt = StrBuf::new().push(sf_txt).push(f";LEMMA:${nm}|${sd}|${sr.expr}\n");
+                Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, nsmt, law_names.push(nm), law_smts.push(script), law_labels.push(ex))
             }
         } else {
             Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names, law_smts, law_labels)

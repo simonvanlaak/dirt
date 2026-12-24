@@ -25,6 +25,27 @@ fn Test.SuiteProverAdt.suite_prover_struct_pair_body() -> U64 needs { Fs, Proces
     f1.wrap_add(f2)
 }
 
+fn Test.SuiteProverAdt.suite_proof_kernel_and_collections_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +str_ok = "law str_concat_prefix(a: String, b: String) -> { a.concat(b).starts_with(a) }\nlaw str_concat_contains(a: String, b: String) -> { a.concat(b).contains(b) }\nlaw str_concat_assoc(a: String, b: String, c: String) -> { a.concat(b).concat(c) == a.concat(b.concat(c)) }\nlaw str_concat_id(a: String) -> { a.concat(\"\") == a }\nlaw str_len_add(a: String, b: String) -> { a.concat(b).len() >= a.len() }\nlaw arr_push_len(xs: Array<U64>) -> { xs.len() < 100 == false || xs.push(1).len() > xs.len() }\nlaw map_new_empty(x: U64) -> { Map::new().len() == 0 && x >= 0 }\nfn main() -> U64 { 0 }\n";
+    let +f1 = Db.Runner.run_negative_case(dirt, "prover_str_arr_map_ok", "/tmp/dt_pk_str_ok.dirt", str_ok, "0\n", "laws: 7/7 passed");
+    let +str_bad = "law str_comm_bad(a: String, b: String) -> { a.concat(b) == b.concat(a) }\nfn main() -> U64 { 0 }\n";
+    let +f2 = Db.Runner.run_negative_case(dirt, "prover_str_false_ce", "/tmp/dt_pk_str_bad.dirt", str_bad, "6\n", "LawFalsified (str_comm_bad) | counterexample: sat:");
+    let +man_ok = "enum Color { Red, Green, Blue }\nfn is_warm(c: Color) -> Bool { match c { Color::Red => true, Color::Green => false, Color::Blue => false } }\nlaw color_match_proof(c: Color) -> { is_warm(c) == true || is_warm(c) == false }\nproof color_match_proof(c: Color) { match c { Color::Red => {==}, Color::Green => {==}, Color::Blue => {==} } }\nlaw bool_split_proof(b: Bool) -> { b || (b == false) }\nproof bool_split_proof(b: Bool) { match b { true => {==}, false => {==} } }\nlaw opt_split_proof(o: Option<U64>) -> { match o { Option::None => 0, Option::Some(v) => v } >= 0 }\nproof opt_split_proof(o: Option<U64>) { match o { Option::None => {==}, Option::Some(v) => {==} } }\nlaw base_comm(x: U64, y: U64) -> { x.wrap_add(y) == y.wrap_add(x) }\nlaw use_rewrite(a: U64, b: U64) -> { a.wrap_add(b) == b.wrap_add(a) }\nproof use_rewrite(a: U64, b: U64) { rewrite base_comm(a, b); {==} }\nfn main() -> U64 { 0 }\n";
+    let +f3 = Db.Runner.run_negative_case(dirt, "prover_bend_manual_ok", "/tmp/dt_pk_man_ok.dirt", man_ok, "0\n", "laws: 5/5 passed");
+    let +man_bad_arm = "enum Color { Red, Green, Blue }\nlaw incomplete_match(c: Color) -> { c == Color::Red || c == Color::Green || c == Color::Blue }\nproof incomplete_match(c: Color) { match c { Color::Red => {==}, Color::Green => {==} } }\nfn main() -> U64 { 0 }\n";
+    let +f4 = Db.Runner.run_negative_case(dirt, "prover_incomplete_match_rejected", "/tmp/dt_pk_man_arm.dirt", man_bad_arm, "5\n", "ProofUnverified (incomplete_match)");
+    let +man_bad_rw = "law bad_rw(x: U64) -> { x == x }\nproof bad_rw(x: U64) { rewrite nonexistent_lemma(x); {==} }\nfn main() -> U64 { 0 }\n";
+    let +f5 = Db.Runner.run_negative_case(dirt, "prover_unknown_rewrite_rejected", "/tmp/dt_pk_man_rw.dirt", man_bad_rw, "5\n", "ProofUnverified (bad_rw)");
+    let +pht_db = "/tmp/dt_pht.dirt.db";
+    let _cl = Core.Proc.run_out("rm", "-rf", pht_db, "", "", "");
+    let _in = Core.Proc.run_out(dirt, "init", pht_db, "", "", "");
+    let _wp = Core.Fs.write_ok("/tmp/dt_pht_pure.dirt", "fn greet(s: String) -> String { \"hi \".concat(s) }\nhost_test pure_ht() { if greet(\"a\") == \"hi a\" { 0 } else { 1 } }\n");
+    let _tb = Core.Proc.run_out(dirt, "tee-batch", pht_db, "pht_br", "/tmp/dt_pht_pure.dirt", "");
+    let +f6 = Check.Types.check_out("merge_gate_blocks_pure_host_test", Core.Proc.run_out(dirt, "merge", pht_db, "pht_br", "", ""), "6\n", "PureHostTest (pure_ht)");
+    f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6)
+}
+
 host_test Test.SuiteProverAdt.suite_prover_result_check_port() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_prover_result_check_port_body() } } } }
 }
@@ -35,5 +56,9 @@ host_test Test.SuiteProverAdt.suite_prover_option_checked_sub_and_div() {
 
 host_test Test.SuiteProverAdt.suite_prover_struct_pair() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_prover_struct_pair_body() } } } }
+}
+
+host_test Test.SuiteProverAdt.suite_proof_kernel_and_collections() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_proof_kernel_and_collections_body() } } } }
 }
 

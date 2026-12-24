@@ -209,7 +209,8 @@ fn Db.LawReq.filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<St
 }
 
 fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
-    let _ea = Db.Store.ensure_def_attrs(db, st); let +cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "");
+    let _ea = Db.Store.ensure_def_attrs(db, st);
+    let +cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
@@ -220,6 +221,100 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
         } else {
             let +names = cands.split("\n");
             Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
+        }
+    }
+}
+
+fn Db.LawReq.list_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else {
+        let +nid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms)
+    }
+}
+
+fn Db.LawReq.arms_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else {
+        let +aid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        let +gid = m.arena.a.get_u64(aid);
+        let +bid = m.arena.b.get_u64(aid);
+        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms))
+            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms)
+            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms)
+    }
+}
+
+fn Db.LawReq.node_has_extern(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 32 && d != 0 {
+            true
+        } else if op == 32 || op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms)
+        } else if op == 10 || op == 21 || op == 23 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms)
+        } else if op == 14 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms)
+        } else if op == 15 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms)
+        } else if op == 30 || op == 31 || op == 40 {
+            Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms)
+        } else if op == 55 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms)
+                || (b != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms))
+                || (c != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms))
+        } else {
+            false
+        }
+    }
+}
+
+fn Db.LawReq.ht_filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +didx = if nm != "" && nm != "OK" { Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "host_test", nm) } else { m.decls.names.len() };
+        let +is_pure = if didx < m.decls.names.len() {
+            let +root = m.decls.roots.get_u64(didx);
+            let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
+            Db.LawReq.node_has_extern(fuel, m, root, syms) == false
+        } else {
+            false
+        };
+        let +next_acc = if is_pure {
+            if acc == "" { nm } else { f"${acc}, ${nm}" }
+        } else {
+            acc
+        };
+        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
+    }
+}
+
+fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
+    let +cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
+    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
+        ""
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, st);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        if im.err != "" {
+            ""
+        } else {
+            let +names = cands.split("\n");
+            Db.LawReq.ht_filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
         }
     }
 }
