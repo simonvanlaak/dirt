@@ -1,3 +1,53 @@
+fn Cli.Cmd.dispatch_bag(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish");
+        1
+    } else if av.get_str(2) == "add" {
+        if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
+            Db.Pkg.db_pkg_add(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.flag_value(av, "--ns"))
+        } else if argc >= 4 {
+            let +d = Cli.Main.cli_default_db();
+            Db.Pkg.db_pkg_add(d, Cli.Main.cli_current_branch(d), av.get_str(3), Core.Args.flag_value(av, "--ns"))
+        } else {
+            let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>]");
+            1
+        }
+    } else if av.get_str(2) == "list" || av.get_str(2) == "ls" {
+        let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
+        Db.Bags.list_installed(d)
+    } else if av.get_str(2) == "rm" || av.get_str(2) == "remove" {
+        if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
+            Db.Bags.remove_bag(av.get_str(3), av.get_str(4), av.get_str(5))
+        } else if argc >= 4 {
+            let +d = Cli.Main.cli_default_db();
+            Db.Bags.remove_bag(d, Cli.Main.cli_current_branch(d), av.get_str(3))
+        } else {
+            let _p = Io.println("usage: dirt bag rm [db] [branch] <@scope/name|Namespace>");
+            1
+        }
+    } else if av.get_str(2) == "upgrade" {
+        if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
+            Db.Bags.upgrade_spec(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
+        } else if argc >= 4 {
+            let +d = Cli.Main.cli_default_db();
+            Db.Bags.upgrade_spec(d, Cli.Main.cli_current_branch(d), av.get_str(3), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
+        } else {
+            let _p = Io.println("usage: dirt bag upgrade [db] [branch] <@dirt/name|url|github.com/u/r|file.bag> [--approve-caps] [--ns <alias>]");
+            1
+        }
+    } else if av.get_str(2) == "check-libs" {
+        let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
+        Db.Pkg.db_bag_check_libs(d)
+    } else if av.get_str(2) == "audit" && argc >= 4 {
+        Cli.Main.cmd_pkg_audit(av.get_str(3))
+    } else if av.get_str(2) == "publish" && argc >= 8 {
+        Db.Bags.publish_with_deps(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7), Core.Args.flag_value(av, "--deps"))
+    } else {
+        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish");
+        1
+    }
+}
+
 fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if cmd == "mutate" {
         if argc < 5 { let _p = Io.println("usage: dirt mutate <db> <branch> <fn_name>"); 1 } else { Db.Query.db_mutate(av.get_str(2), av.get_str(3), av.get_str(4)) }
@@ -253,43 +303,7 @@ fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 need
             Db.Bags.upgrade_spec(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
         }
     } else if cmd == "bag" {
-        if argc < 3 {
-            let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>] | check-libs [db] | audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag>");
-            1
-        } else if av.get_str(2) == "add" {
-            if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
-                Db.Pkg.db_pkg_add(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.flag_value(av, "--ns"))
-            } else if argc >= 4 {
-                let +d = Cli.Main.cli_default_db();
-                Db.Pkg.db_pkg_add(d, Cli.Main.cli_current_branch(d), av.get_str(3), Core.Args.flag_value(av, "--ns"))
-            } else {
-                let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>]");
-                1
-            }
-        } else if av.get_str(2) == "list" || av.get_str(2) == "ls" {
-            let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
-            Db.Bags.list_installed(d)
-        } else if av.get_str(2) == "upgrade" {
-            if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
-                Db.Bags.upgrade_spec(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
-            } else if argc >= 4 {
-                let +d = Cli.Main.cli_default_db();
-                Db.Bags.upgrade_spec(d, Cli.Main.cli_current_branch(d), av.get_str(3), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
-            } else {
-                let _p = Io.println("usage: dirt bag upgrade [db] [branch] <@dirt/name|url|github.com/u/r|file.bag> [--approve-caps] [--ns <alias>]");
-                1
-            }
-        } else if av.get_str(2) == "check-libs" {
-            let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
-            Db.Pkg.db_bag_check_libs(d)
-        } else if av.get_str(2) == "audit" && argc >= 4 {
-            Cli.Main.cmd_pkg_audit(av.get_str(3))
-        } else if av.get_str(2) == "publish" && argc >= 8 {
-            Db.Bags.publish_with_deps(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7), Core.Args.flag_value(av, "--deps"))
-        } else {
-            let _p = Io.println("usage: dirt bag add|check-libs|audit|publish");
-            1
-        }
+        Cli.Cmd.dispatch_bag(av, argc)
     } else if cmd == "pkg" {
         if argc < 4 {
             let _p = Io.println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");

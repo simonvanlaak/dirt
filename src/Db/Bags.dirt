@@ -22,11 +22,12 @@ fn Db.Bags.cache_dir() -> String needs { Fs, Process } {
 }
 
 fn Db.Bags.default_ns(+spec: String) -> String {
-    if spec == "@dirt/ui" {
+    let +base = Db.Bags.spec_base(spec);
+    if base == "@dirt/ui" {
         "Ui"
-    } else if spec == "@dirt/ui-dev" {
+    } else if base == "@dirt/ui-dev" {
         "UiDev"
-    } else if spec == "@dirt/cf" {
+    } else if base == "@dirt/cf" {
         "Cf"
     } else {
         ""
@@ -114,8 +115,34 @@ fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +n
     }
 }
 
+fn Db.Bags.remove_bag(+db: String, +branch: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _t = Db.Pkg.pkg_ensure_table(db);
+    if target == "" {
+        let _e = Io.println("usage: dirt bag rm [db] [branch] <@scope/name|Namespace>");
+        1
+    } else if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +pkg = Core.Sql.exec(db, "SELECT pkg_name FROM packages WHERE pkg_name = ?1 OR namespace = ?1 ORDER BY rowid DESC LIMIT 1", target, "", "");
+        let +ns = Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 OR namespace = ?1 ORDER BY rowid DESC LIMIT 1", target, "", "");
+        if pkg == "" || pkg == "OK" || pkg.starts_with("ERROR") || ns == "" || ns == "OK" || ns.starts_with("ERROR") {
+            let _e = Io.println(f"error: BagNotInstalled (${target})");
+            3
+        } else {
+            let +def_nm = f"${ns}.bundle";
+            let _d1 = Core.Sql.exec(db, "DELETE FROM defs WHERE branch = ?1 AND name = ?2", branch, def_nm, "");
+            let _d2 = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, def_nm, "");
+            let _d3 = Core.Sql.exec(db, "DELETE FROM packages WHERE pkg_name = ?1", pkg, "", "");
+            let _p = Io.println(f"removed_bag: ${pkg} (ns=${ns})");
+            0
+        }
+    }
+}
+
 fn Db.Bags.resolve_dirt_bag_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
     let +slug = Db.Bags.slug_of(spec);
+    let +ref_raw = Db.Bags.spec_ref(spec);
     let +fname = f"dirt_${slug}.bag";
     let +env_r = Core.Proc.run_out("sh", "-c", "printf '%s' \"${DIRT_BAGS_DIR:-}\"", "", "", "");
     let +env_dir = if env_r.starts_with("0\n") { Core.Text.first_out_line(env_r).trim() } else { "" };
@@ -123,13 +150,33 @@ fn Db.Bags.resolve_dirt_bag_mode(+spec: String, refresh: Bool) -> String needs {
     let +local_cand = f"bags/${slug}/${fname}";
     if env_cand != "" && Fs.exists(env_cand) {
         env_cand
-    } else if Fs.exists(local_cand) {
+    } else if ref_raw == "" && Fs.exists(local_cand) {
         local_cand
     } else {
         let +cdir = Db.Bags.cache_dir();
-        let +cpath = f"${cdir}/${fname}";
-        let +url = f"https://raw.githubusercontent.com/simonvanlaak/dirt/main/bags/${slug}/${fname}";
-        Db.Bags.fetch_url_mode(url, cpath, refresh)
+        if ref_raw == "" {
+            let +cpath = f"${cdir}/${fname}";
+            let +url = f"https://raw.githubusercontent.com/simonvanlaak/dirt/main/bags/${slug}/${fname}";
+            Db.Bags.fetch_url_mode(url, cpath, refresh)
+        } else {
+            let +tag1 = if ref_raw.starts_with("v") { ref_raw } else { f"v${ref_raw}" };
+            let +safe1 = tag1.replace("/", "_");
+            let +p1 = Db.Bags.fetch_url_mode(
+                f"https://raw.githubusercontent.com/simonvanlaak/dirt/${tag1}/bags/${slug}/${fname}",
+                f"${cdir}/dirt_${slug}_${safe1}.bag",
+                refresh,
+            );
+            if p1 != "" || tag1 == ref_raw {
+                p1
+            } else {
+                let +safe2 = ref_raw.replace("/", "_");
+                Db.Bags.fetch_url_mode(
+                    f"https://raw.githubusercontent.com/simonvanlaak/dirt/${ref_raw}/bags/${slug}/${fname}",
+                    f"${cdir}/dirt_${slug}_${safe2}.bag",
+                    refresh,
+                )
+            }
+        }
     }
 }
 
@@ -139,16 +186,23 @@ fn Db.Bags.resolve_spec(+spec: String) -> String needs { Fs, Process, Http } {
 
 fn Db.Bags.resolve_spec_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
     let +sh = Core.Hash.content_hash(spec).slice(0, 12);
-    if spec.starts_with("@dirt/") {
+    let +base = Db.Bags.spec_base(spec);
+    let +gref = Db.Bags.spec_ref(spec);
+    if base.starts_with("@dirt/") {
         Db.Bags.resolve_dirt_bag_mode(spec, refresh)
     } else if spec.starts_with("http://") || spec.starts_with("https://") {
         let +cdir = Db.Bags.cache_dir();
         Db.Bags.fetch_url_mode(spec, f"${cdir}/url_${sh}.bag", refresh)
-    } else if spec.starts_with("github.com/") || spec.starts_with("git@") || spec.contains(".git") || Fs.exists(f"${spec}/.git") {
-        let +url = if spec.starts_with("github.com/") { f"https://${spec}.git" } else { spec };
+    } else if base.starts_with("github.com/") || base.starts_with("git@") || base.contains(".git") || Fs.exists(f"${base}/.git") {
+        let +url = if base.starts_with("github.com/") { f"https://${base}.git" } else { base };
         let +gdir = f"/tmp/dirt_add_git_${sh}";
         let _rm = Core.Proc.run_out("rm", "-rf", gdir, "", "", "");
-        let +cl = Core.Proc.run_out("git", "clone", "--depth", "1", url, gdir);
+        let +cl = if gref != "" {
+            let +script = "REF=\"$(printf '%s\n' \"$1\" | sed -n '1p')\"\nURL=\"$(printf '%s\n' \"$1\" | sed -n '2p')\"\nDIR=\"$(printf '%s\n' \"$1\" | sed -n '3p')\"\ngit clone --depth 1 --branch \"$REF\" \"$URL\" \"$DIR\" 2>/dev/null || (rm -rf \"$DIR\" && git clone \"$URL\" \"$DIR\" && git -C \"$DIR\" checkout -q \"$REF\")";
+            Core.Proc.run_out("sh", "-c", script, "_", f"${gref}\n${url}\n${gdir}", "")
+        } else {
+            Core.Proc.run_out("git", "clone", "--depth", "1", url, gdir)
+        };
         if cl.starts_with("0\n") == false {
             ""
         } else {
@@ -160,8 +214,35 @@ fn Db.Bags.resolve_spec_mode(+spec: String, refresh: Bool) -> String needs { Fs,
 }
 
 fn Db.Bags.slug_of(+spec: String) -> String {
-    let +raw = if spec.starts_with("@dirt/") { spec.slice(6, spec.len()) } else { spec };
+    let +base = Db.Bags.spec_base(spec);
+    let +raw = if base.starts_with("@dirt/") { base.slice(6, base.len()) } else { base };
     raw.replace("-", "_")
+}
+
+fn Db.Bags.spec_base(+spec: String) -> String {
+    let +start = if spec.starts_with("@dirt/") {
+        6
+    } else if spec.starts_with("git@") {
+        let +colon = Core.Str.find_sub_loop(spec.len().wrap_add(1), spec, ":", 4);
+        if colon < spec.len() { colon.wrap_add(1) } else { spec.len() }
+    } else {
+        1
+    };
+    if start >= spec.len() {
+        spec
+    } else {
+        let +at = Core.Str.find_sub_loop(spec.len().sat_sub(start).wrap_add(1), spec, "@", start);
+        if at < spec.len() { spec.slice(0, at) } else { spec }
+    }
+}
+
+fn Db.Bags.spec_ref(+spec: String) -> String {
+    let +base = Db.Bags.spec_base(spec);
+    if base.len().wrap_add(1) < spec.len() {
+        spec.slice(base.len().wrap_add(1), spec.len())
+    } else {
+        ""
+    }
 }
 
 fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_caps: Bool, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
