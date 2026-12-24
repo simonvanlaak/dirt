@@ -62,7 +62,7 @@ fn todo_example(x: U64) -> U64 { ?impl_me }
 - ALL effects explicit: declare 'needs { Fs, Process, Sqlite, Io, Dom, ... }' or wrap in 'provide { Real... / BrowserDom / MemDom } { ... }'.
 - NO README.md / prose docs for bags or modules; query contracts via 'dirt guide @pkg' & 'dirt context --contracts-only'. Build web apps via 'dirt build-web <out.html>' (zero JS files).
 
-# DB-First Agent Loop (NEVER use rg/git/file-edits on read-only src/*.dirt mirrors — query and mutate dirt.db via dirt CLI even for read-only questions; worktrees auto-share <git-common-dir>/dirt.db — isolate via DIRT_BRANCH, never init a shadow DB)
+# DB-First Agent Loop (source lives in dirt.db — query and mutate via dirt CLI, never edit .dirt mirrors which are hidden locally and generated ephemerally on push; worktrees auto-share <git-common-dir>/dirt.db — isolate via DIRT_BRANCH, never init a shadow DB)
 1. Inspect & query: dirt status | dirt log | dirt grep <pat> | dirt find [--kind|--needs|--unproved] | dirt cat <def> [--lines 1..50] | dirt context <def> [--contracts-only] | dirt deps|callers <def>
 2. Isolate branch:  export DIRT_BRANCH=<branch>  (create via `dirt branch create <branch>`, leave shared head on main)
 3. Mutate defs:     dirt tee --msg "why" (stdin) | dirt patch <def> - --msg "why" | dirt batch --msg "why"
