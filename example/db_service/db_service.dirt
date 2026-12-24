@@ -24,11 +24,20 @@ law TenantDb.limit_bounded(req: U64) -> {
     TenantDb.clamp_limit(req) >= 1 && TenantDb.clamp_limit(req) <= 1000
 }
 
+fn TenantDb.delete_tenant_accounts(pool: U64, +tenant: String, has_where: Bool) -> String needs { DbPool } {
+    if TenantDb.is_safe_delete(has_where, tenant != "") {
+        DbPool.query(pool, "DELETE FROM accounts WHERE tenant = ?1", tenant, "", "")
+    } else {
+        "REJECTED_UNSAFE_DELETE"
+    }
+}
+
 fn TenantDb.run_service(+db_url: String) -> String needs { DbPool } {
     let +pool = DbPool.open(db_url, 4);
     let +m1 = DbPool.migrate(pool, "001_accounts", "CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, email TEXT NOT NULL)");
     let +m2 = DbPool.migrate(pool, "001_accounts", "CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, email TEXT NOT NULL)");
-    let _tx = DbPool.query(pool, "TX:DELETE FROM accounts WHERE tenant = ?1; INSERT INTO accounts(id, tenant, email) VALUES (1, ?1, ?2);", "acme", "ada@acme.dev", "");
+    let _del = TenantDb.delete_tenant_accounts(pool, "acme", true);
+    let _ins = DbPool.query(pool, "INSERT INTO accounts(id, tenant, email) VALUES (1, ?1, ?2)", "acme", "ada@acme.dev", "");
     let +lim = TenantDb.clamp_limit(50);
     let +email = DbPool.query(pool, f"SELECT email FROM accounts WHERE tenant = ?1 LIMIT ${lim.to_str()}", "acme", "", "");
     let +active = DbPool.active(pool);
