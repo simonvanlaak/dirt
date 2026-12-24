@@ -146,7 +146,11 @@ fn Db.Policy.budget_scan_ns_loop(
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
     let +cfg_raw = "lang_v2:40:8000:1000:8:40";
-    if false {
+    let +manifest = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
+    let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${manifest}");
+    let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$budgets' AND hash = ?1 AND status = 'pass' LIMIT 1", bh, "", "");
+    if cached == "pass" {
+        let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"violations\":[]}") } else { true };
         0
     } else {
         let +cfg = Map::new();
@@ -161,7 +165,6 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
         let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
         let (viols, has_block) = res;
         let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
-        let +bh = Core.Hash.content_hash(cfg_raw.concat("\n").concat(names_raw));
         let _v = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$budgets', ?2, ?3)", branch, bh, status);
         if as_json {
             let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");

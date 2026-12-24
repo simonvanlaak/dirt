@@ -982,3 +982,25 @@ host_test Test.SelfRuntime.selftest_guide_ci_topic() {
     }
 }
 
+host_test Test.SelfRuntime.selftest_first_class_runtime() {
+    let +bad_src = "fn main() -> U64 { __dirt_ld64(0, 0) }";
+    let (im_bad, _sb) = Emit.Build.lower_dirt_ir_with_syms(bad_src);
+    let _c1 = assert(im_bad.err.contains("ForbiddenIntrinsic"), "non-@runtime __dirt_ld64 rejected");
+    let +ok_src = "@runtime(core) fn Rt.Demo.probe(p: U64) -> U64 { __dirt_ld64(p, 0) }\nfn Ir.RtBundle.tier_src(tier: U64) -> String { if tier == 0 { \"\" } else { \"\" } }\nfn main() -> String { Ir.RtBundle.tier_src(1) }";
+    let (im_ok, syms_ok) = Emit.Build.lower_dirt_ir_with_syms(ok_src);
+    let _c2 = assert_eq(im_ok.err, "", "valid @runtime lowers cleanly");
+    let _c3 = assert(syms_ok.struct_fields.get_str("$rt_bundle:core").contains("Rt.Demo.probe"), "bundle collected");
+    let (hex, err) = Ir.Amd64Mod.compile(im_ok, syms_ok);
+    let _c4 = assert_eq(err, "", "bundled binary compiles");
+    let +outp = "/tmp/dirt_rt_bundle_test";
+    let _w = provide { RealFs } { provide { RealProcess } { Emit.Build.write_hex_bin(hex, outp, true) } };
+    let +run = provide { RealProcess } { Process.run_bin_out(outp, "", "", "", "", "") };
+    let _c5 = assert(run.starts_with("0\n"), "bundled binary exits 0");
+    let _c6 = assert(run.contains("@runtime(core) fn Rt.Demo.probe"), "bundled binary returns embedded @runtime source");
+    let _c7 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.rt__str_len"), "rt__str_len", "rt_cname rt__");
+    let _c8 = assert_eq(Ir.RtBundle.rt_cname("Rt.Sys.ext__RealFs__read_file"), "ext__RealFs__read_file", "rt_cname ext__");
+    let _c9 = assert_eq(Ir.RtBundle.rt_cname("Rt.Wasm.dirt_wasm_alloc"), "dirt_wasm_alloc", "rt_cname dirt_wasm_");
+    let _c10 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.memcpy"), "fn_u__Rt__Core__memcpy", "rt_cname helper");
+    assert_eq(Ir.RtBundle.tier_src(99), "", "tier_src unknown returns empty")
+}
+

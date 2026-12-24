@@ -51,31 +51,39 @@ fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
     let _tx = Sqlite.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
-    let _p = Io.println(f"toolchain_pinned: z3='${z3v}' rlimit=500000 target='${tri}' host_fp=${hfp.slice(0, 12)}");
+    let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
     0
 }
 
 fn Db.Ops.db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
-    let +pin_z3 = Sqlite.exec(db, "SELECT z3_version FROM toolchain WHERE id = 1", "", "", "");
+    let +row = Sqlite.exec(db, "SELECT z3_version || char(9) || host_fp FROM toolchain WHERE id = 1", "", "", "");
     let +z3v = Db.Ops.probe_z3_version();
     let +clv = Db.Ops.probe_clang_version();
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    if pin_z3 == "" || pin_z3 == "OK" || pin_z3.starts_with("ERROR") {
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
         let _tx = Sqlite.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
         0
     } else {
-        let +pin_fp = Sqlite.exec(db, "SELECT host_fp FROM toolchain WHERE id = 1", "", "", "");
+        let +parts = row.trim().split("\t");
+        let +pin_z3 = if parts.len() > 0 { parts.get_str(0) } else { "" };
+        let +pin_fp = if parts.len() > 1 { parts.get_str(1) } else { "" };
         let +z3_diff = z3v != "unknown" && pin_z3 != "unknown" && pin_z3 != z3v;
         let +fp_diff = pin_fp != "" && pin_fp != "OK" && pin_fp != hfp;
         if z3_diff || fp_diff {
-            let +msg = f"toolchain_mismatch: pinned(z3='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(z3='${z3v}', fp=${hfp.slice(0, 12)})";
-            if strict {
-                let _e = Io.println(f"error: ToolchainMismatch (${msg})");
-                7
-            } else {
-                let _w = Io.println(f"warn: ${msg} (cache isolated)");
+            if strict == false && pin_z3.starts_with("Z3 version ") && z3v.starts_with("dirt-native-") {
+                let _tx = Sqlite.exec(db, f"TX:INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
+                let _m = Io.println(f"toolchain_migrated: legacy '${pin_z3}' -> '${z3v}' (fp=${hfp.slice(0, 12)})");
                 0
+            } else {
+                let +msg = f"toolchain_mismatch: pinned(prover='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(prover='${z3v}', fp=${hfp.slice(0, 12)})";
+                if strict {
+                    let _e = Io.println(f"error: ToolchainMismatch (${msg}) | hint: run 'dirt toolchain pin'");
+                    7
+                } else {
+                    let _w = Io.println(f"warn: ${msg} (cache isolated)");
+                    0
+                }
             }
         } else {
             0
@@ -88,7 +96,7 @@ fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sq
     if sub == "pin" {
         Db.Ops.db_toolchain_pin(db)
     } else if sub == "status" || sub == "" {
-        let +row = Sqlite.exec(db, "SELECT 'z3=' || z3_version || '  rlimit=' || z3_rlimit || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12) FROM toolchain WHERE id = 1", "", "", "");
+        let +row = Sqlite.exec(db, "SELECT 'prover=' || z3_version || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12) FROM toolchain WHERE id = 1", "", "", "");
         let _p = if row == "OK" || row == "" {
             Io.println("toolchain: (not pinned; run `dirt toolchain pin`)")
         } else {
@@ -424,5 +432,37 @@ fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> St
     let +raw = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '') FROM (SELECT soname, lib_hash FROM native_libs ORDER BY soname)", "", "", "");
     let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
     Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, nd)
+}
+
+fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
+    let +z3v = Db.Ops.probe_z3_version();
+    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    Core.Hash.content_hash(f"dirt-check-v1|prover=${z3v}|fp=${hfp}\n${src}")
+}
+
+fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> Bool needs { Sqlite } {
+    Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check' AND hash = ?1 AND status = 'pass' LIMIT 1", ck_hash, "", "") == "pass"
+}
+
+fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check', ?2, 'pass')", branch, ck_hash, "")
+}
+
+fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
+        if Db.Ops.branch_check_is_cached(db, ck_h) {
+            let _pc = Io.println(f"check_cached: ${label} (pass)");
+            0
+        } else {
+            let +r = Db.Query.db_check(db, branch);
+            let _rc = if r == 0 { Db.Ops.branch_check_record(db, branch, ck_h) } else { "OK" };
+            r
+        }
+    }
 }
 

@@ -30,9 +30,10 @@ fn Db.Inspect.db_fast_precheck(+db: String, +branch: String, +names_csv: String)
     if sl == "" {
         0
     } else {
-        let +cr = Emit.Build.compile_dirt_source(sl);
-        if cr.err != "" {
-            let _w = Io.println(f"check_warn: ${cr.err}");
+        let +err = Emit.Build.typecheck_dirt_source(sl);
+        if err != "" {
+            let +errs = err.split("\n@@ERR@@\n");
+            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false);
             1
         } else {
             0
@@ -405,6 +406,98 @@ fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String
         } else {
             let _e = Io.println("error: IoFailed");
             3
+        }
+    }
+}
+
+fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
+    let +at = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
+    let +p = at.wrap_add(4);
+    if at >= err.len() || p >= err.len() || Lex.is_digit(err.byte_at(p)) == false {
+        f"{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"Error\",\"message\":\"${err.json_escape()}\",\"hint\":\"\"}"
+    } else {
+        let +code = err.slice(0, at);
+        let +le = Lex.digits_end(err.len().wrap_add(1), err, p);
+        let +gline = Core.Str.str_to_u64(err.slice(p, le));
+        let +col = if le < err.len() && err.byte_at(le) == 58 {
+            let +ce = Lex.digits_end(err.len().wrap_add(1), err, le.wrap_add(1));
+            Core.Str.str_to_u64(err.slice(le.wrap_add(1), ce))
+        } else {
+            0
+        };
+        let +rows = Core.Text.defs_line_counts(db, branch).split("\n");
+        let +loc = Core.Text.locate_line_loop(rows.len().wrap_add(1), rows, 0, 1, gline);
+        let +colon = if loc != "" { Core.Str.find_sub_loop(loc.len().wrap_add(1), loc, ":", 0) } else { 0 };
+        let +dname = if loc != "" && colon < loc.len() { loc.slice(0, colon) } else { "" };
+        let +lno = if loc != "" && colon < loc.len() { Core.Str.str_to_u64(loc.slice(colon.wrap_add(1), loc.len())) } else { gline };
+        let +hp = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " | hint: ", 0);
+        let +hint = if hp < err.len() { err.slice(hp.wrap_add(9), err.len()) } else { "" };
+        let +bend = if hp < err.len() { hp } else { err.len() };
+        let +mp = Core.Str.find_sub_loop(bend.wrap_add(1), err, "): ", 0);
+        let +msg = if mp < bend { err.slice(mp.wrap_add(3), bend) } else { err.slice(0, bend) };
+        f"{\"def\":\"${dname.json_escape()}\",\"line\":${lno},\"col\":${col},\"code\":\"${code.json_escape()}\",\"message\":\"${msg.json_escape()}\",\"hint\":\"${hint.json_escape()}\"}"
+    }
+}
+
+fn Db.Inspect.fmt_errs_json_loop(rem: U64, +db: String, +branch: String, +errs: Array<String>, i: U64, +buf: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || i >= errs.len() {
+        buf.finish()
+    } else {
+        let +item = Db.Inspect.fmt_diag_json(db, branch, errs.get_str(i));
+        let +nb = if i == 0 { buf.push(item) } else { buf.push(",").push(item) };
+        Db.Inspect.fmt_errs_json_loop(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), nb)
+    }
+}
+
+fn Db.Inspect.print_errs_loop(rem: U64, +db: String, +branch: String, +errs: Array<String>, i: U64, +prefix: String, explain: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || i >= errs.len() {
+        i
+    } else {
+        let +e = errs.get_str(i);
+        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { e };
+        let _p = Io.println(prefix.concat(txt));
+        Db.Inspect.print_errs_loop(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain)
+    }
+}
+
+fn Db.Inspect.print_cached_laws_loop(rem: U64, +laws: Array<String>, i: U64) -> U64 needs { Io } {
+    if rem == 0 || i >= laws.len() {
+        0
+    } else {
+        let +ln = laws.get_str(i).trim();
+        let _p = if ln != "" { Io.println(f"law_cached: ${ln},cached,proved(native)") } else { true };
+        Db.Inspect.print_cached_laws_loop(rem.sat_sub(1), laws, i.wrap_add(1))
+    }
+}
+
+fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +tx = "TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; INSERT INTO check_snap(branch, name, kind, hash, iface_hash) SELECT d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '') FROM defs d LEFT JOIN def_iface i ON i.branch = d.branch AND i.name = d.name WHERE d.branch = ?1;";
+    Sqlite.exec(db, tx, branch, "", "")
+}
+
+fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
+    let _t1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _t2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +has_br = Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
+    let +has_m = if has_br == "0" && branch != "main" { Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
+    let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
+    if snap_br == "" {
+        ""
+    } else {
+        let +del_c = Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
+        let +decl_c = Sqlite.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+        let +if_c = Sqlite.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND (s.name IS NULL OR i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
+        if del_c != "0" || decl_c != "0" || if_c != "0" {
+            ""
+        } else {
+            let +changed = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+            if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
+                ""
+            } else {
+                let +sql = "WITH RECURSIVE ch(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0), rev_laws(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN rev_laws r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN ch c ON d.dep_name = c.name WHERE d.branch = ?1 UNION SELECT r.name FROM rev_laws r JOIN defs x ON x.branch = ?1 AND x.name = r.name WHERE x.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
+                let +res = Sqlite.exec(db, sql, branch, f",${changed},", "");
+                if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+            }
         }
     }
 }

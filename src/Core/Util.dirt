@@ -152,14 +152,19 @@ fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Pro
             let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
             f"proposed: p${pid} (${br} -> main)"
         }
+    } else if tname == "dirt_batch" {
+        let +script = Cli.Main.dirt_unescape(Core.Str.extract_json_str(line, "script"));
+        let +msg = Core.Str.extract_json_str(line, "msg");
+        let +dry = Core.Str.extract_json_str(line, "dry_run") == "true";
+        Db.Store.db_batch_core(db, br, script, msg, dry, true)
     } else if tname == "dirt_check" {
         let +src = Db.Store.db_load_branch_src(db, br);
         if src.starts_with("ERROR") {
             "error: DbReadFailed"
         } else {
-            let +cr = Emit.Build.compile_dirt_source(src);
+            let +cr = Emit.Build.check_dirt_source(src);
             if cr.err != "" {
-                "error: ".concat(cr.err)
+                "error: ".concat(cr.err.replace("\n@@ERR@@\n", "\nerror: "))
             } else {
                 let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db.concat(".mcpchk"), db, br);
                 if vrc == 0 { "check: ok" } else { "error: LawFalsified" }

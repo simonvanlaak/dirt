@@ -356,28 +356,10 @@ fn Db.Store.db_batch(+db: String, +branch: String, +msg: String, dry: Bool, run_
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +raw = "\n".concat(Core.Util.read_stdin_all());
-        let +secs = raw.split("\n@@");
-        let +tmp = f"_batch_${branch}";
-        let +cp = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2;", tmp, branch, "");
-        let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
-        let +ok = res.starts_with("ok\n");
-        let +changed = if ok && run_check {
-            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(t.name, ','), '') FROM defs t LEFT JOIN defs o ON o.branch = ?2 AND o.name = t.name WHERE t.branch = ?1 AND t.hash != COALESCE(o.hash, '')", tmp, branch, "")
-        } else {
-            ""
-        };
-        let _sw = if ok && dry == false { Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
-        let _pc = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
-            Db.Inspect.db_fast_precheck(db, if dry { tmp } else { branch }, f",${changed},")
-        } else {
-            0
-        };
-        let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1;", tmp, "", "");
-        let _p = Io.println(if ok { if dry { f"batch: dry-run ok, nothing written\n${res.slice(3, res.len())}" } else { f"batch: applied\n${res.slice(3, res.len())}" } } else { f"${res}\nbatch: nothing applied" });
-        if ok { 0 } else { 5 }
+        Db.Store.db_batch_src(db, branch, Core.Util.read_stdin_all(), msg, dry, run_check)
     }
 }
+
 
 fn Db.Store.extract_contract_sig(+src: String) -> String {
     let +ts = Lex.lex_source_unexpanded(src);
@@ -506,5 +488,51 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
             }
         }
     }
+}
+
+fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: String, dry: Bool, run_check: Bool) -> String needs { Sqlite } {
+    if branch == "main" {
+        "error: ProtectedBranch"
+    } else {
+        let +raw = "\n".concat(raw_in);
+        let +secs = raw.split("\n@@");
+        let +tmp = f"_batch_${branch}";
+        let _ti = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+        let +cp = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = ?2;", tmp, branch, "");
+        let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
+        let +ok = res.starts_with("ok\n");
+        let +changed = if ok && run_check {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(t.name, ','), '') FROM defs t LEFT JOIN defs o ON o.branch = ?2 AND o.name = t.name WHERE t.branch = ?1 AND t.hash != COALESCE(o.hash, '')", tmp, branch, "")
+        } else {
+            ""
+        };
+        let _sw = if ok && dry == false { Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
+        let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+            let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
+            if sl != "" { Emit.Build.typecheck_dirt_source(sl) } else { "" }
+        } else {
+            ""
+        };
+        let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1;", tmp, "", "");
+        let +pc_fmt = pc_err.replace("\n@@ERR@@\n", "\ncheck_warn: ");
+        let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
+        if ok {
+            if dry { f"${warn_s}batch: dry-run ok, nothing written\n${res.slice(3, res.len())}" } else { f"${warn_s}batch: applied\n${res.slice(3, res.len())}" }
+        } else {
+            f"${res}\nbatch: nothing applied"
+        }
+    }
+}
+
+fn Db.Store.db_batch_src(+db: String, +branch: String, +raw_in: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    let +out = Db.Store.db_batch_core(db, branch, raw_in, msg, dry, run_check);
+    let _p = Io.println(out);
+    if out.contains("ProtectedBranch") { 7 } else if out.contains("batch: nothing applied") { 5 } else { 0 }
+}
+
+fn Db.Store.db_batch_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Sqlite, Io } {
+    let +farg = if argc >= 5 && av.get_str(4) != "-" && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "" };
+    let +raw_in = if farg != "" { Fs.read_file(farg) } else { Core.Util.read_stdin_all() };
+    Db.Store.db_batch_src(av.get_str(2), av.get_str(3), raw_in, Cli.Main.cli_flag_value(av, "--msg"), Cli.Main.cli_has_flag(av, "--dry-run"), Cli.Main.cli_has_flag(av, "--no-check") == false)
 }
 

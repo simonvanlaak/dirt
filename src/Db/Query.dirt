@@ -55,26 +55,7 @@ fn Db.Query.db_callers(+db: String, +branch: String, +name: String) -> U64 needs
 }
 
 fn Db.Query.db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
-        let +cr = Emit.Build.compile_dirt_source(if selfhost { Cli.Main.blank_host_tests(src) } else { src });
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
-            5
-        } else {
-            let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-            if vrc != 0 {
-                vrc
-            } else {
-                let _p = Io.println("check: ok");
-                0
-            }
-        }
-    }
+    Db.Query.db_check_opts(db, branch, false)
 }
 
 fn Db.Query.db_cat_why(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
@@ -166,7 +147,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
         let +sel = if fp_changed {
             Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
         } else {
-            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash)) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "")
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.name)))", branch, "", "")
         };
         if sel == "" || sel == "OK" {
             let _uf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
@@ -174,11 +155,25 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
             0
         } else {
             let +nsel = sel.split(",").len();
-            let _p = Io.println(f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change");
-            let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash(full.concat(sel)));
-            let _rm0 = Fs.remove_file(covout);
+            let +ht_total_u = Core.Str.str_to_u64(ht_total);
             let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
-            let +rc = if selfhost { Core.Runner.run_test_selfhost(full, f"${covout}|${sel}") } else { Core.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
+            let +sl = if selfhost == false && nsel < ht_total_u { Core.Runner.test_slice_src(db, branch, sel) } else { "" };
+            let +sl_ok = sl != "";
+            let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change" });
+            let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash((if sl_ok { sl } else { full }).concat(sel)));
+            let _rm0 = Fs.remove_file(covout);
+            let +rc0 = if selfhost {
+                Core.Runner.run_test_selfhost(full, f"${covout}|${sel}")
+            } else if sl_ok {
+                Core.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", f"${covout}|${sel}")
+            } else {
+                Core.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", f"${covout}|${sel}")
+            };
+            let +rc = if sl_ok && (rc0 == 4 || rc0 == 5) {
+                Core.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", f"${covout}|${sel}")
+            } else {
+                rc0
+            };
             let +cov = Fs.read_file(covout);
             let _rm1 = Fs.remove_file(covout);
             let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, rc == 0) } else { 0 };
@@ -612,9 +607,9 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
         if tab < ln.len() {
             let +test = ln.slice(0, tab);
             let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-            let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
+            let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
             let _rs = if update_shared {
-                Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv)
+                Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv)
             } else { "OK" };
             1
         } else {
@@ -622,9 +617,9 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
             if test == "" {
                 0
             } else {
-                let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND d.name IN (SELECT name FROM need);", test, branch, "");
+                let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "");
                 let _rs = if update_shared {
-                    Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND d.name IN (SELECT name FROM need);", test, branch, "")
+                    Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "")
                 } else { "OK" };
                 1
             }
@@ -638,6 +633,88 @@ fn Db.Query.record_cov_loop_ex(rem: U64, +db: String, +branch: String, +lines: A
     } else {
         let +add = Db.Query.record_cov_entry(db, branch, lines.get_str(idx), update_shared);
         Db.Query.record_cov_loop_ex(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared)
+    }
+}
+
+fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: Bool, +cr: CompileRes) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +vrc = if as_json {
+        Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db, db, branch)
+    } else {
+        Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch)
+    };
+    if vrc != 0 {
+        let _j = if as_json { Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"one or more laws failed verification\",\"hint\":\"\"}]}") } else { true };
+        vrc
+    } else {
+        let _v = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check_m', ?2, 'pass')", branch, ch, "");
+        let _sn = Db.Inspect.db_save_check_snap(db, branch);
+        let _p = if as_json {
+            Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}")
+        } else {
+            Io.println("check: ok")
+        };
+        0
+    }
+}
+
+fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    let +sh_s = if selfhost { "1" } else { "0" };
+    let +z3_ver = Db.Ops.probe_z3_version();
+    let +manifest = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '') FROM (SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
+    if manifest.starts_with("ERROR") {
+        let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
+        3
+    } else {
+        let +ch = Core.Hash.content_hash(f"dirt-check-v1|sh=${sh_s}|z3=${z3_ver}\n${manifest}");
+        let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check_m' AND hash = ?1 AND status = 'pass' LIMIT 1", ch, "", "");
+        if cached == "pass" {
+            if as_json {
+                let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
+                0
+            } else {
+                let +laws_raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' ORDER BY ord, name", branch, "", "");
+                let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
+                    let +la = laws_raw.split("\n");
+                    Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
+                } else {
+                    0
+                };
+                let _p = Io.println("check: ok");
+                0
+            }
+        } else {
+            let +sl = Db.Inspect.db_check_incr_slice(db, branch);
+            let +cr_inc = if sl != "" {
+                Emit.Build.check_dirt_source(if selfhost { Cli.Main.blank_host_tests(sl) } else { sl })
+            } else {
+                CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "fallback" }
+            };
+            if sl != "" && cr_inc.err == "" {
+                Db.Query.db_check_finish(db, branch, ch, as_json, cr_inc)
+            } else {
+                let +src = Db.Store.db_load_branch_src(db, branch);
+                if src.starts_with("ERROR") {
+                    let _e = Io.println("error: DbReadFailed");
+                    3
+                } else {
+                    let +cr = Emit.Build.check_dirt_source(if selfhost { Cli.Main.blank_host_tests(src) } else { src });
+                    if cr.err != "" {
+                        let +errs = cr.err.split("\n@@ERR@@\n");
+                        if as_json {
+                            let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
+                            let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
+                            5
+                        } else {
+                            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
+                            5
+                        }
+                    } else {
+                        Db.Query.db_check_finish(db, branch, ch, as_json, cr)
+                    }
+                }
+            }
+        }
     }
 }
 
