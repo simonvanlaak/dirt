@@ -31,7 +31,7 @@ dirt skill --install    # Install global SKILL.md (~/.agents/skills/dirt/SKILL.m
 npx skills add simonvanlaak/dirt
 ```
 
-*(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Core prerequisites: `libsqlite3` (for `dirt.db`), `clang` (optional for `dirt build --direct` / `dirt build-wasm --direct`), and `z3` (fallback for complex laws not discharged by the built-in fast prover). Optional feature dependencies: `git` (GitHub mirror push & git-repo bags), `libssl`/`libcrypto` (HTTPS & RS256 Crypto), `libpq` (Postgres), `libz` (Archive).)*
+*(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Zero external SMT solver — formal verification runs 100% natively in Dirt. Core prerequisites: `libsqlite3` (for `dirt.db`) and `clang` (optional for `dirt build --direct` / `dirt build-wasm --direct`). Optional feature dependencies: `git` (GitHub mirror push & git-repo bags), `libssl`/`libcrypto` (HTTPS & RS256 Crypto), `libpq` (Postgres), `libz` (Archive).)*
 
 ### Run the Verified Examples
 
@@ -67,7 +67,7 @@ dirt version log                       # Inspect replayable SemVer history (manu
 
 ## Capabilities
 
-- **Formal Verification & Types:** Z3 SMT auto-proving (`rlimit=500000`) with built-in fast-path solver, concrete counterexamples, refinement types (`type Port = U64 where self >= 1`), exhaustive enum/option/result matching, structural & `sat_sub` termination checking, Z3 array-length reasoning, and `WeakLaw` mutation gating.
+- **Formal Verification & Types (100% Native, Zero Z3):** Built-in self-hosted QF_LIA + Boolean prover, polynomial ring & inductive manual `proof` kernel, native counterexample finder, refinement types (`type Port = U64 where self >= 1`), exhaustive enum/option/result matching, structural & `sat_sub` termination checking, array-length reasoning, and `WeakLaw` mutation gating.
 - **Explicit Capabilities (`needs` / `provide`):** Static effect tracking with swappable real & deterministic in-memory test layers (`Fs`/`ScopedFs`/`MemFs`, `Http`/`RealHttp`/`MemHttp`, `DbPool`/`RealDbPool`, `Queue`/`RealQueue`/`MemQueue`, `Ops`/`RealOps`/`MemOps`, `Async`/`RealAsync`/`MemAsync`, `Arena`/`RealArena`, `Archive`/`RealArchive`, `Crypto`/`RealCrypto`, `Process`, `Clock`, `Env`, `Tasks`).
 - **Backend & Web Ready:**
   - HTTP/HTTPS server & streaming client (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`, custom headers, chunked decoding, RFC 6455 WebSockets, zero-RAM `Http.request_stream`).
