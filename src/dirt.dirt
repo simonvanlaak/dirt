@@ -786,27 +786,11 @@ fn map_val_ty(+bty: String) -> String {
 }
 
 fn tup_first(+bty: String) -> String {
-    if bty.starts_with("Tuple<") && bty.len() > 7 {
-        let +inner = bty.slice(6, bty.len().sat_sub(1));
-        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        inner.slice(0, ci)
-    } else {
-        "U64"
-    }
+    tup_elem_at(bty, 0)
 }
 
 fn tup_second(+bty: String) -> String {
-    if bty.starts_with("Tuple<") && bty.len() > 7 {
-        let +inner = bty.slice(6, bty.len().sat_sub(1));
-        let +ci = find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        if ci < inner.len() {
-            inner.slice(ci.wrap_add(1), inner.len())
-        } else {
-            "U64"
-        }
-    } else {
-        "U64"
-    }
+    tup_elem_at(bty, 1)
 }
 
 fn is_boxed_elem_ty(+ety: String) -> Bool {
@@ -836,7 +820,7 @@ fn arr_inner(+bty: String) -> String {
 fn c_type_of(+bty: String) -> String {
     if bty == "Bool" {
         "bool"
-    } else if bty == "Unit" {
+    } else if bty == "Unit" || bty == "()" {
         "uint8_t"
     } else if bty == "U8" {
         "uint8_t"
@@ -867,9 +851,20 @@ fn c_type_of(+bty: String) -> String {
     } else if bty.starts_with("Result<") {
         f"Res__${mangle_type_name(res_ok_ty(bty))}__${mangle_type_name(res_err_ty(bty))}"
     } else if bty.starts_with("Tuple<") {
-        f"Tuple__${mangle_type_name(tup_first(bty))}__${mangle_type_name(tup_second(bty))}"
+        let +n = tup_arity(bty);
+        let +m0 = mangle_type_name(tup_elem_at(bty, 0));
+        let +m1 = mangle_type_name(tup_elem_at(bty, 1));
+        if n == 4 {
+            f"Tuple__${m0}__${m1}__${mangle_type_name(tup_elem_at(bty, 2))}__${mangle_type_name(tup_elem_at(bty, 3))}"
+        } else if n == 3 {
+            f"Tuple__${m0}__${m1}__${mangle_type_name(tup_elem_at(bty, 2))}"
+        } else {
+            f"Tuple__${m0}__${m1}"
+        }
     } else if bty.contains("<") {
         mangle_type_name(bty)
+    } else if bty.contains("|") {
+        "ErrU__".concat(mangle_type_name(bty))
     } else {
         bty
     }
@@ -883,6 +878,8 @@ fn collect_angles(rem: U64, +ts: TokStream, pos: U64, depth: U64, +acc: String) 
         let +txt = ts.texts.get_str(pos);
         if k == 0 {
             ExprRes { pos: pos, stmts: "", expr: acc, ty: "", counter: 0, err: "" }
+        } else if k == 4 && ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
+            collect_angles(rem.sat_sub(1), ts, pos.wrap_add(2), depth, acc.concat("Unit"))
         } else if k == 8 {
             collect_angles(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1), acc.concat("<"))
         } else if k == 9 {
@@ -916,12 +913,34 @@ fn parse_type_ref_go(rem: U64, +ts: TokStream, pos: U64) -> TypeRes {
     if rem == 0 {
         TypeRes { pos: pos, bty: "U64", cty: "uint64_t" }
     } else if ts.kinds.get_u64(pos) == 4 {
-        let +t1 = parse_type_ref_go(rem.sat_sub(1), ts, pos.wrap_add(1));
-        let +p_c = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
-        let +t2 = parse_type_ref_go(rem.sat_sub(1), ts, p_c);
-        let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
-        let +full = f"Tuple<${t1.bty},${t2.bty}>";
-        TypeRes { pos: p_end, bty: full, cty: c_type_of(full) }
+        if ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
+            TypeRes { pos: pos.wrap_add(2), bty: "Unit", cty: "uint8_t" }
+        } else {
+            let +t1 = parse_type_ref_go(rem.sat_sub(1), ts, pos.wrap_add(1));
+            if ts.kinds.get_u64(t1.pos) == 5 {
+                TypeRes { pos: t1.pos.wrap_add(1), bty: t1.bty, cty: t1.cty }
+            } else {
+                let +p2 = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
+                let +t2 = parse_type_ref_go(rem.sat_sub(1), ts, p2);
+                if ts.kinds.get_u64(t2.pos) == 10 {
+                    let +t3 = parse_type_ref_go(rem.sat_sub(1), ts, t2.pos.wrap_add(1));
+                    if ts.kinds.get_u64(t3.pos) == 10 {
+                        let +t4 = parse_type_ref_go(rem.sat_sub(1), ts, t3.pos.wrap_add(1));
+                        let +p_end = if ts.kinds.get_u64(t4.pos) == 5 { t4.pos.wrap_add(1) } else { t4.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: c_type_of(full) }
+                    } else {
+                        let +p_end = if ts.kinds.get_u64(t3.pos) == 5 { t3.pos.wrap_add(1) } else { t3.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: c_type_of(full) }
+                    }
+                } else {
+                    let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
+                    let +full = f"Tuple<${t1.bty},${t2.bty}>";
+                    TypeRes { pos: p_end, bty: full, cty: c_type_of(full) }
+                }
+            }
+        }
     } else {
         let +name = ts.texts.get_str(pos);
         let +next = pos.wrap_add(1);
@@ -933,6 +952,8 @@ fn parse_type_ref_go(rem: U64, +ts: TokStream, pos: U64) -> TypeRes {
                 bty: full,
                 cty: c_type_of(full),
             }
+        } else if ts.kinds.get_u64(next) == 27 {
+            parse_type_union_tail(16, ts, next, name)
         } else {
             TypeRes {
                 pos: next,
@@ -1162,7 +1183,19 @@ fn subst_type_name(rem: U64, +bty: String, +tmap: Map<String, String>) -> String
     } else if bty.starts_with("Result<") {
         f"Result<${subst_type_name(rem.sat_sub(1), res_ok_ty(bty), tmap)},${subst_type_name(rem.sat_sub(1), res_err_ty(bty), tmap)}>"
     } else if bty.starts_with("Tuple<") {
-        f"Tuple<${subst_type_name(rem.sat_sub(1), tup_first(bty), tmap)},${subst_type_name(rem.sat_sub(1), tup_second(bty), tmap)}>"
+        let +n = tup_arity(bty);
+        let +s0 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 0), tmap);
+        let +s1 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 1), tmap);
+        if n == 4 {
+            let +s2 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 2), tmap);
+            let +s3 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 3), tmap);
+            f"Tuple<${s0},${s1},${s2},${s3}>"
+        } else if n == 3 {
+            let +s2 = subst_type_name(rem.sat_sub(1), tup_elem_at(bty, 2), tmap);
+            f"Tuple<${s0},${s1},${s2}>"
+        } else {
+            f"Tuple<${s0},${s1}>"
+        }
     } else {
         bty
     }
@@ -1277,10 +1310,8 @@ fn collect_generic_typedefs_loop(
             } else {
                 let +nseen = seen.insert(tr.cty, 1);
                 if txt == "Tuple" {
-                    let +t0 = tup_first(tr.bty);
-                    let +t1 = tup_second(tr.bty);
-                    let +td = f"typedef struct { ${c_type_of(t0)} _0; ${c_type_of(t1)} _1; } ${tr.cty};\n";
-                    if is_builtin_c_type(t0) && is_builtin_c_type(t1) {
+                    let +td = emit_tuple_typedef(tr.bty);
+                    if tup_all_builtin(tr.bty) {
                         collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
                     } else {
                         collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
@@ -1300,11 +1331,15 @@ fn collect_generic_typedefs_loop(
                 } else {
                     let +ok_t = res_ok_ty(tr.bty);
                     let +err_t = res_err_ty(tr.bty);
-                    let +td = f"typedef struct { bool is_ok; union { ${c_type_of(ok_t)} ok; ${c_type_of(err_t)} err; } data; } ${tr.cty};\n";
+                    let +eu_cty = c_type_of(err_t);
+                    let +need_eu = err_t.contains("|") && nseen.contains(eu_cty) == false;
+                    let +eu_td = if need_eu { emit_err_union_typedef(err_t) } else { "" };
+                    let +nseen2 = if need_eu { nseen.insert(eu_cty, 1) } else { nseen };
+                    let +td = f"${eu_td}typedef struct { bool is_ok; union { ${c_type_of(ok_t)} ok; ${eu_cty} err; } data; } ${tr.cty};\n";
                     if is_builtin_c_type(ok_t) && is_builtin_c_type(err_t) {
-                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen2, pre.concat(td), post, sf)
                     } else {
-                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
+                        collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen2, pre, post.concat(td), sf)
                     }
                 }
             }
@@ -1330,16 +1365,23 @@ fn collect_generic_typedefs_loop(
             }
         } else if ts.kinds.get_u64(pos) == 4 && (pos > 0 && (ts.kinds.get_u64(pos.sat_sub(1)) == 11 || ts.kinds.get_u64(pos.sat_sub(1)) == 15)) {
             let +tr = parse_type_ref(ts, pos);
-            if tr.bty.starts_with("Tuple<") && seen.contains(tr.cty) == false && is_upper(tup_first(tr.bty).byte_at(0)) && is_upper(tup_second(tr.bty).byte_at(0)) {
+            if tr.bty.starts_with("Tuple<") && seen.contains(tr.cty) == false && tup_all_upper(tr.bty) {
                 let +nseen = seen.insert(tr.cty, 1);
-                let +t0 = tup_first(tr.bty);
-                let +t1 = tup_second(tr.bty);
-                let +td = f"typedef struct { ${c_type_of(t0)} _0; ${c_type_of(t1)} _1; } ${tr.cty};\n";
-                if is_builtin_c_type(t0) && is_builtin_c_type(t1) {
+                let +td = emit_tuple_typedef(tr.bty);
+                if tup_all_builtin(tr.bty) {
                     collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
                 } else {
                     collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
                 }
+            } else {
+                collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
+            }
+        } else if k1 == 27 && pos > 0 && (ts.kinds.get_u64(pos.sat_sub(1)) == 11 || ts.kinds.get_u64(pos.sat_sub(1)) == 15) {
+            let +tr = parse_type_ref(ts, pos);
+            if tr.bty.contains("|") && seen.contains(tr.cty) == false {
+                let +nseen = seen.insert(tr.cty, 1);
+                let +td = emit_err_union_typedef(tr.bty);
+                collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
             } else {
                 collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
             }
@@ -3849,8 +3891,8 @@ fn compile_dirt_source(+src0: String) -> CompileRes {
             if mrec_err != "" {
                 CompileRes { c_code: "", wasm_code: "", law_names: empty_strs(), law_smts: empty_strs(), law_labels: empty_strs(), err: mrec_err }
             } else {
-            let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\n";
-            let +seen0 = empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1);
+            let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\n";
+            let +seen0 = empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1);
             let +gt = collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
             if gt.err != "" {
                 CompileRes { c_code: "", wasm_code: "", law_names: empty_strs(), law_smts: empty_strs(), law_labels: empty_strs(), err: gt.err }
@@ -9643,19 +9685,25 @@ fn emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes:
             if ts.kinds.get_u64(pos.wrap_add(1)) == 4 {
                 let +n0 = ts.texts.get_str(pos.wrap_add(2));
                 let +n1 = ts.texts.get_str(pos.wrap_add(4));
-                let +vr = emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(7), syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+                let +has2 = ts.kinds.get_u64(pos.wrap_add(5)) == 10;
+                let +n2 = if has2 { ts.texts.get_str(pos.wrap_add(6)) } else { "" };
+                let +has3 = has2 && ts.kinds.get_u64(pos.wrap_add(7)) == 10;
+                let +n3 = if has3 { ts.texts.get_str(pos.wrap_add(8)) } else { "" };
+                let +p_rhs = if has3 { pos.wrap_add(11) } else if has2 { pos.wrap_add(9) } else { pos.wrap_add(7) };
+                let +vr = emit_expr(fuel.sat_sub(1), 1, ts, p_rhs, syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
                 if vr.err != "" {
                     vr
                 } else {
                     let +tv = "_td".concat(vr.counter.to_str());
-                    let +t0 = tup_first(vr.ty);
-                    let +t1 = tup_second(vr.ty);
+                    let +t0 = tup_elem_at(vr.ty, 0);
+                    let +t1 = tup_elem_at(vr.ty, 1);
                     let +p_body = if ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
-                    let +st0 = vr.stmts
-                        .concat("  __auto_type ").concat(tv).concat(" = ").concat(vr.expr).concat(";\n")
-                        .concat("  __auto_type ").concat(n0).concat(" = ").concat(tv).concat("._0;\n")
-                        .concat("  __auto_type ").concat(n1).concat(" = ").concat(tv).concat("._1;\n");
-                    let +nvt = vtypes.insert(n0, t0).insert("$reuse:".concat(n0), "1").insert(n1, t1).insert("$reuse:".concat(n1), "1");
+                    let +s2 = if has2 { f"  __auto_type ${n2} = ${tv}._2;\n" } else { "" };
+                    let +s3 = if has3 { f"  __auto_type ${n3} = ${tv}._3;\n" } else { "" };
+                    let +st0 = f"${vr.stmts}  __auto_type ${tv} = ${vr.expr};\n  __auto_type ${n0} = ${tv}._0;\n  __auto_type ${n1} = ${tv}._1;\n${s2}${s3}";
+                    let +nvt0 = vtypes.insert(n0, t0).insert("$reuse:".concat(n0), "1").insert(n1, t1).insert("$reuse:".concat(n1), "1");
+                    let +nvt1 = if has2 { nvt0.insert(n2, tup_elem_at(vr.ty, 2)).insert("$reuse:".concat(n2), "1") } else { nvt0 };
+                    let +nvt = if has3 { nvt1.insert(n3, tup_elem_at(vr.ty, 3)).insert("$reuse:".concat(n3), "1") } else { nvt1 };
                     let +br = emit_expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.counter.wrap_add(1), "", "", "", "");
                     ExprRes { pos: br.pos, stmts: st0.concat(br.stmts), expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
                 }
@@ -9954,8 +10002,32 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                             let +call = f"(*(${c_type_of(inner)}*)(${lhs_expr}))";
                             emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, inner, st, "")
                         }
+                    } else if lhs_ty.starts_with("Option<") && (mname == "is_some" || mname == "is_none" || mname == "unwrap_or") {
+                        if mname == "is_some" {
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((${lhs_expr}).is_some)", "Bool", st, "")
+                        } else if mname == "is_none" {
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"(!((${lhs_expr}).is_some))", "Bool", st, "")
+                        } else {
+                            let +inner = opt_inner(lhs_ty);
+                            let +ov = "_uo".concat(ar.counter.to_str());
+                            let +rv = "_uov".concat(ar.counter.to_str());
+                            let +st2 = f"${st}  __auto_type ${ov} = ${lhs_expr};\n  ${c_type_of(inner)} ${rv} = {0};\n  if (${ov}.is_some) { ${rv} = ${ov}.val; } else { ${rv} = ${a0}; }\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, inner, st2, "")
+                        }
+                    } else if lhs_ty.starts_with("Result<") && (mname == "is_ok" || mname == "is_err" || mname == "unwrap_or") {
+                        if mname == "is_ok" {
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"((${lhs_expr}).is_ok)", "Bool", st, "")
+                        } else if mname == "is_err" {
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, f"(!((${lhs_expr}).is_ok))", "Bool", st, "")
+                        } else {
+                            let +ok_t = res_ok_ty(lhs_ty);
+                            let +ov = "_uo".concat(ar.counter.to_str());
+                            let +rv = "_uov".concat(ar.counter.to_str());
+                            let +st2 = f"${st}  __auto_type ${ov} = ${lhs_expr};\n  ${c_type_of(ok_t)} ${rv} = {0};\n  if (${ov}.is_ok) { ${rv} = ${ov}.data.ok; } else { ${rv} = ${a0}; }\n";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(1), rv, ok_t, st2, "")
+                        }
                     } else if mname == "trace" {
-                        if syms.struct_fields.contains("$err_root:".concat(lhs_ty)) == false {
+                        if syms.struct_fields.contains("$err_root:".concat(lhs_ty)) == false && lhs_ty.contains("|") == false {
                             ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"trace() requires an error value, got '${lhs_ty}'", "") }
                         } else {
                             let +call = f"dirt_trace_format((${lhs_expr})._trace_node)";
@@ -10160,10 +10232,15 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", method_hallucination_hint(mname, lhs_ty)) }
                     }
                 }
-            } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1") {
-                let +fty = if mname == "0" { tup_first(lhs_ty) } else { tup_second(lhs_ty) };
-                let +fexpr = f"(${lhs_expr})._${mname}";
-                emit_expr(fuel.sat_sub(1), 11, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "")
+            } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1" || mname == "2" || mname == "3") {
+                let +tidx = str_to_u64(mname);
+                if tidx >= tup_arity(lhs_ty) {
+                    ExprRes { pos: p_after_m, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos.wrap_add(1), f"tuple index '.${mname}' out of bounds for '${lhs_ty}'", "") }
+                } else {
+                    let +fty = tup_elem_at(lhs_ty, tidx);
+                    let +fexpr = f"(${lhs_expr})._${mname}";
+                    emit_expr(fuel.sat_sub(1), 11, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "")
+                }
             } else {
                 let +key = f"${lhs_ty}.${mname}";
                 let +fty = syms.struct_fields.get_str(key);
@@ -10172,21 +10249,42 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
             }
         } else if ts.kinds.get_u64(pos) == 28 {
             let +cur_ret = vtypes.get_str("$cur_ret");
-            if lhs_ty.starts_with("Result<") == false {
-                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' requires Result<T, E>, got '${lhs_ty}'", "") }
+            if lhs_ty.starts_with("Option<") {
+                if cur_ret.starts_with("Option<") == false {
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' on Option<T> requires enclosing fn to return Option<...>, got '${cur_ret}'", "") }
+                } else {
+                    let +tv = "_try".concat(counter.to_str());
+                    let +ov = "_tnone".concat(counter.to_str());
+                    let +unw = vtypes.get_str("$prov_unwind");
+                    let +inner = opt_inner(lhs_ty);
+                    let +try_st = f"${lhs_stmts}  __auto_type ${tv} = ${lhs_expr};\n  if (!${tv}.is_some) {\n${unw}    ${c_type_of(cur_ret)} ${ov} = {0};\n    ${ov}.is_some = false;\n    return ${ov};\n  }\n";
+                    emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".val"), inner, try_st, "")
+                }
+            } else if lhs_ty.starts_with("Result<") == false {
+                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' requires Result<T, E> or Option<T>, got '${lhs_ty}'", "") }
             } else if cur_ret.starts_with("Result<") == false {
                 ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' requires enclosing fn to return Result<..., E>, got '${cur_ret}'", "") }
-            } else if res_err_ty(lhs_ty) != res_err_ty(cur_ret) {
-                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' error type '${res_err_ty(lhs_ty)}' does not match fn error type '${res_err_ty(cur_ret)}'", "") }
             } else {
-                let +tv = "_try".concat(counter.to_str());
-                let +ev = "_terr".concat(counter.to_str());
-                let +unw = vtypes.get_str("$prov_unwind");
-                let +cfn = vtypes.get_str("$cur_fn");
-                let +cln = ts.lines.get_u64(pos).to_str();
-                let +ok_ty = res_ok_ty(lhs_ty);
-                let +try_st = f"${lhs_stmts}  __auto_type ${tv} = ${lhs_expr};\n  if (!${tv}.is_ok) {\n${unw}    ${c_type_of(cur_ret)} ${ev} = {0};\n    ${ev}.is_ok = false;\n    ${ev}.data.err = ${tv}.data.err;\n    ${ev}.data.err._trace_node = dirt_trace_push(${tv}.data.err._trace_node, \"${cfn}\", ${cln}U, \"\");\n    return ${ev};\n  }\n";
-                emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".data.ok"), ok_ty, try_st, "")
+                let +lhs_err = res_err_ty(lhs_ty);
+                let +ret_err = res_err_ty(cur_ret);
+                let +uidx = err_union_index(ret_err, lhs_err);
+                if lhs_err != ret_err && uidx >= 999999 {
+                    ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, pos, f"'?' error type '${lhs_err}' does not match fn error type '${ret_err}'", "") }
+                } else {
+                    let +tv = "_try".concat(counter.to_str());
+                    let +ev = "_terr".concat(counter.to_str());
+                    let +unw = vtypes.get_str("$prov_unwind");
+                    let +cfn = vtypes.get_str("$cur_fn");
+                    let +cln = ts.lines.get_u64(pos).to_str();
+                    let +ok_ty = res_ok_ty(lhs_ty);
+                    let +err_assign = if lhs_err == ret_err {
+                        f"    ${ev}.data.err = ${tv}.data.err;\n"
+                    } else {
+                        f"    ${ev}.data.err._tag = ${uidx.to_str()}U;\n    ${ev}.data.err.data._v${uidx.to_str()} = ${tv}.data.err;\n"
+                    };
+                    let +try_st = f"${lhs_stmts}  __auto_type ${tv} = ${lhs_expr};\n  if (!${tv}.is_ok) {\n${unw}    ${c_type_of(cur_ret)} ${ev} = {0};\n    ${ev}.is_ok = false;\n${err_assign}    ${ev}.data.err._trace_node = dirt_trace_push(${tv}.data.err._trace_node, \"${cfn}\", ${cln}U, \"\");\n    return ${ev};\n  }\n";
+                    emit_expr(fuel.sat_sub(1), 11, ts, pos.wrap_add(1), syms, vtypes, counter.wrap_add(1), tv.concat(".data.ok"), ok_ty, try_st, "")
+                }
             }
         } else {
             ExprRes { pos: pos, stmts: lhs_stmts, expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
@@ -10502,6 +10600,37 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     let +ir2 = emit_expr(fuel.sat_sub(1), 1, ts, ir.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir.counter, "", "", "", "");
                     if ir2.err != "" {
                         ir2
+                    } else if ts.kinds.get_u64(ir2.pos) == 10 {
+                        let +ir3 = emit_expr(fuel.sat_sub(1), 1, ts, ir2.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir2.counter, "", "", "", "");
+                        if ir3.err != "" {
+                            ir3
+                        } else if ts.kinds.get_u64(ir3.pos) == 10 {
+                            let +ir4 = emit_expr(fuel.sat_sub(1), 1, ts, ir3.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ir3.counter, "", "", "", "");
+                            if ir4.err != "" {
+                                ir4
+                            } else if ts.kinds.get_u64(ir4.pos) != 5 {
+                                ExprRes { pos: ir4.pos, stmts: "", expr: "0", ty: "U64", counter: ir4.counter, err: "SyntaxError" }
+                            } else {
+                                let +t0 = resolve_concrete_ty(ir.ty);
+                                let +t1 = resolve_concrete_ty(ir2.ty);
+                                let +t2 = resolve_concrete_ty(ir3.ty);
+                                let +t3 = resolve_concrete_ty(ir4.ty);
+                                let +tty = f"Tuple<${t0},${t1},${t2},${t3}>";
+                                let +tv = "_tup".concat(ir4.counter.to_str());
+                                let +st = f"${ir.stmts}${ir2.stmts}${ir3.stmts}${ir4.stmts}  ${c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr}, ._2 = ${ir3.expr}, ._3 = ${ir4.expr} };\n";
+                                ExprRes { pos: ir4.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir4.counter.wrap_add(1), err: "" }
+                            }
+                        } else if ts.kinds.get_u64(ir3.pos) != 5 {
+                            ExprRes { pos: ir3.pos, stmts: "", expr: "0", ty: "U64", counter: ir3.counter, err: "SyntaxError" }
+                        } else {
+                            let +t0 = resolve_concrete_ty(ir.ty);
+                            let +t1 = resolve_concrete_ty(ir2.ty);
+                            let +t2 = resolve_concrete_ty(ir3.ty);
+                            let +tty = f"Tuple<${t0},${t1},${t2}>";
+                            let +tv = "_tup".concat(ir3.counter.to_str());
+                            let +st = f"${ir.stmts}${ir2.stmts}${ir3.stmts}  ${c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr}, ._2 = ${ir3.expr} };\n";
+                            ExprRes { pos: ir3.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir3.counter.wrap_add(1), err: "" }
+                        }
                     } else if ts.kinds.get_u64(ir2.pos) != 5 {
                         ExprRes { pos: ir2.pos, stmts: "", expr: "0", ty: "U64", counter: ir2.counter, err: "SyntaxError" }
                     } else {
@@ -10509,8 +10638,7 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         let +t1 = resolve_concrete_ty(ir2.ty);
                         let +tty = f"Tuple<${t0},${t1}>";
                         let +tv = "_tup".concat(ir2.counter.to_str());
-                        let +st = ir.stmts.concat(ir2.stmts)
-                            .concat("  ").concat(c_type_of(tty)).concat(" ").concat(tv).concat(" = { ._0 = ").concat(ir.expr).concat(", ._1 = ").concat(ir2.expr).concat(" };\n");
+                        let +st = f"${ir.stmts}${ir2.stmts}  ${c_type_of(tty)} ${tv} = { ._0 = ${ir.expr}, ._1 = ${ir2.expr} };\n";
                         ExprRes { pos: ir2.pos.wrap_add(1), stmts: st, expr: tv, ty: tty, counter: ir2.counter.wrap_add(1), err: "" }
                     }
                 } else if ts.kinds.get_u64(ir.pos) != 5 {
@@ -10727,6 +10855,11 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     } else {
                         if cur_ret.starts_with("Result<") == false {
                             ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} requires Result<T, E> return context", "") }
+                        } else if is_ok_c == false && err_union_index(exp_ty, ar.ty) < 999999 {
+                            let +uidx = err_union_index(exp_ty, ar.ty);
+                            let +rv = "_res".concat(ar.counter.to_str());
+                            let +st = f"${ar.stmts}  ${c_type_of(cur_ret)} ${rv} = {0}; ${rv}.is_ok = false; ${rv}.data.err._tag = ${uidx.to_str()}U; ${rv}.data.err.data._v${uidx.to_str()} = ${ar.expr}; ${rv}.data.err._trace_node = (${ar.expr})._trace_node;\n";
+                            ExprRes { pos: ar.pos.wrap_add(1), stmts: st, expr: rv, ty: cur_ret, counter: ar.counter.wrap_add(1), err: "" }
                         } else if types_compat(ar.ty, exp_ty) == false {
                             ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} got '${ar.ty}', expected '${exp_ty}'", "") }
                         } else {
@@ -15602,9 +15735,33 @@ fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) ->
     }
 }
 
+fn tup_elem_loop(rem: U64, +inner: String, start: U64, cur: U64, target: U64) -> String {
+    if rem == 0 || start >= inner.len() {
+        "U64"
+    } else {
+        let +ci = find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
+        if cur == target {
+            inner.slice(start, ci)
+        } else if ci >= inner.len() {
+            "U64"
+        } else {
+            tup_elem_loop(rem.sat_sub(1), inner, ci.wrap_add(1), cur.wrap_add(1), target)
+        }
+    }
+}
+
 fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
     let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
     if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+}
+
+fn tup_elem_at(+bty: String, idx: U64) -> String {
+    if bty.starts_with("Tuple<") && bty.len() > 7 {
+        let +inner = bty.slice(6, bty.len().sat_sub(1));
+        tup_elem_loop(inner.len().wrap_add(1), inner, 0, 0, idx)
+    } else {
+        "U64"
+    }
 }
 
 fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, cur_len: U64, cur_ind: U64, cur_is_list: Bool) -> U64 {
@@ -15627,6 +15784,19 @@ fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, 
     }
 }
 
+fn tup_arity_loop(rem: U64, +inner: String, start: U64, acc: U64) -> U64 {
+    if rem == 0 || start >= inner.len() {
+        acc
+    } else {
+        let +ci = find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
+        if ci >= inner.len() {
+            acc.wrap_add(1)
+        } else {
+            tup_arity_loop(rem.sat_sub(1), inner, ci.wrap_add(1), acc.wrap_add(1))
+        }
+    }
+}
+
 fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U64>) -> Array<U64> {
     if rem == 0 || idx >= limit || idx >= arr.len() {
         acc
@@ -15635,11 +15805,37 @@ fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U6
     }
 }
 
+fn tup_arity(+bty: String) -> U64 {
+    if bty.starts_with("Tuple<") && bty.len() > 7 {
+        let +inner = bty.slice(6, bty.len().sat_sub(1));
+        tup_arity_loop(inner.len().wrap_add(1), inner, 0, 0)
+    } else {
+        0
+    }
+}
+
 fn Yaml.take_str(rem: U64, +arr: Array<String>, idx: U64, limit: U64, acc: Array<String>) -> Array<String> {
     if rem == 0 || idx >= limit || idx >= arr.len() {
         acc
     } else {
         Yaml.take_str(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_str(idx)))
+    }
+}
+
+fn emit_tuple_typedef(+bty: String) -> String {
+    let +n = tup_arity(bty);
+    let +cty = c_type_of(bty);
+    let +t0 = tup_elem_at(bty, 0);
+    let +t1 = tup_elem_at(bty, 1);
+    if n == 4 {
+        let +t2 = tup_elem_at(bty, 2);
+        let +t3 = tup_elem_at(bty, 3);
+        f"typedef struct { ${c_type_of(t0)} _0; ${c_type_of(t1)} _1; ${c_type_of(t2)} _2; ${c_type_of(t3)} _3; } ${cty};\n"
+    } else if n == 3 {
+        let +t2 = tup_elem_at(bty, 2);
+        f"typedef struct { ${c_type_of(t0)} _0; ${c_type_of(t1)} _1; ${c_type_of(t2)} _2; } ${cty};\n"
+    } else {
+        f"typedef struct { ${c_type_of(t0)} _0; ${c_type_of(t1)} _1; } ${cty};\n"
     }
 }
 
@@ -15714,14 +15910,57 @@ fn Yaml.parse_lines_loop(
     }
 }
 
+fn tup_all_builtin(+bty: String) -> Bool {
+    let +n = tup_arity(bty);
+    let +b01 = is_builtin_c_type(tup_elem_at(bty, 0)) && is_builtin_c_type(tup_elem_at(bty, 1));
+    if n == 4 {
+        b01 && is_builtin_c_type(tup_elem_at(bty, 2)) && is_builtin_c_type(tup_elem_at(bty, 3))
+    } else if n == 3 {
+        b01 && is_builtin_c_type(tup_elem_at(bty, 2))
+    } else {
+        b01
+    }
+}
+
 fn Yaml.parse_flat(+src: String) -> Map<String, String> {
     let +lines = src.split("\n");
     Yaml.parse_lines_loop(lines.len().wrap_add(1), lines, 0, Array::new(), Array::new(), empty_strs(), empty_u64_map(), empty_str_map())
 }
 
+fn tup_all_upper(+bty: String) -> Bool {
+    let +n = tup_arity(bty);
+    let +u01 = is_upper(tup_elem_at(bty, 0).byte_at(0)) && is_upper(tup_elem_at(bty, 1).byte_at(0));
+    if n == 4 {
+        u01 && is_upper(tup_elem_at(bty, 2).byte_at(0)) && is_upper(tup_elem_at(bty, 3).byte_at(0))
+    } else if n == 3 {
+        u01 && is_upper(tup_elem_at(bty, 2).byte_at(0))
+    } else {
+        u01
+    }
+}
+
 fn Yaml.get(+src: String, +key: String) -> String {
     let +m = Yaml.parse_flat(src);
     if m.contains(key) { m.get_str(key) } else { "" }
+}
+
+fn err_union_index_loop(rem: U64, +parts: Array<String>, idx: U64, +member: String) -> U64 {
+    if rem == 0 || idx >= parts.len() {
+        999999
+    } else if parts.get_str(idx) == member {
+        idx
+    } else {
+        err_union_index_loop(rem.sat_sub(1), parts, idx.wrap_add(1), member)
+    }
+}
+
+fn err_union_index(+union_ty: String, +member: String) -> U64 {
+    if union_ty.contains("|") == false {
+        999999
+    } else {
+        let +parts = union_ty.split("|");
+        err_union_index_loop(parts.len().wrap_add(1), parts, 0, member)
+    }
 }
 
 fn c_update_depth_loop(rem: U64, +s: String, i: U64, in_dq: Bool, in_sq: Bool, depth: U64) -> U64 {
@@ -15759,6 +15998,16 @@ fn c_update_depth_loop(rem: U64, +s: String, i: U64, in_dq: Bool, in_sq: Bool, d
     }
 }
 
+fn err_union_fields_loop(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +mt = parts.get_str(idx);
+        let +line = f"    ${c_type_of(mt)} _v${idx.to_str()};\n";
+        err_union_fields_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc.concat(line))
+    }
+}
+
 fn c_last_space_pos(rem: U64, +s: String, i: U64) -> U64 {
     if rem == 0 || i == 0 {
         0
@@ -15769,6 +16018,13 @@ fn c_last_space_pos(rem: U64, +s: String, i: U64) -> U64 {
     }
 }
 
+fn emit_err_union_typedef(+bty: String) -> String {
+    let +parts = bty.split("|");
+    let +fields = err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
+    let +cty = c_type_of(bty);
+    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
+}
+
 fn c_extern_multi_loop(rem: U64, +parts: Array<String>, idx: U64, +ty: String, acc: StrBuf) -> String {
     if rem == 0 || idx >= parts.len() {
         acc.finish()
@@ -15777,6 +16033,15 @@ fn c_extern_multi_loop(rem: U64, +parts: Array<String>, idx: U64, +ty: String, a
         let +eq = find_sub_loop(p.len().wrap_add(1), p, "=", 0);
         let +nm = p.slice(0, eq).trim();
         c_extern_multi_loop(rem.sat_sub(1), parts, idx.wrap_add(1), ty, acc.push("extern ").push(ty).push(" ").push(nm).push(";\n"))
+    }
+}
+
+fn parse_type_union_tail(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> TypeRes {
+    if rem == 0 || ts.kinds.get_u64(pos) != 27 {
+        TypeRes { pos: pos, bty: acc, cty: c_type_of(acc) }
+    } else {
+        let +next_name = ts.texts.get_str(pos.wrap_add(1));
+        parse_type_union_tail(rem.sat_sub(1), ts, pos.wrap_add(2), f"${acc}|${next_name}")
     }
 }
 
@@ -17812,6 +18077,71 @@ fn main() -> String {
             .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.name"), "Build and test", "yaml step 1 name"))
             .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
             .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
+    } }
+}
+
+host_test selftest_rust_combinators_tuples_errors() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"error ErrA : NotFound { code: U64 }
+error ErrB : Timeout { ms: U64 }
+fn side_effect() -> () {
+    ()
+}
+fn opt_step(x: U64) -> Option<U64> {
+    if x == 0 { Option::None } else { Option::Some(x.wrap_add(10)) }
+}
+fn opt_chain(x: U64) -> Option<U64> {
+    let +a = opt_step(x)?;
+    let +b = opt_step(a)?;
+    Option::Some(b)
+}
+fn res_a(x: U64) -> Result<U64, ErrA> {
+    if x == 0 { Result::Err(ErrA { code: 404 }) } else { Result::Ok(x.wrap_add(1)) }
+}
+fn res_b(x: U64) -> Result<U64, ErrB> {
+    if x == 2 { Result::Err(ErrB { ms: 500 }) } else { Result::Ok(x.wrap_add(5)) }
+}
+fn res_combined(x: U64) -> Result<U64, ErrA | ErrB> {
+    let +a = res_a(x)?;
+    let +b = res_b(a)?;
+    Result::Ok(b)
+}
+fn make_triple() -> (U64, String, Bool) {
+    (20, "dirt", true)
+}
+fn make_quad() -> (U64, String, Bool, U64) {
+    (1, "ok", false, 9)
+}
+fn main() -> U64 {
+    let _u = side_effect();
+    let +o1 = opt_chain(5);
+    let +o2 = opt_chain(0);
+    let +ok_opt = o1.is_some() && o1.is_none() == false && o1.unwrap_or(0) == 25 && o2.is_none() && o2.is_some() == false && o2.unwrap_or(7) == 7;
+    let +r1 = res_combined(10);
+    let +r2 = res_combined(0);
+    let +r3 = res_combined(1);
+    let +ok_res = r1.is_ok() && r1.is_err() == false && r1.unwrap_or(0) == 16 && r2.is_err() && r2.is_ok() == false && r2.unwrap_or(99) == 99 && r3.is_err() && r3.unwrap_or(88) == 88;
+    let +tr_ok = match r2 { Result::Ok(_) => false, Result::Err(e) => e.trace().contains("res_combined") };
+    let +t3 = make_triple();
+    let (a3, b3, c3) = make_triple();
+    let +ok_t3 = t3.0 == 20 && t3.1 == "dirt" && t3.2 && a3 == 20 && b3 == "dirt" && c3;
+    let +t4 = make_quad();
+    let (a4, b4, c4, d4) = t4;
+    let +ok_t4 = t4.0 == 1 && t4.1 == "ok" && t4.2 == false && t4.3 == 9 && a4 == 1 && b4 == "ok" && c4 == false && d4 == 9;
+    if ok_opt && ok_res && tr_ok && ok_t3 && ok_t4 { 42 } else { 1 }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rust_ergo.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rust_ergo.c", "/tmp/dt_rust_ergo.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
+        let +bad_opt_try = compile_dirt_source("fn f(x: Option<U64>) -> U64 { x? }\nfn main() -> U64 { 0 }\n");
+        let +bad_err_try = compile_dirt_source("error E1 : NotFound { c: U64 }\nerror E2 : Timeout { c: U64 }\nerror E3 : Conflict { c: U64 }\nfn g() -> Result<U64, E3> { Result::Ok(1) }\nfn f() -> Result<U64, E1 | E2> { g()? }\nfn main() -> U64 { 0 }\n");
+        assert_eq(cr.err, "", "ergonomics program compiles")
+            .wrap_add(assert(out.starts_with("42\n"), f"ergonomics binary exits 42, got: ${out}"))
+            .wrap_add(assert(bad_opt_try.err.contains("TypeMismatch"), "Option ? in non-Option fn rejected"))
+            .wrap_add(assert(bad_err_try.err.contains("TypeMismatch"), "non-member error union ? rejected"))
+            .wrap_add(assert_eq(tup_first("Tuple<U64,String,Bool>"), "U64", "tup_first on 3-tuple"))
+            .wrap_add(assert_eq(tup_second("Tuple<U64,String,Bool>"), "String", "tup_second on 3-tuple"))
     } }
 }
 
