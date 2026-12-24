@@ -176,7 +176,9 @@ fn Ir.Amd64Op.int_op_slow(fuel: U64, +ar: IrArena, bn: U64, +opn: String, +rty: 
     } else {
         let (c2, lslot) = Ir.Bin.alloc_slot(c1);
         let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, bn, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
-        if c3.err != "" { c3 } else {
+        if c3.err != "" { c3 } else if opn == "checked_div" || opn == "checked_rem" || opn == "checked_add" || opn == "checked_sub" || opn == "checked_mul" {
+            Ir.Amd64Meth.checked_int_op(c3, opn, rty, is_s, lslot)
+        } else {
             let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
             if opn == "wrap_add" {
                 Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 1, 200), rty))
@@ -227,12 +229,20 @@ fn Ir.Amd64Op.int_op_slow(fuel: U64, +ar: IrArena, bn: U64, +opn: String, +rty: 
                 let +z_off = b5.len();
                 let +b6 = Ir.Bin.p2(Ir.Amd64.patch_rel(b5, p_zero, z_off), 49, 192);
                 Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(b6, rty))
-            } else if opn == "checked_div" || opn == "checked_rem" || opn == "checked_add" || opn == "checked_sub" || opn == "checked_mul" {
-                Ir.Amd64Meth.checked_int_op(c3, opn, rty, is_s, lslot)
             } else {
-                Ir.Bin.set_err(c3, f"DirectX64Unsupported: int_op '${opn}'")
+                Ir.Bin.set_err(Ir.Bin.with_buf(c3, b0), f"DirectX64Unsupported: int_op '${opn}'")
             }
         }
+    }
+}
+
+fn Ir.Amd64Op.is_retainable_cty(is_struct: Bool, +cty: String) -> Bool {
+    if is_struct {
+        true
+    } else if cty == "DirtArray*" || cty == "DirtMap*" || cty == "DirtSet*" || cty == "DirtBytes*" || cty == "DirtStrBuf*" {
+        true
+    } else {
+        cty.starts_with("Opt__") || cty.starts_with("Res__") || cty.starts_with("Tuple__")
     }
 }
 
