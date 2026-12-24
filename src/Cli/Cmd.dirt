@@ -437,10 +437,7 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         } else if Cli.Main.cli_has_flag(av, "--budgets") {
             Db.Policy.db_check_budgets(av.get_str(2), av.get_str(3), Cli.Main.cli_has_flag(av, "--json"))
         } else {
-            let +st = Cli.Main.cli_has_flag(av, "--strict");
-            let +tcr = Db.Ops.db_toolchain_check(av.get_str(2), st);
-            let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(av.get_str(2), st) } else { tcr };
-            if mgr != 0 { mgr } else { Db.Query.db_check(av.get_str(2), av.get_str(3)) }
+            Cli.Cmd.run_unified_check(av, av.get_str(2), av.get_str(3))
         }
     } else if cmd == "falsify" {
         if argc < 3 {
@@ -516,6 +513,13 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         } else {
             let +do_push = Cli.Main.cli_has_flag(av, "--no-push") == false;
             Db.Vcs.db_merge_entry(av.get_str(2), av.get_str(3), do_push, Cli.Main.cli_has_flag(av, "--keep"))
+        }
+    } else if cmd == "run" {
+        if argc < 4 {
+            let _p = Io.println("usage: dirt run [db] [branch]");
+            1
+        } else {
+            Db.Inspect.db_run(av.get_str(2), av.get_str(3))
         }
     } else if cmd == "build" {
         let +cfg_p = Cli.Main.cli_flag_value(av, "--config");
@@ -700,5 +704,15 @@ fn Cli.Cmd.dispatch_vcs_c(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     } else {
         999
     }
+}
+
+fn Cli.Cmd.run_unified_check(+av: Array<String>, +db: String, +br: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +st = Cli.Main.cli_has_flag(av, "--strict");
+    let +tcr = Db.Ops.db_toolchain_check(db, st);
+    let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(db, st) } else { tcr };
+    let +crc = if mgr != 0 { mgr } else { Db.Query.db_check(db, br) };
+    let +brc = if crc == 0 { Db.Policy.db_check_budgets(db, br, false) } else { crc };
+    let +has_ht = brc == 0 && Cli.Main.cli_has_flag(av, "--no-tests") == false && Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", br, "", "") != "0";
+    if has_ht { Db.Query.db_test_cached(db, br) } else { brc }
 }
 

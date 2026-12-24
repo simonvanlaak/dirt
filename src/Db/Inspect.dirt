@@ -354,3 +354,25 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U
     }
 }
 
+fn Db.Inspect.db_run(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +h = Core.Hash.content_hash(src);
+        let +bin = f"/tmp/dirt_run_${h}";
+        let +brc = if Process.run_bin_out("test", "-x", bin, "", "", "").starts_with("0\n") { 0 } else { Db.Query.db_build(db, branch, bin) };
+        if brc != 0 {
+            brc
+        } else {
+            let +res = Process.run_bin_out(bin, "", "", "", "", "");
+            let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = Core.Str.str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            code
+        }
+    }
+}
+

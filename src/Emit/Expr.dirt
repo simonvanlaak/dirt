@@ -96,7 +96,7 @@ fn Emit.Expr.emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables
             }
             }
         } else {
-            Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes, counter, "", "", "", "")
+            Emit.Expr.emit_stmt_seq(fuel, ts, pos, syms, vtypes, counter)
         }
     }
 }
@@ -511,6 +511,21 @@ fn Emit.Expr.finish_rc_let(+vdecl: String, +cname: String, +vexpr: String, uses:
         ExprRes { pos: br.pos, stmts: full_st, expr: rv, ty: br.ty, counter: br.counter.wrap_add(1), err: "" }
     } else {
         ExprRes { pos: br.pos, stmts: f"${vdecl}${ret_stmt}${br.stmts}", expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
+    }
+}
+
+fn Emit.Expr.emit_stmt_seq(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    let +er = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes, counter, "", "", "", "");
+    if er.err != "" || ts.kinds.get_u64(er.pos) != 13 {
+        er
+    } else if ts.kinds.get_u64(er.pos.wrap_add(1)) == 7 {
+        ExprRes { pos: er.pos.wrap_add(1), stmts: er.stmts, expr: er.expr, ty: er.ty, counter: er.counter, err: "" }
+    } else if er.ty.starts_with("Result<") {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: er.counter, err: Cli.Main.fmt_diag("DroppedResult", ts, pos, f"cannot discard Result '${er.ty}' statement", "handle with match or propagate with '?'") }
+    } else {
+        let +st0 = f"${er.stmts}  (void)(${er.expr});\n";
+        let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, vtypes, er.counter, "", "", "", "");
+        ExprRes { pos: br.pos, stmts: st0.concat(br.stmts), expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
     }
 }
 
