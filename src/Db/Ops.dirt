@@ -245,6 +245,9 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
         if br == "" || br == "OK" || br.starts_with("ERROR") {
             let _e = Io.println(f"error: PrNotFound (p${id_s})");
             1
+        } else if Db.Policy.is_automated_actor(db) {
+            let _e = Io.println("error: SelfApprovalForbidden (automated actors cannot approve PRs; human approval required)");
+            7
         } else {
             let +bh = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, br));
             let _a = Core.Sql.exec(db, "INSERT OR REPLACE INTO pr_approvals(pr_id, branch_hash) VALUES (CAST(?1 AS INTEGER), ?2)", id_s, bh, "");
@@ -431,7 +434,7 @@ fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sq
         } else {
             Io.println(f"toolchain: ${row}")
         };
-        Db.Ops.db_toolchain_check(db, false)
+        Db.Ops.db_toolchain_check(db, true)
     } else {
         let _e = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
         1
@@ -439,13 +442,20 @@ fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sq
 }
 
 fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
-    let +z3v = Core.Hash.probe_z3_version();
-    let +clv = Db.Ops.probe_clang_version();
-    let +tri = Db.Ops.probe_target_triple();
-    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
-    let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
-    0
+    let _t = Db.Ops.toolchain_ensure_table(db);
+    let +already = Core.Sql.exec(db, "SELECT 1 FROM toolchain WHERE id = 1", "", "", "") == "1";
+    if already && Db.Policy.is_automated_actor(db) {
+        let _e = Io.println("error: ToolchainPinForbidden (automated actors cannot re-pin an existing toolchain)");
+        7
+    } else {
+        let +z3v = Core.Hash.probe_z3_version();
+        let +clv = Db.Ops.probe_clang_version();
+        let +tri = Db.Ops.probe_target_triple();
+        let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
+        let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
+        let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
+        0
+    }
 }
 
 fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String) -> String {

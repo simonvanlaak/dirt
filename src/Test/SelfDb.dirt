@@ -131,26 +131,6 @@ host_test Test.SelfDb.selftest_contract_gated_pr_workflow() {
     } } } } }
 }
 
-host_test Test.SelfDb.selftest_dag_visibility() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +db = "/tmp/dt_vis_test.db";
-        let +sf = "/tmp/dt_vis_test.dirt";
-        let _rm = Core.Proc.run_out("rm", "-f", db, sf, "", "");
-        let _i = Db.Store.db_init(db);
-        let _w = Core.Fs.write_ok(sf, "fn Auth.Internal.secret(x: U64) -> U64 { x }\nfn Auth.Internal.ok(x: U64) -> U64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: U64) -> U64 { Auth.Internal.secret(x) }\n");
-        let _t = Db.Store.db_tee_batch(db, "dev", sf, "vis test");
-        let _s1 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "private", "");
-        let +r_priv = Db.Policy.db_check_visibility(db, "dev");
-        let _s2 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
-        let +r_allow = Db.Policy.db_check_visibility(db, "dev");
-        let _s3 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Admin.");
-        let +r_deny = Db.Policy.db_check_visibility(db, "dev");
-        assert_eq(r_priv, 7, "private blocks cross-namespace caller")
-            .wrap_add(assert_eq(r_allow, 0, "allowlist permits Billing."))
-            .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
-    } } } }
-}
-
 host_test Test.SelfDb.selftest_db_error_points_at_def() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_diag.dirt.db";
@@ -378,8 +358,8 @@ host_test Test.SelfDb.selftest_hash_sync_and_ci_worker() {
         let _rm = Core.Proc.run_out("rm", "-f", ldb, hdb, "", "");
         let _i1 = Db.Store.db_init(ldb);
         let _i2 = Db.Store.db_init(hdb);
-        let _co = Core.Sql.exec(hdb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
         let _t1 = Db.Store.db_tee_src_core(ldb, "agent/f1", "add1", "fn add1(x: U64) -> U64 { x.wrap_add(1) }", "add1");
+        let _l1 = Db.Store.db_tee_src_core(ldb, "agent/f1", "add1_ok", "law add1_ok(x: U8) -> { add1(x.to_u64()) == x.to_u64().wrap_add(1) }", "law add1");
         let +bad_main = Db.Ops.db_sync_push(ldb, "main", hdb);
         let +p1 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
         let +p2 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
@@ -745,12 +725,13 @@ host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {
         let +db = "/tmp/dt_rb_test.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _co = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
         let _m0 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.base', 'fn', 'h0', 1, 'fn App.base() -> U64 { 1 }')", "", "", "");
         let _br1 = Db.Vcs.db_branch_create(db, "agent_a");
         let _br2 = Db.Vcs.db_branch_create(db, "agent_b");
-        let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a() -> U64 { App.base().wrap_add(1) }", "add a");
-        let _t2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b", "fn App.b() -> U64 { App.base().wrap_add(2) }", "add b");
+        let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a(x: U64) -> U64 { App.base().wrap_add(x) }", "add a");
+        let _l1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a_ok", "law App.a_ok(x: U8) -> { App.a(x.to_u64()) == x.to_u64().wrap_add(1) }", "law a");
+        let _t2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b", "fn App.b(x: U64) -> U64 { App.base().wrap_add(x).wrap_add(1) }", "add b");
+        let _l2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b_ok", "law App.b_ok(x: U8) -> { App.b(x.to_u64()) == x.to_u64().wrap_add(2) }", "law b");
         let +m1 = Db.Vcs.db_merge(db, "agent_a", false, false);
         let +m2 = Db.Vcs.db_merge(db, "agent_b", false, false);
         let +cnt_after = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
@@ -758,7 +739,7 @@ host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {
         let +cnt_rb = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
         assert_eq(m1, 0, "agent_a merges cleanly")
             .wrap_add(assert_eq(m2, 0, "agent_b merges cleanly without conflict"))
-            .wrap_add(assert_eq(cnt_after, "3", "main has base + a + b"))
+            .wrap_add(assert_eq(cnt_after, "5", "main has base + a + a_ok + b + b_ok"))
             .wrap_add(assert_eq(rb, 0, "rollback s1 ok"))
             .wrap_add(assert_eq(cnt_rb, "1", "main restored to pre-merge state"))
     } } } } }

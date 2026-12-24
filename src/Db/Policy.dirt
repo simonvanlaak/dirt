@@ -222,25 +222,26 @@ fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: Str
         let _p = Io.println(if rows == "" || rows == "OK" { "visibility: (all public)" } else { rows });
         0
     } else if sub == "rm" {
-        if target == "" {
-            let _e = Io.println("usage: dirt vis rm [db] <def|Ns.>");
-            1
-        } else {
-            let _d = Core.Sql.exec(db, "DELETE FROM visibility WHERE target = ?1", target, "", "");
-            let _p = Io.println(f"vis_removed: ${target}");
-            0
-        }
+        let _e = Io.println("error: VisibilityImmutable (visibility rules cannot be removed via CLI)");
+        7
     } else if sub == "set" {
         if target == "" || (policy != "public" && policy != "private" && policy != "allowlist") {
             let _e = Io.println("usage: dirt vis set [db] <def|Ns.> <public|private|allowlist> [allow1,allow2]");
             1
         } else {
-            let _i = Core.Sql.exec(db, "INSERT OR REPLACE INTO visibility(target, policy, allowlist) VALUES (?1, ?2, ?3)", target, policy, allowlist);
-            let _p = Io.println(f"vis_set: ${target} = ${policy}");
-            0
+            let +cur = Core.Sql.exec(db, "SELECT policy FROM visibility WHERE target = ?1", target, "", "");
+            let +weaken = (cur == "private" && policy != "private") || (cur == "allowlist" && policy == "public");
+            if weaken {
+                let _e = Io.println(f"error: VisibilityRelaxation (cannot weaken visibility of '${target}' from '${cur}' to '${policy}')");
+                7
+            } else {
+                let _i = Core.Sql.exec(db, "INSERT OR REPLACE INTO visibility(target, policy, allowlist) VALUES (?1, ?2, ?3)", target, policy, allowlist);
+                let _p = Io.println(f"vis_set: ${target} = ${policy}");
+                0
+            }
         }
     } else {
-        let _e = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
+        let _e = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist]");
         1
     }
 }
@@ -289,6 +290,16 @@ fn Db.Policy.has_attr_like_scrape(+nm: String, +dsrc: String) -> Bool {
         let +p2 = "like '".concat("@");
         dsrc.contains(p1) || dsrc.contains(p2)
     }
+}
+
+fn Db.Policy.is_automated_actor(+db: String) -> Bool needs { Sqlite } {
+    let +actor = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'actor'", "", "", "");
+    let +model = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'model'", "", "", "");
+    let +harn = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'harness'", "", "", "");
+    let +has_m = model != "" && model != "OK" && model.starts_with("ERROR") == false;
+    let +has_h = harn != "" && harn != "OK" && harn.starts_with("ERROR") == false;
+    let +a_auto = actor != "" && actor != "OK" && actor.starts_with("ERROR") == false && (actor.starts_with("agent") || actor.starts_with("bot") || actor.starts_with("ci"));
+    has_m || has_h || a_auto
 }
 
 fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
