@@ -23,64 +23,8 @@ fn Db.Bags.default_ns(+spec: String) -> String {
     }
 }
 
-fn Db.Bags.fetch_url_cached(+url: String, +cache_path: String) -> String needs { Fs, Process, Http } {
-    if Fs.exists(cache_path) {
-        cache_path
-    } else {
-        let +tmp = f"${cache_path}.tmp";
-        let +st = match Http.request_stream("GET", url, "", "", tmp) {
-            Result::Ok(code) => code,
-            Result::Err(_e) => 0,
-        };
-        if st >= 200 && st < 300 {
-            let _mv = Core.Proc.run_out("mv", "-f", tmp, cache_path, "", "");
-            cache_path
-        } else {
-            let _rm = Core.Fs.rm_quiet(tmp);
-            ""
-        }
-    }
-}
-
-fn Db.Bags.resolve_dirt_bag(+spec: String) -> String needs { Fs, Process, Http } {
-    let +slug = Db.Bags.slug_of(spec);
-    let +fname = f"dirt_${slug}.bag";
-    let +env_r = Core.Proc.run_out("sh", "-c", "printf '%s' \"${DIRT_BAGS_DIR:-}\"", "", "", "");
-    let +env_dir = if env_r.starts_with("0\n") { Core.Text.first_out_line(env_r).trim() } else { "" };
-    let +env_cand = if env_dir != "" { f"${env_dir}/${slug}/${fname}" } else { "" };
-    let +local_cand = f"bags/${slug}/${fname}";
-    if env_cand != "" && Fs.exists(env_cand) {
-        env_cand
-    } else if Fs.exists(local_cand) {
-        local_cand
-    } else {
-        let +cdir = Db.Bags.cache_dir();
-        let +cpath = f"${cdir}/${fname}";
-        let +url = f"https://raw.githubusercontent.com/simonvanlaak/dirt/main/bags/${slug}/${fname}";
-        Db.Bags.fetch_url_cached(url, cpath)
-    }
-}
-
 fn Db.Bags.resolve_spec(+spec: String) -> String needs { Fs, Process, Http } {
-    let +sh = Core.Hash.content_hash(spec).slice(0, 12);
-    if spec.starts_with("@dirt/") {
-        Db.Bags.resolve_dirt_bag(spec)
-    } else if spec.starts_with("http://") || spec.starts_with("https://") {
-        let +cdir = Db.Bags.cache_dir();
-        Db.Bags.fetch_url_cached(spec, f"${cdir}/url_${sh}.bag")
-    } else if spec.starts_with("github.com/") || spec.starts_with("git@") || spec.contains(".git") || Fs.exists(f"${spec}/.git") {
-        let +url = if spec.starts_with("github.com/") { f"https://${spec}.git" } else { spec };
-        let +gdir = f"/tmp/dirt_add_git_${sh}";
-        let _rm = Core.Proc.run_out("rm", "-rf", gdir, "", "", "");
-        let +cl = Core.Proc.run_out("git", "clone", "--depth", "1", url, gdir);
-        if cl.starts_with("0\n") == false {
-            ""
-        } else {
-            Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"ls '${gdir}'/*.bag 2>/dev/null | head -n 1", "", "", ""))
-        }
-    } else {
-        spec
-    }
+    Db.Bags.resolve_spec_mode(spec, false)
 }
 
 fn Db.Bags.import_resolved(+db: String, +branch: String, +spec: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -141,6 +85,136 @@ fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +n
             let _uv = Core.Sql.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh);
             let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
             0
+        }
+    }
+}
+
+fn Db.Bags.fetch_url_mode(+url: String, +cache_path: String, refresh: Bool) -> String needs { Fs, Process, Http } {
+    if refresh == false && Fs.exists(cache_path) {
+        cache_path
+    } else {
+        let +tmp = f"${cache_path}.tmp";
+        let +st = match Http.request_stream("GET", url, "", "", tmp) {
+            Result::Ok(code) => code,
+            Result::Err(_e) => 0,
+        };
+        if st >= 200 && st < 300 {
+            let _mv = Core.Proc.run_out("mv", "-f", tmp, cache_path, "", "");
+            cache_path
+        } else {
+            let _rm = Core.Fs.rm_quiet(tmp);
+            if Fs.exists(cache_path) { cache_path } else { "" }
+        }
+    }
+}
+
+fn Db.Bags.resolve_dirt_bag_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
+    let +slug = Db.Bags.slug_of(spec);
+    let +fname = f"dirt_${slug}.bag";
+    let +env_r = Core.Proc.run_out("sh", "-c", "printf '%s' \"${DIRT_BAGS_DIR:-}\"", "", "", "");
+    let +env_dir = if env_r.starts_with("0\n") { Core.Text.first_out_line(env_r).trim() } else { "" };
+    let +env_cand = if env_dir != "" { f"${env_dir}/${slug}/${fname}" } else { "" };
+    let +local_cand = f"bags/${slug}/${fname}";
+    if env_cand != "" && Fs.exists(env_cand) {
+        env_cand
+    } else if Fs.exists(local_cand) {
+        local_cand
+    } else {
+        let +cdir = Db.Bags.cache_dir();
+        let +cpath = f"${cdir}/${fname}";
+        let +url = f"https://raw.githubusercontent.com/simonvanlaak/dirt/main/bags/${slug}/${fname}";
+        Db.Bags.fetch_url_mode(url, cpath, refresh)
+    }
+}
+
+fn Db.Bags.resolve_spec_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
+    let +sh = Core.Hash.content_hash(spec).slice(0, 12);
+    if spec.starts_with("@dirt/") {
+        Db.Bags.resolve_dirt_bag_mode(spec, refresh)
+    } else if spec.starts_with("http://") || spec.starts_with("https://") {
+        let +cdir = Db.Bags.cache_dir();
+        Db.Bags.fetch_url_mode(spec, f"${cdir}/url_${sh}.bag", refresh)
+    } else if spec.starts_with("github.com/") || spec.starts_with("git@") || spec.contains(".git") || Fs.exists(f"${spec}/.git") {
+        let +url = if spec.starts_with("github.com/") { f"https://${spec}.git" } else { spec };
+        let +gdir = f"/tmp/dirt_add_git_${sh}";
+        let _rm = Core.Proc.run_out("rm", "-rf", gdir, "", "", "");
+        let +cl = Core.Proc.run_out("git", "clone", "--depth", "1", url, gdir);
+        if cl.starts_with("0\n") == false {
+            ""
+        } else {
+            Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"ls '${gdir}'/*.bag 2>/dev/null | head -n 1", "", "", ""))
+        }
+    } else {
+        spec
+    }
+}
+
+fn Db.Bags.list_installed(+db: String) -> U64 needs { Sqlite, Io } {
+    let _t = Db.Pkg.pkg_ensure_table(db);
+    let +rows = Core.Sql.exec(db, "SELECT pkg_name || '  v' || version || '  ns=' || namespace || '  root=' || substr(root_hash, 1, 12) || '  needs=[' || needs_csv || ']' FROM packages ORDER BY pkg_name, rowid DESC", "", "", "");
+    if rows == "" || rows == "OK" {
+        let _p = Io.println("(no bags installed)");
+        0
+    } else if rows.starts_with("ERROR") {
+        let _e = Io.println(rows);
+        3
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+
+fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_caps: Bool, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
+    let _t = Db.Pkg.pkg_ensure_table(db);
+    if spec == "" {
+        let _e = Io.println("usage: dirt upgrade [db] [branch] <@dirt/name|url|github.com/u/r|file.bag> [--approve-caps] [--ns <alias>]");
+        1
+    } else {
+        let +bag_path = Db.Bags.resolve_spec_mode(spec, true);
+        if bag_path == "" {
+            let _e = Io.println(f"error: PkgFetchFailed (${spec})");
+            3
+        } else {
+            let +bag = Core.Fs.read_or(bag_path, "");
+            if bag.starts_with("DIRT_BAG_V1\n") == false {
+                let _e = Io.println(f"error: InvalidBag (${bag_path})");
+                2
+            } else {
+                let +pkg_name = Db.Pkg.bag_header_val(bag, "PKG");
+                let +rh = Db.Pkg.bag_header_val(bag, "ROOT");
+                let +ver = Db.Pkg.bag_header_val(bag, "VER");
+                let +seen = if rh != "" { Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 AND root_hash = ?2 LIMIT 1", pkg_name, rh, "") } else { "" };
+                if seen != "" && seen != "OK" && seen.starts_with("ERROR") == false {
+                    let _p = Io.println(f"pkg_up_to_date: ${pkg_name} v${ver} (root=${rh.slice(0, 12)}, ns=${seen})");
+                    0
+                } else {
+                    let +body = Db.Pkg.bag_body(bag);
+                    let +new_needs = Db.Pkg.pkg_extract_needs_csv(body);
+                    let +old_needs0 = Core.Sql.exec(db, "SELECT needs_csv FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+                    let +old_needs = if old_needs0 == "OK" || old_needs0.starts_with("ERROR") { "" } else { old_needs0 };
+                    let +added = Db.Pkg.pkg_cap_diff(old_needs, new_needs);
+                    if added != "" && approve_caps == false {
+                        let _e = Io.println(f"error: CapabilityEscalation (${pkg_name} upgrade adds needs { ${added} }; pass --approve-caps to allow)");
+                        7
+                    } else {
+                        let +dcsv = Db.Pkg.bag_header_val(bag, "DEPS");
+                        let +drc = if dcsv != "" {
+                            let +deps = dcsv.split(",");
+                            Db.Bags.add_deps_loop(deps.len().wrap_add(1), db, branch, deps, 0)
+                        } else {
+                            0
+                        };
+                        if drc != 0 {
+                            drc
+                        } else {
+                            let +old_ns0 = Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+                            let +old_ns = if old_ns0 == "OK" || old_ns0.starts_with("ERROR") { "" } else { old_ns0 };
+                            let +eff_ns = if ns_alias != "" { ns_alias } else if old_ns != "" { old_ns } else { Db.Bags.default_ns(spec) };
+                            Db.Pkg.db_pkg_import(db, branch, bag_path, eff_ns)
+                        }
+                    }
+                }
+            }
         }
     }
 }

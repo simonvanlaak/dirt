@@ -22,3 +22,35 @@ host_test Test.SelfBags.selftest_bag_deps_and_resolver() {
     } } } } }
 }
 
+host_test Test.SelfBags.selftest_bag_upgrade_and_list() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealHttp } { provide { RealIo } {
+        let +base = "/tmp/dt_bag_upg_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Fs.mkdir_ok(base);
+        let +pub_db = f"${base}/pub.db";
+        let +con_db = f"${base}/con.db";
+        let _i1 = Db.Store.db_init(pub_db);
+        let _i2 = Db.Store.db_init(con_db);
+        let _t1 = Db.Store.db_tee_src_core(pub_db, "v1", "Lib.ver", "fn Lib.ver() -> U64 { 1 }", "v1");
+        let _t2 = Db.Store.db_tee_src_core(pub_db, "v2", "Lib.ver", "fn Lib.ver() -> U64 { 2 }", "v2");
+        let +b1 = f"${base}/lib_v1.bag";
+        let +b2 = f"${base}/lib_v2.bag";
+        let +p1 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/lib", "Lib.", b1, "");
+        let +p2 = Db.Bags.publish_with_deps(pub_db, "v2", "@acme/lib", "Lib.", b2, "");
+        let +a1 = Db.Pkg.db_pkg_add(con_db, "dev", b1, "Lib");
+        let +u_same = Db.Bags.upgrade_spec(con_db, "dev", b1, false, "");
+        let +u_new = Db.Bags.upgrade_spec(con_db, "dev", b2, false, "");
+        let +lrc = Db.Bags.list_installed(con_db);
+        let +latest_ver = Core.Sql.exec(con_db, "SELECT version FROM packages WHERE pkg_name = '@acme/lib' ORDER BY rowid DESC LIMIT 1", "", "", "");
+        let +latest_ns = Core.Sql.exec(con_db, "SELECT namespace FROM packages WHERE pkg_name = '@acme/lib' ORDER BY rowid DESC LIMIT 1", "", "", "");
+        assert_eq(p1, 0, "publish v1")
+            .wrap_add(assert_eq(p2, 0, "publish v2"))
+            .wrap_add(assert_eq(a1, 0, "add v1"))
+            .wrap_add(assert_eq(u_same, 0, "upgrade same is up-to-date"))
+            .wrap_add(assert_eq(u_new, 0, "upgrade v2 succeeds"))
+            .wrap_add(assert_eq(lrc, 0, "bag list exits 0"))
+            .wrap_add(assert_eq(latest_ver, "0.1.1", f"bumped version: ${latest_ver}"))
+            .wrap_add(assert_eq(latest_ns, "Lib", f"preserved namespace: ${latest_ns}"))
+    } } } } }
+}
+
