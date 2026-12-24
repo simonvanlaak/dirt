@@ -253,6 +253,23 @@ host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
     } } } }
 }
 
+host_test Test.SelfAx2.selftest_dotted_const_and_smt_diag() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +ok_src = "const Foo.Bar.LIMIT: U64 = 42;\nfn Foo.Bar.get_limit() -> U64 { Foo.Bar.LIMIT }\nlaw Foo.Bar.limit_is_42(x: U64) -> { Foo.Bar.get_limit().wrap_add(x) == x.wrap_add(42) }\nfn main() -> U64 { Foo.Bar.get_limit() }\n";
+        let +cr_ok = Emit.Build.compile_dirt_source(ok_src);
+        let +bin_p = "/tmp/dt_dotted_const.bin";
+        let _rm0 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +brc = if cr_ok.err == "" { Emit.Build.compile_direct_bin(ok_src, bin_p) } else { 1 };
+        let +run_out = if brc == 0 { Core.Proc.run_out(bin_p, "", "", "", "", "") } else { "" };
+        let _rm1 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +bad_const = Emit.Build.compile_dirt_source("const Foo.Bar.badLimit: U64 = 1;\nfn main() -> U64 { 0 }\n");
+        let +bad_law = Emit.Build.compile_dirt_source("law Foo.bad_f64_law(x: F64) -> { x == x }\nfn main() -> U64 { 0 }\n");
+        assert(cr_ok.err == "" && brc == 0 && run_out.starts_with("42\n"), f"dotted const compiles and runs: err=${cr_ok.err} out=${run_out}")
+            .wrap_add(assert(bad_const.err.contains("NamingViolation"), f"dotted lowercase const rejected: ${bad_const.err}"))
+            .wrap_add(assert(bad_law.err.contains("SmtUnsupported") && bad_law.err.contains("Foo.bad_f64_law"), f"SmtUnsupported names offending law: ${bad_law.err}"))
+    } } } }
+}
+
 host_test Test.SelfAx2.selftest_find_positional_and_grep_flags() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_find_grep_ax.db";

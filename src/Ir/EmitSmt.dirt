@@ -66,7 +66,7 @@ fn Ir.EmitSmt.arms(fuel: U64, +m: IrMod, lhead: U64, +scr_e: String, +syms: SymT
                     ExprRes { pos: 0, stmts: "", expr: f"(ite ${gr.expr} ${br.expr} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
                 }
             } else {
-                ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+                ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: f"SkipSmt:match pattern '${pk}'" }
             }
         }
     }
@@ -309,7 +309,7 @@ fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
         } else if op == 56 && s1 == "Map" && s2 == "new" {
             ExprRes { pos: 0, stmts: "", expr: "0", ty: "Map", counter: 0, err: "" }
         } else {
-            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: f"SkipSmt:IR op ${op.to_str()} (${s1}.${s2})" }
         }
 }
 
@@ -523,12 +523,14 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
             let +is_refl = fl.bit_and(8) != 0;
             let +sr = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
             if sr.err != "" {
-                if has_manual && sr.err == "SkipSmt" && is_refl {
+                let +is_skip = sr.err.starts_with("SkipSmt");
+                let +why = if sr.err.starts_with("SkipSmt:") { f" (${sr.err.slice(8, sr.err.len())})" } else { "" };
+                if has_manual && is_skip && is_refl {
                     Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
-                } else if has_manual && sr.err == "SkipSmt" {
-                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT" }
-                } else if sr.err == "SkipSmt" {
-                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the Z3 lowering does not support yet | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool, String, Array, Map and ADTs, or add a manual proof" }
+                } else if has_manual && is_skip {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}" }
+                } else if is_skip {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the Z3 lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool, String, Array, Map and ADTs, or add a manual proof" }
                 } else {
                     CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
                 }
