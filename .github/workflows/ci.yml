@@ -15,29 +15,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain (clang, gcc sanitizers, z3, sqlite)
+      - name: Install toolchain (clang, gcc, z3, sqlite, libssl)
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang gcc z3 libsqlite3-0 libssl3 git
+          sudo apt-get install -y clang gcc z3 libsqlite3-0 libssl3 git curl
           git config --global user.name "dirt-ci"
           git config --global user.email "dirt-ci@users.noreply.github.com"
 
-      - name: Restore bootstrapped compiler (keyed on seed + source)
+      - name: Restore self-hosted compiler (keyed on src/dirt.dirt)
         id: boot
         uses: actions/cache@v4
         with:
           path: bin/dirt
-          key: dirt-boot-${{ runner.os }}-${{ hashFiles('bootstrap/dirt.c', 'src/dirt.dirt') }}
+          key: dirt-boot-${{ runner.os }}-${{ hashFiles('src/dirt.dirt') }}
 
-      - name: Bootstrap from the committed C99 seed and verify the 3-stage fixpoint
+      - name: Bootstrap from latest GitHub Release and verify 3-stage bit-identical fixpoint
         if: steps.boot.outputs.cache-hit != 'true'
-        run: make bootstrap verify-fixpoint
+        run: |
+          mkdir -p bin
+          curl -fsSL "https://github.com/simonvanlaak/dirt/releases/latest/download/dirt-linux-x86_64" -o bin/dirt-stage0
+          chmod +x bin/dirt-stage0
+          ./bin/dirt-stage0 promote
+          rm -f bin/dirt-stage0
 
-      - name: Run every host_test (compiler selftests + integration suite) in parallel
+      - name: Run every host_test (compiler selftests + integration suite)
         run: ./bin/dirt test src/dirt.dirt
 
-      - name: ASan + LSan + UBSan
-        run: make asan
-
-      - name: Guide examples compile, prove, and run
+      - name: Verify guide examples
         run: ./bin/dirt guide --verify

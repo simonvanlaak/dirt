@@ -11,19 +11,21 @@ permissions:
 
 jobs:
   release-linux-x86_64:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install build prerequisites (bootstrap only)
-        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libpq-dev z3
-      - name: Bootstrap 3-stage bit-identical Dirt binary
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang z3 libsqlite3-0 libssl3 curl
+      - name: Bootstrap 3-stage bit-identical Dirt binary from previous release
         run: |
-          make bootstrap
-          make verify-fixpoint
-          mkdir -p dist
+          mkdir -p bin dist
+          curl -fsSL "https://github.com/simonvanlaak/dirt/releases/latest/download/dirt-linux-x86_64" -o bin/dirt-stage0
+          chmod +x bin/dirt-stage0
+          ./bin/dirt-stage0 promote
           cp bin/dirt dist/dirt-linux-x86_64
-          sha256sum dist/dirt-linux-x86_64 > dist/dirt-linux-x86_64.sha256
-      - name: Smoke test clang-free direct ELF & WASM32 emission
+          cp bootstrap/dirt.c dist/dirt-bootstrap.c
+          (cd dist && sha256sum dirt-linux-x86_64 dirt-bootstrap.c > SHA256SUMS)
+      - name: Smoke test prebuilt binary
         run: |
           ./dist/dirt-linux-x86_64 guide --verify
           ./dist/dirt-linux-x86_64 skill | head -n 5
@@ -33,4 +35,5 @@ jobs:
         with:
           files: |
             dist/dirt-linux-x86_64
-            dist/dirt-linux-x86_64.sha256
+            dist/dirt-bootstrap.c
+            dist/SHA256SUMS
