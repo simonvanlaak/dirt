@@ -14716,26 +14716,26 @@ static uint64_t fn_u__db_push_mirror(const char* db, const char* commit_msg) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("db_push_mirror"); } }
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type exp_path = fn_u__resolve_rel_to_db(db, eff__Sqlite__exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
-  uint64_t _if7 = {0};
+  uint64_t _if6 = {0};
   if (((dirt_str_eq(exp_path, "") || dirt_str_eq(exp_path, "OK")) || dirt_str_starts_with(exp_path, "ERROR"))) {
-    _if7 = 0ULL;
+    _if6 = 0ULL;
   } else {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type grem = eff__Sqlite__exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type gbr = eff__Sqlite__exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
   __auto_type src = fn_u__db_load_branch_src(db, "main");
-  uint64_t _if6 = {0};
+  uint64_t _if5 = {0};
   if (dirt_str_starts_with(src, "ERROR")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: DbReadFailed");
-    _if6 = 3ULL;
+    _if5 = 3ULL;
   } else {
-  uint64_t _if5 = {0};
+  uint64_t _if4 = {0};
   if ((fn_u__mirror_write_guarded(db, exp_path, dirt_str_concat(src, "\n")) == false)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: IoFailed");
-    _if5 = 3ULL;
+    _if4 = 3ULL;
   } else {
   __auto_type _wy = fn_u__db_export_why(db, "main", exp_path);
   uint64_t _if1 = {0};
@@ -14753,34 +14753,27 @@ static uint64_t fn_u__db_push_mirror(const char* db, const char* commit_msg) {
     _if2 = "";
   }
   __auto_type why_p = _if2;
-  if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  const char* _if3 = {0};
-  if (dirt_str_eq(eff__Sqlite__exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", ""), "on")) {
-    _if3 = fn_u__resolve_rel_to_db(db, "bootstrap/dirt.c");
-  } else {
-    _if3 = "";
-  }
-  __auto_type seed_p = _if3;
+  __auto_type seed_p = "";
   __auto_type rc = fn_u__git_mirror_batch(exp_path, why_p, seed_p, commit_msg, grem, gbr);
-  uint64_t _if4 = {0};
+  uint64_t _if3 = {0};
   if ((rc == 0ULL)) {
   if (!eff__Sqlite__exec) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _s = eff__Sqlite__exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (grem)), "/"), (gbr)), "")), "", "");
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("mirrored: ", (exp_path)), " -> "), (grem)), "/"), (gbr)), "")));
-    _if4 = 0ULL;
+    _if3 = 0ULL;
   } else {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _e = eff__Io__println("error: GitPushFailed");
-    _if4 = 8ULL;
+    _if3 = 8ULL;
+  }
+    _if4 = _if3;
   }
     _if5 = _if4;
   }
     _if6 = _if5;
   }
-    _if7 = _if6;
-  }
-  return _if7;
+  return _if6;
 }
 
 static uint64_t fn_u__db_config(const char* db, const char* key, const char* val) {
@@ -25790,6 +25783,8 @@ static uint64_t fn_u__promote_finish(const char* db_arg, bool from_db, const cha
   __auto_type c2s = eff__Fs__read_file(c2_path);
   if (!eff__Fs__read_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type c3s = eff__Fs__read_file("/tmp/dirt_dp_s3/dirt.c");
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _mkb = eff__Process__run_bin_out("mkdir", "-p", fn_u__resolve_rel_to_db(db_arg, "bootstrap"), fn_u__resolve_rel_to_db(db_arg, "bin"), "", "");
   uint64_t _if7 = {0};
   if ((dirt_str_eq(c2s, "") || (!dirt_str_eq(c2s, c3s)))) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
