@@ -165,8 +165,9 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
             let _wy = if is_dir_mirror { 0 } else { Db.Vcs.db_export_why(db, "main", exp_path) };
             let _pr = if Db.Vcs.seed_is_stale(db) { Cli.Main.cmd_promote(db) } else { 0 };
             let +why_p = if is_dir_mirror == false && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
-            let +seed_p = "";
-            let +rc = Db.Vcs.git_mirror_batch(exp_path, why_p, seed_p, commit_msg, grem, gbr);
+            let +ver_p = if is_dir_mirror { Core.Util.resolve_rel_to_db(db, "VERSION") } else { "" };
+            let _wv = if ver_p != "" { Fs.write_file(ver_p, Db.Pkg.db_version_get(db).concat("\n")) } else { true };
+            let +rc = Db.Vcs.git_mirror_batch(exp_path, why_p, ver_p, commit_msg, grem, gbr);
             if rc == 0 {
                 let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                 let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
@@ -262,7 +263,9 @@ fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) 
                 let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
                 let _e = Io.println("error: UnverifiedMerge");
                 grc
-            } else if Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main")) != main_h0 {
+            } else {
+            let +old_main_src = Db.Store.db_load_branch_src(db, "main");
+            if Core.Hash.content_hash(old_main_src) != main_h0 {
                 let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
                 let _e = Io.println("error: ConcurrentMergeConflict (main changed during merge verification; retry dirt merge)");
                 9
@@ -276,6 +279,7 @@ fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) 
                     3
                 } else {
                     let _p = Io.println(f"merged: ${src_branch} -> main");
+                    let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
                     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
                     let _pr = if Db.Vcs.seed_is_stale(db) { Cli.Main.cmd_promote(db) } else { 0 };
                     if do_push {
@@ -284,6 +288,7 @@ fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) 
                         Db.Vcs.db_write_mirror_local(db)
                     }
                 }
+            }
             }
         }
     }
@@ -459,6 +464,7 @@ fn Db.Vcs.db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite,
             let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
             3
         } else if is_dir {
+            let _wv = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), Db.Pkg.db_version_get(db).concat("\n"));
             Db.Vcs.db_export_dir(db, "main", exp_path)
         } else if Db.Vcs.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
@@ -472,11 +478,11 @@ fn Db.Vcs.db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite,
 }
 
 fn Db.Vcs.ns_has_lower(rem: U64, +s: String, i: U64) -> Bool {
-    if rem == 0 || i >= s.len() { false } else if s.byte_at(i) >= 97 && s.byte_at(i) <= 122 { true } else { Db.Vcs.ns_has_lower(rem.sat_sub(1), s, i.wrap_add(1)) }
+    if rem == 0 || i >= s.len() { false } else if (s.byte_at(i) >= 97 && s.byte_at(i) <= 122) || (s.byte_at(i) >= 48 && s.byte_at(i) <= 57) { true } else { Db.Vcs.ns_has_lower(rem.sat_sub(1), s, i.wrap_add(1)) }
 }
 
 fn Db.Vcs.ns_is_pascal(+s: String) -> Bool {
-    s.len() >= 2 && Lex.is_upper(s.byte_at(0)) && Db.Vcs.ns_has_lower(s.len().wrap_add(1), s, 0)
+    s.len() >= 2 && Lex.is_upper(s.byte_at(0)) && s.contains("_") == false && s != "U8" && s != "U16" && s != "U32" && s != "U64" && s != "I8" && s != "I16" && s != "I32" && s != "I64" && s != "F64" && Db.Vcs.ns_has_lower(s.len().wrap_add(1), s, 0)
 }
 
 fn Db.Vcs.ns_std_effect(+s: String) -> Bool {

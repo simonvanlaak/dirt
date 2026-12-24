@@ -2,9 +2,17 @@ name: Release Prebuilt Dirt Binaries
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'VERSION'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -14,9 +22,30 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine release tag from VERSION
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VER="$(tr -d ' \t\r\n' < VERSION)"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release tag ${TAG} already exists; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Will build and publish ${TAG}."
+          fi
       - name: Install build prerequisites
+        if: steps.ver.outputs.exists == 'false'
         run: sudo apt-get update && sudo apt-get install -y clang z3 libsqlite3-0 libssl3 curl
       - name: Bootstrap 3-stage bit-identical Dirt binary from previous release
+        if: steps.ver.outputs.exists == 'false'
         run: |
           mkdir -p bin dist
           curl -fsSL "https://github.com/simonvanlaak/dirt/releases/latest/download/dirt-linux-x86_64" -o bin/dirt-stage0
@@ -26,13 +55,17 @@ jobs:
           cp bootstrap/dirt.c dist/dirt-bootstrap.c
           (cd dist && sha256sum dirt-linux-x86_64 dirt-bootstrap.c > SHA256SUMS)
       - name: Smoke test prebuilt binary
+        if: steps.ver.outputs.exists == 'false'
         run: |
+          ./dist/dirt-linux-x86_64 --version
           ./dist/dirt-linux-x86_64 guide --verify
           ./dist/dirt-linux-x86_64 skill | head -n 5
-      - name: Upload release assets
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
           files: |
             dist/dirt-linux-x86_64
             dist/dirt-bootstrap.c

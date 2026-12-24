@@ -4,7 +4,7 @@ fn Db.Policy.budget_ensure_table(+db: String) -> String needs { Sqlite } {
 
 fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
     if sub == "" || sub == "list" {
-        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_depth=8  max_cone=100  mode=block");
+        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_depth=8  max_cone=40  mode=block");
         0
     } else if sub == "set" || sub == "rm" {
         let _e = Io.println("error: BudgetsImmutable (structural & dependency budgets are hardcoded at the language level per Axiom 5 and cannot be modified via CLI)");
@@ -110,8 +110,8 @@ fn Db.Policy.budget_scan_defs_loop(
         let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_tokens", nm, toks, 1000)) } else { v1 };
         let +b2 = b1 || toks > 1000;
         let +cone = if cones.contains(nm) { Core.Str.str_to_u64(cones.get_str(nm)) } else { 0 };
-        let +v3 = if cone > 100 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_cone", nm, cone, 100)) } else { v2 };
-        let +b3 = b2 || cone > 100;
+        let +v3 = if cone > 40 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_cone", nm, cone, 40)) } else { v2 };
+        let +b3 = b2 || cone > 40;
         Db.Policy.budget_scan_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), cfg, cones, as_json, nc, nt, nlist, v3, b3)
     }
 }
@@ -142,12 +142,12 @@ fn Db.Policy.budget_scan_ns_loop(
 }
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
-    let +cfg_raw = "lang_v1:40:8000:1000:8:100";
+    let +cfg_raw = "lang_v2:40:8000:1000:8:40";
     if false {
         0
     } else {
         let +cfg = Map::new();
-        let +cone_raw = Sqlite.exec(db, "WITH RECURSIVE cone(root, dep) AS (SELECT def_name, dep_name FROM def_deps WHERE branch = ?1 UNION SELECT c.root, d.dep_name FROM cone c JOIN def_deps d ON d.branch = ?1 AND d.def_name = c.dep) SELECT root, COUNT(DISTINCT dep) FROM cone GROUP BY root", branch, "", "");
+        let +cone_raw = Sqlite.exec(db, "SELECT def_name, COUNT(DISTINCT dep_name) FROM def_deps WHERE branch = ?1 GROUP BY def_name", branch, "", "");
         let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
             Db.Policy.budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
         } else {

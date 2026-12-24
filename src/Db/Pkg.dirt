@@ -433,3 +433,61 @@ fn Db.Pkg.db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
     0
 }
 
+fn Db.Pkg.semver_bump_auto(+ver: String, +kind: String) -> String {
+    let +ps = ver.split(".");
+    let +maj = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
+    let +min = if ps.len() >= 2 { Core.Str.str_to_u64(ps.get_str(1)) } else { 1 };
+    let +pat = if ps.len() >= 3 { Core.Str.str_to_u64(ps.get_str(2)) } else { 0 };
+    if kind == "major" || kind == "minor" {
+        f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
+    } else {
+        f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
+    }
+}
+
+fn Db.Pkg.semver_is_valid(+ver: String) -> Bool {
+    let +ps = ver.split(".");
+    if ps.len() != 3 {
+        false
+    } else {
+        let +a = ps.get_str(0);
+        let +b = ps.get_str(1);
+        let +c = ps.get_str(2);
+        a.len() > 0 && b.len() > 0 && c.len() > 0 && Core.Str.str_to_u64(a).to_str() == a && Core.Str.str_to_u64(b).to_str() == b && Core.Str.str_to_u64(c).to_str() == c
+    }
+}
+
+fn Db.Pkg.db_version_get(+db: String) -> String needs { Sqlite } {
+    let +v = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'version'", "", "", "");
+    if v == "" || v == "OK" || v.starts_with("ERROR") { "0.1.0" } else { v }
+}
+
+fn Db.Pkg.db_version_set(+db: String, +ver: String) -> U64 needs { Fs, Sqlite, Io } {
+    if Db.Pkg.semver_is_valid(ver) == false {
+        let _e = Io.println(f"error: InvalidSemver (${ver}) | hint: expected M.x.y such as 1.0.0");
+        1
+    } else {
+        let _w = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", ver, "", "");
+        let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-set', ?1)", ver, "", "");
+        let +vp = Core.Util.resolve_rel_to_db(db, "VERSION");
+        let _wf = Fs.write_file(vp, ver.concat("\n"));
+        let _p = Io.println(f"version: ${ver}");
+        0
+    }
+}
+
+fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) -> String needs { Fs, Sqlite, Io } {
+    let +cur = Db.Pkg.db_version_get(db);
+    if old_src == new_src {
+        cur
+    } else {
+        let +kind = Db.Pkg.pkg_classify_semver(old_src, new_src);
+        let +next = Db.Pkg.semver_bump_auto(cur, kind);
+        let _w = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", next, "", "");
+        let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-bump', ?1)", f"${cur}->${next} (${kind})", "", "");
+        let _wf = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), next.concat("\n"));
+        let _p = Io.println(f"version: ${cur} -> ${next} (${kind})");
+        next
+    }
+}
+
