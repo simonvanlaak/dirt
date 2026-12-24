@@ -313,6 +313,7 @@ fn Db.Policy.src_cone_count_loop(rem: U64, +ts: TokStream, idx: U64, +self_nm: S
 
 fn Db.Policy.src_budget_scan_loop(
     rem: U64,
+    +ts: TokStream,
     +sr: SplitRes,
     idx: U64,
     +defined: Map<String, U64>,
@@ -336,19 +337,21 @@ fn Db.Policy.src_budget_scan_loop(
         let +d = Db.Mirror.ns_depth(nm);
         let +v1 = if d > 8 { viols.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_depth", nm, d, 8)) } else { viols };
         let +b1 = has_block || d > 8;
-        let +dts = Lex.lex_source_unexpanded(dsrc);
-        let +toks = dts.kinds.len();
+        let +t_st = sr.tstarts.get_u64(idx);
+        let +t_en = sr.tends.get_u64(idx);
+        let +t_cnt = t_en.sat_sub(t_st);
+        let +toks = t_cnt.wrap_add(1);
         let +prev_t = if ns_toks.contains(ns) { Core.Str.str_to_u64(ns_toks.get_str(ns)) } else { 0 };
         let +nt = ns_toks.insert(ns, prev_t.wrap_add(toks).to_str());
-        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
+        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v1 };
         let +b2 = b1 || toks > 1000;
         let +bbytes = dsrc.len();
         let +v2b = if bbytes > 65536 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2 };
         let +b2b = b2 || bbytes > 65536;
-        let +cone = Db.Policy.src_cone_count_loop(dts.kinds.len().wrap_add(1), dts, 0, nm, defined, Core.Util.empty_u64_map(), 0);
-        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
+        let +cone = Db.Policy.src_cone_count_loop(t_cnt, ts, t_st, nm, defined, Core.Util.empty_u64_map(), 0);
+        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v2b };
         let +b3 = b2b || cone > 40;
-        Db.Policy.src_budget_scan_loop(rem.sat_sub(1), sr, idx.wrap_add(1), defined, as_json, nc, nt, nlist, v3, b3)
+        Db.Policy.src_budget_scan_loop(rem.sat_sub(1), ts, sr, idx.wrap_add(1), defined, as_json, nc, nt, nlist, v3, b3)
     }
 }
 
@@ -356,19 +359,19 @@ fn Db.Policy.src_check_budgets(+src: String, as_json: Bool) -> U64 needs { Io } 
     let +ts = Lex.lex_source_unexpanded(src);
     let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
     let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
-    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), sr, 0, defined, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
+    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
     let (viols, has_block) = res;
     if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
         let +status = if has_block { "fail" } else { "pass" };
         let _p = Io.println(f"{\"status\":\"${status}\",\"violations\":[${j}]}");
-        if has_block { 7 } else { Db.Topology.src_check_topology(src) }
+        if has_block { 7 } else { if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) } }
     } else if viols.len() == 0 {
-        Db.Topology.src_check_topology(src)
+        if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) }
     } else {
         let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
         let _p = Io.println(out);
-        if has_block { 7 } else { Db.Topology.src_check_topology(src) }
+        if has_block { 7 } else { if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) } }
     }
 }
 

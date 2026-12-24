@@ -102,10 +102,9 @@ fn Ir.Opt.annotate_lets(rem: U64, ar: IrArena, idx: U64) -> IrArena {
         let +has_tco = Ir.Opt.node_has_tco(ar.op.len().wrap_add(16), ar, body_id);
         let +d1 = if has_tco { cur_d.bit_or(8) } else { cur_d };
         let +vty = ar.s3.get_str(idx);
-        let +is_arr = vty == "Array" || vty.starts_with("Array<") || vty == "StrBuf";
         let +rhs_op = ar.op.get_u64(ar.a.get_u64(idx));
         let +is_alias = rhs_op == 6 || rhs_op == 42;
-        let +can_elide = (is_arr && is_alias == false) || (Ir.Arena.is_rc_ty(vty) && d1.bit_and(4) != 0);
+        let +can_elide = Ir.Arena.is_rc_ty(vty) && (is_alias == false || d1.bit_and(4) != 0);
         let +d2 = if can_elide && d1.bit_and(3) == 3 {
             let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, body_id, ar.s2.get_str(idx), 0);
             if uses <= 1 { d1.bit_and(13) } else { d1 }
@@ -150,8 +149,9 @@ fn Ir.Opt.count_uses(fuel: U64, +ar: IrArena, nid: U64, +v: String, acc: U64) ->
         let +op = ar.op.get_u64(nid);
         if op == 6 {
             if ar.s2.get_str(nid) == v { acc.wrap_add(1) } else { acc }
-        } else if op == 55 && ar.s1.get_str(nid) == "len" && ar.op.get_u64(ar.a.get_u64(nid)) == 6 && ar.s2.get_str(ar.a.get_u64(nid)) == v {
-            acc
+        } else if acc == 0 && op == 55 && ar.op.get_u64(ar.a.get_u64(nid)) == 6 && ar.s2.get_str(ar.a.get_u64(nid)) == v && (ar.s1.get_str(nid) == "len" || ar.s1.get_str(nid) == "get" || ar.s1.get_str(nid) == "get_u64" || ar.s1.get_str(nid) == "get_str" || ar.s1.get_str(nid) == "get_opt_u64" || ar.s1.get_str(nid) == "get_opt_str" || ar.s1.get_str(nid) == "contains" || ar.s1.get_str(nid) == "byte_at") {
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, acc);
+            Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, n2)
         } else if op == 10 {
             let +n1 = if Ir.Opt.only_len_read(64, ar, ar.a.get_u64(nid), v) {
                 acc
