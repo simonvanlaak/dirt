@@ -1,0 +1,177 @@
+fn Ir.Amd64Link.has_unresolved(rem: U64, +ctx: DirectCtx, idx: U64) -> Bool {
+    if rem == 0 || idx >= ctx.fix_sym.len() {
+        false
+    } else if ctx.fix_kind.get_u64(idx) == 1 && ctx.fn_off.contains(ctx.fix_sym.get_str(idx)) == false {
+        true
+    } else {
+        Ir.Amd64Link.has_unresolved(rem.sat_sub(1), ctx, idx.wrap_add(1))
+    }
+}
+
+fn Ir.Amd64Link.classify_loop(rem: U64, +ctx: DirectCtx, idx: U64, mask: U64) -> U64 {
+    if rem == 0 || idx >= ctx.fix_sym.len() {
+        mask
+    } else if ctx.fix_kind.get_u64(idx) == 1 && ctx.fn_off.contains(ctx.fix_sym.get_str(idx)) == false {
+        let +s = ctx.fix_sym.get_str(idx);
+        let +m1 = mask.bit_or(1);
+        let +m2 = if s.starts_with("rt__blake3") || s.starts_with("rt__json_") || s.starts_with("rt__set_") || s.starts_with("rt__tape_") || s.starts_with("rt__f64_") || s.starts_with("rt__str_lines") || s.starts_with("rt__str_split_once") || s.starts_with("rt__str_chars_len") || s.starts_with("rt__str_is_") || s.starts_with("rt__str_escape") || s.starts_with("rt__str_json_") || s.starts_with("rt__str_strip_q") || s.starts_with("rt__str_extract") || s.starts_with("rt__str_parse_") || s.starts_with("rt__path_") || s.starts_with("rt__trace_") || s.starts_with("rt__ht_") {
+            m1.bit_or(2)
+        } else {
+            m1
+        };
+        let +m3 = if s.starts_with("ext__") || s.starts_with("rt__ht_") {
+            m2.bit_or(6)
+        } else {
+            m2
+        };
+        let +m4 = if s.starts_with("ext__RealHttp") || s.starts_with("ext__MemHttp") || s.starts_with("ext__RealNet") || s.starts_with("ext__RealTasks") || s.starts_with("ext__RealOps") || s.starts_with("ext__MemOps") || s.starts_with("ext__RealCrypto") || s.starts_with("ext__RealQueue") || s.starts_with("ext__MemQueue") || s.starts_with("ext__RealArchive") || s.starts_with("ext__RealAsync") || s.starts_with("ext__MemAsync") || s.starts_with("ext__RealDbPool") || s.starts_with("ext__RealPg") || s.starts_with("ext__RealProcess__exec") || s.starts_with("ext__MemWeb") {
+            m3.bit_or(14)
+        } else {
+            m3
+        };
+        Ir.Amd64Link.classify_loop(rem.sat_sub(1), ctx, idx.wrap_add(1), m4)
+    } else {
+        Ir.Amd64Link.classify_loop(rem.sat_sub(1), ctx, idx.wrap_add(1), mask)
+    }
+}
+
+fn Ir.Amd64Link.collect_needed(rem: U64, +ctx: DirectCtx, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= ctx.fix_sym.len() {
+        acc
+    } else if ctx.fix_kind.get_u64(idx) == 1 {
+        let +s = ctx.fix_sym.get_str(idx);
+        let +na = if ctx.fn_off.contains(s) == false { acc.insert(s, 1) } else { acc };
+        Ir.Amd64Link.collect_needed(rem.sat_sub(1), ctx, idx.wrap_add(1), na)
+    } else {
+        Ir.Amd64Link.collect_needed(rem.sat_sub(1), ctx, idx.wrap_add(1), acc)
+    }
+}
+
+fn Ir.Amd64Link.emit_one(
+    +ar: IrArena,
+    +ds: IrDecls,
+    idx: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+    fn_ord: U64,
+) -> DirectCtx {
+    let +cn = Ir.Bin.decl_cname(ds, idx);
+    let +pns = Ir.Bin.param_names(ds.c_params.get_str(idx));
+    let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
+    let +b0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.p4(c0.buf, 85, 72, 137, 229), 83, 65, 84), 65, 85, 65, 86);
+    let +sub_pos = b0.len().wrap_add(3);
+    let +b1 = Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0);
+    let (b2, locs) = Ir.Amd64Mod.spill_params(pns.len().wrap_add(1), pns, 0, b1, Core.Util.empty_u64_map());
+    let +tco_off = b2.len();
+    let +epi = "$repi:".concat(fn_ord.to_str());
+    let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b2), locs, pns.len(), tco_off);
+    let +fuel = ar.op.len().wrap_mul(8).wrap_add(64);
+    let +c2 = Ir.Amd64.expr(fuel, ar, ds.roots.get_u64(idx), syms, c1, epi);
+    if c2.err != "" {
+        c2
+    } else {
+        let +c3 = Ir.Bin.def_sym(c2, epi, c2.buf.len());
+        let +raw_sz = c3.n_locals.sat_sub(4).wrap_mul(8);
+        let +frame_sz = raw_sz.wrap_add(15).bit_and(18446744073709551600);
+        let +b3 = Ir.Bin.patch_u32(c3.buf, sub_pos, frame_sz);
+        let +b4 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(b3, 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
+        Ir.Bin.with_buf(c3, b4)
+    }
+}
+
+fn Ir.Amd64Link.emit_pass(
+    rem: U64,
+    +ar: IrArena,
+    +ds: IrDecls,
+    idx: U64,
+    +syms: SymTables,
+    +needed: Map<String, U64>,
+    ctx: DirectCtx,
+    fn_ord: U64,
+    emitted: U64,
+) -> (DirectCtx, U64, U64) {
+    if rem == 0 || idx >= ds.kinds.len() || ctx.err != "" {
+        (ctx, fn_ord, emitted)
+    } else {
+        let +kd = ds.kinds.get_str(idx);
+        if kd == "fn" {
+            let +cn = Ir.Bin.decl_cname(ds, idx);
+            if cn.starts_with("fn_u____dirt_") == false && needed.contains(cn) && ctx.fn_off.contains(cn) == false {
+                let +nc = Ir.Amd64Link.emit_one(ar, ds, idx, syms, ctx, fn_ord);
+                Ir.Amd64Link.emit_pass(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, needed, nc, fn_ord.wrap_add(1), emitted.wrap_add(1))
+            } else {
+                Ir.Amd64Link.emit_pass(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, needed, ctx, fn_ord, emitted)
+            }
+        } else {
+            Ir.Amd64Link.emit_pass(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, needed, ctx, fn_ord, emitted)
+        }
+    }
+}
+
+fn Ir.Amd64Link.emit_loop(rem: U64, +ar: IrArena, +ds: IrDecls, +syms: SymTables, ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
+    if rem == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +needed = Ir.Amd64Link.collect_needed(ctx.fix_sym.len().wrap_add(1), ctx, 0, Core.Util.empty_u64_map());
+        if needed.len() == 0 {
+            ctx
+        } else {
+            let (c1, nord, em) = Ir.Amd64Link.emit_pass(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, needed, ctx, fn_ord, 0);
+            if em == 0 || c1.err != "" {
+                c1
+            } else {
+                Ir.Amd64Link.emit_loop(rem.sat_sub(1), ar, ds, syms, c1, nord)
+            }
+        }
+    }
+}
+
+fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
+    if ctx.err != "" || Ir.Amd64Link.has_unresolved(ctx.fix_sym.len().wrap_add(1), ctx, 0) == false {
+        ctx
+    } else {
+        let +mask = Ir.Amd64Link.classify_loop(ctx.fix_sym.len().wrap_add(1), ctx, 0, 0);
+        let +sb0 = StrBuf::new().push(Ir.RtCore.core_src());
+        let +sb1 = if mask.bit_and(2) != 0 { sb0.push("\n").push(Ir.RtCore.core2_src()).push("\n").push(Ir.RtCore.core3_src()) } else { sb0 };
+        let +sb2 = if mask.bit_and(4) != 0 { sb1.push("\n").push(Ir.RtSys.sys_src()).push("\n").push(Ir.RtSys.sys2_src()) } else { sb1 };
+        let +sb3 = if mask.bit_and(8) != 0 { sb2.push("\n").push(Ir.RtExt.ext_src()) } else { sb2 };
+        let +rsrc = sb3.finish();
+        let +ts = Lex.lex_source(rsrc);
+        if ts.err != "" {
+            Ir.Bin.set_err(ctx, "DirectRtLexError: ".concat(ts.err))
+        } else {
+            let +init_syms = SymTables {
+                eff_ret: Core.Str.empty_str_map(),
+                eff_methods: Core.Str.empty_str_map(),
+                layer_eff: Core.Str.empty_str_map(),
+                layer_extern: Core.Util.empty_u64_map(),
+                fn_ret: Core.Str.empty_str_map(),
+                fn_needs: Core.Str.empty_str_map(),
+                fn_export: Core.Util.empty_u64_map(),
+                struct_fields: Core.Str.empty_str_map(),
+                enum_set: Core.Util.empty_u64_map(),
+                c_types: "",
+                c_effs: "",
+                c_fwd: StrBuf::new(),
+                wasm_fwd: StrBuf::new(),
+                smt_sorts: "",
+                smt_ctors: "",
+                main_ret: "",
+                err: "",
+            };
+            let +rsyms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+            if rsyms.err != "" {
+                Ir.Bin.set_err(ctx, "DirectRtDeclError: ".concat(rsyms.err))
+            } else {
+                let +rim = Ir.LowMod.mod(ts, rsyms);
+                if rim.err != "" {
+                    Ir.Bin.set_err(ctx, "DirectRtLowerError: ".concat(rim.err))
+                } else {
+                    let (ctx1, _nf) = Ir.Bin.index_decls(rim.decls.kinds.len().wrap_add(1), rim.decls, 0, ctx, 100000);
+                    Ir.Amd64Link.emit_loop(32, rim.arena, rim.decls, rsyms, ctx1, fn_ord)
+                }
+            }
+        }
+    }
+}
+

@@ -1,0 +1,525 @@
+fn Ir.Bin.ctx_new() -> DirectCtx {
+    DirectCtx {
+        buf: Core.Util.empty_u64s(),
+        rodata: Core.Util.empty_u64s(),
+        str_off: Core.Util.empty_u64_map(),
+        fn_idx: Core.Util.empty_u64_map(),
+        fn_off: Core.Util.empty_u64_map(),
+        locals: Core.Util.empty_u64_map(),
+        providers: Core.Str.empty_str_map(),
+        fix_pos: Core.Util.empty_u64s(),
+        fix_sym: Core.Str.empty_strs(),
+        fix_kind: Core.Util.empty_u64s(),
+        n_locals: 0,
+        tco_off: 0,
+        err: "",
+    }
+}
+
+fn Ir.Bin.with_buf(ctx: DirectCtx, nb: Array<U64>) -> DirectCtx {
+    DirectCtx {
+        buf: nb,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.set_err(ctx: DirectCtx, +msg: String) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: msg,
+    }
+}
+
+fn Ir.Bin.add_fix(ctx: DirectCtx, pos: U64, +sym: String, kind: U64) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos.push(pos),
+        fix_sym: ctx.fix_sym.push(sym),
+        fix_kind: ctx.fix_kind.push(kind),
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.alloc_slot(ctx: DirectCtx) -> (DirectCtx, U64) {
+    let +slot = ctx.n_locals;
+    let +nc = DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: slot.wrap_add(1),
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    };
+    (nc, slot)
+}
+
+fn Ir.Bin.bind_local(ctx: DirectCtx, +name: String, slot: U64) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals.insert(name, slot),
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.with_locals(ctx: DirectCtx, +locs: Map<String, U64>, n_loc: U64, tco: U64) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: locs,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: n_loc,
+        tco_off: tco,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.with_providers(ctx: DirectCtx, +provs: Map<String, String>) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: provs,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.def_sym(ctx: DirectCtx, +sym: String, off: U64) -> DirectCtx {
+    DirectCtx {
+        buf: ctx.buf,
+        rodata: ctx.rodata,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off.insert(sym, off),
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    }
+}
+
+fn Ir.Bin.p1(buf: Array<U64>, b0: U64) -> Array<U64> {
+    buf.push(b0.bit_and(255))
+}
+
+fn Ir.Bin.p2(buf: Array<U64>, b0: U64, b1: U64) -> Array<U64> {
+    buf.push(b0.bit_and(255)).push(b1.bit_and(255))
+}
+
+fn Ir.Bin.p3(buf: Array<U64>, b0: U64, b1: U64, b2: U64) -> Array<U64> {
+    buf.push(b0.bit_and(255)).push(b1.bit_and(255)).push(b2.bit_and(255))
+}
+
+fn Ir.Bin.p4(buf: Array<U64>, b0: U64, b1: U64, b2: U64, b3: U64) -> Array<U64> {
+    buf.push(b0.bit_and(255)).push(b1.bit_and(255)).push(b2.bit_and(255)).push(b3.bit_and(255))
+}
+
+fn Ir.Bin.u16_le(buf: Array<U64>, v: U64) -> Array<U64> {
+    buf.push(v.bit_and(255)).push(v.shr(8).bit_and(255))
+}
+
+fn Ir.Bin.u32_le(buf: Array<U64>, v: U64) -> Array<U64> {
+    buf.push(v.bit_and(255))
+        .push(v.shr(8).bit_and(255))
+        .push(v.shr(16).bit_and(255))
+        .push(v.shr(24).bit_and(255))
+}
+
+fn Ir.Bin.u64_le(buf: Array<U64>, v: U64) -> Array<U64> {
+    Ir.Bin.u32_le(Ir.Bin.u32_le(buf, v), v.shr(32))
+}
+
+fn Ir.Bin.patch_u32(buf: Array<U64>, off: U64, v: U64) -> Array<U64> {
+    buf.set(off, v.bit_and(255))
+        .set(off.wrap_add(1), v.shr(8).bit_and(255))
+        .set(off.wrap_add(2), v.shr(16).bit_and(255))
+        .set(off.wrap_add(3), v.shr(24).bit_and(255))
+}
+
+fn Ir.Bin.uleb(rem: U64, buf: Array<U64>, v: U64) -> Array<U64> {
+    if rem == 0 {
+        buf
+    } else {
+        let +b = v.bit_and(127);
+        let +nv = v.shr(7);
+        if nv == 0 {
+            buf.push(b)
+        } else {
+            Ir.Bin.uleb(rem.sat_sub(1), buf.push(b.bit_or(128)), nv)
+        }
+    }
+}
+
+fn Ir.Bin.sleb64(rem: U64, buf: Array<U64>, v: U64) -> Array<U64> {
+    if rem == 0 {
+        buf
+    } else {
+        let +b = v.bit_and(127);
+        let +is_neg = v >= 9223372036854775808;
+        let +nv = if is_neg { v.shr(7).bit_or(18302628885633695744) } else { v.shr(7) };
+        if (nv == 0 && b < 64) || (nv == 18446744073709551615 && b >= 64) {
+            buf.push(b)
+        } else {
+            Ir.Bin.sleb64(rem.sat_sub(1), buf.push(b.bit_or(128)), nv)
+        }
+    }
+}
+
+fn Ir.Bin.append(rem: U64, dst: Array<U64>, +src: Array<U64>, idx: U64) -> Array<U64> {
+    if rem == 0 || idx >= src.len() {
+        dst
+    } else {
+        Ir.Bin.append(rem.sat_sub(1), dst.push(src.get_u64(idx)), src, idx.wrap_add(1))
+    }
+}
+
+fn Ir.Bin.to_hex(rem: U64, +buf: Array<U64>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= buf.len() {
+        acc.finish()
+    } else {
+        Ir.Bin.to_hex(rem.sat_sub(1), buf, idx.wrap_add(1), acc.push(Emit.Build.hex_byte(buf.get_u64(idx))))
+    }
+}
+
+fn Ir.Bin.push_ascii(rem: U64, buf: Array<U64>, +s: String, idx: U64) -> Array<U64> {
+    if rem == 0 || idx >= s.len() {
+        buf
+    } else {
+        Ir.Bin.push_ascii(rem.sat_sub(1), buf.push(s.byte_at(idx)), s, idx.wrap_add(1))
+    }
+}
+
+fn Ir.Bin.unquote_loop(rem: U64, +lit: String, idx: U64, end: U64, acc: Array<U64>) -> Array<U64> {
+    if rem == 0 || idx >= end {
+        acc
+    } else {
+        let +ch = lit.byte_at(idx);
+        if ch == 92 && idx.wrap_add(1) < end {
+            let +nx = lit.byte_at(idx.wrap_add(1));
+            let +esc = if nx == 110 { 10 } else if nx == 114 { 13 } else if nx == 116 { 9 } else if nx == 48 { 0 } else { nx };
+            Ir.Bin.unquote_loop(rem.sat_sub(1), lit, idx.wrap_add(2), end, acc.push(esc))
+        } else {
+            Ir.Bin.unquote_loop(rem.sat_sub(1), lit, idx.wrap_add(1), end, acc.push(ch))
+        }
+    }
+}
+
+fn Ir.Bin.add_rodata(ctx: DirectCtx, +lit: String) -> (DirectCtx, U64) {
+    if ctx.str_off.contains(lit) {
+        (ctx, ctx.str_off.get_u64(lit))
+    } else {
+        let +off = ctx.rodata.len();
+        let +start = if lit.len() >= 2 && lit.byte_at(0) == 34 { 1 } else { 0 };
+        let +end = if lit.len() >= 2 && lit.byte_at(lit.len().sat_sub(1)) == 34 { lit.len().sat_sub(1) } else { lit.len() };
+        let +ro1 = Ir.Bin.unquote_loop(end.sat_sub(start).wrap_add(1), lit, start, end, ctx.rodata).push(0);
+        let +nc = DirectCtx {
+            buf: ctx.buf,
+            rodata: ro1,
+            str_off: ctx.str_off.insert(lit, off),
+            fn_idx: ctx.fn_idx,
+            fn_off: ctx.fn_off,
+            locals: ctx.locals,
+            providers: ctx.providers,
+            fix_pos: ctx.fix_pos,
+            fix_sym: ctx.fix_sym,
+            fix_kind: ctx.fix_kind,
+            n_locals: ctx.n_locals,
+            tco_off: ctx.tco_off,
+            err: ctx.err,
+        };
+        (nc, off)
+    }
+}
+
+fn Ir.Bin.param_names_loop(rem: U64, +parts: Array<String>, idx: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +item = parts.get_str(idx).trim();
+        if item == "" || item == "void" {
+            Ir.Bin.param_names_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc)
+        } else {
+            let +sp = Core.Fmt.c_last_space_pos(item.len().wrap_add(1), item, item.len());
+            let +pn = if sp > 0 { item.slice(sp, item.len()).trim() } else { item };
+            Ir.Bin.param_names_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc.push(pn))
+        }
+    }
+}
+
+fn Ir.Bin.param_names(+c_params: String) -> Array<String> {
+    let +tr = c_params.trim();
+    if tr == "" || tr == "void" {
+        Core.Str.empty_strs()
+    } else {
+        let +parts = tr.split(",");
+        Ir.Bin.param_names_loop(parts.len().wrap_add(1), parts, 0, Core.Str.empty_strs())
+    }
+}
+
+fn Ir.Bin.decl_cname(+ds: IrDecls, idx: U64) -> String {
+    let +kd = ds.kinds.get_str(idx);
+    let +nm = ds.names.get_str(idx);
+    if kd == "mono_fn" {
+        ds.extra2.get_str(idx)
+    } else if kd == "layer_method" {
+        let +ln = ds.extra.get_str(idx);
+        f"layer__${ln}__${nm}"
+    } else if kd == "impl_method" {
+        nm
+    } else if ds.flags.get_u64(idx).bit_and(1) != 0 {
+        Emit.Core.c_ident(nm)
+    } else {
+        "fn_u__".concat(Emit.Core.c_ident(nm))
+    }
+}
+
+fn Ir.Bin.enum_tag_loop(rem: U64, +parts: Array<String>, idx: U64, +vname: String) -> U64 {
+    if rem == 0 || idx >= parts.len() {
+        0
+    } else if parts.get_str(idx) == vname {
+        idx
+    } else {
+        Ir.Bin.enum_tag_loop(rem.sat_sub(1), parts, idx.wrap_add(1), vname)
+    }
+}
+
+fn Ir.Bin.enum_tag(+syms: SymTables, +ename: String, +vname: String) -> U64 {
+    let +vs0 = syms.struct_fields.get_str("$enum_variants:".concat(ename));
+    let +vs = if vs0 != "" { vs0 } else { syms.struct_fields.get_str("$enum_variants:".concat(Ir.Layout.base_type(ename))) };
+    if vs == "" {
+        0
+    } else {
+        let +parts = vs.split(",");
+        Ir.Bin.enum_tag_loop(parts.len().wrap_add(1), parts, 0, vname)
+    }
+}
+
+fn Ir.Bin.has_tco_list(fuel: U64, +ar: IrArena, lhead: U64) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        if Ir.Bin.has_tco(fuel.sat_sub(1), ar, nid) {
+            true
+        } else {
+            Ir.Bin.has_tco_list(fuel.sat_sub(1), ar, nxt)
+        }
+    }
+}
+
+fn Ir.Bin.has_tco(fuel: U64, +ar: IrArena, nid: U64) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 30 && ar.d.get_u64(nid) == 1 {
+            true
+        } else if op == 10 || op == 14 || op == 18 || op == 32 {
+            Ir.Bin.has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Bin.has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+                || Ir.Bin.has_tco(fuel.sat_sub(1), ar, ar.c.get_u64(nid))
+        } else if op == 15 {
+            Ir.Bin.has_tco_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+        } else if op == 16 {
+            Ir.Bin.has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+        } else if op == 19 {
+            Ir.Bin.has_tco(fuel.sat_sub(1), ar, ar.d.get_u64(nid))
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.Bin.int_val(+ar: IrArena, nid: U64) -> U64 {
+    let +v = Core.Str.str_to_u64(ar.s1.get_str(nid));
+    if ar.d.get_u64(nid) == 1 {
+        0.wrap_sub(v)
+    } else {
+        v
+    }
+}
+
+fn Ir.Bin.width_mask(+ty: String) -> U64 {
+    if ty == "U8" {
+        255
+    } else if ty == "U32" {
+        4294967295
+    } else {
+        0
+    }
+}
+
+fn Ir.Bin.list_len(rem: U64, +ar: IrArena, lhead: U64, acc: U64) -> U64 {
+    if rem == 0 || lhead == 0 {
+        acc
+    } else {
+        Ir.Bin.list_len(rem.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), acc.wrap_add(1))
+    }
+}
+
+fn Ir.Bin.index_decls(rem: U64, +ds: IrDecls, idx: U64, ctx: DirectCtx, next_fn: U64) -> (DirectCtx, U64) {
+    if rem == 0 || idx >= ds.kinds.len() {
+        (ctx, next_fn)
+    } else {
+        let +kd = ds.kinds.get_str(idx);
+        if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
+            let +cn = Ir.Bin.decl_cname(ds, idx);
+            let +nf = next_fn.wrap_add(1);
+            let +nc = DirectCtx {
+                buf: ctx.buf,
+                rodata: ctx.rodata,
+                str_off: ctx.str_off,
+                fn_idx: ctx.fn_idx.insert(cn, nf),
+                fn_off: ctx.fn_off,
+                locals: ctx.locals,
+                providers: ctx.providers,
+                fix_pos: ctx.fix_pos,
+                fix_sym: ctx.fix_sym,
+                fix_kind: ctx.fix_kind,
+                n_locals: ctx.n_locals,
+                tco_off: ctx.tco_off,
+                err: ctx.err,
+            };
+            Ir.Bin.index_decls(rem.sat_sub(1), ds, idx.wrap_add(1), nc, nf)
+        } else if kd == "const" {
+            let +ck = "$const:".concat(ds.names.get_str(idx));
+            let +nc = DirectCtx {
+                buf: ctx.buf,
+                rodata: ctx.rodata,
+                str_off: ctx.str_off,
+                fn_idx: ctx.fn_idx.insert(ck, ds.roots.get_u64(idx)),
+                fn_off: ctx.fn_off,
+                locals: ctx.locals,
+                providers: ctx.providers,
+                fix_pos: ctx.fix_pos,
+                fix_sym: ctx.fix_sym,
+                fix_kind: ctx.fix_kind,
+                n_locals: ctx.n_locals,
+                tco_off: ctx.tco_off,
+                err: ctx.err,
+            };
+            Ir.Bin.index_decls(rem.sat_sub(1), ds, idx.wrap_add(1), nc, next_fn)
+        } else {
+            Ir.Bin.index_decls(rem.sat_sub(1), ds, idx.wrap_add(1), ctx, next_fn)
+        }
+    }
+}
+
+fn Ir.Bin.elf64_hdr(e_machine: U64, entry: U64, total_rx: U64, bss_vaddr: U64, bss_size: U64) -> Array<U64> {
+    let +b0 = Ir.Bin.p4(Core.Util.empty_u64s(), 127, 69, 76, 70);
+    let +b1 = Ir.Bin.p4(b0, 2, 1, 1, 0);
+    let +b2 = Ir.Bin.u64_le(b1, 0);
+    let +b3 = Ir.Bin.u16_le(Ir.Bin.u16_le(b2, 2), e_machine);
+    let +b4 = Ir.Bin.u32_le(b3, 1);
+    let +b5 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b4, entry), 64), 0);
+    let +b6 = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b5, 0), 64), 56), 2);
+    let +ehdr = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(b6, 0), 0), 0);
+    let +p0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ehdr, 1), 5), 0), 4194304), 4194304);
+    let +ph0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(p0, total_rx), total_rx), 4096);
+    let +p1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ph0, 1), 6), 0), bss_vaddr), bss_vaddr);
+    Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(p1, 0), bss_size), 4096)
+}
+
+fn Ir.Bin.pad_zeros(rem: U64, buf: Array<U64>, n: U64) -> Array<U64> {
+    if rem == 0 || n == 0 {
+        buf
+    } else {
+        Ir.Bin.pad_zeros(rem.sat_sub(1), buf.push(0), n.sat_sub(1))
+    }
+}
+
+fn Ir.Bin.elf64_dyn_hdr(total_rx: U64, bss_vaddr: U64, bss_size: U64) -> Array<U64> {
+    let +b0 = Ir.Bin.u64_le(Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 127, 69, 76, 70), 2, 1, 1, 0), 0);
+    let +b1 = Ir.Bin.u32_le(Ir.Bin.u16_le(Ir.Bin.u16_le(b0, 2), 62), 1);
+    let +b2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b1, 4194960), 64), 0);
+    let +ehdr = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b2, 0), 64), 56), 4), 0), 0), 0);
+    let +pi0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ehdr, 3), 4), 288), 4194592), 4194592);
+    let +pi = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(pi0, 28), 28), 1);
+    let +rx0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(pi, 1), 5), 0), 4194304), 4194304);
+    let +rx = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rx0, total_rx), total_rx), 4096);
+    let +rw0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(rx, 1), 6), 0), bss_vaddr), bss_vaddr);
+    let +rw = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rw0, 0), bss_size), 4096);
+    let +dy0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(rw, 2), 4), 496), 4194800), 4194800);
+    let +dy = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(dy0, 160), 160), 8);
+    let +it0 = Ir.Bin.pad_zeros(6, Ir.Bin.push_ascii(32, dy, "/lib64/ld-linux-x86-64.so.2", 0), 5);
+    let +ds0 = Ir.Bin.push_ascii(16, it0.push(0), "libc.so.6", 0).push(0);
+    let +ds1 = Ir.Bin.push_ascii(10, ds0, "dlopen", 0).push(0);
+    let +ds2 = Ir.Bin.pad_zeros(10, Ir.Bin.push_ascii(10, ds1, "dlsym", 0).push(0), 8);
+    let +sy0 = Ir.Bin.pad_zeros(25, ds2, 24);
+    let +sy1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u16_le(Ir.Bin.p2(Ir.Bin.u32_le(sy0, 11), 18, 0), 0), 0), 0);
+    let +sy2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u16_le(Ir.Bin.p2(Ir.Bin.u32_le(sy1, 18), 18, 0), 0), 0), 0);
+    let +hs = Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(sy2, 1), 3), 0), 0), 0), 0);
+    let +rl0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(hs, bss_vaddr.wrap_add(96)), 4294967302), 0);
+    let +rl1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rl0, bss_vaddr.wrap_add(104)), 8589934598), 0);
+    let +d0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rl1, 1), 1), 4), 4194728);
+    let +d1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d0, 5), 4194624), 6), 4194656);
+    let +d2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d1, 10), 32), 11), 24);
+    let +d3 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d2, 7), 4194752), 8), 48);
+    Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d3, 9), 24), 0), 0)
+}
+

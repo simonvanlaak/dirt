@@ -1,0 +1,278 @@
+fn Ir.Amd64Op.binop(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +k = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        let +lty = ar.s1.get_str(nid);
+        let +rty = ar.s2.get_str(nid);
+        let +is_s = lty == "I64" || rty == "I64";
+        if k == 22 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (b1, p_false) = Ir.Amd64.jz_placeholder(c1.buf);
+                let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.b.get_u64(nid), syms, Ir.Bin.with_buf(c1, b1), epi);
+                if c2.err != "" { c2 } else {
+                    let (b2, p_done) = Ir.Amd64.jmp_placeholder(c2.buf);
+                    let +f_off = b2.len();
+                    let +b3 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b2, p_false, f_off), 0);
+                    Ir.Bin.with_buf(c2, Ir.Amd64.patch_here(b3, p_done))
+                }
+            }
+        } else if k == 23 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (b1, p_true) = Ir.Amd64.jnz_placeholder(c1.buf);
+                let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.b.get_u64(nid), syms, Ir.Bin.with_buf(c1, b1), epi);
+                if c2.err != "" { c2 } else {
+                    let (b2, p_done) = Ir.Amd64.jmp_placeholder(c2.buf);
+                    let +t_off = b2.len();
+                    let +b3 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b2, p_true, t_off), 1);
+                    Ir.Bin.with_buf(c2, Ir.Amd64.patch_here(b3, p_done))
+                }
+            }
+        } else {
+            let +bn = ar.b.get_u64(nid);
+            let +bop = ar.op.get_u64(bn);
+            let +is_fast_int = d == 0 && lty != "F64" && rty != "F64" && k != 24;
+            let +is_imm = is_fast_int && ((bop == 1 && ar.d.get_u64(bn) == 0 && Ir.Bin.int_val(ar, bn) <= 2147483647) || bop == 3);
+            let +is_loc = is_fast_int && bop == 6 && ctx.locals.contains(ar.s2.get_str(bn));
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, epi);
+            if c1.err != "" { c1 } else if is_imm || is_loc {
+                let +cc = if k == 18 { 148 }
+                else if k == 19 { 149 }
+                else if k == 8 { if is_s { 156 } else { 146 } }
+                else if k == 9 { if is_s { 159 } else { 151 } }
+                else if k == 20 { if is_s { 158 } else { 150 } }
+                else { if is_s { 157 } else { 147 } };
+                let +b0 = if is_imm {
+                    let +iv = if bop == 3 { if ar.a.get_u64(bn) == 1 { 1 } else { 0 } } else { Ir.Bin.int_val(ar, bn) };
+                    Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 61), iv)
+                } else {
+                    Ir.Bin.p3(Ir.Amd64.ld_rcx(c1.buf, c1.locals.get_u64(ar.s2.get_str(bn))), 72, 57, 200)
+                };
+                Ir.Bin.with_buf(c1, Ir.Bin.p3(Ir.Bin.p3(b0, 15, cc, 192), 15, 182, 192))
+            } else {
+                Ir.Amd64Op.binop_slow(fuel.sat_sub(1), ar, bn, k, d, lty, rty, is_s, syms, c1, epi)
+            }
+        }
+    }
+}
+
+fn Ir.Amd64Op.int_op(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +opn = ar.s1.get_str(nid);
+        let +rty = ar.s2.get_str(nid);
+        let +is_s = rty == "I64";
+        let +bn = ar.b.get_u64(nid);
+        let +bop = ar.op.get_u64(bn);
+        let +is_imm = (bop == 1 && ar.d.get_u64(bn) == 0 && Ir.Bin.int_val(ar, bn) <= 2147483647) || bop == 3;
+        let +is_loc = bop == 6 && ctx.locals.contains(ar.s2.get_str(bn));
+        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, epi);
+        if c1.err != "" { c1 } else if is_imm && (opn == "wrap_add" || opn == "wrap_sub" || (opn == "sat_sub" && is_s == false) || opn == "bit_and" || opn == "bit_or" || opn == "bit_xor") {
+            let +iv = if bop == 3 { if ar.a.get_u64(bn) == 1 { 1 } else { 0 } } else { Ir.Bin.int_val(ar, bn) };
+            let +b0 = if opn == "wrap_add" {
+                Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 5), iv)
+            } else if opn == "wrap_sub" {
+                Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 45), iv)
+            } else if opn == "sat_sub" {
+                Ir.Bin.p4(Ir.Bin.u32_le(Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 45), iv), 185), 0), 72, 15, 66, 193)
+            } else if opn == "bit_and" {
+                Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 37), iv)
+            } else if opn == "bit_or" {
+                Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 13), iv)
+            } else {
+                Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 53), iv)
+            };
+            Ir.Bin.with_buf(c1, Ir.Amd64.mask_ty(b0, rty))
+        } else if is_loc && (opn == "wrap_add" || opn == "wrap_sub" || opn == "wrap_mul" || (opn == "sat_sub" && is_s == false) || opn == "bit_and" || opn == "bit_or" || opn == "bit_xor" || opn == "shl" || opn == "shr") {
+            let +b0 = Ir.Amd64.ld_rcx(c1.buf, c1.locals.get_u64(ar.s2.get_str(bn)));
+            let +b1 = if opn == "wrap_add" {
+                Ir.Bin.p3(b0, 72, 1, 200)
+            } else if opn == "wrap_sub" {
+                Ir.Bin.p3(b0, 72, 41, 200)
+            } else if opn == "wrap_mul" {
+                Ir.Bin.p4(b0, 72, 15, 175, 193)
+            } else if opn == "sat_sub" {
+                Ir.Bin.p4(Ir.Bin.u32_le(Ir.Bin.p1(Ir.Bin.p3(b0, 72, 41, 200), 186), 0), 72, 15, 66, 194)
+            } else if opn == "bit_and" {
+                Ir.Bin.p3(b0, 72, 33, 200)
+            } else if opn == "bit_or" {
+                Ir.Bin.p3(b0, 72, 9, 200)
+            } else if opn == "bit_xor" {
+                Ir.Bin.p3(b0, 72, 49, 200)
+            } else {
+                let +sm = if rty == "U8" { 7 } else if rty == "U32" { 31 } else { 63 };
+                let +sh = if opn == "shl" { 224 } else if is_s { 248 } else { 232 };
+                Ir.Bin.p3(Ir.Bin.p3(b0, 131, 225, sm), 72, 211, sh)
+            };
+            Ir.Bin.with_buf(c1, Ir.Amd64.mask_ty(b1, rty))
+        } else {
+            Ir.Amd64Op.int_op_slow(fuel.sat_sub(1), ar, bn, opn, rty, is_s, syms, c1, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Op.struct_eq_loop(
+    rem: U64,
+    +flds: Array<String>,
+    idx: U64,
+    ls: U64,
+    rs: U64,
+    acc_s: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+) -> DirectCtx {
+    if rem == 0 || idx >= flds.len() || ctx.err != "" {
+        Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, acc_s))
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +off = idx.wrap_mul(8);
+        let +c1 = if fty == "String" {
+            let (ca, fa) = Ir.Bin.alloc_slot(ctx);
+            let (cb, fb) = Ir.Bin.alloc_slot(ca);
+            let +b0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(cb.buf, ls), off), fa);
+            let +b1 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b0, rs), off), fb);
+            Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(cb, b1), fa, fb, "rt__str_eq")
+        } else {
+            let (ca, fa) = Ir.Bin.alloc_slot(ctx);
+            let +b0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(ca.buf, ls), off), fa);
+            let +b1 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b0, rs), off);
+            let +b2 = Ir.Amd64.ld_rcx(b1, fa);
+            let +b3 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(b2, 72, 57, 193), 15, 148, 192), 15, 182, 192);
+            Ir.Bin.with_buf(ca, b3)
+        };
+        let +b_and = if idx == 0 {
+            Ir.Amd64.st_rax(c1.buf, acc_s)
+        } else {
+            Ir.Amd64.st_rax(Ir.Bin.p3(Ir.Amd64.ld_rcx(c1.buf, acc_s), 72, 33, 200), acc_s)
+        };
+        Ir.Amd64Op.struct_eq_loop(rem.sat_sub(1), flds, idx.wrap_add(1), ls, rs, acc_s, syms, Ir.Bin.with_buf(c1, b_and))
+    }
+}
+
+fn Ir.Amd64Op.binop_slow(fuel: U64, +ar: IrArena, bn: U64, k: U64, d: U64, +lty: String, +rty: String, is_s: Bool, +syms: SymTables, c1: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(c1, "FuelExhausted")
+    } else {
+        let (c2, lslot) = Ir.Bin.alloc_slot(c1);
+        let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, bn, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
+        if c3.err != "" { c3 } else if d == 1 {
+            let (c4, rslot) = Ir.Bin.alloc_slot(c3);
+            let +c5 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, rslot)), lslot, rslot, "rt__str_eq");
+            if k == 19 {
+                Ir.Bin.with_buf(c5, Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(c5.buf, 72, 133, 192), 15, 148, 192), 15, 182, 192))
+            } else { c5 }
+        } else if d == 3 {
+            let (c4, rslot) = Ir.Bin.alloc_slot(c3);
+            let (c5, acc_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, rslot)));
+            let +fcsv = syms.struct_fields.get_str(lty);
+            let +flds = fcsv.split(",");
+            let +c6 = Ir.Amd64Op.struct_eq_loop(flds.len().wrap_add(1), flds, 0, lslot, rslot, acc_s, syms, c5);
+            if k == 19 {
+                Ir.Bin.with_buf(c6, Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(c6.buf, 72, 133, 192), 15, 148, 192), 15, 182, 192))
+            } else { c6 }
+        } else if lty == "F64" || rty == "F64" {
+            let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
+            let +b1 = Ir.Bin.p4(Ir.Bin.p1(b0, 102), 72, 15, 110, 193);
+            let +b2 = Ir.Bin.p4(Ir.Bin.p1(b1, 102), 72, 15, 110, 200);
+            let +b3 = Ir.Bin.p4(b2, 102, 15, 46, 193);
+            let +cc = if k == 18 { 148 } else if k == 19 { 149 } else if k == 8 { 146 } else if k == 9 { 151 } else if k == 20 { 150 } else { 147 };
+            let +b4 = Ir.Bin.p3(b3, 15, cc, 192);
+            let +b5 = if k == 19 {
+                Ir.Bin.p3(Ir.Bin.p2(Ir.Bin.p3(b4, 15, 154, 194), 8, 208), 15, 182, 192)
+            } else {
+                Ir.Bin.p3(Ir.Bin.p2(Ir.Bin.p3(b4, 15, 155, 194), 32, 208), 15, 182, 192)
+            };
+            Ir.Bin.with_buf(c3, b5)
+        } else {
+            let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
+            let +b0b = if d == 2 && Ir.Layout.enum_has_payload(syms, lty) {
+                Ir.Bin.p3(Ir.Bin.p3(b0, 72, 139, 9), 72, 139, 0)
+            } else { b0 };
+            if k == 24 {
+                Ir.Bin.with_buf(c3, Ir.Bin.p3(b0b, 72, 1, 200))
+            } else {
+                let +cc = if k == 18 { 148 }
+                else if k == 19 { 149 }
+                else if k == 8 { if is_s { 156 } else { 146 } }
+                else if k == 9 { if is_s { 159 } else { 151 } }
+                else if k == 20 { if is_s { 158 } else { 150 } }
+                else { if is_s { 157 } else { 147 } };
+                let +b1 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(b0b, 72, 57, 193), 15, cc, 192), 15, 182, 192);
+                Ir.Bin.with_buf(c3, b1)
+            }
+        }
+    }
+}
+
+fn Ir.Amd64Op.int_op_slow(fuel: U64, +ar: IrArena, bn: U64, +opn: String, +rty: String, is_s: Bool, +syms: SymTables, c1: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(c1, "FuelExhausted")
+    } else {
+        let (c2, lslot) = Ir.Bin.alloc_slot(c1);
+        let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, bn, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
+        if c3.err != "" { c3 } else {
+            let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
+            if opn == "wrap_add" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 1, 200), rty))
+            } else if opn == "wrap_sub" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(Ir.Bin.p3(b0, 72, 41, 193), 72, 137, 200), rty))
+            } else if opn == "wrap_mul" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p4(b0, 72, 15, 175, 193), rty))
+            } else if opn == "bit_and" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 33, 200), rty))
+            } else if opn == "bit_or" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 9, 200), rty))
+            } else if opn == "bit_xor" {
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 49, 200), rty))
+            } else if opn == "shl" || opn == "shr" {
+                let +sm = if rty == "U8" { 7 } else if rty == "U32" { 31 } else { 63 };
+                let +b1 = Ir.Bin.p3(Ir.Bin.p2(b0, 72, 145), 131, 225, sm);
+                let +sh = if opn == "shl" { 224 } else if is_s { 248 } else { 232 };
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b1, 72, 211, sh), rty))
+            } else if opn == "sat_sub" {
+                if is_s {
+                    let +b1 = Ir.Bin.p3(Ir.Bin.p3(b0, 72, 41, 193), 72, 137, 200);
+                    Ir.Bin.with_buf(c3, b1)
+                } else {
+                    let +b1 = Ir.Bin.p4(Ir.Bin.u32_le(Ir.Bin.p1(Ir.Bin.p3(b0, 72, 41, 193), 184), 0), 72, 15, 67, 193);
+                    Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(b1, rty))
+                }
+            } else if opn == "sat_add" {
+                if rty == "U8" || rty == "U32" {
+                    let +mx = if rty == "U8" { 255 } else { 4294967295 };
+                    let +b1 = Ir.Bin.u32_le(Ir.Bin.p1(Ir.Bin.p3(b0, 72, 1, 200), 186), mx);
+                    let +b2 = Ir.Bin.p4(Ir.Bin.p3(b1, 72, 57, 208), 72, 15, 71, 194);
+                    Ir.Bin.with_buf(c3, b2)
+                } else {
+                    let +b1 = Ir.Bin.u32_le(Ir.Bin.p3(Ir.Bin.p3(b0, 72, 1, 200), 72, 199, 194), 4294967295);
+                    Ir.Bin.with_buf(c3, Ir.Bin.p4(b1, 72, 15, 66, 194))
+                }
+            } else if opn == "wrap_div" || opn == "wrap_rem" {
+                let +is_rem = opn == "wrap_rem";
+                let (b1, p_zero) = Ir.Amd64.jz_placeholder(b0);
+                let +b2 = Ir.Bin.p3(Ir.Bin.p3(b1, 73, 137, 192), 72, 137, 200);
+                let +b3 = if is_s {
+                    Ir.Bin.p3(Ir.Bin.p2(b2, 72, 153), 73, 247, 248)
+                } else {
+                    Ir.Bin.p3(Ir.Bin.p2(b2, 49, 210), 73, 247, 240)
+                };
+                let +b4 = if is_rem { Ir.Bin.p3(b3, 72, 137, 208) } else { b3 };
+                let +b5 = Ir.Bin.p2(b4, 235, 2);
+                let +z_off = b5.len();
+                let +b6 = Ir.Bin.p2(Ir.Amd64.patch_rel(b5, p_zero, z_off), 49, 192);
+                Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(b6, rty))
+            } else if opn == "checked_div" || opn == "checked_rem" || opn == "checked_add" || opn == "checked_sub" || opn == "checked_mul" {
+                Ir.Amd64Meth.checked_int_op(c3, opn, rty, is_s, lslot)
+            } else {
+                Ir.Bin.set_err(c3, f"DirectX64Unsupported: int_op '${opn}'")
+            }
+        }
+    }
+}
+

@@ -1,0 +1,166 @@
+fn Ir.Dump.op_name(op: U64) -> String {
+    if op == 1 { "Int" }
+    else if op == 2 { "F64" }
+    else if op == 3 { "Bool" }
+    else if op == 4 { "Str" }
+    else if op == 5 { "Unit" }
+    else if op == 6 { "Var" }
+    else if op == 7 { "Const" }
+    else if op == 10 { "Let" }
+    else if op == 11 { "TupDestruct" }
+    else if op == 12 { "LetElse" }
+    else if op == 13 { "Return" }
+    else if op == 14 { "If" }
+    else if op == 15 { "Match" }
+    else if op == 16 { "Arm" }
+    else if op == 18 { "While" }
+    else if op == 19 { "ForRange" }
+    else if op == 20 { "ForArr" }
+    else if op == 21 { "BinOp" }
+    else if op == 22 { "Not" }
+    else if op == 23 { "IntOp" }
+    else if op == 24 { "Cast" }
+    else if op == 25 { "F64Op" }
+    else if op == 30 { "Call" }
+    else if op == 31 { "EffCall" }
+    else if op == 32 { "Provide" }
+    else if op == 33 { "TraitCall" }
+    else if op == 35 { "Hof" }
+    else if op == 36 { "Assert" }
+    else if op == 40 { "StructLit" }
+    else if op == 41 { "FieldInit" }
+    else if op == 42 { "FieldGet" }
+    else if op == 43 { "EnumLit" }
+    else if op == 44 { "TupleLit" }
+    else if op == 45 { "TupleGet" }
+    else if op == 46 { "OptSome" }
+    else if op == 47 { "OptNone" }
+    else if op == 48 { "ResOk" }
+    else if op == 49 { "ResErr" }
+    else if op == 50 { "Try" }
+    else if op == 51 { "RefNew" }
+    else if op == 52 { "RefVal" }
+    else if op == 55 { "Method" }
+    else if op == 56 { "Builtin" }
+    else { "Node" }
+}
+
+fn Ir.Dump.list(fuel: U64, +ar: IrArena, lhead: U64, acc: StrBuf) -> String {
+    if fuel == 0 || lhead == 0 {
+        acc.finish()
+    } else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +s = Ir.Dump.expr(fuel.sat_sub(1), ar, nid);
+        Ir.Dump.list(fuel.sat_sub(1), ar, nxt, acc.push(" ").push(s))
+    }
+}
+
+fn Ir.Dump.expr(fuel: U64, +ar: IrArena, nid: U64) -> String {
+    if fuel == 0 || nid == 0 {
+        "_"
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +nm = Ir.Dump.op_name(op);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 1 {
+            let +sgn = if d == 1 { "-" } else { "" };
+            f"(Int:${ty} ${sgn}${s1})"
+        } else if op == 2 {
+            f"(F64 ${s1})"
+        } else if op == 3 {
+            let +bv = if a == 1 { "true" } else { "false" };
+            f"(Bool ${bv})"
+        } else if op == 4 {
+            f"(Str ${s1})"
+        } else if op == 5 {
+            "(Unit)"
+        } else if op == 6 {
+            f"(Var:${ty} ${s1})"
+        } else if op == 7 {
+            f"(Const:${ty} ${s1})"
+        } else if op == 10 {
+            let +re = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +be = Ir.Dump.expr(fuel.sat_sub(1), ar, b);
+            f"(Let:${ty} ${s1} ${re} ${be})"
+        } else if op == 14 {
+            let +ce = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +te = Ir.Dump.expr(fuel.sat_sub(1), ar, b);
+            let +ee = Ir.Dump.expr(fuel.sat_sub(1), ar, c);
+            f"(If:${ty} ${ce} ${te} ${ee})"
+        } else if op == 15 {
+            let +se = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +as = Ir.Dump.list(fuel.sat_sub(1), ar, b, StrBuf::new());
+            f"(Match:${ty} ${se}${as})"
+        } else if op == 16 {
+            let +be = Ir.Dump.expr(fuel.sat_sub(1), ar, b);
+            f"(Arm ${s1} ${s2} ${be})"
+        } else if op == 21 {
+            let +le = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +re = Ir.Dump.expr(fuel.sat_sub(1), ar, b);
+            f"(BinOp:${ty} k${c.to_str()} ${le} ${re})"
+        } else if op == 22 {
+            let +ee = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            f"(Not ${ee})"
+        } else if op == 23 || op == 25 {
+            let +le = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +re = if b > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, b)) } else { "" };
+            f"(${nm}:${ty} ${s1} ${le}${re})"
+        } else if op == 24 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 || op == 13 {
+            let +ee = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            f"(${nm}:${ty} ${s1} ${ee})"
+        } else if op == 30 {
+            let +as = Ir.Dump.list(fuel.sat_sub(1), ar, a, StrBuf::new());
+            let +tl = if d == 1 { " [tail]" } else { "" };
+            f"(Call:${ty}${tl} ${s1}${as})"
+        } else if op == 31 {
+            let +as = Ir.Dump.list(fuel.sat_sub(1), ar, a, StrBuf::new());
+            f"(EffCall:${ty} ${s1}.${s2}${as})"
+        } else if op == 32 {
+            let +be = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            f"(Provide:${ty} ${s2}:${s1} ${be})"
+        } else if op == 55 {
+            let +le = Ir.Dump.expr(fuel.sat_sub(1), ar, a);
+            let +a0 = if b > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, b)) } else { "" };
+            let +a1 = if c > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, c)) } else { "" };
+            f"(Method:${ty} ${s1} ${le}${a0}${a1})"
+        } else if op == 56 {
+            let +a0 = if a > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, a)) } else { "" };
+            let +a1 = if b > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, b)) } else { "" };
+            f"(Builtin:${ty} ${s1}::${s2}${a0}${a1})"
+        } else {
+            let +ea = if a > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, a)) } else { "" };
+            let +eb = if b > 0 { " ".concat(Ir.Dump.expr(fuel.sat_sub(1), ar, b)) } else { "" };
+            f"(${nm}:${ty} ${s1}${ea}${eb})"
+        }
+    }
+}
+
+fn Ir.Dump.decls_loop(rem: U64, +m: IrMod, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= m.decls.names.len() {
+        acc.finish()
+    } else {
+        let +kd = m.decls.kinds.get_str(idx);
+        let +nm = m.decls.names.get_str(idx);
+        let +rt = m.decls.ret_tys.get_str(idx);
+        let +root = m.decls.roots.get_u64(idx);
+        let +body = if root > 0 { Ir.Dump.expr(256, m.arena, root) } else { "_" };
+        let +line = f"(IrDecl ${kd} ${nm} -> ${rt} ${body})\n";
+        Ir.Dump.decls_loop(rem.sat_sub(1), m, idx.wrap_add(1), acc.push(line))
+    }
+}
+
+fn Ir.Dump.mod(+m: IrMod) -> String {
+    if m.err != "" {
+        "error: ".concat(m.err)
+    } else {
+        Ir.Dump.decls_loop(m.decls.names.len().wrap_add(1), m, 0, StrBuf::new())
+    }
+}
+

@@ -8,145 +8,51 @@ fn Emit.Build.u64_to_hex_loop(rem: U64, val: U64, shift: U64, +acc: String) -> S
 }
 
 fn Emit.Build.compile_dirt_source(+src0: String) -> CompileRes {
-    let +src = src0.concat(Emit.Core.std_prelude_for(src0));
-    let +ts = Lex.lex_source(src);
-    if ts.err != "" {
-        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: ts.err }
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src0);
+    if im.err != "" {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
     } else {
-        let +init_syms = SymTables {
-            eff_ret: Core.Str.empty_str_map(),
-            eff_methods: Core.Str.empty_str_map(),
-            layer_eff: Core.Str.empty_str_map(),
-            layer_extern: Core.Util.empty_u64_map(),
-            fn_ret: Core.Str.empty_str_map(),
-            fn_needs: Core.Str.empty_str_map(),
-            fn_export: Core.Util.empty_u64_map(),
-            struct_fields: Core.Str.empty_str_map(),
-            enum_set: Core.Util.empty_u64_map(),
-            c_types: "",
-            c_effs: "",
-            c_fwd: StrBuf::new(),
-            wasm_fwd: StrBuf::new(),
-            smt_sorts: "",
-            smt_ctors: "",
-            main_ret: "",
-            err: "",
-        };
-        let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
-        if syms.err != "" {
-            CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: syms.err }
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            sr
         } else {
-            let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
-            let +mrec_err = Check.Term.check_rec_measures(ts, cg, syms.fn_ret);
-            if mrec_err != "" {
-                CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: mrec_err }
-            } else {
-            let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
-            let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
-            let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
-            if gt.err != "" {
-                CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: gt.err }
-            } else {
-                let +syms2 = SymTables {
-                    eff_ret: syms.eff_ret,
-                    eff_methods: syms.eff_methods,
-                    layer_eff: syms.layer_eff,
-                    layer_extern: syms.layer_extern,
-                    fn_ret: syms.fn_ret,
-                    fn_needs: syms.fn_needs,
-                    fn_export: syms.fn_export,
-                    struct_fields: gt.struct_fields,
-                    enum_set: syms.enum_set,
-                    c_types: syms.c_types,
-                    c_effs: syms.c_effs,
-                    c_fwd: syms.c_fwd,
-                    wasm_fwd: syms.wasm_fwd,
-                    smt_sorts: syms.smt_sorts,
-                    smt_ctors: syms.smt_ctors,
-                    main_ret: syms.main_ret,
-                    err: "",
-                };
-                let +fr = Emit.Decls.emit_fns_loop(ts.kinds.len().wrap_add(2), ts, 0, syms2, StrBuf::new(), StrBuf::new(), StrBuf::new(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs());
-                if fr.err != "" {
-                    fr
-                } else {
-                    let +ht_csv = syms2.struct_fields.get_str("$host_tests");
-                    let +main_c = Emit.Decls.emit_main_c(syms2.main_ret, ht_csv);
-                    let +cfwd_s = syms2.c_fwd.finish();
-                    let +wfwd_s = syms2.wasm_fwd.finish();
-                    let +cov_pre = if ht_csv != "" { "#define DIRT_ENABLE_COV 1\n" } else { "" };
-                    let +full = cov_pre.concat(Rt.Core.emit_c_runtime())
-                        .concat(gt.pre)
-                        .concat(syms2.c_types)
-                        .concat(gt.post)
-                        .concat("\n#define DIRT_SEC_EFFS 1\n")
-                        .concat(syms2.c_effs)
-                        .concat("\n#define DIRT_SEC_FWD 1\n")
-                        .concat(cfwd_s)
-                        .concat("\n#define DIRT_SEC_FNS 1\n")
-                        .concat(fr.c_code)
-                        .concat("\n#define DIRT_SEC_MAIN 1\n")
-                        .concat(main_c);
-                    let +wasm_hdr = Emit.Build.emit_wasm_runtime();
-                    let +wasm_full = f"${wasm_hdr}${gt.pre}${syms2.c_types}${gt.post}${syms2.c_effs}\n${wfwd_s}\n${fr.wasm_code}";
-                    CompileRes { c_code: full, wasm_code: wasm_full, law_names: fr.law_names, law_smts: fr.law_smts, law_labels: fr.law_labels, err: "" }
-                }
-            }
-            }
+            let +ir_txt = Ir.Dump.mod(im);
+            CompileRes { c_code: ir_txt, wasm_code: "", law_names: sr.law_names, law_smts: sr.law_smts, law_labels: sr.law_labels, err: "" }
         }
     }
 }
 
 fn Emit.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +cr = Emit.Build.compile_dirt_source(src);
-    if cr.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(cr.err));
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
         2
-    } else if cr.err != "" {
-        let _e = Io.println("error: ".concat(cr.err));
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
         5
     } else {
-        let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, "", "");
-        if vrc != 0 {
-            vrc
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            let _e = Io.println("error: ".concat(sr.err));
+            5
         } else {
-            let +c_path = out_path.concat(".c");
-            if Fs.write_file(c_path, cr.c_code) {
-                let +src_rc = Emit.Build.compile_c_split(cr.c_code, out_path, "-O3");
-                if src_rc == 0 {
+            let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "");
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
                     let _ok = Io.println("compiled_by_dirtc: ok");
                     0
                 } else {
-                    let +cres = Process.run_bin_out("sh", "-c", f"clang -O3 -w -ffunction-sections -fdata-sections -Wl,--gc-sections '${c_path}' -lpthread -o '${out_path}'", "", "", "");
-                    if cres.starts_with("0\n") {
-                        let _ok = Io.println("compiled_by_dirtc: ok");
-                        0
-                    } else {
-                        let +lines = cres.split("\n");
-                        let +head = Core.Str.cat_lines_loop(lines.len().wrap_add(1), lines, 0, 2, 9, StrBuf::new());
-                        let _e = Io.println(f"error: CompileError (clang rejected generated C: ${c_path}) | hint: this is a dirt codegen bug; first clang lines:\n${head}");
-                        4
-                    }
+                    let _e = Io.println("error: IoFailed");
+                    3
                 }
-            } else {
-                let _e = Io.println("error: IoFailed");
-                3
             }
         }
-    }
-}
-
-fn Emit.Build.compile_c_cached(+c_path: String, +c_code: String, +out_path: String) -> I64 needs { Fs, Process, Io } {
-    let +h = Db.Ops.artifact_cache_key(c_code, Db.Ops.probe_bin_hash("clang"), Db.Ops.probe_bin_hash("ld.lld"));
-    let +cached = f"/var/tmp/dirt_build_cache/${h}";
-    if Process.run_bin_out("test", "-f", cached, "", "", "").starts_with("0\n") && Process.run_bin_out("cp", cached, f"${out_path}.cache_tmp", "", "", "").starts_with("0\n") && Process.run_bin_out("mv", "-f", f"${out_path}.cache_tmp", out_path, "", "").starts_with("0\n") {
-        let _p = Io.println(f"build_cache: hit (${h.slice(0, 12)})");
-        0
-    } else {
-        let +src_rc = Emit.Build.compile_c_split(c_code, out_path, "-O3");
-        let +rc = if src_rc == 0 { 0 } else { Process.compile_c(c_path, out_path) };
-        let _s = if rc == 0 { Process.run_bin_out("mkdir", "-p", "/var/tmp/dirt_build_cache", "", "", "").concat(Process.run_bin_out("cp", out_path, cached, "", "", "")) } else { "" };
-        rc
     }
 }
 
@@ -224,83 +130,12 @@ fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) ->
     }
 }
 
-fn Emit.Build.direct_extract_main_u64(+src: String) -> DirectMain {
-    let +ev = Emit.DirectEval.eval_main(src);
-    if ev.ok {
-        ev
-    } else {
-        let +ts = Lex.lex_source(src);
-        let +mp = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "fn main()", 0);
-        if ts.err != "" || mp >= src.len() {
-            DirectMain { ok: false, code: 0, msg: "" }
-        } else {
-            let +tail = src.slice(mp, src.len());
-            let +lb = Core.Str.find_sub_loop(tail.len().wrap_add(1), tail, "{", 0);
-            let +rb = Core.Str.find_sub_loop(tail.len().sat_sub(lb).wrap_add(1), tail, "}", lb);
-            if lb >= tail.len() || rb <= lb {
-                DirectMain { ok: false, code: 0, msg: "" }
-            } else {
-                let +inner = tail.slice(lb.wrap_add(1), rb).trim();
-                if Lex.is_uint_str(inner) {
-                    DirectMain { ok: true, code: Core.Str.str_to_u64(inner), msg: "" }
-                } else if inner.len() >= 2 && inner.byte_at(0) == 34 && inner.byte_at(inner.len().sat_sub(1)) == 34 {
-                    DirectMain { ok: true, code: 0, msg: inner.slice(1, inner.len().sat_sub(1)).concat("\n") }
-                } else {
-                    DirectMain { ok: false, code: 0, msg: "" }
-                }
-            }
-        }
-    }
-}
-
 fn Emit.Build.build_direct_elf(+src: String, +out_path: String) -> U64 needs { Fs, Process, Io } {
-    let +cr = Emit.Build.compile_dirt_source(src);
-    if cr.err != "" {
-        let _e = Io.println(f"error: ${cr.err}");
-        5
-    } else if provide { RealSqlite } { Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, "", "") } != 0 {
-        5
-    } else {
-        let +ex = Emit.Build.direct_extract_main_u64(src);
-        if ex.ok == false {
-            let _e = Io.println("error: DirectElfUnsupported (requires simple U64/String main or host clang for full C runtime)");
-            4
-        } else if Emit.Build.write_hex_bin(Emit.Build.emit_elf64_x86_64_hex(ex.code, ex.msg), out_path, true) {
-            let _p = Io.println(f"compiled_direct_elf: ${out_path} (zero clang)");
-            0
-        } else {
-            let _e = Io.println("error: IoFailed");
-            3
-        }
-    }
+    Emit.Build.build_direct_target(src, out_path, "x86_64-linux-gnu")
 }
 
 fn Emit.Build.build_direct_wasm(+src: String, +out_path: String) -> U64 needs { Fs, Process, Io } {
-    let +cr = Emit.Build.compile_dirt_source(src);
-    if cr.err != "" {
-        let _e = Io.println(f"error: ${cr.err}");
-        5
-    } else if provide { RealSqlite } { Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, "", "") } != 0 {
-        5
-    } else {
-        let +whex = Emit.Direct.compile_wasm_hex(src);
-        let +final_hex = if whex != "" {
-            whex
-        } else {
-            let +ex = Emit.Build.direct_extract_main_u64(src);
-            if ex.ok { Emit.Build.emit_wasm32_hex(ex.code) } else { "" }
-        };
-        if final_hex == "" {
-            let _e = Io.println("error: DirectWasmUnsupported");
-            4
-        } else if Emit.Build.write_hex_bin(final_hex, out_path, false) {
-            let _p = Io.println(f"compiled_direct_wasm: ${out_path} (zero clang)");
-            0
-        } else {
-            let _e = Io.println("error: IoFailed");
-            3
-        }
-    }
+    Emit.Build.build_direct_target(src, out_path, "wasm32")
 }
 
 fn Emit.Build.config_of_name(+prof: String) -> BuildConfig {
@@ -389,131 +224,6 @@ fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: S
         };
         Emit.Build.c_split_fwd_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nh)
     }
-}
-
-fn Emit.Build.compile_c_split(+c_code: String, +out_path: String, +opt_flag: String) -> U64 needs { Fs, Process } {
-    if c_code.len() < 32768 || c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
-        1
-    } else {
-        let +secs = c_code.split("\n#define DIRT_SEC_");
-        if secs.len() < 5 {
-            1
-        } else {
-            let +rt_part = secs.get_str(0);
-            let +eff_part = Core.Text.c_strip_sec_hdr(secs.get_str(1));
-            let +fwd_part = Core.Text.c_strip_sec_hdr(secs.get_str(2));
-            let +fns_part = Core.Text.c_strip_sec_hdr(secs.get_str(3));
-            let +main_part = Core.Text.c_strip_sec_hdr(secs.get_str(4));
-            let +cache_dir = "/var/tmp/dirt_obj_cache";
-            let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
-            let +rth = Core.Hash.content_hash(rt_part);
-            let +rth_h = f"${cache_dir}/rt_hdr_${rth}.h";
-            let +rth_c = f"${cache_dir}/rt_c_${rth}.c";
-            let +rt_pair = if Process.run_bin_out("test", "-f", rth_h, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", rth_c, "", "", "").starts_with("0\n") {
-                (Fs.read_file(rth_h), Fs.read_file(rth_c))
-            } else {
-                let +rt_ls = rt_part.split("\n");
-                let +rt_res = Emit.Build.c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
-                let (h1, c1) = rt_res;
-                let _w1 = Fs.write_file(rth_h, h1);
-                let _w2 = Fs.write_file(rth_c, c1);
-                (h1, c1)
-            };
-            let (hdr1, rtc1) = rt_pair;
-            let +eff_ls = eff_part.split("\n");
-            let +eff_res = Emit.Build.c_split_effs_loop(eff_ls.len().wrap_add(1), eff_ls, 0, StrBuf::new(), StrBuf::new());
-            let (hdr2, rtc2) = eff_res;
-            let +hdr3_0 = fwd_part.replace("\nstatic inline ", "\n__DIRT_SI__ ").replace("\nstatic ", "\nextern ").replace("\n__DIRT_SI__ ", "\nstatic inline ");
-            let +hdr3 = if hdr3_0.starts_with("static ") && hdr3_0.starts_with("static inline ") == false { "extern ".concat(hdr3_0.slice(7, hdr3_0.len())).concat("\n") } else { hdr3_0.concat("\n") };
-            let +fns_ch = fns_part.split("\n\n");
-            let +b0 = Core.Scan.empty_strbufs_16(16, Array::new());
-            let +fns_res = Emit.Build.c_split_fns_chunks_loop(fns_ch.len().wrap_add(1), fns_ch, 0, StrBuf::new(), b0);
-            let +hdr = hdr1.concat(hdr2).concat(hdr3).concat(fns_res.hdr);
-            let +rt_c = rtc1.concat(rtc2);
-            let +clang_h = Db.Ops.probe_bin_hash("clang");
-            let +hdr_h = Core.Hash.content_hash(f"pch-v1|${opt_flag}|${clang_h}\n${hdr}");
-            let +hdr_path = f"${cache_dir}/hdr_${hdr_h}.h";
-            let +pch_path = f"${cache_dir}/pch_${hdr_h}.pch";
-            let +pch_ok = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") {
-                true
-            } else {
-                let _wh = Fs.write_file(hdr_path, hdr);
-                let +pc = Process.run_bin_out("sh", "-c", f"clang ${opt_flag} -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}'", "", "", "");
-                pc.starts_with("0\n")
-            };
-            if pch_ok == false {
-                1
-            } else {
-                let +tus0 = Core.Str.empty_strs().push(rt_c).push(main_part);
-                let +tus = Core.Scan.c_collect_buckets_loop(17, 0, fns_res.buckets, tus0);
-                let +prep = Core.Scan.c_prep_tu_loop(tus.len().wrap_add(1), 0, tus, hdr_h, pch_path, opt_flag, cache_dir, StrBuf::new(), StrBuf::new());
-                let (objs_s, jobs_s) = prep;
-                let +comp_ok = if jobs_s == "" {
-                    true
-                } else {
-                    let +sh_cmd = f"pids=''; ${jobs_s}fail=0; for p in $pids; do wait \"$p\" || fail=1; done; exit $fail";
-                    Process.run_bin_out("sh", "-c", sh_cmd, "", "", "").starts_with("0\n")
-                };
-                if comp_ok == false {
-                    1
-                } else {
-                    let +lcmd = f"(clang -fuse-ld=lld -Wl,--gc-sections -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -Wl,--gc-sections -Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
-                    if Process.run_bin_out("sh", "-c", lcmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
-                }
-            }
-        }
-    }
-}
-
-fn Emit.Build.c_split_fns_chunks_loop(
-    rem: U64,
-    +chunks: Array<String>,
-    idx: U64,
-    extra_hdr: StrBuf,
-    +buckets: Array<StrBuf>,
-) -> SplitFnsRes {
-    if rem == 0 || idx >= chunks.len() {
-        SplitFnsRes { hdr: extra_hdr.finish(), buckets: buckets }
-    } else {
-        let +ch = chunks.get_str(idx);
-        if ch == "" {
-            Emit.Build.c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), extra_hdr, buckets)
-        } else {
-            let +nl = Core.Str.find_sub_loop(256, ch, "\n", 0);
-            let +hdr_line = if nl < ch.len() { ch.slice(0, nl) } else { ch };
-            let +bi = if chunks.len() <= 24 { 0 } else { Core.Scan.hex_idx(Core.Fmt.c_fn_bucket_key(hdr_line)) };
-            if ch.starts_with("static ") {
-                let +rest = ch.slice(7, ch.len());
-                let +hrest = hdr_line.slice(7, hdr_line.len());
-                let +lb = Core.Str.find_sub_loop(hrest.len().wrap_add(1), hrest, "{", 0);
-                let +neh = if lb < hrest.len() && (hrest.contains("layer__") || hrest.contains("ref_new__")) {
-                    extra_hdr.push("extern ").push(hrest.slice(0, lb).trim()).push(";\n")
-                } else if hrest.starts_with("const ") && hrest.contains("const__") {
-                    extra_hdr.push(Core.Fmt.c_extern_var_decls(hrest))
-                } else {
-                    extra_hdr
-                };
-                let +nb = buckets.set(bi, buckets.get(bi).push(rest).push("\n\n"));
-                Emit.Build.c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), neh, nb)
-            } else {
-                let +nb = buckets.set(bi, buckets.get(bi).push(ch).push("\n\n"));
-                Emit.Build.c_split_fns_chunks_loop(rem.sat_sub(1), chunks, idx.wrap_add(1), extra_hdr, nb)
-            }
-        }
-    }
-}
-
-fn Emit.Build.emit_wasm_runtime() -> String {
-    let +w1 = "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#define DIRT_EXPORT __attribute__((visibility(\"default\")))\n#define stderr ((void*)0)\n#define fprintf(...) ((void)0)\nstatic void exit(int c) { (void)c; __builtin_trap(); }\n\nextern unsigned char __heap_base;\nstatic uintptr_t g_wasm_heap = 0;\nstatic uintptr_t dirt_w_align16(uintptr_t v) { return (v + 15U) & ~(uintptr_t)15U; }\nstatic void dirt_w_init_heap(void) { if (!g_wasm_heap) g_wasm_heap = dirt_w_align16((uintptr_t)&__heap_base); }\nstatic void* dirt_w_alloc_raw(size_t sz) { dirt_w_init_heap(); size_t asz = (size_t)dirt_w_align16((uintptr_t)sz); uintptr_t need = g_wasm_heap + asz; size_t cur_bytes = (size_t)__builtin_wasm_memory_size(0) * 65536U; if (need > cur_bytes) { size_t extra = ((need - cur_bytes) + 65535U) / 65536U; if (__builtin_wasm_memory_grow(0, extra) == (size_t)-1) __builtin_trap(); } void* p = (void*)g_wasm_heap; g_wasm_heap = need; return p; }\nvoid* memcpy(void* dst, const void* src, size_t n) { unsigned char* d = (unsigned char*)dst; const unsigned char* s = (const unsigned char*)src; for (size_t i = 0; i < n; i++) d[i] = s[i]; return dst; }\nvoid* memmove(void* dst, const void* src, size_t n) { unsigned char* d = (unsigned char*)dst; const unsigned char* s = (const unsigned char*)src; if (d < s) { for (size_t i = 0; i < n; i++) d[i] = s[i]; } else { for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1]; } return dst; }\nvoid* memset(void* dst, int c, size_t n) { unsigned char* d = (unsigned char*)dst; for (size_t i = 0; i < n; i++) d[i] = (unsigned char)c; return dst; }\nstatic void* dirt_w_malloc(size_t sz) { size_t* hdr = (size_t*)dirt_w_alloc_raw(sz + 16U); hdr[0] = sz; return (void*)((unsigned char*)hdr + 16U); }\nstatic void* dirt_w_calloc(size_t n, size_t sz) { size_t tot = n * sz; void* p = dirt_w_malloc(tot); memset(p, 0, tot); return p; }\nstatic void* dirt_w_realloc(void* p, size_t sz) { if (!p) return dirt_w_malloc(sz); size_t old_sz = *(size_t*)((unsigned char*)p - 16U); void* np = dirt_w_malloc(sz); memcpy(np, p, old_sz < sz ? old_sz : sz); return np; }\nstatic void dirt_w_free(void* p) { (void)p; }\n";
-    let +w2 = "static size_t dirt_w_strlen(const char* s) { if (!s) return 0; size_t n = 0; while (s[n]) n++; return n; }\nstatic int dirt_w_strcmp(const char* a, const char* b) { if (!a) a = \"\"; if (!b) b = \"\"; while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (int)(unsigned char)*b; }\nstatic int dirt_w_strncmp(const char* a, const char* b, size_t n) { if (!a) a = \"\"; if (!b) b = \"\"; for (size_t i = 0; i < n; i++) { if (a[i] != b[i] || !a[i]) return (int)(unsigned char)a[i] - (int)(unsigned char)b[i]; } return 0; }\nstatic const char* dirt_w_strstr(const char* hay, const char* ned) { if (!hay || !ned) return NULL; size_t nl = dirt_w_strlen(ned); if (nl == 0) return hay; for (size_t i = 0; hay[i]; i++) { if (dirt_w_strncmp(hay + i, ned, nl) == 0) return hay + i; } return NULL; }\nDIRT_EXPORT void* dirt_wasm_alloc(uint32_t sz) { return dirt_w_malloc((size_t)sz); }\nDIRT_EXPORT void dirt_wasm_free_ptr(void* p) { dirt_w_free(p); }\nDIRT_EXPORT uint32_t dirt_wasm_str_len(const char* s) { return (uint32_t)dirt_w_strlen(s); }\nDIRT_EXPORT void dirt_wasm_heap_reset(void) { g_wasm_heap = dirt_w_align16((uintptr_t)&__heap_base); }\n";
-    let +w3 = "static bool dirt_str_eq(const char* a, const char* b) { if (a == b) return true; if (!a || !b) return false; return dirt_w_strcmp(a, b) == 0; }\nstatic uint64_t dirt_str_hash(const char* s) { uint64_t h = 14695981039346656037ULL; if (!s) return h; while (*s) { h = (h ^ (uint8_t)(*s++)) * 1099511628211ULL; } return h ? h : 1ULL; }\nstatic char* dirt_str_alloc(size_t size) { return (char*)dirt_w_calloc(1, size ? size : 1); }\ntypedef void (*DirtDropFn)(void*);\ntypedef struct { uint64_t rc; uint64_t size; DirtDropFn drop; } DirtRcHeader;\nstatic void* dirt_rc_alloc_drop(size_t size, DirtDropFn drop) { DirtRcHeader* h = (DirtRcHeader*)dirt_w_calloc(1, sizeof(DirtRcHeader) + size); h->rc = 1ULL; h->size = (uint64_t)size; h->drop = drop; return (void*)(h + 1); }\nstatic inline void dirt_rc_retain(void* p) { if (p) ((DirtRcHeader*)p - 1)->rc++; }\nstatic inline bool dirt_rc_is_unique(void* p) { return p && ((DirtRcHeader*)p - 1)->rc == 1ULL; }\nstatic inline void dirt_rc_release(void* p) { if (!p) return; DirtRcHeader* h = (DirtRcHeader*)p - 1; if (h->rc > 0) h->rc--; }\nstatic inline void dirt_reuse_add(uint64_t n) { (void)n; }\n";
-    let +w4 = "typedef struct { uint64_t len; uint64_t cap; uint64_t* data; } DirtArray;\ntypedef struct { uint64_t len; uint8_t* data; } DirtBytes;\ntypedef struct { uint64_t len; uint64_t cap; char* data; } DirtStrBuf;\ntypedef struct { const char* key; uint64_t hash; uint64_t val; } DirtMapEntry;\ntypedef struct { uint64_t len; uint64_t cap; DirtMapEntry* entries; } DirtMap;\nstatic DirtArray* dirt_array_new(void) { DirtArray* a = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), NULL); a->len = 0; a->cap = 4; a->data = (uint64_t*)dirt_w_calloc(4, sizeof(uint64_t)); return a; }\nstatic void dirt_array_reserve_uniq(DirtArray* a, uint64_t extra) { uint64_t need = a->len + extra; if (need > a->cap) { uint64_t ncap = a->cap ? a->cap : 4; while (ncap < need) ncap *= 2; a->data = (uint64_t*)dirt_w_realloc(a->data, (size_t)(ncap * sizeof(uint64_t))); a->cap = ncap; } }\nstatic DirtArray* dirt_array_push(DirtArray* a, uint64_t val) { if (dirt_rc_is_unique(a)) { if (a->len >= a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = (uint64_t*)dirt_w_realloc(a->data, (size_t)(a->cap * sizeof(uint64_t))); } a->data[a->len++] = val; return a; } DirtArray* n = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), NULL); uint64_t ncap = a->cap ? a->cap : 4; if (ncap <= a->len) ncap = (a->len + 1) * 2; n->cap = ncap; n->len = a->len + 1; n->data = (uint64_t*)dirt_w_malloc((size_t)(n->cap * sizeof(uint64_t))); if (a->len > 0) memcpy(n->data, a->data, (size_t)(a->len * sizeof(uint64_t))); n->data[a->len] = val; return n; }\nstatic uint64_t dirt_array_len(DirtArray* a) { return a ? a->len : 0; }\nstatic uint64_t dirt_array_get_u64(DirtArray* a, uint64_t i) { return (a && i < a->len) ? a->data[i] : 0; }\nstatic const char* dirt_array_get_str(DirtArray* a, uint64_t i) { return (a && i < a->len && a->data[i]) ? (const char*)(uintptr_t)a->data[i] : \"\"; }\nstatic DirtArray* dirt_array_set(DirtArray* a, uint64_t i, uint64_t v) { if (!a) return a; if (dirt_rc_is_unique(a)) { if (i < a->len) a->data[i] = v; return a; } DirtArray* n = (DirtArray*)dirt_rc_alloc_drop(sizeof(DirtArray), NULL); n->len = a->len; n->cap = a->cap; n->data = (uint64_t*)dirt_w_malloc((size_t)(n->cap * sizeof(uint64_t))); if (a->len > 0) memcpy(n->data, a->data, (size_t)(a->len * sizeof(uint64_t))); if (i < n->len) n->data[i] = v; return n; }\n";
-    let +w5 = "static DirtStrBuf* dirt_strbuf_new(void) { DirtStrBuf* b = (DirtStrBuf*)dirt_rc_alloc_drop(sizeof(DirtStrBuf), NULL); b->len = 0; b->cap = 64; b->data = (char*)dirt_w_malloc(64); b->data[0] = '\\0'; return b; }\nstatic DirtStrBuf* dirt_strbuf_push(DirtStrBuf* b, const char* s) { if (!b || !s || !s[0]) return b; size_t sl = dirt_w_strlen(s); if (dirt_rc_is_unique(b)) { if (b->len + sl + 1 > b->cap) { while (b->len + sl + 1 > b->cap) b->cap *= 2; b->data = (char*)dirt_w_realloc(b->data, (size_t)b->cap); } memcpy(b->data + b->len, s, sl); b->len += sl; b->data[b->len] = '\\0'; return b; } DirtStrBuf* n = (DirtStrBuf*)dirt_rc_alloc_drop(sizeof(DirtStrBuf), NULL); uint64_t ncap = b->cap ? b->cap : 64; while (b->len + sl + 1 > ncap) ncap *= 2; n->cap = ncap; n->len = b->len + sl; n->data = (char*)dirt_w_malloc((size_t)n->cap); if (b->len) memcpy(n->data, b->data, (size_t)b->len); memcpy(n->data + b->len, s, sl); n->data[n->len] = '\\0'; return n; }\nstatic uint64_t dirt_strbuf_len(DirtStrBuf* b) { return b ? b->len : 0; }\nstatic const char* dirt_strbuf_finish(DirtStrBuf* b) { if (!b || b->len == 0) return \"\"; char* r = dirt_str_alloc((size_t)b->len + 1); memcpy(r, b->data, (size_t)b->len); r[b->len] = '\\0'; return r; }\nstatic void dirt_map_put_raw(DirtMapEntry* ents, uint64_t cap, const char* k, uint64_t h, uint64_t v, uint64_t* len_ptr) { uint64_t mask = cap - 1; uint64_t idx = h & mask; while (ents[idx].key) { if (ents[idx].hash == h && dirt_str_eq(ents[idx].key, k)) { ents[idx].val = v; return; } idx = (idx + 1) & mask; } ents[idx].key = k; ents[idx].hash = h; ents[idx].val = v; (*len_ptr)++; }\nstatic void dirt_map_grow(DirtMap* m) { uint64_t ncap = m->cap ? m->cap * 2 : 16; DirtMapEntry* nents = (DirtMapEntry*)dirt_w_calloc((size_t)ncap, sizeof(DirtMapEntry)); uint64_t nlen = 0; for (uint64_t i = 0; i < m->cap; i++) { if (m->entries[i].key) dirt_map_put_raw(nents, ncap, m->entries[i].key, m->entries[i].hash, m->entries[i].val, &nlen); } m->entries = nents; m->cap = ncap; m->len = nlen; }\nstatic DirtMap* dirt_map_new(void) { DirtMap* m = (DirtMap*)dirt_rc_alloc_drop(sizeof(DirtMap), NULL); m->len = 0; m->cap = 16; m->entries = (DirtMapEntry*)dirt_w_calloc(16, sizeof(DirtMapEntry)); return m; }\nstatic DirtMap* dirt_map_insert(DirtMap* m, const char* k, uint64_t v) { if (!m) m = dirt_map_new(); uint64_t h = dirt_str_hash(k); if (dirt_rc_is_unique(m)) { if ((m->len + 1) * 10 >= m->cap * 7) dirt_map_grow(m); dirt_map_put_raw(m->entries, m->cap, k, h, v, &m->len); return m; } DirtMap* n = (DirtMap*)dirt_rc_alloc_drop(sizeof(DirtMap), NULL); n->cap = m->cap ? m->cap : 16; n->len = m->len; n->entries = (DirtMapEntry*)dirt_w_malloc((size_t)n->cap * sizeof(DirtMapEntry)); memcpy(n->entries, m->entries, (size_t)n->cap * sizeof(DirtMapEntry)); if ((n->len + 1) * 10 >= n->cap * 7) dirt_map_grow(n); dirt_map_put_raw(n->entries, n->cap, k, h, v, &n->len); return n; }\nstatic DirtMapEntry* dirt_map_find(DirtMap* m, const char* k) { if (!m || m->cap == 0) return NULL; uint64_t h = dirt_str_hash(k); uint64_t mask = m->cap - 1; uint64_t idx = h & mask; while (m->entries[idx].key) { if (m->entries[idx].hash == h && dirt_str_eq(m->entries[idx].key, k)) return &m->entries[idx]; idx = (idx + 1) & mask; } return NULL; }\nstatic bool dirt_map_contains(DirtMap* m, const char* k) { return dirt_map_find(m, k) != NULL; }\nstatic uint64_t dirt_map_len(DirtMap* m) { return m ? m->len : 0; }\nstatic uint64_t dirt_map_get_u64(DirtMap* m, const char* k) { DirtMapEntry* e = dirt_map_find(m, k); return e ? e->val : 0; }\nstatic const char* dirt_map_get_str(DirtMap* m, const char* k) { DirtMapEntry* e = dirt_map_find(m, k); return (e && e->val) ? (const char*)(uintptr_t)e->val : \"\"; }\n";
-    let +w6 = "static uint64_t dirt_str_len(const char* s) { return (uint64_t)dirt_w_strlen(s); }\nstatic uint64_t dirt_str_byte_at(const char* s, uint64_t i) { if (!s) return 0; uint64_t l = dirt_str_len(s); return i < l ? (uint64_t)(unsigned char)s[i] : 0; }\nstatic const char* dirt_u64_to_str(uint64_t n) { char tmp[32]; int k = 0; if (n == 0) { tmp[k++] = '0'; } else { while (n > 0) { tmp[k++] = (char)('0' + (n % 10ULL)); n /= 10ULL; } } char* r = dirt_str_alloc((size_t)k + 1); for (int i = 0; i < k; i++) r[i] = tmp[k - 1 - i]; r[k] = '\\0'; return r; }\nstatic const char* dirt_i64_to_str(int64_t v) { if (v >= 0) return dirt_u64_to_str((uint64_t)v); uint64_t uv = (uint64_t)(-(v + 1)) + 1ULL; const char* pos = dirt_u64_to_str(uv); size_t l = dirt_w_strlen(pos); char* r = dirt_str_alloc(l + 2); r[0] = '-'; memcpy(r + 1, pos, l + 1); return r; }\nstatic bool dirt_f64_eq_bits(double a, double b) { uint64_t ba = 0, bb = 0; memcpy(&ba, &a, 8); memcpy(&bb, &b, 8); return ba == bb; }\nstatic const char* dirt_str_concat(const char* a, const char* b) { size_t la = dirt_w_strlen(a), lb = dirt_w_strlen(b); char* r = dirt_str_alloc(la + lb + 1); if (la) memcpy(r, a, la); if (lb) memcpy(r + la, b, lb); r[la + lb] = '\\0'; return r; }\nstatic const char* dirt_str_concat_u64(const char* a, uint64_t n) { return dirt_str_concat(a, dirt_u64_to_str(n)); }\nstatic const char* dirt_str_slice(const char* s, uint64_t start, uint64_t end) { size_t l = dirt_w_strlen(s); if (start > l) start = l; if (end > l) end = l; if (end < start) end = start; size_t n = (size_t)(end - start); char* r = dirt_str_alloc(n + 1); if (n) memcpy(r, s + start, n); r[n] = '\\0'; return r; }\nstatic const char* dirt_str_trim(const char* s) { if (!s) return \"\"; size_t l = dirt_w_strlen(s); size_t a = 0; while (a < l && (s[a] == ' ' || s[a] == '\\t' || s[a] == '\\n' || s[a] == '\\r')) a++; size_t b = l; while (b > a && (s[b-1] == ' ' || s[b-1] == '\\t' || s[b-1] == '\\n' || s[b-1] == '\\r')) b--; char* r = dirt_str_alloc(b - a + 1); if (b > a) memcpy(r, s + a, b - a); r[b - a] = '\\0'; return r; }\nstatic const char* dirt_str_replace(const char* s, const char* old_s, const char* new_s) { if (!s || !old_s || !old_s[0]) return s ? s : \"\"; if (!new_s) new_s = \"\"; size_t ol = dirt_w_strlen(old_s), nl = dirt_w_strlen(new_s); DirtStrBuf* buf = dirt_strbuf_new(); const char* cur = s; while (*cur) { const char* hit = dirt_w_strstr(cur, old_s); if (!hit) { dirt_strbuf_push(buf, cur); break; } if (hit > cur) { size_t n = (size_t)(hit - cur); char* tmp = (char*)dirt_w_malloc(n + 1); memcpy(tmp, cur, n); tmp[n] = '\\0'; dirt_strbuf_push(buf, tmp); } if (nl) dirt_strbuf_push(buf, new_s); cur = hit + ol; } return dirt_strbuf_finish(buf); }\nstatic bool dirt_str_contains(const char* s, const char* sub) { return s && sub && dirt_w_strstr(s, sub) != NULL; }\nstatic bool dirt_str_starts_with(const char* s, const char* pre) { return s && pre && dirt_w_strncmp(s, pre, dirt_w_strlen(pre)) == 0; }\nstatic const char* dirt_str_json_escape(const char* s) { if (!s) return \"\"; size_t l = dirt_w_strlen(s); char* r = dirt_str_alloc(l * 2 + 2); size_t j = 0; for (size_t i = 0; i < l; i++) { unsigned char c = (unsigned char)s[i]; if (c == '\"') { r[j++] = '\\\\'; r[j++] = '\"'; } else if (c == '\\\\') { r[j++] = '\\\\'; r[j++] = '\\\\'; } else if (c == '\\n') { r[j++] = '\\\\'; r[j++] = 'n'; } else if (c == '\\r') { r[j++] = '\\\\'; r[j++] = 'r'; } else if (c == '\\t') { r[j++] = '\\\\'; r[j++] = 't'; } else if (c >= 32) { r[j++] = (char)c; } } r[j] = '\\0'; return r; }\n";
-    let +w7 = "typedef struct { char sb[256]; char* p; size_t len; size_t cap; } DirtJsonBuf;\nstatic inline void dirt_jb_init(DirtJsonBuf* b) { b->p = b->sb; b->len = 0; b->cap = sizeof(b->sb); }\nstatic inline void dirt_jb_raw(DirtJsonBuf* b, const char* s, size_t n) { if (b->len + n > b->cap) { size_t nc = b->cap * 2; while (nc < b->len + n) nc *= 2; char* np = (char*)dirt_w_malloc(nc); memcpy(np, b->p, b->len); b->p = np; b->cap = nc; } memcpy(b->p + b->len, s, n); b->len += n; }\nstatic inline void dirt_jb_u64(DirtJsonBuf* b, uint64_t v) { const char* s = dirt_u64_to_str(v); dirt_jb_raw(b, s, dirt_w_strlen(s)); }\nstatic inline void dirt_jb_i64(DirtJsonBuf* b, int64_t v) { const char* s = dirt_i64_to_str(v); dirt_jb_raw(b, s, dirt_w_strlen(s)); }\nstatic inline void dirt_jb_str(DirtJsonBuf* b, const char* s) { const char* e = dirt_str_json_escape(s); dirt_jb_raw(b, \"\\\"\", 1); dirt_jb_raw(b, e, dirt_w_strlen(e)); dirt_jb_raw(b, \"\\\"\", 1); }\nstatic inline const char* dirt_jb_finish(DirtJsonBuf* b) { char* r = dirt_str_alloc(b->len + 1); if (b->len) memcpy(r, b->p, b->len); r[b->len] = '\\0'; return r; }\nstatic const char* dirt_json_find_val(const char* j, const char* key) { if (!j || !key) return NULL; size_t kl = dirt_w_strlen(key); char* pat = (char*)dirt_w_malloc(kl + 3); pat[0] = '\"'; memcpy(pat + 1, key, kl); pat[kl + 1] = '\"'; pat[kl + 2] = '\\0'; const char* p = dirt_w_strstr(j, pat); if (!p) return NULL; p += kl + 2; while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; if (*p != ':') return NULL; p++; while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; return p; }\nstatic bool dirt_json_is_obj(const char* j) { if (!j) return false; while (*j == ' ' || *j == '\\t' || *j == '\\n' || *j == '\\r') j++; if (*j != '{') return false; size_t n = dirt_w_strlen(j); while (n > 0 && (j[n-1] == ' ' || j[n-1] == '\\t' || j[n-1] == '\\n' || j[n-1] == '\\r')) n--; return n >= 2 && j[n-1] == '}'; }\nstatic const char* dirt_json_get_str(const char* j, const char* key) { const char* p = dirt_json_find_val(j, key); if (!p || *p != '\"') return NULL; p++; DirtStrBuf* b = dirt_strbuf_new(); while (*p && *p != '\"') { if (*p == '\\\\' && p[1]) { p++; char ch[2] = { *p == 'n' ? '\\n' : (*p == 't' ? '\\t' : (*p == 'r' ? '\\r' : *p)), '\\0' }; dirt_strbuf_push(b, ch); p++; } else { char ch[2] = { *p++, '\\0' }; dirt_strbuf_push(b, ch); } } if (*p != '\"') return NULL; return dirt_strbuf_finish(b); }\nstatic bool dirt_json_get_u64(const char* j, const char* key, uint64_t* out) { const char* p = dirt_json_find_val(j, key); if (!p || *p < '0' || *p > '9') return false; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } *out = v; return true; }\nstatic bool dirt_json_get_i64(const char* j, const char* key, int64_t* out) { const char* p = dirt_json_find_val(j, key); if (!p) return false; bool neg = false; if (*p == '-') { neg = true; p++; } if (*p < '0' || *p > '9') return false; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } *out = neg ? -(int64_t)v : (int64_t)v; return true; }\nstatic bool dirt_json_get_bool(const char* j, const char* key, bool* out) { const char* p = dirt_json_find_val(j, key); if (!p) return false; if (dirt_w_strncmp(p, \"true\", 4) == 0) { *out = true; return true; } if (dirt_w_strncmp(p, \"false\", 5) == 0) { *out = false; return true; } return false; }\nstatic inline const char* dirt_json_cur_begin(const char* s) { return dirt_json_is_obj(s) ? s : NULL; }\nstatic inline bool dirt_json_cur_end(const char* base, const char* cur) { (void)cur; return dirt_json_is_obj(base); }\nstatic inline const char* dirt_json_cur_str(const char* base, const char** cur, const char* key, size_t klen) { (void)cur; (void)klen; return dirt_json_get_str(base, key); }\nstatic inline bool dirt_json_cur_u64(const char* base, const char** cur, const char* key, size_t klen, uint64_t* out) { (void)cur; (void)klen; return dirt_json_get_u64(base, key, out); }\nstatic inline bool dirt_json_cur_i64(const char* base, const char** cur, const char* key, size_t klen, int64_t* out) { (void)cur; (void)klen; return dirt_json_get_i64(base, key, out); }\nstatic inline bool dirt_json_cur_bool(const char* base, const char** cur, const char* key, size_t klen, bool* out) { (void)cur; (void)klen; return dirt_json_get_bool(base, key, out); }\nstatic bool dirt_json_cur_f64(const char* base, const char** cur, const char* key, size_t klen, double* out) { (void)cur; (void)klen; const char* p = dirt_json_find_val(base, key); if (!p) return false; bool neg = false; if (*p == '-') { neg = true; p++; } if (*p < '0' || *p > '9') return false; double v = 0.0; while (*p >= '0' && *p <= '9') { v = v * 10.0 + (double)(*p - '0'); p++; } if (*p == '.') { p++; double f = 0.1; while (*p >= '0' && *p <= '9') { v += (double)(*p - '0') * f; f *= 0.1; p++; } } *out = neg ? -v : v; return true; }\nstatic bool dirt_json_key_is_null_or_missing(const char* base, const char* key) { const char* p = dirt_json_find_val(base, key); return !p || dirt_w_strncmp(p, \"null\", 4) == 0; }\nstatic const char* dirt_json_cur_raw_obj(const char* base, const char** cur, const char* key, size_t klen) { (void)cur; (void)klen; const char* p = dirt_json_find_val(base, key); if (!p || *p != '{') return NULL; int d = 0, ins = 0; const char* q = p; while (*q) { if (ins) { if (*q == '\\\\' && q[1]) q++; else if (*q == '\"') ins = 0; } else { if (*q == '\"') ins = 1; else if (*q == '{') d++; else if (*q == '}') { d--; if (d == 0) { size_t n = (size_t)(q - p + 1); char* out = dirt_str_alloc(n + 1); memcpy(out, p, n); out[n] = '\\0'; return out; } } } q++; } return NULL; }\nstatic DirtArray* dirt_json_cur_str_arr(const char* base, const char** cur, const char* key, size_t klen) { (void)cur; (void)klen; const char* p = dirt_json_find_val(base, key); if (!p || *p != '[') return NULL; p++; DirtArray* arr = dirt_array_new(); while (*p) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r' || *p == ',') p++; if (*p == ']') return arr; if (*p != '\"') return NULL; p++; DirtStrBuf* sb = dirt_strbuf_new(); while (*p && *p != '\"') { char c = *p; if (c == '\\\\' && p[1]) { p++; c = *p == 'n' ? '\\n' : *p == 'r' ? '\\r' : *p == 't' ? '\\t' : *p; } char t[2] = { c, '\\0' }; dirt_strbuf_push(sb, t); p++; } if (*p != '\"') return NULL; p++; arr = dirt_array_push(arr, (uint64_t)(uintptr_t)dirt_strbuf_finish(sb)); } return NULL; }\nstatic DirtArray* dirt_json_cur_u64_arr(const char* base, const char** cur, const char* key, size_t klen) { (void)cur; (void)klen; const char* p = dirt_json_find_val(base, key); if (!p || *p != '[') return NULL; p++; DirtArray* arr = dirt_array_new(); while (*p) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r' || *p == ',') p++; if (*p == ']') return arr; if (*p < '0' || *p > '9') return NULL; uint64_t v = 0; while (*p >= '0' && *p <= '9') { v = v * 10ULL + (uint64_t)(*p - '0'); p++; } arr = dirt_array_push(arr, v); } return NULL; }\nstatic void dirt_jb_str_arr(DirtJsonBuf* b, DirtArray* a) { dirt_jb_raw(b, \"[\", 1); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_jb_raw(b, \",\", 1); const char* s = (const char*)(uintptr_t)a->data[i]; dirt_jb_str(b, s ? s : \"\"); } } dirt_jb_raw(b, \"]\", 1); }\nstatic void dirt_jb_u64_arr(DirtJsonBuf* b, DirtArray* a) { dirt_jb_raw(b, \"[\", 1); if (a) { for (uint64_t i = 0; i < a->len; i++) { if (i > 0) dirt_jb_raw(b, \",\", 1); dirt_jb_u64(b, a->data[i]); } } dirt_jb_raw(b, \"]\", 1); }\nstatic uint32_t dirt_trace_push(uint32_t prev, const char* def, uint32_t line, const char* ctx) { (void)def; (void)line; (void)ctx; return prev; }\n\n";
-    let +w8 = "__attribute__((import_module(\"env\"), import_name(\"dirt_dom_create\"))) extern uint64_t dirt_dom_create(const char* tag);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_set_attr\"))) extern bool dirt_dom_set_attr(uint64_t id, const char* k, const char* v);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_set_text\"))) extern bool dirt_dom_set_text(uint64_t id, const char* text);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_append\"))) extern bool dirt_dom_append(uint64_t parent, uint64_t child);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_remove\"))) extern bool dirt_dom_remove(uint64_t id);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_listen\"))) extern bool dirt_dom_listen(uint64_t id, const char* ev, const char* handler);\n__attribute__((import_module(\"env\"), import_name(\"dirt_dom_clear\"))) extern bool dirt_dom_clear(uint64_t id);\n\n";
-    let +w9 = "__attribute__((import_module(\"env\"), import_name(\"dirt_web_fetch\"))) extern bool dirt_web_fetch(const char* method, const char* url, const char* body, const char* cb_ev);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_ws_open\"))) extern uint64_t dirt_web_ws_open(const char* url, const char* cb_ev);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_ws_send\"))) extern bool dirt_web_ws_send(uint64_t id, const char* msg);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_push_route\"))) extern bool dirt_web_push_route(const char* path);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_current_route\"))) extern const char* dirt_web_current_route(void);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_fetch_with\"))) extern bool dirt_web_fetch_with(const char* method, const char* url, const char* headers, const char* body, const char* cb_ev);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_post_message\"))) extern bool dirt_web_post_message(const char* target_origin, const char* msg);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_set_timeout\"))) extern uint64_t dirt_web_set_timeout(uint64_t ms, const char* cb_ev);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_set_interval\"))) extern uint64_t dirt_web_set_interval(uint64_t ms, const char* cb_ev);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_clear_timer\"))) extern bool dirt_web_clear_timer(uint64_t id);\n__attribute__((import_module(\"env\"), import_name(\"dirt_web_current_search\"))) extern const char* dirt_web_current_search(void);\n\n";
-    w1.concat(w2).concat(w3).concat(w4).concat(w5).concat(w6).concat(w7).concat(w8).concat(w9)
 }
 
 fn Emit.Build.emit_web_host_js() -> String {
@@ -631,40 +341,169 @@ fn Emit.Build.emit_web_html(+title: String, +wasm_b64: String) -> String {
 }
 
 fn Emit.Build.compile_file_db(+src: String, +out_path: String, +db: String, +branch: String, +opt_flag: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +cr = Emit.Build.compile_dirt_source(src);
-    if cr.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(cr.err));
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
         2
-    } else if cr.err != "" {
-        let _e = Io.println("error: ".concat(cr.err));
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
         5
     } else {
-        let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-        if vrc != 0 {
-            vrc
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            let _e = Io.println("error: ".concat(sr.err));
+            5
         } else {
-            let +c_path = out_path.concat(".c");
-            if Fs.write_file(c_path, cr.c_code) {
-                let +src_rc = if cr.c_code.len() >= 524288 { Emit.Build.compile_c_split(cr.c_code, out_path, opt_flag) } else { 1 };
-                if src_rc == 0 {
+            let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
                     let _ok = Io.println("compiled_by_dirtc: ok");
                     0
                 } else {
-                    let +cres = Process.run_bin_out("clang", opt_flag, "-w", c_path, "-lpthread", f"-o${out_path}");
-                    if cres.starts_with("0\n") {
-                        let _ok = Io.println("compiled_by_dirtc: ok");
-                        0
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Build.lower_dirt_ir(+src0: String) -> IrMod {
+    let (im, _s) = Emit.Build.lower_dirt_ir_with_syms(src0);
+    im
+}
+
+fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
+    let +src = src0.concat(Emit.Core.std_prelude_for(src0));
+    let +init_syms = SymTables {
+        eff_ret: Core.Str.empty_str_map(),
+        eff_methods: Core.Str.empty_str_map(),
+        layer_eff: Core.Str.empty_str_map(),
+        layer_extern: Core.Util.empty_u64_map(),
+        fn_ret: Core.Str.empty_str_map(),
+        fn_needs: Core.Str.empty_str_map(),
+        fn_export: Core.Util.empty_u64_map(),
+        struct_fields: Core.Str.empty_str_map(),
+        enum_set: Core.Util.empty_u64_map(),
+        c_types: "",
+        c_effs: "",
+        c_fwd: StrBuf::new(),
+        wasm_fwd: StrBuf::new(),
+        smt_sorts: "",
+        smt_ctors: "",
+        main_ret: "",
+        err: "",
+    };
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
+    } else {
+        let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+        if syms.err != "" {
+            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: syms.err }, syms)
+        } else {
+            let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
+            let +mrec_err = Check.Term.check_rec_measures(ts, cg, syms.fn_ret);
+            if mrec_err != "" {
+                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
+            } else {
+                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
+                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
+                let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
+                if gt.err != "" {
+                    (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
+                } else {
+                    let +syms2 = SymTables {
+                        eff_ret: syms.eff_ret,
+                        eff_methods: syms.eff_methods,
+                        layer_eff: syms.layer_eff,
+                        layer_extern: syms.layer_extern,
+                        fn_ret: syms.fn_ret,
+                        fn_needs: syms.fn_needs,
+                        fn_export: syms.fn_export,
+                        struct_fields: gt.struct_fields,
+                        enum_set: syms.enum_set,
+                        c_types: syms.c_types,
+                        c_effs: syms.c_effs,
+                        c_fwd: syms.c_fwd,
+                        wasm_fwd: syms.wasm_fwd,
+                        smt_sorts: syms.smt_sorts,
+                        smt_ctors: syms.smt_ctors,
+                        main_ret: syms.main_ret,
+                        err: "",
+                    };
+                    let +raw = Ir.LowMod.mod(ts, syms2);
+                    if raw.err != "" {
+                        (raw, syms2)
                     } else {
-                        let +lines = cres.split("\n");
-                        let +head = Core.Str.cat_lines_loop(lines.len().wrap_add(1), lines, 0, 2, 9, StrBuf::new());
-                        let _e = Io.println(f"error: CompileError (clang rejected generated C: ${c_path}) | hint: this is a dirt codegen bug; first clang lines:\n${head}");
-                        4
+                        (Ir.Opt.run(raw), syms2)
                     }
                 }
+            }
+        }
+    }
+}
+
+fn Emit.Build.build_direct_target(+src: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Io } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err != "" {
+        let _e = Io.println(f"error: ${im.err}");
+        5
+    } else {
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            let _e = Io.println(f"error: ${sr.err}");
+            5
+        } else if provide { RealSqlite } { Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "") } != 0 {
+            5
+        } else {
+            let +is_wasm = target == "wasm" || target.starts_with("wasm32");
+            let +is_arm = target == "arm64" || target == "aarch64" || target.starts_with("aarch64");
+            let (hex, err) = if is_wasm {
+                Ir.WasmMod.compile(im, syms)
+            } else if is_arm {
+                Ir.Arm64Mod.compile(im, syms)
+            } else {
+                Ir.Amd64Mod.compile(im, syms)
+            };
+            if err != "" {
+                let _e = Io.println(f"error: ${err}");
+                4
+            } else if Emit.Build.write_hex_bin(hex, out_path, is_wasm == false) {
+                let +tag = if is_wasm { "wasm32" } else if is_arm { "aarch64" } else { "x86_64" };
+                let +lbl = if is_wasm { "compiled_direct_wasm" } else { "compiled_direct_elf" };
+                let _p = Io.println(f"${lbl}: ${out_path} (${tag}, zero clang)");
+                0
             } else {
                 let _e = Io.println("error: IoFailed");
                 3
             }
+        }
+    }
+}
+
+fn Emit.Build.build_direct_arm64(+src: String, +out_path: String) -> U64 needs { Fs, Process, Io } {
+    Emit.Build.build_direct_target(src, out_path, "aarch64-linux-gnu")
+}
+
+fn Emit.Build.compile_direct_bin(+src: String, +out_path: String) -> U64 needs { Fs, Process } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err != "" {
+        5
+    } else {
+        let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+        if err != "" {
+            4
+        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+            0
+        } else {
+            3
         }
     }
 }

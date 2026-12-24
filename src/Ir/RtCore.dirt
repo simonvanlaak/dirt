@@ -1,0 +1,1828 @@
+fn Ir.RtCore.core_src() -> String {
+    r#"fn __dirt_dlopen(path: U64, flags: U64) -> U64 { 0 }
+fn __dirt_dlsym(h: U64, sym: U64) -> U64 { 0 }
+fn __dirt_ccall(fp: U64, a0: U64, a1: U64, a2: U64, a3: U64, a4: U64, a5: U64) -> U64 { 0 }
+fn __dirt_ccall_f64_1(fp: U64, x0: U64) -> U64 { 0 }
+fn __dirt_ccall_f64_2(fp: U64, x0: U64, x1: U64) -> U64 { 0 }
+fn __dirt_str_ptr(+s: String) -> U64 { 0 }
+fn __dirt_alloc(n: U64) -> U64 { 0 }
+fn __dirt_sys6(nr: U64, a1: U64, a2: U64, a3: U64, a4: U64, a5: U64, a6: U64) -> U64 { 0 }
+fn __dirt_ld64(p: U64, off: U64) -> U64 { 0 }
+fn __dirt_st64(p: U64, off: U64, v: U64) -> U64 { 0 }
+fn __dirt_ld8(p: U64, off: U64) -> U64 { 0 }
+fn __dirt_st8(p: U64, off: U64, v: U64) -> U64 { 0 }
+fn __dirt_gget(slot: U64) -> U64 { 0 }
+fn __dirt_gset(slot: U64, v: U64) -> U64 { 0 }
+fn __dirt_rc_retain(p: U64) -> U64 { 0 }
+fn __dirt_rc_release(p: U64) -> U64 { 0 }
+fn __dirt_rc_unique(p: U64) -> U64 { 0 }
+fn __dirt_u64_to_str(v: U64) -> U64 { 0 }
+fn __dirt_i64_to_str(v: U64) -> U64 { 0 }
+fn __dirt_print_str(p: U64) -> U64 { 0 }
+
+fn rt_bump_reuse() -> U64 {
+    __dirt_gset(7, __dirt_gget(7).wrap_add(1))
+}
+
+fn rt_bump_str() -> U64 {
+    __dirt_gset(8, __dirt_gget(8).wrap_add(1))
+}
+
+fn rt_memcpy_loop(rem: U64, dst: U64, src: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        dst
+    } else if i.wrap_add(8) <= n {
+        let _s = __dirt_st64(dst, i, __dirt_ld64(src, i));
+        rt_memcpy_loop(rem.sat_sub(1), dst, src, i.wrap_add(8), n)
+    } else {
+        let _s = __dirt_st8(dst, i, __dirt_ld8(src, i));
+        rt_memcpy_loop(rem.sat_sub(1), dst, src, i.wrap_add(1), n)
+    }
+}
+
+fn rt_memcpy(dst: U64, src: U64, n: U64) -> U64 {
+    rt_memcpy_loop(n.wrap_add(1), dst, src, 0, n)
+}
+
+fn rt_str_alloc(n: U64) -> U64 {
+    let _c = rt_bump_str();
+    __dirt_alloc(n)
+}
+
+fn rt_strlen_loop(rem: U64, s: U64, i: U64) -> U64 {
+    if rem == 0 || __dirt_ld8(s, i) == 0 {
+        i
+    } else {
+        rt_strlen_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
+}
+
+@export fn rt__str_len(s: U64) -> U64 {
+    if s == 0 {
+        0
+    } else if __dirt_gget(10) == s {
+        __dirt_gget(11)
+    } else {
+        let +idx = s.shr(4).bit_xor(s.shr(12)).bit_and(63).wrap_mul(2).wrap_add(512);
+        if __dirt_gget(idx) == s {
+            __dirt_gget(idx.wrap_add(1))
+        } else {
+            let +ln = rt_strlen_loop(1073741824, s, 0);
+            let _big = if ln >= 256 {
+                let _a = __dirt_gset(10, s);
+                __dirt_gset(11, ln)
+            } else { 0 };
+            let _1 = __dirt_gset(idx, s);
+            let _2 = __dirt_gset(idx.wrap_add(1), ln);
+            ln
+        }
+    }
+}
+
+@export fn rt__str_byte_at(s: U64, i: U64) -> U64 {
+    let +n = rt__str_len(s);
+    if i >= n { 0 } else { __dirt_ld8(s, i) }
+}
+
+fn rt_streq_loop(rem: U64, a: U64, b: U64, i: U64) -> U64 {
+    if rem == 0 {
+        1
+    } else {
+        let +ca = __dirt_ld8(a, i);
+        let +cb = __dirt_ld8(b, i);
+        if ca != cb { 0 } else if ca == 0 { 1 } else { rt_streq_loop(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+    }
+}
+
+@export fn rt__str_eq(a: U64, b: U64) -> U64 {
+    if a == b { 1 } else if a == 0 || b == 0 { 0 } else { rt_streq_loop(1073741824, a, b, 0) }
+}
+
+fn rt_strhash_loop(rem: U64, s: U64, i: U64, h: U64) -> U64 {
+    if rem == 0 {
+        if h == 0 { 1 } else { h }
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c == 0 {
+            if h == 0 { 1 } else { h }
+        } else {
+            rt_strhash_loop(rem.sat_sub(1), s, i.wrap_add(1), h.bit_xor(c).wrap_mul(1099511628211))
+        }
+    }
+}
+
+@export fn rt__str_hash(s: U64) -> U64 {
+    if s == 0 { 14695981039346656037 } else { rt_strhash_loop(1073741824, s, 0, 14695981039346656037) }
+}
+
+@export fn rt__str_concat(a: U64, b: U64) -> U64 {
+    let +la = rt__str_len(a);
+    let +lb = rt__str_len(b);
+    let +out = rt_str_alloc(la.wrap_add(lb).wrap_add(1));
+    let _1 = rt_memcpy(out, a, la);
+    let _2 = rt_memcpy(out.wrap_add(la), b, lb);
+    let _3 = __dirt_st8(out, la.wrap_add(lb), 0);
+    out
+}
+
+@export fn rt__str_slice(s: U64, st: U64, en: U64) -> U64 {
+    let +n = rt__str_len(s);
+    let +s0 = if st > n { n } else { st };
+    let +e0 = if en > n { n } else { en };
+    let +e1 = if e0 < s0 { s0 } else { e0 };
+    let +ln = e1.sat_sub(s0);
+    let +out = rt_str_alloc(ln.wrap_add(1));
+    let _1 = rt_memcpy(out, s.wrap_add(s0), ln);
+    let _2 = __dirt_st8(out, ln, 0);
+    out
+}
+
+fn rt_memeq_loop(rem: U64, a: U64, b: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        1
+    } else if __dirt_ld8(a, i) != __dirt_ld8(b, i) {
+        0
+    } else {
+        rt_memeq_loop(rem.sat_sub(1), a, b, i.wrap_add(1), n)
+    }
+}
+
+@export fn rt__str_starts_with(s: U64, p: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +lp = rt__str_len(p);
+    if lp > ls { 0 } else { rt_memeq_loop(lp.wrap_add(1), s, p, 0, lp) }
+}
+
+fn rt_find_loop(rem: U64, s: U64, ls: U64, sub: U64, lsub: U64, pos: U64) -> U64 {
+    if rem == 0 || pos.wrap_add(lsub) > ls {
+        ls.wrap_add(1)
+    } else if rt_memeq_loop(lsub.wrap_add(1), s.wrap_add(pos), sub, 0, lsub) == 1 {
+        pos
+    } else {
+        rt_find_loop(rem.sat_sub(1), s, ls, sub, lsub, pos.wrap_add(1))
+    }
+}
+
+@export fn rt__str_contains(s: U64, sub: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +lsub = rt__str_len(sub);
+    if lsub == 0 { 1 } else if lsub > ls { 0 } else if rt_find_loop(ls.wrap_add(1), s, ls, sub, lsub, 0) <= ls { 1 } else { 0 }
+}
+
+fn rt_is_ws(c: U64) -> Bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn rt_trim_l(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n { i } else if rt_is_ws(__dirt_ld8(s, i)) { rt_trim_l(rem.sat_sub(1), s, i.wrap_add(1), n) } else { i }
+}
+
+fn rt_trim_r(rem: U64, s: U64, st: U64, en: U64) -> U64 {
+    if rem == 0 || en <= st { en } else if rt_is_ws(__dirt_ld8(s, en.sat_sub(1))) { rt_trim_r(rem.sat_sub(1), s, st, en.sat_sub(1)) } else { en }
+}
+
+@export fn rt__str_trim(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    let +l = rt_trim_l(n.wrap_add(1), s, 0, n);
+    let +r = rt_trim_r(n.wrap_add(1), s, l, n);
+    rt__str_slice(s, l, r)
+}
+
+@export fn rt__str_strip_prefix(s: U64, p: U64) -> U64 {
+    if rt__str_starts_with(s, p) == 1 { rt__str_slice(s, rt__str_len(p), rt__str_len(s)) } else { s }
+}
+
+@export fn rt__str_strip_suffix(s: U64, suf: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +lp = rt__str_len(suf);
+    if lp <= ls && rt_memeq_loop(lp.wrap_add(1), s.wrap_add(ls.sat_sub(lp)), suf, 0, lp) == 1 {
+        rt__str_slice(s, 0, ls.sat_sub(lp))
+    } else {
+        s
+    }
+}
+
+@export fn rt__bool_to_str(b: U64) -> U64 {
+    if b != 0 {
+        let +o = rt_str_alloc(5);
+        let _1 = __dirt_st8(o, 0, 116);
+        let _2 = __dirt_st8(o, 1, 114);
+        let _3 = __dirt_st8(o, 2, 117);
+        let _4 = __dirt_st8(o, 3, 101);
+        let _5 = __dirt_st8(o, 4, 0);
+        o
+    } else {
+        let +o = rt_str_alloc(6);
+        let _1 = __dirt_st8(o, 0, 102);
+        let _2 = __dirt_st8(o, 1, 97);
+        let _3 = __dirt_st8(o, 2, 108);
+        let _4 = __dirt_st8(o, 3, 115);
+        let _5 = __dirt_st8(o, 4, 101);
+        let _6 = __dirt_st8(o, 5, 0);
+        o
+    }
+}
+
+fn rt_hex_dig(v: U64) -> U64 {
+    let +d = v.bit_and(15);
+    if d < 10 { 48.wrap_add(d) } else { 87.wrap_add(d) }
+}
+
+fn rt_u64_hex_loop(rem: U64, v: U64, out: U64, idx: U64) -> U64 {
+    if rem == 0 || idx >= 16 {
+        let _z = __dirt_st8(out, 16, 0);
+        out
+    } else {
+        let +sh = 15.sat_sub(idx).wrap_mul(4);
+        let _s = __dirt_st8(out, idx, rt_hex_dig(v.shr(sh)));
+        rt_u64_hex_loop(rem.sat_sub(1), v, out, idx.wrap_add(1))
+    }
+}
+
+fn rt_skip_z0(rem: U64, s: U64, i: U64) -> U64 {
+    if rem == 0 || i >= 15 || __dirt_ld8(s, i) != 48 { i } else { rt_skip_z0(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+@export fn rt__u64_to_hex(v: U64) -> U64 {
+    let +out = rt_str_alloc(17);
+    let +full = rt_u64_hex_loop(17, v, out, 0);
+    let +st = rt_skip_z0(16, full, 0);
+    rt__str_slice(full, st, 16)
+}
+
+@export fn rt__array_new() -> U64 {
+    let +a = __dirt_alloc(24);
+    let +d = __dirt_alloc(32);
+    let _1 = __dirt_st64(a, 0, 0);
+    let _2 = __dirt_st64(a, 8, 4);
+    let _3 = __dirt_st64(a, 16, d);
+    a
+}
+
+@export fn rt__array_len(a: U64) -> U64 {
+    if a == 0 { 0 } else { __dirt_ld64(a, 0) }
+}
+
+@export fn rt__array_get_u64(a: U64, i: U64) -> U64 {
+    if a == 0 || i >= __dirt_ld64(a, 0) { 0 } else { __dirt_ld64(__dirt_ld64(a, 16), i.wrap_mul(8)) }
+}
+
+@export fn rt__array_get_str(a: U64, i: U64) -> U64 {
+    if a == 0 || i >= __dirt_ld64(a, 0) {
+        let +e = rt_str_alloc(1);
+        let _z = __dirt_st8(e, 0, 0);
+        e
+    } else {
+        let +p = __dirt_ld64(__dirt_ld64(a, 16), i.wrap_mul(8));
+        if p == 0 {
+            let +e = rt_str_alloc(1);
+            let _z = __dirt_st8(e, 0, 0);
+            e
+        } else { p }
+    }
+}
+
+@export fn rt__array_push(a: U64, val: U64) -> U64 {
+    let +ln = __dirt_ld64(a, 0);
+    let +cap = __dirt_ld64(a, 8);
+    let +data = __dirt_ld64(a, 16);
+    if __dirt_rc_unique(a) == 1 {
+        let _r = rt_bump_reuse();
+        let +nd = if ln >= cap {
+            let +nc = if cap == 0 { 4 } else { cap.wrap_mul(2) };
+            let +buf = __dirt_alloc(nc.wrap_mul(8));
+            let _cp = rt_memcpy(buf, data, ln.wrap_mul(8));
+            let _sc = __dirt_st64(a, 8, nc);
+            let _sd = __dirt_st64(a, 16, buf);
+            buf
+        } else { data };
+        let _sv = __dirt_st64(nd, ln.wrap_mul(8), val);
+        let _sl = __dirt_st64(a, 0, ln.wrap_add(1));
+        a
+    } else {
+        let +nc = if ln >= cap { if cap == 0 { 4 } else { cap.wrap_mul(2) } } else { cap };
+        let +na = __dirt_alloc(24);
+        let +buf = __dirt_alloc(nc.wrap_mul(8));
+        let _cp = rt_memcpy(buf, data, ln.wrap_mul(8));
+        let _sv = __dirt_st64(buf, ln.wrap_mul(8), val);
+        let _s0 = __dirt_st64(na, 0, ln.wrap_add(1));
+        let _s1 = __dirt_st64(na, 8, nc);
+        let _s2 = __dirt_st64(na, 16, buf);
+        na
+    }
+}
+
+@export fn rt__array_set(a: U64, idx: U64, val: U64) -> U64 {
+    let +ln = __dirt_ld64(a, 0);
+    if idx >= ln {
+        a
+    } else if __dirt_rc_unique(a) == 1 {
+        let _r = rt_bump_reuse();
+        let _sv = __dirt_st64(__dirt_ld64(a, 16), idx.wrap_mul(8), val);
+        a
+    } else {
+        let +cap = __dirt_ld64(a, 8);
+        let +na = __dirt_alloc(24);
+        let +buf = __dirt_alloc(cap.wrap_mul(8));
+        let _cp = rt_memcpy(buf, __dirt_ld64(a, 16), ln.wrap_mul(8));
+        let _sv = __dirt_st64(buf, idx.wrap_mul(8), val);
+        let _s0 = __dirt_st64(na, 0, ln);
+        let _s1 = __dirt_st64(na, 8, cap);
+        let _s2 = __dirt_st64(na, 16, buf);
+        na
+    }
+}
+
+@export fn rt__strbuf_new() -> U64 {
+    let +sb = __dirt_alloc(24);
+    let +d = __dirt_alloc(64);
+    let _1 = __dirt_st64(sb, 0, 0);
+    let _2 = __dirt_st64(sb, 8, 64);
+    let _3 = __dirt_st64(sb, 16, d);
+    sb
+}
+
+@export fn rt__strbuf_len(sb: U64) -> U64 {
+    if sb == 0 { 0 } else { __dirt_ld64(sb, 0) }
+}
+
+fn rt_grow_cap(rem: U64, cap: U64, need: U64) -> U64 {
+    if rem == 0 || cap >= need { cap } else { rt_grow_cap(rem.sat_sub(1), cap.wrap_mul(2), need) }
+}
+
+fn rt_strbuf_push_n(sb: U64, s: U64, sl: U64) -> U64 {
+    if sl == 0 {
+        sb
+    } else {
+        let +ln = __dirt_ld64(sb, 0);
+        let +cap = __dirt_ld64(sb, 8);
+        let +data = __dirt_ld64(sb, 16);
+        let +need = ln.wrap_add(sl).wrap_add(1);
+        let +nd = if need > cap {
+            let +nc = rt_grow_cap(64, if cap == 0 { 64 } else { cap }, need);
+            let +nb = __dirt_alloc(nc);
+            let _cp = rt_memcpy(nb, data, ln);
+            let _sc = __dirt_st64(sb, 8, nc);
+            let _sd = __dirt_st64(sb, 16, nb);
+            nb
+        } else { data };
+        let _cp2 = rt_memcpy(nd.wrap_add(ln), s, sl);
+        let _z = __dirt_st8(nd, ln.wrap_add(sl), 0);
+        let _sl = __dirt_st64(sb, 0, ln.wrap_add(sl));
+        sb
+    }
+}
+
+@export fn rt__strbuf_push(sb: U64, s: U64) -> U64 {
+    rt_strbuf_push_n(sb, s, rt__str_len(s))
+}
+
+@export fn rt__strbuf_finish(sb: U64) -> U64 {
+    let +ln = __dirt_ld64(sb, 0);
+    let +out = rt_str_alloc(ln.wrap_add(1));
+    let _cp = rt_memcpy(out, __dirt_ld64(sb, 16), ln);
+    let _z = __dirt_st8(out, ln, 0);
+    out
+}
+
+fn rt_split_loop(rem: U64, s: U64, ls: U64, delim: U64, ld: U64, pos: U64, acc: U64) -> U64 {
+    if rem == 0 {
+        acc
+    } else {
+        let +f = rt_find_loop(ls.sat_sub(pos).wrap_add(1), s, ls, delim, ld, pos);
+        if f > ls {
+            rt__array_push(acc, rt__str_slice(s, pos, ls))
+        } else {
+            let +na = rt__array_push(acc, rt__str_slice(s, pos, f));
+            rt_split_loop(rem.sat_sub(1), s, ls, delim, ld, f.wrap_add(ld), na)
+        }
+    }
+}
+
+@export fn rt__str_split(s: U64, delim: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +ld = rt__str_len(delim);
+    let +arr = rt__array_new();
+    if ld == 0 { rt__array_push(arr, s) } else { rt_split_loop(ls.wrap_add(2), s, ls, delim, ld, 0, arr) }
+}
+
+fn rt_replace_loop(rem: U64, s: U64, ls: U64, old: U64, lo: U64, nw: U64, pos: U64, sb: U64) -> U64 {
+    if rem == 0 {
+        rt__strbuf_finish(sb)
+    } else {
+        let +f = rt_find_loop(ls.sat_sub(pos).wrap_add(1), s, ls, old, lo, pos);
+        if f > ls {
+            rt__strbuf_finish(rt__strbuf_push(sb, rt__str_slice(s, pos, ls)))
+        } else {
+            let +sb1 = rt__strbuf_push(rt__strbuf_push(sb, rt__str_slice(s, pos, f)), nw);
+            rt_replace_loop(rem.sat_sub(1), s, ls, old, lo, nw, f.wrap_add(lo), sb1)
+        }
+    }
+}
+
+@export fn rt__str_replace(s: U64, old: U64, nw: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +lo = rt__str_len(old);
+    if lo == 0 { s } else { rt_replace_loop(ls.wrap_add(2), s, ls, old, lo, nw, 0, rt__strbuf_new()) }
+}
+
+fn rt_map_put_raw(rem: U64, ents: U64, cap: U64, k: U64, h: U64, v: U64, slot: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +off = slot.wrap_mul(24);
+        let +ek = __dirt_ld64(ents, off);
+        if ek == 0 {
+            let _1 = __dirt_st64(ents, off, k);
+            let _2 = __dirt_st64(ents, off.wrap_add(8), h);
+            let _3 = __dirt_st64(ents, off.wrap_add(16), v);
+            1
+        } else if __dirt_ld64(ents, off.wrap_add(8)) == h && rt__str_eq(ek, k) == 1 {
+            let _3 = __dirt_st64(ents, off.wrap_add(16), v);
+            0
+        } else {
+            rt_map_put_raw(rem.sat_sub(1), ents, cap, k, h, v, slot.wrap_add(1).bit_and(cap.sat_sub(1)))
+        }
+    }
+}
+
+fn rt_map_rehash(rem: U64, old_e: U64, old_cap: U64, new_e: U64, new_cap: U64, idx: U64) -> U64 {
+    if rem == 0 || idx >= old_cap {
+        0
+    } else {
+        let +off = idx.wrap_mul(24);
+        let +ek = __dirt_ld64(old_e, off);
+        let _ins = if ek != 0 {
+            let +eh = __dirt_ld64(old_e, off.wrap_add(8));
+            let +ev = __dirt_ld64(old_e, off.wrap_add(16));
+            rt_map_put_raw(new_cap.wrap_add(1), new_e, new_cap, ek, eh, ev, eh.bit_and(new_cap.sat_sub(1)))
+        } else { 0 };
+        rt_map_rehash(rem.sat_sub(1), old_e, old_cap, new_e, new_cap, idx.wrap_add(1))
+    }
+}
+
+@export fn rt__map_new() -> U64 {
+    let +m = __dirt_alloc(24);
+    let +e = __dirt_alloc(192);
+    let _1 = __dirt_st64(m, 0, 0);
+    let _2 = __dirt_st64(m, 8, 8);
+    let _3 = __dirt_st64(m, 16, e);
+    m
+}
+
+@export fn rt__map_len(m: U64) -> U64 {
+    if m == 0 { 0 } else { __dirt_ld64(m, 0) }
+}
+
+@export fn rt__map_insert(m: U64, k: U64, v: U64) -> U64 {
+    let +ln = __dirt_ld64(m, 0);
+    let +cap = __dirt_ld64(m, 8);
+    let +ents = __dirt_ld64(m, 16);
+    let +h = rt__str_hash(k);
+    if __dirt_rc_unique(m) == 1 {
+        let _r = rt_bump_reuse();
+        let +nc = if ln.wrap_add(1).wrap_mul(10) >= cap.wrap_mul(7) { cap.wrap_mul(2) } else { cap };
+        let +ne = if nc > cap {
+            let +buf = __dirt_alloc(nc.wrap_mul(24));
+            let _rh = rt_map_rehash(cap.wrap_add(1), ents, cap, buf, nc, 0);
+            let _sc = __dirt_st64(m, 8, nc);
+            let _se = __dirt_st64(m, 16, buf);
+            buf
+        } else { ents };
+        let +added = rt_map_put_raw(nc.wrap_add(1), ne, nc, k, h, v, h.bit_and(nc.sat_sub(1)));
+        let _sl = __dirt_st64(m, 0, ln.wrap_add(added));
+        m
+    } else {
+        let +nc = if ln.wrap_add(1).wrap_mul(10) >= cap.wrap_mul(7) { cap.wrap_mul(2) } else { cap };
+        let +nm = __dirt_alloc(24);
+        let +buf = __dirt_alloc(nc.wrap_mul(24));
+        let _rh = rt_map_rehash(cap.wrap_add(1), ents, cap, buf, nc, 0);
+        let +added = rt_map_put_raw(nc.wrap_add(1), buf, nc, k, h, v, h.bit_and(nc.sat_sub(1)));
+        let _s0 = __dirt_st64(nm, 0, ln.wrap_add(added));
+        let _s1 = __dirt_st64(nm, 8, nc);
+        let _s2 = __dirt_st64(nm, 16, buf);
+        nm
+    }
+}
+
+fn rt_map_find_loop(rem: U64, ents: U64, cap: U64, k: U64, h: U64, slot: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +off = slot.wrap_mul(24);
+        let +ek = __dirt_ld64(ents, off);
+        if ek == 0 {
+            0
+        } else if __dirt_ld64(ents, off.wrap_add(8)) == h && rt__str_eq(ek, k) == 1 {
+            ents.wrap_add(off)
+        } else {
+            rt_map_find_loop(rem.sat_sub(1), ents, cap, k, h, slot.wrap_add(1).bit_and(cap.sat_sub(1)))
+        }
+    }
+}
+
+@export fn rt__map_contains(m: U64, k: U64) -> U64 {
+    if m == 0 { 0 } else {
+        let +cap = __dirt_ld64(m, 8);
+        let +h = rt__str_hash(k);
+        if rt_map_find_loop(cap.wrap_add(1), __dirt_ld64(m, 16), cap, k, h, h.bit_and(cap.sat_sub(1))) != 0 { 1 } else { 0 }
+    }
+}
+
+@export fn rt__map_get_u64(m: U64, k: U64) -> U64 {
+    if m == 0 { 0 } else {
+        let +cap = __dirt_ld64(m, 8);
+        let +h = rt__str_hash(k);
+        let +e = rt_map_find_loop(cap.wrap_add(1), __dirt_ld64(m, 16), cap, k, h, h.bit_and(cap.sat_sub(1)));
+        if e == 0 { 0 } else { __dirt_ld64(e, 16) }
+    }
+}
+
+@export fn rt__map_get_str(m: U64, k: U64) -> U64 {
+    let +p = rt__map_get_u64(m, k);
+    if p == 0 {
+        let +e = rt_str_alloc(1);
+        let _z = __dirt_st8(e, 0, 0);
+        e
+    } else { p }
+}
+
+@export fn rt__map_get_opt_u64(m: U64, k: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    if m != 0 {
+        let +cap = __dirt_ld64(m, 8);
+        let +h = rt__str_hash(k);
+        let +e = rt_map_find_loop(cap.wrap_add(1), __dirt_ld64(m, 16), cap, k, h, h.bit_and(cap.sat_sub(1)));
+        if e != 0 {
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, __dirt_ld64(e, 16));
+            o
+        } else { o }
+    } else { o }
+}
+
+@export fn rt__map_get_opt_str(m: U64, k: U64) -> U64 {
+    rt__map_get_opt_u64(m, k)
+}
+
+@export fn rt__array_get_opt_u64(a: U64, i: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    if a != 0 && i < __dirt_ld64(a, 0) {
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, __dirt_ld64(__dirt_ld64(a, 16), i.wrap_mul(8)));
+        o
+    } else { o }
+}
+
+@export fn rt__array_get_opt_str(a: U64, i: U64) -> U64 {
+    rt__array_get_opt_u64(a, i)
+}
+
+@export fn rt__bytes_from_str(s: U64) -> U64 {
+    let +ln = rt__str_len(s);
+    let +b = __dirt_alloc(16);
+    let +d = __dirt_alloc(ln.wrap_add(1));
+    let _cp = rt_memcpy(d, s, ln);
+    let _1 = __dirt_st64(b, 0, ln);
+    let _2 = __dirt_st64(b, 8, d);
+    b
+}
+
+@export fn rt__bytes_len(b: U64) -> U64 {
+    if b == 0 { 0 } else { __dirt_ld64(b, 0) }
+}
+
+@export fn rt__bytes_byte_at(b: U64, i: U64) -> U64 {
+    if b == 0 || i >= __dirt_ld64(b, 0) { 0 } else { __dirt_ld8(__dirt_ld64(b, 8), i) }
+}
+
+@export fn rt__bytes_slice(b: U64, st: U64, en: U64) -> U64 {
+    let +n = rt__bytes_len(b);
+    let +s0 = if st > n { n } else { st };
+    let +e0 = if en > n { n } else { en };
+    let +e1 = if e0 < s0 { s0 } else { e0 };
+    let +ln = e1.sat_sub(s0);
+    let +nb = __dirt_alloc(16);
+    let +d = __dirt_alloc(ln.wrap_add(1));
+    let _cp = rt_memcpy(d, __dirt_ld64(b, 8).wrap_add(s0), ln);
+    let _1 = __dirt_st64(nb, 0, ln);
+    let _2 = __dirt_st64(nb, 8, d);
+    nb
+}
+
+@export fn rt__bytes_from_utf8(b: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    if b == 0 { o } else {
+        let +ln = __dirt_ld64(b, 0);
+        let +s = rt_str_alloc(ln.wrap_add(1));
+        let _cp = rt_memcpy(s, __dirt_ld64(b, 8), ln);
+        let _z = __dirt_st8(s, ln, 0);
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, s);
+        o
+    }
+}
+
+fn rt_empty_str() -> U64 {
+    let +p = rt_str_alloc(1);
+    let _z = __dirt_st8(p, 0, 0);
+    p
+}
+"#
+}
+
+fn Ir.RtCore.core2_src() -> String {
+    r#"fn rt_strip_cr_loop(rem: U64, arr: U64, i: U64, out: U64) -> U64 {
+    if rem == 0 || i >= rt__array_len(arr) {
+        out
+    } else {
+        let +it = rt__array_get_str(arr, i);
+        let +il = rt__str_len(it);
+        let +cl = if il > 0 && __dirt_ld8(it, il.sat_sub(1)) == 13 { rt__str_slice(it, 0, il.sat_sub(1)) } else { it };
+        rt_strip_cr_loop(rem.sat_sub(1), arr, i.wrap_add(1), rt__array_push(out, cl))
+    }
+}
+
+@export fn rt__str_lines(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    if n == 0 {
+        rt__array_new()
+    } else {
+        let +e1 = if __dirt_ld8(s, n.sat_sub(1)) == 10 { n.sat_sub(1) } else { n };
+        let +e2 = if e1 > 0 && __dirt_ld8(s, e1.sat_sub(1)) == 13 { e1.sat_sub(1) } else { e1 };
+        let +tr = rt__str_slice(s, 0, e2);
+        let +raw = rt__str_split(tr, __dirt_str_ptr("\n"));
+        rt_strip_cr_loop(rt__array_len(raw).wrap_add(1), raw, 0, rt__array_new())
+    }
+}
+
+@export fn rt__str_split_once(s: U64, delim: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +ls = rt__str_len(s);
+    let +ld = rt__str_len(delim);
+    if ld == 0 {
+        o
+    } else {
+        let +f = rt_find_loop(ls.wrap_add(1), s, ls, delim, ld, 0);
+        if f > ls {
+            o
+        } else {
+            let +tup = __dirt_alloc(16);
+            let _0 = __dirt_st64(tup, 0, rt__str_slice(s, 0, f));
+            let _1 = __dirt_st64(tup, 8, rt__str_slice(s, f.wrap_add(ld), ls));
+            let _2 = __dirt_st64(o, 0, 1);
+            let _3 = __dirt_st64(o, 8, tup);
+            o
+        }
+    }
+}
+
+fn rt_chars_len_loop(rem: U64, s: U64, i: U64, acc: U64) -> U64 {
+    if rem == 0 {
+        acc
+    } else {
+        let +b = __dirt_ld8(s, i);
+        if b == 0 {
+            acc
+        } else {
+            let +inc = if b.bit_and(192) != 128 { 1 } else { 0 };
+            rt_chars_len_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.wrap_add(inc))
+        }
+    }
+}
+
+@export fn rt__str_chars_len(s: U64) -> U64 {
+    if s == 0 { 0 } else { rt_chars_len_loop(1073741824, s, 0, 0) }
+}
+
+fn rt_utf8_loop(rem: U64, s: U64, i: U64) -> U64 {
+    if rem == 0 {
+        1
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c == 0 {
+            1
+        } else if c < 128 {
+            rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(1))
+        } else if c.bit_and(224) == 192 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            if c1.bit_and(192) != 128 || c < 194 { 0 } else { rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(2)) }
+        } else if c.bit_and(240) == 224 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            let +c2 = __dirt_ld8(s, i.wrap_add(2));
+            if c1.bit_and(192) != 128 || c2.bit_and(192) != 128 { 0 }
+            else if (c == 224 && c1 < 160) || (c == 237 && c1 >= 160) { 0 }
+            else { rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(3)) }
+        } else if c.bit_and(248) == 240 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            let +c2 = __dirt_ld8(s, i.wrap_add(2));
+            let +c3 = __dirt_ld8(s, i.wrap_add(3));
+            if c1.bit_and(192) != 128 || c2.bit_and(192) != 128 || c3.bit_and(192) != 128 { 0 }
+            else if (c == 240 && c1 < 144) || c > 244 || (c == 244 && c1 >= 144) { 0 }
+            else { rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(4)) }
+        } else {
+            0
+        }
+    }
+}
+
+@export fn rt__str_is_valid_utf8(s: U64) -> U64 {
+    if s == 0 { 1 } else { rt_utf8_loop(1073741824, s, 0) }
+}
+
+fn rt_is_uint_loop(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        1
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c < 48 || c > 57 { 0 } else { rt_is_uint_loop(rem.sat_sub(1), s, i.wrap_add(1), n) }
+    }
+}
+
+@export fn rt__str_is_uint(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    if n == 0 { 0 } else { rt_is_uint_loop(n.wrap_add(1), s, 0, n) }
+}
+
+fn rt_escape_loop(rem: U64, s: U64, i: U64, n: U64, sb: U64) -> U64 {
+    if rem == 0 || i >= n {
+        rt__strbuf_finish(sb)
+    } else {
+        let +c = __dirt_ld8(s, i);
+        let +sb1 = if c == 92 { rt__strbuf_push(sb, __dirt_str_ptr("\\\\")) }
+        else if c == 34 { rt__strbuf_push(sb, __dirt_str_ptr("\\\"")) }
+        else if c == 10 { rt__strbuf_push(sb, __dirt_str_ptr("\\n")) }
+        else if c == 13 { rt__strbuf_push(sb, __dirt_str_ptr("\\r")) }
+        else if c == 9 { rt__strbuf_push(sb, __dirt_str_ptr("\\t")) }
+        else { rt__strbuf_push(sb, rt__str_slice(s, i, i.wrap_add(1))) };
+        rt_escape_loop(rem.sat_sub(1), s, i.wrap_add(1), n, sb1)
+    }
+}
+
+@export fn rt__str_escape_c(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    rt_escape_loop(n.wrap_add(1), s, 0, n, rt__strbuf_new())
+}
+
+@export fn rt__str_json_escape(s: U64) -> U64 {
+    rt__str_escape_c(s)
+}
+
+fn rt_strip_q_loop(rem: U64, s: U64, out: U64, i: U64, n: U64, in_q: U64) -> U64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(out, n, 0);
+        out
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if in_q == 1 {
+            if c == 92 && i.wrap_add(1) < n {
+                let _1 = __dirt_st8(out, i, 32);
+                let _2 = __dirt_st8(out, i.wrap_add(1), 32);
+                rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(2), n, 1)
+            } else if c == 34 {
+                let _1 = __dirt_st8(out, i, 34);
+                rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 0)
+            } else {
+                let _1 = __dirt_st8(out, i, 32);
+                rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 1)
+            }
+        } else if c == 34 {
+            let _1 = __dirt_st8(out, i, 34);
+            rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 1)
+        } else {
+            let _1 = __dirt_st8(out, i, c);
+            rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 0)
+        }
+    }
+}
+
+@export fn rt__str_strip_quoted(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    let +out = rt_str_alloc(n.wrap_add(1));
+    rt_strip_q_loop(n.wrap_add(1), s, out, 0, n, 0)
+}
+
+@export fn rt__str_extract_between(s: U64, a: U64, b: U64) -> U64 {
+    let +ls = rt__str_len(s);
+    let +la = rt__str_len(a);
+    let +lb = rt__str_len(b);
+    let +p1 = rt_find_loop(ls.wrap_add(1), s, ls, a, la, 0);
+    if p1 > ls {
+        rt_empty_str()
+    } else {
+        let +st = p1.wrap_add(la);
+        let +p2 = rt_find_loop(ls.sat_sub(st).wrap_add(1), s, ls, b, lb, st);
+        if p2 > ls { rt_empty_str() } else { rt__str_slice(s, st, p2) }
+    }
+}
+
+fn rt_parse_u64_loop(rem: U64, s: U64, i: U64, n: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= n {
+        acc
+    } else {
+        let +d = __dirt_ld8(s, i).sat_sub(48);
+        rt_parse_u64_loop(rem.sat_sub(1), s, i.wrap_add(1), n, acc.wrap_mul(10).wrap_add(d))
+    }
+}
+
+@export fn rt__str_parse_u64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    if rt__str_is_uint(s) == 0 {
+        o
+    } else {
+        let +n = rt__str_len(s);
+        let +v = rt_parse_u64_loop(n.wrap_add(1), s, 0, n, 0);
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, v);
+        o
+    }
+}
+
+@export fn rt__str_parse_i64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +n = rt__str_len(s);
+    if n == 0 {
+        o
+    } else if __dirt_ld8(s, 0) == 45 {
+        let +sub = s.wrap_add(1);
+        if rt__str_is_uint(sub) == 0 {
+            o
+        } else {
+            let +v = rt_parse_u64_loop(n, sub, 0, n.sat_sub(1), 0);
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, 0.wrap_sub(v));
+            o
+        }
+    } else {
+        rt__str_parse_u64(s)
+    }
+}
+
+fn rt_f64_valid(rem: U64, s: U64, i: U64, n: U64, digs: U64, dots: U64) -> U64 {
+    if rem == 0 || i >= n {
+        if digs > 0 { 1 } else { 0 }
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c >= 48 && c <= 57 {
+            rt_f64_valid(rem.sat_sub(1), s, i.wrap_add(1), n, digs.wrap_add(1), dots)
+        } else if c == 46 && dots == 0 {
+            rt_f64_valid(rem.sat_sub(1), s, i.wrap_add(1), n, digs, 1)
+        } else {
+            0
+        }
+    }
+}
+
+fn rt_f64_scan(rem: U64, s: U64, i: U64, n: U64, st: U64, digs: U64, in_f: U64) -> U64 {
+    if rem == 0 || i >= n {
+        0
+    } else {
+        let +b = __dirt_ld8(s, i);
+        if b == 46 {
+            rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, 1)
+        } else {
+            let +d = b.sat_sub(48);
+            let +sig = __dirt_ld64(st, 0);
+            let +e10 = __dirt_ld64(st, 8);
+            if sig == 0 && d == 0 {
+                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
+                rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
+            } else if digs < 18 {
+                let _s = __dirt_st64(st, 0, sig.wrap_mul(10).wrap_add(d));
+                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
+                rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs.wrap_add(1), in_f)
+            } else {
+                let _e = if in_f == 0 { __dirt_st64(st, 8, e10.wrap_add(1)) } else { 0 };
+                rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
+            }
+        }
+    }
+}
+
+fn rt_f64_up(rem: U64, st: U64, e10: U64) -> U64 {
+    if rem == 0 || e10 == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig >= 1152921504606846976 {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(1).shr(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
+            rt_f64_up(rem.sat_sub(1), st, e10)
+        } else {
+            let _0 = __dirt_st64(st, 0, sig.wrap_mul(10));
+            rt_f64_up(rem.sat_sub(1), st, e10.sat_sub(1))
+        }
+    }
+}
+
+fn rt_f64_down(rem: U64, st: U64, ne10: U64) -> U64 {
+    if rem == 0 || ne10 == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig < 576460752303423488 {
+            let _0 = __dirt_st64(st, 0, sig.shl(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
+            rt_f64_down(rem.sat_sub(1), st, ne10)
+        } else {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(5).wrap_div(10));
+            rt_f64_down(rem.sat_sub(1), st, ne10.sat_sub(1))
+        }
+    }
+}
+
+fn rt_f64_norm(rem: U64, st: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig >= 9007199254740992 {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(sig.bit_and(1)).shr(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
+            rt_f64_norm(rem.sat_sub(1), st)
+        } else if sig < 4503599627370496 {
+            let _0 = __dirt_st64(st, 0, sig.shl(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
+            rt_f64_norm(rem.sat_sub(1), st)
+        } else {
+            0
+        }
+    }
+}
+
+@export fn rt__str_parse_f64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +n = rt__str_len(s);
+    if n == 0 {
+        o
+    } else {
+        let +neg = if __dirt_ld8(s, 0) == 45 { 1 } else { 0 };
+        let +st_i = neg;
+        if rt_f64_valid(n.wrap_add(1), s, st_i, n, 0, 0) == 0 {
+            o
+        } else {
+            let +st = __dirt_alloc(16);
+            let _sc = rt_f64_scan(n.wrap_add(1), s, st_i, n, st, 0, 0);
+            let +sig0 = __dirt_ld64(st, 0);
+            let +e10 = __dirt_ld64(st, 8);
+            let +sign = if neg == 1 { 9223372036854775808 } else { 0 };
+            let +bits = if sig0 == 0 {
+                sign
+            } else {
+                let _z = __dirt_st64(st, 8, 0);
+                let _sc2 = if e10 >= 9223372036854775808 {
+                    rt_f64_down(256, st, 0.wrap_sub(e10))
+                } else {
+                    rt_f64_up(256, st, e10)
+                };
+                let _nm = rt_f64_norm(128, st);
+                let +sig2 = __dirt_ld64(st, 0);
+                let +e2 = __dirt_ld64(st, 8);
+                let +biased = e2.wrap_add(1075).bit_and(2047);
+                let +mant = sig2.bit_and(4503599627370495);
+                sign.bit_or(biased.shl(52)).bit_or(mant)
+            };
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, bits);
+            o
+        }
+    }
+}
+
+fn rt_f64_frac_digs(rem: U64, dbuf: U64, i: U64, n: U64, fv: U64, sh: U64) -> U64 {
+    if rem == 0 || i >= n {
+        fv
+    } else {
+        let +prod = fv.wrap_mul(10);
+        let +dig = prod.shr(sh);
+        let +mask = 1.shl(sh).sat_sub(1);
+        let _w = __dirt_st8(dbuf, i, dig);
+        rt_f64_frac_digs(rem.sat_sub(1), dbuf, i.wrap_add(1), n, prod.bit_and(mask), sh)
+    }
+}
+
+fn rt_f64_round_carry(rem: U64, dbuf: U64, idx: U64) -> U64 {
+    if rem == 0 {
+        1
+    } else {
+        let +d = __dirt_ld8(dbuf, idx).wrap_add(1);
+        if d < 10 {
+            let _w = __dirt_st8(dbuf, idx, d);
+            0
+        } else {
+            let _w = __dirt_st8(dbuf, idx, 0);
+            if idx == 0 { 1 } else { rt_f64_round_carry(rem.sat_sub(1), dbuf, idx.sat_sub(1)) }
+        }
+    }
+}
+
+fn rt_f64_trim_z(rem: U64, dbuf: U64, ln: U64) -> U64 {
+    if rem == 0 || ln == 0 {
+        0
+    } else if __dirt_ld8(dbuf, ln.sat_sub(1)) == 0 {
+        rt_f64_trim_z(rem.sat_sub(1), dbuf, ln.sat_sub(1))
+    } else {
+        ln
+    }
+}
+
+fn rt_f64_to_ascii(rem: U64, dbuf: U64, i: U64, ln: U64) -> U64 {
+    if rem == 0 || i >= ln {
+        let _z = __dirt_st8(dbuf, ln, 0);
+        dbuf
+    } else {
+        let _w = __dirt_st8(dbuf, i, __dirt_ld8(dbuf, i).wrap_add(48));
+        rt_f64_to_ascii(rem.sat_sub(1), dbuf, i.wrap_add(1), ln)
+    }
+}
+
+@export fn rt__f64_to_str(bits: U64) -> U64 {
+    let +sign = bits.shr(63);
+    let +exp = bits.shr(52).bit_and(2047);
+    let +mant = bits.bit_and(4503599627370495);
+    if exp == 0 && mant == 0 {
+        __dirt_str_ptr("0")
+    } else if exp == 2047 {
+        if mant != 0 { __dirt_str_ptr("NaN") } else if sign == 1 { __dirt_str_ptr("-inf") } else { __dirt_str_ptr("inf") }
+    } else {
+        let +sig = 4503599627370496.wrap_add(mant);
+        let +pfx = if sign == 1 { __dirt_str_ptr("-") } else { rt_empty_str() };
+        if exp >= 1075 {
+            let +shl = exp.sat_sub(1075);
+            let +ip = if shl < 12 { sig.shl(shl) } else { sig };
+            rt__str_concat(pfx, __dirt_u64_to_str(ip))
+        } else {
+            let +sh = 1075.sat_sub(exp);
+            let +ip0 = if sh >= 53 { 0 } else { sig.shr(sh) };
+            let +rem0 = if sh >= 53 { sig } else { sig.bit_and(1.shl(sh).sat_sub(1)) };
+            let +esh = if sh > 58 { 58 } else { sh };
+            let +fv0 = if sh > 58 {
+                let +dsh = sh.sat_sub(58);
+                if dsh >= 64 { 0 } else { rem0.shr(dsh) }
+            } else { rem0 };
+            let +dbuf = rt_str_alloc(12);
+            let +frem = rt_f64_frac_digs(10, dbuf, 0, 9, fv0, esh);
+            let +carry = if frem.shl(1) >= 1.shl(esh) { rt_f64_round_carry(10, dbuf, 8) } else { 0 };
+            let +ip = ip0.wrap_add(carry);
+            let +flen = rt_f64_trim_z(10, dbuf, 9);
+            let +is = rt__str_concat(pfx, __dirt_u64_to_str(ip));
+            if flen == 0 {
+                is
+            } else {
+                let +fs = rt_f64_to_ascii(10, dbuf, 0, flen);
+                rt__str_concat(rt__str_concat(is, __dirt_str_ptr(".")), fs)
+            }
+        }
+    }
+}
+
+@export fn rt__set_new() -> U64 {
+    rt__map_new()
+}
+
+@export fn rt__set_len(s: U64) -> U64 {
+    rt__map_len(s)
+}
+
+@export fn rt__set_insert_str(s: U64, k: U64) -> U64 {
+    let +had = rt__set_contains_str(s, k);
+    let +has_slot = rt__map_contains(s, k);
+    let +m = rt__map_insert(s, k, 1);
+    let _fix = if had == 0 && has_slot == 1 {
+        __dirt_st64(m, 0, __dirt_ld64(m, 0).wrap_add(1))
+    } else { 0 };
+    m
+}
+
+@export fn rt__set_contains_str(s: U64, k: U64) -> U64 {
+    if rt__map_get_u64(s, k) == 1 { 1 } else { 0 }
+}
+
+@export fn rt__set_remove_str(s: U64, k: U64) -> U64 {
+    if rt__set_contains_str(s, k) == 1 {
+        let +m = rt__map_insert(s, k, 0);
+        let _d = __dirt_st64(m, 0, __dirt_ld64(m, 0).sat_sub(1));
+        m
+    } else { s }
+}
+
+@export fn rt__set_insert_u64(s: U64, k: U64) -> U64 {
+    rt__set_insert_str(s, __dirt_u64_to_str(k))
+}
+
+@export fn rt__set_contains_u64(s: U64, k: U64) -> U64 {
+    rt__set_contains_str(s, __dirt_u64_to_str(k))
+}
+
+@export fn rt__set_remove_u64(s: U64, k: U64) -> U64 {
+    rt__set_remove_str(s, __dirt_u64_to_str(k))
+}
+
+@export fn rt__tape_new(seed: U64) -> U64 {
+    let +t = __dirt_alloc(16);
+    let _0 = __dirt_st64(t, 0, seed);
+    let _1 = __dirt_st64(t, 8, 0);
+    t
+}
+
+@export fn rt__tape_next_u64(t: U64) -> U64 {
+    let +s = __dirt_ld64(t, 0).wrap_add(11400714819323198485);
+    let _u = __dirt_st64(t, 0, s);
+    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
+    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
+    z2.bit_xor(z2.shr(31))
+}
+
+@export fn rt__tape_next_u8(t: U64) -> U64 {
+    rt__tape_next_u64(t).bit_and(255)
+}
+
+@export fn rt__tape_next_bool(t: U64) -> U64 {
+    rt__tape_next_u64(t).bit_and(1)
+}
+
+fn rt_json_skip_ws(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n { i } else if rt_is_ws(__dirt_ld8(s, i)) { rt_json_skip_ws(rem.sat_sub(1), s, i.wrap_add(1), n) } else { i }
+}
+
+fn rt_json_find_val(j: U64, k: U64) -> U64 {
+    let +pat = rt__str_concat(rt__str_concat(__dirt_str_ptr("\""), k), __dirt_str_ptr("\""));
+    let +lj = rt__str_len(j);
+    let +lp = rt__str_len(pat);
+    let +f = rt_find_loop(lj.wrap_add(1), j, lj, pat, lp, 0);
+    if f > lj {
+        lj.wrap_add(1)
+    } else {
+        let +p1 = rt_json_skip_ws(lj.wrap_add(1), j, f.wrap_add(lp), lj);
+        if p1 >= lj || __dirt_ld8(j, p1) != 58 {
+            lj.wrap_add(1)
+        } else {
+            rt_json_skip_ws(lj.wrap_add(1), j, p1.wrap_add(1), lj)
+        }
+    }
+}
+
+fn rt_json_str_loop(rem: U64, j: U64, i: U64, n: U64, sb: U64) -> U64 {
+    if rem == 0 || i >= n {
+        0
+    } else {
+        let +c = __dirt_ld8(j, i);
+        if c == 34 {
+            rt__strbuf_finish(sb)
+        } else if c == 92 && i.wrap_add(1) < n {
+            let +nx = __dirt_ld8(j, i.wrap_add(1));
+            let +ch = if nx == 110 { __dirt_str_ptr("\n") } else if nx == 116 { __dirt_str_ptr("\t") } else if nx == 114 { __dirt_str_ptr("\r") } else { rt__str_slice(j, i.wrap_add(1), i.wrap_add(2)) };
+            rt_json_str_loop(rem.sat_sub(1), j, i.wrap_add(2), n, rt__strbuf_push(sb, ch))
+        } else {
+            rt_json_str_loop(rem.sat_sub(1), j, i.wrap_add(1), n, rt__strbuf_push(sb, rt__str_slice(j, i, i.wrap_add(1))))
+        }
+    }
+}
+
+@export fn rt__json_get_str(j: U64, k: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +lj = rt__str_len(j);
+    let +p = rt_json_find_val(j, k);
+    if p >= lj || __dirt_ld8(j, p) != 34 {
+        o
+    } else {
+        let +v = rt_json_str_loop(lj.wrap_add(1), j, p.wrap_add(1), lj, rt__strbuf_new());
+        if v == 0 { o } else {
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, v);
+            o
+        }
+    }
+}
+
+fn rt_json_u64_loop(rem: U64, j: U64, i: U64, n: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= n {
+        acc
+    } else {
+        let +c = __dirt_ld8(j, i);
+        if c < 48 || c > 57 { acc } else { rt_json_u64_loop(rem.sat_sub(1), j, i.wrap_add(1), n, acc.wrap_mul(10).wrap_add(c.sat_sub(48))) }
+    }
+}
+
+@export fn rt__json_get_u64(j: U64, k: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +lj = rt__str_len(j);
+    let +p = rt_json_find_val(j, k);
+    if p >= lj {
+        o
+    } else {
+        let +c = __dirt_ld8(j, p);
+        if c < 48 || c > 57 {
+            o
+        } else {
+            let +v = rt_json_u64_loop(32, j, p, lj, 0);
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, v);
+            o
+        }
+    }
+}
+
+@export fn rt__json_kv_str(k: U64, v: U64) -> U64 {
+    let +ek = rt__str_json_escape(k);
+    let +ev = rt__str_json_escape(v);
+    let +sb = rt__strbuf_new();
+    let +s1 = rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(sb, __dirt_str_ptr("\"")), ek), __dirt_str_ptr("\":\""));
+    rt__strbuf_finish(rt__strbuf_push(rt__strbuf_push(s1, ev), __dirt_str_ptr("\"")))
+}
+
+@export fn rt__json_kv_u64(k: U64, v: U64) -> U64 {
+    let +ek = rt__str_json_escape(k);
+    let +sb = rt__strbuf_new();
+    let +s1 = rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(sb, __dirt_str_ptr("\"")), ek), __dirt_str_ptr("\":"));
+    rt__strbuf_finish(rt__strbuf_push(s1, __dirt_u64_to_str(v)))
+}
+
+@export fn rt__json_obj(s: U64) -> U64 {
+    rt__str_concat(rt__str_concat(__dirt_str_ptr("{"), s), __dirt_str_ptr("}"))
+}
+
+fn rt_rotr32(x: U64, n: U64) -> U64 {
+    let +v = x.bit_and(4294967295);
+    v.shr(n).bit_or(v.shl(32.sat_sub(n))).bit_and(4294967295)
+}
+
+fn rt_b3_g(st: U64, a: U64, b: U64, c: U64, d: U64, mx: U64, my: U64) -> U64 {
+    let +va0 = __dirt_ld64(st, a.wrap_mul(8));
+    let +vb0 = __dirt_ld64(st, b.wrap_mul(8));
+    let +vc0 = __dirt_ld64(st, c.wrap_mul(8));
+    let +vd0 = __dirt_ld64(st, d.wrap_mul(8));
+    let +va1 = va0.wrap_add(vb0).wrap_add(mx).bit_and(4294967295);
+    let +vd1 = rt_rotr32(vd0.bit_xor(va1), 16);
+    let +vc1 = vc0.wrap_add(vd1).bit_and(4294967295);
+    let +vb1 = rt_rotr32(vb0.bit_xor(vc1), 12);
+    let +va2 = va1.wrap_add(vb1).wrap_add(my).bit_and(4294967295);
+    let +vd2 = rt_rotr32(vd1.bit_xor(va2), 8);
+    let +vc2 = vc1.wrap_add(vd2).bit_and(4294967295);
+    let +vb2 = rt_rotr32(vb1.bit_xor(vc2), 7);
+    let _1 = __dirt_st64(st, a.wrap_mul(8), va2);
+    let _2 = __dirt_st64(st, b.wrap_mul(8), vb2);
+    let _3 = __dirt_st64(st, c.wrap_mul(8), vc2);
+    __dirt_st64(st, d.wrap_mul(8), vd2)
+}
+
+fn rt_b3_round(st: U64, m: U64) -> U64 {
+    let _0 = rt_b3_g(st, 0, 4, 8, 12, __dirt_ld64(m, 0), __dirt_ld64(m, 8));
+    let _1 = rt_b3_g(st, 1, 5, 9, 13, __dirt_ld64(m, 16), __dirt_ld64(m, 24));
+    let _2 = rt_b3_g(st, 2, 6, 10, 14, __dirt_ld64(m, 32), __dirt_ld64(m, 40));
+    let _3 = rt_b3_g(st, 3, 7, 11, 15, __dirt_ld64(m, 48), __dirt_ld64(m, 56));
+    let _4 = rt_b3_g(st, 0, 5, 10, 15, __dirt_ld64(m, 64), __dirt_ld64(m, 72));
+    let _5 = rt_b3_g(st, 1, 6, 11, 12, __dirt_ld64(m, 80), __dirt_ld64(m, 88));
+    let _6 = rt_b3_g(st, 2, 7, 8, 13, __dirt_ld64(m, 96), __dirt_ld64(m, 104));
+    rt_b3_g(st, 3, 4, 9, 14, __dirt_ld64(m, 112), __dirt_ld64(m, 120))
+}
+
+fn rt_b3_perm(m: U64, tmp: U64) -> U64 {
+    let _0 = __dirt_st64(tmp, 0, __dirt_ld64(m, 16));
+    let _1 = __dirt_st64(tmp, 8, __dirt_ld64(m, 48));
+    let _2 = __dirt_st64(tmp, 16, __dirt_ld64(m, 24));
+    let _3 = __dirt_st64(tmp, 24, __dirt_ld64(m, 80));
+    let _4 = __dirt_st64(tmp, 32, __dirt_ld64(m, 56));
+    let _5 = __dirt_st64(tmp, 40, __dirt_ld64(m, 0));
+    let _6 = __dirt_st64(tmp, 48, __dirt_ld64(m, 32));
+    let _7 = __dirt_st64(tmp, 56, __dirt_ld64(m, 104));
+    let _8 = __dirt_st64(tmp, 64, __dirt_ld64(m, 8));
+    let _9 = __dirt_st64(tmp, 72, __dirt_ld64(m, 88));
+    let _10 = __dirt_st64(tmp, 80, __dirt_ld64(m, 96));
+    let _11 = __dirt_st64(tmp, 88, __dirt_ld64(m, 40));
+    let _12 = __dirt_st64(tmp, 96, __dirt_ld64(m, 72));
+    let _13 = __dirt_st64(tmp, 104, __dirt_ld64(m, 112));
+    let _14 = __dirt_st64(tmp, 112, __dirt_ld64(m, 120));
+    let _15 = __dirt_st64(tmp, 120, __dirt_ld64(m, 64));
+    rt_memcpy(m, tmp, 128)
+}
+
+fn rt_b3_compress(cv: U64, blk: U64, blen: U64, ctr: U64, flags: U64, out_cv: U64) -> U64 {
+    let +st = __dirt_alloc(128);
+    let +m = __dirt_alloc(128);
+    let +tmp = __dirt_alloc(128);
+    let _c0 = rt_memcpy(st, cv, 64);
+    let _c1 = rt_memcpy(m, blk, 128);
+    let _i8 = __dirt_st64(st, 64, 1779033703);
+    let _i9 = __dirt_st64(st, 72, 3144134277);
+    let _i10 = __dirt_st64(st, 80, 1013904242);
+    let _i11 = __dirt_st64(st, 88, 2773480762);
+    let _i12 = __dirt_st64(st, 96, ctr.bit_and(4294967295));
+    let _i13 = __dirt_st64(st, 104, ctr.shr(32).bit_and(4294967295));
+    let _i14 = __dirt_st64(st, 112, blen);
+    let _i15 = __dirt_st64(st, 120, flags);
+    let _r0 = rt_b3_round(st, m); let _p0 = rt_b3_perm(m, tmp);
+    let _r1 = rt_b3_round(st, m); let _p1 = rt_b3_perm(m, tmp);
+    let _r2 = rt_b3_round(st, m); let _p2 = rt_b3_perm(m, tmp);
+    let _r3 = rt_b3_round(st, m); let _p3 = rt_b3_perm(m, tmp);
+    let _r4 = rt_b3_round(st, m); let _p4 = rt_b3_perm(m, tmp);
+    let _r5 = rt_b3_round(st, m); let _p5 = rt_b3_perm(m, tmp);
+    let _r6 = rt_b3_round(st, m);
+    let _x = for _k = 0; i in 0..8 {
+        let +off = i.wrap_mul(8);
+        __dirt_st64(out_cv, off, __dirt_ld64(st, off).bit_xor(__dirt_ld64(st, off.wrap_add(64))).bit_and(4294967295))
+    };
+    out_cv
+}
+
+fn rt_b3_iv() -> U64 {
+    let +cv = __dirt_alloc(64);
+    let _0 = __dirt_st64(cv, 0, 1779033703);
+    let _1 = __dirt_st64(cv, 8, 3144134277);
+    let _2 = __dirt_st64(cv, 16, 1013904242);
+    let _3 = __dirt_st64(cv, 24, 2773480762);
+    let _4 = __dirt_st64(cv, 32, 1359893119);
+    let _5 = __dirt_st64(cv, 40, 2600822924);
+    let _6 = __dirt_st64(cv, 48, 528734635);
+    let _7 = __dirt_st64(cv, 56, 1541459225);
+    cv
+}
+
+fn rt_b3_load_blk(ptr: U64, ln: U64) -> U64 {
+    let +blk = __dirt_alloc(128);
+    let _f = for _k = 0; i in 0..16 {
+        let +bo = i.wrap_mul(4);
+        let +b0 = if bo < ln { __dirt_ld8(ptr, bo) } else { 0 };
+        let +b1 = if bo.wrap_add(1) < ln { __dirt_ld8(ptr, bo.wrap_add(1)) } else { 0 };
+        let +b2 = if bo.wrap_add(2) < ln { __dirt_ld8(ptr, bo.wrap_add(2)) } else { 0 };
+        let +b3 = if bo.wrap_add(3) < ln { __dirt_ld8(ptr, bo.wrap_add(3)) } else { 0 };
+        __dirt_st64(blk, i.wrap_mul(8), b0.bit_or(b1.shl(8)).bit_or(b2.shl(16)).bit_or(b3.shl(24)))
+    };
+    blk
+}
+
+fn rt_b3_chunk_loop(rem: U64, ptr: U64, off: U64, clen: U64, cidx: U64, is_root: U64, cv: U64) -> U64 {
+    if rem == 0 {
+        cv
+    } else {
+        let +left = clen.sat_sub(off);
+        let +blen = if left > 64 { 64 } else { left };
+        let +is_last = off.wrap_add(blen) >= clen;
+        let +f0 = if off == 0 { 1 } else { 0 };
+        let +f1 = if is_last { f0.bit_or(2) } else { f0 };
+        let +fl = if is_last && is_root == 1 { f1.bit_or(8) } else { f1 };
+        let +blk = rt_b3_load_blk(ptr.wrap_add(off), blen);
+        let +ncv = rt_b3_compress(cv, blk, blen, cidx, fl, __dirt_alloc(64));
+        if is_last { ncv } else { rt_b3_chunk_loop(rem.sat_sub(1), ptr, off.wrap_add(64), clen, cidx, is_root, ncv) }
+    }
+}
+
+fn rt_b3_merge_stack(rem: U64, stack: U64, sp: U64, total: U64, cv: U64) -> U64 {
+    if rem == 0 || sp == 0 || total.bit_and(1) != 0 {
+        let _s = __dirt_st64(stack, sp.wrap_mul(8), cv);
+        sp.wrap_add(1)
+    } else {
+        let +nsp = sp.sat_sub(1);
+        let +left_cv = __dirt_ld64(stack, nsp.wrap_mul(8));
+        let +blk = __dirt_alloc(128);
+        let _1 = rt_memcpy(blk, left_cv, 64);
+        let _2 = rt_memcpy(blk.wrap_add(64), cv, 64);
+        let +pcv = rt_b3_compress(rt_b3_iv(), blk, 64, 0, 4, __dirt_alloc(64));
+        rt_b3_merge_stack(rem.sat_sub(1), stack, nsp, total.shr(1), pcv)
+    }
+}
+
+fn rt_b3_final_merge(rem: U64, stack: U64, sp: U64, cv: U64) -> U64 {
+    if rem == 0 || sp == 0 {
+        cv
+    } else {
+        let +nsp = sp.sat_sub(1);
+        let +left_cv = __dirt_ld64(stack, nsp.wrap_mul(8));
+        let +blk = __dirt_alloc(128);
+        let _1 = rt_memcpy(blk, left_cv, 64);
+        let _2 = rt_memcpy(blk.wrap_add(64), cv, 64);
+        let +fl = if nsp == 0 { 12 } else { 4 };
+        let +pcv = rt_b3_compress(rt_b3_iv(), blk, 64, 0, fl, __dirt_alloc(64));
+        rt_b3_final_merge(rem.sat_sub(1), stack, nsp, pcv)
+    }
+}
+
+fn rt_b3_chunks_loop(rem: U64, s: U64, off: U64, total_len: U64, cidx: U64, stack: U64, sp: U64) -> U64 {
+    if rem == 0 {
+        rt_b3_iv()
+    } else {
+        let +left = total_len.sat_sub(off);
+        let +clen = if left > 1024 { 1024 } else { left };
+        let +is_last = off.wrap_add(clen) >= total_len;
+        let +is_single = cidx == 0 && is_last;
+        let +cv = rt_b3_chunk_loop(20, s.wrap_add(off), 0, clen, cidx, if is_single { 1 } else { 0 }, rt_b3_iv());
+        if is_single {
+            cv
+        } else if is_last {
+            rt_b3_final_merge(64, stack, sp, cv)
+        } else {
+            let +nsp = rt_b3_merge_stack(64, stack, sp, cidx.wrap_add(1), cv);
+            rt_b3_chunks_loop(rem.sat_sub(1), s, off.wrap_add(1024), total_len, cidx.wrap_add(1), stack, nsp)
+        }
+    }
+}
+
+@export fn rt__blake3_hex(s: U64) -> U64 {
+    let +ln = rt__str_len(s);
+    let +stack = __dirt_alloc(512);
+    let +cv = rt_b3_chunks_loop(ln.wrap_div(1024).wrap_add(2), s, 0, ln, 0, stack, 0);
+    let +out = rt_str_alloc(65);
+    let _f = for _k = 0; i in 0..8 {
+        let +w = __dirt_ld64(cv, i.wrap_mul(8));
+        let +bo = i.wrap_mul(8);
+        let _0 = __dirt_st8(out, bo, rt_hex_dig(w.shr(4)));
+        let _1 = __dirt_st8(out, bo.wrap_add(1), rt_hex_dig(w));
+        let _2 = __dirt_st8(out, bo.wrap_add(2), rt_hex_dig(w.shr(12)));
+        let _3 = __dirt_st8(out, bo.wrap_add(3), rt_hex_dig(w.shr(8)));
+        let _4 = __dirt_st8(out, bo.wrap_add(4), rt_hex_dig(w.shr(20)));
+        let _5 = __dirt_st8(out, bo.wrap_add(5), rt_hex_dig(w.shr(16)));
+        let _6 = __dirt_st8(out, bo.wrap_add(6), rt_hex_dig(w.shr(28)));
+        __dirt_st8(out, bo.wrap_add(7), rt_hex_dig(w.shr(24)))
+    };
+    let _z = __dirt_st8(out, 64, 0);
+    out
+}
+
+@export fn ext__RealProcess__compile_c(c_path: U64, out_path: U64) -> U64 { 1 }
+@export fn ext__RealProcess__compile_c_fast(c_path: U64, out_path: U64) -> U64 { 1 }
+@export fn ext__RealProcess__compile_wasm(c_path: U64, out_path: U64) -> U64 { 1 }
+"#
+}
+
+fn Ir.RtCore.core3_src() -> String {
+    r#"
+@export fn rt__path_join(a: U64, b: U64) -> U64 {
+    let +lb = rt__str_len(b);
+    if lb == 0 {
+        if a == 0 { __dirt_str_ptr("") } else { a }
+    } else if __dirt_ld8(b, 0) == 47 {
+        b
+    } else {
+        let +la = rt__str_len(a);
+        if la == 0 {
+            b
+        } else if __dirt_ld8(a, la.sat_sub(1)) == 47 {
+            rt__str_concat(a, b)
+        } else {
+            rt__str_concat(rt__str_concat(a, __dirt_str_ptr("/")), b)
+        }
+    }
+}
+
+fn rt_trim_trail_slash(rem: U64, p: U64, l: U64) -> U64 {
+    if rem == 0 || l <= 1 || __dirt_ld8(p, l.sat_sub(1)) != 47 {
+        l
+    } else {
+        rt_trim_trail_slash(rem.sat_sub(1), p, l.sat_sub(1))
+    }
+}
+
+fn rt_rfind_slash(rem: U64, p: U64, i: U64) -> U64 {
+    if rem == 0 || i == 0 || __dirt_ld8(p, i.sat_sub(1)) == 47 {
+        i
+    } else {
+        rt_rfind_slash(rem.sat_sub(1), p, i.sat_sub(1))
+    }
+}
+
+@export fn rt__path_dirname(p: U64) -> U64 {
+    let +l0 = rt__str_len(p);
+    if l0 == 0 {
+        __dirt_str_ptr("")
+    } else {
+        let +l = rt_trim_trail_slash(l0.wrap_add(1), p, l0);
+        if l == 1 && __dirt_ld8(p, 0) == 47 {
+            __dirt_str_ptr("/")
+        } else {
+            let +i0 = rt_rfind_slash(l.wrap_add(1), p, l);
+            if i0 == 0 {
+                __dirt_str_ptr("")
+            } else {
+                let +i = rt_trim_trail_slash(i0.wrap_add(1), p, i0);
+                rt__str_slice(p, 0, i)
+            }
+        }
+    }
+}
+
+@export fn rt__path_basename(p: U64) -> U64 {
+    let +l0 = rt__str_len(p);
+    if l0 == 0 {
+        __dirt_str_ptr("")
+    } else {
+        let +l = rt_trim_trail_slash(l0.wrap_add(1), p, l0);
+        if l == 1 && __dirt_ld8(p, 0) == 47 {
+            __dirt_str_ptr("")
+        } else {
+            let +i = rt_rfind_slash(l.wrap_add(1), p, l);
+            rt__str_slice(p, i, l)
+        }
+    }
+}
+
+@export fn rt__json_is_obj(j: U64) -> U64 {
+    let +l = rt__str_len(j);
+    let +a = rt_json_skip_ws(l.wrap_add(1), j, 0, l);
+    if a >= l || __dirt_ld8(j, a) != 123 {
+        0
+    } else {
+        let +b = rt_trim_r(l.wrap_add(1), j, a, l);
+        if b >= a.wrap_add(2) && __dirt_ld8(j, b.sat_sub(1)) == 125 { 1 } else { 0 }
+    }
+}
+
+@export fn rt__json_get_i64(j: U64, k: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p >= l {
+        o
+    } else {
+        let +neg = if __dirt_ld8(j, p) == 45 { 1 } else { 0 };
+        let +i0 = p.wrap_add(neg);
+        if i0 >= l {
+            o
+        } else {
+            let +ch = __dirt_ld8(j, i0);
+            if ch < 48 || ch > 57 {
+                o
+            } else {
+                let +v = rt_json_u64_loop(24, j, i0, l, 0);
+                let +iv = if neg == 1 { 0.wrap_sub(v) } else { v };
+                let _1 = __dirt_st64(o, 0, 1);
+                let _2 = __dirt_st64(o, 8, iv);
+                o
+            }
+        }
+    }
+}
+
+@export fn rt__json_get_bool(j: U64, k: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p.wrap_add(4) <= l && __dirt_ld8(j, p) == 116 && __dirt_ld8(j, p.wrap_add(1)) == 114 && __dirt_ld8(j, p.wrap_add(2)) == 117 && __dirt_ld8(j, p.wrap_add(3)) == 101 {
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, 1);
+        o
+    } else if p.wrap_add(5) <= l && __dirt_ld8(j, p) == 102 && __dirt_ld8(j, p.wrap_add(1)) == 97 && __dirt_ld8(j, p.wrap_add(2)) == 108 && __dirt_ld8(j, p.wrap_add(3)) == 115 && __dirt_ld8(j, p.wrap_add(4)) == 101 {
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, 0);
+        o
+    } else {
+        o
+    }
+}
+
+@export fn rt__trace_push_for(err_ptr: U64, def_nm: U64, line: U64, ctx_s: U64) -> U64 {
+    let +m0 = __dirt_gget(641);
+    let +m = if m0 == 0 { rt__map_new() } else { m0 };
+    let +ek = __dirt_u64_to_str(err_ptr);
+    let +prev = rt__map_get_u64(m, ek);
+    let +node = __dirt_alloc(32);
+    let _1 = __dirt_st64(node, 0, prev);
+    let _2 = __dirt_st64(node, 8, def_nm);
+    let _3 = __dirt_st64(node, 16, line);
+    let _4 = __dirt_st64(node, 24, ctx_s);
+    let +m1 = rt__map_insert(m, ek, node);
+    let _g = __dirt_gset(641, m1);
+    node
+}
+
+fn rt_trace_fmt_loop(rem: U64, cur: U64, step: U64, sb: U64) -> U64 {
+    if rem == 0 || cur == 0 {
+        rt__strbuf_finish(sb)
+    } else {
+        let +sb1 = if step > 0 { rt__strbuf_push(sb, __dirt_str_ptr(" <- ")) } else { sb };
+        let +sb2 = rt__strbuf_push(rt__strbuf_push(sb1, __dirt_str_ptr("@")), __dirt_ld64(cur, 8));
+        let +sb3 = rt__strbuf_push(rt__strbuf_push(sb2, __dirt_str_ptr(":")), __dirt_u64_to_str(__dirt_ld64(cur, 16)));
+        let +cs = __dirt_ld64(cur, 24);
+        let +sb4 = if cs != 0 && rt__str_len(cs) > 0 {
+            rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(sb3, __dirt_str_ptr("(")), cs), __dirt_str_ptr(")"))
+        } else {
+            sb3
+        };
+        rt_trace_fmt_loop(rem.sat_sub(1), __dirt_ld64(cur, 0), step.wrap_add(1), sb4)
+    }
+}
+
+@export fn rt__trace_format_for(err_ptr: U64) -> U64 {
+    let +m = __dirt_gget(641);
+    if m == 0 {
+        __dirt_str_ptr("")
+    } else {
+        let +cur = rt__map_get_u64(m, __dirt_u64_to_str(err_ptr));
+        rt_trace_fmt_loop(32, cur, 0, rt__strbuf_new())
+    }
+}
+
+fn rt_json_arr_str_loop(rem: U64, arr: U64, i: U64, n: U64, sb: U64) -> U64 {
+    if rem == 0 || i >= n {
+        rt__strbuf_finish(rt__strbuf_push(sb, __dirt_str_ptr("]")))
+    } else {
+        let +sb1 = if i > 0 { rt__strbuf_push(sb, __dirt_str_ptr(",\"")) } else { rt__strbuf_push(sb, __dirt_str_ptr("\"")) };
+        let +sb2 = rt__strbuf_push(rt__strbuf_push(sb1, rt__str_json_escape(rt__array_get_str(arr, i))), __dirt_str_ptr("\""));
+        rt_json_arr_str_loop(rem.sat_sub(1), arr, i.wrap_add(1), n, sb2)
+    }
+}
+
+@export fn rt__json_arr_str(arr: U64) -> U64 {
+    let +n = rt__array_len(arr);
+    rt_json_arr_str_loop(n.wrap_add(1), arr, 0, n, rt__strbuf_push(rt__strbuf_new(), __dirt_str_ptr("[")))
+}
+
+fn rt_json_arr_u64_loop(rem: U64, arr: U64, i: U64, n: U64, sb: U64) -> U64 {
+    if rem == 0 || i >= n {
+        rt__strbuf_finish(rt__strbuf_push(sb, __dirt_str_ptr("]")))
+    } else {
+        let +sb1 = if i > 0 { rt__strbuf_push(sb, __dirt_str_ptr(",")) } else { sb };
+        let +sb2 = rt__strbuf_push(sb1, __dirt_u64_to_str(rt__array_get_u64(arr, i)));
+        rt_json_arr_u64_loop(rem.sat_sub(1), arr, i.wrap_add(1), n, sb2)
+    }
+}
+
+@export fn rt__json_arr_u64(arr: U64) -> U64 {
+    let +n = rt__array_len(arr);
+    rt_json_arr_u64_loop(n.wrap_add(1), arr, 0, n, rt__strbuf_push(rt__strbuf_new(), __dirt_str_ptr("[")))
+}
+
+fn rt_json_num_end(rem: U64, j: U64, i: U64, l: U64) -> U64 {
+    if rem == 0 || i >= l {
+        i
+    } else {
+        let +b = __dirt_ld8(j, i);
+        if (b >= 48 && b <= 57) || b == 45 || b == 43 || b == 46 || b == 101 || b == 69 {
+            rt_json_num_end(rem.sat_sub(1), j, i.wrap_add(1), l)
+        } else {
+            i
+        }
+    }
+}
+
+@export fn rt__json_get_f64(j: U64, k: U64) -> U64 {
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p >= l {
+        __dirt_alloc(16)
+    } else {
+        let +e = rt_json_num_end(64, j, p, l);
+        if e <= p { __dirt_alloc(16) } else { rt__str_parse_f64(rt__str_slice(j, p, e)) }
+    }
+}
+
+fn rt_json_is_null_at(j: U64, p: U64, l: U64) -> U64 {
+    if p.wrap_add(4) <= l && __dirt_ld8(j, p) == 110 && __dirt_ld8(j, p.wrap_add(1)) == 117 && __dirt_ld8(j, p.wrap_add(2)) == 108 && __dirt_ld8(j, p.wrap_add(3)) == 108 {
+        1
+    } else {
+        0
+    }
+}
+
+fn rt_json_wrap_opt(inner: U64, j: U64, k: U64) -> U64 {
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    let +outer = __dirt_alloc(16);
+    if p >= l || rt_json_is_null_at(j, p, l) == 1 {
+        let +none_v = __dirt_alloc(16);
+        let _1 = __dirt_st64(outer, 0, 1);
+        let _2 = __dirt_st64(outer, 8, none_v);
+        outer
+    } else if __dirt_ld64(inner, 0) == 1 {
+        let _1 = __dirt_st64(outer, 0, 1);
+        let _2 = __dirt_st64(outer, 8, inner);
+        outer
+    } else {
+        outer
+    }
+}
+
+@export fn rt__json_get_opt_str(j: U64, k: U64) -> U64 { rt_json_wrap_opt(rt__json_get_str(j, k), j, k) }
+@export fn rt__json_get_opt_u64(j: U64, k: U64) -> U64 { rt_json_wrap_opt(rt__json_get_u64(j, k), j, k) }
+@export fn rt__json_get_opt_i64(j: U64, k: U64) -> U64 { rt_json_wrap_opt(rt__json_get_i64(j, k), j, k) }
+@export fn rt__json_get_opt_bool(j: U64, k: U64) -> U64 { rt_json_wrap_opt(rt__json_get_bool(j, k), j, k) }
+@export fn rt__json_get_opt_f64(j: U64, k: U64) -> U64 { rt_json_wrap_opt(rt__json_get_f64(j, k), j, k) }
+
+fn rt_json_scan_str_end(rem: U64, j: U64, i: U64, l: U64) -> U64 {
+    if rem == 0 || i >= l {
+        i
+    } else {
+        let +b = __dirt_ld8(j, i);
+        if b == 92 {
+            rt_json_scan_str_end(rem.sat_sub(1), j, i.wrap_add(2), l)
+        } else if b == 34 {
+            i
+        } else {
+            rt_json_scan_str_end(rem.sat_sub(1), j, i.wrap_add(1), l)
+        }
+    }
+}
+
+fn rt_json_arr_str_parse(rem: U64, j: U64, i: U64, l: U64, arr: U64) -> U64 {
+    if rem == 0 || i >= l {
+        __dirt_alloc(16)
+    } else {
+        let +p = rt_json_skip_ws(l.wrap_add(1), j, i, l);
+        if p >= l {
+            __dirt_alloc(16)
+        } else if __dirt_ld8(j, p) == 93 {
+            let +o = __dirt_alloc(16);
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, arr);
+            o
+        } else if __dirt_ld8(j, p) == 34 {
+            let +e = rt_json_scan_str_end(l.wrap_add(1), j, p.wrap_add(1), l);
+            if e >= l {
+                __dirt_alloc(16)
+            } else {
+                let +s = rt__str_slice(j, p.wrap_add(1), e);
+                let +a1 = rt__array_push(arr, s);
+                let +q = rt_json_skip_ws(l.wrap_add(1), j, e.wrap_add(1), l);
+                let +nxt = if q < l && __dirt_ld8(j, q) == 44 { q.wrap_add(1) } else { q };
+                rt_json_arr_str_parse(rem.sat_sub(1), j, nxt, l, a1)
+            }
+        } else {
+            __dirt_alloc(16)
+        }
+    }
+}
+
+@export fn rt__json_get_arr_str(j: U64, k: U64) -> U64 {
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p >= l || __dirt_ld8(j, p) != 91 {
+        __dirt_alloc(16)
+    } else {
+        rt_json_arr_str_parse(l.wrap_add(1), j, p.wrap_add(1), l, rt__array_new())
+    }
+}
+
+fn rt_json_arr_u64_parse(rem: U64, j: U64, i: U64, l: U64, arr: U64) -> U64 {
+    if rem == 0 || i >= l {
+        __dirt_alloc(16)
+    } else {
+        let +p = rt_json_skip_ws(l.wrap_add(1), j, i, l);
+        if p >= l {
+            __dirt_alloc(16)
+        } else if __dirt_ld8(j, p) == 93 {
+            let +o = __dirt_alloc(16);
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, arr);
+            o
+        } else {
+            let +e = rt_json_num_end(32, j, p, l);
+            if e <= p {
+                __dirt_alloc(16)
+            } else {
+                let +v = rt_json_u64_loop(24, j, p, e, 0);
+                let +a1 = rt__array_push(arr, v);
+                let +q = rt_json_skip_ws(l.wrap_add(1), j, e, l);
+                let +nxt = if q < l && __dirt_ld8(j, q) == 44 { q.wrap_add(1) } else { q };
+                rt_json_arr_u64_parse(rem.sat_sub(1), j, nxt, l, a1)
+            }
+        }
+    }
+}
+
+@export fn rt__json_get_arr_u64(j: U64, k: U64) -> U64 {
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p >= l || __dirt_ld8(j, p) != 91 {
+        __dirt_alloc(16)
+    } else {
+        rt_json_arr_u64_parse(l.wrap_add(1), j, p.wrap_add(1), l, rt__array_new())
+    }
+}
+
+fn rt_json_scan_obj_end(rem: U64, j: U64, i: U64, l: U64, depth: U64) -> U64 {
+    if rem == 0 || i >= l {
+        i
+    } else {
+        let +b = __dirt_ld8(j, i);
+        if b == 34 {
+            let +e = rt_json_scan_str_end(l.wrap_add(1), j, i.wrap_add(1), l);
+            rt_json_scan_obj_end(rem.sat_sub(1), j, e.wrap_add(1), l, depth)
+        } else if b == 123 {
+            rt_json_scan_obj_end(rem.sat_sub(1), j, i.wrap_add(1), l, depth.wrap_add(1))
+        } else if b == 125 {
+            if depth <= 1 { i.wrap_add(1) } else { rt_json_scan_obj_end(rem.sat_sub(1), j, i.wrap_add(1), l, depth.sat_sub(1)) }
+        } else {
+            rt_json_scan_obj_end(rem.sat_sub(1), j, i.wrap_add(1), l, depth)
+        }
+    }
+}
+
+@export fn rt__json_get_raw_obj(j: U64, k: U64) -> U64 {
+    let +p = rt_json_find_val(j, k);
+    let +l = rt__str_len(j);
+    if p >= l || __dirt_ld8(j, p) != 123 {
+        __dirt_alloc(16)
+    } else {
+        let +e = rt_json_scan_obj_end(l.wrap_add(1), j, p, l, 0);
+        let +o = __dirt_alloc(16);
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, rt__str_slice(j, p, e));
+        o
+    }
+}
+
+"#
+}
+

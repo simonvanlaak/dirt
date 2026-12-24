@@ -1,0 +1,121 @@
+fn Ir.Arm64Mod.emit_rt_helpers(ctx: DirectCtx) -> DirectCtx {
+    let +c0 = Ir.Bin.def_sym(ctx, "__dirt_print_str", ctx.buf.len());
+    let +b0 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(c0.buf, 2852127713), 3531603970), 945973289), 3019898985);
+    let +b1 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(b0, 2432697410), 402653181), 3531604000), 3531606024);
+    let +b2 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(b1, 3556769793), 3531604297), 4162785257), 2432697313);
+    let +b3 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(b2, 3531604002), 3531604000), 3531606024), 3556769793);
+    let +b4 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(b3, 2432713727), 3531604000), 3596551104);
+    let +c1 = Ir.Bin.def_sym(Ir.Bin.with_buf(c0, b4), "__dirt_u64_to_str", b4.len());
+    let +u0 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(c1.buf, 3533704201), 4181721386), 2432729419), 2453682539);
+    let +u1 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(u0, 4177527083), 2332688682), 2432744778), 956301663);
+    let +u2 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(u1, 3531604299), 2596997132), 2601222541), 2432745901);
+    let +u3 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(u2, 3506439498), 956301645), 2852914144), 3053453120);
+    let +u4 = Ir.Arm64.insn(Ir.Arm64.insn(u3, 2852783072), 3596551104);
+    Ir.Bin.with_buf(c1, u4)
+}
+
+fn Ir.Arm64Mod.spill_params(rem: U64, +pns: Array<String>, idx: U64, buf: Array<U64>, locs: Map<String, U64>) -> (Array<U64>, Map<String, U64>) {
+    if rem == 0 || idx >= pns.len() {
+        (buf, locs)
+    } else {
+        let +b1 = Ir.Arm64.st_reg(buf, idx, idx);
+        Ir.Arm64Mod.spill_params(rem.sat_sub(1), pns, idx.wrap_add(1), b1, locs.insert(pns.get_str(idx), idx))
+    }
+}
+
+fn Ir.Arm64Mod.emit_decls(rem: U64, +ar: IrArena, +ds: IrDecls, idx: U64, +syms: SymTables, ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
+    if rem == 0 || idx >= ds.kinds.len() || ctx.err != "" {
+        ctx
+    } else {
+        let +kd = ds.kinds.get_str(idx);
+        if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
+            let +cn = Ir.Bin.decl_cname(ds, idx);
+            let +pns = Ir.Bin.param_names(ds.c_params.get_str(idx));
+            if pns.len() > 8 {
+                Ir.Bin.set_err(ctx, f"DirectArm64Unsupported: fn '${cn}' has >8 params")
+            } else {
+                let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
+                let +b0 = Ir.Arm64.insn(Ir.Arm64.insn(c0.buf, 2847898621), 2432697341);
+                let +sub_pos = b0.len();
+                let +b1 = Ir.Arm64.insn(b0, 3506439167);
+                let (b2, locs) = Ir.Arm64Mod.spill_params(pns.len().wrap_add(1), pns, 0, b1, Core.Util.empty_u64_map());
+                let +tco_off = b2.len();
+                let +epi = "$epi:".concat(fn_ord.to_str());
+                let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b2), locs, pns.len(), tco_off);
+                let +fuel = ar.op.len().wrap_mul(8).wrap_add(64);
+                let +c2 = Ir.Arm64.expr(fuel, ar, ds.roots.get_u64(idx), syms, c1, epi);
+                if c2.err != "" {
+                    c2
+                } else {
+                    let +c3 = Ir.Bin.def_sym(c2, epi, c2.buf.len());
+                    let +raw_sz = c3.n_locals.wrap_mul(8);
+                    let +frame_sz = raw_sz.wrap_add(15).bit_and(18446744073709551600);
+                    let +sub_w = 3506439167.bit_or(frame_sz.bit_and(4095).shl(10));
+                    let +b3 = Ir.Bin.patch_u32(c3.buf, sub_pos, sub_w);
+                    let +b4 = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(b3, 2432697279), 2831252477), 3596551104);
+                    Ir.Arm64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, Ir.Bin.with_buf(c3, b4), fn_ord.wrap_add(1))
+                }
+            }
+        } else {
+            Ir.Arm64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, ctx, fn_ord)
+        }
+    }
+}
+
+fn Ir.Arm64Mod.patch_fixups(rem: U64, +ctx: DirectCtx, idx: U64, code_len: U64, buf: Array<U64>) -> (Array<U64>, String) {
+    if rem == 0 || idx >= ctx.fix_pos.len() {
+        (buf, "")
+    } else {
+        let +pos = ctx.fix_pos.get_u64(idx);
+        let +sym = ctx.fix_sym.get_str(idx);
+        let +kd = ctx.fix_kind.get_u64(idx);
+        if kd == 2 {
+            let +target = code_len.wrap_add(Core.Str.str_to_u64(sym));
+            Ir.Arm64Mod.patch_fixups(rem.sat_sub(1), ctx, idx.wrap_add(1), code_len, Ir.Arm64.patch_adr(buf, pos, target))
+        } else if ctx.fn_off.contains(sym) {
+            let +target = ctx.fn_off.get_u64(sym);
+            let +base = if kd == 3 { 335544320 } else { 2483027968 };
+            Ir.Arm64Mod.patch_fixups(rem.sat_sub(1), ctx, idx.wrap_add(1), code_len, Ir.Arm64.patch_b26(buf, pos, target, base))
+        } else {
+            (buf, f"DirectArm64LinkError: unresolved symbol '${sym}'")
+        }
+    }
+}
+
+fn Ir.Arm64Mod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
+    let +ds = im.decls;
+    let +ar = im.arena;
+    let (main_cn, main_ret) = Ir.Amd64Mod.find_main_cname(ds.kinds.len().wrap_add(1), ds, 0);
+    if main_cn == "" {
+        ("", "DirectArm64Unsupported: missing fn main()")
+    } else {
+        let (ctx0, _nf) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1), ds, 0, Ir.Bin.ctx_new(), 0);
+        let +c_start = Ir.Arm64.bl_sym(ctx0, main_cn);
+        let +c_exit = if main_ret == "String" {
+            let +c_p = Ir.Arm64.bl_sym(c_start, "__dirt_print_str");
+            let +b_ex = Ir.Arm64.insn(Ir.Arm64.insn(Ir.Arm64.insn(c_p.buf, 3531603968), 3531606952), 3556769793);
+            Ir.Bin.with_buf(c_p, b_ex)
+        } else {
+            let +b_ex = Ir.Arm64.insn(Ir.Arm64.insn(c_start.buf, 3531606952), 3556769793);
+            Ir.Bin.with_buf(c_start, b_ex)
+        };
+        let +c_rt = Ir.Arm64Mod.emit_rt_helpers(c_exit);
+        let +c_fns = Ir.Arm64Mod.emit_decls(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, c_rt, 0);
+        if c_fns.err != "" {
+            ("", c_fns.err)
+        } else {
+            let +code_len = c_fns.buf.len();
+            let (patched, perr) = Ir.Arm64Mod.patch_fixups(c_fns.fix_pos.len().wrap_add(1), c_fns, 0, code_len, c_fns.buf);
+            if perr != "" {
+                ("", perr)
+            } else {
+                let +total_rx = code_len.wrap_add(c_fns.rodata.len()).wrap_add(176);
+                let +elf0 = Ir.Bin.elf64_hdr(183, 4194480, total_rx, 67108864, 65536);
+                let +elf1 = Ir.Bin.append(patched.len().wrap_add(1), elf0, patched, 0);
+                let +elf2 = Ir.Bin.append(c_fns.rodata.len().wrap_add(1), elf1, c_fns.rodata, 0);
+                (Ir.Bin.to_hex(elf2.len().wrap_add(1), elf2, 0, StrBuf::new()), "")
+            }
+        }
+    }
+}
+

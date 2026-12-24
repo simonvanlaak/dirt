@@ -1,0 +1,459 @@
+fn Ir.EmitSmt.int_op(+mname: String, +r_ty: String, +le: String, +re: String) -> ExprRes {
+    let +is_signed = r_ty == "I8" || r_ty == "I16" || r_ty == "I32" || r_ty == "I64";
+    let +modulus = if r_ty == "U8" || r_ty == "I8" { "256" } else if r_ty == "U16" || r_ty == "I16" { "65536" } else if r_ty == "U32" || r_ty == "I32" { "4294967296" } else { "18446744073709551616" };
+    let +half = if r_ty == "I8" { "128" } else if r_ty == "I16" { "32768" } else if r_ty == "I32" { "2147483648" } else { "9223372036854775808" };
+    let +maxv = if r_ty == "U8" { "255" } else if r_ty == "U16" { "65535" } else if r_ty == "U32" { "4294967295" } else if r_ty == "I8" { "127" } else if r_ty == "I16" { "32767" } else if r_ty == "I32" { "2147483647" } else if r_ty == "I64" { "9223372036854775807" } else { "18446744073709551615" };
+    let +minv = if is_signed { f"(- ${half})" } else { "0" };
+    if mname == "wrap_add" {
+        let +raw = f"(+ ${le} ${re})";
+        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod ${raw} ${modulus})" };
+        ExprRes { pos: 0, stmts: "", expr: e, ty: r_ty, counter: 0, err: "" }
+    } else if mname == "wrap_mul" {
+        let +raw = f"(* ${le} ${re})";
+        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod ${raw} ${modulus})" };
+        ExprRes { pos: 0, stmts: "", expr: e, ty: r_ty, counter: 0, err: "" }
+    } else if mname == "wrap_sub" {
+        let +raw = f"(- ${le} ${re})";
+        let +e = if is_signed { f"(- (mod (+ ${raw} ${half}) ${modulus}) ${half})" } else { f"(mod (+ ${raw} ${modulus}) ${modulus})" };
+        ExprRes { pos: 0, stmts: "", expr: e, ty: r_ty, counter: 0, err: "" }
+    } else if mname == "sat_add" {
+        let +raw = f"(+ ${le} ${re})";
+        ExprRes { pos: 0, stmts: "", expr: f"(ite (> ${raw} ${maxv}) ${maxv} (ite (< ${raw} ${minv}) ${minv} ${raw}))", ty: r_ty, counter: 0, err: "" }
+    } else if mname == "sat_sub" {
+        let +raw = f"(- ${le} ${re})";
+        ExprRes { pos: 0, stmts: "", expr: f"(ite (> ${raw} ${maxv}) ${maxv} (ite (< ${raw} ${minv}) ${minv} ${raw}))", ty: r_ty, counter: 0, err: "" }
+    } else if mname == "wrap_div" && is_signed == false {
+        ExprRes { pos: 0, stmts: "", expr: f"(ite (= ${re} 0) 0 (div ${le} ${re}))", ty: r_ty, counter: 0, err: "" }
+    } else if mname == "wrap_rem" && is_signed == false {
+        ExprRes { pos: 0, stmts: "", expr: f"(ite (= ${re} 0) 0 (mod ${le} ${re}))", ty: r_ty, counter: 0, err: "" }
+    } else {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    }
+}
+
+fn Ir.EmitSmt.args(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables, +lmap: Map<String, String>, +acc: String) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else if lhead == 0 {
+        ExprRes { pos: 0, stmts: "", expr: acc, ty: "", counter: 0, err: "" }
+    } else {
+        let +nid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        let +r = Ir.EmitSmt.expr(fuel.sat_sub(1), m, nid, syms, lmap);
+        if r.err != "" {
+            r
+        } else {
+            let +sep = if acc == "" { "" } else { " " };
+            Ir.EmitSmt.args(fuel.sat_sub(1), m, nxt, syms, lmap, f"${acc}${sep}${r.expr}")
+        }
+    }
+}
+
+fn Ir.EmitSmt.or_cond(rem: U64, +parts: Array<String>, idx: U64, +scr_e: String, is_enum: Bool, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +item = parts.get_str(idx);
+        let +one = if is_enum {
+            let +ps = item.split("::");
+            f"(= ${scr_e} dt__${ps.get_str(0)}__${ps.get_str(1)})"
+        } else {
+            f"(= ${scr_e} ${item})"
+        };
+        let +nacc = if acc == "" { one } else { f"(or ${acc} ${one})" };
+        Ir.EmitSmt.or_cond(rem.sat_sub(1), parts, idx.wrap_add(1), scr_e, is_enum, nacc)
+    }
+}
+
+fn Ir.EmitSmt.arms(fuel: U64, +m: IrMod, lhead: U64, +scr_e: String, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    if fuel == 0 || lhead == 0 {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else {
+        let +aid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        let +pk = m.arena.s1.get_str(aid);
+        let +p2 = m.arena.s2.get_str(aid);
+        let +gid = m.arena.a.get_u64(aid);
+        let +bid = m.arena.b.get_u64(aid);
+        let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, bid, syms, lmap);
+        if br.err != "" {
+            br
+        } else if pk == "_" && gid == 0 {
+            br
+        } else if pk == "var" && gid == 0 {
+            ExprRes { pos: 0, stmts: "", expr: f"(let ((v__${p2} ${scr_e})) ${br.expr})", ty: br.ty, counter: 0, err: "" }
+        } else if nxt == 0 && gid == 0 && (pk == "enum_tag" || pk == "int") {
+            br
+        } else {
+            let +rest = Ir.EmitSmt.arms(fuel.sat_sub(1), m, nxt, scr_e, syms, lmap);
+            if rest.err != "" {
+                rest
+            } else if pk == "enum_tag" || pk == "int" {
+                let +parts = p2.split("|");
+                let +base_c = Ir.EmitSmt.or_cond(parts.len().wrap_add(1), parts, 0, scr_e, pk == "enum_tag", "");
+                let +cond = if gid > 0 {
+                    let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
+                    if gr.err != "" { "$ERR" } else { f"(and ${base_c} ${gr.expr})" }
+                } else {
+                    base_c
+                };
+                if cond == "$ERR" {
+                    ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+                } else {
+                    ExprRes { pos: 0, stmts: "", expr: f"(ite ${cond} ${br.expr} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+                }
+            } else if pk == "var" && gid > 0 {
+                let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
+                if gr.err != "" {
+                    gr
+                } else {
+                    ExprRes { pos: 0, stmts: "", expr: f"(let ((v__${p2} ${scr_e})) (ite ${gr.expr} ${br.expr} ${rest.expr}))", ty: br.ty, counter: 0, err: "" }
+                }
+            } else if pk == "_" && gid > 0 {
+                let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
+                if gr.err != "" {
+                    gr
+                } else {
+                    ExprRes { pos: 0, stmts: "", expr: f"(ite ${gr.expr} ${br.expr} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+                }
+            } else {
+                ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+            }
+        }
+    }
+}
+
+fn Ir.EmitSmt.expr(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    if fuel == 0 || nid == 0 {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 1 {
+            let +e = if d == 1 { f"(- ${s1})" } else { s1 };
+            ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: "" }
+        } else if op == 2 {
+            let +e = if d == 1 { f"(- ${s1})" } else { s1 };
+            ExprRes { pos: 0, stmts: "", expr: e, ty: "F64", counter: 0, err: "" }
+        } else if op == 3 {
+            ExprRes { pos: 0, stmts: "", expr: if a == 1 { "true" } else { "false" }, ty: "Bool", counter: 0, err: "" }
+        } else if op == 6 {
+            ExprRes { pos: 0, stmts: "", expr: "v__".concat(s2), ty: ty, counter: 0, err: "" }
+        } else if op == 7 {
+            ExprRes { pos: 0, stmts: "", expr: "const__".concat(s1), ty: ty, counter: 0, err: "" }
+        } else if op == 10 {
+            let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if rr.err != "" { rr } else {
+                let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+                if br.err != "" { br } else {
+                    ExprRes { pos: 0, stmts: "", expr: f"(let ((v__${s2} ${rr.expr})) ${br.expr})", ty: ty, counter: 0, err: "" }
+                }
+            }
+        } else if op == 14 {
+            let +cr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if cr.err != "" { cr } else {
+                let +tr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+                if tr.err != "" { tr } else {
+                    let +er = Ir.EmitSmt.expr(fuel.sat_sub(1), m, c, syms, lmap);
+                    if er.err != "" { er } else {
+                        ExprRes { pos: 0, stmts: "", expr: f"(ite ${cr.expr} ${tr.expr} ${er.expr})", ty: ty, counter: 0, err: "" }
+                    }
+                }
+            }
+        } else if op == 15 {
+            let +sr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if sr.err != "" { sr } else {
+                Ir.EmitSmt.arms(fuel.sat_sub(1), m, b, sr.expr, syms, lmap)
+            }
+        } else {
+            Ir.EmitSmt.expr_p1(fuel, m, nid, syms, lmap)
+        }
+    }
+}
+
+fn Ir.EmitSmt.law_decls(
+    rem: U64,
+    +m: IrMod,
+    +parts: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    +acc: String,
+) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +item = parts.get_str(idx);
+        if item == "" {
+            Ir.EmitSmt.law_decls(rem.sat_sub(1), m, parts, idx.wrap_add(1), syms, acc)
+        } else {
+            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+            let +pname = item.slice(0, col);
+            let +bty = item.slice(col.wrap_add(1), item.len());
+            let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
+            let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
+            let +ssort = Smt.smt_sort_of(base_bty, syms.enum_set);
+            let +ref_assert = if is_ref {
+                let +ridx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "ref", bty);
+                if ridx < m.decls.names.len() {
+                    let +pr = Ir.EmitSmt.expr(m.arena.op.len().wrap_add(64), m, m.decls.roots.get_u64(ridx), syms, Core.Str.empty_str_map());
+                    if pr.err == "" { f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n" } else { "" }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            };
+            let +piece = f"(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}";
+            Ir.EmitSmt.law_decls(rem.sat_sub(1), m, parts, idx.wrap_add(1), syms, acc.concat(piece))
+        }
+    }
+}
+
+fn Ir.EmitSmt.mod_loop(rem: U64,
+    +m: IrMod,
+    idx: U64,
+    +syms: SymTables,
+    +smt_fns: String,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,) -> CompileRes {
+    if rem == 0 || idx >= m.decls.names.len() {
+        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" }
+    } else {
+        let +kd = m.decls.kinds.get_str(idx);
+        let +nm = m.decls.names.get_str(idx);
+        let +rty = m.decls.ret_tys.get_str(idx);
+        let +sp = m.decls.smt_params.get_str(idx);
+        let +sd = m.decls.smt_decls.get_str(idx);
+        let +ex = m.decls.extra.get_str(idx);
+        let +root = m.decls.roots.get_u64(idx);
+        let +fl = m.decls.flags.get_u64(idx);
+        let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
+        if kd == "const" {
+            let +rsort = Smt.smt_sort_of(rty, syms.enum_set);
+            let +nsmt = if rsort != "" {
+                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+                if sf.err == "" { f"${smt_fns}(define-fun const__${nm} () ${rsort} ${sf.expr})\n" } else { smt_fns }
+            } else {
+                smt_fns
+            };
+            Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, nsmt, law_names, law_smts, law_labels)
+        } else if kd == "layer_method" {
+            let +rsort = Smt.smt_sort_of(rty, syms.enum_set);
+            let +nsmt = if rsort != "" && sp != "SKIP" {
+                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+                if sf.err == "" { f"${smt_fns}(define-fun lm__${ex}__${nm} (${sp}) ${rsort} ${sf.expr})\n" } else { smt_fns }
+            } else {
+                smt_fns
+            };
+            Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, nsmt, law_names, law_smts, law_labels)
+        } else if (kd == "fn" || kd == "mono_fn") && ex == "" && nm.starts_with("rt__") == false && nm.starts_with("rt_") == false && nm.starts_with("ext__") == false && nm.starts_with("__dirt_") == false {
+            let +rsort = Smt.smt_sort_of(rty, syms.enum_set);
+            let +nsmt = if rsort != "" && sp != "SKIP" {
+                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+                if sf.err == "" {
+                    let +def_kw = if sf.expr.contains(f"(fn__${nm} ") { "(define-fun-rec fn__" } else { "(define-fun fn__" };
+                    f"${smt_fns}${def_kw}${nm} (${sp}) ${rsort} ${sf.expr})\n"
+                } else {
+                    smt_fns
+                }
+            } else {
+                smt_fns
+            };
+            Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, nsmt, law_names, law_smts, law_labels)
+        } else if kd == "law_refl" {
+            Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push(ex))
+        } else {
+            Ir.EmitSmt.mod_loop_p1(rem, m, idx, syms, smt_fns, law_names, law_smts, law_labels)
+        }
+    }
+}
+
+fn Ir.EmitSmt.mod(+m: IrMod, +syms: SymTables) -> CompileRes {
+    Ir.EmitSmt.mod_loop(m.decls.names.len().wrap_add(1), m, 0, syms, "", Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
+}
+
+fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 55 && s1 == "push" && (s2 == "Array" || s2.starts_with("Array<")) {
+            let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if lr.err != "" { lr } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(mod (+ ${lr.expr} 1) 18446744073709551616)", ty: ty, counter: 0, err: "" }
+            }
+        } else if op == 56 && s1 == "Array" && s2 == "new" {
+            ExprRes { pos: 0, stmts: "", expr: "0", ty: "Array", counter: 0, err: "" }
+        } else {
+            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+        }
+}
+
+fn Ir.EmitSmt.expr_p2(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 30 {
+            let +ar_r = Ir.EmitSmt.args(fuel.sat_sub(1), m, a, syms, lmap, "");
+            if ar_r.err != "" {
+                ar_r
+            } else if syms.fn_needs.get_str(s1) != "" {
+                let +didx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "fn", s1);
+                if didx < m.decls.names.len() && a == 0 {
+                    Ir.EmitSmt.expr(fuel.sat_sub(1), m, m.decls.roots.get_u64(didx), syms, lmap)
+                } else {
+                    ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+                }
+            } else {
+                let +e = if ar_r.expr == "" { "fn__".concat(s1) } else { f"(fn__${s1} ${ar_r.expr})" };
+                ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: "" }
+            }
+        } else if op == 31 {
+            let +lname = lmap.get_str(s1);
+            if lname == "" {
+                ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+            } else {
+                let +ar_r = Ir.EmitSmt.args(fuel.sat_sub(1), m, a, syms, lmap, "");
+                if ar_r.err != "" { ar_r } else {
+                    let +sym = f"lm__${lname}__${s2}";
+                    let +e = if ar_r.expr == "" { sym } else { f"(${sym} ${ar_r.expr})" };
+                    ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: "" }
+                }
+            }
+        } else if op == 32 {
+            if d != 0 {
+                ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "ExternLayerInPure" }
+            } else {
+                Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap.insert(s1, s2))
+            }
+        } else if op == 43 && d == 0 && syms.enum_set.contains(s1) {
+            ExprRes { pos: 0, stmts: "", expr: f"dt__${s1}__${s3}", ty: s1, counter: 0, err: "" }
+        } else if op == 52 {
+            Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap)
+        } else if op == 55 && s1 == "len" && (s2 == "Array" || s2.starts_with("Array<")) {
+            Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap)
+        } else {
+            Ir.EmitSmt.expr_p3(fuel, m, nid, syms, lmap)
+        }
+}
+
+fn Ir.EmitSmt.expr_p1(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 21 {
+            let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if lr.err != "" { lr } else {
+                let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+                if rr.err != "" { rr } else {
+                    ExprRes { pos: 0, stmts: "", expr: Emit.Core.emit_binop_smt(c, lr.expr, rr.expr), ty: ty, counter: 0, err: "" }
+                }
+            }
+        } else if op == 22 {
+            let +ur = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if ur.err != "" { ur } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(not ${ur.expr})", ty: "Bool", counter: 0, err: "" }
+            }
+        } else if op == 23 {
+            let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if lr.err != "" { lr } else {
+                let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+                if rr.err != "" { rr } else {
+                    Ir.EmitSmt.int_op(s1, s2, lr.expr, rr.expr)
+                }
+            }
+        } else if op == 24 {
+            let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+            if lr.err != "" { lr } else if s1 == "to_u8" {
+                ExprRes { pos: 0, stmts: "", expr: f"(mod ${lr.expr} 256)", ty: "U8", counter: 0, err: "" }
+            } else if s1 == "to_u32" {
+                ExprRes { pos: 0, stmts: "", expr: f"(mod ${lr.expr} 4294967296)", ty: "U32", counter: 0, err: "" }
+            } else if s1 == "to_u64" {
+                ExprRes { pos: 0, stmts: "", expr: f"(mod ${lr.expr} 18446744073709551616)", ty: "U64", counter: 0, err: "" }
+            } else if s1 == "to_i64" {
+                ExprRes { pos: 0, stmts: "", expr: f"(let ((_sm (mod ${lr.expr} 18446744073709551616))) (ite (>= _sm 9223372036854775808) (- _sm 18446744073709551616) _sm))", ty: "I64", counter: 0, err: "" }
+            } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(ite (< ${lr.expr} 0) 0 ${lr.expr})", ty: "Nat", counter: 0, err: "" }
+            }
+        } else {
+            Ir.EmitSmt.expr_p2(fuel, m, nid, syms, lmap)
+        }
+}
+
+fn Ir.EmitSmt.mod_loop_p1(rem: U64,
+    +m: IrMod,
+    idx: U64,
+    +syms: SymTables,
+    +smt_fns: String,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,) -> CompileRes {
+    if rem == 0 {
+        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "FuelExhausted" }
+    } else {
+        let +kd = m.decls.kinds.get_str(idx);
+        let +nm = m.decls.names.get_str(idx);
+        let +rty = m.decls.ret_tys.get_str(idx);
+        let +sp = m.decls.smt_params.get_str(idx);
+        let +sd = m.decls.smt_decls.get_str(idx);
+        let +ex = m.decls.extra.get_str(idx);
+        let +root = m.decls.roots.get_u64(idx);
+        let +fl = m.decls.flags.get_u64(idx);
+        let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
+        if kd == "law" {
+            let +has_manual = fl.bit_and(4) != 0;
+            let +is_refl = fl.bit_and(8) != 0;
+            let +sr = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+            if sr.err != "" {
+                if has_manual && sr.err == "SkipSmt" && is_refl {
+                    Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
+                } else if has_manual && sr.err == "SkipSmt" {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT" }
+                } else if sr.err == "SkipSmt" {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the Z3 lowering does not support yet | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool and fieldless enums, or add a manual proof" }
+                } else {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
+                }
+            } else {
+                let +p_arr = sd.split(";");
+                let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
+                let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
+                let +raw_script = f"(set-logic ALL)\n${dt_hdr}${smt_fns}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
+                let +script = if has_manual { "Z3H:".concat(raw_script) } else { raw_script };
+                Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names.push(nm), law_smts.push(script), law_labels.push(ex))
+            }
+        } else {
+            Ir.EmitSmt.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, smt_fns, law_names, law_smts, law_labels)
+        }
+    }
+}
+

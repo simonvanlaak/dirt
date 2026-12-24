@@ -69,65 +69,25 @@ fn Lex.lex_loop(
     +cols: Array<U64>,
     +offsets: Array<U64>,
 ) -> TokStream {
-    if rem == 0 {
-        TokStream {
-            kinds: kinds.push(0),
-            texts: texts.push(""),
-            lines: lines.push(line),
-            cols: cols.push(col),
-            offsets: offsets.push(pos),
-            err: "",
-        }
+    if rem == 0 || pos >= src.len() {
+        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
     } else {
         let +b = src.byte_at(pos);
-        if b == 0 {
-            TokStream {
-                kinds: kinds.push(0),
-                texts: texts.push(""),
-                lines: lines.push(line),
-                cols: cols.push(col),
-                offsets: offsets.push(pos),
-                err: "",
-            }
-        } else if Lex.is_ws(b) {
-            let +wr = Core.Ast.scan_ws(rem, src, pos, line, col);
+        if Lex.is_ws(b) {
+            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
             Lex.lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
-        } else if b == 47 {
-            let +b2 = src.byte_at(pos.wrap_add(1));
-            if b2 == 47 || b2 == 42 {
-                TokStream {
-                    kinds: kinds,
-                    texts: texts,
-                    lines: lines,
-                    cols: cols,
-                    offsets: offsets,
-                    err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg",
-                }
-            } else {
-                Lex.lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(31), texts.push("/"), lines.push(line), cols.push(col), offsets.push(pos))
-            }
-        } else if b == 34 {
-            Lex.lex_str_lit(rem, src, pos, line, col, kinds, texts, lines, cols, offsets)
-        } else if Lex.is_digit(b) {
-            Lex.lex_num(rem, src, pos, line, col, kinds, texts, lines, cols, offsets)
-        } else if b == 102 && src.byte_at(pos.wrap_add(1)) == 34 {
-            let +end = Core.Str.scan_str(rem, src, pos.wrap_add(2), false);
-            if end == 0 {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: unterminated f-string" }
-            } else {
-                let +content = src.slice(pos.wrap_add(2), end.sat_sub(1));
-                Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(35), texts.push("F".concat(content)), lines.push(line), cols.push(col), offsets.push(pos))
-            }
-        } else if b == 102 && src.byte_at(pos.wrap_add(1)) == 114 && (src.byte_at(pos.wrap_add(2)) == 34 || (src.byte_at(pos.wrap_add(2)) == 35 && src.byte_at(pos.wrap_add(3)) == 34)) {
-            Lex.lex_raw_fstr(rem, src, pos, line, col, kinds, texts, lines, cols, offsets)
-        } else if b == 114 && (src.byte_at(pos.wrap_add(1)) == 34 || (src.byte_at(pos.wrap_add(1)) == 35 && src.byte_at(pos.wrap_add(2)) == 34)) {
-            Lex.lex_raw_str(rem, src, pos, line, col, kinds, texts, lines, cols, offsets)
-        } else if Lex.is_ident_start(b) {
-            let +end = Core.Ast.scan_ident(rem, src, pos);
-            let +id = src.slice(pos, end);
-            Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(1), texts.push(id), lines.push(line), cols.push(col), offsets.push(pos))
+        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
+            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
         } else {
-            Lex.lex_punct(rem, src, pos, line, col, b, kinds, texts, lines, cols, offsets)
+            let +st = Lex.step_token(src, pos, line, col);
+            if st.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+            } else {
+                let +kd = st.counter.bit_and(255);
+                let +nl = st.counter.shr(8).bit_and(1048575);
+                let +nc = st.counter.shr(28);
+                Lex.lex_loop(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+            }
         }
     }
 }
@@ -258,78 +218,6 @@ fn Lex.one_char_kind(b: U64) -> U64 {
     else { 99 }
 }
 
-fn Lex.lex_raw_fstr(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
-    let +hashed = src.byte_at(pos.wrap_add(2)) == 35;
-    let +cstart = if hashed { pos.wrap_add(4) } else { pos.wrap_add(3) };
-    let +term = if hashed { "\"#" } else { "\"" };
-    let +cend = Core.Str.find_sub_loop(src.len().sat_sub(cstart).wrap_add(1), src, term, cstart);
-    if cend >= src.len() {
-        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: unterminated raw f-string (expected ${term})" }
-    } else {
-        let +content = src.slice(cstart, cend);
-        let +tok_end = cend.wrap_add(term.len());
-        let +parts = content.split("\n");
-        let +nls = parts.len().sat_sub(1);
-        let +ncol = if nls == 0 { col.wrap_add(tok_end.sat_sub(pos)) } else { parts.get_str(nls).len().wrap_add(term.len()).wrap_add(1) };
-        Lex.lex_loop(rem.sat_sub(1), src, tok_end, line.wrap_add(nls), ncol, kinds.push(35), texts.push("R".concat(content)), lines.push(line), cols.push(col), offsets.push(pos))
-    }
-}
-
-fn Lex.lex_raw_str(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
-    let +hashed = src.byte_at(pos.wrap_add(1)) == 35;
-    let +cstart = if hashed { pos.wrap_add(3) } else { pos.wrap_add(2) };
-    let +term = if hashed { "\"#" } else { "\"" };
-    let +cend = Core.Str.find_sub_loop(src.len().sat_sub(cstart).wrap_add(1), src, term, cstart);
-    if cend >= src.len() {
-        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: unterminated raw string literal (expected ${term})" }
-    } else {
-        let +content = src.slice(cstart, cend);
-        let +tok_end = cend.wrap_add(term.len());
-        let +parts = content.split("\n");
-        let +nls = parts.len().sat_sub(1);
-        let +ncol = if nls == 0 { col.wrap_add(tok_end.sat_sub(pos)) } else { parts.get_str(nls).len().wrap_add(term.len()).wrap_add(1) };
-        Lex.lex_loop(rem.sat_sub(1), src, tok_end, line.wrap_add(nls), ncol, kinds.push(36), texts.push(content), lines.push(line), cols.push(col), offsets.push(pos))
-    }
-}
-
-fn Lex.lex_str_lit(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
-    let +end = Core.Str.scan_str(rem, src, pos.wrap_add(1), false);
-    if end == 0 {
-        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: unterminated string literal" }
-    } else {
-        let +raw = src.slice(pos, end);
-        let +bad = Lex.bad_escape_loop(raw.len().wrap_add(1), raw, 0);
-        if bad != "" {
-            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"InvalidEscape at ${line.to_str()}:${col.to_str()}: unsupported escape '${bad}' in string literal | hint: supported escapes are \\n \\t \\r \\\\ \\\" \\' \\0; use a raw string r#\"...\"# for literal backslashes" }
-        } else {
-            Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(3), texts.push(raw), lines.push(line), cols.push(col), offsets.push(pos))
-        }
-    }
-}
-
-fn Lex.lex_punct(rem: U64, +src: String, pos: U64, line: U64, col: U64, b: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
-    let +k2 = Lex.two_char_kind(b, src.byte_at(pos.wrap_add(1)));
-    if k2 != 0 {
-        let +t2 = src.slice(pos, pos.wrap_add(2));
-        Lex.lex_loop(rem.sat_sub(1), src, pos.wrap_add(2), line, col.wrap_add(2), kinds.push(k2), texts.push(t2), lines.push(line), cols.push(col), offsets.push(pos))
-    } else {
-        let +k = Lex.one_char_kind(b);
-        if k == 99 {
-            let +cmsg = if b == 38 {
-                f"SyntaxError at ${line.to_str()}:${col.to_str()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
-            } else if b == 39 {
-                f"SyntaxError at ${line.to_str()}:${col.to_str()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"
-            } else {
-                f"SyntaxError at ${line.to_str()}:${col.to_str()}: unexpected character"
-            };
-            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cmsg }
-        } else {
-            let +ch = src.slice(pos, pos.wrap_add(1));
-            Lex.lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds.push(k), texts.push(ch), lines.push(line), cols.push(col), offsets.push(pos))
-        }
-    }
-}
-
 fn Lex.lex_num(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
     let +end = Core.Ast.scan_int(rem, src, pos);
     if src.byte_at(end) == 46 && Lex.is_digit(src.byte_at(end.wrap_add(1))) {
@@ -339,6 +227,101 @@ fn Lex.lex_num(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Ar
     } else {
         let +lit = src.slice(pos, end);
         Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col), offsets.push(pos))
+    }
+}
+
+fn Lex.step_raw_str(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> ExprRes {
+    let +off = if is_f { 1 } else { 0 };
+    let +b1 = if pos.wrap_add(off).wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(off).wrap_add(1)) } else { 0 };
+    let +has_h = b1 == 35;
+    let +cs = pos.wrap_add(off).wrap_add(if has_h { 3 } else { 2 });
+    let +cl = if has_h { "\"#" } else { "\"" };
+    let +ce = Core.Str.find_sub_loop(src.len().sat_sub(cs).wrap_add(1), src, cl, cs);
+    if ce >= src.len() {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated raw string literal" }
+    } else {
+        let +content = src.slice(cs, ce);
+        let +tok_end = ce.wrap_add(if has_h { 2 } else { 1 });
+        let +nls = content.split("\n").len().sat_sub(1);
+        let +nl = line.wrap_add(nls);
+        let +ncol = if nls == 0 { col.wrap_add(tok_end.sat_sub(pos)) } else { 1 };
+        let +kd = if is_f { 35 } else { 36 };
+        let +tx = if is_f { "R".concat(content) } else { content };
+        ExprRes { pos: tok_end, stmts: "", expr: tx, ty: "", counter: kd.bit_or(nl.shl(8)).bit_or(ncol.shl(28)), err: "" }
+    }
+}
+
+fn Lex.step_str_lit(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> ExprRes {
+    if is_f {
+        let +end = Core.Str.scan_str(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(2), false);
+        if end == 0 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated f-string literal" }
+        } else {
+            let +content = src.slice(pos.wrap_add(2), end.sat_sub(1));
+            let +nc = col.wrap_add(end.sat_sub(pos));
+            ExprRes { pos: end, stmts: "", expr: "F".concat(content), ty: "", counter: 35.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+        }
+    } else {
+        let +end = Core.Str.scan_str(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(1), false);
+        if end == 0 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated string literal" }
+        } else {
+            let +raw = src.slice(pos, end);
+            let +be = Lex.bad_escape_loop(raw.len(), raw, 1);
+            if be != "" {
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_str()}:${col.to_str()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
+            } else {
+                let +nc = col.wrap_add(end.sat_sub(pos));
+                ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: 3.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+            }
+        }
+    }
+}
+
+fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +b3 = if pos.wrap_add(2) < src.len() { src.byte_at(pos.wrap_add(2)) } else { 0 };
+    if b == 102 && b2 == 114 && (b3 == 34 || b3 == 35) {
+        Lex.step_raw_str(src, pos, line, col, true)
+    } else if b == 114 && (b2 == 34 || (b2 == 35 && b3 == 34)) {
+        Lex.step_raw_str(src, pos, line, col, false)
+    } else if b == 102 && b2 == 34 {
+        Lex.step_str_lit(src, pos, line, col, true)
+    } else if b == 34 {
+        Lex.step_str_lit(src, pos, line, col, false)
+    } else if Lex.is_ident_start(b) {
+        let +end = Core.Ast.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos);
+        let +nc = col.wrap_add(end.sat_sub(pos));
+        ExprRes { pos: end, stmts: "", expr: src.slice(pos, end), ty: "", counter: 1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+    } else if Lex.is_digit(b) {
+        let +end = Lex.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos);
+        let +is_flt = end < src.len() && src.byte_at(end) == 46 && end.wrap_add(1) < src.len() && Lex.is_digit(src.byte_at(end.wrap_add(1)));
+        let +fend = if is_flt { Lex.digits_end(src.len().sat_sub(end).wrap_add(1), src, end.wrap_add(1)) } else { end };
+        let +kd = if is_flt { 34 } else { 2 };
+        let +nc = col.wrap_add(fend.sat_sub(pos));
+        ExprRes { pos: fend, stmts: "", expr: src.slice(pos, fend), ty: "", counter: kd.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+    } else {
+        let +k2 = Lex.two_char_kind(b, b2);
+        if k2 > 0 {
+            let +nc = col.wrap_add(2);
+            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: src.slice(pos, pos.wrap_add(2)), ty: "", counter: k2.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+        } else {
+            let +k1 = Lex.one_char_kind(b);
+            if k1 > 0 && k1 != 99 {
+                let +nc = col.wrap_add(1);
+                ExprRes { pos: pos.wrap_add(1), stmts: "", expr: src.slice(pos, pos.wrap_add(1)), ty: "", counter: k1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+            } else {
+                let +cmsg = if b == 38 {
+                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
+                } else if b == 39 {
+                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"
+                } else {
+                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: unexpected character"
+                };
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: cmsg }
+            }
+        }
     }
 }
 

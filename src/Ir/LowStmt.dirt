@@ -1,0 +1,400 @@
+fn Ir.LowStmt.collect_closure_params(rem: U64, +ts: TokStream, pos: U64, acc: StrBuf) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 27 || ts.kinds.get_u64(pos) == 0 {
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: acc.finish(), ty: "", counter: 0, err: "" }
+    } else {
+        let +p = ts.texts.get_str(pos);
+        let +a1 = if acc.len() > 0 { acc.push(",").push(p) } else { acc.push(p) };
+        let +next = if ts.kinds.get_u64(pos.wrap_add(1)) == 10 { pos.wrap_add(2) } else { pos.wrap_add(1) };
+        Ir.LowStmt.collect_closure_params(rem.sat_sub(1), ts, next, a1)
+    }
+}
+
+fn Ir.LowStmt.let_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        if kw == "return" {
+            let +rr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+            if rr.err != "" {
+                rr
+            } else {
+                let +p_next = if ts.kinds.get_u64(rr.pos) == 13 { rr.pos.wrap_add(1) } else { rr.pos };
+                let +unw = vtypes.get_str("$prov_unwind");
+                let (ar1, nid) = Ir.Arena.push(rr.arena, 13, rr.ty, "", "", unw, rr.node, 0, 0, 0);
+                Ir.Arena.low_ok(ar1, rr.decls, nid, p_next, rr.ty, rr.counter)
+            }
+        } else if kw == "let" {
+            if (ts.texts.get_str(pos.wrap_add(1)) == "Option" || ts.texts.get_str(pos.wrap_add(1)) == "Result") && ts.kinds.get_u64(pos.wrap_add(2)) == 12 {
+                Ir.LowStmt.let_else(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
+            } else if ts.kinds.get_u64(pos.wrap_add(1)) == 4 {
+                Ir.LowStmt.let_tup(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
+            } else {
+                Ir.LowStmt.let_bind(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
+            }
+        } else {
+            let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes, ar, ds, counter, 0, "", 1);
+            if er.err != "" || ts.kinds.get_u64(er.pos) != 13 || vtypes.get_str("$in_law") == "1" {
+                er
+            } else if ts.kinds.get_u64(er.pos.wrap_add(1)) == 7 || ts.kinds.get_u64(er.pos.wrap_add(1)) == 0 {
+                Ir.Arena.low_ok(er.arena, er.decls, er.node, er.pos.wrap_add(1), er.ty, er.counter)
+            } else {
+                let +br = Ir.LowStmt.let_expr(fuel.sat_sub(1), ts, er.pos.wrap_add(1), syms, vtypes, er.arena, er.decls, er.counter);
+                if br.err != "" {
+                    br
+                } else {
+                    let (ar1, nid) = Ir.Arena.push(br.arena, 10, br.ty, "_", "_", er.ty, er.node, br.node, 0, 0);
+                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.let_tup(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +n0 = ts.texts.get_str(pos.wrap_add(2));
+        let +n1 = ts.texts.get_str(pos.wrap_add(4));
+        let +has2 = ts.kinds.get_u64(pos.wrap_add(5)) == 10;
+        let +n2 = if has2 { ts.texts.get_str(pos.wrap_add(6)) } else { "" };
+        let +has3 = has2 && ts.kinds.get_u64(pos.wrap_add(7)) == 10;
+        let +n3 = if has3 { ts.texts.get_str(pos.wrap_add(8)) } else { "" };
+        let +arity = if has3 { 4 } else if has2 { 3 } else { 2 };
+        let +p_rhs = if has3 { pos.wrap_add(11) } else if has2 { pos.wrap_add(9) } else { pos.wrap_add(7) };
+        let +vr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_rhs, syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+        if vr.err != "" {
+            vr
+        } else {
+            let +t0 = Check.Types.tup_elem_at(vr.ty, 0);
+            let +t1 = Check.Types.tup_elem_at(vr.ty, 1);
+            let +p_body = if ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
+            let +nvt0 = vtypes.insert(n0, t0).insert("$reuse:".concat(n0), "1").insert(n1, t1).insert("$reuse:".concat(n1), "1");
+            let +nvt1 = if has2 { nvt0.insert(n2, Check.Types.tup_elem_at(vr.ty, 2)).insert("$reuse:".concat(n2), "1") } else { nvt0 };
+            let +nvt = if has3 { nvt1.insert(n3, Check.Types.tup_elem_at(vr.ty, 3)).insert("$reuse:".concat(n3), "1") } else { nvt1 };
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, vr.counter, 0, "", 1);
+            if br.err != "" {
+                br
+            } else {
+                let +extra = f"${n2},${n3}";
+                let (ar1, nid) = Ir.Arena.push(br.arena, 11, br.ty, n0, n1, extra, vr.node, br.node, arity, 0);
+                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.let_bind(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && (ts.texts.get_str(pos.wrap_add(2)) == "secret" || ts.texts.get_str(pos.wrap_add(2)) == "public");
+        let +is_pub0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "public";
+        let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
+        let +is_reuse = ts.kinds.get_u64(p_r) == 24;
+        let +p_s1 = if is_reuse { p_r.wrap_add(1) } else { p_r };
+        let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && (ts.texts.get_str(p_s1.wrap_add(1)) == "secret" || ts.texts.get_str(p_s1.wrap_add(1)) == "public");
+        let +is_pub1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "public";
+        let +p_name = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
+        let +is_pub = is_pub0 || is_pub1;
+        let +is_sec = (is_s0 || is_s1) && is_pub == false;
+        let +vname = ts.texts.get_str(p_name);
+        if vname == "mut" {
+            Ir.Arena.low_err(ar, ds, p_name, counter, Cli.Main.fmt_diag("SyntaxError", ts, p_name, "'let mut' is not valid Dirt syntax", "use 'let +x = ...' (Perceus value semantics; no &mut or lifetimes)"))
+        } else if ts.kinds.get_u64(p_name.wrap_add(2)) == 27 {
+            let +cp = Ir.LowStmt.collect_closure_params(32, ts, p_name.wrap_add(3), StrBuf::new());
+            let +p_cbody = cp.pos;
+            let +p_end = Core.Scan.find_semi_balanced(ts.kinds.len().wrap_add(1), ts, p_cbody, 0);
+            let +p_body = if ts.kinds.get_u64(p_end) == 13 { p_end.wrap_add(1) } else { p_end };
+            let +nvt = vtypes
+                .insert(vname, "Closure")
+                .insert("$closure_params:".concat(vname), cp.expr)
+                .insert("$closure_pos:".concat(vname), p_cbody.to_str())
+                .insert("$reuse:".concat(vname), "1");
+            Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, ar, ds, counter, 0, "", 1)
+        } else {
+            let +rhs_tok = ts.texts.get_str(p_name.wrap_add(2));
+            let +rhs_sec = is_sec || vtypes.contains("$secret:".concat(rhs_tok));
+            let +rhs_pub = is_pub && rhs_sec == false;
+            let +vr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_name.wrap_add(2), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+            if vr.err != "" {
+                vr
+            } else {
+                Ir.LowStmt.let_bind_body(fuel.sat_sub(1), ts, p_name, vname, is_reuse, rhs_sec, rhs_pub, syms, vtypes, vr)
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.let_else(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +et = ts.texts.get_str(pos.wrap_add(1));
+        let +vn = ts.texts.get_str(pos.wrap_add(3));
+        let +is_opt = et == "Option" && vn == "Some";
+        let +is_res = et == "Result" && vn == "Ok";
+        if is_opt == false && is_res == false {
+            Ir.Arena.low_err(ar, ds, pos, counter, Cli.Main.fmt_diag("SyntaxError", ts, pos, f"unsupported let-else pattern '${et}::${vn}'", "use Option::Some(x) or Result::Ok(x)"))
+        } else {
+            let +p_in = pos.wrap_add(5);
+            let +is_reuse = ts.kinds.get_u64(p_in) == 24;
+            let +p_b = if is_reuse { p_in.wrap_add(1) } else { p_in };
+            let +bname = ts.texts.get_str(p_b);
+            let +vr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_b.wrap_add(3), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+            if vr.err != "" {
+                vr
+            } else if ts.texts.get_str(vr.pos) != "else" || ts.kinds.get_u64(vr.pos.wrap_add(1)) != 6 {
+                Ir.Arena.low_err(vr.arena, vr.decls, vr.pos, vr.counter, Cli.Main.fmt_diag("SyntaxError", ts, vr.pos, "expected 'else { ... }' in let-else binding", ""))
+            } else if is_opt && vr.ty.starts_with("Option<") == false {
+                Ir.Arena.low_err(vr.arena, vr.decls, pos, vr.counter, Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"let Option::Some requires Option<T>, got '${vr.ty}'", ""))
+            } else if is_res && vr.ty.starts_with("Result<") == false {
+                Ir.Arena.low_err(vr.arena, vr.decls, pos, vr.counter, Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"let Result::Ok requires Result<T, E>, got '${vr.ty}'", ""))
+            } else {
+                let +p_eb = vr.pos.wrap_add(2);
+                let +has_ret = ts.texts.get_str(p_eb) == "return";
+                let +er = if has_ret {
+                    Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_eb.wrap_add(1), syms, vtypes.insert("$tail", "0"), vr.arena, vr.decls, vr.counter, 0, "", 1)
+                } else {
+                    Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_eb, syms, vtypes.insert("$tail", "0"), vr.arena, vr.decls, vr.counter, 0, "", 1)
+                };
+                let +cur_ret = vtypes.get_str("$cur_ret");
+                let +is_ret_node = er.node > 0 && er.arena.op.get_u64(er.node) == 13;
+                if er.err != "" {
+                    er
+                } else if cur_ret != "" && is_ret_node == false && Check.Types.types_compat(er.ty, cur_ret) == false {
+                    Ir.Arena.low_err(er.arena, er.decls, p_eb, er.counter, Cli.Main.fmt_diag("TypeMismatch", ts, p_eb, f"let-else fallback returns '${er.ty}', expected '${cur_ret}'", ""))
+                } else {
+                    Ir.LowStmt.let_else_body(fuel.sat_sub(1), ts, bname, is_reuse, is_opt, is_ret_node, vr.node, vr.ty, syms, vtypes, er)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.while_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if vtypes.contains("$eff:Diverge") == false {
+        Ir.Arena.low_err(ar, ds, pos, counter, Cli.Main.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }' (forbidden in pure fns and laws)"))
+    } else {
+        let +cr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+        if cr.err != "" {
+            cr
+        } else if cr.ty != "Bool" {
+            Ir.Arena.low_err(cr.arena, cr.decls, cr.pos, cr.counter, Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"while condition must be Bool, got '${cr.ty}'", ""))
+        } else {
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), cr.arena, cr.decls, cr.counter, 0, "", 1);
+            if br.err != "" {
+                br
+            } else {
+                let (ar1, nid) = Ir.Arena.push(br.arena, 18, "Unit", "", "", "", cr.node, br.node, 0, 0);
+                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), "Unit", br.counter)
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.for_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +has_acc = ts.kinds.get_u64(pos.wrap_add(2)) == 17;
+        let +acc_name = if has_acc { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +init_r = if has_acc {
+            Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(3), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1)
+        } else {
+            Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "Unit", counter)
+        };
+        if init_r.err != "" {
+            init_r
+        } else {
+            let +p_iter = if has_acc && ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
+            let +ivar = ts.texts.get_str(p_iter);
+            let +sr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_iter.wrap_add(2), syms, vtypes.insert("$tail", "0"), init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
+            if sr.err != "" {
+                sr
+            } else if ts.kinds.get_u64(sr.pos) == 33 {
+                let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.arena, sr.decls, sr.counter, 0, "", 1);
+                if er.err != "" {
+                    er
+                } else {
+                    let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
+                    let +fvt0 = vtypes.insert(ivar, "U64").insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
+                    let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
+                    let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.arena, er.decls, er.counter, 0, "", 1);
+                    if br.err != "" {
+                        br
+                    } else {
+                        let (ar1, nid) = Ir.Arena.push(br.arena, 19, acc_ty, acc_name, ivar, acc_ty, init_r.node, sr.node, er.node, br.node);
+                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), acc_ty, br.counter)
+                    }
+                }
+            } else {
+                let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
+                let +ety = if sr.ty.starts_with("Array<") { Check.Types.arr_inner(sr.ty) } else { "U64" };
+                let +fvt0 = vtypes.insert(ivar, ety).insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
+                let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
+                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.arena, sr.decls, sr.counter, 0, "", 1);
+                if br.err != "" {
+                    br
+                } else {
+                    let (ar1, nid) = Ir.Arena.push(br.arena, 20, acc_ty, acc_name, ivar, f"${acc_ty}|${ety}", init_r.node, sr.node, br.node, 0);
+                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), acc_ty, br.counter)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.let_bind_body(
+    fuel: U64,
+    +ts: TokStream,
+    p_name: U64,
+    +vname: String,
+    is_reuse: Bool,
+    rhs_sec: Bool,
+    rhs_pub: Bool,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    vr: IrLowRes,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, "FuelExhausted")
+    } else {
+        let +vty = Check.Types.resolve_concrete_ty(vr.ty);
+        let +p_body = if ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
+        if vname.starts_with("_") && vty.starts_with("Result<") {
+            Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, Cli.Main.fmt_diag("DroppedResult", ts, p_name, f"cannot discard Result '${vty}' with '_' binding", "handle with match or propagate with '?'"))
+        } else {
+            let +uses = if is_reuse || Lex.is_copy_type(vty) || vtypes.get_str("$in_law") == "1" {
+                0
+            } else {
+                let +end_blk = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_body, 1);
+                Core.Util.count_var_uses(end_blk.sat_sub(p_body).wrap_add(1), ts, p_body, end_blk, vname, 0, 0)
+            };
+            if uses > 1 {
+                Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, Cli.Main.fmt_diag("AffineMoveError", ts, p_name, f"non-copy binding '${vname}' used more than once", f"mark binding reusable with 'let +${vname}'"))
+            } else {
+                let +is_shadow = vtypes.contains(vname);
+                let +cname = if is_shadow { "_sh".concat(vr.counter.to_str()) } else { vname };
+                let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
+                let +is_rc = Ir.Arena.is_rc_ty(vty);
+                let +is_fresh = Ir.Arena.is_fresh_node(vr.arena, vr.node);
+                let +nvt0 = vtypes.insert(vname, vty);
+                let +nvt0b = if vname == vtypes.get_str("$p0") { nvt0.insert("$p0", "").insert("$nonzero:".concat(vname), "") } else { nvt0 };
+                let +nvt_s = if rhs_sec { nvt0b.insert("$secret:".concat(vname), "1") } else if rhs_pub { nvt0b.insert("$public:".concat(vname), "1") } else { nvt0b };
+                let +nvt1 = if is_shadow { nvt_s.insert("$cvar:".concat(vname), cname) } else { nvt_s };
+                let +nvt = if is_reuse || Lex.is_copy_type(vty) { nvt1.insert("$reuse:".concat(vname), "1") } else { nvt1 };
+                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, c_next, 0, "", 1);
+                if br.err != "" {
+                    br
+                } else {
+                    let +f0 = if is_reuse { 1 } else { 0 };
+                    let +f1 = if is_rc { f0.bit_or(2) } else { f0 };
+                    let +f2 = if is_fresh { f1.bit_or(4) } else { f1 };
+                    let (ar1, nid) = Ir.Arena.push(br.arena, 10, br.ty, vname, cname, vty, vr.node, br.node, 0, f2);
+                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.LowStmt.let_else_body(
+    fuel: U64,
+    +ts: TokStream,
+    +bname: String,
+    is_reuse: Bool,
+    is_opt: Bool,
+    is_ret_node: Bool,
+    vr_node: U64,
+    +vr_ty: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    er: IrLowRes,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(er.arena, er.decls, er.pos, er.counter, "FuelExhausted")
+    } else {
+        let +p_ec = if ts.kinds.get_u64(er.pos) == 13 { er.pos.wrap_add(1) } else { er.pos };
+        if ts.kinds.get_u64(p_ec) != 7 {
+            Ir.Arena.low_err(er.arena, er.decls, p_ec, er.counter, Cli.Main.fmt_diag("SyntaxError", ts, p_ec, "expected '}' at end of let-else block", ""))
+        } else {
+            let +p_after = p_ec.wrap_add(1);
+            let +p_body = if ts.kinds.get_u64(p_after) == 13 { p_after.wrap_add(1) } else { p_after };
+            let +ity = if is_opt { Core.Ast.opt_inner(vr_ty) } else { Core.Util.res_ok_ty(vr_ty) };
+            let +is_shadow = vtypes.contains(bname);
+            let +cname = if is_shadow { "_sh".concat(er.counter.to_str()) } else { bname };
+            let +c_next = if is_shadow { er.counter.wrap_add(1) } else { er.counter };
+            let +nvt0 = vtypes.insert(bname, ity);
+            let +nvt1 = if is_shadow { nvt0.insert("$cvar:".concat(bname), cname) } else { nvt0 };
+            let +nvt = if is_reuse || Lex.is_copy_type(ity) { nvt1.insert("$reuse:".concat(bname), "1") } else { nvt1 };
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, er.arena, er.decls, c_next, 0, "", 1);
+            if br.err != "" {
+                br
+            } else {
+                let +fl = (if is_opt { 1 } else { 0 }).bit_or(if is_ret_node { 2 } else { 0 });
+                let +unw = vtypes.get_str("$prov_unwind");
+                let (ar1, nid) = Ir.Arena.push(br.arena, 12, br.ty, bname, cname, unw, vr_node, er.node, br.node, fl);
+                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+            }
+        }
+    }
+}
+

@@ -42,28 +42,22 @@ fn Core.Runner.run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { F
                 f"fn _falsify_pred(${pname}: U64) -> Bool { ${body_s} }\nfn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u64(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else { _run_f(256, t) } }\n"
             };
             let +full_src = f"${base_src}\n${harness}";
-            let +cr = Emit.Build.compile_dirt_source(full_src);
-            if cr.err != "" {
-                let _e = Io.println(f"error: FalsifierCompileError (${cr.err})");
-                5
-            } else {
-                let +fbin = "/tmp/dirt_falsify_".concat(Core.Hash.content_hash(full_src));
-                if Fs.write_file(fbin.concat(".c"), cr.c_code) && Process.compile_c_fast(fbin.concat(".c"), fbin) == 0 {
-                    let +res = Process.run_bin_out(fbin, "", "", "", "", "");
-                    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-                    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-                    if body.starts_with("FAIL:") {
-                        let +ce = body.slice(5, body.len().sat_sub(1));
-                        let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${ce})");
-                        6
-                    } else {
-                        let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)");
-                        0
-                    }
+            let +fbin = "/tmp/dirt_falsify_".concat(Core.Hash.content_hash(full_src));
+            if Emit.Build.compile_direct_bin(full_src, fbin) == 0 {
+                let +res = Process.run_bin_out(fbin, "", "", "", "", "");
+                let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+                let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+                if body.starts_with("FAIL:") {
+                    let +ce = body.slice(5, body.len().sat_sub(1));
+                    let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${ce})");
+                    6
                 } else {
-                    let _e = Io.println("error: CompileError");
-                    4
+                    let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)");
+                    0
                 }
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
             }
         }
     }
@@ -104,12 +98,8 @@ fn Core.Runner.run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqli
     let +calls_expr = parts.get_str(1);
     let +calls = parts.get_str(2).split("\n");
     let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
-    let +cr = Emit.Build.compile_dirt_source(cprog);
     let +bin = f"/tmp/dirt_dt_${Core.Hash.content_hash(cprog)}";
-    if cr.err != "" {
-        let _e = Io.println(f"error: DiffTestGenFailed (${cr.err})\n${cprog}");
-        5
-    } else if Fs.write_file(f"${bin}.c", cr.c_code) == false || Process.run_bin_out("clang", "-w", f"${bin}.c", "-lpthread", "-o", bin).starts_with("0\n") == false {
+    if Emit.Build.compile_direct_bin(cprog, bin) != 0 {
         let _e = Io.println("error: DiffTestCompileFailed");
         4
     } else {
@@ -202,13 +192,7 @@ fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, 
     let +ready = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
         true
     } else {
-        let +cr = Emit.Build.compile_dirt_source(slice);
-        if cr.err != "" {
-            false
-        } else {
-            let +c_path = out_bin.concat(".c");
-            Fs.write_file(c_path, cr.c_code) && Process.compile_c_fast(c_path, out_bin) == 0
-        }
+        Emit.Build.compile_direct_bin(slice, out_bin) == 0
     };
     if ready == false {
         999
@@ -220,49 +204,6 @@ fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, 
         let _p = if body != "" { Io.println(body) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
         code
-    }
-}
-
-fn Core.Runner.eval_compile_fast(+c_code: String, +out_path: String) -> U64 needs { Fs, Process } {
-    if c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
-        if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
-    } else {
-        let +secs = c_code.split("\n#define DIRT_SEC_");
-        if secs.len() < 5 {
-            if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
-        } else {
-            let +rt_part = secs.get_str(0);
-            let +tail = f"#define DIRT_SEC_${secs.get_str(1)}\n#define DIRT_SEC_${secs.get_str(2)}\n#define DIRT_SEC_${secs.get_str(3)}\n#define DIRT_SEC_${secs.get_str(4)}\n";
-            let +cache_dir = "/var/tmp/dirt_obj_cache";
-            let +rth = Core.Hash.content_hash(f"eval-rt-v1\n${rt_part}");
-            let +pch_path = f"${cache_dir}/eval_rt_${rth}.pch";
-            let +obj_path = f"${cache_dir}/eval_rt_${rth}.o";
-            let +rt_ready = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") && Process.run_bin_out("test", "-f", obj_path, "", "", "").starts_with("0\n") {
-                true
-            } else {
-                let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
-                let +hdr_path = f"${cache_dir}/eval_rt_${rth}.h";
-                let +rtc_path = f"${cache_dir}/eval_rt_${rth}.c";
-                let +rt_ls = rt_part.split("\n");
-                let +rt_res = Emit.Build.c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
-                let (h1, c1) = rt_res;
-                let _w1 = Fs.write_file(hdr_path, h1);
-                let _w2 = Fs.write_file(rtc_path, c1);
-                let +bcmd = f"clang -O0 -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}' && clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -c '${rtc_path}' -o '${obj_path}.tmp.$$' && mv -f '${obj_path}.tmp.$$' '${obj_path}'";
-                Process.run_bin_out("sh", "-c", bcmd, "", "", "").starts_with("0\n")
-            };
-            if rt_ready == false {
-                if Fs.write_file(out_path.concat(".c"), c_code) && Process.compile_c_fast(out_path.concat(".c"), out_path) == 0 { 0 } else { 1 }
-            } else {
-                let +ec = out_path.concat(".c");
-                if Fs.write_file(ec, tail) == false {
-                    1
-                } else {
-                    let +ccmd = f"(clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -fuse-ld=lld -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$' 2>/dev/null || clang -O0 -Wno-parentheses-equality -include-pch '${pch_path}' -Wl,--build-id=none '${ec}' '${obj_path}' -lpthread -o '${out_path}.tmp.$$') && mv -f '${out_path}.tmp.$$' '${out_path}'";
-                    if Process.run_bin_out("sh", "-c", ccmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
-                }
-            }
-        }
     }
 }
 

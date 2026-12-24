@@ -70,7 +70,8 @@ fn Parse.Collect.decl_enum(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables,
         let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
         let +b_start = ar.pos.wrap_add(1);
         let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
-        let +nsf = syms.struct_fields.insert("$genum_pos:".concat(ename), b_start.to_str()).insert("$genum_tparams:".concat(ename), tparams);
+        let +er = Parse.Decls.collect_enum_variants(rem, ts, b_start, ename, 0, "", "", "", false, syms.struct_fields);
+        let +nsf = er.struct_fields.insert("$genum_pos:".concat(ename), b_start.to_str()).insert("$genum_tparams:".concat(ename), tparams);
         let +nsyms = SymTables {
             eff_ret: syms.eff_ret,
             eff_methods: syms.eff_methods,
@@ -274,7 +275,8 @@ fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTable
         let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
         let +b_start = ar.pos.wrap_add(1);
         let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
-        let +nsf = syms.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_str()).insert("$gstruct_tparams:".concat(sname), tparams);
+        let +sr = Parse.Decls.collect_struct_fields(rem, ts, b_start, sname, "", syms.struct_fields);
+        let +nsf = sr.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_str()).insert("$gstruct_tparams:".concat(sname), tparams);
         let +nsyms = SymTables {
             eff_ret: syms.eff_ret,
             eff_methods: syms.eff_methods,
@@ -508,7 +510,7 @@ fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, p
         fn_ret: syms.fn_ret.insert(fname, tr.bty),
         fn_needs: syms.fn_needs.insert(fname, nr.expr),
         fn_export: syms.fn_export.insert(fname, pending_exp),
-        struct_fields: syms.struct_fields.insert("$fn_ptys:".concat(fname), pr.vtypes.get_str("$ptys")).insert("$fn_bpos:".concat(fname), b_start.to_str()).insert("$host_tests", next_ht).insert("$pending_budget", ""),
+        struct_fields: syms.struct_fields.insert("$fn_ptys:".concat(fname), pr.vtypes.get_str("$ptys")).insert("$fn_bpos:".concat(fname), b_start.to_str()).insert("$host_tests", next_ht).insert("$pending_budget", "").insert("$decl_next", next_pos.to_str()),
         enum_set: syms.enum_set,
         c_types: syms.c_types,
         c_effs: syms.c_effs,
@@ -519,7 +521,7 @@ fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, p
         main_ret: mret,
         err: "",
     };
-    Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    nsyms
     }
     }
 }
@@ -542,7 +544,7 @@ fn Parse.Collect.decl_generic_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymT
         fn_ret: syms.fn_ret,
         fn_needs: syms.fn_needs,
         fn_export: syms.fn_export,
-        struct_fields: nsf,
+        struct_fields: nsf.insert("$decl_next", next_pos.to_str()),
         enum_set: syms.enum_set,
         c_types: syms.c_types,
         c_effs: syms.c_effs,
@@ -553,6 +555,35 @@ fn Parse.Collect.decl_generic_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymT
         main_ret: syms.main_ret,
         err: "",
     };
-    Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    nsyms
+}
+
+fn Parse.Collect.collect_gen_struct(
+    +ts: TokStream,
+    pos: U64,
+    +txt: String,
+    +seen: Map<String, U64>,
+    +pre: String,
+    +post: String,
+    +sf: Map<String, String>,
+) -> (GenTypesRes, Map<String, U64>) {
+    let +prev_txt = if pos > 0 { ts.texts.get_str(pos.sat_sub(1)) } else { "" };
+    if prev_txt == "struct" {
+        (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
+    } else {
+        let +tr = Parse.Syntax.parse_type_ref(ts, pos);
+        if seen.contains(tr.cty) {
+            (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
+        } else {
+            let +nseen = seen.insert(tr.cty, 1);
+            let +bpos = Core.Str.str_to_u64(sf.get_str("$gstruct_pos:".concat(txt)));
+            let +pcsv = sf.get_str("$gstruct_tparams:".concat(txt));
+            let +acsv = tr.bty.slice(txt.len().wrap_add(1), tr.bty.len().sat_sub(1));
+            let +tmap = Check.Types.build_tparam_map(pcsv.len().wrap_add(2), pcsv, 0, acsv, 0, Core.Str.empty_str_map());
+            let +sr = Parse.Decls.collect_gstruct_fields(ts.kinds.len().wrap_add(1), ts, bpos, tr.bty, tmap, "", sf);
+            let +td = f"typedef struct {\n${sr.c_types}} ${tr.cty};\n";
+            (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sr.struct_fields, err: "" }, nseen)
+        }
+    }
 }
 

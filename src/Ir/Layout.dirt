@@ -1,0 +1,242 @@
+fn Ir.Layout.field_idx_loop(rem: U64, +parts: Array<String>, idx: U64, +fname: String) -> U64 {
+    if rem == 0 || idx >= parts.len() {
+        0
+    } else {
+        let +it = parts.get_str(idx);
+        let +col = Core.Str.find_sub_loop(it.len().wrap_add(1), it, ":", 0);
+        let +nm = if col < it.len() { it.slice(0, col) } else { it };
+        if nm == fname {
+            idx
+        } else {
+            Ir.Layout.field_idx_loop(rem.sat_sub(1), parts, idx.wrap_add(1), fname)
+        }
+    }
+}
+
+fn Ir.Layout.field_idx(+syms: SymTables, +sname: String, +fname: String) -> U64 {
+    let +fl0 = syms.struct_fields.get_str("$fields:".concat(sname));
+    let +fl = if fl0 != "" { fl0 } else { syms.struct_fields.get_str("$fields:".concat(Ir.Layout.base_type(sname))) };
+    if fl == "" {
+        0
+    } else {
+        let +parts = fl.split(",");
+        Ir.Layout.field_idx_loop(parts.len().wrap_add(1), parts, 0, fname)
+    }
+}
+
+fn Ir.Layout.field_count(+syms: SymTables, +sname: String) -> U64 {
+    let +fl0 = syms.struct_fields.get_str("$fields:".concat(sname));
+    let +fl = if fl0 != "" { fl0 } else { syms.struct_fields.get_str("$fields:".concat(Ir.Layout.base_type(sname))) };
+    if fl == "" {
+        0
+    } else {
+        fl.split(",").len()
+    }
+}
+
+fn Ir.Layout.enum_has_pay_loop(rem: U64, +syms: SymTables, +ename: String, +vs: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= vs.len() {
+        false
+    } else {
+        let +vn = vs.get_str(idx);
+        if syms.struct_fields.contains(f"$fields:${ename}::${vn}") {
+            true
+        } else {
+            Ir.Layout.enum_has_pay_loop(rem.sat_sub(1), syms, ename, vs, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Ir.Layout.enum_has_payload(+syms: SymTables, +ename: String) -> Bool {
+    let +bname = Ir.Layout.base_type(ename);
+    let +ev0 = syms.struct_fields.get_str("$enum_variants:".concat(ename));
+    let +ev = if ev0 != "" { ev0 } else { syms.struct_fields.get_str("$enum_variants:".concat(bname)) };
+    let +use_nm = if ev0 != "" { ename } else { bname };
+    if ev == "" {
+        false
+    } else {
+        let +vs = ev.split(",");
+        Ir.Layout.enum_has_pay_loop(vs.len().wrap_add(1), syms, use_nm, vs, 0)
+    }
+}
+
+fn Ir.Layout.eff_add_list(rem: U64, +ename: String, +ms: Array<String>, idx: U64, ctx: DirectCtx, next_slot: U64) -> (DirectCtx, U64) {
+    if rem == 0 || idx >= ms.len() {
+        (ctx, next_slot)
+    } else {
+        let +m = ms.get_str(idx).trim();
+        let +k = f"$eff:${ename}.${m}";
+        if m == "" || ctx.fn_idx.contains(k) {
+            Ir.Layout.eff_add_list(rem.sat_sub(1), ename, ms, idx.wrap_add(1), ctx, next_slot)
+        } else {
+            let +addr = 67109120.wrap_add(next_slot.wrap_mul(8));
+            let +nc = DirectCtx {
+                buf: ctx.buf,
+                rodata: ctx.rodata,
+                str_off: ctx.str_off,
+                fn_idx: ctx.fn_idx.insert(k, addr),
+                fn_off: ctx.fn_off,
+                locals: ctx.locals,
+                providers: ctx.providers,
+                fix_pos: ctx.fix_pos,
+                fix_sym: ctx.fix_sym,
+                fix_kind: ctx.fix_kind,
+                n_locals: ctx.n_locals,
+                tco_off: ctx.tco_off,
+                err: ctx.err,
+            };
+            Ir.Layout.eff_add_list(rem.sat_sub(1), ename, ms, idx.wrap_add(1), nc, next_slot.wrap_add(1))
+        }
+    }
+}
+
+fn Ir.Layout.index_effs_loop(rem: U64, +ar: IrArena, idx: U64, ctx: DirectCtx, next_slot: U64) -> (DirectCtx, U64) {
+    if rem == 0 || idx >= ar.op.len() {
+        (ctx, next_slot)
+    } else {
+        let +op = ar.op.get_u64(idx);
+        if op == 31 {
+            let +en = ar.s1.get_str(idx);
+            let +mn = ar.s2.get_str(idx);
+            let +ms = Core.Str.empty_strs().push(mn);
+            let (c1, ns1) = Ir.Layout.eff_add_list(2, en, ms, 0, ctx, next_slot);
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1)
+        } else if op == 32 {
+            let +en = ar.s1.get_str(idx);
+            let +ml = ar.s3.get_str(idx);
+            let +ms = ml.split(",");
+            let (c1, ns1) = Ir.Layout.eff_add_list(ms.len().wrap_add(1), en, ms, 0, ctx, next_slot);
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1)
+        } else {
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), ctx, next_slot)
+        }
+    }
+}
+
+fn Ir.Layout.index_effs(+ar: IrArena, ctx: DirectCtx) -> DirectCtx {
+    let (c1, _ns) = Ir.Layout.index_effs_loop(ar.op.len().wrap_add(1), ar, 1, ctx, 0);
+    c1
+}
+
+fn Ir.Layout.index_refs(rem: U64, +ds: IrDecls, idx: U64, ctx: DirectCtx) -> DirectCtx {
+    if rem == 0 || idx >= ds.kinds.len() {
+        ctx
+    } else if ds.kinds.get_str(idx) == "ref" {
+        let +rn = "ref_new__".concat(ds.names.get_str(idx));
+        let +nc = DirectCtx {
+            buf: ctx.buf,
+            rodata: ctx.rodata,
+            str_off: ctx.str_off,
+            fn_idx: ctx.fn_idx.insert(rn, 999999),
+            fn_off: ctx.fn_off,
+            locals: ctx.locals,
+            providers: ctx.providers,
+            fix_pos: ctx.fix_pos,
+            fix_sym: ctx.fix_sym,
+            fix_kind: ctx.fix_kind,
+            n_locals: ctx.n_locals,
+            tco_off: ctx.tco_off,
+            err: ctx.err,
+        };
+        Ir.Layout.index_refs(rem.sat_sub(1), ds, idx.wrap_add(1), nc)
+    } else {
+        Ir.Layout.index_refs(rem.sat_sub(1), ds, idx.wrap_add(1), ctx)
+    }
+}
+
+fn Ir.Layout.f64_scan_digits(rem: U64, +s: String, idx: U64, sig: U64, digits: U64, in_frac: Bool, exp10: U64) -> (U64, U64) {
+    if rem == 0 || idx >= s.len() {
+        (sig, exp10)
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 46 {
+            Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig, digits, true, exp10)
+        } else if b >= 48 && b <= 57 {
+            let +d = b.sat_sub(48);
+            if sig == 0 && d == 0 {
+                let +ne = if in_frac { exp10.wrap_sub(1) } else { exp10 };
+                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), 0, digits, in_frac, ne)
+            } else if digits < 18 {
+                let +ne = if in_frac { exp10.wrap_sub(1) } else { exp10 };
+                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig.wrap_mul(10).wrap_add(d), digits.wrap_add(1), in_frac, ne)
+            } else {
+                let +ne = if in_frac { exp10 } else { exp10.wrap_add(1) };
+                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig, digits, in_frac, ne)
+            }
+        } else {
+            (sig, exp10)
+        }
+    }
+}
+
+fn Ir.Layout.f64_scale_up(rem: U64, sig: U64, exp10: U64, exp2: U64) -> (U64, U64) {
+    if rem == 0 || exp10 == 0 {
+        (sig, exp2)
+    } else if sig >= 1152921504606846976 {
+        Ir.Layout.f64_scale_up(rem.sat_sub(1), sig.wrap_add(1).shr(1), exp10, exp2.wrap_add(1))
+    } else {
+        Ir.Layout.f64_scale_up(rem.sat_sub(1), sig.wrap_mul(10), exp10.sat_sub(1), exp2)
+    }
+}
+
+fn Ir.Layout.f64_scale_down(rem: U64, sig: U64, neg_e10: U64, exp2: U64) -> (U64, U64) {
+    if rem == 0 || neg_e10 == 0 {
+        (sig, exp2)
+    } else if sig < 576460752303423488 {
+        Ir.Layout.f64_scale_down(rem.sat_sub(1), sig.shl(1), neg_e10, exp2.wrap_sub(1))
+    } else {
+        Ir.Layout.f64_scale_down(rem.sat_sub(1), sig.wrap_add(5).wrap_div(10), neg_e10.sat_sub(1), exp2)
+    }
+}
+
+fn Ir.Layout.f64_norm(rem: U64, sig: U64, exp2: U64) -> (U64, U64) {
+    if rem == 0 {
+        (sig, exp2)
+    } else if sig >= 9007199254740992 {
+        let +ns = sig.wrap_add(sig.bit_and(1)).shr(1);
+        Ir.Layout.f64_norm(rem.sat_sub(1), ns, exp2.wrap_add(1))
+    } else if sig < 4503599627370496 {
+        Ir.Layout.f64_norm(rem.sat_sub(1), sig.shl(1), exp2.wrap_sub(1))
+    } else {
+        (sig, exp2)
+    }
+}
+
+fn Ir.Layout.parse_f64_bits(+s: String, is_neg: Bool) -> U64 {
+    let +sign = if is_neg { 9223372036854775808 } else { 0 };
+    let (sig0, e10) = Ir.Layout.f64_scan_digits(s.len().wrap_add(1), s, 0, 0, 0, false, 0);
+    if sig0 == 0 {
+        sign
+    } else {
+        let +is_e_neg = e10 >= 9223372036854775808;
+        let (sig1, exp2_1) = if is_e_neg {
+            Ir.Layout.f64_scale_down(256, sig0, 0.wrap_sub(e10), 0)
+        } else {
+            Ir.Layout.f64_scale_up(256, sig0, e10, 0)
+        };
+        let (sig2, exp2_2) = Ir.Layout.f64_norm(128, sig1, exp2_1);
+        let +biased = exp2_2.wrap_add(1075).bit_and(2047);
+        let +mant = sig2.bit_and(4503599627370495);
+        sign.bit_or(biased.shl(52)).bit_or(mant)
+    }
+}
+
+fn Ir.Layout.base_type(+nm: String) -> String {
+    let +n0 = nm.strip_prefix("Gen__");
+    let +lt0 = Core.Str.find_sub_loop(n0.len().wrap_add(1), n0, "<", 0);
+    let +du0 = Core.Str.find_sub_loop(n0.len().wrap_add(1), n0, "__", 0);
+    let +u0 = if n0.strip_suffix("_") != n0 || n0.contains("_::") { Core.Str.find_sub_loop(n0.len().wrap_add(1), n0, "_", 0) } else { n0.len() };
+    let +c1 = if lt0 < du0 { lt0 } else { du0 };
+    let +cut = if u0 < c1 { u0 } else { c1 };
+    if cut >= n0.len() {
+        n0
+    } else {
+        let +cc = Core.Str.find_sub_loop(n0.len().wrap_add(1), n0, "::", cut);
+        if cc >= n0.len() {
+            n0.slice(0, cut)
+        } else {
+            n0.slice(0, cut).concat(n0.slice(cc, n0.len()))
+        }
+    }
+}
+

@@ -56,16 +56,14 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
             3
         } else {
             let +call_expr = Cli.Tools.bench_build_call(fn_src, target);
-            let +wrap = f"${slice_src}\nfn _dirt_bench_target() -> U64 { let _r = ${call_expr}; 0 }\n";
+            let +wrap = f"${slice_src}\nfn _dirt_bench_loop(rem: U64) -> U64 { if rem == 0 { 0 } else { let _r = ${call_expr}; _dirt_bench_loop(rem.sat_sub(1)) } }\nfn main() -> String { provide { RealClock } { let +t0 = Clock.now(); let _r = _dirt_bench_loop(${iters.to_str()}); let +t1 = Clock.now(); let +ns = t1.sat_sub(t0).wrap_mul(1000000).wrap_div(${iters.to_str()}).to_str(); ns.concat(\"\\t\").concat(ns).concat(\"\\t\").concat(ns) } }\n";
             let +cr = Emit.Build.compile_dirt_source(wrap);
             if cr.err != "" {
                 let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
                 5
             } else {
-                let +full_c = cr.c_code.concat(Cli.Tools.bench_c_harness(iters));
-                let +out_bin = "/tmp/dirt_bench_".concat(Core.Hash.content_hash(full_c));
-                let +c_path = out_bin.concat(".c");
-                if Fs.write_file(c_path, full_c) == false || Process.compile_c(c_path, out_bin) != 0 {
+                let +out_bin = "/tmp/dirt_bench_".concat(Core.Hash.content_hash(wrap));
+                if Emit.Build.compile_direct_bin(wrap, out_bin) != 0 {
                     let _e = Io.println("error: BenchCompileFailed");
                     4
                 } else {
@@ -150,7 +148,7 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
                 5
             } else {
                 let +fbin = "/tmp/dirt_fuzz_".concat(Core.Hash.content_hash(full_src));
-                if Fs.write_file(fbin.concat(".c"), cr.c_code) == false || Process.compile_c_fast(fbin.concat(".c"), fbin) != 0 {
+                if Emit.Build.compile_direct_bin(full_src, fbin) != 0 {
                     let _e = Io.println("error: FuzzBuildFailed");
                     4
                 } else {
@@ -176,12 +174,11 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
 }
 
 fn Db.Inspect.db_build_target(+db: String, +branch: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +route = Core.Fmt.resolve_build_target(target);
-    if route == "unsupported" {
-        let _e = Io.println(f"error: UnsupportedTarget (${target}) | supported: x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
+    let +mode = Core.Fmt.resolve_build_target(target);
+    if mode == "unsupported" {
+        let _e = Io.println(f"error: UnsupportedTarget (${target}) | hint: supported targets are x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
         2
-    } else if route == "wasm" {
-        let _p = Io.println(f"target_route: ${target} -> wasm32");
+    } else if mode == "wasm" {
         Db.Query.db_build_wasm(db, branch, out_path)
     } else {
         let +src = Db.Store.db_load_branch_src(db, branch);
@@ -189,28 +186,31 @@ fn Db.Inspect.db_build_target(+db: String, +branch: String, +out_path: String, +
             let _e = Io.println("error: DbReadFailed");
             3
         } else {
-            let +cr = Emit.Build.compile_dirt_source(src);
-            if cr.err != "" {
-                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            if im.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
                 5
             } else {
-                let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-                if vrc != 0 {
-                    vrc
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                if sr.err != "" {
+                    let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                    5
                 } else {
-                    let +c_path = out_path.concat(".c");
-                    if Fs.write_file(c_path, cr.c_code) == false {
-                        let _e = Io.println("error: IoFailed");
-                        3
+                    let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                    if vrc != 0 {
+                        vrc
                     } else {
-                        let +cmd = f"clang --target=${target} -O3 -Wno-parentheses-equality -Wl,--build-id=none '${c_path}' -lpthread -o '${out_path}' 2>&1";
-                        let +rc = Process.run_bin_out("sh", "-c", cmd, "", "", "");
-                        if rc.starts_with("0\n") {
+                        let +is_arm = target.starts_with("aarch64") || target == "arm64";
+                        let (hex, err) = if is_arm { Ir.Arm64Mod.compile(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
+                        if err != "" {
+                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${err}");
+                            4
+                        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
                             let _ok = Io.println(f"compiled_target: ${target} -> ${out_path}");
                             0
                         } else {
-                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${rc}");
-                            4
+                            let _e = Io.println("error: IoFailed");
+                            3
                         }
                     }
                 }
@@ -240,7 +240,7 @@ fn Db.Inspect.db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_
             if cr.err != "" {
                 let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
                 5
-            } else if Core.Runner.eval_compile_fast(cr.c_code, out_bin) == 0 {
+            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 {
                 Core.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
             } else {
                 let _e = Io.println("error: CompileError");
@@ -331,46 +331,36 @@ fn Db.Inspect.db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
 
 fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
-    let +whex = if src.starts_with("ERROR") { "" } else { Emit.Direct.compile_wasm_hex(src) };
-    if whex != "" {
-        let +cr = Emit.Build.compile_dirt_source(src);
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
-            5
-        } else if Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch) != 0 {
-            5
-        } else {
-            let +b64 = Core.Text.hex_to_base64(whex);
-            let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
-            if Fs.write_file(out_path, html) {
-                let _ok = Io.println(f"built_web_bundle: ${out_path} (zero clang, zero base64)");
-                0
-            } else {
-                let _e = Io.println("error: IoFailed");
-                3
-            }
-        }
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
     } else {
-        let +tmp_wasm = out_path.concat(".wasm");
-        let +wrc = Db.Query.db_build_wasm(db, branch, tmp_wasm);
-        if wrc != 0 {
-            wrc
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        if im.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
+            5
         } else {
-            let +b64_r = Process.run_bin_out("base64", "-w", "0", tmp_wasm, "", "");
-            let _rm1 = Fs.remove_file(tmp_wasm);
-            let _rm2 = Fs.remove_file(tmp_wasm.concat(".c"));
-            if b64_r.starts_with("0\n") == false {
-                let _e = Io.println("error: WebBundleFailed");
-                4
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch) != 0 {
+                5
             } else {
-                let +b64 = b64_r.slice(2, b64_r.len()).trim();
-                let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
-                if Fs.write_file(out_path, html) {
-                    let _ok = Io.println(f"built_web_bundle: ${out_path}");
-                    0
+                let (whex, werr) = Ir.WasmMod.compile(im, syms);
+                if werr != "" {
+                    let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
+                    4
                 } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
+                    let +b64 = Core.Text.hex_to_base64(whex);
+                    let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
+                    if Fs.write_file(out_path, html) {
+                        let _ok = Io.println(f"built_web_bundle: ${out_path} (zero clang, zero base64)");
+                        0
+                    } else {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    }
                 }
             }
         }

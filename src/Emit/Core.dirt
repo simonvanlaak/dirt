@@ -252,46 +252,6 @@ fn Emit.Core.cov_mark_c(+name: String) -> String {
 "#)
 }
 
-fn Emit.Core.emit_assert_call(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64, is_eq: Bool) -> ExprRes {
-    let +vt = vtypes.insert("$tail", "0");
-    let +a = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(2), syms, vt, counter, "", "", "", "");
-    if a.err != "" { a } else {
-        let +p1 = if ts.kinds.get_u64(a.pos) == 10 { a.pos.wrap_add(1) } else { a.pos };
-        let +b = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p1, syms, vt, a.counter, "", "", "", "");
-        if b.err != "" { b } else if is_eq == false {
-            if ts.kinds.get_u64(b.pos) != 5 {
-                ExprRes { pos: b.pos, stmts: "", expr: "0", ty: "U64", counter: b.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, b.pos, "assert(cond, label) takes 2 arguments", "") }
-            } else {
-                let +rv = f"_as${b.counter}";
-                let +st = a.stmts.concat(b.stmts).concat(fr#"  uint64_t ${rv} = 0; if (!(${a.expr})) { ${rv} = 1; printf("assert failed: %s\n", ${b.expr}); }
-"#);
-                ExprRes { pos: b.pos.wrap_add(1), stmts: st, expr: rv, ty: "U64", counter: b.counter.wrap_add(1), err: "" }
-            }
-        } else {
-            let +p2 = if ts.kinds.get_u64(b.pos) == 10 { b.pos.wrap_add(1) } else { b.pos };
-            let +l = Emit.Expr.emit_expr(fuel.sat_sub(1), 1, ts, p2, syms, vt, b.counter, "", "", "", "");
-            let +ta = Check.Types.resolve_concrete_ty(a.ty);
-            let +tb = Check.Types.resolve_concrete_ty(b.ty);
-            if l.err != "" { l } else if ts.kinds.get_u64(l.pos) != 5 {
-                ExprRes { pos: l.pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: Cli.Main.fmt_diag("SyntaxError", ts, l.pos, "assert_eq(left, right, label) takes 3 arguments", "") }
-            } else if (ta == "String") != (tb == "String") {
-                ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: l.counter, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"assert_eq compares '${ta}' with '${tb}'", "compare values of the same type") }
-            } else {
-                let +c = l.counter;
-                let +rv = f"_ae${c}";
-                let +cmp_print = if ta == "String" {
-                    fr#"  const char* _aa${c} = ${a.expr}; const char* _ab${c} = ${b.expr}; uint64_t ${rv} = 0; if (!dirt_str_eq(_aa${c}, _ab${c})) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", ${l.expr}, _aa${c}, _ab${c}); }
-"#
-                } else {
-                    fr#"  unsigned long long _aa${c} = (unsigned long long)(${a.expr}); unsigned long long _ab${c} = (unsigned long long)(${b.expr}); uint64_t ${rv} = 0; if (_aa${c} != _ab${c}) { ${rv} = 1; printf("assert_eq failed: %s\n  left:  %llu\n  right: %llu\n", ${l.expr}, _aa${c}, _ab${c}); }
-"#
-                };
-                ExprRes { pos: l.pos.wrap_add(1), stmts: a.stmts.concat(b.stmts).concat(l.stmts).concat(cmp_print), expr: rv, ty: "U64", counter: c.wrap_add(1), err: "" }
-            }
-        }
-    }
-}
-
 fn Emit.Core.emit_ts_decls_loop(rem: U64, +sr: SplitRes, idx: U64, tbuf: StrBuf, cbuf: StrBuf) -> (String, String) {
     if rem == 0 || idx >= sr.names.len() {
         (tbuf.finish(), cbuf.finish())

@@ -363,26 +363,24 @@ fn Cli.Main.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: St
         let _e = Io.println(f"error: Stage3Failed => ${r3}");
         4
     } else {
-        let +c2s = Fs.read_file(c2_path);
-        let +c3s = Fs.read_file(f"${s3}.c");
-        let _mkb = Process.run_bin_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bootstrap"), Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "");
-        if c2s == "" || c2s != c3s {
+        let +cmp_r = Process.run_bin_out("cmp", "-s", s2, s3, "", "");
+        let _mkb = Process.run_bin_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
+        if cmp_r.starts_with("0\n") == false {
             let _e = Io.println("error: FixpointDiverged");
             4
-        } else if Fs.write_file(Core.Util.resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s) == false {
-            let _e = Io.println("error: IoFailed");
-            3
         } else {
             let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(src), "", "") } else { "OK" };
-            let +rc = Emit.Build.compile_c_cached(Core.Util.resolve_rel_to_db(db_arg, "bootstrap/dirt.c"), c3s, Core.Util.resolve_rel_to_db(db_arg, "bin/dirt"));
-            if rc == 0 {
+            let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
+            let +cp_r = Process.run_bin_out("cp", "-f", s3, f"${dest}.tmp", "", "");
+            let +mv_r = if cp_r.starts_with("0\n") { Process.run_bin_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
+            if mv_r.starts_with("0\n") {
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
                 let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
                 let _ok = Io.println(f"${base}${tag}");
                 0
             } else {
-                let _e = Io.println("error: CompileError");
-                4
+                let _e = Io.println("error: IoFailed");
+                3
             }
         }
     }

@@ -185,30 +185,31 @@ fn Db.Query.db_build(+db: String, +branch: String, +out_path: String) -> U64 nee
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +cr = Emit.Build.compile_dirt_source(src);
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        if im.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
             5
         } else {
-            let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-            if vrc != 0 {
-                vrc
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                5
             } else {
-                let +c_path = out_path.concat(".c");
-                if Fs.write_file(c_path, cr.c_code) {
-                    let +rc = Emit.Build.compile_c_cached(c_path, cr.c_code, out_path);
-                    if rc == 0 {
+                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                if vrc != 0 {
+                    vrc
+                } else {
+                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                    if err != "" {
+                        let _e = Io.println(f"error: CompileError (${err})");
+                        4
+                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
                         let _ok = Io.println("compiled_by_dirtc: ok");
                         0
-                    } else if rc == 127 {
-                        Emit.Build.build_direct_elf(src, out_path)
                     } else {
-                        let _e = Io.println("error: CompileError");
-                        4
+                        let _e = Io.println("error: IoFailed");
+                        3
                     }
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
                 }
             }
         }
@@ -221,34 +222,31 @@ fn Db.Query.db_build_wasm(+db: String, +branch: String, +out_path: String) -> U6
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +cr = Emit.Build.compile_dirt_source(src);
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        if im.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
             5
         } else {
-            let +vrc = Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch);
-            if vrc != 0 {
-                vrc
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                5
             } else {
-                let +c_path = out_path.concat(".c");
-                if Fs.write_file(c_path, cr.wasm_code) {
-                    let +rc = Process.compile_wasm(c_path, out_path);
-                    if rc == 0 {
+                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                if vrc != 0 {
+                    vrc
+                } else {
+                    let (hex, err) = Ir.WasmMod.compile(im, syms);
+                    if err != "" {
+                        let _e = Io.println(f"error: CompileError (${err})");
+                        4
+                    } else if Emit.Build.write_hex_bin(hex, out_path, false) {
                         let _ok = Io.println("compiled_wasm_by_dirtc: ok");
                         0
                     } else {
-                        let +whex = Emit.Direct.compile_wasm_hex(src);
-                        if whex != "" && Emit.Build.write_hex_bin(whex, out_path, false) {
-                            let _ok = Io.println(f"compiled_direct_wasm: ${out_path} (zero clang)");
-                            0
-                        } else {
-                            let _e = Io.println("error: CompileError");
-                            4
-                        }
+                        let _e = Io.println("error: IoFailed");
+                        3
                     }
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
                 }
             }
         }
@@ -579,27 +577,6 @@ fn Db.Query.db_build_config(+db: String, +branch: String, +out_path: String, +pr
         Emit.Build.build_direct_elf(Db.Store.db_load_branch_src(db, branch), out_path)
     } else if cfg.name == "wasm32" {
         Db.Query.db_build_wasm(db, branch, out_path)
-    } else if cfg.name == "asan" {
-        let +src = Db.Store.db_load_branch_src(db, branch);
-        let +cr = Emit.Build.compile_dirt_source(src);
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
-            5
-        } else {
-            let +cf = out_path.concat(".asan.c");
-            if Fs.write_file(cf, cr.c_code) == false {
-                3
-            } else {
-                let +rc2 = Process.run_bin_out("sh", "-c", f"gcc -std=c99 -O1 -fsanitize=address,undefined -fno-omit-frame-pointer '${cf}' -o '${out_path}' -lpthread -ldl -lm 2>/dev/null || clang -std=c99 -O1 -fsanitize=address,undefined -fno-omit-frame-pointer '${cf}' -o '${out_path}' -lpthread -ldl -lm", "", "", "");
-                if rc2.starts_with("0\n") {
-                    let _p = Io.println(f"compiled_asan: ${out_path}");
-                    0
-                } else {
-                    let _e = Io.println(f"error: AsanCompileFailed => ${rc2}");
-                    4
-                }
-            }
-        }
     } else {
         Db.Query.db_build(db, branch, out_path)
     }

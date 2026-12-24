@@ -166,9 +166,15 @@ fn Parse.Decls.collect_generic_typedefs_loop(
         let +txt = ts.texts.get_str(pos);
         let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
         if (txt == "Option" || txt == "Result" || txt == "Tuple") && k1 == 8 {
-            Parse.Decls.collect_gen_builtin(rem, ts, pos, txt, seen, pre, post, sf)
+            let (gr, nseen) = Parse.Decls.collect_gen_builtin(ts, pos, txt, seen, pre, post, sf);
+            if gr.err != "" { gr } else {
+                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, gr.pre, gr.post, gr.struct_fields)
+            }
         } else if k1 == 8 && sf.contains("$genum_pos:".concat(txt)) {
-            Parse.Decls.collect_gen_enum(rem, ts, pos, txt, seen, pre, post, sf)
+            let (gr, nseen) = Parse.Decls.collect_gen_enum(ts, pos, txt, seen, pre, post, sf);
+            if gr.err != "" { gr } else {
+                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, gr.pre, gr.post, gr.struct_fields)
+            }
         } else if ts.kinds.get_u64(pos) == 4 && (pos > 0 && (ts.kinds.get_u64(pos.sat_sub(1)) == 11 || ts.kinds.get_u64(pos.sat_sub(1)) == 15)) {
             let +tr = Parse.Syntax.parse_type_ref(ts, pos);
             if tr.bty.starts_with("Tuple<") && seen.contains(tr.cty) == false && Check.Types.tup_all_upper(tr.bty) {
@@ -192,24 +198,8 @@ fn Parse.Decls.collect_generic_typedefs_loop(
                 Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
             }
         } else if k1 == 8 && sf.contains("$gstruct_pos:".concat(txt)) {
-            let +prev_txt = if pos > 0 { ts.texts.get_str(pos.sat_sub(1)) } else { "" };
-            if prev_txt == "struct" {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
-            } else {
-                let +tr = Parse.Syntax.parse_type_ref(ts, pos);
-                if seen.contains(tr.cty) {
-                    Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
-                } else {
-                    let +nseen = seen.insert(tr.cty, 1);
-                    let +bpos = Core.Str.str_to_u64(sf.get_str("$gstruct_pos:".concat(txt)));
-                    let +pcsv = sf.get_str("$gstruct_tparams:".concat(txt));
-                    let +acsv = tr.bty.slice(txt.len().wrap_add(1), tr.bty.len().sat_sub(1));
-                    let +tmap = Check.Types.build_tparam_map(pcsv.len().wrap_add(2), pcsv, 0, acsv, 0, Core.Str.empty_str_map());
-                    let +sr = Parse.Decls.collect_gstruct_fields(ts.kinds.len().wrap_add(1), ts, bpos, tr.bty, tmap, "", sf);
-                    let +td = f"typedef struct {\n${sr.c_types}} ${tr.cty};\n";
-                    Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sr.struct_fields)
-                }
-            }
+            let (gr, nseen) = Parse.Collect.collect_gen_struct(ts, pos, txt, seen, pre, post, sf);
+            Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, gr.pre, gr.post, gr.struct_fields)
         } else {
             Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
         }
@@ -354,7 +344,11 @@ fn Parse.Decls.collect_decls_loop(rem: U64, +ts: TokStream, pos: U64, +syms: Sym
         } else if kw == "law" || kw == "proof" {
             Parse.Collect.decl_law_proof(rem, ts, pos, syms, pending_exp)
         } else if kw == "fn" || kw == "host_test" {
-            Parse.Collect.decl_fn(rem, ts, pos, syms, pending_exp)
+            let +res = Parse.Collect.decl_fn(rem, ts, pos, syms, pending_exp);
+            if res.err != "" { res } else {
+                let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$decl_next"));
+                Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, res, 0)
+            }
         } else {
             SymTables {
                 eff_ret: syms.eff_ret,
@@ -636,7 +630,6 @@ fn Parse.Decls.mutate_match_arms(+src: String, +ts: TokStream, pos: U64, end_pos
 }
 
 fn Parse.Decls.collect_gen_builtin(
-    rem: U64,
     +ts: TokStream,
     pos: U64,
     +txt: String,
@@ -644,31 +637,31 @@ fn Parse.Decls.collect_gen_builtin(
     +pre: String,
     +post: String,
     +sf: Map<String, String>,
-) -> GenTypesRes {
+) -> (GenTypesRes, Map<String, U64>) {
     let +tr = Parse.Syntax.parse_type_ref(ts, pos);
     if txt == "Result" && Core.Util.res_err_ty(tr.bty) == "String" {
-        GenTypesRes { pre: "", post: "", struct_fields: sf, err: Cli.Main.fmt_diag("StringErrorForbidden", ts, pos, "bare String error forbidden in Result<T, String> (Axiom A4)", "define a typed 'error Name : Root { ... }'") }
+        (GenTypesRes { pre: "", post: "", struct_fields: sf, err: Cli.Main.fmt_diag("StringErrorForbidden", ts, pos, "bare String error forbidden in Result<T, String> (Axiom A4)", "define a typed 'error Name : Root { ... }'") }, seen)
     } else if seen.contains(tr.cty) {
-        Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
+        (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
     } else {
         let +nseen = seen.insert(tr.cty, 1);
         if txt == "Tuple" {
             let +td = Emit.Decls.emit_tuple_typedef(tr.bty);
             if Check.Types.tup_all_builtin(tr.bty) {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
+                (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen)
             } else {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
+                (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sf, err: "" }, nseen)
             }
         } else if txt == "Option" {
             let +inner = Core.Ast.opt_inner(tr.bty);
             if sf.contains("$has_from_json:".concat(inner)) || sf.contains("$ref_base:".concat(inner)) {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post, sf)
+                (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, nseen)
             } else {
                 let +td = f"typedef struct { bool is_some; ${Emit.Core.c_type_of(inner)} val; } ${tr.cty};\n";
                 if Lex.is_builtin_c_type(inner) {
-                    Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
+                    (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen)
                 } else {
-                    Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
+                    (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sf, err: "" }, nseen)
                 }
             }
         } else {
@@ -680,16 +673,15 @@ fn Parse.Decls.collect_gen_builtin(
             let +nseen2 = if need_eu { nseen.insert(eu_cty, 1) } else { nseen };
             let +td = f"${eu_td}typedef struct { bool is_ok; union { ${Emit.Core.c_type_of(ok_t)} ok; ${eu_cty} err; } data; } ${tr.cty};\n";
             if Lex.is_builtin_c_type(ok_t) && Lex.is_builtin_c_type(err_t) {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen2, pre.concat(td), post, sf)
+                (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen2)
             } else {
-                Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen2, pre, post.concat(td), sf)
+                (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sf, err: "" }, nseen2)
             }
         }
     }
 }
 
 fn Parse.Decls.collect_gen_enum(
-    rem: U64,
     +ts: TokStream,
     pos: U64,
     +txt: String,
@@ -697,14 +689,14 @@ fn Parse.Decls.collect_gen_enum(
     +pre: String,
     +post: String,
     +sf: Map<String, String>,
-) -> GenTypesRes {
+) -> (GenTypesRes, Map<String, U64>) {
     let +prev_txt = if pos > 0 { ts.texts.get_str(pos.sat_sub(1)) } else { "" };
     if prev_txt == "enum" {
-        Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
+        (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
     } else {
         let +tr = Parse.Syntax.parse_type_ref(ts, pos);
         if seen.contains(tr.cty) {
-            Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
+            (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
         } else {
             let +nseen = seen.insert(tr.cty, 1);
             let +bpos = Core.Str.str_to_u64(sf.get_str("$genum_pos:".concat(txt)));
@@ -714,7 +706,7 @@ fn Parse.Decls.collect_gen_enum(
             let +er = Parse.Decls.collect_genum_variants(ts.kinds.len().wrap_add(1), ts, bpos, tr.bty, tr.cty, 0, tmap, "", "", false, sf);
             let +body_u = if er.has_payload { f" union { uint8_t _empty;\n${er.union_c}  } data; " } else { " " };
             let +td = f"typedef enum {\n${er.tags_c}} ${tr.cty}__Tag;\ntypedef struct { ${tr.cty}__Tag tag;${body_u}} ${tr.cty};\n";
-            Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), er.struct_fields)
+            (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: er.struct_fields, err: "" }, nseen)
         }
     }
 }

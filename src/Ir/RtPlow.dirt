@@ -1,0 +1,729 @@
+fn Ir.RtPlow.crypto_src() -> String {
+    r#"fn rt_hex_nibble(b: U64) -> U64 {
+    if b >= 48 && b <= 57 { b.sat_sub(48) }
+    else if b >= 97 && b <= 102 { b.sat_sub(87) }
+    else if b >= 65 && b <= 70 { b.sat_sub(55) }
+    else { 0 }
+}
+
+fn rt_hex_dec_loop(rem: U64, hex: U64, i: U64, n: U64, out: U64) -> U64 {
+    if rem == 0 || i.wrap_mul(2).wrap_add(1) >= n {
+        out
+    } else {
+        let +hi = rt_hex_nibble(__dirt_ld8(hex, i.wrap_mul(2)));
+        let +lo = rt_hex_nibble(__dirt_ld8(hex, i.wrap_mul(2).wrap_add(1)));
+        let _s = __dirt_st8(out, i, hi.shl(4).bit_or(lo));
+        rt_hex_dec_loop(rem.sat_sub(1), hex, i.wrap_add(1), n, out)
+    }
+}
+
+@export fn ext__RealCrypto__hmac_sha256_hex_key(key_hex: U64, data: U64) -> U64 {
+    let +hl = rt__str_len(key_hex);
+    let +kl = hl.wrap_div(2);
+    let +kbuf = __dirt_alloc(kl.wrap_add(1));
+    let _d = rt_hex_dec_loop(kl.wrap_add(1), key_hex, 0, hl, kbuf);
+    let +dig = rt_hmac_raw(kbuf, kl, data, rt__str_len(data));
+    let +out = rt_str_alloc(65);
+    rt_bytes_to_hex_loop(33, dig, 0, 32, out)
+}
+
+@export fn ext__RealCrypto__aws_sigv4_headers(
+    method: U64,
+    url: U64,
+    region: U64,
+    service: U64,
+    access_key: U64,
+    secret_key: U64,
+    payload_sha256: U64,
+    amz_date: U64,
+) -> U64 {
+    let +u0 = if rt__str_starts_with(url, __dirt_str_ptr("https://")) == 1 {
+        rt__str_slice(url, 8, rt__str_len(url))
+    } else if rt__str_starts_with(url, __dirt_str_ptr("http://")) == 1 {
+        rt__str_slice(url, 7, rt__str_len(url))
+    } else {
+        url
+    };
+    let +u0l = rt__str_len(u0);
+    let +sl = rt_find_sub(u0l.wrap_add(1), u0, __dirt_str_ptr("/"), 0);
+    let +host = if sl < u0l { rt__str_slice(u0, 0, sl) } else { u0 };
+    let +pq = if sl < u0l { rt__str_slice(u0, sl, u0l) } else { __dirt_str_ptr("/") };
+    let +pql = rt__str_len(pq);
+    let +qm = rt_find_sub(pql.wrap_add(1), pq, __dirt_str_ptr("?"), 0);
+    let +cpath = if qm < pql { rt__str_slice(pq, 0, qm) } else { pq };
+    let +cquery = if qm < pql { rt__str_slice(pq, qm.wrap_add(1), pql) } else { rt_empty_str() };
+    let +date_stamp = rt__str_slice(amz_date, 0, 8);
+    let +sh = __dirt_str_ptr("host;x-amz-content-sha256;x-amz-date");
+    let +ch = rt__strbuf_finish(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+            rt__strbuf_new(),
+            __dirt_str_ptr("host:")), host),
+            __dirt_str_ptr("\nx-amz-content-sha256:")), payload_sha256),
+            __dirt_str_ptr("\nx-amz-date:")), amz_date)
+    );
+    let +creq = rt__strbuf_finish(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+            rt__strbuf_new(),
+            method), __dirt_str_ptr("\n")), cpath), __dirt_str_ptr("\n")), cquery),
+            __dirt_str_ptr("\n")), ch), __dirt_str_ptr("\n\n")), sh), __dirt_str_ptr("\n")), payload_sha256)
+    );
+    let +chash = ext__RealCrypto__sha256(creq);
+    let +scope = rt__strbuf_finish(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+            rt__strbuf_new(),
+            date_stamp), __dirt_str_ptr("/")), region), __dirt_str_ptr("/")), service), __dirt_str_ptr("/aws4_request"))
+    );
+    let +sts = rt__strbuf_finish(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+            rt__strbuf_new(),
+            __dirt_str_ptr("AWS4-HMAC-SHA256\n")), amz_date), __dirt_str_ptr("\n")), scope), __dirt_str_ptr("\n")), chash)
+    );
+    let +k0 = rt__str_concat(__dirt_str_ptr("AWS4"), secret_key);
+    let +kd = rt_hmac_raw(k0, rt__str_len(k0), date_stamp, rt__str_len(date_stamp));
+    let +kr = rt_hmac_raw(kd, 32, region, rt__str_len(region));
+    let +ks = rt_hmac_raw(kr, 32, service, rt__str_len(service));
+    let +kfin = rt_hmac_raw(ks, 32, __dirt_str_ptr("aws4_request"), 12);
+    let +sig_raw = rt_hmac_raw(kfin, 32, sts, rt__str_len(sts));
+    let +sig = rt_bytes_to_hex_loop(33, sig_raw, 0, 32, rt_str_alloc(65));
+    rt__strbuf_finish(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+        rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(
+            rt__strbuf_new(),
+            __dirt_str_ptr("x-amz-date: ")), amz_date),
+            __dirt_str_ptr("\nx-amz-content-sha256: ")), payload_sha256),
+            __dirt_str_ptr("\nAuthorization: AWS4-HMAC-SHA256 Credential=")), access_key),
+            __dirt_str_ptr("/")), scope),
+            __dirt_str_ptr(", SignedHeaders=")), sh),
+            __dirt_str_ptr(", Signature=")), sig)
+    )
+}
+"#
+}
+
+fn Ir.RtPlow.proc_src() -> String {
+    r#"@export fn ext__RealArchive__tar_create_gz(src_dir: U64, out_tar_gz: U64) -> U64 {
+    let +r = ext__RealProcess__run_bin_out(__dirt_str_ptr("tar"), __dirt_str_ptr("-czf"), out_tar_gz, __dirt_str_ptr("-C"), src_dir, __dirt_str_ptr("."));
+    rt__str_starts_with(r, __dirt_str_ptr("0\n"))
+}
+
+fn rt_copy_arr_ptrs(rem: U64, arr: U64, i: U64, n: U64, dst: U64, off: U64) -> U64 {
+    if rem == 0 || i >= n {
+        off
+    } else {
+        let _s = __dirt_st64(dst, off.wrap_mul(8), rt__array_get_str(arr, i));
+        rt_copy_arr_ptrs(rem.sat_sub(1), arr, i.wrap_add(1), n, dst, off.wrap_add(1))
+    }
+}
+
+fn rt_copy_envp_loop(rem: U64, envp: U64, i: U64, dst: U64) -> U64 {
+    if rem == 0 {
+        i
+    } else {
+        let +e = __dirt_ld64(envp, i.wrap_mul(8));
+        if e == 0 {
+            i
+        } else {
+            let _s = __dirt_st64(dst, i.wrap_mul(8), e);
+            rt_copy_envp_loop(rem.sat_sub(1), envp, i.wrap_add(1), dst)
+        }
+    }
+}
+
+fn rt_wait_timeout_loop(rem: U64, pid: U64, st: U64, elapsed_ms: U64, timeout_ms: U64) -> U64 {
+    if rem == 0 {
+        let _k = __dirt_sys6(62, pid, 9, 0, 0, 0, 0);
+        let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+        124
+    } else {
+        let +wr = __dirt_sys6(61, pid, st, 1, 0, 0, 0);
+        if wr == pid {
+            let +w = __dirt_ld64(st, 0);
+            if w.bit_and(127) == 0 {
+                w.shr(8).bit_and(255)
+            } else {
+                w.bit_and(127).wrap_add(128)
+            }
+        } else if elapsed_ms >= timeout_ms {
+            let _k = __dirt_sys6(62, pid, 9, 0, 0, 0, 0);
+            let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+            124
+        } else {
+            let _sl = ext__RealClock__sleep_ms(5);
+            rt_wait_timeout_loop(rem.sat_sub(1), pid, st, elapsed_ms.wrap_add(5), timeout_ms)
+        }
+    }
+}
+
+@export fn ext__RealProcess__exec(
+    argv_arr: U64,
+    env_arr: U64,
+    clear_env: U64,
+    cwd: U64,
+    timeout_ms: U64,
+    stdout_path: U64,
+    stderr_path: U64,
+) -> U64 {
+    let +an = rt__array_len(argv_arr);
+    if an == 0 {
+        18446744073709551615
+    } else {
+        let +rbin = rt_resolve_bin(rt__array_get_str(argv_arr, 0));
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            18446744073709551615
+        } else {
+            let +argv = __dirt_alloc(an.wrap_add(2).wrap_mul(8));
+            let _a0 = __dirt_st64(argv, 0, rbin);
+            let +aend = rt_copy_arr_ptrs(an.wrap_add(1), argv_arr, 1, an, argv, 1);
+            let _az = __dirt_st64(argv, aend.wrap_mul(8), 0);
+            let +en = rt__array_len(env_arr);
+            let +base_env = __dirt_gget(4);
+            let +base_n = if clear_env != 0 || base_env == 0 { 0 } else { rt_env_count(8192, base_env, 0) };
+            let +envp = __dirt_alloc(base_n.wrap_add(en).wrap_add(2).wrap_mul(8));
+            let +eoff = if base_n > 0 { rt_copy_envp_loop(base_n.wrap_add(1), base_env, 0, envp) } else { 0 };
+            let +eend = rt_copy_arr_ptrs(en.wrap_add(1), env_arr, 0, en, envp, eoff);
+            let _ez = __dirt_st64(envp, eend.wrap_mul(8), 0);
+            let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+            if pid == 0 {
+                let _cd = if cwd != 0 && rt__str_len(cwd) > 0 { __dirt_sys6(80, cwd, 0, 0, 0, 0, 0) } else { 0 };
+                let _o1 = if stdout_path != 0 && rt__str_len(stdout_path) > 0 {
+                    let +fd1 = __dirt_sys6(257, 18446744073709551516, stdout_path, 577, 420, 0, 0);
+                    if fd1 < 9223372036854775808 { let _x = __dirt_sys6(33, fd1, 1, 0, 0, 0, 0); __dirt_sys6(3, fd1, 0, 0, 0, 0, 0) } else { 0 }
+                } else { 0 };
+                let _o2 = if stderr_path != 0 && rt__str_len(stderr_path) > 0 {
+                    let +fd2 = __dirt_sys6(257, 18446744073709551516, stderr_path, 577, 420, 0, 0);
+                    if fd2 < 9223372036854775808 { let _x = __dirt_sys6(33, fd2, 2, 0, 0, 0, 0); __dirt_sys6(3, fd2, 0, 0, 0, 0, 0) } else { 0 }
+                } else { 0 };
+                let _ex = __dirt_sys6(59, rbin, argv, envp, 0, 0, 0);
+                let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
+                0
+            } else {
+                let +st = __dirt_alloc(8);
+                if timeout_ms > 0 {
+                    rt_wait_timeout_loop(timeout_ms.wrap_div(5).wrap_add(200), pid, st, 0, timeout_ms)
+                } else {
+                    let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+                    let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
+                    if code == 127 { 18446744073709551615 } else { code }
+                }
+            }
+        }
+    }
+}
+"#
+}
+
+fn Ir.RtPlow.db_src() -> String {
+    r#"fn rt_pool_slot(pid: U64) -> U64 {
+    let +arr = __dirt_gget(653);
+    if arr == 0 || pid == 0 || pid > rt__array_len(arr) { 0 } else { rt__array_get_u64(arr, pid.sat_sub(1)) }
+}
+
+fn rt_pool_path(pid: U64) -> U64 {
+    let +sl = rt_pool_slot(pid);
+    if sl == 0 { rt_empty_str() } else { __dirt_ld64(sl, 0) }
+}
+
+fn rt_pool_sq(pid: U64) -> U64 {
+    let +sl = rt_pool_slot(pid);
+    if sl == 0 { 0 } else { __dirt_ld64(sl, 8) }
+}
+
+@export fn ext__RealDbPool__open(url: U64, max_conns: U64) -> U64 {
+    let +p = rt__str_strip_prefix(url, __dirt_str_ptr("sqlite:"));
+    let +lib = rt_sq_lib();
+    let +f_open = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open"));
+    let +f_busy = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout"));
+    let +dbp = __dirt_alloc(8);
+    let _o = __dirt_ccall(f_open, p, dbp, 0, 0, 0, 0);
+    let +sq = __dirt_ld64(dbp, 0);
+    let _b = if sq != 0 && f_busy != 0 { __dirt_ccall(f_busy, sq, 5000, 0, 0, 0, 0) } else { 0 };
+    let +sl = __dirt_alloc(16);
+    let _s0 = __dirt_st64(sl, 0, p);
+    let _s1 = __dirt_st64(sl, 8, sq);
+    let +arr0 = __dirt_gget(653);
+    let +arr = if arr0 == 0 { rt__array_new() } else { arr0 };
+    let +id = rt__array_len(arr).wrap_add(1);
+    let _g = __dirt_gset(653, rt__array_push(arr, sl));
+    id
+}
+
+fn rt_sq_exec_simple(sq: U64, sql: U64) -> U64 {
+    if sq == 0 { 0 } else {
+        let +lib = rt_sq_lib();
+        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec"));
+        let +rc = __dirt_ccall(f_exec, sq, sql, 0, 0, 0, 0).bit_and(4294967295);
+        if rc == 0 { 1 } else { 0 }
+    }
+}
+
+fn rt_sq_bind_arr(rem: U64, f_bind: U64, stmt: U64, arr: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        0
+    } else {
+        let +v = rt__array_get_str(arr, i);
+        let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), v, 18446744073709551615, 0, 0);
+        rt_sq_bind_arr(rem.sat_sub(1), f_bind, stmt, arr, i.wrap_add(1), n)
+    }
+}
+
+fn rt_sq_json_cols(rem: U64, f_cname: U64, f_ctype: U64, f_ctext: U64, stmt: U64, col: U64, nc: U64, sb: U64) -> U64 {
+    if rem == 0 || col >= nc {
+        sb
+    } else {
+        let +sb1 = if col > 0 { rt__strbuf_push(sb, __dirt_str_ptr(",")) } else { sb };
+        let +cn = __dirt_ccall(f_cname, stmt, col, 0, 0, 0, 0);
+        let +sb2 = rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(sb1, __dirt_str_ptr("\"")), rt__str_json_escape(cn)), __dirt_str_ptr("\":"));
+        let +ct = __dirt_ccall(f_ctype, stmt, col, 0, 0, 0, 0).bit_and(4294967295);
+        let +sb3 = if ct == 5 {
+            rt__strbuf_push(sb2, __dirt_str_ptr("null"))
+        } else if ct == 1 || ct == 2 {
+            let +txt = __dirt_ccall(f_ctext, stmt, col, 0, 0, 0, 0);
+            if txt != 0 { rt__strbuf_push(sb2, txt) } else { rt__strbuf_push(sb2, __dirt_str_ptr("0")) }
+        } else {
+            let +txt = __dirt_ccall(f_ctext, stmt, col, 0, 0, 0, 0);
+            let +s = if txt != 0 { txt } else { rt_empty_str() };
+            rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(sb2, __dirt_str_ptr("\"")), rt__str_json_escape(s)), __dirt_str_ptr("\""))
+        };
+        rt_sq_json_cols(rem.sat_sub(1), f_cname, f_ctype, f_ctext, stmt, col.wrap_add(1), nc, sb3)
+    }
+}
+
+fn rt_sq_json_rows(rem: U64, f_step: U64, f_ccount: U64, f_cname: U64, f_ctype: U64, f_ctext: U64, stmt: U64, sb: U64, rows: U64) -> U64 {
+    if rem == 0 {
+        sb
+    } else {
+        let +rc = __dirt_ccall(f_step, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+        if rc == 100 {
+            let +sb1 = if rows > 0 { rt__strbuf_push(sb, __dirt_str_ptr(",{")) } else { rt__strbuf_push(sb, __dirt_str_ptr("{")) };
+            let +nc = __dirt_ccall(f_ccount, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+            let +sb2 = rt_sq_json_cols(nc.wrap_add(1), f_cname, f_ctype, f_ctext, stmt, 0, nc, sb1);
+            let +sb3 = rt__strbuf_push(sb2, __dirt_str_ptr("}"));
+            rt_sq_json_rows(rem.sat_sub(1), f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb3, rows.wrap_add(1))
+        } else {
+            sb
+        }
+    }
+}
+
+@export fn ext__RealDbPool__query_params(pid: U64, sql: U64, params_arr: U64) -> U64 {
+    let +sq = rt_pool_sq(pid);
+    if sq == 0 {
+        __dirt_str_ptr("ERROR: DbPoolClosed")
+    } else {
+        let +lib = rt_sq_lib();
+        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+        let +f_cname = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_name"));
+        let +f_ctype = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_type"));
+        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+        let +st_p = __dirt_alloc(8);
+        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(st_p, 0);
+        if rc != 0 || stmt == 0 {
+            __dirt_str_ptr("ERROR: SqlPrepare")
+        } else {
+            let +pn = rt__array_len(params_arr);
+            let _b = rt_sq_bind_arr(pn.wrap_add(1), f_bind, stmt, params_arr, 0, pn);
+            let +sb0 = rt__strbuf_push(rt__strbuf_new(), __dirt_str_ptr("["));
+            let +sb1 = rt_sq_json_rows(65536, f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb0, 0);
+            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+            rt__strbuf_finish(rt__strbuf_push(sb1, __dirt_str_ptr("]")))
+        }
+    }
+}
+
+@export fn ext__RealDbPool__query(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +sq = rt_pool_sq(pid);
+    if sq == 0 || rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
+        ext__RealSqlite__exec(rt_pool_path(pid), sql, p1, p2, p3)
+    } else {
+        let +lib = rt_sq_lib();
+        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+        let +st_p = __dirt_alloc(8);
+        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(st_p, 0);
+        if rc != 0 || stmt == 0 {
+            __dirt_str_ptr("ERROR: SqlPrepare")
+        } else {
+            let _b1 = if p1 != 0 && rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
+            let _b2 = if p2 != 0 && rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
+            let _b3 = if p3 != 0 && rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
+            let +sb = rt__strbuf_new();
+            let _sr = rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
+            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+            rt__strbuf_finish(sb)
+        }
+    }
+}
+
+@export fn ext__RealDbPool__migrate(pid: U64, version: U64, ddl: U64) -> U64 {
+    let _1 = ext__RealDbPool__query(pid, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY)"), 0, 0, 0);
+    let +ex = ext__RealDbPool__query(pid, __dirt_str_ptr("SELECT version FROM _dirt_migrations WHERE version = ?1"), version, 0, 0);
+    if rt__str_len(ex) > 0 {
+        1
+    } else {
+        let _2 = rt_sq_exec_simple(rt_pool_sq(pid), ddl);
+        let _3 = ext__RealDbPool__query(pid, __dirt_str_ptr("INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)"), version, 0, 0);
+        1
+    }
+}
+
+@export fn ext__RealDbPool__tx_begin(pid: U64) -> U64 { rt_sq_exec_simple(rt_pool_sq(pid), __dirt_str_ptr("BEGIN")) }
+@export fn ext__RealDbPool__tx_commit(pid: U64) -> U64 { rt_sq_exec_simple(rt_pool_sq(pid), __dirt_str_ptr("COMMIT")) }
+@export fn ext__RealDbPool__tx_rollback(pid: U64) -> U64 { rt_sq_exec_simple(rt_pool_sq(pid), __dirt_str_ptr("ROLLBACK")) }
+@export fn ext__RealDbPool__active(pid: U64) -> U64 { 0 }
+@export fn ext__RealDbPool__close(pid: U64) -> U64 {
+    let +sl = rt_pool_slot(pid);
+    if sl == 0 { 1 } else {
+        let +sq = __dirt_ld64(sl, 8);
+        let _c = if sq != 0 {
+            let +f_cl = __dirt_dlsym(rt_sq_lib(), __dirt_str_ptr("sqlite3_close"));
+            __dirt_ccall(f_cl, sq, 0, 0, 0, 0, 0)
+        } else { 0 };
+        let _z = __dirt_st64(sl, 8, 0);
+        1
+    }
+}
+@export fn ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 { __dirt_str_ptr("ERROR: PgConnectFailed") }
+
+@export fn ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
+    let +row = ext__RealSqlite__exec(db_url, __dirt_str_ptr("SELECT id, handler, payload FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1"), queue, 0, 0);
+    if rt__str_len(row) == 0 {
+        rt_empty_str()
+    } else {
+        let +ps = rt__str_split(row, __dirt_str_ptr("\t"));
+        let +jid = rt__array_get_str(ps, 0);
+        let +until = ext__RealClock__now().wrap_add(lease_secs);
+        let _u = ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = CAST(?1 AS INTEGER)"), jid, __dirt_u64_to_str(until), 0);
+        row
+    }
+}
+
+@export fn ext__RealQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 {
+    let +now = __dirt_u64_to_str(ext__RealClock__now());
+    let +r = ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'pending', lease_until = 0 WHERE queue = ?1 AND status = 'running' AND lease_until > 0 AND lease_until <= CAST(?2 AS INTEGER); SELECT changes();"), queue, now, 0);
+    let +op = rt__str_parse_u64(rt__str_trim(r));
+    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+}
+
+@export fn ext__MemQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
+    ext__MemQueue__claim(db_url, queue)
+}
+
+@export fn ext__MemQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 { 0 }
+
+fn rt_cron_parse_num(s: U64) -> U64 {
+    let +op = rt__str_parse_u64(s);
+    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 999999 }
+}
+
+fn rt_cron_match_part(part: U64, val: U64) -> U64 {
+    let +pl = rt__str_len(part);
+    let +sl = rt_find_sub(pl.wrap_add(1), part, __dirt_str_ptr("/"), 0);
+    let +base = if sl < pl { rt__str_slice(part, 0, sl) } else { part };
+    let +step = if sl < pl { rt_cron_parse_num(rt__str_slice(part, sl.wrap_add(1), pl)) } else { 1 };
+    let +st = if step == 0 { 1 } else { step };
+    if rt__str_eq(base, __dirt_str_ptr("*")) == 1 {
+        if val.wrap_rem(st) == 0 { 1 } else { 0 }
+    } else {
+        let +bl = rt__str_len(base);
+        let +dash = rt_find_sub(bl.wrap_add(1), base, __dirt_str_ptr("-"), 0);
+        if dash < bl {
+            let +lo = rt_cron_parse_num(rt__str_slice(base, 0, dash));
+            let +hi = rt_cron_parse_num(rt__str_slice(base, dash.wrap_add(1), bl));
+            if val >= lo && val <= hi && val.sat_sub(lo).wrap_rem(st) == 0 { 1 } else { 0 }
+        } else {
+            if val == rt_cron_parse_num(base) { 1 } else { 0 }
+        }
+    }
+}
+
+fn rt_cron_match_list(rem: U64, arr: U64, i: U64, val: U64) -> U64 {
+    if rem == 0 || i >= rt__array_len(arr) {
+        0
+    } else if rt_cron_match_part(rt__array_get_str(arr, i), val) == 1 {
+        1
+    } else {
+        rt_cron_match_list(rem.sat_sub(1), arr, i.wrap_add(1), val)
+    }
+}
+
+fn rt_cron_field(f: U64, val: U64) -> U64 {
+    let +arr = rt__str_split(f, __dirt_str_ptr(","));
+    rt_cron_match_list(rt__array_len(arr).wrap_add(1), arr, 0, val)
+}
+
+@export fn ext__RealQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
+    let +ps = rt__str_split(rt__str_trim(expr), __dirt_str_ptr(" "));
+    if rt__array_len(ps) < 5 {
+        0
+    } else {
+        let +days = epoch_s.wrap_div(86400);
+        let +rem_s = epoch_s.wrap_rem(86400);
+        let +hour = rem_s.wrap_div(3600);
+        let +min = rem_s.wrap_rem(3600).wrap_div(60);
+        let +dow = days.wrap_add(4).wrap_rem(7);
+        let +z = days.wrap_add(719468);
+        let +era = z.wrap_div(146097);
+        let +doe = z.sat_sub(era.wrap_mul(146097));
+        let +yoe = doe.sat_sub(doe.wrap_div(1460)).wrap_add(doe.wrap_div(36524)).sat_sub(doe.wrap_div(146096)).wrap_div(365);
+        let +doy = doe.sat_sub(yoe.wrap_mul(365).wrap_add(yoe.wrap_div(4)).sat_sub(yoe.wrap_div(100)));
+        let +mp = doy.wrap_mul(5).wrap_add(2).wrap_div(153);
+        let +dom = doy.sat_sub(mp.wrap_mul(153).wrap_add(2).wrap_div(5)).wrap_add(1);
+        let +mon = if mp < 10 { mp.wrap_add(3) } else { mp.sat_sub(9) };
+        if rt_cron_field(rt__array_get_str(ps, 0), min) == 1
+            && rt_cron_field(rt__array_get_str(ps, 1), hour) == 1
+            && rt_cron_field(rt__array_get_str(ps, 2), dom) == 1
+            && rt_cron_field(rt__array_get_str(ps, 3), mon) == 1
+            && (rt_cron_field(rt__array_get_str(ps, 4), dow) == 1 || (dow == 0 && rt_cron_field(rt__array_get_str(ps, 4), 7) == 1))
+        { 1 } else { 0 }
+    }
+}
+
+@export fn ext__MemQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
+    ext__RealQueue__cron_matches(expr, epoch_s)
+}
+"#
+}
+
+fn Ir.RtPlow.http_src() -> String {
+    r#"@export fn ext__RealHttp__req_headers(ch: U64) -> U64 {
+    let +o = rt_http_get(ch);
+    if o == 0 { rt_empty_str() } else { __dirt_ld64(o, 48) }
+}
+
+fn rt_ascii_lower_loop(rem: U64, s: U64, i: U64, n: U64, out: U64) -> U64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(out, n, 0);
+        out
+    } else {
+        let +b = __dirt_ld8(s, i);
+        let +lb = if b >= 65 && b <= 90 { b.wrap_add(32) } else { b };
+        let _w = __dirt_st8(out, i, lb);
+        rt_ascii_lower_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out)
+    }
+}
+
+fn rt_ascii_lower(s: U64) -> U64 {
+    let +n = rt__str_len(s);
+    rt_ascii_lower_loop(n.wrap_add(1), s, 0, n, rt_str_alloc(n.wrap_add(1)))
+}
+
+fn rt_find_hdr_val(rem: U64, lines: U64, i: U64, target_lo: U64) -> U64 {
+    if rem == 0 || i >= rt__array_len(lines) {
+        rt_empty_str()
+    } else {
+        let +ln = rt__array_get_str(lines, i);
+        let +lnl = rt__str_len(ln);
+        let +col = rt_find_sub(lnl.wrap_add(1), ln, __dirt_str_ptr(":"), 0);
+        if col < lnl {
+            let +k = rt_ascii_lower(rt__str_trim(rt__str_slice(ln, 0, col)));
+            if rt__str_eq(k, target_lo) == 1 {
+                rt__str_trim(rt__str_slice(ln, col.wrap_add(1), lnl))
+            } else {
+                rt_find_hdr_val(rem.sat_sub(1), lines, i.wrap_add(1), target_lo)
+            }
+        } else {
+            rt_find_hdr_val(rem.sat_sub(1), lines, i.wrap_add(1), target_lo)
+        }
+    }
+}
+
+@export fn ext__RealHttp__req_header(ch: U64, name: U64) -> U64 {
+    let +hdrs = ext__RealHttp__req_headers(ch);
+    if rt__str_len(hdrs) == 0 {
+        rt_empty_str()
+    } else {
+        let +lines = rt__str_lines(hdrs);
+        rt_find_hdr_val(rt__array_len(lines).wrap_add(1), lines, 0, rt_ascii_lower(name))
+    }
+}
+
+fn rt_http_write_conn(o: U64, data: U64) -> U64 {
+    let +fd = __dirt_ld64(o, 0);
+    let +ssl = __dirt_ld64(o, 16);
+    let +dl = rt__str_len(data);
+    if ssl != 0 {
+        let +f_wr = __dirt_dlsym(rt_libssl(), __dirt_str_ptr("SSL_write"));
+        let _a = __dirt_ccall(f_wr, ssl, data, dl, 0, 0, 0);
+        1
+    } else {
+        let _w = rt_write_all_loop(dl.wrap_add(1), fd, data, 0, dl);
+        1
+    }
+}
+
+fn rt_u64_to_hex_loop(rem: U64, v: U64, buf: U64, i: U64) -> U64 {
+    if rem == 0 || v == 0 {
+        i
+    } else {
+        let +d = v.bit_and(15);
+        let +ch = if d < 10 { d.wrap_add(48) } else { d.sat_sub(10).wrap_add(97) };
+        let _s = __dirt_st8(buf, i, ch);
+        rt_u64_to_hex_loop(rem.sat_sub(1), v.shr(4), buf, i.wrap_add(1))
+    }
+}
+
+fn rt_u64_to_hex_rev(rem: U64, src: U64, dst: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(dst, n, 0);
+        dst
+    } else {
+        let _s = __dirt_st8(dst, i, __dirt_ld8(src, n.sat_sub(1).sat_sub(i)));
+        rt_u64_to_hex_rev(rem.sat_sub(1), src, dst, i.wrap_add(1), n)
+    }
+}
+
+fn rt_u64_to_hex(v: U64) -> U64 {
+    if v == 0 {
+        __dirt_str_ptr("0")
+    } else {
+        let +tmp = __dirt_alloc(20);
+        let +n = rt_u64_to_hex_loop(17, v, tmp, 0);
+        rt_u64_to_hex_rev(n.wrap_add(1), tmp, rt_str_alloc(n.wrap_add(1)), 0, n)
+    }
+}
+
+@export fn ext__RealHttp__respond_stream_begin(ch: U64, status: U64, hdrs: U64) -> U64 {
+    let +o = rt_http_get(ch);
+    if o == 0 { 0 } else {
+        let +sb = rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_new(), __dirt_str_ptr("HTTP/1.1 ")), __dirt_u64_to_str(status)), __dirt_str_ptr(" OK\r\n"));
+        let +sb1 = if hdrs != 0 && rt__str_len(hdrs) > 0 { rt__strbuf_push(sb, hdrs) } else { sb };
+        let +sb2 = rt__strbuf_push(sb1, __dirt_str_ptr("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"));
+        rt_http_write_conn(o, rt__strbuf_finish(sb2))
+    }
+}
+
+@export fn ext__RealHttp__respond_stream_chunk(ch: U64, chunk: U64) -> U64 {
+    let +o = rt_http_get(ch);
+    if o == 0 { 0 } else {
+        let +cl = rt__str_len(chunk);
+        if cl == 0 { 1 } else {
+            let +sb = rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_push(rt__strbuf_new(), rt_u64_to_hex(cl)), __dirt_str_ptr("\r\n")), chunk), __dirt_str_ptr("\r\n"));
+            rt_http_write_conn(o, rt__strbuf_finish(sb))
+        }
+    }
+}
+
+@export fn ext__RealHttp__respond_stream_end(ch: U64) -> U64 {
+    let +o = rt_http_get(ch);
+    if o == 0 { 0 } else {
+        let _w = rt_http_write_conn(o, __dirt_str_ptr("0\r\n\r\n"));
+        let +fd = __dirt_ld64(o, 0);
+        let +ssl = __dirt_ld64(o, 16);
+        let _sf = if ssl != 0 {
+            let +f_fr = __dirt_dlsym(rt_libssl(), __dirt_str_ptr("SSL_free"));
+            __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0)
+        } else { 0 };
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        1
+    }
+}
+
+fn rt_url_origin(url: U64) -> U64 {
+    let +pre_len = if rt__str_starts_with(url, __dirt_str_ptr("https://")) == 1 { 8 }
+        else if rt__str_starts_with(url, __dirt_str_ptr("http://")) == 1 { 7 }
+        else { 0 };
+    let +ul = rt__str_len(url);
+    let +sl = rt_find_sub(ul.wrap_add(1), url, __dirt_str_ptr("/"), pre_len);
+    if sl < ul { rt__str_slice(url, 0, sl) } else { url }
+}
+
+fn rt_http_req_ex_loop(rem: U64, method: U64, cur_url: U64, headers: U64, body: U64) -> U64 {
+    let +resp = ext__RealHttp__request(method, cur_url, headers, body);
+    if rem == 0 || rt__str_starts_with(resp, __dirt_str_ptr("ERROR:")) == 1 {
+        resp
+    } else if rt__str_starts_with(resp, __dirt_str_ptr("301\n")) == 1
+        || rt__str_starts_with(resp, __dirt_str_ptr("302\n")) == 1
+        || rt__str_starts_with(resp, __dirt_str_ptr("303\n")) == 1
+        || rt__str_starts_with(resp, __dirt_str_ptr("307\n")) == 1
+        || rt__str_starts_with(resp, __dirt_str_ptr("308\n")) == 1 {
+        let +rl = rt__str_len(resp);
+        let +sep = rt_find_sub(rl.wrap_add(1), resp, __dirt_str_ptr("\n\n"), 0);
+        let +hpart = if sep < rl { rt__str_slice(resp, 0, sep) } else { resp };
+        let +lines = rt__str_lines(hpart);
+        let +loc = rt_find_hdr_val(rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("location"));
+        if rt__str_len(loc) == 0 {
+            resp
+        } else {
+            let +next_url = if rt__str_starts_with(loc, __dirt_str_ptr("http://")) == 1 || rt__str_starts_with(loc, __dirt_str_ptr("https://")) == 1 {
+                loc
+            } else {
+                rt__str_concat(rt_url_origin(cur_url), loc)
+            };
+            rt_http_req_ex_loop(rem.sat_sub(1), method, next_url, headers, body)
+        }
+    } else {
+        resp
+    }
+}
+
+@export fn ext__RealHttp__request_ex(method: U64, url: U64, headers: U64, body: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    rt_http_req_ex_loop(max_redirects, method, url, headers, body)
+}
+
+@export fn ext__RealHttp__request_stream_ex(method: U64, url: U64, headers: U64, in_path: U64, out_path: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    let +in_body = if in_path != 0 && rt__str_len(in_path) > 0 { ext__RealFs__read_file(in_path) } else { rt_empty_str() };
+    let +parsed = rt_http_req_ex_loop(max_redirects, method, url, headers, in_body);
+    if rt__str_starts_with(parsed, __dirt_str_ptr("ERROR:")) == 1 {
+        0
+    } else {
+        let +pl = rt__str_len(parsed);
+        let +nl = rt_find_sub(pl.wrap_add(1), parsed, __dirt_str_ptr("\n"), 0);
+        let +op = rt__str_parse_u64(rt__str_slice(parsed, 0, nl));
+        let +sep = rt_find_sub(pl.wrap_add(1), parsed, __dirt_str_ptr("\n\n"), 0);
+        let +body = if sep.wrap_add(2) <= pl { rt__str_slice(parsed, sep.wrap_add(2), pl) } else { rt_empty_str() };
+        let _w = if out_path != 0 && rt__str_len(out_path) > 0 { ext__RealFs__write_file(out_path, body) } else { 0 };
+        if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+    }
+}
+
+@export fn ext__RealHttpClient__request_ex(method: U64, url: U64, headers: U64, body: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    ext__RealHttp__request_ex(method, url, headers, body, timeout_ms, max_redirects)
+}
+
+@export fn ext__RealHttpClient__request_stream_ex(method: U64, url: U64, headers: U64, in_path: U64, out_path: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    ext__RealHttp__request_stream_ex(method, url, headers, in_path, out_path, timeout_ms, max_redirects)
+}
+
+@export fn ext__MemHttp__request_ex(method: U64, url: U64, headers: U64, body: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    ext__MemHttp__request(method, url, headers, body)
+}
+
+@export fn ext__MemHttp__request_stream_ex(method: U64, url: U64, headers: U64, in_path: U64, out_path: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
+    ext__MemHttp__request_stream(method, url, headers, in_path, out_path)
+}
+
+@export fn ext__MemWeb__fetch(m: U64, u: U64, b: U64, cb: U64) -> U64 { 1 }
+@export fn ext__MemWeb__fetch_with(m: U64, u: U64, h: U64, b: U64, cb: U64) -> U64 { 1 }
+@export fn ext__MemWeb__ws_open(u: U64, cb: U64) -> U64 { 1 }
+@export fn ext__MemWeb__ws_send(id: U64, m: U64) -> U64 { 1 }
+@export fn ext__MemWeb__push_route(p: U64) -> U64 { let _s = __dirt_gset(654, p); 1 }
+@export fn ext__MemWeb__current_route() -> U64 { let +p = __dirt_gget(654); if p == 0 { __dirt_str_ptr("/") } else { p } }
+@export fn ext__MemWeb__current_search() -> U64 { rt_empty_str() }
+@export fn ext__MemWeb__post_message(o: U64, m: U64) -> U64 { 1 }
+@export fn ext__MemWeb__set_timeout(ms: U64, cb: U64) -> U64 { 1 }
+@export fn ext__MemWeb__set_interval(ms: U64, cb: U64) -> U64 { 2 }
+@export fn ext__MemWeb__clear_timer(id: U64) -> U64 { 1 }
+"#
+}
+
+fn Ir.RtPlow.plow_src() -> String {
+    Ir.RtPlow.crypto_src()
+        .concat("\n")
+        .concat(Ir.RtPlow.proc_src())
+        .concat("\n")
+        .concat(Ir.RtPlow.db_src())
+        .concat("\n")
+        .concat(Ir.RtPlow.http_src())
+}
+

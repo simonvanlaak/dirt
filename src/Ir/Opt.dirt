@@ -1,0 +1,233 @@
+fn Ir.Opt.list_has_tco(fuel: U64, +ar: IrArena, lhead: U64) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        if Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, nid) {
+            true
+        } else {
+            Ir.Opt.list_has_tco(fuel.sat_sub(1), ar, nxt)
+        }
+    }
+}
+
+fn Ir.Opt.node_has_tco(fuel: U64, +ar: IrArena, nid: U64) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 30 {
+            if ar.d.get_u64(nid) == 1 {
+                true
+            } else {
+                Ir.Opt.list_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+            }
+        } else if op == 10 || op == 11 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+        } else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.c.get_u64(nid))
+        } else if op == 15 || op == 33 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Opt.list_has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+        } else if op == 16 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+        } else if op == 19 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.c.get_u64(nid))
+                || Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.d.get_u64(nid))
+        } else if op == 32 || op == 13 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Opt.node_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+        } else if op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.Opt.list_has_tco(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.Opt.mark_eff_rt(+rt: Map<String, U64>, +name: String) -> Map<String, U64> {
+    if name == "Async" || name == "RealAsync" || name == "MemAsync" {
+        rt.insert("async", 1)
+    } else if name == "Http" || name == "RealHttp" || name == "RealHttpClient" || name == "MemHttp" || name == "Net" || name == "RealNet" {
+        rt.insert("net", 1).insert("http", 1)
+    } else if name == "DbPool" || name == "RealDbPool" || name == "Pg" || name == "RealPg" || name == "Queue" || name == "RealQueue" || name == "MemQueue" {
+        rt.insert("db", 1)
+    } else if name == "Ops" || name == "RealOps" || name == "MemOps" {
+        rt.insert("ops", 1)
+    } else if name == "Crypto" || name == "RealCrypto" {
+        rt.insert("crypto", 1)
+    } else if name == "Archive" || name == "RealArchive" {
+        rt.insert("archive", 1)
+    } else if name == "Tasks" || name == "RealTasks" {
+        rt.insert("tasks", 1)
+    } else {
+        rt
+    }
+}
+
+fn Ir.Opt.scan_rt_nodes(rem: U64, +ar: IrArena, idx: U64, +rt: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= ar.op.len() {
+        rt
+    } else {
+        let +op = ar.op.get_u64(idx);
+        let +nrt = if op == 31 {
+            Ir.Opt.mark_eff_rt(rt.insert("effects", 1), ar.s1.get_str(idx))
+        } else if op == 32 {
+            let +r1 = Ir.Opt.mark_eff_rt(rt.insert("effects", 1), ar.s1.get_str(idx));
+            Ir.Opt.mark_eff_rt(r1, ar.s2.get_str(idx))
+        } else if op == 56 {
+            let +ns = ar.s1.get_str(idx);
+            if ns == "Json" { rt.insert("json", 1) } else if ns == "Arena" { rt.insert("arena", 1) } else { rt }
+        } else if op == 55 && ar.s1.get_str(idx) == "blake3" {
+            rt.insert("crypto", 1)
+        } else {
+            rt
+        };
+        Ir.Opt.scan_rt_nodes(rem.sat_sub(1), ar, idx.wrap_add(1), nrt)
+    }
+}
+
+fn Ir.Opt.annotate_lets(rem: U64, ar: IrArena, idx: U64) -> IrArena {
+    if rem == 0 || idx >= ar.op.len() {
+        ar
+    } else if ar.op.get_u64(idx) == 10 {
+        let +cur_d = ar.d.get_u64(idx);
+        let +body_id = ar.b.get_u64(idx);
+        let +has_tco = Ir.Opt.node_has_tco(ar.op.len().wrap_add(16), ar, body_id);
+        let +d1 = if has_tco { cur_d.bit_or(8) } else { cur_d };
+        let +vty = ar.s3.get_str(idx);
+        let +is_arr = vty == "Array" || vty.starts_with("Array<") || vty == "StrBuf";
+        let +rhs_op = ar.op.get_u64(ar.a.get_u64(idx));
+        let +is_alias = rhs_op == 6 || rhs_op == 42;
+        let +can_elide = (is_arr && is_alias == false) || (Ir.Arena.is_rc_ty(vty) && d1.bit_and(4) != 0);
+        let +d2 = if can_elide && d1.bit_and(3) == 3 {
+            let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, body_id, ar.s2.get_str(idx), 0);
+            if uses <= 1 { d1.bit_and(13) } else { d1 }
+        } else {
+            d1
+        };
+        let +nar = if d2 != cur_d { Ir.Arena.set_d(ar, idx, d2) } else { ar };
+        Ir.Opt.annotate_lets(rem.sat_sub(1), nar, idx.wrap_add(1))
+    } else {
+        Ir.Opt.annotate_lets(rem.sat_sub(1), ar, idx.wrap_add(1))
+    }
+}
+
+fn Ir.Opt.run(m: IrMod) -> IrMod {
+    if m.err != "" {
+        m
+    } else {
+        let +ar1 = Ir.Opt.annotate_lets(m.arena.op.len().wrap_add(1), m.arena, 1);
+        let +rt = Ir.Opt.scan_rt_nodes(ar1.op.len().wrap_add(1), ar1, 1, m.used_rt);
+        IrMod { arena: ar1, decls: m.decls, used_rt: rt, err: "" }
+    }
+}
+
+fn Ir.Opt.count_uses_list(fuel: U64, +ar: IrArena, lhead: U64, +v: String, acc: U64) -> U64 {
+    if fuel == 0 || lhead == 0 || acc >= 2 {
+        acc
+    } else {
+        let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.list_val.get_u64(lhead), v, acc);
+        Ir.Opt.count_uses_list(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), v, n1)
+    }
+}
+
+fn Ir.Opt.count_uses(fuel: U64, +ar: IrArena, nid: U64, +v: String, acc: U64) -> U64 {
+    if fuel == 0 || nid == 0 || acc >= 2 {
+        acc
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 6 {
+            if ar.s2.get_str(nid) == v { acc.wrap_add(1) } else { acc }
+        } else if op == 55 && ar.s1.get_str(nid) == "len" && ar.op.get_u64(ar.a.get_u64(nid)) == 6 && ar.s2.get_str(ar.a.get_u64(nid)) == v {
+            acc
+        } else if op == 10 {
+            let +n1 = if Ir.Opt.only_len_read(64, ar, ar.a.get_u64(nid), v) {
+                acc
+            } else {
+                Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc)
+            };
+            if ar.s2.get_str(nid) == v { n1 } else { Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1) }
+        } else if op == 18 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, 0);
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, 0);
+            if n1 > 0 || n2 > 0 { 2 } else { acc }
+        } else if op == 19 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1);
+            let +n3 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, n2);
+            let +in_b = if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v { 0 } else { Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.d.get_u64(nid), v, 0) };
+            if in_b > 0 { 2 } else { n3 }
+        } else if op == 20 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1);
+            let +in_b = if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v { 0 } else { Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, 0) };
+            if in_b > 0 { 2 } else { n2 }
+        } else if op == 35 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1);
+            let +in_b = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, 0);
+            if in_b > 0 { 2 } else { n2 }
+        } else {
+            Ir.Opt.count_uses_p1(fuel, ar, nid, v, acc)
+        }
+    }
+}
+
+fn Ir.Opt.only_len_read(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 || nid == 0 {
+        true
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 1 || op == 2 || op == 3 || op == 4 || op == 5 || op == 7 {
+            true
+        } else if op == 6 {
+            ar.s2.get_str(nid) != v
+        } else if op == 55 && ar.s1.get_str(nid) == "len" && ar.op.get_u64(ar.a.get_u64(nid)) == 6 && ar.s2.get_str(ar.a.get_u64(nid)) == v {
+            true
+        } else if op == 21 || op == 23 {
+            Ir.Opt.only_len_read(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) && Ir.Opt.only_len_read(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 22 || op == 24 {
+            Ir.Opt.only_len_read(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.Opt.count_uses_p1(fuel: U64, +ar: IrArena, nid: U64, +v: String, acc: U64) -> U64 {
+    if fuel == 0 {
+        acc
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 14 {
+            let +nc = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            let +nt = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, nc);
+            let +ne = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, nc);
+            if nt > ne { nt } else { ne }
+        } else if op == 11 || op == 16 || op == 21 || op == 23 || op == 25 || op == 56 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1)
+        } else if op == 12 || op == 36 || op == 55 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            let +n2 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1);
+            Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, n2)
+        } else if op == 15 || op == 33 {
+            let +n1 = Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc);
+            Ir.Opt.count_uses_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, n1)
+        } else if op == 13 || op == 22 || op == 24 || op == 32 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Opt.count_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.Opt.count_uses_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc)
+        } else {
+            acc
+        }
+    }
+}
+

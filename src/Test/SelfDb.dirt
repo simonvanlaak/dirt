@@ -23,7 +23,7 @@ host_test Test.SelfDb.selftest_safe_edit_helpers() {
     let +ls = "fn f() {\n    let +total = a.wrap_add(b);\n}".split("\n");
     let +bi = Core.Text.closest_line_loop(ls.len().wrap_add(1), ls, 0, "let +totl = a.wrap_add(b);".split(" "), 0, 0);
     let +ae = Emit.Build.compile_dirt_source("host_test t() { assert_eq(1, 1, \"eq\").wrap_add(assert(true, \"ok\")) }\nfn main() -> U64 { 0 }\n");
-    if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("assert_eq failed") && ae.c_code.contains("assert failed") { 0 } else { 1 }
+    if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("(Assert:U64") { 0 } else { 1 }
 }
 
 host_test Test.SelfDb.selftest_git_mirror_batch() {
@@ -214,7 +214,7 @@ fn main() -> String {
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_async_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_async_test.c", "/tmp/dt_async_test.bin") == 0;
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_async_test.bin") == 0;
         let +out = if ok_c { Process.run_bin_out("/tmp/dt_async_test.bin", "", "", "", "", "") } else { cr.err };
         assert_eq(cr.err, "", "async compiles")
             .wrap_add(assert(out.contains("hello_async|TIMEOUT|0##worker:job1|0"), f"async real epoll+timeout+mem output: ${out}"))
@@ -237,7 +237,7 @@ host_test Test.SelfDb.selftest_db_pool_migrations_and_sql_check() {
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_pool_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_pool_test.c", "/tmp/dt_pool_test.bin") == 0;
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_pool_test.bin") == 0;
         let +out = if ok_c { Process.run_bin_out("/tmp/dt_pool_test.bin", "", "", "", "", "") } else { cr.err };
         let +ddl = "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);";
         let +ok_sql = Db.Query.sql_validate_query(ddl, "SELECT id, email FROM users WHERE id = ?1");
@@ -702,7 +702,7 @@ fn main() -> String {
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rcns_test/t.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rcns_test/t.c", "/tmp/dt_rcns_test/t.bin") == 0;
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rcns_test/t.bin") == 0;
         let +out = if ok_c { Process.run_bin_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
         assert_eq(cr.err, "", "rust_collections_net_sync compiles")
             .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
@@ -729,7 +729,8 @@ host_test Test.SelfDb.selftest_fast_prover_expanded() {
 host_test Test.SelfDb.selftest_direct_wasm_and_elf_expanded() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
         let +src = "fn fact(n: U64) -> U64 { if n == 0 { 1 } else { n.wrap_mul(fact(n.sat_sub(1))) } }\nfn main() -> U64 { let +a = fact(5); if a > 100 { a.wrap_sub(78) } else { 0 } }\n";
-        let +whex = Emit.Direct.compile_wasm_hex(src);
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (whex, _werr) = Ir.WasmMod.compile(im, syms);
         let +w_ok = Core.Util.validate_wasm_hex(whex) && whex.len() > 80;
         let +b64 = Core.Text.hex_to_base64("0061736d01000000");
         let +elf_path = "/tmp/dt_direct_fact.elf";

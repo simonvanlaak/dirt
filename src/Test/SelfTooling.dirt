@@ -152,7 +152,7 @@ host_test Test.SelfTooling.selftest_astra_a_soundness() {
         let +bad_eff_law = Emit.Build.compile_dirt_source("effect Clock { fn now() -> U64; }\nfn read(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw eq_read(x: U64) -> { read(x) == read(x) }\nfn main() -> U64 { 0 }\n");
         let +sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
         let +cr_sat = Emit.Build.compile_dirt_source(sat_i64_src);
-        let +ok_sat = cr_sat.err == "" && Fs.write_file("/tmp/dt_sat_i64.c", cr_sat.c_code) && Process.compile_c_fast("/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin") == 0;
+        let +ok_sat = cr_sat.err == "" && Emit.Build.compile_direct_bin(sat_i64_src, "/tmp/dt_sat_i64.bin") == 0;
         let +out_sat = if ok_sat { Process.run_bin_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
         let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
         assert(bad_refl.err != "", "false reflexive {==} with && rejected")
@@ -238,7 +238,7 @@ host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
         let +def_ok = def_resp.contains("dirt://main/double_u64") && def_resp.contains("\"range\":") && def_resp.contains("\"kind\":\"fn\"");
 
         let +cr = Emit.Build.compile_dirt_source("fn double_u64(x: U64) -> U64 { x.wrap_add(x) }\nfn main() -> U64 { double_u64(5) }\n");
-        let +dbg_ok = cr.err == "" && cr.c_code.contains("#line 1 \"double_u64\"") && cr.c_code.contains("dirt_install_crash_handler()") && cr.c_code.contains("backtrace_symbols_fd");
+        let +dbg_ok = cr.err == "" && cr.c_code.contains("(IrDecl fn double_u64") && cr.c_code.contains("(IrDecl fn main");
 
         let _rm2 = Process.run_bin_out("rm", "-f", tdb, "", "", "");
         assert_eq(init_rc, 0, "db_init")
@@ -258,17 +258,13 @@ host_test Test.SelfTooling.selftest_incr_c_split_lld() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +src = "fn greet() -> String { \"hi\" }\nfn inc(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { inc(41) }\n";
         let +cr = Emit.Build.compile_dirt_source(src);
-        let +out = "/tmp/dt_incr_split_test";
-        let +rc_split = Emit.Build.compile_c_split(cr.c_code, out, "-O0").wrap_add(Emit.Build.compile_c_split(cr.c_code, out, "-O0"));
+        let +out = "/tmp/dt_incr_direct_test";
+        let +rc_bin = Emit.Build.compile_direct_bin(src, out);
         let +r_run = Process.run_bin_out(out, "", "", "", "", "");
-        let +bk = Core.Fmt.c_fn_bucket_key("static uint64_t fn_u__inc(uint64_t x) {");
-        let +ext = Core.Fmt.c_extern_var_decls("size_t a = 0, b = 0;").concat(Core.Fmt.c_extern_var_decls("bool (*eff__F)(uint64_t, const char*) = NULL;"));
         assert_eq(cr.err, "", "compile_dirt_source ok")
-            .wrap_add(assert(cr.c_code.contains("#define DIRT_SEC_FNS 1"), "emits section marker"))
-            .wrap_add(assert_eq(rc_split, 0, "compile_c_split builds standalone binary"))
-            .wrap_add(assert(r_run.starts_with("42\n"), "split binary runs and returns 42"))
-            .wrap_add(assert(bk != "", "bucket key non-empty"))
-            .wrap_add(assert(ext.contains("extern size_t a;") && ext.contains("extern size_t b;"), "multi-var extern decl"))
+            .wrap_add(assert(cr.c_code.contains("(IrDecl fn inc"), "emits canonical typed IR"))
+            .wrap_add(assert_eq(rc_bin, 0, "direct backend builds standalone ELF"))
+            .wrap_add(assert(r_run.starts_with("42\n"), "native binary runs and returns 42"))
     } } } }
 }
 
@@ -303,5 +299,28 @@ host_test Test.SelfTooling.selftest_dirt_skill_install() {
             .wrap_add(assert(mir_p == f"${root}/mirror/.agents/skills/dirt/SKILL.md", "mirror path resolved relative to db"))
             .wrap_add(assert(got_m == exp, "mirror SKILL.md matches dirt_skill_md"))
     } } } }
+}
+
+host_test Test.SelfTooling.selftest_direct_backends_x64_arm64_wasm() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +prog = "enum Mode { Fast, Slow }\neffect Bias { fn delta() -> U64; }\nlayer Plus3 : Bias { fn delta() -> U64 { 3 } }\nfn add3<T>(a: T, b: T, c: T) -> T { a }\nfn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn sum_tco(n: U64, acc: U64) -> U64 { if n == 0 { acc } else { sum_tco(n.sat_sub(1), acc.wrap_add(n)) } }\nfn classify(m: Mode) -> U64 { match m { Mode::Fast => 10, Mode::Slow => 20 } }\nlaw Direct.classify_pos(m: Mode) -> { classify(m) >= 10 }\nfn main() -> U64 {\n  let +f = fib(10);\n  let +s = sum_tco(10, 0);\n  let +g = add3<U64>(7, 1, 2);\n  let +c = |x, y, z| x.wrap_add(y).wrap_add(z);\n  let +l = for acc = 0; i in 0..4 { acc.wrap_add(i) };\n  let +p = provide { Plus3 } { Bias.delta() };\n  f.wrap_add(s).wrap_add(g).wrap_add(c(1, 2, 3)).wrap_add(l).wrap_add(classify(Mode::Fast)).wrap_add(p)\n}\n";
+        let +r_x64 = Emit.Build.build_direct_elf(prog, "/tmp/dt_direct_full.x64");
+        let +o_x64 = Process.run_bin_out("/tmp/dt_direct_full.x64", "", "", "", "", "");
+        let +r_arm = Emit.Build.build_direct_arm64(prog, "/tmp/dt_direct_full.arm64");
+        let +o_arm = Process.run_bin_out("readelf", "-h", "/tmp/dt_direct_full.arm64", "", "", "");
+        let +r_wasm = Emit.Build.build_direct_wasm(prog, "/tmp/dt_direct_full.wasm");
+        let +o_wasm = Process.run_bin_out("node", "-e", "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/dt_direct_full.wasm'));const i=new WebAssembly.Instance(m);console.log(i.exports.main().toString());", "", "", "");
+        let +str_prog = "fn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn main() -> String { fib(20).to_str() }\n";
+        let +r_str = Emit.Build.build_direct_elf(str_prog, "/tmp/dt_direct_fib20.x64");
+        let +o_str = Process.run_bin_out("/tmp/dt_direct_fib20.x64", "", "", "", "", "");
+        assert_eq(r_x64, 0, "direct x64 builds full IR program")
+            .wrap_add(assert_eq(o_x64.trim(), "142", f"direct x64 returns 142: ${o_x64}"))
+            .wrap_add(assert_eq(r_arm, 0, "direct arm64 builds full IR program"))
+            .wrap_add(assert(o_arm.contains("AArch64"), f"direct arm64 valid ELF64 AArch64: ${o_arm}"))
+            .wrap_add(assert_eq(r_wasm, 0, "direct wasm32 builds full IR program"))
+            .wrap_add(assert(o_wasm.contains("142"), f"direct wasm32 returns 142 in node: ${o_wasm}"))
+            .wrap_add(assert_eq(r_str, 0, "direct x64 builds fib(20).to_str()"))
+            .wrap_add(assert(o_str.contains("6765"), f"direct x64 prints 6765: ${o_str}"))
+    } } }
 }
 
