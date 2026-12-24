@@ -59,3 +59,54 @@ host_test Test.SelfAx.selftest_ax_rebase_worktree_rt_diag() {
     } } } }
 }
 
+host_test Test.SelfAx.selftest_commutative_merge_and_hermetic_tmp() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { provide { RealEnv } {
+        let +tdir = Env.get("DIRT_TEST_TMP");
+        let _wh = Fs.write_file("/tmp/dt_hermetic_probe.txt", "isolated42");
+        let +got_h = if tdir != "" { Fs.read_file(tdir.concat("/dt_hermetic_probe.txt")) } else { "" };
+
+        let +db = "/tmp/dt_comm_merge.db";
+        let _rm = Fs.remove_file(db);
+        let _in = Db.Store.db_init(db);
+        let _cf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
+        let _b0 = Db.Vcs.db_branch_create(db, "b0");
+        let _w1 = Fs.write_file("/tmp/dt_cm_a.dirt", "fn Foo.a(x: U64) -> U64 { x }\n");
+        let _w2 = Fs.write_file("/tmp/dt_cm_b.dirt", "fn Bar.b(x: U64) -> U64 { x }\n");
+        let _t1 = Db.Store.db_tee(db, "b0", "Foo.a", "/tmp/dt_cm_a.dirt", "init", false);
+        let _t2 = Db.Store.db_tee(db, "b0", "Bar.b", "/tmp/dt_cm_b.dirt", "init", false);
+        let _m0 = Db.Vcs.db_merge(db, "b0", false, false);
+
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _p1 = Db.Store.db_patch(db, "b1", "Foo.a", "{ x }", "{ x.wrap_add(1) }", "edit a", false);
+        let _p2 = Db.Store.db_patch(db, "b2", "Bar.b", "{ x }", "{ x.wrap_add(2) }", "edit b", false);
+
+        let _snap = Sqlite.exec(db, "TX:DELETE FROM base_defs WHERE branch = '_m0_b2'; INSERT INTO base_defs(branch, name, hash) SELECT '_m0_b2', name, hash FROM defs WHERE branch = 'main';", "", "", "");
+        let _m1 = Db.Vcs.db_merge(db, "b1", false, false);
+        let +comm_ok = Db.Merge.is_commutative(db, "b2", "_m0_b2");
+        let _ad = Db.Merge.apply_delta_to_main(db, "_m_b2", "b2", "_m0_b2");
+        let +sa = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Foo.a'", "", "", "");
+        let +sb = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Bar.b'", "", "", "");
+
+        let _b3 = Db.Vcs.db_branch_create(db, "b3");
+        let _b4 = Db.Vcs.db_branch_create(db, "b4");
+        let _p3 = Db.Store.db_patch(db, "b3", "Foo.a", "wrap_add(1)", "wrap_add(10)", "edit a3", false);
+        let _p4 = Db.Store.db_patch(db, "b4", "Foo.a", "wrap_add(1)", "wrap_add(20)", "edit a4", false);
+        let _sn3 = Sqlite.exec(db, "TX:DELETE FROM base_defs WHERE branch = '_m0_b4'; INSERT INTO base_defs(branch, name, hash) SELECT '_m0_b4', name, hash FROM defs WHERE branch = 'main';", "", "", "");
+        let _m3 = Db.Vcs.db_merge(db, "b3", false, false);
+        let +overlap_blocked = Db.Merge.is_commutative(db, "b4", "_m0_b4") == false;
+
+        let +av = Array::new().push("dirt").push("merge").push(db).push("b4").push("--no-push").push("--ours");
+        let +rc_ours = Db.Merge.merge_cli(av, db, "b4");
+        let +sa_ours = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Foo.a'", "", "", "");
+
+        assert(tdir.starts_with("/tmp/dirt_ht_"), f"DIRT_TEST_TMP set: ${tdir}")
+            .wrap_add(assert_eq(got_h, "isolated42", "hermetic /tmp/dt_ remapped into DIRT_TEST_TMP"))
+            .wrap_add(assert(comm_ok, "disjoint branches detected as commutative"))
+            .wrap_add(assert(sa.contains("wrap_add(1)") && sb.contains("wrap_add(2)"), "apply_delta_to_main preserves both concurrent merges"))
+            .wrap_add(assert(overlap_blocked, "overlapping branch detected as non-commutative"))
+            .wrap_add(assert_eq(rc_ours, 0, "dirt merge --ours resolves conflict and merges in one call"))
+            .wrap_add(assert(sa_ours.contains("wrap_add(20)"), "merge --ours landed branch version"))
+    } } } } }
+}
+

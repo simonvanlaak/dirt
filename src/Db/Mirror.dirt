@@ -278,22 +278,34 @@ else
   PAT="!/$REL"
   P2="!/$REL.why"
 fi
+P3=""
+if [ "$IS_DIR" = "1" ] && [ "$REL" != "bags" ]; then
+  if [ -d "$REPO/bags" ] || [ -n "$(git -C "$REPO" ls-files -- bags 2>/dev/null | head -n 1)" ]; then
+    P3="!/bags/"
+  fi
+fi
 if [ "$IS_DIR" = "1" ] && [ -f "$REPO/$REL/dirt.dirt" ] && ! git -C "$REPO" ls-files --error-unmatch -- "$REL/dirt.dirt" >/dev/null 2>&1; then
   chmod u+w "$REPO/$REL/dirt.dirt" 2>/dev/null || true
   rm -f "$REPO/$REL/dirt.dirt" 2>/dev/null || true
 fi
 ENABLED="$(git -C "$REPO" config --bool core.sparseCheckout 2>/dev/null || echo false)"
 if [ "$ENABLED" = "true" ] && [ -f "$SC" ] && grep -Fxq -- "$PAT" "$SC"; then
-  if [ -z "$P2" ] || grep -Fxq -- "$P2" "$SC"; then
+  if { [ -z "$P2" ] || grep -Fxq -- "$P2" "$SC"; } && { [ -z "$P3" ] || grep -Fxq -- "$P3" "$SC"; }; then
     if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
       rmdir "$REPO/$REL" 2>/dev/null || true
+    fi
+    if [ -n "$P3" ] && [ -d "$REPO/bags" ]; then
+      rmdir "$REPO/bags" 2>/dev/null || true
     fi
     exit 0
   fi
 fi
-{ [ -f "$SC" ] && cat "$SC" || printf '/*\n'; printf '%s\n' "$PAT"; [ -n "$P2" ] && printf '%s\n' "$P2"; } | awk '!seen[$0]++' | git -C "$REPO" sparse-checkout set --no-cone --stdin >/dev/null 2>&1 || exit 1
+{ [ -f "$SC" ] && cat "$SC" || printf '/*\n'; printf '%s\n' "$PAT"; [ -n "$P2" ] && printf '%s\n' "$P2"; [ -n "$P3" ] && printf '%s\n' "$P3"; } | awk '!seen[$0]++' | git -C "$REPO" sparse-checkout set --no-cone --stdin >/dev/null 2>&1 || exit 1
 if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
   rmdir "$REPO/$REL" 2>/dev/null || true
+fi
+if [ -n "$P3" ] && [ -d "$REPO/bags" ]; then
+  rmdir "$REPO/bags" 2>/dev/null || true
 fi
 exit 0"#;
         let +out = Process.run_bin_out("sh", "-c", script, "_", args, "");
@@ -349,6 +361,9 @@ run_locked() {
 
   if [ "$IS_DIR" = "1" ]; then
     GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -rf --cached --quiet --ignore-unmatch -- "$REL" || return 2
+    if [ -d "$TREE_DIR/bags" ]; then
+      GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -rf --cached --quiet --ignore-unmatch -- bags || return 2
+    fi
   else
     GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -f --cached --quiet --ignore-unmatch -- "$REL" "$REL.why" || return 2
   fi
