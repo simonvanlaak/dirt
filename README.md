@@ -19,7 +19,7 @@ From [AGENTS.md](AGENTS.md):
 
 ## Quick Start
 
-### Install Prebuilt Binary (Linux x86_64 & macOS arm64)
+### Install Prebuilt Binary (Linux x86_64)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/simonvanlaak/dirt/main/install.sh | sh
@@ -83,5 +83,5 @@ dirt version log                       # Inspect replayable SemVer history (manu
 - **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
 - **[src/](src/)** — Read-only (`chmod 444`) 1-to-1 per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (57 semantic namespace files + `src/_manifest.txt`, 0 budget violations; canonical source is `dirt.db`).
 - **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
-- **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64` and macOS `arm64`.
-- **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64` + macOS `arm64`), bootstrapping directly from GitHub Releases.
+- **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64`.
+- **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64`), bootstrapping directly from GitHub Releases.

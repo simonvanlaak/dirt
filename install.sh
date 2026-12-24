@@ -8,19 +8,17 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 
 case "$OS" in
-  Linux)  OS_TAG="linux" ;;
-  Darwin) OS_TAG="darwin" ;;
+  Linux) OS_TAG="linux" ;;
   *)
-    echo "error: unsupported OS '$OS' (supported: Linux x86_64, macOS arm64)" >&2
+    echo "error: unsupported OS '$OS' (prebuilt binaries ship for Linux x86_64; other platforms can compile dirt-bootstrap.c from GitHub Releases)" >&2
     exit 1
     ;;
 esac
 
 case "$ARCH" in
-  x86_64|amd64)  ARCH_TAG="x86_64" ;;
-  arm64|aarch64) ARCH_TAG="arm64" ;;
+  x86_64|amd64) ARCH_TAG="x86_64" ;;
   *)
-    echo "error: unsupported arch '$ARCH' (supported: x86_64, arm64)" >&2
+    echo "error: unsupported arch '$ARCH' (prebuilt binaries ship for Linux x86_64; other platforms can compile dirt-bootstrap.c from GitHub Releases)" >&2
     exit 1
     ;;
 esac

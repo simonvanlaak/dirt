@@ -77,37 +77,8 @@ jobs:
           path: dist/
           retention-days: 1
 
-  build-macos-arm64:
-    needs: [gate]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: macos-14
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download verified bootstrap C99 seed from Linux gate
-        uses: actions/download-artifact@v4
-        with:
-          name: dirt-release-linux-x86_64
-          path: dist/
-
-      - name: Compile macOS arm64 binary from verified C99 seed
-        run: |
-          mkdir -p out
-          clang -O3 -w -Wl,-stack_size,0x4000000 dist/dirt-bootstrap.c -lpthread -o out/dirt-darwin-arm64
-          chmod +x out/dirt-darwin-arm64
-          ./out/dirt-darwin-arm64 --version
-          ./out/dirt-darwin-arm64 skill | head -n 5
-
-      - name: Upload verified macOS arm64 release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: dirt-release-darwin-arm64
-          path: out/
-          retention-days: 1
-
   release:
-    needs: [gate, build-macos-arm64]
+    needs: [gate]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -131,18 +102,17 @@ jobs:
             echo "Publishing verified CI artifacts as ${TAG}."
           fi
 
-      - name: Download verified Linux & macOS release artifacts
+      - name: Download verified Linux release artifact
         if: steps.ver.outputs.exists == 'false'
         uses: actions/download-artifact@v4
         with:
-          pattern: dirt-release-*
+          name: dirt-release-linux-x86_64
           path: dist/
-          merge-multiple: true
 
-      - name: Generate unified SHA256SUMS
+      - name: Generate SHA256SUMS
         if: steps.ver.outputs.exists == 'false'
         run: |
-          (cd dist && sha256sum dirt-linux-x86_64 dirt-darwin-arm64 dirt-bootstrap.c > SHA256SUMS)
+          (cd dist && sha256sum dirt-linux-x86_64 dirt-bootstrap.c > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: Publish GitHub Release
@@ -153,6 +123,5 @@ jobs:
           generate_release_notes: true
           files: |
             dist/dirt-linux-x86_64
-            dist/dirt-darwin-arm64
             dist/dirt-bootstrap.c
             dist/SHA256SUMS
