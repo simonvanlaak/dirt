@@ -257,3 +257,58 @@ fn Ir.LowReg.dispatch_nonempty(
     }
 }
 
+fn Ir.LowReg.provide_layers(
+    fuel: U64,
+    +ts: TokStream,
+    lpos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, lpos, counter, "FuelExhausted")
+    } else {
+        let +lname = ts.texts.get_str(lpos);
+        let +ename = syms.layer_eff.get_str(lname);
+        let +is_ext = if syms.struct_fields.contains("$ffi_lib:".concat(lname)) { 2 } else { syms.layer_extern.get_u64(lname) };
+        if ename == "" {
+            Ir.Arena.low_err(ar, ds, lpos, counter, Cli.Main.fmt_diag("UnknownLayer", ts, lpos, f"unknown layer '${lname}' in provide", f"declare 'layer ${lname} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)"))
+        } else if vtypes.get_str("$in_law") == "1" && is_ext != 0 {
+            Ir.Arena.low_err(ar, ds, lpos, counter, "ExternLayerInPure")
+        } else {
+            let +mlist = syms.eff_methods.get_str(ename);
+            let +pr = Emit.Core.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
+            if pr.err != "" {
+                Ir.Arena.low_err(ar, ds, lpos, counter, pr.err)
+            } else {
+                let +prev_unw = vtypes.get_str("$prov_unwind");
+                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
+                let +nxt = lpos.wrap_add(1);
+                if ts.kinds.get_u64(nxt) == 10 {
+                    let +br = Ir.LowReg.provide_layers(fuel.sat_sub(1), ts, nxt.wrap_add(1), syms, nvt, ar, ds, pr.counter);
+                    if br.err != "" {
+                        br
+                    } else {
+                        let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, 0, 0, is_ext);
+                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                    }
+                } else if ts.kinds.get_u64(nxt) == 7 && ts.kinds.get_u64(nxt.wrap_add(1)) == 6 {
+                    let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, nxt.wrap_add(2), syms, nvt, ar, ds, pr.counter, 0, "", 1);
+                    if br.err != "" {
+                        br
+                    } else if ts.kinds.get_u64(br.pos) != 7 {
+                        Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
+                    } else {
+                        let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, 0, 0, is_ext);
+                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), br.ty, br.counter)
+                    }
+                } else {
+                    Ir.Arena.low_err(ar, ds, nxt, pr.counter, Cli.Main.fmt_diag("SyntaxError", ts, nxt, "expected ',' or '} {' in provide layer list", "use provide { LayerA, LayerB } { ... }"))
+                }
+            }
+        }
+    }
+}
+

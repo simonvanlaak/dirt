@@ -1,0 +1,483 @@
+fn Db.QueryCli.db_cat_many(rem: U64, +db: String, +branch: String, +av: Array<String>, idx: U64, printed: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        0
+    } else {
+        let +arg = av.get_str(idx);
+        if arg.starts_with("-") {
+            let _e = Io.println(f"error: UnknownFlag (${arg}) | usage: dirt cat [db] [branch] <def...> [--why|--lines [start..end]]");
+            1
+        } else if arg.len() > 1 && arg.slice(arg.len().sat_sub(1), arg.len()) == "*" {
+            let _sep = if printed > 0 { Io.println("") } else { true };
+            let +rc = Db.Query.db_cat_prefix(db, branch, arg.slice(0, arg.len().sat_sub(1)));
+            if rc != 0 { rc } else { Db.QueryCli.db_cat_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1)) }
+        } else {
+            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, arg, "");
+            if src.starts_with("ERROR") {
+                let _e = Io.println("error: DbReadFailed");
+                3
+            } else if src == "" || src == "OK" {
+                let _e = Io.println(f"error: DefNotFound (${arg})");
+                3
+            } else {
+                let _sep = if printed > 0 { Io.println("") } else { true };
+                let _p = Io.println(src);
+                Db.QueryCli.db_cat_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn Db.QueryCli.db_log_parse(rem: U64, +av: Array<String>, idx: U64, +br: String, lim: U64, contracts: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        let +db = av.get_str(2);
+        if contracts == 1 {
+            Db.Mirror.db_log_contracts(db)
+        } else {
+            let +lim_s = if lim == 0 { "20" } else { lim.to_str() };
+            if br != "" {
+                Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT CAST(?2 AS INTEGER)", br, lim_s, ""))
+            } else {
+                Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT CAST(?1 AS INTEGER)", lim_s, "", ""))
+            }
+        }
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--contracts" {
+            Db.QueryCli.db_log_parse(rem.sat_sub(1), av, idx.wrap_add(1), br, lim, 1)
+        } else if tok == "-n" || tok == "--limit" {
+            if idx.wrap_add(1) >= av.len() {
+                let _e = Io.println("error: MissingFlagValue (-n/--limit) | usage: dirt log [db] [branch] [-n N|--limit N] [--contracts]");
+                1
+            } else {
+                let +n = Core.Str.str_to_u64(av.get_str(idx.wrap_add(1)));
+                if n == 0 {
+                    let _e = Io.println("error: InvalidLimit | usage: dirt log [db] [branch] [-n N|--limit N] [--contracts]");
+                    1
+                } else {
+                    Db.QueryCli.db_log_parse(rem.sat_sub(1), av, idx.wrap_add(2), br, n, contracts)
+                }
+            }
+        } else if tok.starts_with("--limit=") {
+            let +n = Core.Str.str_to_u64(tok.slice(8, tok.len()));
+            if n == 0 {
+                let _e = Io.println("error: InvalidLimit | usage: dirt log [db] [branch] [-n N|--limit N] [--contracts]");
+                1
+            } else {
+                Db.QueryCli.db_log_parse(rem.sat_sub(1), av, idx.wrap_add(1), br, n, contracts)
+            }
+        } else if tok.starts_with("-") {
+            let _e = Io.println(f"error: UnknownFlag (${tok}) | usage: dirt log [db] [branch] [-n N|--limit N] [--contracts]");
+            1
+        } else if tok == "" {
+            Db.QueryCli.db_log_parse(rem.sat_sub(1), av, idx.wrap_add(1), br, lim, contracts)
+        } else {
+            Db.QueryCli.db_log_parse(rem.sat_sub(1), av, idx.wrap_add(1), tok, lim, contracts)
+        }
+    }
+}
+
+fn Db.QueryCli.db_log_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
+    Db.QueryCli.db_log_parse(av.len().wrap_add(1), av, 3, "", 20, 0)
+}
+
+fn Db.QueryCli.ns_prefix(+ns: String) -> String {
+    if ns == "" { "" } else if ns.slice(ns.len().sat_sub(1), ns.len()) == "." { ns } else { ns.concat(".") }
+}
+
+fn Db.QueryCli.filter_rows_loop(rem: U64, +rows: Array<String>, idx: U64, +kind: String, +needs_e: String, +inc_ns: String, +exc_ns: String, lim: U64, kept: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= rows.len() || (lim > 0 && kept >= lim) {
+        buf.finish()
+    } else {
+        let +row = rows.get_str(idx);
+        let +cols = row.split("\t");
+        if cols.len() < 2 {
+            Db.QueryCli.filter_rows_loop(rem.sat_sub(1), rows, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, kept, buf)
+        } else {
+            let +nm = cols.get_str(0);
+            let +kd = cols.get_str(1);
+            let +ok_k = kind == "" || kd == kind;
+            let +ok_in = inc_ns == "" || nm == inc_ns || nm.starts_with(Db.QueryCli.ns_prefix(inc_ns));
+            let +ok_ex = exc_ns == "" || (nm != exc_ns && nm.starts_with(Db.QueryCli.ns_prefix(exc_ns)) == false);
+            if ok_k && ok_in && ok_ex {
+                let +nb = if kept > 0 { buf.push("\n").push(nm).push("\t").push(kd) } else { buf.push(nm).push("\t").push(kd) };
+                Db.QueryCli.filter_rows_loop(rem.sat_sub(1), rows, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, kept.wrap_add(1), nb)
+            } else {
+                Db.QueryCli.filter_rows_loop(rem.sat_sub(1), rows, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, kept, buf)
+            }
+        }
+    }
+}
+
+fn Db.QueryCli.group_ns_loop(rem: U64, +lines: Array<String>, idx: U64, +counts: Map<String, U64>, +keys: Array<String>) -> String {
+    if rem == 0 || idx >= lines.len() {
+        Db.QueryCli.group_ns_fmt(keys.len().wrap_add(1), keys, 0, counts, StrBuf::new())
+    } else {
+        let +ln = lines.get_str(idx);
+        let +cols = ln.split("\t");
+        let +nm = if cols.len() >= 1 { cols.get_str(0) } else { "" };
+        if nm == "" {
+            Db.QueryCli.group_ns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), counts, keys)
+        } else {
+            let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
+            let +ns = if dot < nm.len() { nm.slice(0, dot) } else { nm };
+            let +prev = counts.get_u64(ns);
+            let +nkeys = if prev == 0 { keys.push(ns) } else { keys };
+            let +ncounts = counts.insert(ns, prev.wrap_add(1));
+            Db.QueryCli.group_ns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ncounts, nkeys)
+        }
+    }
+}
+
+fn Db.QueryCli.group_ns_fmt(rem: U64, +keys: Array<String>, idx: U64, +counts: Map<String, U64>, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= keys.len() {
+        buf.finish()
+    } else {
+        let +k = keys.get_str(idx);
+        let +c = counts.get_u64(k);
+        let +nb = if idx > 0 { buf.push("\n").push(k).push("\t").push(c.to_str()) } else { buf.push(k).push("\t").push(c.to_str()) };
+        Db.QueryCli.group_ns_fmt(rem.sat_sub(1), keys, idx.wrap_add(1), counts, nb)
+    }
+}
+
+fn Db.QueryCli.db_find_parse(rem: U64, +av: Array<String>, idx: U64, +kind: String, +needs_e: String, +inc_ns: String, +exc_ns: String, lim: U64, do_count: U64, do_grp: U64, +special: String) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        let +db = av.get_str(2);
+        let +br = av.get_str(3);
+        if special != "" {
+            Db.Query.db_find(db, br, special, "")
+        } else {
+            let +raw = if needs_e != "" {
+                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", br, needs_e, "")
+            } else {
+                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+            };
+            if raw.starts_with("ERROR") {
+                let _e = Io.println("error: DbReadFailed");
+                3
+            } else if raw == "" || raw == "OK" {
+                let _p = if do_count == 1 { Io.println("0") } else { true };
+                0
+            } else {
+                let +rows = raw.split("\n");
+                let +filt_lim = if do_count == 1 || do_grp == 1 { 0 } else { lim };
+                let +filtered = Db.QueryCli.filter_rows_loop(rows.len().wrap_add(1), rows, 0, kind, needs_e, inc_ns, exc_ns, filt_lim, 0, StrBuf::new());
+                if do_count == 1 {
+                    let +cnt = if filtered == "" { 0 } else { filtered.split("\n").len() };
+                    let _p = Io.println(cnt.to_str());
+                    0
+                } else if do_grp == 1 {
+                    if filtered == "" {
+                        0
+                    } else {
+                        let +flines = filtered.split("\n");
+                        let +grp = Db.QueryCli.group_ns_loop(flines.len().wrap_add(1), flines, 0, Core.Util.empty_u64_map(), Core.Str.empty_strs());
+                        let _p = if grp != "" { Io.println(grp) } else { true };
+                        0
+                    }
+                } else {
+                    let _p = if filtered != "" { Io.println(filtered) } else { true };
+                    0
+                }
+            }
+        }
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--kind" && idx.wrap_add(1) < av.len() {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(2), av.get_str(idx.wrap_add(1)), needs_e, inc_ns, exc_ns, lim, do_count, do_grp, special)
+        } else if tok == "--needs" && idx.wrap_add(1) < av.len() {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(2), kind, av.get_str(idx.wrap_add(1)), inc_ns, exc_ns, lim, do_count, do_grp, special)
+        } else if tok == "--ns" && idx.wrap_add(1) < av.len() {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(2), kind, needs_e, av.get_str(idx.wrap_add(1)), exc_ns, lim, do_count, do_grp, special)
+        } else if tok == "--exclude-ns" && idx.wrap_add(1) < av.len() {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(2), kind, needs_e, inc_ns, av.get_str(idx.wrap_add(1)), lim, do_count, do_grp, special)
+        } else if tok == "--no-tests" {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(1), kind, needs_e, inc_ns, "Test.", lim, do_count, do_grp, special)
+        } else if tok == "--count" {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, 1, do_grp, special)
+        } else if tok == "--group-by-ns" {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, do_count, 1, special)
+        } else if (tok == "--limit" || tok == "-n") && idx.wrap_add(1) < av.len() {
+            let +n = Core.Str.str_to_u64(av.get_str(idx.wrap_add(1)));
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(2), kind, needs_e, inc_ns, exc_ns, n, do_count, do_grp, special)
+        } else if tok == "--dup" || tok == "--complex" || tok == "--unproved" {
+            Db.QueryCli.db_find_parse(rem.sat_sub(1), av, idx.wrap_add(1), kind, needs_e, inc_ns, exc_ns, lim, do_count, do_grp, tok)
+        } else {
+            let _e = Io.println(f"error: UnknownFlag (${tok}) | hint: valid flags are --kind K, --needs E, --ns Ns, --exclude-ns Ns, --no-tests, --count, --group-by-ns, --limit N, --dup, --complex, --unproved");
+            1
+        }
+    }
+}
+
+fn Db.QueryCli.db_find_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
+    Db.QueryCli.db_find_parse(av.len().wrap_add(1), av, 4, "", "", "", "", 0, 0, 0, "")
+}
+
+fn Db.QueryCli.grep_regex_lines(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, lim: U64, hits: U64, +buf: StrBuf) -> (String, U64) {
+    if rem == 0 || idx >= lines.len() || (lim > 0 && hits >= lim) {
+        (buf.finish(), hits)
+    } else {
+        let +ln = lines.get_str(idx);
+        let +matched = Db.QueryCli.rx_match(pat, ln);
+        if matched {
+            let +nb = buf.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(ln.trim()).push("\n");
+            Db.QueryCli.grep_regex_lines(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, lim, hits.wrap_add(1), nb)
+        } else {
+            Db.QueryCli.grep_regex_lines(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, lim, hits, buf)
+        }
+    }
+}
+
+fn Db.QueryCli.grep_regex_defs(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pat: String, +exc_ns: String, lim: U64, hits: U64, +buf: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names.len() || (lim > 0 && hits >= lim) {
+        buf.finish()
+    } else {
+        let +dn = names.get_str(idx);
+        let +skip = dn == "" || dn == "OK" || (exc_ns != "" && (dn == exc_ns || dn.starts_with(Db.QueryCli.ns_prefix(exc_ns))));
+        if skip {
+            Db.QueryCli.grep_regex_defs(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, exc_ns, lim, hits, buf)
+        } else {
+            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
+            if src == "" || src == "OK" || src.starts_with("ERROR") {
+                Db.QueryCli.grep_regex_defs(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, exc_ns, lim, hits, buf)
+            } else {
+                let +ls = src.split("\n");
+                let (part, nhits) = Db.QueryCli.grep_regex_lines(ls.len().wrap_add(1), dn, ls, 0, pat, lim, hits, StrBuf::new());
+                Db.QueryCli.grep_regex_defs(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, exc_ns, lim, nhits, buf.push(part))
+            }
+        }
+    }
+}
+
+fn Db.QueryCli.grep_filter_lines(rem: U64, +lines: Array<String>, idx: U64, +exc_ns: String, lim: U64, kept: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() || (lim > 0 && kept >= lim) {
+        buf.finish()
+    } else {
+        let +ln = lines.get_str(idx);
+        let +skip = ln == "" || (exc_ns != "" && ln.starts_with(Db.QueryCli.ns_prefix(exc_ns)));
+        if skip {
+            Db.QueryCli.grep_filter_lines(rem.sat_sub(1), lines, idx.wrap_add(1), exc_ns, lim, kept, buf)
+        } else {
+            let +nb = if kept > 0 { buf.push("\n").push(ln) } else { buf.push(ln) };
+            Db.QueryCli.grep_filter_lines(rem.sat_sub(1), lines, idx.wrap_add(1), exc_ns, lim, kept.wrap_add(1), nb)
+        }
+    }
+}
+
+fn Db.QueryCli.db_rm_many(rem: U64, +db: String, +branch: String, +av: Array<String>, idx: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        0
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--msg" {
+            Db.QueryCli.db_rm_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(2))
+        } else if tok.starts_with("-") {
+            let _e = Io.println(f"error: UnknownFlag (${tok}) | usage: dirt rm [db] [branch] <def...> [--msg <why>]");
+            1
+        } else {
+            let +rc = Db.Vcs.db_rm(db, branch, tok);
+            if rc != 0 { rc } else { Db.QueryCli.db_rm_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1)) }
+        }
+    }
+}
+
+fn Db.QueryCli.db_test_only_list(rem: U64, +db: String, +branch: String, +tests: Array<String>, idx: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= tests.len() {
+        0
+    } else {
+        let +t = tests.get_str(idx).trim();
+        if t == "" {
+            Db.QueryCli.db_test_only_list(rem.sat_sub(1), db, branch, tests, idx.wrap_add(1))
+        } else {
+            let +rc = Db.Query.db_test_only(db, branch, t);
+            if rc != 0 { rc } else { Db.QueryCli.db_test_only_list(rem.sat_sub(1), db, branch, tests, idx.wrap_add(1)) }
+        }
+    }
+}
+
+fn Db.QueryCli.collect_only_flags(rem: U64, +av: Array<String>, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= av.len() {
+        acc
+    } else if av.get_str(idx) == "--only" && idx.wrap_add(1) < av.len() {
+        let +raw = av.get_str(idx.wrap_add(1));
+        let +parts = raw.split(",");
+        let +nacc = Db.QueryCli.append_strs(parts.len().wrap_add(1), parts, 0, acc);
+        Db.QueryCli.collect_only_flags(rem.sat_sub(1), av, idx.wrap_add(2), nacc)
+    } else {
+        Db.QueryCli.collect_only_flags(rem.sat_sub(1), av, idx.wrap_add(1), acc)
+    }
+}
+
+fn Db.QueryCli.append_strs(rem: U64, +src: Array<String>, idx: U64, +dst: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= src.len() {
+        dst
+    } else {
+        Db.QueryCli.append_strs(rem.sat_sub(1), src, idx.wrap_add(1), dst.push(src.get_str(idx)))
+    }
+}
+
+fn Db.QueryCli.rx_char_eq(+pat: String, pi: U64, +text: String, ti: U64) -> Bool {
+    if ti >= text.len() {
+        false
+    } else {
+        let +pc = pat.slice(pi, pi.wrap_add(1));
+        if pc == "." {
+            true
+        } else {
+            text.slice(ti, ti.wrap_add(1)) == pc
+        }
+    }
+}
+
+fn Db.QueryCli.rx_match_here(rem: U64, +pat: String, pi: U64, +text: String, ti: U64) -> Bool {
+    if rem == 0 {
+        false
+    } else if pi >= pat.len() {
+        true
+    } else if pat.slice(pi, pi.wrap_add(1)) == "$" && pi.wrap_add(1) == pat.len() {
+        ti == text.len()
+    } else {
+        let +is_esc = pat.slice(pi, pi.wrap_add(1)) == "\\" && pi.wrap_add(1) < pat.len();
+        let +atom_i = if is_esc { pi.wrap_add(1) } else { pi };
+        let +next_i = atom_i.wrap_add(1);
+        let +quant = if next_i < pat.len() { pat.slice(next_i, next_i.wrap_add(1)) } else { "" };
+        if quant == "*" {
+            if Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, next_i.wrap_add(1), text, ti) {
+                true
+            } else if ti < text.len() && (if is_esc { text.slice(ti, ti.wrap_add(1)) == pat.slice(atom_i, atom_i.wrap_add(1)) } else { Db.QueryCli.rx_char_eq(pat, atom_i, text, ti) }) {
+                Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, pi, text, ti.wrap_add(1))
+            } else {
+                false
+            }
+        } else if quant == "+" {
+            if ti < text.len() && (if is_esc { text.slice(ti, ti.wrap_add(1)) == pat.slice(atom_i, atom_i.wrap_add(1)) } else { Db.QueryCli.rx_char_eq(pat, atom_i, text, ti) }) {
+                if Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, next_i.wrap_add(1), text, ti.wrap_add(1)) {
+                    true
+                } else {
+                    Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, pi, text, ti.wrap_add(1))
+                }
+            } else {
+                false
+            }
+        } else if quant == "?" {
+            if Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, next_i.wrap_add(1), text, ti) {
+                true
+            } else if ti < text.len() && (if is_esc { text.slice(ti, ti.wrap_add(1)) == pat.slice(atom_i, atom_i.wrap_add(1)) } else { Db.QueryCli.rx_char_eq(pat, atom_i, text, ti) }) {
+                Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, next_i.wrap_add(1), text, ti.wrap_add(1))
+            } else {
+                false
+            }
+        } else if ti < text.len() && (if is_esc { text.slice(ti, ti.wrap_add(1)) == pat.slice(atom_i, atom_i.wrap_add(1)) } else { Db.QueryCli.rx_char_eq(pat, atom_i, text, ti) }) {
+            Db.QueryCli.rx_match_here(rem.sat_sub(1), pat, next_i, text, ti.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
+fn Db.QueryCli.rx_search_loop(rem: U64, +pat: String, +text: String, ti: U64) -> Bool {
+    if rem == 0 {
+        false
+    } else if Db.QueryCli.rx_match_here(text.len().wrap_add(pat.len()).wrap_add(16), pat, 0, text, ti) {
+        true
+    } else if ti >= text.len() {
+        false
+    } else {
+        Db.QueryCli.rx_search_loop(rem.sat_sub(1), pat, text, ti.wrap_add(1))
+    }
+}
+
+fn Db.QueryCli.rx_match_branch(+pat: String, +text: String) -> Bool {
+    if pat.starts_with("^") {
+        let +sub = pat.slice(1, pat.len());
+        Db.QueryCli.rx_match_here(text.len().wrap_add(sub.len()).wrap_add(16), sub, 0, text, 0)
+    } else {
+        Db.QueryCli.rx_search_loop(text.len().wrap_add(2), pat, text, 0)
+    }
+}
+
+fn Db.QueryCli.rx_match_alts(rem: U64, +alts: Array<String>, idx: U64, +text: String) -> Bool {
+    if rem == 0 || idx >= alts.len() {
+        false
+    } else if Db.QueryCli.rx_match_branch(alts.get_str(idx), text) {
+        true
+    } else {
+        Db.QueryCli.rx_match_alts(rem.sat_sub(1), alts, idx.wrap_add(1), text)
+    }
+}
+
+fn Db.QueryCli.rx_match(+pat: String, +text: String) -> Bool {
+    let +alts = pat.split("|");
+    Db.QueryCli.rx_match_alts(alts.len().wrap_add(1), alts, 0, text)
+}
+
+fn Db.QueryCli.warn_ns_budget_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +seen: Map<String, U64>) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
+        let +ns = if dot < nm.len() {
+            let +rest = nm.slice(dot.wrap_add(1), nm.len());
+            let +dot2 = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, ".", 0);
+            if dot2 < rest.len() { nm.slice(0, dot.wrap_add(1).wrap_add(dot2)) } else { nm.slice(0, dot) }
+        } else {
+            ""
+        };
+        if ns == "" || seen.get_u64(ns) == 1 {
+            Db.QueryCli.warn_ns_budget_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), seen)
+        } else {
+            let +pre = ns.concat(".");
+            let +bytes_s = Sqlite.exec(db, "SELECT COALESCE(SUM(LENGTH(src)), 0) FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2", branch, pre, "");
+            let +bytes = Core.Str.str_to_u64(bytes_s);
+            let +est_toks = bytes.wrap_div(4);
+            let _w = if est_toks >= 7200 {
+                Io.println(f"budget_warn: namespace ${ns} is near/over 8000-token limit (~${est_toks.to_str()} est tokens) — consider splitting before merge")
+            } else {
+                true
+            };
+            Db.QueryCli.warn_ns_budget_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), seen.insert(ns, 1))
+        }
+    }
+}
+
+fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: Array<String>, idx: U64, pruned: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= brs.len() {
+        pruned
+    } else {
+        let +b = brs.get_str(idx).trim();
+        if b == "" || b == "OK" || b == "main" || b == cur {
+            Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
+        } else {
+            let +is_batch = b.starts_with("_batch_") || b.starts_with("_import_");
+            let +diff_cnt = if is_batch {
+                "0"
+            } else {
+                Sqlite.exec(db, "SELECT COUNT(*) FROM (SELECT name, hash FROM defs WHERE branch = ?1 EXCEPT SELECT name, hash FROM defs WHERE branch = 'main')", b, "", "")
+            };
+            if is_batch || diff_cnt == "0" {
+                let _d = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;", b, "", "");
+                Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
+            } else {
+                Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
+            }
+        }
+    }
+}
+
+fn Db.QueryCli.db_branch_prune(+db: String) -> U64 needs { Sqlite, Io } {
+    let +cur = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
+    let +raw = Sqlite.exec(db, "SELECT name FROM branches ORDER BY name", "", "", "");
+    if raw.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if raw == "" || raw == "OK" {
+        let _p = Io.println("pruned: 0 stale branches");
+        0
+    } else {
+        let +brs = raw.split("\n");
+        let +n = Db.QueryCli.db_branch_prune_loop(brs.len().wrap_add(1), db, cur, brs, 0, 0);
+        let _p = Io.println(f"pruned: ${n.to_str()} stale branches");
+        0
+    }
+}
+

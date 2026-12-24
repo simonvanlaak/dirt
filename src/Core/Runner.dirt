@@ -44,7 +44,7 @@ fn Core.Runner.run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { F
             let +full_src = f"${base_src}\n${harness}";
             let +fbin = "/tmp/dirt_falsify_".concat(Core.Hash.content_hash(full_src));
             if Emit.Build.compile_direct_bin(full_src, fbin) == 0 {
-                let +res = Process.run_bin_out(fbin, "", "", "", "", "");
+                let +res = Core.Proc.run_out(fbin, "", "", "", "", "");
                 let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
                 let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
                 if body.starts_with("FAIL:") {
@@ -66,7 +66,15 @@ fn Core.Runner.run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { F
 fn Core.Runner.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Io } {
     let +n = Args.arg_count();
     let +raw = Cli.Main.cli_collect_args(n.wrap_add(1), 0, n, Core.Str.empty_strs());
-    Cli.Main.run_cli(Cli.Main.normalize_cli_args(raw))
+    let +av = Cli.Main.normalize_cli_args(raw);
+    let +cmd = if av.len() >= 2 { av.get_str(1) } else { "" };
+    if cmd == "lsp" || cmd == "mcp" {
+        Cli.Cmd.dispatch_pkg(av, cmd, av.len())
+    } else {
+        let +res = Cli.Main.run_cli(av);
+        let _p = if res.1 != "" { Io.println(res.1) } else { true };
+        res.0
+    }
 }
 
 fn Core.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -77,9 +85,9 @@ fn Core.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 n
     } else {
         let +self_exe = Core.Runner.self_exe_path();
         let +res = if ek != "" && self_exe != "" {
-            Process.run_bin_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
         } else {
-            Process.run_bin_env(out_bin, ek, ev, "", "")
+            Core.Proc.run_env(out_bin, ek, ev, "", "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
@@ -91,8 +99,8 @@ fn Core.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 n
 }
 
 fn Core.Runner.run_negative_case(+dirt: String, +label: String, +path: String, +src: String, +exp_code: String, +exp_err: String) -> U64 needs { Fs, Process, Io } {
-    let _w = Fs.write_file(path, src);
-    let +res = Process.run_bin_out(dirt, path, path.concat(".bin"), "", "", "");
+    let _w = Core.Fs.write_ok(path, src);
+    let +res = Core.Proc.run_out(dirt, path, path.concat(".bin"), "", "", "");
     Check.Types.check_out(label, res, exp_code, exp_err)
 }
 
@@ -108,7 +116,7 @@ fn Core.Runner.run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqli
         let _e = Io.println("error: DiffTestCompileFailed");
         4
     } else {
-        let +out = Process.run_bin_out(bin, "", "", "", "", "");
+        let +out = Core.Proc.run_out(bin, "", "", "", "", "");
         let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
         let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
         let +fdefs = Core.Util.dt_calls_from(fns, n);
@@ -128,23 +136,23 @@ fn Core.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs
     let +sp = f"/tmp/dirt_sh_${h}.dirt";
     let +s1 = f"/tmp/dirt_sh1_${h}";
     let +s2 = f"/tmp/dirt_sh2_${h}";
-    let +have_s2 = Process.run_bin_out("test", "-x", s2, "", "", "").starts_with("0\n");
+    let +have_s2 = Core.Proc.run_out("test", "-x", s2, "", "", "").starts_with("0\n");
     let +build_rc = if have_s2 {
         0
     } else {
         let +s2_tmp = f"/tmp/dirt_sh2_${h}.${Core.Hash.content_hash(spec)}.tmp";
-        let _w = Fs.write_file(sp, full);
+        let _w = Core.Fs.write_ok(sp, full);
         let +c1 = Emit.Build.compile_file(Cli.Main.blank_host_tests(full), s1);
         if c1 != 0 {
             let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
             c1
         } else {
-            let +r2 = Process.run_bin_out(s1, sp, s2_tmp, "", "", "");
+            let +r2 = Core.Proc.run_out(s1, sp, s2_tmp, "", "", "");
             if r2.starts_with("0\n") == false {
                 let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
                 4
             } else {
-                let _mv = Fs.rename(s2_tmp, s2);
+                let _mv = Core.Fs.rename_ok(s2_tmp, s2);
                 0
             }
         }
@@ -152,7 +160,7 @@ fn Core.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs
     if build_rc != 0 {
         build_rc
     } else {
-        let +res = Process.run_bin_out("env", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2, "", "");
+        let +res = Core.Proc.run_out("env", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2, "", "");
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -181,7 +189,7 @@ fn Core.Runner.eval_slice_src(+db: String, +branch: String, +expr_str: String) -
 }
 
 fn Core.Runner.eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
-    let +res = Process.run_bin_out(out_bin, "", "", "", "", "");
+    let +res = Core.Proc.run_out(out_bin, "", "", "", "", "");
     let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
     let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
     let _p = Io.println(body);
@@ -206,7 +214,7 @@ fn Core.Runner.test_slice_src(+db: String, +branch: String, +only: String) -> St
 
 fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
     let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Core.Runner.compiler_id().concat("\n").concat(slice)));
-    let +ready = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+    let +ready = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
         true
     } else {
         Emit.Build.compile_direct_bin(slice, out_bin) == 0
@@ -216,9 +224,9 @@ fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, 
     } else {
         let +self_exe = Core.Runner.self_exe_path();
         let +res = if self_exe != "" {
-            Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "DIRT_SELF_BIN", self_exe)
         } else {
-            Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "")
+            Core.Proc.run_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
@@ -231,10 +239,10 @@ fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, 
 
 fn Core.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool) -> U64 needs { Process, Io } {
     let +res = if fs_root == "" {
-        Process.run_bin_out(out_bin, "", "", "", "", "")
+        Core.Proc.run_out(out_bin, "", "", "", "", "")
     } else {
         let +ro_v = if fs_ro { "1" } else { "0" };
-        Process.run_bin_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
+        Core.Proc.run_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
     };
     let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
     let +rc_s = if nl < res.len() { res.slice(0, nl) } else { "1" };
@@ -246,15 +254,15 @@ fn Core.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool
 
 fn Core.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(Core.Runner.compiler_id().concat("\n").concat(src)));
-    let +crc = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
+    let +crc = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
     if crc != 0 {
         crc
     } else {
         let +self_exe = Core.Runner.self_exe_path();
         let +res = if ek != "" && self_exe != "" {
-            Process.run_bin_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
         } else {
-            Process.run_bin_env(out_bin, ek, ev, "", "")
+            Core.Proc.run_env(out_bin, ek, ev, "", "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
@@ -266,7 +274,7 @@ fn Core.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: 
 }
 
 fn Core.Runner.self_exe_path() -> String needs { Process } {
-    let +r = Process.run_bin_out("readlink", "-f", "/proc/self/exe", "", "", "");
+    let +r = Core.Proc.run_out("readlink", "-f", "/proc/self/exe", "", "", "");
     if r.starts_with("0\n") {
         r.slice(2, r.len()).trim()
     } else {
@@ -275,7 +283,7 @@ fn Core.Runner.self_exe_path() -> String needs { Process } {
 }
 
 fn Core.Runner.compiler_id() -> String needs { Process } {
-    let +r = Process.run_bin_out("sha256sum", "/proc/self/exe", "", "", "", "");
+    let +r = Core.Proc.run_out("sha256sum", "/proc/self/exe", "", "", "", "");
     if r.starts_with("0\n") && r.len() >= 18 {
         r.slice(2, 18)
     } else {

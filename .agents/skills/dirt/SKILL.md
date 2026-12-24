@@ -31,21 +31,21 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - NO &/&mut/lifetimes/.clone(): Perceus; '+x' to reuse.
 - NO .unwrap()/.expect(): match Result/Option or '?'.
 - NO bare +-*/ on ints: .wrap_add/.sat_add/.checked_add/.wrap_sub/.sat_sub/.wrap_mul/.wrap_div.
-- NO macros/pub/impl/trait/mod/use/async/await/null/return/for: dot namespaces; Io.println(f"${x}"); Array::new().push(...).
+- NO macros/pub/impl/trait/mod/use/async/await/null/return: dot namespaces; bounded 'for acc = init; i in lo..hi { ... }'; Io.println(f"${x}"); Array::new().push(...).
 - Termination: 1st U64 param (rem.sat_sub(1)) + 'if rem == 0', or needs { Diverge }.
 - Explicit effects: 'needs { ... }' or 'provide { Real... / BrowserWeb / Mem... } { ... }'.
 - Avoid if/else hubs: '@register(Group, "key")' + 'dispatch Group(k, ...) else fb'.
 
 # DB-First Loop (dirt.db; worktrees auto-share <git-common-dir>/dirt.db)
-1. Query:  dirt status|log|grep|find [--kind|--needs|--ns]|cat|context [--contracts-only]|deps|callers
-2. Branch: dirt branch create <br> | switch <br> (`dirt -b <br>`)
-3. Edit:   dirt tee --msg "why" | patch <def> - --msg "why" | batch --msg "why"
-4. Verify: dirt check (types + prover + budgets + host_tests) | dirt run
+1. Query:  dirt status|log -n|grep -E|find [--kind|--needs|--ns|--no-tests|--count]|cat <defs>|context|deps|callers
+2. Branch: dirt branch create|prune <br> | switch <br> (`-b <br>`)
+3. Edit:   dirt tee|patch|rm|batch --msg "why"
+4. Verify: dirt check [--no-cache] | test [--only T1,T2] | run
 5. Merge:  dirt merge [--ours|--theirs] (gates + auto-SemVer + mirror)
 
 # Builtin Effects & Codecs (provide { Real... / BrowserWeb } { ... })
 - Io (RealIo): Io.println(s: String) -> Bool
-- Fs (RealFs/ScopedFs/MemFs): read_file, write_file, exists, mkdir_all, remove_file, rename, file_size, read_dir
+- Fs (RealFs/ScopedFs/MemFs): read_file/write_file/mkdir_all/remove_file/rename/file_size/read_dir -> Result<T, FsErr>; exists -> Bool
 - Http (RealHttp/MemHttp): request(m,url,hdrs,body), request_stream, listen/accept/respond_hdr
 - Crypto (RealCrypto): blake3, hmac_sha256_hex, hmac_sha256_verify, jwt_sign_rs256, jwt_verify_rs256
 - DbPool (RealDbPool): open(url,max)->U64, query/query_params, tx_begin/commit/rollback, migrate, close

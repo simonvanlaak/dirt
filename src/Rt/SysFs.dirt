@@ -43,12 +43,11 @@
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealFs__remove_file(path_in: U64) -> U64 {
-    let +path = Rt.Sys.rt_tmp_remap(path_in);
-    if path == 0 || __dirt_ld8(path, 0) == 0 {
-        0
+    if Rt.SysFs.rt_fs_remove_raw(path_in) == 1 {
+        Rt.Test.rt__res_ok(1)
     } else {
-        let +rc = __dirt_sys6(87, path, 0, 0, 0, 0, 0);
-        if rc == 0 { 1 } else { 0 }
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsRemoveFailed: "), path_in);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.remove_file"))
     }
 }
 
@@ -56,10 +55,17 @@
     let +src = Rt.Sys.rt_tmp_remap(src_in);
     let +dst = Rt.Sys.rt_tmp_remap(dst_in);
     if src == 0 || dst == 0 {
-        0
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: FsRenameFailed: empty path"), __dirt_str_ptr("Fs.rename"))
     } else {
+        let _e1 = Rt.Sys.rt_sq_close_path(src);
+        let _e2 = Rt.Sys.rt_sq_close_path(dst);
         let +rc = __dirt_sys6(82, src, dst, 0, 0, 0, 0);
-        if rc == 0 { 1 } else { 0 }
+        if rc == 0 {
+            Rt.Test.rt__res_ok(1)
+        } else {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsRenameFailed: "), src_in);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.rename"))
+        }
     }
 }
 
@@ -76,23 +82,26 @@
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealFs__mkdir_all(path_in: U64) -> U64 {
-    let +path = Rt.Sys.rt_tmp_remap(path_in);
-    let +l = Rt.Core.rt__str_len(path);
-    if l == 0 {
-        0
+    if Rt.SysFs.rt_fs_mkdir_all_raw(path_in) == 1 {
+        Rt.Test.rt__res_ok(1)
     } else {
-        let _r = Rt.SysFs.rt_mkdir_all_loop(l.wrap_add(2), path, 1, l);
-        Rt.SysFs.ext__RealFs__exists(path)
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsMkdirFailed: "), path_in);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.mkdir_all"))
     }
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealFs__file_size(path: U64) -> U64 {
     if path == 0 || __dirt_ld8(path, 0) == 0 {
-        0
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: FsStatFailed: empty path"), __dirt_str_ptr("Fs.file_size"))
     } else {
         let +st = __dirt_alloc(160);
         let +rc = __dirt_sys6(4, path, st, 0, 0, 0, 0);
-        if rc != 0 { 0 } else { __dirt_ld64(st, 48) }
+        if rc != 0 {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsStatFailed: "), path);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.file_size"))
+        } else {
+            Rt.Test.rt__res_ok(__dirt_ld64(st, 48))
+        }
     }
 }
 
@@ -134,18 +143,18 @@
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealFs__read_dir(path: U64) -> U64 {
-    let +out = Rt.Core.rt__array_new();
     if path == 0 || __dirt_ld8(path, 0) == 0 {
-        out
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: FsReadDirFailed: empty path"), __dirt_str_ptr("Fs.read_dir"))
     } else {
         let +fd = __dirt_sys6(257, 18446744073709551516, path, 65536, 0, 0, 0);
         if fd >= 9223372036854775808 {
-            out
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsReadDirFailed: "), path);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.read_dir"))
         } else {
             let +buf = __dirt_alloc(8192);
-            let +res = Rt.SysFs.rt_readdir_loop(4096, fd, buf, out);
+            let +res = Rt.SysFs.rt_readdir_loop(4096, fd, buf, Rt.Core.rt__array_new());
             let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-            Rt.SysFs.rt_sort_strs(Rt.Core.rt__array_len(res).wrap_add(1), res, 1)
+            Rt.Test.rt__res_ok(Rt.SysFs.rt_sort_strs(Rt.Core.rt__array_len(res).wrap_add(1), res, 1))
         }
     }
 }
@@ -195,30 +204,42 @@
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealProcess__run_to_files(bin: U64, a1: U64, a2: U64, a3: U64, stdout_path: U64, stderr_path: U64) -> U64 {
-    let +rbin = Rt.Sys.rt_resolve_bin(bin);
-    if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
-        18446744073709551615
+    if bin == 0 || Rt.Core.rt__str_len(bin) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcEmptyBin"), __dirt_str_ptr("Process.run_to_files"))
     } else {
-        let +argv = __dirt_alloc(48);
-        let _a0 = __dirt_st64(argv, 0, rbin);
-        let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
-        let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
-        let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
-        let _az = __dirt_st64(argv, k3.wrap_mul(8), 0);
-        let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
-        if pid == 0 {
-            let +fd1 = __dirt_sys6(257, 18446744073709551516, stdout_path, 577, 420, 0, 0);
-            let _d1 = if fd1 < 9223372036854775808 { let _x = __dirt_sys6(33, fd1, 1, 0, 0, 0, 0); __dirt_sys6(3, fd1, 0, 0, 0, 0, 0) } else { 0 };
-            let +fd2 = __dirt_sys6(257, 18446744073709551516, stderr_path, 577, 420, 0, 0);
-            let _d2 = if fd2 < 9223372036854775808 { let _x = __dirt_sys6(33, fd2, 2, 0, 0, 0, 0); __dirt_sys6(3, fd2, 0, 0, 0, 0, 0) } else { 0 };
-            let _ex = __dirt_sys6(59, rbin, argv, __dirt_gget(4), 0, 0, 0);
-            let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
-            0
+        let +rbin = Rt.Sys.rt_resolve_bin(bin);
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcSpawnFailed: "), bin);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.run_to_files"))
         } else {
-            let +st = __dirt_alloc(8);
-            let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
-            let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
-            if code == 127 { 18446744073709551615 } else { code }
+            let +argv = __dirt_alloc(48);
+            let _a0 = __dirt_st64(argv, 0, rbin);
+            let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+            let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+            let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
+            let _az = __dirt_st64(argv, k3.wrap_mul(8), 0);
+            let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+            if pid == 0 {
+                let +fd1 = __dirt_sys6(257, 18446744073709551516, stdout_path, 577, 420, 0, 0);
+                let _d1 = if fd1 < 9223372036854775808 { let _x = __dirt_sys6(33, fd1, 1, 0, 0, 0, 0); __dirt_sys6(3, fd1, 0, 0, 0, 0, 0) } else { 0 };
+                let +fd2 = __dirt_sys6(257, 18446744073709551516, stderr_path, 577, 420, 0, 0);
+                let _d2 = if fd2 < 9223372036854775808 { let _x = __dirt_sys6(33, fd2, 2, 0, 0, 0, 0); __dirt_sys6(3, fd2, 0, 0, 0, 0, 0) } else { 0 };
+                let _ex = __dirt_sys6(59, rbin, argv, __dirt_gget(4), 0, 0, 0);
+                let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
+                0
+            } else if pid >= 9223372036854775808 {
+                Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcForkFailed"), __dirt_str_ptr("Process.run_to_files"))
+            } else {
+                let +st = __dirt_alloc(8);
+                let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+                let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
+                if code == 127 {
+                    let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcExecFailed: "), bin);
+                    Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.run_to_files"))
+                } else {
+                    Rt.Test.rt__res_ok(code)
+                }
+            }
         }
     }
 }
@@ -231,18 +252,23 @@
     let +fn0 = __dirt_gget(645);
     if fn0 > 0 {
         let _d = __dirt_gset(645, fn0.sat_sub(1));
-        0
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: MemFsInjectedFailure"), __dirt_str_ptr("MemFs.write_file"))
     } else {
         let +m0 = __dirt_gget(642);
         let +m = if m0 == 0 { Rt.Coll.rt__map_new() } else { m0 };
         let _g = __dirt_gset(642, Rt.Coll.rt__map_insert(m, p, c));
-        1
+        Rt.Test.rt__res_ok(1)
     }
 }
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__read_file(p: U64) -> U64 {
     let +m = __dirt_gget(642);
-    if m == 0 { __dirt_str_ptr("") } else { Rt.Coll.rt__map_get_str(m, p) }
+    if m == 0 || Rt.Coll.rt__map_contains(m, p) == 0 {
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), p);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.read_file"))
+    } else {
+        Rt.Test.rt__res_ok(Rt.Coll.rt__map_get_str(m, p))
+    }
 }
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__exists(p: U64) -> U64 {
@@ -250,16 +276,81 @@
     if m == 0 { 0 } else { Rt.Coll.rt__map_contains(m, p) }
 }
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__mkdir_all(p: U64) -> U64 { 1 }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__mkdir_all(p: U64) -> U64 { Rt.Test.rt__res_ok(1) }
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__remove_file(p: U64) -> U64 { 1 }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__remove_file(p: U64) -> U64 { Rt.Test.rt__res_ok(1) }
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__rename(a: U64, b: U64) -> U64 {
-    let +v = Rt.SysFs.ext__MemFs__read_file(a);
-    Rt.SysFs.ext__MemFs__write_file(b, v)
+    let +m = __dirt_gget(642);
+    if m == 0 || Rt.Coll.rt__map_contains(m, a) == 0 {
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), a);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.rename"))
+    } else {
+        Rt.SysFs.ext__MemFs__write_file(b, Rt.Coll.rt__map_get_str(m, a))
+    }
 }
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__file_size(p: U64) -> U64 { Rt.Core.rt__str_len(Rt.SysFs.ext__MemFs__read_file(p)) }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__file_size(p: U64) -> U64 {
+    let +m = __dirt_gget(642);
+    if m == 0 || Rt.Coll.rt__map_contains(m, p) == 0 {
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), p);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.file_size"))
+    } else {
+        Rt.Test.rt__res_ok(Rt.Core.rt__str_len(Rt.Coll.rt__map_get_str(m, p)))
+    }
+}
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__read_dir(p: U64) -> U64 { Rt.Core.rt__array_new() }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__read_dir(p: U64) -> U64 { Rt.Test.rt__res_ok(Rt.Core.rt__array_new()) }
+
+@runtime(sys) fn Rt.SysFs.rt_fs_remove_raw(path_in: U64) -> U64 {
+    let +path = Rt.Sys.rt_tmp_remap(path_in);
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        0
+    } else {
+        let +ev = Rt.Sys.rt_sq_close_path(path);
+        let +rc = __dirt_sys6(87, path, 0, 0, 0, 0, 0);
+        let +ln = Rt.Core.rt__str_len(path);
+        let +is_db = ev != 0 || (ln >= 3 && __dirt_ld8(path, ln.sat_sub(3)) == 46 && __dirt_ld8(path, ln.sat_sub(2)) == 100 && __dirt_ld8(path, ln.sat_sub(1)) == 98);
+        let _sc = if is_db {
+            let _w = __dirt_sys6(87, Rt.Core.rt__str_concat(path, __dirt_str_ptr("-wal")), 0, 0, 0, 0, 0);
+            __dirt_sys6(87, Rt.Core.rt__str_concat(path, __dirt_str_ptr("-shm")), 0, 0, 0, 0, 0)
+        } else {
+            0
+        };
+        if rc == 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_fs_mkdir_all_raw(path_in: U64) -> U64 {
+    let +path = Rt.Sys.rt_tmp_remap(path_in);
+    let +l = Rt.Core.rt__str_len(path);
+    if l == 0 {
+        0
+    } else {
+        let _r = Rt.SysFs.rt_mkdir_all_loop(l.wrap_add(2), path, 1, l);
+        Rt.SysFs.ext__RealFs__exists(path)
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_fs_file_size_raw(path: U64) -> U64 {
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        0
+    } else {
+        let +st = __dirt_alloc(160);
+        let +rc = __dirt_sys6(4, path, st, 0, 0, 0, 0);
+        if rc != 0 { 0 } else { __dirt_ld64(st, 48) }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_proc_run_bin_out_raw(bin: U64, a1: U64, a2: U64, a3: U64, a4: U64, a5: U64) -> U64 {
+    let +argv = __dirt_alloc(64);
+    let _0 = __dirt_st64(argv, 0, bin);
+    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+    let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
+    let +k4 = Rt.Sys.rt_argv_push(argv, k3, a4);
+    let +k5 = Rt.Sys.rt_argv_push(argv, k4, a5);
+    let _z = __dirt_st64(argv, k5.wrap_mul(8), 0);
+    Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), 0, 0)
+}
 

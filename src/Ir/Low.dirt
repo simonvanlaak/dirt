@@ -292,32 +292,7 @@ fn Ir.Low.provide_expr(
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
-        let +lname = ts.texts.get_str(pos.wrap_add(2));
-        let +ename = syms.layer_eff.get_str(lname);
-        let +is_ext = if syms.struct_fields.contains("$ffi_lib:".concat(lname)) { 2 } else { syms.layer_extern.get_u64(lname) };
-        if ename == "" {
-            Ir.Arena.low_err(ar, ds, pos, counter, Cli.Main.fmt_diag("UnknownLayer", ts, pos.wrap_add(2), f"unknown layer '${lname}' in provide", f"declare 'layer ${lname} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)"))
-        } else if vtypes.get_str("$in_law") == "1" && is_ext != 0 {
-            Ir.Arena.low_err(ar, ds, pos, counter, "ExternLayerInPure")
-        } else {
-            let +mlist = syms.eff_methods.get_str(ename);
-            let +pr = Emit.Core.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
-            if pr.err != "" {
-                Ir.Arena.low_err(ar, ds, pos, counter, pr.err)
-            } else {
-                let +prev_unw = vtypes.get_str("$prov_unwind");
-                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, ar, ds, pr.counter, 0, "", 1);
-                if br.err != "" {
-                    br
-                } else if ts.kinds.get_u64(br.pos) != 7 {
-                    Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
-                } else {
-                    let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, 0, 0, is_ext);
-                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), br.ty, br.counter)
-                }
-            }
-        }
+        Ir.LowReg.provide_layers(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter)
     }
 }
 
@@ -648,7 +623,7 @@ fn Ir.Low.ident_p1(fuel: U64,
                 Ir.LowMod.assert_call(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, txt == "assert_eq")
             } else {
                 let +hh = Core.Fmt.hallucination_hint(txt);
-                let +fh = if hh != "" { hh } else { "test helpers are assert_eq(left, right, label) and assert(cond, label)" };
+                let +fh = if hh != "" { hh } else if txt.contains("assert") || txt.contains("expect") { "test helpers are assert_eq(left, right, label) and assert(cond, label)" } else { "check spelling or run 'dirt find --ns <Ns>' / 'dirt grep <name>'" };
                 Ir.Arena.low_err(ar, ds, pos, counter, Cli.Main.fmt_diag("UnknownFn", ts, pos, f"undefined function '${txt}'", fh))
             }
         } else {

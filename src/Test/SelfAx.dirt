@@ -2,11 +2,11 @@ host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let (o1, n1) = Parse.Syntax.parse_patch_block("<<<OLD\nabc\n===NEW\n>>>END\n");
         let +db = "/tmp/dt_ax_b1.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _br = Db.Vcs.db_branch_create(db, "dev");
-        let _w1 = Fs.write_file("/tmp/dt_ax_foo.dirt", "fn Foo.a() -> U64 { 1 }\n");
-        let _w2 = Fs.write_file("/tmp/dt_ax_bar.dirt", "fn Bar.b() -> U64 { 2 }\n");
+        let _w1 = Core.Fs.write_ok("/tmp/dt_ax_foo.dirt", "fn Foo.a() -> U64 { 1 }\n");
+        let _w2 = Core.Fs.write_ok("/tmp/dt_ax_bar.dirt", "fn Bar.b() -> U64 { 2 }\n");
         let _t1 = Db.Store.db_tee(db, "dev", "Foo.a", "/tmp/dt_ax_foo.dirt", "init", false);
         let _t2 = Db.Store.db_tee(db, "dev", "Bar.b", "/tmp/dt_ax_bar.dirt", "init", false);
         let +rc_p = Db.Store.db_patch(db, "dev", "Foo.a", "1", "2", "cover", false);
@@ -14,7 +14,7 @@ host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
         let +rc_bad = Db.Query.db_find(db, "dev", "--bogus", "");
         let +av = Array::new().push("dirt").push("test-only").push("foo");
         let +rc_to = Cli.Cmd.dispatch_fallback(av, "test-only", 3);
-        let _cl = Fs.remove_file(db);
+        let _cl = Core.Fs.rm_quiet(db);
         assert_eq(o1, "abc", "parse_patch_block old")
             .wrap_add(assert_eq(n1, "", "parse_patch_block empty new"))
             .wrap_add(assert_eq(rc_p, 0, "db_patch succeeds"))
@@ -27,9 +27,9 @@ host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
 host_test Test.SelfAx.selftest_ax_rebase_worktree_rt_diag() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_ax_b2.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
-        let _w0 = Fs.write_file("/tmp/dt_ax_r0.dirt", "fn f(x: U64) -> U64 { x }\n");
+        let _w0 = Core.Fs.write_ok("/tmp/dt_ax_r0.dirt", "fn f(x: U64) -> U64 { x }\n");
         let _b0 = Db.Vcs.db_branch_create(db, "b0");
         let _t0 = Db.Store.db_tee(db, "b0", "f", "/tmp/dt_ax_r0.dirt", "init", false);
         let _cf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
@@ -49,7 +49,7 @@ host_test Test.SelfAx.selftest_ax_rebase_worktree_rt_diag() {
         let +rc_theirs = Db.Mirror.db_rebase_opts(db, "b3", "theirs");
         let +src_theirs = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'b3' AND name = 'f'", "", "", "");
         let +diag = Ir.Amd64Link.fmt_rt_err("fn foo() -> U64 {\n    let x = 1;\n    x.bad()\n}\n", "DirectRtLowerError", "UnknownMethod at 3:7 (token 'bad')");
-        let _cl = Fs.remove_file(db);
+        let _cl = Core.Fs.rm_quiet(db);
         assert_eq(rc_strict, 9, "strict rebase detects conflict")
             .wrap_add(assert_eq(rc_ours, 0, "rebase --ours succeeds"))
             .wrap_add(assert(src_ours.contains("wrap_add(2)"), "rebase --ours keeps branch version"))
@@ -61,16 +61,16 @@ host_test Test.SelfAx.selftest_ax_rebase_worktree_rt_diag() {
 
 host_test Test.SelfAx.selftest_commutative_merge_and_hermetic_tmp() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { provide { RealEnv } {
-        let _wh = Fs.write_file("/tmp/dt_hermetic_probe.txt", "isolated42");
-        let +got_h = Fs.read_file("/tmp/dt_hermetic_probe.txt");
+        let _wh = Core.Fs.write_ok("/tmp/dt_hermetic_probe.txt", "isolated42");
+        let +got_h = Core.Fs.read_or("/tmp/dt_hermetic_probe.txt", "");
 
         let +db = "/tmp/dt_comm_merge.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _cf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
         let _b0 = Db.Vcs.db_branch_create(db, "b0");
-        let _w1 = Fs.write_file("/tmp/dt_cm_a.dirt", "fn Foo.a(x: U64) -> U64 { x }\n");
-        let _w2 = Fs.write_file("/tmp/dt_cm_b.dirt", "fn Bar.b(x: U64) -> U64 { x }\n");
+        let _w1 = Core.Fs.write_ok("/tmp/dt_cm_a.dirt", "fn Foo.a(x: U64) -> U64 { x }\n");
+        let _w2 = Core.Fs.write_ok("/tmp/dt_cm_b.dirt", "fn Bar.b(x: U64) -> U64 { x }\n");
         let _t1 = Db.Store.db_tee(db, "b0", "Foo.a", "/tmp/dt_cm_a.dirt", "init", false);
         let _t2 = Db.Store.db_tee(db, "b0", "Bar.b", "/tmp/dt_cm_b.dirt", "init", false);
         let _m0 = Db.Vcs.db_merge(db, "b0", false, false);
@@ -95,7 +95,7 @@ host_test Test.SelfAx.selftest_commutative_merge_and_hermetic_tmp() {
         let _m3 = Db.Vcs.db_merge(db, "b3", false, false);
         let +overlap_blocked = Db.Merge.is_commutative(db, "b4", "_m0_b4") == false;
 
-        let +av = Array::new().push("dirt").push("merge").push(db).push("b4").push("--no-push").push("--ours");
+        let +av = Array::new().push("dirt").push("merge").push(db).push("b4").push("--ours");
         let +rc_ours = Db.Merge.merge_cli(av, db, "b4");
         let +sa_ours = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Foo.a'", "", "", "");
 
@@ -111,7 +111,7 @@ host_test Test.SelfAx.selftest_commutative_merge_and_hermetic_tmp() {
 host_test Test.SelfAx.selftest_native_toolchain_migration() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_native_tc_mig.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _tb = Db.Ops.toolchain_ensure_table(db);
         let _leg = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, 'Z3 version 4.8.12 - 64 bit', '500000', 'clang 14', 'x86_64-pc-linux-gnu', 'de32b4b807920000')", "", "", "");
@@ -121,7 +121,7 @@ host_test Test.SelfAx.selftest_native_toolchain_migration() {
         let +rc_strict_after = Db.Ops.db_toolchain_check(db, true);
         let +ts = Lex.lex_source("law pure_l(x: U8) -> { x == x }");
         let +lbl = Smt.find_law_layer(ts.texts.len().wrap_add(1), ts, 0, ts.texts.len());
-        let _cl = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert_eq(Db.Ops.probe_z3_version(), "dirt-native-1", "native prover version")
             .wrap_add(assert_eq(Db.Ops.probe_clang_version(), "dirt-native-x86_64", "native codegen version"))
             .wrap_add(assert_eq(rc_strict_before, 7, "strict check rejects legacy Z3 pin"))
@@ -135,7 +135,7 @@ host_test Test.SelfAx.selftest_native_toolchain_migration() {
 host_test Test.SelfAx.selftest_merge_verdict_dedup() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_merge_dedup.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _b = Db.Vcs.db_branch_create(db, "dev");
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: U64) -> U64 { x.wrap_add(1) }", "add inc");
@@ -149,7 +149,7 @@ host_test Test.SelfAx.selftest_merge_verdict_dedup() {
         let +main_has_v = Sqlite.exec(db, "SELECT status FROM verdicts WHERE branch = 'main' AND law_name = '$branch_check' AND hash = ?1 LIMIT 1", ck1, "", "");
         let +ck2 = Db.Ops.branch_check_verdict_hash(db, src1.concat("\nfn extra(x: U64) -> U64 { x }"));
         let +stale_hit = Db.Ops.branch_check_is_cached(db, ck2);
-        let _cl = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert(before_cached == false, "branch_check initially uncached")
             .wrap_add(assert_eq(rc_ck, 0, "branch_check_or_cached succeeds"))
             .wrap_add(assert(after_cached, "branch_check cached after pass"))
@@ -177,7 +177,7 @@ host_test Test.SelfAx.selftest_skill_plow_stdlib_and_budget() {
 host_test Test.SelfAx.selftest_lead_time_fast_incr_check() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_lt_check.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _b0 = Db.Vcs.db_branch_create(db, "dev");
         let +seed = "@@tee\nfn Alpha.inc(x: U64) -> U64 { x.wrap_add(1) }\nfn Alpha.dbl(x: U64) -> U64 { Alpha.inc(x).wrap_add(Alpha.inc(x)) }\nfn Beta.id(x: U64) -> U64 { x }\nlaw Alpha.ge(x: U8) -> { x.sat_add(1) >= x }\n";
@@ -195,7 +195,7 @@ host_test Test.SelfAx.selftest_lead_time_fast_incr_check() {
         let +bud = Db.Policy.db_check_budgets(db, "dev", false);
         let +bv = Sqlite.exec(db, "SELECT status FROM verdicts WHERE branch = 'dev' AND law_name = '$budgets'", "", "", "");
         let +bud2 = Db.Policy.db_check_budgets(db, "dev", true);
-        let _rm2 = Fs.remove_file(db);
+        let _rm2 = Core.Fs.rm_quiet(db);
         assert(r0.contains("batch: applied"), "seed batch ok")
             .wrap_add(assert_eq(c1, 0, "cold check ok"))
             .wrap_add(assert_eq(v1, "pass", "branch_check verdict recorded"))
@@ -219,7 +219,7 @@ host_test Test.SelfAx.selftest_lead_time_multi_error_diag() {
         let +cr = Emit.Build.check_dirt_source(bad_src);
         let +errs = cr.err.split("\n@@ERR@@\n");
         let +db = "/tmp/dt_lt_multi.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _b0 = Db.Vcs.db_branch_create(db, "dev");
         let +b_res = Db.Store.db_batch_core(db, "dev", "@@tee\n".concat(bad_src), "add 3 broken defs", false, true);
@@ -228,7 +228,7 @@ host_test Test.SelfAx.selftest_lead_time_multi_error_diag() {
         let +j1 = Db.Inspect.fmt_diag_json(db, "dev", db_errs.get_str(0));
         let +j2 = Db.Inspect.fmt_diag_json(db, "dev", db_errs.get_str(1));
         let +rc = Db.Query.db_check_opts(db, "dev", true);
-        let _rm2 = Fs.remove_file(db);
+        let _rm2 = Core.Fs.rm_quiet(db);
         assert_eq(cr.c_code, "", "check_dirt_source skips Ir.Dump.mod")
             .wrap_add(assert_eq(errs.len(), 3, "check_dirt_source collects all 3 independent errors"))
             .wrap_add(assert(b_res.contains("check_warn:") && b_res.contains("Err.one") && b_res.contains("Err.two") && b_res.contains("Err.three"), "batch fast precheck reports all 3 errors"))
@@ -241,7 +241,7 @@ host_test Test.SelfAx.selftest_lead_time_multi_error_diag() {
 host_test Test.SelfAx.selftest_lead_time_batch_and_sliced_tests() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_lt_batch.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _b0 = Db.Vcs.db_branch_create(db, "dev");
         let +seed = "@@tee\nfn ModX.a(x: U64) -> U64 { x.wrap_add(1) }\nfn ModY.b(x: U64) -> U64 { x.wrap_add(2) }\nhost_test ModX.t() { if ModX.a(1) == 2 { 0 } else { 1 } }\nhost_test ModY.t() { if ModY.b(1) == 3 { 0 } else { 1 } }\n";
@@ -255,7 +255,7 @@ host_test Test.SelfAx.selftest_lead_time_batch_and_sliced_tests() {
         let +xa_after_mcp = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'ModX.a'", "", "", "");
         let +zc_after_mcp = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'ModZ.c'", "", "", "");
         let +prot_rc = Db.Store.db_batch(db, "main", "prot", true, false);
-        let _rm2 = Fs.remove_file(db);
+        let _rm2 = Core.Fs.rm_quiet(db);
         assert(r0.contains("batch: applied"), "initial batch applied")
             .wrap_add(assert(sl.contains("host_test ModX.t") && sl.contains("fn ModX.a") && sl.contains("fn ModY.b") == false && sl.contains("host_test ModY.t") == false, "test_slice_src includes only transitive def_deps of selected host_test"))
             .wrap_add(assert(rb.contains("batch: nothing applied"), "failed batch rolls back atomically"))
@@ -272,24 +272,23 @@ host_test Test.SelfAx.selftest_read_line_eof() {
         let +src = "fn main() -> U64 { provide { RealIo } { let +a = Io.read_line(); let +b = Io.read_line(); let +c = Io.read_line(); let +d = Io.read_line(); let _p = Io.println(f\"${a}|${b}|${c}|${d}\"); 0 } }\n";
         let +bin = "/tmp/dt_readline_eof.bin";
         let +brc = Emit.Build.compile_direct_bin(src, bin);
-        let +out = if brc == 0 { Process.run_bin_stdin(bin, "", "", "first\n\nlast") } else { "BUILD_FAIL" };
-        let +out_empty = if brc == 0 { Process.run_bin_stdin(bin, "", "", "") } else { "BUILD_FAIL" };
-        let _rm = Fs.remove_file(bin);
+        let +out = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "first\n\nlast") } else { "BUILD_FAIL" };
+        let +out_empty = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "") } else { "BUILD_FAIL" };
+        let _rm = Core.Fs.rm_quiet(bin);
         assert_eq(brc, 0, "compile_direct_bin succeeds")
             .wrap_add(assert(out.contains("first||last|__EOF__"), f"blank line preserved and EOF sentinel returned: ${out}"))
             .wrap_add(assert(out_empty.contains("__EOF__|__EOF__|__EOF__|__EOF__"), f"empty stdin returns __EOF__: ${out_empty}"))
     } } }
 }
 
-
 host_test Test.SelfAx.selftest_declarative_register() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +ok_src = "@register(Ops, \"mul\")\nfn op_mul(x: U64) -> U64 { x.wrap_mul(3) }\n@register(Ops, \"add\")\nfn op_add(x: U64) -> U64 { x.wrap_add(10) }\nfn run_op(k: String, x: U64) -> U64 { dispatch Ops(k, x) else x.wrap_add(1) }\nlaw disp_add(x: U64) -> { run_op(\"add\", x) == x.wrap_add(10) }\nlaw disp_mul(x: U64) -> { run_op(\"mul\", x) == x.wrap_mul(3) }\nlaw disp_fb(x: U64) -> { run_op(\"other\", x) == x.wrap_add(1) }\nfn empty_disp(k: String) -> U64 { dispatch EmptyGrp(k, 7) else 99 }\nfn main() -> U64 {\n    let +a = run_op(\"add\", 5);\n    let +b = run_op(\"mul\", 4);\n    let +c = run_op(\"nope\", 6);\n    let +d = empty_disp(\"z\");\n    provide { RealIo } { let _p = Io.println(f\"${a.to_str()},${b.to_str()},${c.to_str()},${d.to_str()}\"); 0 }\n}\n";
         let +bin = "/tmp/dt_reg_test_bin";
-        let _rm0 = Fs.remove_file(bin);
+        let _rm0 = Core.Fs.rm_quiet(bin);
         let +crc = Emit.Build.compile_file(ok_src, bin);
-        let +run_out = if crc == 0 { Process.run_bin_out(bin, "", "", "", "", "") } else { "COMPILE_FAIL" };
-        let _rm1 = Fs.remove_file(bin);
+        let +run_out = if crc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "COMPILE_FAIL" };
+        let _rm1 = Core.Fs.rm_quiet(bin);
         let +bad_ret_src = "@register(BadR, \"a\")\nfn br_a(x: U64) -> String { \"hi\" }\nfn run_br(k: String, x: U64) -> U64 { dispatch BadR(k, x) else 0 }\n";
         let +bad_ret_cr = Emit.Build.check_dirt_source(bad_ret_src);
         let +dup_src = "@register(G, \"k\")\nfn f1(x: U64) -> U64 { x }\n@register(G, \"k\")\nfn f2(x: U64) -> U64 { x.wrap_add(1) }\n";
@@ -313,11 +312,11 @@ host_test Test.SelfAx.selftest_declarative_register() {
 host_test Test.SelfAx.selftest_shovel_register_and_skill_docs() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_shovel_reg.db";
-        let _rm = Fs.remove_file(db);
+        let _rm = Core.Fs.rm_quiet(db);
         let _in = Db.Store.db_init(db);
         let _br = Db.Vcs.db_branch_create(db, "dev");
-        let _w1 = Fs.write_file("/tmp/dt_sh_r1.dirt", "@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n");
-        let _w2 = Fs.write_file("/tmp/dt_sh_j1.dirt", "@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n");
+        let _w1 = Core.Fs.write_ok("/tmp/dt_sh_r1.dirt", "@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n");
+        let _w2 = Core.Fs.write_ok("/tmp/dt_sh_j1.dirt", "@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n");
         let _t1 = Db.Store.db_tee(db, "dev", "Ping.get", "/tmp/dt_sh_r1.dirt", "route", false);
         let _t2 = Db.Store.db_tee(db, "dev", "Mail.send", "/tmp/dt_sh_j1.dirt", "job", false);
         let +rk = Db.Query.extract_reg_key("@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n", "HttpRoute");
@@ -325,7 +324,7 @@ host_test Test.SelfAx.selftest_shovel_register_and_skill_docs() {
         let +rc_r = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
         let +rc_j = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("jobs").push(db).push("dev"));
         let +sk = Cli.Tools.dirt_skill_text();
-        let _cl = Fs.remove_file(db);
+        let _cl = Core.Fs.rm_quiet(db);
         assert_eq(rk, "GET /ping", "extract_reg_key HttpRoute")
             .wrap_add(assert_eq(jk, "send_mail", "extract_reg_key Job"))
             .wrap_add(assert_eq(rc_r, 0, "shovel routes succeeds"))
@@ -394,7 +393,7 @@ fn main() -> String {
         let +cr = Emit.Build.compile_dirt_source(src);
         let +cd = Emit.Build.compile_dirt_source(drop_src);
         let +ok_b = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_from_json_res.bin") == 0;
-        let +out = if ok_b { Process.run_bin_out("/tmp/dt_from_json_res.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cr.err}" };
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_from_json_res.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cr.err}" };
         assert_eq(cr.err, "", "from_json Result program compiles")
             .wrap_add(assert(cd.err.contains("DroppedResult"), f"discarded from_json rejected: ${cd.err}"))
             .wrap_add(assert(out.contains("OK:7"), f"valid from_json ok: ${out}"))
@@ -428,7 +427,7 @@ host_test Test.SelfAx.selftest_history_analysis_signals() {
         provide { RealSqlite } {
             provide { RealIo } {
                 let +db = "/tmp/dt_hist_signals.db";
-                let _rm = Fs.remove_file(db);
+                let _rm = Core.Fs.rm_quiet(db);
                 let _init = Db.Store.db_init(db);
                 let _b1 = Db.Vcs.db_branch_create(db, "b1");
                 let _t1a = Db.Store.db_tee_src_core(db, "b1", "Pair.a", "fn Pair.a(x: U64) -> U64 { x.wrap_add(1) }", "add Pair.a");
@@ -450,7 +449,7 @@ host_test Test.SelfAx.selftest_history_analysis_signals() {
                 let +p_edit = Db.History.print_edit_notes(db, "b4", ",Pair.a,", Core.Str.empty_strs().push("Pair.a"));
                 let +rc_ctx = Db.Inspect.db_context_contracts(db, "b4", "Pair.a", false);
                 let +rc_hs = Db.History.print_hotspots(db);
-                let _rm2 = Fs.remove_file(db);
+                let _rm2 = Core.Fs.rm_quiet(db);
                 let +ok = co_early == ""
                     && co_now == "Pair.b|4|4"
                     && conf_cnt == 2
@@ -462,5 +461,131 @@ host_test Test.SelfAx.selftest_history_analysis_signals() {
             }
         }
     }
+}
+
+host_test Test.SelfAx.selftest_cli_bounded_output() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_io_src = "@register(CliVerb, \"bad\")\nfn bad_v() -> (U64, String) needs { Io } { let _p = Io.println(\"x\"); (0, \"\") }\n";
+        let +bad_io_cr = Emit.Build.check_dirt_source(bad_io_src);
+        let +bad_ret_src = "@register(CliVerb, \"bad2\")\nfn bad_v2() -> U64 { 0 }\n";
+        let +bad_ret_cr = Emit.Build.check_dirt_source(bad_ret_src);
+        let +ok_res = Cli.Out.ok("test", "host_tests: 10/10 passed");
+        let +err_res = Cli.Out.err(1, "ls", "usage: dirt ls");
+        let +big_line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let +big_s = for acc = ""; i in 0..100 { acc.concat(big_line).concat("\n") };
+        let +over_res = Cli.Out.ok("big_verb", big_s);
+        let +many_lines = for acc = Core.Str.empty_strs(); i in 0..120 { acc.push(f"item_${i}: some_def_name_${i}") };
+        let +sum_res = Cli.Out.summarize_lines("ls", many_lines, 40, "narrow prefix");
+        let +v1 = Cli.Verb.version_long(Core.Str.empty_strs().push("dirt").push("--version"));
+        let +v2 = Cli.Verb.version_short(Core.Str.empty_strs().push("dirt").push("-V"));
+        let +ls_u = Cli.Verb.ls(Core.Str.empty_strs().push("dirt").push("ls"));
+        let +gr_u = Cli.Verb.grep(Core.Str.empty_strs().push("dirt").push("grep"));
+        let +fn_u = Cli.Verb.find(Core.Str.empty_strs().push("dirt").push("find"));
+        let +ht_src = "host_test ht_noisy_pass() { provide { RealIo } { let _p = Io.println(\"PASS_NOISE_SHOULD_NOT_APPEAR\"); 0 } }\nhost_test ht_noisy_fail() { provide { RealIo } { let _p = Io.println(\"FAIL_REASON_XYZ\"); 1 } }\nfn main() -> U64 { 0 }\n";
+        let +ht_bin = "/tmp/dt_ht_iso_test_bin";
+        let _rm0 = Core.Fs.rm_quiet(ht_bin);
+        let +crc = Emit.Build.compile_file(ht_src, ht_bin);
+        let +ht_out = if crc == 0 { Core.Proc.run_env(ht_bin, "DIRT_HOST_TESTS", "1", "DIRT_TEST_JOBS", "2") } else { "COMPILE_FAIL" };
+        let _rm1 = Core.Fs.rm_quiet(ht_bin);
+        assert(bad_io_cr.err.contains("CliVerbIoForbidden"), "CliVerb with needs { Io } rejected at compile time")
+            .wrap_add(assert(bad_ret_cr.err.contains("CliVerbReturnType"), "CliVerb returning non-(U64,String) rejected at compile time"))
+            .wrap_add(assert_eq(ok_res.0, 0, "small Cli.Out passes"))
+            .wrap_add(assert_eq(err_res.0, 1, "Cli.Out.err preserves exit code"))
+            .wrap_add(assert(Cli.Out.est_tokens(ok_res.1) > 0 && Cli.Out.est_tokens(ok_res.1) <= Cli.Out.max_tokens(), "small Cli.Out token count in bounds"))
+            .wrap_add(assert_eq(over_res.0, 7, "oversized Cli.Out fails with exit code 7"))
+            .wrap_add(assert(over_res.1.contains("OutputBudgetExceeded"), "oversized Cli.Out reports OutputBudgetExceeded"))
+            .wrap_add(assert_eq(sum_res.0, 0, "summarize_lines fits budget"))
+            .wrap_add(assert(Cli.Out.est_tokens(sum_res.1) <= Cli.Out.max_tokens() && sum_res.1.contains("total; narrow prefix"), "summarize_lines includes semantic summary footer"))
+            .wrap_add(assert(v1.0 == 0 && v1.1.contains("dirt ") && v2.0 == 0 && v2.1 == v1.1, "version CliVerb handlers work"))
+            .wrap_add(assert(ls_u.0 == 1 && gr_u.0 == 1 && fn_u.0 == 1, "ls/grep/find CliVerb usage errors bounded"))
+            .wrap_add(assert_eq(crc, 0, "host_test isolation binary compiles"))
+            .wrap_add(assert(ht_out.contains("PASS_NOISE_SHOULD_NOT_APPEAR") == false, "passing host_test stdout is discarded"))
+            .wrap_add(assert(ht_out.contains("host_test_fail: ht_noisy_fail") && ht_out.contains("FAIL_REASON_XYZ"), "failing host_test prints bounded captured output"))
+            .wrap_add(assert(ht_out.contains("host_tests: 1/2 passed"), "host_test summary line preserved"))
+    } } } }
+}
+
+host_test Test.SelfAx.selftest_strict_fs_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = Fs.read_file(p)?;
+    Result::Ok(s)
+}
+fn outer_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = inner_read(p)?;
+    Result::Ok(s)
+}
+fn main() -> String {
+    provide { RealFs } {
+        match outer_read("/nonexistent/dirt_strict_fs_missing_99999.txt") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"MSG=${e.msg}|TRACE=${e.trace()}",
+        }
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> U64 needs { Fs } { let _ = Fs.write_file(\"/tmp/dt_drop.txt\", \"x\"); 0 }\nfn main() -> U64 { provide { RealFs } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_fs_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_fs_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +mk_ok = Core.Fs.mkdir_ok("/tmp/dt_strict_fs_dir");
+        let +ents = Core.Fs.dir_or_empty("/tmp/dt_strict_fs_dir");
+        assert_eq(rc_bin, 0, "strict_fs trace binary compiles")
+            .wrap_add(assert(mk_ok && ents.len() >= 0, "Core.Fs.mkdir_ok and dir_or_empty work"))
+            .wrap_add(assert(out.contains("MSG=ERROR: FsReadFailed:"), f"FsErr msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("TRACE=") && out.contains("Fs.read_file") && out.contains("inner_read") && out.contains("outer_read"), f"FsErr Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Fs.write_file rejected with DroppedResult: ${r_drop.err}"))
+    } }
+}
+
+host_test Test.SelfAx.selftest_strict_process_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_exec() -> Result<I64, ProcErr> needs { Process } {
+    let +rc = Process.exec(Array::new(), Array::new(), false, "", 0, "", "")?;
+    Result::Ok(rc)
+}
+fn outer_exec() -> Result<I64, ProcErr> needs { Process } {
+    let +rc = inner_exec()?;
+    Result::Ok(rc)
+}
+fn inner_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = Process.run_bin_out(bin, "", "", "", "", "")?;
+    Result::Ok(out)
+}
+fn outer_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = inner_run(bin)?;
+    Result::Ok(out)
+}
+fn main() -> String {
+    provide { RealProcess } {
+        let +s1 = match outer_exec() {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v.to_str()}",
+            Result::Err(e) => f"EMSG=${e.msg}|ETRACE=${e.trace()}",
+        };
+        let +s2 = match outer_run("") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"RMSG=${e.msg}|RTRACE=${e.trace()}",
+        };
+        f"${s1}||${s2}"
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> U64 needs { Process } { let _ = Process.run_bin_out(\"echo\", \"hi\", \"\", \"\", \"\", \"\"); 0 }\nfn main() -> U64 { provide { RealProcess } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_proc_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_proc_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +out_env = Core.Proc.run_env("sh", "DIRT_PROC_TEST_K", "ok99", "-c", "printf '%s' \"$DIRT_PROC_TEST_K\"");
+        let +out_stdin = Core.Proc.run_stdin("cat", "", "", "stdin_ok_7");
+        let +erb_rc = provide { RealIo } { Core.Runner.eval_run_bin("/bin/true") };
+        assert_eq(rc_bin, 0, "strict_process trace binary compiles")
+            .wrap_add(assert_eq(erb_rc, 0, "Core.Runner.eval_run_bin works"))
+            .wrap_add(assert(out.contains("EMSG=ERROR: ProcEmptyArgv"), f"ProcErr exec msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("ETRACE=") && out.contains("Process.exec") && out.contains("inner_exec") && out.contains("outer_exec"), f"ProcErr exec Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(out.contains("RMSG=ERROR: ProcEmptyBin"), f"ProcErr run_bin_out msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("RTRACE=") && out.contains("Process.run_bin_out") && out.contains("inner_run") && out.contains("outer_run"), f"ProcErr run_bin_out Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Process.run_bin_out rejected with DroppedResult: ${r_drop.err}"))
+            .wrap_add(assert(out_env.starts_with("0\nok99"), f"Core.Proc.run_env works: ${out_env}"))
+            .wrap_add(assert(out_stdin.starts_with("0\nstdin_ok_7"), f"Core.Proc.run_stdin works: ${out_stdin}"))
+    } }
 }
 

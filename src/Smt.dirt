@@ -161,7 +161,8 @@ fn Smt.verify_laws_loop(
         0
     } else {
         let +z3_ver = Db.Ops.probe_z3_version();
-        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, StrBuf::new())
+        let +comp_h = if db_path != "" { Db.Ops.probe_file_hash("/proc/self/exe") } else { "" };
+        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, StrBuf::new())
     }
 }
 
@@ -192,6 +193,7 @@ fn Smt.verify_laws_quiet_loop(
     +tmp_prefix: String,
     +db_path: String,
     +branch: String,
+    +compiler_hash: String,
 ) -> U64 needs { Fs, Process, Sqlite } {
     if rem == 0 || idx >= law_names.len() {
         0
@@ -203,9 +205,9 @@ fn Smt.verify_laws_quiet_loop(
         let +sh = if skip_unrel {
             ""
         } else if ro {
-            Db.Ops.z3_verdict_key(smt, tmp_prefix.slice(3, tmp_prefix.len()), "500000")
+            Db.Ops.z3_verdict_key(smt, tmp_prefix.slice(3, tmp_prefix.len()), "500000", compiler_hash)
         } else if db_path != "" {
-            Db.Ops.z3_verdict_key(smt, "dirt-native-1", "500000")
+            Db.Ops.z3_verdict_key(smt, "dirt-native-1", "500000", compiler_hash)
         } else {
             ""
         };
@@ -215,7 +217,7 @@ fn Smt.verify_laws_quiet_loop(
             ""
         };
         if skip_unrel || cached == "pass" || smt.starts_with("REFL:") || (smt.starts_with("Z3H:") && Smt.Kernel.prove_manual_smt(smt)) || Smt.fast_prove_smt(smt) {
-            Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch)
+            Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch, compiler_hash)
         } else {
             let _u = if db_path != "" && ro == false {
                 Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
@@ -238,7 +240,7 @@ fn Smt.run_mutations_loop(rem: U64, idx: U64, +muts: Array<String>, killed: U64)
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "");
+            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "");
             if vrc == 6 { 1 } else { 0 }
         };
         Smt.run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
@@ -353,7 +355,7 @@ fn Smt.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>, +db: Str
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws);
+            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws, Db.Ops.probe_file_hash("/proc/self/exe"));
             if vrc == 6 { 1 } else { 0 }
         };
         if is_killed > 0 {
@@ -392,6 +394,7 @@ fn Smt.verify_laws_inner(
     +db_path: String,
     +branch: String,
     +z3_ver: String,
+    +compiler_hash: String,
     batch: StrBuf,
 ) -> U64 needs { Fs, Process, Sqlite, Io } {
     if rem == 0 || idx >= law_names.len() {
@@ -401,7 +404,7 @@ fn Smt.verify_laws_inner(
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
         let +lbl = law_labels.get_str(idx);
-        let +sh = Db.Ops.z3_verdict_key(smt, z3_ver, "500000");
+        let +sh = Db.Ops.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
         let +cached = if db_path != "" {
             Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
         } else {
@@ -409,20 +412,20 @@ fn Smt.verify_laws_inner(
         };
         if cached == "pass" {
             let _c = Io.println(f"law_cached: ${lname},native,${lbl}");
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, batch)
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch)
         } else if smt.starts_with("REFL:") {
             let _p = Io.println(f"law_pass: ${lname},refl,${lbl}");
             let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
         } else if smt.starts_with("Z3H:") && Smt.Kernel.prove_manual_smt(smt) {
             let _p = Io.println(f"law_pass: ${lname},manual,proved(manual)");
             let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
         } else if Smt.fast_prove_smt(smt) {
             let +flbl = if lbl == "proved(native)" || lbl == "proved(z3)" { "proved(native)" } else { lbl };
             let _p = Io.println(f"law_pass: ${lname},native,${flbl}");
             let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
-            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb)
         } else {
             let +native_ce = Smt.Eval.find_counterexample(smt);
             let _fl = Smt.flush_verdicts(db_path, batch);

@@ -74,14 +74,12 @@
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealFs__read_file(path: U64) -> U64 {
-    let +rp = Rt.Sys.rt_tmp_remap(path);
-    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 0, 0, 0, 0);
-    if fd >= 9223372036854775808 {
-        Rt.Coll.rt_empty_str()
+    let +res = Rt.Sys.rt_fs_read_raw(path);
+    if res == 0 {
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsReadFailed: "), path);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.read_file"))
     } else {
-        let +res = Rt.Sys.rt_read_fd_loop(1048576, fd, __dirt_alloc(4104), Rt.Coll.rt__strbuf_new());
-        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        res
+        Rt.Test.rt__res_ok(res)
     }
 }
 
@@ -117,28 +115,12 @@
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealFs__write_file(path: U64, content: U64) -> U64 {
-    let +rp = Rt.Sys.rt_tmp_remap(path);
-    let +is_hx = Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX_X__:")) == 1;
-    let +is_h = is_hx || Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX__:")) == 1;
-    let +mode = if is_hx { 493 } else { 420 };
-    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 577, mode, 0, 0);
-    if fd >= 9223372036854775808 {
-        0
-    } else if is_h {
-        let +pref = if is_hx { 15 } else { 13 };
-        let +ln = Rt.Core.rt__str_len(content).sat_sub(pref);
-        let +nbytes = ln.wrap_div(2);
-        let +buf = __dirt_alloc(nbytes.wrap_add(8));
-        let _d = Rt.Sys.rt_fs_hex_dec_loop(nbytes.wrap_add(1), content.wrap_add(pref), buf, 0, nbytes);
-        let +ok = Rt.Sys.rt_write_all_loop(nbytes.wrap_add(1), fd, buf, 0, nbytes);
-        let _fm = if is_hx { __dirt_sys6(91, fd, 493, 0, 0, 0, 0) } else { 0 };
-        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        ok
+    let +ok = Rt.Sys.rt_fs_write_raw(path, content);
+    if ok == 1 {
+        Rt.Test.rt__res_ok(1)
     } else {
-        let +ln = Rt.Core.rt__str_len(content);
-        let +ok = Rt.Sys.rt_write_all_loop(ln.wrap_add(1), fd, content, 0, ln);
-        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        ok
+        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: FsWriteFailed: "), path);
+        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Fs.write_file"))
     }
 }
 
@@ -147,7 +129,8 @@
     if Rt.Core.rt__str_len(rep) > 0 {
         let +arr0 = __dirt_gget(662);
         let +arr = if arr0 == 0 {
-            let +a = Rt.Text.rt__str_lines(Rt.Sys.ext__RealFs__read_file(rep));
+            let +raw_s = Rt.Sys.rt_fs_read_raw(rep);
+            let +a = Rt.Text.rt__str_lines(if raw_s == 0 { Rt.Coll.rt_empty_str() } else { raw_s });
             let _s1 = __dirt_gset(662, a);
             let _s2 = __dirt_gset(661, 0);
             a
@@ -270,24 +253,46 @@
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_out(bin: U64, a1: U64, a2: U64, a3: U64, a4: U64, a5: U64) -> U64 {
-    let +argv = __dirt_alloc(64);
-    let _0 = __dirt_st64(argv, 0, bin);
-    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
-    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
-    let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
-    let +k4 = Rt.Sys.rt_argv_push(argv, k3, a4);
-    let +k5 = Rt.Sys.rt_argv_push(argv, k4, a5);
-    let _z = __dirt_st64(argv, k5.wrap_mul(8), 0);
-    Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), 0, 0)
+    if bin == 0 || Rt.Core.rt__str_len(bin) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcEmptyBin"), __dirt_str_ptr("Process.run_bin_out"))
+    } else {
+        let +rbin = Rt.Sys.rt_resolve_bin(Rt.Sys.rt_tmp_remap(bin));
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcSpawnFailed: "), bin);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.run_bin_out"))
+        } else {
+            let +res = Rt.SysFs.rt_proc_run_bin_out_raw(bin, a1, a2, a3, a4, a5);
+            if Rt.Core.rt__str_starts_with(res, __dirt_str_ptr("ERROR:")) == 1 {
+                Rt.Test.rt__res_err1(res, __dirt_str_ptr("Process.run_bin_out"))
+            } else {
+                Rt.Test.rt__res_ok(res)
+            }
+        }
+    }
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_stdin(bin: U64, a1: U64, a2: U64, stdin_data: U64) -> U64 {
-    let +argv = __dirt_alloc(40);
-    let _0 = __dirt_st64(argv, 0, bin);
-    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
-    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
-    let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
-    Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), stdin_data, 1)
+    if bin == 0 || Rt.Core.rt__str_len(bin) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcEmptyBin"), __dirt_str_ptr("Process.run_bin_stdin"))
+    } else {
+        let +rbin = Rt.Sys.rt_resolve_bin(Rt.Sys.rt_tmp_remap(bin));
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcSpawnFailed: "), bin);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.run_bin_stdin"))
+        } else {
+            let +argv = __dirt_alloc(40);
+            let _0 = __dirt_st64(argv, 0, bin);
+            let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+            let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+            let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
+            let +res = Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), stdin_data, 1);
+            if Rt.Core.rt__str_starts_with(res, __dirt_str_ptr("ERROR:")) == 1 {
+                Rt.Test.rt__res_err1(res, __dirt_str_ptr("Process.run_bin_stdin"))
+            } else {
+                Rt.Test.rt__res_ok(res)
+            }
+        }
+    }
 }
 
 @runtime(sys) fn Rt.Sys.rt_env_count(rem: U64, envp: U64, i: U64) -> U64 {
@@ -295,19 +300,34 @@
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_env(bin: U64, env_k: U64, env_v: U64, a1: U64, a2: U64) -> U64 {
-    let +argv = __dirt_alloc(40);
-    let _0 = __dirt_st64(argv, 0, bin);
-    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
-    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
-    let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
-    let +envp = __dirt_gget(4);
-    let +ec = Rt.Sys.rt_env_count(4096, envp, 0);
-    let +nenv = __dirt_alloc(ec.wrap_add(2).wrap_mul(8));
-    let _cp = Rt.Core.rt_memcpy(nenv, envp, ec.wrap_mul(8));
-    let +kv = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(env_k, __dirt_str_ptr("=")), env_v);
-    let _s1 = __dirt_st64(nenv, ec.wrap_mul(8), kv);
-    let _s2 = __dirt_st64(nenv, ec.wrap_add(1).wrap_mul(8), 0);
-    Rt.Sys.rt_exec_capture(bin, argv, nenv, 0, 0)
+    if bin == 0 || Rt.Core.rt__str_len(bin) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcEmptyBin"), __dirt_str_ptr("Process.run_bin_env"))
+    } else {
+        let +rbin = Rt.Sys.rt_resolve_bin(Rt.Sys.rt_tmp_remap(bin));
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcSpawnFailed: "), bin);
+            Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.run_bin_env"))
+        } else {
+            let +argv = __dirt_alloc(40);
+            let _0 = __dirt_st64(argv, 0, bin);
+            let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+            let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+            let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
+            let +envp = __dirt_gget(4);
+            let +ec = Rt.Sys.rt_env_count(4096, envp, 0);
+            let +nenv = __dirt_alloc(ec.wrap_add(2).wrap_mul(8));
+            let _cp = Rt.Core.rt_memcpy(nenv, envp, ec.wrap_mul(8));
+            let +kv = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(env_k, __dirt_str_ptr("=")), env_v);
+            let _s1 = __dirt_st64(nenv, ec.wrap_mul(8), kv);
+            let _s2 = __dirt_st64(nenv, ec.wrap_add(1).wrap_mul(8), 0);
+            let +res = Rt.Sys.rt_exec_capture(bin, argv, nenv, 0, 0);
+            if Rt.Core.rt__str_starts_with(res, __dirt_str_ptr("ERROR:")) == 1 {
+                Rt.Test.rt__res_err1(res, __dirt_str_ptr("Process.run_bin_env"))
+            } else {
+                Rt.Test.rt__res_ok(res)
+            }
+        }
+    }
 }
 
 @runtime(sys) fn Rt.Sys.rt_z3_join_model(rem: U64, ls: U64, idx: U64, sb: U64) -> U64 {
@@ -341,17 +361,21 @@
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealProcess__run_z3(smt_in: U64) -> U64 {
-    __dirt_str_ptr("disabled")
+    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcessRunZ3Disabled"), __dirt_str_ptr("Process.run_z3"))
 }
 
 @runtime(sys) fn Rt.Sys.ext__RealProcess__git_mirror(path: U64, msg: U64, remote: U64, branch: U64) -> U64 {
-    let +r1 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("add"), __dirt_str_ptr("--"), path, 0, 0);
+    let +r1 = Rt.SysFs.rt_proc_run_bin_out_raw(__dirt_str_ptr("git"), __dirt_str_ptr("add"), __dirt_str_ptr("--"), path, 0, 0);
     if Rt.Core.rt__str_starts_with(r1, __dirt_str_ptr("0\n")) == 0 {
-        2
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcGitAddFailed"), __dirt_str_ptr("Process.git_mirror"))
     } else {
-        let +r2 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("commit"), __dirt_str_ptr("-m"), msg, __dirt_str_ptr("--"), path);
-        let +r3 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("push"), remote, branch, 0, 0);
-        if Rt.Core.rt__str_starts_with(r3, __dirt_str_ptr("0\n")) == 1 { 0 } else { 4 }
+        let +r2 = Rt.SysFs.rt_proc_run_bin_out_raw(__dirt_str_ptr("git"), __dirt_str_ptr("commit"), __dirt_str_ptr("-m"), msg, __dirt_str_ptr("--"), path);
+        let +r3 = Rt.SysFs.rt_proc_run_bin_out_raw(__dirt_str_ptr("git"), __dirt_str_ptr("push"), remote, branch, 0, 0);
+        if Rt.Core.rt__str_starts_with(r3, __dirt_str_ptr("0\n")) == 1 {
+            Rt.Test.rt__res_ok(0)
+        } else {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: ProcGitPushFailed"), __dirt_str_ptr("Process.git_mirror"))
+        }
     }
 }
 
@@ -413,13 +437,14 @@
         if ch == 32 || ch == 10 || ch == 9 || ch == 13 || ch == 59 {
             Rt.Sys.rt_sq_run_stmts(rem.sat_sub(1), lib, db, cur.wrap_add(1), p1, p2, p3, sb)
         } else {
-            let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
-            let +f_bcnt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_parameter_count"));
-            let +f_btxt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
-            let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
-            let +f_ccnt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
-            let +f_ctxt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
-            let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+            let +syms = Rt.Sys.rt_sq_syms(lib);
+            let +f_prep = __dirt_ld64(syms, 48);
+            let +f_bcnt = __dirt_ld64(syms, 56);
+            let +f_btxt = __dirt_ld64(syms, 64);
+            let +f_step = __dirt_ld64(syms, 72);
+            let +f_ccnt = __dirt_ld64(syms, 80);
+            let +f_ctxt = __dirt_ld64(syms, 88);
+            let +f_fin = __dirt_ld64(syms, 96);
             let +stmt_p = __dirt_alloc(8);
             let +tail_p = __dirt_alloc(8);
             let +prc = __dirt_ccall(f_prep, db, cur, 18446744073709551615, stmt_p, tail_p, 0).bit_and(4294967295);
@@ -449,40 +474,51 @@
     let +lib = Rt.Sys.rt_sq_lib();
     if lib == 0 || db_path == 0 || sql == 0 {
         __dirt_str_ptr("ERROR")
+    } else if __dirt_ld8(db_path, 0) == 0 && Rt.Core.rt__str_eq(sql, __dirt_str_ptr("__CLOSE_ALL__")) == 1 {
+        let _cl = Rt.Sys.rt_sq_close_path(0);
+        __dirt_str_ptr("OK")
     } else {
-        let +f_open = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open"));
-        let +f_open2 = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open_v2"));
-        let +f_close = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_close"));
-        let +f_busy = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout"));
-        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec"));
+        let +syms = Rt.Sys.rt_sq_syms(lib);
+        let +f_open = __dirt_ld64(syms, 0);
+        let +f_close = __dirt_ld64(syms, 16);
+        let +f_exec = __dirt_ld64(syms, 32);
         let +is_ro = Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("RO:")) == 1;
         let +is_tx = is_ro == false && Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1;
         let +body = if is_ro || is_tx { sql.wrap_add(3) } else { sql };
-        let +db_p = __dirt_alloc(8);
-        let +orc = if is_ro {
-            __dirt_ccall(f_open2, db_path, db_p, 1, 0, 0, 0).bit_and(4294967295)
+        let +is_mem = Rt.Core.rt__str_eq(db_path, __dirt_str_ptr(":memory:")) == 1;
+        let +db = if is_mem {
+            let +db_p = __dirt_alloc(8);
+            let +orc = __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295);
+            let +d0 = __dirt_ld64(db_p, 0);
+            if orc != 0 || d0 == 0 {
+                let _c0 = if d0 != 0 { __dirt_ccall(f_close, d0, 0, 0, 0, 0, 0) } else { 0 };
+                0
+            } else {
+                d0
+            }
         } else {
-            __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295)
+            Rt.Sys.rt_sq_open_cached(syms, db_path, if is_ro { 1 } else { 0 })
         };
-        let +db = __dirt_ld64(db_p, 0);
-        if orc != 0 || db == 0 {
-            let _cl = if db != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+        if db == 0 {
             __dirt_str_ptr("ERROR")
         } else {
-            let _bs = __dirt_ccall(f_busy, db, 15000, 0, 0, 0, 0);
-            let _pr = if is_ro { __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA query_only = ON;"), 0, 0, 0, 0) } else { 0 };
-            let _bg = if is_tx { __dirt_ccall(f_exec, db, __dirt_str_ptr("BEGIN IMMEDIATE;"), 0, 0, 0, 0) } else { 0 };
-            let +sb = Rt.Coll.rt__strbuf_new();
-            let +pp1 = if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 };
-            let +pp2 = if p2 == 0 { Rt.Coll.rt_empty_str() } else { p2 };
-            let +pp3 = if p3 == 0 { Rt.Coll.rt_empty_str() } else { p3 };
-            let +err = Rt.Sys.rt_sq_run_stmts(1024, lib, db, body, pp1, pp2, pp3, sb);
-            let _en = if is_tx {
-                let +tx_end = if err == 0 { __dirt_str_ptr("COMMIT;") } else { __dirt_str_ptr("ROLLBACK;") };
-                __dirt_ccall(f_exec, db, tx_end, 0, 0, 0, 0)
-            } else { 0 };
-            let _cl = __dirt_ccall(f_close, db, 0, 0, 0, 0, 0);
-            if err != 0 { __dirt_str_ptr("ERROR") } else { Rt.Coll.rt__strbuf_finish(sb) }
+            let +bg = if is_tx { __dirt_ccall(f_exec, db, __dirt_str_ptr("BEGIN IMMEDIATE;"), 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
+            if bg != 0 {
+                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                __dirt_str_ptr("ERROR")
+            } else {
+                let +sb = Rt.Coll.rt__strbuf_new();
+                let +pp1 = if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 };
+                let +pp2 = if p2 == 0 { Rt.Coll.rt_empty_str() } else { p2 };
+                let +pp3 = if p3 == 0 { Rt.Coll.rt_empty_str() } else { p3 };
+                let +err = Rt.Sys.rt_sq_run_stmts(1024, lib, db, body, pp1, pp2, pp3, sb);
+                let _en = if is_tx {
+                    let +tx_end = if err == 0 { __dirt_str_ptr("COMMIT;") } else { __dirt_str_ptr("ROLLBACK;") };
+                    __dirt_ccall(f_exec, db, tx_end, 0, 0, 0, 0)
+                } else { 0 };
+                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                if err != 0 { __dirt_str_ptr("ERROR") } else { Rt.Coll.rt__strbuf_finish(sb) }
+            }
         }
     }
 }
@@ -498,5 +534,166 @@
     let _6 = __dirt_st8(p, 6, 95);
     let _7 = __dirt_st8(p, 7, 0);
     p
+}
+
+@runtime(sys) fn Rt.Sys.rt_fs_read_raw(path: U64) -> U64 {
+    let +rp = Rt.Sys.rt_tmp_remap(path);
+    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 0, 0, 0, 0);
+    if fd >= 9223372036854775808 {
+        0
+    } else {
+        let +res = Rt.Sys.rt_read_fd_loop(1048576, fd, __dirt_alloc(4104), Rt.Coll.rt__strbuf_new());
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        res
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_fs_write_raw(path: U64, content: U64) -> U64 {
+    let +rp = Rt.Sys.rt_tmp_remap(path);
+    let +is_hx = Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX_X__:")) == 1;
+    let +is_h = is_hx || Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX__:")) == 1;
+    let +mode = if is_hx { 493 } else { 420 };
+    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 577, mode, 0, 0);
+    if fd >= 9223372036854775808 {
+        0
+    } else if is_h {
+        let +pref = if is_hx { 15 } else { 13 };
+        let +ln = Rt.Core.rt__str_len(content).sat_sub(pref);
+        let +nbytes = ln.wrap_div(2);
+        let +buf = __dirt_alloc(nbytes.wrap_add(8));
+        let _d = Rt.Sys.rt_fs_hex_dec_loop(nbytes.wrap_add(1), content.wrap_add(pref), buf, 0, nbytes);
+        let +ok = Rt.Sys.rt_write_all_loop(nbytes.wrap_add(1), fd, buf, 0, nbytes);
+        let _fm = if is_hx { __dirt_sys6(91, fd, 493, 0, 0, 0, 0) } else { 0 };
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        ok
+    } else {
+        let +ln = Rt.Core.rt__str_len(content);
+        let +ok = Rt.Sys.rt_write_all_loop(ln.wrap_add(1), fd, content, 0, ln);
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        ok
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_syms(lib: U64) -> U64 {
+    let +s0 = __dirt_gget(665);
+    if s0 != 0 {
+        s0
+    } else {
+        let +t = __dirt_alloc(104);
+        let _0 = __dirt_st64(t, 0, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open")));
+        let _1 = __dirt_st64(t, 8, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open_v2")));
+        let _2 = __dirt_st64(t, 16, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_close")));
+        let _3 = __dirt_st64(t, 24, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout")));
+        let _4 = __dirt_st64(t, 32, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec")));
+        let _5 = __dirt_st64(t, 40, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_file_control")));
+        let _6 = __dirt_st64(t, 48, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2")));
+        let _7 = __dirt_st64(t, 56, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_parameter_count")));
+        let _8 = __dirt_st64(t, 64, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text")));
+        let _9 = __dirt_st64(t, 72, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step")));
+        let _10 = __dirt_st64(t, 80, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count")));
+        let _11 = __dirt_st64(t, 88, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text")));
+        let _12 = __dirt_st64(t, 96, __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize")));
+        let _g = __dirt_gset(665, t);
+        t
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_cache_find(rem: U64, arr: U64, i: U64, db_path: U64, is_ro: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        0
+    } else {
+        let +ent = Rt.Core.rt__array_get_u64(arr, i);
+        let +db = __dirt_ld64(ent, 16);
+        if db != 0 && __dirt_ld64(ent, 8) == is_ro && Rt.Core.rt__str_eq(__dirt_ld64(ent, 0), db_path) == 1 {
+            db
+        } else {
+            Rt.Sys.rt_sq_cache_find(rem.sat_sub(1), arr, i.wrap_add(1), db_path, is_ro)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_evict_loop(rem: U64, arr: U64, i: U64, f_close: U64, path: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        acc
+    } else {
+        let +ent = Rt.Core.rt__array_get_u64(arr, i);
+        let +db = __dirt_ld64(ent, 16);
+        let +hit = if db != 0 && (path == 0 || Rt.Core.rt__str_eq(__dirt_ld64(ent, 0), path) == 1) {
+            let _cl = if f_close != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+            let _z = __dirt_st64(ent, 16, 0);
+            1
+        } else {
+            0
+        };
+        Rt.Sys.rt_sq_evict_loop(rem.sat_sub(1), arr, i.wrap_add(1), f_close, path, acc.wrap_add(hit))
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_close_path(path: U64) -> U64 {
+    let +arr = __dirt_gget(663);
+    let +pid = __dirt_sys6(39, 0, 0, 0, 0, 0, 0);
+    if arr == 0 || __dirt_gget(664) != pid {
+        0
+    } else {
+        let +lib = Rt.Sys.rt_sq_lib();
+        let +f_close = if lib != 0 { __dirt_ld64(Rt.Sys.rt_sq_syms(lib), 16) } else { 0 };
+        let +cnt = Rt.Sys.rt_sq_evict_loop(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, f_close, path, 0);
+        let _r = if path == 0 { __dirt_gset(663, 0) } else { 0 };
+        cnt
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_open_cached(syms: U64, db_path: U64, is_ro: U64) -> U64 {
+    let +pid = __dirt_sys6(39, 0, 0, 0, 0, 0, 0);
+    let _fk = if __dirt_gget(664) != pid {
+        let _a = __dirt_gset(663, 0);
+        __dirt_gset(664, pid)
+    } else {
+        0
+    };
+    let +arr0 = __dirt_gget(663);
+    let +hit = if arr0 != 0 {
+        Rt.Sys.rt_sq_cache_find(Rt.Core.rt__array_len(arr0).wrap_add(1), arr0, 0, db_path, is_ro)
+    } else {
+        0
+    };
+    if hit != 0 {
+        hit
+    } else {
+        let +f_open = __dirt_ld64(syms, 0);
+        let +f_open2 = __dirt_ld64(syms, 8);
+        let +f_close = __dirt_ld64(syms, 16);
+        let +f_busy = __dirt_ld64(syms, 24);
+        let +f_exec = __dirt_ld64(syms, 32);
+        let +f_fc = __dirt_ld64(syms, 40);
+        let +db_p = __dirt_alloc(8);
+        let +orc = if is_ro != 0 {
+            __dirt_ccall(f_open2, db_path, db_p, 1, 0, 0, 0).bit_and(4294967295)
+        } else {
+            __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295)
+        };
+        let +db = __dirt_ld64(db_p, 0);
+        if orc != 0 || db == 0 {
+            let _cl = if db != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+            0
+        } else {
+            let _bs = __dirt_ccall(f_busy, db, 15000, 0, 0, 0, 0);
+            let _pr = if is_ro != 0 {
+                __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA query_only = ON;"), 0, 0, 0, 0)
+            } else {
+                let _sn = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA synchronous = NORMAL;"), 0, 0, 0, 0);
+                let +one_p = __dirt_alloc(8);
+                let _s1 = __dirt_st64(one_p, 0, 1);
+                if f_fc != 0 { __dirt_ccall(f_fc, db, __dirt_str_ptr("main"), 10, one_p, 0, 0) } else { 0 }
+            };
+            let +ent = __dirt_alloc(24);
+            let _e0 = __dirt_st64(ent, 0, db_path);
+            let _e1 = __dirt_st64(ent, 8, is_ro);
+            let _e2 = __dirt_st64(ent, 16, db);
+            let +arr = if arr0 == 0 { Rt.Core.rt__array_new() } else { arr0 };
+            let _g = __dirt_gset(663, Rt.Coll.rt__array_push(arr, ent));
+            db
+        }
+    }
 }
 

@@ -13,7 +13,12 @@ fn Cli.Main.fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +
 fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +from_db = db_arg != "";
     let +env_br = provide { RealEnv } { Env.get("DIRT_BRANCH") };
-    let _w = if from_db && env_br != "" && env_br != "main" {
+    let +env_exists = if from_db && env_br != "" && env_br != "main" {
+        Sqlite.exec(db_arg, "SELECT 1 FROM branches WHERE name = ?1 LIMIT 1", env_br, "", "") == "1"
+    } else {
+        false
+    };
+    let _w = if env_exists {
         Io.println(f"warn: promoting 'main' (ignoring DIRT_BRANCH='${env_br}'; merge your branch to main first)")
     } else {
         true
@@ -21,7 +26,7 @@ fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io 
     let +src = if from_db {
         Db.Store.db_load_branch_src(db_arg, "main")
     } else {
-        let +f = Fs.read_file("src/dirt.dirt");
+        let +f = Core.Fs.read_or("src/dirt.dirt", "");
         if f != "" { f } else { Db.Mirror.read_dirt_dir("src/") }
     };
     if src == "" || src.starts_with("ERROR") {
@@ -32,20 +37,20 @@ fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io 
         let +d1 = f"/tmp/dirt_dp_${h}_s1";
         let +d2 = f"/tmp/dirt_dp_${h}_s2";
         let +d3 = f"/tmp/dirt_dp_${h}_s3";
-        let _mk = Process.run_bin_out("mkdir", "-p", d1, d2, d3, "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", d1, d2, d3, "");
         let +cs2 = f"/tmp/dirt_sh2_${h}";
         let +cc2 = f"/tmp/dirt_sh2_${h}.c";
         let +csp = f"/tmp/dirt_sh_${h}.dirt";
-        if from_db && Process.run_bin_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Fs.read_file(cc2) != "" && Fs.read_file(csp) != "" {
+        if from_db && Core.Proc.run_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Core.Fs.read_or(cc2, "") != "" && Core.Fs.read_or(csp, "") != "" {
             Cli.Main.promote_finish(db_arg, from_db, src, cs2, csp, cc2, true)
         } else {
             let +src_path = f"${d1}/src_main.dirt";
-            let _ws = Fs.write_file(src_path, src);
+            let _ws = Core.Fs.write_ok(src_path, src);
             let +c1 = Emit.Build.compile_file(src, f"${d1}/dirt");
             if c1 != 0 {
                 c1
             } else {
-                let +r2 = Process.run_bin_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "", "", "");
+                let +r2 = Core.Proc.run_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "", "", "");
                 if r2.starts_with("0\n") == false {
                     let _e = Io.println(f"error: Stage2Failed => ${r2}");
                     4
@@ -58,7 +63,7 @@ fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io 
 }
 
 fn Cli.Main.cmd_pkg_audit(+in_path: String) -> U64 needs { Fs, Io } {
-    let +raw = Fs.read_file(in_path);
+    let +raw = Core.Fs.read_or(in_path, "");
     let +mpos = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "BUNDLE_BLAKE3 ", 0);
     if raw.starts_with("DIRT_BUNDLE_V1\n") == false || mpos >= raw.len() {
         let _e = Io.println("error: BundleIntegrityError (invalid header or missing signature)");
@@ -95,7 +100,7 @@ fn Cli.Main.cmd_pkg_audit(+in_path: String) -> U64 needs { Fs, Io } {
 }
 
 fn Cli.Main.cmd_fmt(+path: String, check_only: Bool) -> U64 needs { Fs, Io } {
-    let +src = Fs.read_file(path);
+    let +src = Core.Fs.read_or(path, "");
     if src == "" {
         let _e = Io.println(f"error: FileNotFound (${path})");
         1
@@ -117,7 +122,7 @@ fn Cli.Main.cmd_fmt(+path: String, check_only: Bool) -> U64 needs { Fs, Io } {
                     let _e = Io.println(f"error: NeedsFormat (${path})");
                     1
                 }
-            } else if Fs.write_file(path, formatted) {
+            } else if Core.Fs.write_ok(path, formatted) {
                 let _ok = Io.println("formatted: ".concat(path));
                 0
             } else {
@@ -132,39 +137,16 @@ fn Cli.Main.dirt_quote(+s: String) -> String {
     "\"".concat(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")).concat("\"")
 }
 
-fn Cli.Main.run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Main.run_cli(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 2 {
-        Cli.Tools.print_guide_topic("")
+        Cli.Verb.run_legacy_cli(av, "")
     } else {
         let +cmd = av.get_str(1);
         if Cli.Main.cli_has_flag(av, "--help") || Cli.Main.cli_has_flag(av, "-h") {
-            Cli.Tools.print_guide_topic(cmd)
+            Cli.Verb.run_legacy_cli(av, cmd)
         } else {
-        let +r1 = Cli.Cmd.dispatch_info(av, cmd, argc);
-        if r1 != 999 { r1 } else {
-        let +r2 = Cli.Cmd.dispatch_vcs_a(av, cmd, argc);
-        if r2 != 999 { r2 } else {
-        let +r3 = Cli.Cmd.dispatch_edit_a(av, cmd, argc);
-        if r3 != 999 { r3 } else {
-        let +r4 = Cli.Cmd.dispatch_edit_b(av, cmd, argc);
-        if r4 != 999 { r4 } else {
-        let +r5 = Cli.Cmd.dispatch_query(av, cmd, argc);
-        if r5 != 999 { r5 } else {
-        let +r6 = Cli.Cmd.dispatch_vcs_b(av, cmd, argc);
-        if r6 != 999 { r6 } else {
-        let +r6b = Cli.Cmd.dispatch_vcs_c(av, cmd, argc);
-        if r6b != 999 { r6b } else {
-        let +r7 = Cli.Cmd.dispatch_ops(av, cmd, argc);
-        if r7 != 999 { r7 } else {
-        let +r8 = Cli.Cmd.dispatch_verify(av, cmd, argc);
-        if r8 != 999 { r8 } else {
-        let +r9 = Cli.Cmd.dispatch_build(av, cmd, argc);
-        if r9 != 999 { r9 } else {
-        let +r10 = Cli.Cmd.dispatch_pkg(av, cmd, argc);
-        if r10 != 999 { r10 } else {
-        Cli.Cmd.dispatch_fallback(av, cmd, argc)
-        } } } } } } } } } } }
+            dispatch CliVerb(cmd, av) else Cli.Verb.run_legacy_cli(av, cmd)
         }
     }
 }
@@ -298,7 +280,7 @@ fn Cli.Main.cli_flag_value(+av: Array<String>, +flag: String) -> String {
 fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Process } {
     if rem == 0 {
         ""
-    } else if Process.run_bin_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") {
+    } else if Core.Proc.run_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") {
         prefix.concat("dirt.db")
     } else {
         Cli.Main.cli_find_db_loop(rem.sat_sub(1), prefix.concat("../"))
@@ -315,7 +297,7 @@ fn Cli.Main.cli_find_db() -> String needs { Env, Process } {
             gdb
         } else {
             let +top = Cli.Main.cli_git_toplevel();
-            let +pwd_r = Process.run_bin_out("pwd", "", "", "", "", "");
+            let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
             let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
             if cwd != "" { Cli.Main.cli_find_db_bounded(12, cwd, top) } else { Cli.Main.cli_find_db_loop(12, "") }
         }
@@ -370,24 +352,31 @@ fn Cli.Main.blank_host_tests(+src: String) -> String {
 fn Cli.Main.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +h = Core.Hash.content_hash(src);
     let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
-    let +r3 = Process.run_bin_out(s2, src_path, s3, "", "", "");
+    let +r3 = Core.Proc.run_out(s2, src_path, s3, "", "", "");
     if r3.starts_with("0\n") == false {
         let _e = Io.println(f"error: Stage3Failed => ${r3}");
         4
     } else {
-        let +cmp_r = Process.run_bin_out("cmp", "-s", s2, s3, "", "");
-        let _mkb = Process.run_bin_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
+        let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
+        let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
         if cmp_r.starts_with("0\n") == false {
             let _e = Io.println("error: FixpointDiverged");
             4
         } else {
             let _seedh = if from_db { Sqlite.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(src), "", "") } else { "OK" };
             let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
-            let +cp_r = Process.run_bin_out("cp", "-f", s3, f"${dest}.tmp", "", "");
-            let +mv_r = if cp_r.starts_with("0\n") { Process.run_bin_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
+            let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");
+            let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
             if mv_r.starts_with("0\n") {
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
                 let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
+                let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };
+                let _ws = if skill_p != "" && Fs.exists(skill_p) {
+                    let +fresh = Cli.Tools.dirt_skill_md().concat("\n");
+                    if Core.Fs.read_or(skill_p, "") != fresh { Core.Fs.write_ok(skill_p, fresh) } else { true }
+                } else {
+                    true
+                };
                 let _ok = Io.println(f"${base}${tag}");
                 0
             } else {
@@ -541,7 +530,7 @@ fn Cli.Main.cli_git_common_dir() -> String needs { Process } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
-        let +r = Process.run_bin_out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", "", "");
+        let +r = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", "", "");
         if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
     }
 }
@@ -550,7 +539,7 @@ fn Cli.Main.cli_git_toplevel() -> String needs { Process } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
-        let +r = Process.run_bin_out("git", "rev-parse", "--show-toplevel", "", "", "");
+        let +r = Core.Proc.run_out("git", "rev-parse", "--show-toplevel", "", "", "");
         if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
     }
 }
@@ -561,11 +550,12 @@ fn Cli.Main.cli_git_common_db() -> String needs { Process } {
         ""
     } else {
         let +c1 = f"${gd}/dirt.db";
-        if Process.run_bin_out("test", "-f", c1, "", "", "").starts_with("0\n") {
+        if Core.Proc.run_out("test", "-f", c1, "", "", "").starts_with("0\n") {
             c1
         } else {
-            let +c2 = f"${gd}/../dirt.db";
-            if Process.run_bin_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
+            let +has_git_sfx = gd.len() > 5 && gd.slice(gd.len().sat_sub(5), gd.len()) == "/.git";
+            let +c2 = if has_git_sfx { f"${gd.slice(0, gd.len().sat_sub(5))}/dirt.db" } else { f"${gd}/../dirt.db" };
+            if Core.Proc.run_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
         }
     }
 }
@@ -574,7 +564,7 @@ fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process } {
     if Core.Util.has_git_marker() == false {
         false
     } else {
-        let +r1 = Process.run_bin_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
+        let +r1 = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
         let +d2 = Cli.Main.cli_git_common_dir();
         if r1.starts_with("0\n") == false || d2 == "" {
             false
@@ -590,11 +580,11 @@ fn Cli.Main.cli_worktree_branch() -> String needs { Process } {
     if d1 == "" {
         ""
     } else {
-        let +saved = provide { RealFs } { Fs.read_file(d1.concat("/dirt_branch")) }.trim();
+        let +saved = provide { RealFs } { Core.Fs.read_or(d1.concat("/dirt_branch"), "") }.trim();
         if saved != "" {
             saved
         } else {
-            let +r = Process.run_bin_out("git", "symbolic-ref", "--short", "HEAD", "", "");
+            let +r = Core.Proc.run_out("git", "symbolic-ref", "--short", "HEAD", "", "");
             if r.starts_with("0\n") == false {
                 ""
             } else {
@@ -611,12 +601,12 @@ fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> Str
         ""
     } else {
         let +cand = if dir == "/" { "/dirt.db" } else { f"${dir}/dirt.db" };
-        if Process.run_bin_out("test", "-f", cand, "", "", "").starts_with("0\n") {
+        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") {
             cand
         } else if dir == "/" || (stop_at != "" && dir == stop_at) {
             ""
         } else {
-            let +pr = Process.run_bin_out("dirname", dir, "", "", "", "");
+            let +pr = Core.Proc.run_out("dirname", dir, "", "", "", "");
             if pr.starts_with("0\n") == false {
                 ""
             } else {

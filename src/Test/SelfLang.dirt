@@ -15,7 +15,7 @@ host_test Test.SelfLang.selftest_ffi_thunk_codegen() {
 }
 
 host_test Test.SelfLang.selftest_std_prelude_and_unknown_layer() {
-    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { if Fs.write_file(\"a\", \"b\") { 42 } else { 1 } } }\n");
+    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { match Fs.write_file(\"a\", \"b\") { Result::Ok(_b) => 42, Result::Err(_e) => 1 } } }\n");
     let +bad = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
     if ok.err == "" && ok.c_code.contains("(Provide:") && ok.c_code.contains("MemFs:Fs") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
 }
@@ -121,7 +121,7 @@ host_test Test.SelfLang.selftest_reapi_action_cache() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +hub = "/tmp/dt_reapi_hub.db";
         let +loc = "/tmp/dt_reapi_loc.db";
-        let _rm = Process.run_bin_out("rm", "-f", hub, loc, "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", hub, loc, "", "");
         let _i1 = Db.Store.db_init(hub);
         let _i2 = Db.Store.db_init(loc);
         let +ak = Db.Ops.reapi_action_key("z3_law", "ch1", "ih1", "fp_a", "500000");
@@ -229,7 +229,7 @@ fn main() -> String {
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_tcp.bin") == 0;
-        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_tcp.bin", "", "", "", "", "") } else { cr.err };
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_tcp.bin", "", "", "", "", "") } else { cr.err };
         assert_eq(cr.err, "", "rust traits/closures/patterns compiles")
             .wrap_add(assert(cr.c_code.contains("Vec2__Measure__norm_sq"), "trait method desugared"))
             .wrap_add(assert(cr.c_code.contains("(BinOp:Bool k18"), "derived struct eq lowered"))
@@ -290,7 +290,7 @@ fn main() -> U64 {
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_ergo.bin") == 0;
-        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
         let +bad_opt_try = Emit.Build.compile_dirt_source("fn f(x: Option<U64>) -> U64 { x? }\nfn main() -> U64 { 0 }\n");
         let +bad_err_try = Emit.Build.compile_dirt_source("error E1 : NotFound { c: U64 }\nerror E2 : Timeout { c: U64 }\nerror E3 : Conflict { c: U64 }\nfn g() -> Result<U64, E3> { Result::Ok(1) }\nfn f() -> Result<U64, E1 | E2> { g()? }\nfn main() -> U64 { 0 }\n");
         assert_eq(cr.err, "", "ergonomics program compiles")
@@ -328,10 +328,10 @@ host_test Test.SelfLang.selftest_typed_ir_pipeline() {
         let +cr = Emit.Build.compile_dirt_source(prog);
         let +vrc = if cr.err == "" { Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, "", "") } else { 99 };
         let +ok_bin = cr.err == "" && vrc == 0 && Emit.Build.compile_direct_bin(prog, "/tmp/dt_ir_pipe.bin") == 0;
-        let +run_r = if ok_bin { Process.run_bin_out("/tmp/dt_ir_pipe.bin", "", "", "", "", "") } else { "fail" };
-        let +eff_prog = "fn f() -> String { provide { MemHttp } { HttpClient.get(\"http://x\") } }\nfn main() -> U64 { 0 }\n";
+        let +run_r = if ok_bin { Core.Proc.run_out("/tmp/dt_ir_pipe.bin", "", "", "", "", "") } else { "fail" };
+        let +eff_prog = "fn f() -> Result<String, HttpErr> { provide { MemHttp } { HttpClient.get(\"http://x\") } }\nfn main() -> U64 { 0 }\n";
         let +em = Emit.Build.lower_dirt_ir(eff_prog);
-        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_ir_pipe.c", "/tmp/dt_ir_pipe.bin", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_ir_pipe.c", "/tmp/dt_ir_pipe.bin", "", "");
         assert_eq(im.err, "", "typed IR lowers cleanly")
             .wrap_add(assert(dmp.contains("(IrDecl mono_fn gfn__pick3__U64_U64_U64"), "generic fn monomorphized into IR decl"))
             .wrap_add(assert(dmp.contains("(IrDecl law pick3_law"), "law lowered into same IR module"))

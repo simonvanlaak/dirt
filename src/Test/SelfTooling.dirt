@@ -42,7 +42,7 @@ host_test Test.SelfTooling.selftest_mutual_recursion_measures() {
 host_test Test.SelfTooling.selftest_low_entropy_outputs() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_low_ent.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let +r1 = Db.Store.db_tee_src_core(db, "dev", "f1", "fn f1(x: U64) -> U64 { x }", "init");
         let +r2 = Db.Store.db_patch_core(db, "dev", "f1", "{ x }", "{ x.wrap_add(1) }", "inc", false);
@@ -68,7 +68,7 @@ host_test Test.SelfTooling.selftest_comment_strip_and_hints() {
 host_test Test.SelfTooling.selftest_surgical_put_and_fill() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_put_fill.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let +r1 = Db.Store.db_put_core(db, "dev", "double_x", "// doubles x\nfn double_x(x: U64) -> U64 { ?body }", "");
         let +r2 = Db.Store.db_fill_core(db, "dev", "double_x", "body", "x.wrap_mul(2)", "implement double");
@@ -85,9 +85,9 @@ host_test Test.SelfTooling.selftest_surgical_put_and_fill() {
 host_test Test.SelfTooling.selftest_direct_elf_and_wasm_no_clang() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
         let +r1 = Emit.Build.build_direct_elf("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.elf");
-        let +e1 = Process.run_bin_out("/tmp/dt_direct_42.elf", "", "", "", "", "");
+        let +e1 = Core.Proc.run_out("/tmp/dt_direct_42.elf", "", "", "", "", "");
         let +r2 = Emit.Build.build_direct_elf("fn main() -> String { \"hello_elf\" }\n", "/tmp/dt_direct_str.elf");
-        let +e2 = Process.run_bin_out("/tmp/dt_direct_str.elf", "", "", "", "", "");
+        let +e2 = Core.Proc.run_out("/tmp/dt_direct_str.elf", "", "", "", "", "");
         let +r3 = Emit.Build.build_direct_wasm("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.wasm");
         let +wh = Emit.Build.emit_wasm32_hex(42);
         assert_eq(r1, 0, "direct elf u64 builds with zero clang")
@@ -104,10 +104,10 @@ host_test Test.SelfTooling.selftest_dirt_shovel_cli() {
         let +db = "/tmp/dt_shovel.db";
         let +app_db = "/tmp/dt_shovel_app.db";
         let +sch = "/tmp/dt_shovel_schema.sql";
-        let _rm = Process.run_bin_out("rm", "-f", db, app_db, sch, "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, app_db, sch, "");
         let _i = Db.Store.db_init(db);
         let _t = Db.Store.db_tee_src_core(db, "dev", "Api.health", "fn Api.health() -> String needs { Http } { \"ok\" }", "route");
-        let _ws = Fs.write_file(sch, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\n");
+        let _ws = Core.Fs.write_ok(sch, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\n");
         let +r_help = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("--help"));
         let +r_rt = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
         let +r_dry = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch).push("--dry-run"));
@@ -130,11 +130,11 @@ host_test Test.SelfTooling.selftest_config_transitions() {
         let +k_wasm = Emit.Build.config_key(Emit.Build.config_of_name("wasm32"));
         let +k_boot = Emit.Build.config_key(Emit.Build.config_of_name("bootstrap"));
         let +db = "/tmp/dt_cfg_test.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_cfg_asan.bin", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_cfg_asan.bin", "", "");
         let _i = Db.Store.db_init(db);
         let _t = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> U64 { 0 }", "init");
         let +rc_a = Db.Query.db_build_config(db, "dev", "/tmp/dt_cfg_asan.bin", "asan");
-        let +run_a = if rc_a == 0 { Process.run_bin_out("/tmp/dt_cfg_asan.bin", "", "", "", "", "") } else { "1\n" };
+        let +run_a = if rc_a == 0 { Core.Proc.run_out("/tmp/dt_cfg_asan.bin", "", "", "", "", "") } else { "1\n" };
         assert(k_rel != k_asan && k_asan != k_wasm && k_wasm != k_boot, "distinct config keys")
             .wrap_add(assert_eq(rc_a, 0, "asan config transition builds"))
             .wrap_add(assert(run_a.starts_with("0\n"), f"asan binary runs with 0 errors: ${run_a}"))
@@ -153,8 +153,8 @@ host_test Test.SelfTooling.selftest_astra_a_soundness() {
         let +sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
         let +cr_sat = Emit.Build.compile_dirt_source(sat_i64_src);
         let +ok_sat = cr_sat.err == "" && Emit.Build.compile_direct_bin(sat_i64_src, "/tmp/dt_sat_i64.bin") == 0;
-        let +out_sat = if ok_sat { Process.run_bin_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
-        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
+        let +out_sat = if ok_sat { Core.Proc.run_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
+        let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
         assert(bad_refl.err != "", "false reflexive {==} with && rejected")
             .wrap_add(assert(bad_partial.err != "", "partial law { x == x; false } rejected"))
             .wrap_add(assert(bad_nonbool.err.contains("TypeMismatch"), "non-Bool law rejected"))
@@ -169,7 +169,7 @@ host_test Test.SelfTooling.selftest_astra_a_soundness() {
 host_test Test.SelfTooling.selftest_astra_b_vcs_safety() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_astra_b.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
         let _i = Db.Store.db_init(db);
         let +b1 = Db.Vcs.db_branch_create(db, "feat");
         let _t1 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 1 }", "init");
@@ -193,7 +193,7 @@ host_test Test.SelfTooling.selftest_astra_b_vcs_safety() {
         let _rm_rem = Db.Vcs.db_remote_set(db, "main", "origin", "/tmp/dt_b_mir.dirt");
         let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', 'abc123')", "", "", "");
         let +mg_miss = Db.Query.db_check_mirror_guard(db, true);
-        let _cl = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
         assert(b1 == 0, "first branch create ok")
             .wrap_add(assert(b_dup == 7, "duplicate branch create rejected"))
             .wrap_add(assert_eq(still, "keep_me", "existing branch defs preserved"))
@@ -208,7 +208,7 @@ host_test Test.SelfTooling.selftest_astra_b_vcs_safety() {
 host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +tdb = "/tmp/dirt_selftest_tooling_bench_fuzz.db";
-        let _rm = Process.run_bin_out("rm", "-f", tdb, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", tdb, "", "", "");
         let +init_rc = Db.Store.db_init(tdb);
         let _s1 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'double_u64', 'fn', 'h1', 1, 'fn double_u64(x: U64) -> U64 {\n    x.wrap_add(x)\n}')", "", "", "");
         let _s2 = Sqlite.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'law_double_ok', 'law', 'h2', 2, 'law law_double_ok(x: U64) -> Bool { double_u64(x) == x.wrap_add(x) }')", "", "", "");
@@ -240,7 +240,7 @@ host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
         let +cr = Emit.Build.compile_dirt_source("fn double_u64(x: U64) -> U64 { x.wrap_add(x) }\nfn main() -> U64 { double_u64(5) }\n");
         let +dbg_ok = cr.err == "" && cr.c_code.contains("(IrDecl fn double_u64") && cr.c_code.contains("(IrDecl fn main");
 
-        let _rm2 = Process.run_bin_out("rm", "-f", tdb, "", "", "");
+        let _rm2 = Core.Proc.run_out("rm", "-f", tdb, "", "", "");
         assert_eq(init_rc, 0, "db_init")
             .wrap_add(assert_eq(bench_rc, 0, "db_bench"))
             .wrap_add(assert_eq(bh_cnt, "1", "bench_history row"))
@@ -260,7 +260,7 @@ host_test Test.SelfTooling.selftest_incr_c_split_lld() {
         let +cr = Emit.Build.compile_dirt_source(src);
         let +out = "/tmp/dt_incr_direct_test";
         let +rc_bin = Emit.Build.compile_direct_bin(src, out);
-        let +r_run = Process.run_bin_out(out, "", "", "", "", "");
+        let +r_run = Core.Proc.run_out(out, "", "", "", "", "");
         assert_eq(cr.err, "", "compile_dirt_source ok")
             .wrap_add(assert(cr.c_code.contains("(IrDecl fn inc"), "emits canonical typed IR"))
             .wrap_add(assert_eq(rc_bin, 0, "direct backend builds standalone ELF"))
@@ -279,18 +279,18 @@ host_test Test.SelfTooling.selftest_worktree_db_discovery() {
 host_test Test.SelfTooling.selftest_dirt_skill_install() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +root = "/tmp/dt_skill_inst_test";
-        let _rm = Process.run_bin_out("rm", "-rf", root, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", root, "", "", "");
         let +p_file = f"${root}/custom/SKILL.md";
         let +p_dir = f"${root}/dir_mode";
         let +rc_fm = Cli.Cmd.dispatch_info(Array::new().push("dirt").push("skill").push("--frontmatter"), "skill", 3);
         let +rc_f = Cli.Cmd.dispatch_info(Array::new().push("dirt").push("skill").push("--install").push(p_file), "skill", 4);
         let +rc_d = Cli.Cmd.dispatch_info(Array::new().push("dirt").push("skill").push("--install").push(p_dir), "skill", 4);
         let +exp = Cli.Tools.dirt_skill_md().concat("\n");
-        let +got_f = Fs.read_file(p_file);
-        let +got_d = Fs.read_file(f"${p_dir}/SKILL.md");
+        let +got_f = Core.Fs.read_or(p_file, "");
+        let +got_d = Core.Fs.read_or(f"${p_dir}/SKILL.md", "");
         let +mir_p = Db.Vcs.db_write_skill_mirror(f"${root}/mirror/dirt.db");
-        let +got_m = Fs.read_file(mir_p);
-        let _cl = Process.run_bin_out("rm", "-rf", root, "", "", "");
+        let +got_m = Core.Fs.read_or(mir_p, "");
+        let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
         assert_eq(rc_fm, 0, "dirt skill --frontmatter exits 0")
             .wrap_add(assert_eq(rc_f, 0, "dirt skill --install <file.md> exits 0"))
             .wrap_add(assert_eq(rc_d, 0, "dirt skill --install <dir> exits 0"))
@@ -305,14 +305,14 @@ host_test Test.SelfTooling.selftest_direct_backends_x64_arm64_wasm() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
         let +prog = "enum Mode { Fast, Slow }\neffect Bias { fn delta() -> U64; }\nlayer Plus3 : Bias { fn delta() -> U64 { 3 } }\nfn add3<T>(a: T, b: T, c: T) -> T { a }\nfn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn sum_tco(n: U64, acc: U64) -> U64 { if n == 0 { acc } else { sum_tco(n.sat_sub(1), acc.wrap_add(n)) } }\nfn classify(m: Mode) -> U64 { match m { Mode::Fast => 10, Mode::Slow => 20 } }\nlaw Direct.classify_pos(m: Mode) -> { classify(m) >= 10 }\nfn main() -> U64 {\n  let +f = fib(10);\n  let +s = sum_tco(10, 0);\n  let +g = add3<U64>(7, 1, 2);\n  let +c = |x, y, z| x.wrap_add(y).wrap_add(z);\n  let +l = for acc = 0; i in 0..4 { acc.wrap_add(i) };\n  let +p = provide { Plus3 } { Bias.delta() };\n  f.wrap_add(s).wrap_add(g).wrap_add(c(1, 2, 3)).wrap_add(l).wrap_add(classify(Mode::Fast)).wrap_add(p)\n}\n";
         let +r_x64 = Emit.Build.build_direct_elf(prog, "/tmp/dt_direct_full.x64");
-        let +o_x64 = Process.run_bin_out("/tmp/dt_direct_full.x64", "", "", "", "", "");
+        let +o_x64 = Core.Proc.run_out("/tmp/dt_direct_full.x64", "", "", "", "", "");
         let +r_arm = Emit.Build.build_direct_arm64(prog, "/tmp/dt_direct_full.arm64");
-        let +o_arm = Process.run_bin_out("readelf", "-h", "/tmp/dt_direct_full.arm64", "", "", "");
+        let +o_arm = Core.Proc.run_out("readelf", "-h", "/tmp/dt_direct_full.arm64", "", "", "");
         let +r_wasm = Emit.Build.build_direct_wasm(prog, "/tmp/dt_direct_full.wasm");
-        let +o_wasm = Process.run_bin_out("node", "-e", "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/dt_direct_full.wasm'));const i=new WebAssembly.Instance(m);console.log(i.exports.main().toString());", "", "", "");
+        let +o_wasm = Core.Proc.run_out("node", "-e", "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/dt_direct_full.wasm'));const i=new WebAssembly.Instance(m);console.log(i.exports.main().toString());", "", "", "");
         let +str_prog = "fn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn main() -> String { fib(20).to_str() }\n";
         let +r_str = Emit.Build.build_direct_elf(str_prog, "/tmp/dt_direct_fib20.x64");
-        let +o_str = Process.run_bin_out("/tmp/dt_direct_fib20.x64", "", "", "", "", "");
+        let +o_str = Core.Proc.run_out("/tmp/dt_direct_fib20.x64", "", "", "", "", "");
         assert_eq(r_x64, 0, "direct x64 builds full IR program")
             .wrap_add(assert_eq(o_x64.trim(), "142", f"direct x64 returns 142: ${o_x64}"))
             .wrap_add(assert_eq(r_arm, 0, "direct arm64 builds full IR program"))
@@ -327,7 +327,7 @@ host_test Test.SelfTooling.selftest_direct_backends_x64_arm64_wasm() {
 host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +db = "/tmp/dt_branch_ux_test.db";
-        let _rm0 = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let +av_short = Core.Str.empty_strs().push("dirt").push("-b").push("main").push("cat").push(db).push("Foo.bar");
         let +n_short = Cli.Main.normalize_cli_args(av_short);
@@ -336,17 +336,17 @@ host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
         let +av_eq = Core.Str.empty_strs().push("dirt").push("--branch=feat2").push("check").push(db);
         let +n_eq = Cli.Main.normalize_cli_args(av_eq);
         let +d_repo = "/tmp/dt_checkout_local_repo";
-        let _rm1 = Process.run_bin_out("rm", "-rf", d_repo, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", d_repo, "", "", "");
-        let _gi = Process.run_bin_out("git", "-C", d_repo, "init", "-b", "main");
+        let _rm1 = Core.Proc.run_out("rm", "-rf", d_repo, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", d_repo, "", "", "");
+        let _gi = Core.Proc.run_out("git", "-C", d_repo, "init", "-b", "main");
         let +db_repo = d_repo.concat("/dirt.db");
         let _ir = Db.Store.db_init(db_repo);
         let +bin = Test.SuiteLang.suite_dirt_bin();
         let +sh_cmd = f"cd ${d_repo} && DIRT_BRANCH= \"${bin}\" branch create feat1 && DIRT_BRANCH= \"${bin}\" status && DIRT_BRANCH= \"${bin}\" -b main status";
-        let +out = Process.run_bin_out("sh", "-c", sh_cmd, "", "", "");
-        let +saved = Fs.read_file(d_repo.concat("/.git/dirt_branch")).trim();
+        let +out = Core.Proc.run_out("sh", "-c", sh_cmd, "", "", "");
+        let +saved = Core.Fs.read_or(d_repo.concat("/.git/dirt_branch"), "").trim();
         let +head = Sqlite.exec(db_repo, "SELECT value FROM meta WHERE key = 'head'", "", "", "").trim();
-        let _cl = Process.run_bin_out("rm", "-rf", db, d_repo, "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", db, d_repo, "", "");
         assert(n_short.len() == 5 && n_short.get_str(1) == "cat" && n_short.get_str(3) == "main" && n_short.get_str(4) == "Foo.bar", "short -b flag")
             .wrap_add(assert(n_long.len() == 4 && n_long.get_str(1) == "status" && n_long.get_str(3) == "feat1", "long --branch flag"))
             .wrap_add(assert(n_eq.len() == 4 && n_eq.get_str(1) == "check" && n_eq.get_str(3) == "feat2", "--branch= flag"))

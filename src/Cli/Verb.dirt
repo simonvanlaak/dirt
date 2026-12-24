@@ -1,0 +1,134 @@
+@register(CliVerb, "--version")
+fn Cli.Verb.version_long(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let _av = av;
+    let +fv = Fs.read_file("VERSION").trim();
+    let +v = if fv != "" { fv } else if Core.Proc.run_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
+    Cli.Out.ok("--version", f"dirt ${v} (self-hosted)")
+}
+
+@register(CliVerb, "-V")
+fn Cli.Verb.version_short(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    Cli.Verb.version_long(av)
+}
+
+@register(CliVerb, "ls")
+fn Cli.Verb.ls(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +argc = av.len();
+    if argc < 4 {
+        Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix]")
+    } else {
+        let +rows = Sqlite.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "");
+        if rows.starts_with("ERROR") {
+            Cli.Out.err(3, "ls", rows)
+        } else if rows == "" || rows == "OK" {
+            Cli.Out.ok("ls", "")
+        } else {
+            Cli.Out.summarize_lines("ls", rows.trim().split("\n"), 40, "pass a namespace prefix like 'dirt ls Core.'")
+        }
+    }
+}
+
+@register(CliVerb, "grep")
+fn Cli.Verb.grep(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +argc = av.len();
+    if argc < 5 {
+        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)")
+    } else {
+        let +c = Core.Str.str_to_u64(Cli.Main.cli_flag_value(av, "-C"));
+        let +a0 = Core.Str.str_to_u64(Cli.Main.cli_flag_value(av, "-A"));
+        let +b0 = Core.Str.str_to_u64(Cli.Main.cli_flag_value(av, "-B"));
+        let +a = if a0 > 0 { a0 } else { c };
+        let +b = if b0 > 0 { b0 } else { c };
+        let +out = Db.Query.db_grep_ctx_core(av.get_str(2), av.get_str(3), av.get_str(4), b, a, Cli.Main.cli_flag_value(av, "--def"));
+        if out.starts_with("error:") {
+            Cli.Out.err(3, "grep", out)
+        } else if out == "" {
+            Cli.Out.err(1, "grep", "")
+        } else {
+            Cli.Out.summarize_lines("grep", out.trim().split("\n"), 30, "narrow the search pattern or pass --def NAME")
+        }
+    }
+}
+
+@register(CliVerb, "find")
+fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +argc = av.len();
+    if argc < 4 {
+        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [--kind K|--needs E|--ns Ns|--dup|--complex|--unproved]")
+    } else {
+        let +db = av.get_str(2);
+        let +branch = av.get_str(3);
+        let +flag = if argc >= 5 { av.get_str(4) } else { "" };
+        let +val = if argc >= 6 { av.get_str(5) } else { "" };
+        if flag != "" && flag != "--kind" && flag != "--needs" && flag != "--ns" && flag != "--dup" && flag != "--complex" && flag != "--unproved" {
+            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: valid flags are --kind K, --needs E, --ns Ns, --dup, --complex, --unproved")
+        } else {
+            let +rows = if flag == "--kind" {
+                Sqlite.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, "")
+            } else if flag == "--needs" {
+                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, "")
+            } else if flag == "--ns" {
+                let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
+                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre)
+            } else if flag == "--dup" {
+                Sqlite.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", "")
+            } else if flag == "--complex" {
+                Sqlite.exec(db, "SELECT name, kind, LENGTH(src) FROM defs WHERE branch = ?1 ORDER BY LENGTH(src) DESC LIMIT 20", branch, "", "")
+            } else if flag == "--unproved" {
+                Sqlite.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", "")
+            } else {
+                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", "")
+            };
+            if rows.starts_with("ERROR") {
+                Cli.Out.err(3, "find", rows)
+            } else if rows == "" || rows == "OK" {
+                Cli.Out.ok("find", "")
+            } else {
+                Cli.Out.summarize_lines("find", rows.trim().split("\n"), 40, "filter with --ns, --kind, or --needs")
+            }
+        }
+    }
+}
+
+fn Cli.Verb.run_legacy_dispatch(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if argc < 2 {
+        Cli.Tools.print_guide_topic("")
+    } else if Cli.Main.cli_has_flag(av, "--help") || Cli.Main.cli_has_flag(av, "-h") {
+        Cli.Tools.print_guide_topic(cmd)
+    } else {
+        let +r1 = Cli.Cmd.dispatch_info(av, cmd, argc);
+        if r1 != 999 { r1 } else {
+        let +r2 = Cli.Cmd.dispatch_vcs_a(av, cmd, argc);
+        if r2 != 999 { r2 } else {
+        let +r3 = Cli.Cmd.dispatch_edit_a(av, cmd, argc);
+        if r3 != 999 { r3 } else {
+        let +r4 = Cli.Cmd.dispatch_edit_b(av, cmd, argc);
+        if r4 != 999 { r4 } else {
+        let +r5 = Cli.Cmd.dispatch_query(av, cmd, argc);
+        if r5 != 999 { r5 } else {
+        let +r6 = Cli.Cmd.dispatch_vcs_b(av, cmd, argc);
+        if r6 != 999 { r6 } else {
+        let +r6b = Cli.Cmd.dispatch_vcs_c(av, cmd, argc);
+        if r6b != 999 { r6b } else {
+        let +r7 = Cli.Cmd.dispatch_ops(av, cmd, argc);
+        if r7 != 999 { r7 } else {
+        let +r8 = Cli.Cmd.dispatch_verify(av, cmd, argc);
+        if r8 != 999 { r8 } else {
+        let +r9 = Cli.Cmd.dispatch_build(av, cmd, argc);
+        if r9 != 999 { r9 } else {
+        let +r10 = Cli.Cmd.dispatch_pkg(av, cmd, argc);
+        if r10 != 999 { r10 } else {
+        Cli.Cmd.dispatch_fallback(av, cmd, argc)
+        } } } } } } } } } } }
+    }
+}
+
+fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +p = Cli.Out.cap_path();
+    let _rm0 = Core.Fs.rm_quiet(p);
+    let +rc = provide { CaptureIo } { Cli.Verb.run_legacy_dispatch(av, cmd, av.len()) };
+    let +captured = Core.Fs.read_or(p, "");
+    let _rm1 = Core.Fs.rm_quiet(p);
+    Cli.Out.res(rc, if cmd == "" { "guide" } else { cmd }, captured)
+}
+

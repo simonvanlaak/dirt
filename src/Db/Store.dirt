@@ -169,7 +169,7 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
         let _e = Io.println(f"error: InvalidDefName (${name}) | hint: pass '-' before '--msg' or omit def name to read from stdin");
         1
     } else {
-        let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
+        let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
         let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
         let _p = Io.println(res);
         let _hn = if res.starts_with("stored:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
@@ -222,9 +222,9 @@ fn Db.Store.db_record_or_replay(+db: String, +branch: String, +trace_path: Strin
         } else {
             let +bin = "/tmp/dirt_fl_".concat(Core.Hash.content_hash(src));
             if Emit.Build.compile_direct_bin(src, bin) == 0 {
-                let _cl = if is_record { Fs.write_file(trace_path, "") } else { true };
+                let _cl = if is_record { Core.Fs.write_ok(trace_path, "") } else { true };
                 let +ek = if is_record { "DIRT_RECORD_PATH" } else { "DIRT_REPLAY_PATH" };
-                let +res = Process.run_bin_env(bin, ek, trace_path, "", "");
+                let +res = Core.Proc.run_env(bin, ek, trace_path, "", "");
                 let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
                 let +code = Core.Str.str_to_u64(res.slice(0, nl));
                 let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -425,7 +425,7 @@ fn Db.Store.db_fill_core(+db: String, +branch: String, +name: String, +hole: Str
 }
 
 fn Db.Store.db_put_cli(+db: String, +branch: String, +name: String, +file_path: String, +msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
+    let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
     if src == "" {
         let _e = Io.println(f"error: FileNotFound (${file_path})");
         1
@@ -463,7 +463,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
+        let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
         let +ts = Lex.lex_source(src);
         if ts.err.starts_with("CommentsForbidden") {
             let _e = Io.println("error: ".concat(ts.err));
@@ -488,6 +488,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
                 let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
                 let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
+                let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
                 let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
                 0
             }
@@ -537,7 +538,7 @@ fn Db.Store.db_batch_src(+db: String, +branch: String, +raw_in: String, +msg: St
 
 fn Db.Store.db_batch_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Sqlite, Io } {
     let +farg = if argc >= 5 && av.get_str(4) != "-" && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "" };
-    let +raw_in = if farg != "" { Fs.read_file(farg) } else { Core.Util.read_stdin_all() };
+    let +raw_in = if farg != "" { Core.Fs.read_or(farg, "") } else { Core.Util.read_stdin_all() };
     Db.Store.db_batch_src(av.get_str(2), av.get_str(3), raw_in, Cli.Main.cli_flag_value(av, "--msg"), Cli.Main.cli_has_flag(av, "--dry-run"), Cli.Main.cli_has_flag(av, "--no-check") == false)
 }
 

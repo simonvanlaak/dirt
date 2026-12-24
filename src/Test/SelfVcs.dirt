@@ -3,12 +3,12 @@ host_test Test.SelfVcs.selftest_fast_eval_probe() {
         let +db = "/tmp/dt_eval_probe.db";
         let +sf = "/tmp/dt_eval_probe.dirt";
         let +rdir = "/tmp/dt_eval_probe_dir";
-        let _rm = Process.run_bin_out("rm", "-rf", db, rdir, "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", rdir, "", "", "");
-        let _wf = Fs.write_file(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
+        let _rm = Core.Proc.run_out("rm", "-rf", db, rdir, "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", rdir, "", "", "");
+        let _wf = Core.Fs.write_ok(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
         let _i = Db.Store.db_init(db);
         let +prog = "struct Point { x: U64, label: String }\nfn make_pt(v: U64) -> Point { Point { x: v, label: \"ok\" } }\nfn neg_val(z: I64) -> I64 { z.wrap_sub(7) }\nfn mk_pair() -> (U64, String) { (9, \"hi\") }\nfn mk_opt(f: Bool) -> Option<U64> { if f { Option::Some(42) } else { Option::None } }\n";
-        let _w = Fs.write_file(sf, prog);
+        let _w = Core.Fs.write_ok(sf, prog);
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
         let +r_u64 = Db.Inspect.db_eval_opts(db, "dev", "20.wrap_add(22)", "", true, false, false);
         let +r_bool = Db.Inspect.db_eval_opts(db, "dev", "true", "", true, false, false);
@@ -18,10 +18,10 @@ host_test Test.SelfVcs.selftest_fast_eval_probe() {
         let +r_tup = Db.Inspect.db_eval_opts(db, "dev", "mk_pair()", "", true, false, false);
         let +r_opt = Db.Inspect.db_eval_opts(db, "dev", "mk_opt(true)", "", true, false, false);
         let +r_let = Db.Inspect.db_eval_opts(db, "dev", "let +a = 10; a.wrap_mul(3)", "", true, false, false);
-        let +r_ro = Db.Inspect.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\").split(\"\\n\").len()", rdir, true, false, false);
-        let +r_wr_ro = Db.Inspect.db_eval_opts(db, "dev", "Fs.write_file(\"nope.txt\", \"x\")", rdir, true, false, false);
-        let +r_nocap = Db.Inspect.db_eval_opts(db, "dev", "Fs.read_file(\"hello.txt\")", "", true, false, false);
-        let +nope_exists = Process.run_bin_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
+        let +r_ro = Db.Inspect.db_eval_opts(db, "dev", "match Fs.read_file(\"hello.txt\") { Result::Ok(s) => s.split(\"\\n\").len(), Result::Err(_e) => 0 }", rdir, true, false, false);
+        let +r_wr_ro = Db.Inspect.db_eval_opts(db, "dev", "match Fs.write_file(\"nope.txt\", \"x\") { Result::Ok(b) => b, Result::Err(_e) => false }", rdir, true, false, false);
+        let +r_nocap = Db.Inspect.db_eval_opts(db, "dev", "match Fs.read_file(\"hello.txt\") { Result::Ok(s) => s, Result::Err(e) => e.msg }", "", true, false, false);
+        let +nope_exists = Core.Proc.run_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
         assert_eq(r_u64, 0, "eval u64")
             .wrap_add(assert_eq(r_bool, 0, "eval bool"))
             .wrap_add(assert_eq(r_neg, 0, "eval neg i64"))
@@ -42,16 +42,16 @@ host_test Test.SelfVcs.selftest_dora_ax_fixes() {
         let +io_src = "fn main() -> U64 { provide { RealIo } { let _p = Io.println(\"HELLO_REALIO\"); 0 } }\n";
         let +cr = Emit.Build.compile_dirt_source(io_src);
         let +ok_io = cr.err == "" && Emit.Build.compile_direct_bin(io_src, "/tmp/dt_realio.bin") == 0;
-        let +out_io = if ok_io { Process.run_bin_out("/tmp/dt_realio.bin", "", "", "", "", "") } else { cr.err };
+        let +out_io = if ok_io { Core.Proc.run_out("/tmp/dt_realio.bin", "", "", "", "", "") } else { cr.err };
         let +db = "/tmp/dt_dora_ax.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_realio.c", "/tmp/dt_realio.bin", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_realio.c", "/tmp/dt_realio.bin", "");
         let _i = Db.Store.db_init(db);
         let _b = Db.Vcs.db_branch_create(db, "p1");
         let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
         let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
         let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
         let +skill = Cli.Tools.dirt_skill_text();
-        let _cl = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert(out_io.contains("HELLO_REALIO"), f"RealIo auto-declared: ${out_io}")
             .wrap_add(assert(rc_m == 0, "branch named p1 merges directly without ProposalNotFound"))
             .wrap_add(assert(skill.contains("Io.println(s: String) -> Bool"), "dirt skill documents Io.println"))
@@ -67,8 +67,8 @@ host_test Test.SelfVcs.selftest_auto_semver_versioning() {
         let +b4 = Db.Pkg.semver_bump_auto("0.2.0", "major") == "0.3.0" && Db.Pkg.semver_bump_auto("0.2.0", "minor") == "0.3.0" && Db.Pkg.semver_bump_auto("1.2.3", "boundary") == "1.3.0";
         let +v1 = Db.Pkg.semver_is_valid("1.0.0") && Db.Pkg.semver_is_valid("0.2.15") && Db.Pkg.semver_is_valid("1.0") == false && Db.Pkg.semver_is_valid("v1.0.0") == false;
         let +dir = "/tmp/dt_semver_test";
-        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
         let +db = f"${dir}/dirt.db";
         let _i = Db.Store.db_init(db);
         let +init_v = Db.Pkg.db_version_get(db);
@@ -80,8 +80,8 @@ host_test Test.SelfVcs.selftest_auto_semver_versioning() {
         let +v_same = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x }");
         let +rc_set = Db.Pkg.db_version_set(db, "1.0.0");
         let +set_v = Db.Pkg.db_version_get(db);
-        let +ver_file = Fs.read_file(f"${dir}/VERSION").trim();
-        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        let +ver_file = Core.Fs.read_or(f"${dir}/VERSION", "").trim();
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
         if b1 && b2 && b3 && b4 && v1 && init_v == "0.1.0" && v_patch == "0.1.1" && v_feat == "0.1.2" && v_int_ref == "0.1.3" && v_new_ns == "0.2.0" && v_new_eff == "0.3.0" && v_same == "0.3.0" && rc_set == 0 && set_v == "1.0.0" && ver_file == "1.0.0" { 0 } else { 1 }
     } } } }
 }
@@ -89,8 +89,8 @@ host_test Test.SelfVcs.selftest_auto_semver_versioning() {
 host_test Test.SelfVcs.selftest_version_derive_replay() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +dir = "/tmp/dt_ver_derive_test";
-        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
         let +db = f"${dir}/dirt.db";
         let _i = Db.Store.db_init(db);
         let _v1 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
@@ -101,7 +101,7 @@ host_test Test.SelfVcs.selftest_version_derive_replay() {
         let _del = Sqlite.exec(db, "DELETE FROM meta WHERE key = 'version'", "", "", "");
         let +derived = Db.Pkg.db_version_derive(db);
         let +got = Db.Pkg.db_version_get(db);
-        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
         if derived == "1.0.1" && got == "1.0.1" { 0 } else { 1 }
     } } } }
 }
@@ -116,16 +116,16 @@ host_test Test.SelfVcs.selftest_compiler_zero_budget_violations() {
 host_test Test.SelfVcs.selftest_tee_stdin_default_and_flag_guard() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +dir = "/tmp/dt_tee_flag_test";
-        let _rm = Process.run_bin_out("rm", "-rf", dir, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", dir, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
         let +db = f"${dir}/dirt.db";
         let _i = Db.Store.db_init(db);
         let _b = Db.Vcs.db_branch_create(db, "dev");
         let +dirt = Test.SuiteLang.suite_dirt_bin();
-        let +r1 = Process.run_bin_stdin(dirt, "tee", f"${db}", "");
+        let +r1 = Core.Proc.run_stdin(dirt, "tee", f"${db}", "");
         let +bad = Db.Store.db_tee(db, "dev", "--msg", "-", "oops", false);
         let +cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'dev' AND name = '--msg'", "", "", "");
-        let _cl = Process.run_bin_out("rm", "-rf", dir, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
         if bad != 0 && cnt == "0" && r1 != "" { 0 } else { 1 }
     } } } } }
 }
@@ -133,42 +133,42 @@ host_test Test.SelfVcs.selftest_tee_stdin_default_and_flag_guard() {
 host_test Test.SelfVcs.selftest_ephemeral_dir_mirror() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +base = "/tmp/dt_eph_dir_test";
-        let _rm0 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         let +d_bare = f"${base}/bare.git";
         let +d_work = f"${base}/work";
         let +d_wt = f"${base}/wt";
-        let _mk1 = Process.run_bin_out("mkdir", "-p", d_bare, f"${d_work}/src", f"${d_work}/bags/ui", "");
-        let _i1 = Process.run_bin_out("git", "init", "--bare", d_bare, "", "");
-        let _i2 = Process.run_bin_out("git", "init", "-b", "main", d_work, "");
-        let _c1 = Process.run_bin_out("git", "-C", d_work, "config", "user.email", "t@t");
-        let _c2 = Process.run_bin_out("git", "-C", d_work, "config", "user.name", "T");
-        let _w0 = Fs.write_file(f"${d_work}/.gitignore", "dirt.db*\n");
-        let _w1 = Fs.write_file(f"${d_work}/README.md", "hello\n");
-        let _w2 = Fs.write_file(f"${d_work}/VERSION", "0.0.1\n");
-        let _w3 = Fs.write_file(f"${d_work}/src/Old.dirt", "fn Old.x() -> U64 { 1 }\n");
-        let _w4 = Fs.write_file(f"${d_work}/bags/ui/ui.dirt", "fn Ui.x() -> U64 { 1 }\n");
-        let _ch = Process.run_bin_out("chmod", "444", f"${d_work}/src/Old.dirt", "", "", "");
-        let _ga = Process.run_bin_out("git", "-C", d_work, "add", ".", "");
-        let _gc = Process.run_bin_out("git", "-C", d_work, "commit", "-m", "init");
-        let _gp = Process.run_bin_out("git", "-C", d_work, "push", d_bare, "main");
+        let _mk1 = Core.Proc.run_out("mkdir", "-p", d_bare, f"${d_work}/src", f"${d_work}/bags/ui", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", d_bare, "", "");
+        let _i2 = Core.Proc.run_out("git", "init", "-b", "main", d_work, "");
+        let _c1 = Core.Proc.run_out("git", "-C", d_work, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", d_work, "config", "user.name", "T");
+        let _w0 = Core.Fs.write_ok(f"${d_work}/.gitignore", "dirt.db*\n");
+        let _w1 = Core.Fs.write_ok(f"${d_work}/README.md", "hello\n");
+        let _w2 = Core.Fs.write_ok(f"${d_work}/VERSION", "0.0.1\n");
+        let _w3 = Core.Fs.write_ok(f"${d_work}/src/Old.dirt", "fn Old.x() -> U64 { 1 }\n");
+        let _w4 = Core.Fs.write_ok(f"${d_work}/bags/ui/ui.dirt", "fn Ui.x() -> U64 { 1 }\n");
+        let _ch = Core.Proc.run_out("chmod", "444", f"${d_work}/src/Old.dirt", "", "", "");
+        let _ga = Core.Proc.run_out("git", "-C", d_work, "add", ".", "");
+        let _gc = Core.Proc.run_out("git", "-C", d_work, "commit", "-m", "init");
+        let _gp = Core.Proc.run_out("git", "-C", d_work, "push", d_bare, "main");
         let +db1 = f"${d_work}/dirt.db";
         let _di1 = Db.Store.db_init(db1);
         let _dt1 = Sqlite.exec(db1, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Foo.bar', 'fn', 'h1', 0, 'fn Foo.bar() -> U64 { 42 }')", "", "", "");
         let +rset1 = Db.Vcs.db_remote_set(db1, "src/", d_bare, "main");
-        let +hidden_set = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
-        let +bags_hidden_set = Process.run_bin_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
+        let +hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +bags_hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
         let +loc1 = Db.Vcs.db_write_mirror_local(db1);
-        let +hidden_loc = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +hidden_loc = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
         let +push1 = Db.Vcs.db_push_mirror(db1, "ephemeral dir push");
-        let +hidden_push = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
-        let +bags_hidden_push = Process.run_bin_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
-        let +st1 = Process.run_bin_out("git", "-C", d_work, "status", "--porcelain", "");
-        let +bare_tree = Process.run_bin_out("git", f"--git-dir=${d_bare}", "ls-tree", "-r", "--name-only", "main");
-        let +wt_add = Process.run_bin_out("git", "-C", d_work, "worktree", "add", d_wt);
-        let +wt_no_src = Process.run_bin_out("test", "-e", f"${d_wt}/src", "", "", "").starts_with("0\n") == false;
-        let +wt_no_bags = Process.run_bin_out("test", "-e", f"${d_wt}/bags", "", "", "").starts_with("0\n") == false;
-        let +wt_readme = Process.run_bin_out("test", "-f", f"${d_wt}/README.md", "", "", "").starts_with("0\n");
-        let _rm1 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let +hidden_push = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +bags_hidden_push = Core.Proc.run_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
+        let +st1 = Core.Proc.run_out("git", "-C", d_work, "status", "--porcelain", "");
+        let +bare_tree = Core.Proc.run_out("git", f"--git-dir=${d_bare}", "ls-tree", "-r", "--name-only", "main");
+        let +wt_add = Core.Proc.run_out("git", "-C", d_work, "worktree", "add", d_wt);
+        let +wt_no_src = Core.Proc.run_out("test", "-e", f"${d_wt}/src", "", "", "").starts_with("0\n") == false;
+        let +wt_no_bags = Core.Proc.run_out("test", "-e", f"${d_wt}/bags", "", "", "").starts_with("0\n") == false;
+        let +wt_readme = Core.Proc.run_out("test", "-f", f"${d_wt}/README.md", "", "", "").starts_with("0\n");
+        let _rm1 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         assert_eq(rset1, 0, "dir remote_set ok")
             .wrap_add(assert(hidden_set, "dir mirror hidden after remote_set"))
             .wrap_add(assert(bags_hidden_set, "bags/ hidden after remote_set"))
@@ -192,24 +192,24 @@ host_test Test.SelfVcs.selftest_ephemeral_dir_mirror() {
 host_test Test.SelfVcs.selftest_ephemeral_file_mirror() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +base = "/tmp/dt_eph_file_test";
-        let _rm0 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         let +f_bare = f"${base}/bare.git";
         let +f_work = f"${base}/work";
-        let _mk = Process.run_bin_out("mkdir", "-p", f_bare, f_work, "", "");
-        let _i1 = Process.run_bin_out("git", "init", "--bare", f_bare, "", "");
-        let _i2 = Process.run_bin_out("git", "init", f_work, "", "", "");
-        let _c1 = Process.run_bin_out("git", "-C", f_work, "config", "user.email", "t@t");
-        let _c2 = Process.run_bin_out("git", "-C", f_work, "config", "user.name", "T");
-        let _w0 = Fs.write_file(f"${f_work}/.gitignore", "dirt.db*\n");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f_bare, f_work, "", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", f_bare, "", "");
+        let _i2 = Core.Proc.run_out("git", "init", f_work, "", "", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f_work, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f_work, "config", "user.name", "T");
+        let _w0 = Core.Fs.write_ok(f"${f_work}/.gitignore", "dirt.db*\n");
         let +db = f"${f_work}/dirt.db";
         let _di = Db.Store.db_init(db);
         let _dt = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'hi', 'fn', 'h1', 0, 'fn hi() -> U64 { 7 }')", "", "", "");
         let +rset = Db.Vcs.db_remote_set(db, "app.dirt", f_bare, "main");
         let +push = Db.Vcs.db_push_mirror(db, "ephemeral file push");
-        let +hidden = Process.run_bin_out("test", "-e", f"${f_work}/app.dirt", "", "", "").starts_with("0\n") == false;
-        let +st = Process.run_bin_out("git", "-C", f_work, "status", "--porcelain", "-uno");
-        let +tree = Process.run_bin_out("git", f"--git-dir=${f_bare}", "ls-tree", "-r", "--name-only", "main");
-        let _rm1 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let +hidden = Core.Proc.run_out("test", "-e", f"${f_work}/app.dirt", "", "", "").starts_with("0\n") == false;
+        let +st = Core.Proc.run_out("git", "-C", f_work, "status", "--porcelain", "-uno");
+        let +tree = Core.Proc.run_out("git", f"--git-dir=${f_bare}", "ls-tree", "-r", "--name-only", "main");
+        let _rm1 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         assert_eq(rset, 0, "file remote_set ok")
             .wrap_add(assert_eq(push, 0, "ephemeral file push ok"))
             .wrap_add(assert(hidden, "file mirror stays hidden on disk"))
@@ -223,23 +223,23 @@ host_test Test.SelfVcs.selftest_dirt_release_tag() {
         let +root = "/tmp/dt_rel_tag_test";
         let +bare = f"${root}/bare.git";
         let +work = f"${root}/work";
-        let _rm = Process.run_bin_out("rm", "-rf", root, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", bare, work, "", "");
-        let _ib = Process.run_bin_out("git", "init", "--bare", bare, "", "");
-        let _iw = Process.run_bin_out("git", "-C", work, "init", "-b", "main");
-        let _cu = Process.run_bin_out("git", "-C", work, "config", "user.name", "dirt-test");
-        let _ce = Process.run_bin_out("git", "-C", work, "config", "user.email", "dirt@test");
-        let _wf = Fs.write_file(f"${work}/VERSION", "0.1.0\n");
-        let _ga = Process.run_bin_out("git", "-C", work, "add", "VERSION", "");
-        let _gc = Process.run_bin_out("git", "-C", work, "commit", "-m", "init");
+        let _rm = Core.Proc.run_out("rm", "-rf", root, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", bare, work, "", "");
+        let _ib = Core.Proc.run_out("git", "init", "--bare", bare, "", "");
+        let _iw = Core.Proc.run_out("git", "-C", work, "init", "-b", "main");
+        let _cu = Core.Proc.run_out("git", "-C", work, "config", "user.name", "dirt-test");
+        let _ce = Core.Proc.run_out("git", "-C", work, "config", "user.email", "dirt@test");
+        let _wf = Core.Fs.write_ok(f"${work}/VERSION", "0.1.0\n");
+        let _ga = Core.Proc.run_out("git", "-C", work, "add", "VERSION", "");
+        let _gc = Core.Proc.run_out("git", "-C", work, "commit", "-m", "init");
         let +db = f"${work}/dirt.db";
         let _di = Db.Store.db_init(db);
         let _rmt = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', 'src/', ?1, 'main')", bare, "", "");
         let +rc_dry = Db.Version.db_release(db, "test", true);
         let +rc_rel = Db.Version.db_release(db, "hotfix", false);
-        let +tags = Process.run_bin_out("git", "-C", bare, "tag", "-l", "");
+        let +tags = Core.Proc.run_out("git", "-C", bare, "tag", "-l", "");
         let +snap = Sqlite.exec(db, "SELECT detail FROM snapshots WHERE action = 'release' ORDER BY id DESC LIMIT 1", "", "", "");
-        let _cl = Process.run_bin_out("rm", "-rf", root, "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
         if rc_dry == 0 && rc_rel == 0 && tags.contains("release/v0.1.0") && snap.contains("release/v0.1.0 -> ") && snap.contains("| hotfix") { 0 } else { 1 }
     } } } }
 }

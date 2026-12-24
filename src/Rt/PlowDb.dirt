@@ -19,17 +19,21 @@
     let +f_open = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open"));
     let +f_busy = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout"));
     let +dbp = __dirt_alloc(8);
-    let _o = __dirt_ccall(f_open, p, dbp, 0, 0, 0, 0);
+    let +orc = __dirt_ccall(f_open, p, dbp, 0, 0, 0, 0).bit_and(4294967295);
     let +sq = __dirt_ld64(dbp, 0);
-    let _b = if sq != 0 && f_busy != 0 { __dirt_ccall(f_busy, sq, 5000, 0, 0, 0, 0) } else { 0 };
-    let +sl = __dirt_alloc(16);
-    let _s0 = __dirt_st64(sl, 0, p);
-    let _s1 = __dirt_st64(sl, 8, sq);
-    let +arr0 = __dirt_gget(653);
-    let +arr = if arr0 == 0 { Rt.Core.rt__array_new() } else { arr0 };
-    let +id = Rt.Core.rt__array_len(arr).wrap_add(1);
-    let _g = __dirt_gset(653, Rt.Coll.rt__array_push(arr, sl));
-    id
+    if orc != 0 || sq == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbOpenFailed"), __dirt_str_ptr("DbPool.open"))
+    } else {
+        let _b = if f_busy != 0 { __dirt_ccall(f_busy, sq, 5000, 0, 0, 0, 0) } else { 0 };
+        let +sl = __dirt_alloc(16);
+        let _s0 = __dirt_st64(sl, 0, p);
+        let _s1 = __dirt_st64(sl, 8, sq);
+        let +arr0 = __dirt_gget(653);
+        let +arr = if arr0 == 0 { Rt.Core.rt__array_new() } else { arr0 };
+        let +id = Rt.Core.rt__array_len(arr).wrap_add(1);
+        let _g = __dirt_gset(653, Rt.Coll.rt__array_push(arr, sl));
+        Rt.Test.rt__res_ok(id)
+    }
 }
 
 @runtime(ext) fn Rt.PlowDb.rt_sq_exec_simple(sq: U64, sql: U64) -> U64 {
@@ -93,7 +97,7 @@
 @runtime(ext) fn Rt.PlowDb.ext__RealDbPool__query_params(pid: U64, sql: U64, params_arr: U64) -> U64 {
     let +sq = Rt.PlowDb.rt_pool_sq(pid);
     if sq == 0 {
-        __dirt_str_ptr("ERROR: DbPoolClosed")
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.query_params"))
     } else {
         let +lib = Rt.Sys.rt_sq_lib();
         let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
@@ -108,107 +112,105 @@
         let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
         let +stmt = __dirt_ld64(st_p, 0);
         if rc != 0 || stmt == 0 {
-            __dirt_str_ptr("ERROR: SqlPrepare")
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: SqlPrepare"), __dirt_str_ptr("DbPool.query_params"))
         } else {
             let +pn = Rt.Core.rt__array_len(params_arr);
             let _b = Rt.PlowDb.rt_sq_bind_arr(pn.wrap_add(1), f_bind, stmt, params_arr, 0, pn);
             let +sb0 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_new(), __dirt_str_ptr("["));
             let +sb1 = Rt.PlowDb.rt_sq_json_rows(65536, f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb0, 0);
             let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
-            Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("]")))
+            Rt.Test.rt__res_ok(Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("]"))))
         }
     }
 }
 
 @runtime(ext) fn Rt.PlowDb.ext__RealDbPool__query(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
-    let +sq = Rt.PlowDb.rt_pool_sq(pid);
-    if sq == 0 || Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
-        Rt.Sys.ext__RealSqlite__exec(Rt.PlowDb.rt_pool_path(pid), sql, p1, p2, p3)
+    let +r = Rt.PlowDb.rt_pool_query_raw(pid, sql, p1, p2, p3);
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 { Rt.Test.rt__res_err1(r, __dirt_str_ptr("DbPool.query")) } else { Rt.Test.rt__res_ok(r) }
+}
+
+@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__migrate(pid: U64, version: U64, ddl: U64) -> U64 {
+    if Rt.PlowDb.rt_pool_sq(pid) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.migrate"))
     } else {
-        let +lib = Rt.Sys.rt_sq_lib();
-        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
-        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
-        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
-        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
-        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
-        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
-        let +st_p = __dirt_alloc(8);
-        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
-        let +stmt = __dirt_ld64(st_p, 0);
-        if rc != 0 || stmt == 0 {
-            __dirt_str_ptr("ERROR: SqlPrepare")
+        let _1 = Rt.PlowDb.rt_pool_query_raw(pid, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY)"), 0, 0, 0);
+        let +ex = Rt.PlowDb.rt_pool_query_raw(pid, __dirt_str_ptr("SELECT version FROM _dirt_migrations WHERE version = ?1"), version, 0, 0);
+        if Rt.Core.rt__str_len(ex) > 0 && Rt.Core.rt__str_starts_with(ex, __dirt_str_ptr("ERROR:")) == 0 {
+            Rt.Test.rt__res_ok(1)
         } else {
-            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
-            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
-            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
-            let +sb = Rt.Coll.rt__strbuf_new();
-            let _sr = Rt.Sys.rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
-            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
-            Rt.Coll.rt__strbuf_finish(sb)
+            let +ok = Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), ddl);
+            if ok == 0 {
+                Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbMigrateFailed"), __dirt_str_ptr("DbPool.migrate"))
+            } else {
+                let _3 = Rt.PlowDb.rt_pool_query_raw(pid, __dirt_str_ptr("INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)"), version, 0, 0);
+                Rt.Test.rt__res_ok(1)
+            }
         }
     }
 }
 
-@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__migrate(pid: U64, version: U64, ddl: U64) -> U64 {
-    let _1 = Rt.PlowDb.ext__RealDbPool__query(pid, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY)"), 0, 0, 0);
-    let +ex = Rt.PlowDb.ext__RealDbPool__query(pid, __dirt_str_ptr("SELECT version FROM _dirt_migrations WHERE version = ?1"), version, 0, 0);
-    if Rt.Core.rt__str_len(ex) > 0 {
-        1
-    } else {
-        let _2 = Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), ddl);
-        let _3 = Rt.PlowDb.ext__RealDbPool__query(pid, __dirt_str_ptr("INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)"), version, 0, 0);
-        1
-    }
+@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_begin(pid: U64) -> U64 {
+    if Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("BEGIN")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxBeginFailed"), __dirt_str_ptr("DbPool.tx_begin")) }
 }
 
-@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_begin(pid: U64) -> U64 { Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("BEGIN")) }
+@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_commit(pid: U64) -> U64 {
+    if Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("COMMIT")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxCommitFailed"), __dirt_str_ptr("DbPool.tx_commit")) }
+}
 
-@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_commit(pid: U64) -> U64 { Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("COMMIT")) }
-
-@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_rollback(pid: U64) -> U64 { Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("ROLLBACK")) }
+@runtime(ext) fn Rt.PlowDb.ext__RealDbPool__tx_rollback(pid: U64) -> U64 {
+    if Rt.PlowDb.rt_sq_exec_simple(Rt.PlowDb.rt_pool_sq(pid), __dirt_str_ptr("ROLLBACK")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxRollbackFailed"), __dirt_str_ptr("DbPool.tx_rollback")) }
+}
 
 @runtime(ext) fn Rt.PlowDb.ext__RealDbPool__active(pid: U64) -> U64 { 0 }
 
 @runtime(ext) fn Rt.PlowDb.ext__RealDbPool__close(pid: U64) -> U64 {
     let +sl = Rt.PlowDb.rt_pool_slot(pid);
-    if sl == 0 { 1 } else {
+    if sl == 0 { Rt.Test.rt__res_ok(1) } else {
         let +sq = __dirt_ld64(sl, 8);
         let _c = if sq != 0 {
             let +f_cl = __dirt_dlsym(Rt.Sys.rt_sq_lib(), __dirt_str_ptr("sqlite3_close"));
             __dirt_ccall(f_cl, sq, 0, 0, 0, 0, 0)
         } else { 0 };
         let _z = __dirt_st64(sl, 8, 0);
-        1
+        Rt.Test.rt__res_ok(1)
     }
 }
 
-@runtime(ext) fn Rt.PlowDb.ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 { __dirt_str_ptr("ERROR: PgConnectFailed") }
+@runtime(ext) fn Rt.PlowDb.ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
+}
 
 @runtime(ext) fn Rt.PlowDb.ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
     let +row = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("SELECT id, handler, payload FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1"), queue, 0, 0);
-    if Rt.Core.rt__str_len(row) == 0 {
-        Rt.Coll.rt_empty_str()
+    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR:")) == 1 {
+        Rt.Test.rt__res_err1(row, __dirt_str_ptr("Queue.claim_lease"))
+    } else if Rt.Core.rt__str_len(row) == 0 {
+        Rt.Test.rt__res_ok(Rt.Coll.rt_empty_str())
     } else {
         let +ps = Rt.Coll.rt__str_split(row, __dirt_str_ptr("\t"));
         let +jid = Rt.Coll.rt__array_get_str(ps, 0);
         let +until = Rt.Sys.ext__RealClock__now().wrap_add(lease_secs);
         let _u = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = CAST(?1 AS INTEGER)"), jid, __dirt_u64_to_str(until), 0);
-        row
+        Rt.Test.rt__res_ok(row)
     }
 }
 
 @runtime(ext) fn Rt.PlowDb.ext__RealQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 {
     let +now = __dirt_u64_to_str(Rt.Sys.ext__RealClock__now());
     let +r = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'pending', lease_until = 0 WHERE queue = ?1 AND status = 'running' AND lease_until > 0 AND lease_until <= CAST(?2 AS INTEGER); SELECT changes();"), queue, now, 0);
-    let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
-    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 {
+        Rt.Test.rt__res_err1(r, __dirt_str_ptr("Queue.reclaim_expired"))
+    } else {
+        let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
+        Rt.Test.rt__res_ok(if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 })
+    }
 }
 
 @runtime(ext) fn Rt.PlowDb.ext__MemQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
     Rt.Async.ext__MemQueue__claim(db_url, queue)
 }
 
-@runtime(ext) fn Rt.PlowDb.ext__MemQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 { 0 }
+@runtime(ext) fn Rt.PlowDb.ext__MemQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 { Rt.Test.rt__res_ok(0) }
 
 @runtime(ext) fn Rt.PlowDb.rt_cron_parse_num(s: U64) -> U64 {
     let +op = Rt.Text.rt__str_parse_u64(s);
@@ -280,5 +282,36 @@
 
 @runtime(ext) fn Rt.PlowDb.ext__MemQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
     Rt.PlowDb.ext__RealQueue__cron_matches(expr, epoch_s)
+}
+
+@runtime(ext) fn Rt.PlowDb.rt_pool_query_raw(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +sq = Rt.PlowDb.rt_pool_sq(pid);
+    if sq == 0 {
+        __dirt_str_ptr("ERROR: DbPoolClosed")
+    } else if Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
+        Rt.Sys.ext__RealSqlite__exec(Rt.PlowDb.rt_pool_path(pid), sql, p1, p2, p3)
+    } else {
+        let +lib = Rt.Sys.rt_sq_lib();
+        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+        let +st_p = __dirt_alloc(8);
+        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(st_p, 0);
+        if rc != 0 || stmt == 0 {
+            __dirt_str_ptr("ERROR: SqlPrepare")
+        } else {
+            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
+            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
+            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
+            let +sb = Rt.Coll.rt__strbuf_new();
+            let _sr = Rt.Sys.rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
+            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+            Rt.Coll.rt__strbuf_finish(sb)
+        }
+    }
 }
 

@@ -1,0 +1,166 @@
+host_test Test.SelfAx2.selftest_ax1_silent_exit_and_args() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } { provide { RealProcess } {
+        let +db = "/tmp/dt_ax1_silent_exit.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "Demo.a", "fn Demo.a() -> U64 { 1 }", "add a");
+        let +r2 = Db.Store.db_tee_src_core(db, "dev", "Demo.b", "fn Demo.b() -> U64 { Demo.a() }", "add b");
+        let +rc_cat_miss = Db.QueryCli.db_cat_many(4, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("Demo.nope"), 4, 0);
+        let +rc_cat_multi = Db.QueryCli.db_cat_many(5, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("Demo.a").push("Demo.b"), 4, 0);
+        let +rc_cat_flag = Db.QueryCli.db_cat_many(4, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("--bogus"), 4, 0);
+        let +rc_why_miss = Db.Query.db_cat_why(db, "dev", "Demo.nope");
+        let +rc_cal_miss = Db.Query.db_callers(db, "dev", "Demo.nope");
+        let +rc_cal_ok = Db.Query.db_callers(db, "dev", "Demo.b");
+        let +rc_dep_miss = Db.Query.db_deps(db, "dev", "Demo.nope");
+        let +rc_dep_ok = Db.Query.db_deps(db, "dev", "Demo.a");
+        let +rc_log_n = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("-n").push("2"));
+        let +rc_log_lim = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("--limit=2"));
+        let +rc_log_bad = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("--bogus"));
+        let +g_no_sep = Core.Ast.grep_ctx_loop(10, "Demo.x", Core.Str.empty_strs().push("hit1").push("mid").push("hit2"), 0, "hit", 0, 0, 0, 0, StrBuf::new());
+        let +g_with_sep = Core.Ast.grep_ctx_loop(10, "Demo.x", Core.Str.empty_strs().push("hit1").push("a").push("b").push("c").push("hit2"), 0, "hit", 1, 0, 0, 0, StrBuf::new());
+        let +rc_grep_rx = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Demo\\.a"));
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert(r1.starts_with("error:") == false, "tee a"))
+            .wrap_add(assert(r2.starts_with("error:") == false, "tee b"))
+            .wrap_add(assert_eq(rc_cat_miss, 3, "cat missing returns 3"))
+            .wrap_add(assert_eq(rc_cat_multi, 0, "cat multi returns 0"))
+            .wrap_add(assert_eq(rc_cat_flag, 1, "cat unknown flag returns 1"))
+            .wrap_add(assert_eq(rc_why_miss, 3, "cat --why missing returns 3"))
+            .wrap_add(assert_eq(rc_cal_miss, 3, "callers missing returns 3"))
+            .wrap_add(assert_eq(rc_cal_ok, 0, "callers existing 0-caller returns 0"))
+            .wrap_add(assert_eq(rc_dep_miss, 3, "deps missing returns 3"))
+            .wrap_add(assert_eq(rc_dep_ok, 0, "deps existing 0-dep returns 0"))
+            .wrap_add(assert_eq(rc_log_n, 0, "log -n 2 returns 0"))
+            .wrap_add(assert_eq(rc_log_lim, 0, "log --limit=2 returns 0"))
+            .wrap_add(assert_eq(rc_log_bad, 1, "log unknown flag returns 1"))
+            .wrap_add(assert(g_no_sep.contains("--") == false, "grep 0-ctx has no --"))
+            .wrap_add(assert(g_with_sep.contains("--"), "grep 1-ctx keeps --"))
+            .wrap_add(assert_eq(rc_grep_rx, 1, "grep regex literal miss returns 1"))
+    } } } }
+}
+
+host_test Test.SelfAx2.selftest_ax2_query_and_multi_ergonomics() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } { provide { RealProcess } {
+        let +db = "/tmp/dt_ax2_query_multi.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "Alpha.one", "fn Alpha.one() -> U64 needs { Io } { let _p = Io.println(\"hi\"); 1 }", "a1");
+        let +r2 = Db.Store.db_tee_src_core(db, "dev", "Alpha.two", "fn Alpha.two() -> U64 { Alpha.one() }", "a2");
+        let +r3 = Db.Store.db_tee_src_core(db, "dev", "Test.t1", "fn Test.t1() -> U64 needs { Io } { 0 }", "t1");
+        let +rc_find_cnt = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--needs").push("Io").push("--no-tests").push("--count"));
+        let +rc_find_grp = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--group-by-ns"));
+        let +rc_find_lim = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--exclude-ns").push("Test").push("--limit").push("1"));
+        let +rc_find_bad = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--bogus"));
+        let +rc_grep_rx = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Alpha\\.one|Alpha\\.two").push("-E").push("--no-tests").push("--limit").push("2"));
+        let +rc_grep_lit = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Io").push("--no-tests").push("--limit").push("1"));
+        let +only_arr = Db.QueryCli.collect_only_flags(8, Core.Str.empty_strs().push("dirt").push("test").push(db).push("dev").push("--only").push("T.a,T.b").push("--only").push("T.c"), 4, Core.Str.empty_strs());
+        let +rc_only_empty = Db.QueryCli.db_test_only_list(2, db, "dev", Core.Str.empty_strs().push(""), 0);
+        let +rc_rm = Db.QueryCli.db_rm_many(8, db, "dev", Core.Str.empty_strs().push("dirt").push("rm").push(db).push("dev").push("Alpha.two").push("Test.t1").push("--msg").push("cleanup"), 4);
+        let +rem_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'dev'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert(r1.starts_with("error:") == false, "r1"))
+            .wrap_add(assert(r2.starts_with("error:") == false, "r2"))
+            .wrap_add(assert(r3.starts_with("error:") == false, "r3"))
+            .wrap_add(assert_eq(rc_find_cnt, 0, "find --needs --no-tests --count"))
+            .wrap_add(assert_eq(rc_find_grp, 0, "find --group-by-ns"))
+            .wrap_add(assert_eq(rc_find_lim, 0, "find --exclude-ns --limit"))
+            .wrap_add(assert_eq(rc_find_bad, 1, "find unknown flag"))
+            .wrap_add(assert_eq(rc_grep_rx, 0, "grep -E regex"))
+            .wrap_add(assert_eq(rc_grep_lit, 0, "grep literal --no-tests --limit"))
+            .wrap_add(assert_eq(only_arr.len(), 3, "collect_only_flags splits commas and repeats"))
+            .wrap_add(assert_eq(rc_only_empty, 0, "db_test_only_list empty"))
+            .wrap_add(assert_eq(rc_rm, 0, "multi-def rm"))
+            .wrap_add(assert(rem_cnt == "1", f"1 def left after rm: ${rem_cnt}"))
+    } } } }
+}
+
+host_test Test.SelfAx2.selftest_ax3_clear_failure_diagnostics() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +r1 = Emit.Build.check_dirt_source("fn main() -> U64 { Foo.missing() }");
+        let +r2 = Emit.Build.check_dirt_source("fn main() -> U64 { assert_foo(1, 2) }");
+        assert(r1.err.contains("UnknownFn"), "r1 UnknownFn")
+            .wrap_add(assert(r1.err.contains("dirt find --ns"), f"r1 has find hint: ${r1.err}"))
+            .wrap_add(assert(r1.err.contains("assert_eq") == false, f"r1 does not have assert_eq hint: ${r1.err}"))
+            .wrap_add(assert(r2.err.contains("assert_eq"), f"r2 keeps assert_eq hint: ${r2.err}"))
+    } } }
+}
+
+host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
+        let +over_src = many.concat("fn main() -> U64 { Big.f0() }\n");
+        let +rc_cf = Emit.Build.compile_file(over_src, "/tmp/dt_budget_cf.bin");
+        let +rc_dt = Emit.Build.build_direct_target(over_src, "/tmp/dt_budget_dt.bin", "x86_64");
+        let +db = "/tmp/dt_json_check_parity.db";
+        let +overf = "/tmp/dt_json_over.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, overf, "", "");
+        let _i = Db.Store.db_init(db);
+        let _p1 = Db.Store.db_tee_src_core(db, "dev", "ok", "fn ok(x: U64) -> U64 { x }\n", "seed");
+        let +av_json = Array::new().push("dirt").push("check").push("--json");
+        let +rc_ok = Cli.Cmd.run_unified_check(av_json, db, "dev");
+        let _wo = Core.Fs.write_ok(overf, over_src);
+        let _p2 = Db.Store.db_tee_batch(db, "dev", overf, "over");
+        let +rc_b = Cli.Cmd.run_unified_check(av_json, db, "dev");
+        let _m = Sqlite.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
+        let +av_strict = Array::new().push("dirt").push("check").push("--strict").push("--json");
+        let +rc_st = Cli.Cmd.run_unified_check(av_strict, db, "dev");
+        let _cl = Core.Proc.run_out("rm", "-f", db, overf, "/tmp/dt_budget_cf.bin", "/tmp/dt_budget_dt.bin");
+        assert_eq(rc_cf, 7, "compile_file rejects budget violation with exit 7")
+            .wrap_add(assert_eq(rc_dt, 7, "build_direct_target rejects budget violation with exit 7"))
+            .wrap_add(assert_eq(rc_ok, 0, "run_unified_check --json passes clean branch"))
+            .wrap_add(assert_eq(rc_b, 7, "run_unified_check --json enforces budgets"))
+            .wrap_add(assert_eq(rc_st, 7, "run_unified_check --strict --json enforces toolchain check"))
+    } } } }
+}
+
+host_test Test.SelfAx2.selftest_ax4_language_and_gate_traps() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } { provide { RealSqlite } {
+        let +prog = "effect A { @infallible fn a() -> U64; }\nlayer LA for A { fn a() -> U64 { 20 } }\neffect B { @infallible fn b() -> U64; }\nlayer LB for B { fn b() -> U64 { 22 } }\nlaw ab_42(x: U8) -> { provide { LA, LB } { A.a().wrap_add(B.b()) } == 42 }\nfn main() -> U64 { provide { LA, LB } { let +s = \"hi\\nworld\"; let +f = f\"v=${s.replace(\"\\n\", \"|\")}\"; if f == \"v=hi|world\" { A.a().wrap_add(B.b()) } else { 1 } } }\n";
+        let +cr = Emit.Build.check_dirt_source(prog);
+        let +ts = Lex.lex_source("provide { LA, LB } { 42 }");
+        let (_m, sy0) = Emit.Build.lower_dirt_ir_opts(prog, false, false);
+        let +sr_smt = Smt.Expr.primary_ctrl(64, ts, 0, sy0, Core.Str.empty_str_map(), 0, "", "", "provide");
+        let +bin = "/tmp/dt_ax4_lang_traps.bin";
+        let +brc = if cr.err == "" { Emit.Build.compile_direct_bin(prog, bin) } else { 1 };
+        let +run = if brc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "BUILD_FAIL" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let +db = "/tmp/dt_ax4_budget.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _ri = Db.Store.db_init(db);
+        let +rc_bw = Db.QueryCli.warn_ns_budget_loop(3, db, "main", Core.Str.empty_strs().push("Demo.x"), 0, Core.Util.empty_u64_map());
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert(cr.err == "", f"multi-provide and f-string with quotes check cleanly: ${cr.err}")
+            .wrap_add(assert(sr_smt.err == "" && sr_smt.expr == "42", f"smt multi-provide returns 42: ${sr_smt.err}|${sr_smt.expr}"))
+            .wrap_add(assert_eq(brc, 0, "compile_direct_bin succeeds"))
+            .wrap_add(assert(run.starts_with("42\n"), f"multi-provide + f-string quote returns 42: ${run}"))
+            .wrap_add(assert_eq(rc_bw, 0, "warn_ns_budget_loop returns 0"))
+    } } } }
+}
+
+host_test Test.SelfAx2.selftest_ax5_lifecycle_and_selfdoc_drift() {
+    provide { RealFs, RealSqlite, RealIo, RealProcess } {
+        let +db = "/tmp/dt_ax5_prune.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let _b1 = Sqlite.exec(db, "INSERT INTO branches(name) VALUES ('_batch_old_1')", "", "", "");
+        let _b2 = Sqlite.exec(db, "INSERT INTO branches(name) VALUES ('stale_empty')", "", "", "");
+        let _b3 = Db.Store.db_tee_src_core(db, "active_work", "Demo.keep", "fn Demo.keep() -> U64 { 1 }", "keep");
+        let +rc_prune = Db.QueryCli.db_branch_prune(db);
+        let +rem = Sqlite.exec(db, "SELECT name FROM branches ORDER BY name", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let +skill = Cli.Tools.dirt_skill_text();
+        let +rc_qs = Cli.Tools.print_quickstart();
+        let +rc_np = Db.Merge.merge_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("dev").push("--no-push"), db, "dev");
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert_eq(rc_prune, 0, "branch prune ok"))
+            .wrap_add(assert(rem.contains("_batch_old_1") == false, f"_batch_old_1 pruned: ${rem}"))
+            .wrap_add(assert(rem.contains("stale_empty") == false, f"stale_empty pruned: ${rem}"))
+            .wrap_add(assert(rem.contains("active_work"), f"active_work preserved: ${rem}"))
+            .wrap_add(assert(skill.contains("Z3") == false, "skill has no stale Z3"))
+            .wrap_add(assert_eq(rc_qs, 0, "quickstart ok"))
+            .wrap_add(assert_eq(rc_np, 1, "merge --no-push rejected"))
+    }
+}
+

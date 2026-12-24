@@ -241,20 +241,7 @@ fn Smt.Expr.primary_ctrl(
             }
         }
     } else if txt == "provide" {
-        let +lname = ts.texts.get_str(pos.wrap_add(2));
-        let +is_ext = syms.layer_extern.get_u64(lname);
-        if is_ext == 1 {
-            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "ExternLayerInPure" }
-        } else {
-            let +ename = syms.layer_eff.get_str(lname);
-            let +nvt = vtypes.insert("$layer:".concat(ename), lname);
-            let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, pos.wrap_add(5), syms, nvt, counter, "", "", "");
-            if br.err != "" {
-                br
-            } else {
-                ExprRes { pos: br.pos.wrap_add(1), stmts: "", expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
-            }
-        }
+        Smt.Expr.provide_layers_smt(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, counter)
     } else {
         ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
     }
@@ -361,6 +348,32 @@ fn Smt.Expr.primary(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtyp
         Smt.Expr.primary_ident(fuel, ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, txt)
     } else {
         ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
+    }
+}
+
+fn Smt.Expr.provide_layers_smt(fuel: U64, +ts: TokStream, lpos: U64, +syms: SymTables, +vtypes: Map<String, String>, counter: U64) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: lpos, stmts: "", expr: "", ty: "", counter: counter, err: "FuelExhausted" }
+    } else {
+        let +lname = ts.texts.get_str(lpos);
+        let +is_ext = syms.layer_extern.get_u64(lname);
+        if is_ext == 1 {
+            ExprRes { pos: lpos, stmts: "", expr: "", ty: "", counter: counter, err: "ExternLayerInPure" }
+        } else {
+            let +ename = syms.layer_eff.get_str(lname);
+            let +nvt = vtypes.insert("$layer:".concat(ename), lname);
+            let +nxt = lpos.wrap_add(1);
+            if ts.kinds.get_u64(nxt) == 10 {
+                Smt.Expr.provide_layers_smt(fuel.sat_sub(1), ts, nxt.wrap_add(1), syms, nvt, counter)
+            } else {
+                let +br = Smt.emit_smt_expr(fuel.sat_sub(1), 0, ts, nxt.wrap_add(2), syms, nvt, counter, "", "", "");
+                if br.err != "" {
+                    br
+                } else {
+                    ExprRes { pos: br.pos.wrap_add(1), stmts: "", expr: br.expr, ty: br.ty, counter: br.counter, err: "" }
+                }
+            }
+        }
     }
 }
 

@@ -22,8 +22,8 @@ fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 nee
             Db.Inspect.db_context_contracts(av.get_str(2), av.get_str(3), av.get_str(4), Cli.Main.cli_has_flag(av, "--contracts-only"))
         }
     } else if cmd == "--version" || cmd == "-V" {
-        let +fv = Fs.read_file("VERSION").trim();
-        let +v = if fv != "" { fv } else if Process.run_bin_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
+        let +fv = Core.Fs.read_or("VERSION", "").trim();
+        let +v = if fv != "" { fv } else if Core.Proc.run_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
         let _p = Io.println(f"dirt ${v} (self-hosted)");
         0
     } else if cmd == "version" {
@@ -41,7 +41,7 @@ fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 nee
             let +v = Db.Pkg.db_version_derive(dbp);
             let _sy = if Cli.Main.cli_has_flag(av, "--sync") {
                 let _w1 = Sqlite.exec(dbp, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", v, "", "");
-                Fs.write_file(Core.Util.resolve_rel_to_db(dbp, "VERSION"), v.concat("\n"))
+                Core.Fs.write_ok(Core.Util.resolve_rel_to_db(dbp, "VERSION"), v.concat("\n"))
             } else { true };
             let _p = Io.println(v);
             0
@@ -50,7 +50,7 @@ fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 nee
             Db.Pkg.db_version_log(dbp)
         } else {
             let +dbp = if argc >= 3 && Cli.Main.cli_looks_like_db(av.get_str(2)) { av.get_str(2) } else { "dirt.db" };
-            let +v = if Process.run_bin_out("test", "-f", dbp, "", "", "").starts_with("0\n") { Db.Pkg.db_version_get(dbp) } else { let +fv = Fs.read_file("VERSION").trim(); if fv != "" { fv } else { "0.2.0" } };
+            let +v = if Core.Proc.run_out("test", "-f", dbp, "", "", "").starts_with("0\n") { Db.Pkg.db_version_get(dbp) } else { let +fv = Core.Fs.read_or("VERSION", "").trim(); if fv != "" { fv } else { "0.2.0" } };
             let _p = Io.println(v);
             0
         }
@@ -103,8 +103,10 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
                 Db.Vcs.db_branch_create(db, av.get_str(4))
             } else if sub == "rm" && argc >= 5 {
                 Db.Vcs.db_branch_rm(db, av.get_str(4))
+            } else if sub == "prune" {
+                Db.QueryCli.db_branch_prune(db)
             } else {
-                let _p = Io.println("usage: dirt branch list <db> | dirt branch create <db> <branch> | dirt branch rm <db> <branch>");
+                let _p = Io.println("usage: dirt branch list <db> | dirt branch create <db> <branch> | dirt branch rm <db> <branch> | dirt branch prune <db>");
                 1
             }
         }
@@ -260,7 +262,7 @@ fn Cli.Cmd.dispatch_query(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         if argc < 4 { let _p = Io.println("usage: dirt ls [db] [branch] [Ns.prefix]"); 1 } else { Core.Util.print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "")) }
     } else if cmd == "cat" {
         if argc < 5 {
-            let _p = Io.println("usage: dirt cat <db> <branch> <def> [--why|--lines [start..end]]");
+            let _p = Io.println("usage: dirt cat [db] [branch] <def...> [--why|--lines [start..end]]");
             1
         } else if argc >= 6 && av.get_str(5) == "--why" {
             Db.Query.db_cat_why(av.get_str(2), av.get_str(3), av.get_str(4))
@@ -268,7 +270,7 @@ fn Cli.Cmd.dispatch_query(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
             let +rng = if argc >= 7 { av.get_str(6) } else { "" };
             Db.Query.db_cat_lines(av.get_str(2), av.get_str(3), av.get_str(4), rng)
         } else {
-            if av.get_str(4).len() > 1 && av.get_str(4).slice(av.get_str(4).len().sat_sub(1), av.get_str(4).len()) == "*" { Db.Query.db_cat_prefix(av.get_str(2), av.get_str(3), av.get_str(4).slice(0, av.get_str(4).len().sat_sub(1))) } else { Core.Util.print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", av.get_str(3), av.get_str(4), "")) }
+            Db.QueryCli.db_cat_many(av.len().wrap_add(1), av.get_str(2), av.get_str(3), av, 4, 0)
         }
     } else if cmd == "deps" {
         if argc < 5 { let _p = Io.println("usage: dirt deps <db> <branch> <def>"); 1 } else { Db.Query.db_deps(av.get_str(2), av.get_str(3), av.get_str(4)) }
@@ -285,12 +287,10 @@ fn Cli.Cmd.dispatch_query(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         }
     } else if cmd == "find" {
         if argc < 4 {
-            let _p = Io.println("usage: dirt find <db> <branch> [--kind K|--needs E|--dup|--complex|--unproved]");
+            let _p = Io.println("usage: dirt find [db] [branch] [--kind K] [--needs E] [--ns Ns] [--exclude-ns Ns] [--no-tests] [--count|--group-by-ns] [--limit N]");
             1
         } else {
-            let +fl = if argc >= 5 { av.get_str(4) } else { "" };
-            let +vl = if argc >= 6 { av.get_str(5) } else { "" };
-            Db.Query.db_find(av.get_str(2), av.get_str(3), fl, vl)
+            Db.QueryCli.db_find_cli(av)
         }
     } else if cmd == "eval" {
         Db.Inspect.db_eval_cli(av)
@@ -333,7 +333,7 @@ fn Cli.Cmd.dispatch_vcs_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
     } else if cmd == "mv" {
         if argc < 6 { let _p = Io.println("usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.>"); 1 } else if av.get_str(4).slice(av.get_str(4).len().sat_sub(1), av.get_str(4).len()) == "." && av.get_str(5).slice(av.get_str(5).len().sat_sub(1), av.get_str(5).len()) == "." { Db.Vcs.db_mv_prefix(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5)) } else { Db.Vcs.db_mv(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5)) }
     } else if cmd == "rm" {
-        if argc < 5 { let _p = Io.println("usage: dirt rm <db> <branch> <def>"); 1 } else { Db.Vcs.db_rm(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        if argc < 5 { let _p = Io.println("usage: dirt rm [db] [branch] <def...> [--msg <why>]"); 1 } else { Db.QueryCli.db_rm_many(av.len().wrap_add(1), av.get_str(2), av.get_str(3), av, 4) }
     } else if cmd == "history" || cmd == "blame" {
         if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { Db.Mirror.db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "ci-worker" {
@@ -440,11 +440,11 @@ fn Cli.Cmd.dispatch_ops(+av: Array<String>, +cmd: String, argc: U64) -> U64 need
 fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
     if cmd == "check" {
         if argc < 4 {
-            let _p = Io.println("usage: dirt check [db] [branch] [--budgets] [--json] [--strict]");
+            let _p = Io.println("usage: dirt check [db] [branch] [--budgets] [--json] [--strict] [--no-cache]");
             1
         } else if Cli.Main.cli_has_flag(av, "--budgets") && Cli.Main.cli_looks_like_db(av.get_str(2)) == false {
             let +src0 = Db.Mirror.read_dirt_dir(av.get_str(2));
-            let +src = if src0 != "" { src0 } else { Fs.read_file(av.get_str(2)) };
+            let +src = if src0 != "" { src0 } else { Core.Fs.read_or(av.get_str(2), "") };
             if src == "" { let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})"); 1 } else { Db.Policy.src_check_budgets(src, Cli.Main.cli_has_flag(av, "--json")) }
         } else if Cli.Main.cli_has_flag(av, "--budgets") {
             Db.Policy.db_check_budgets(av.get_str(2), av.get_str(3), Cli.Main.cli_has_flag(av, "--json"))
@@ -465,7 +465,7 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
                 Core.Runner.run_falsifier_src(src, seed)
             }
         } else {
-            let +src = Fs.read_file(av.get_str(2));
+            let +src = Core.Fs.read_or(av.get_str(2), "");
             let +seed = if argc >= 5 && av.get_str(3) == "--replay" { av.get_str(4) } else { "42" };
             if src == "" {
                 let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})");
@@ -484,25 +484,25 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         Core.Runner.run_test_src(Core.Util.read_stdin_all())
     } else if cmd == "test" {
         if argc < 3 {
-            let _p = Io.println("usage: dirt test <file.dirt> [--replay <seed>] | dirt test <db> <branch> [--replay <seed>]");
+            let _p = Io.println("usage: dirt test <file.dirt> [--replay <seed>] | dirt test <db> <branch> [--only T1,T2] [--replay <seed>]");
             1
         } else if argc >= 4 && av.get_str(3) == "--replay" {
-            let +src = Fs.read_file(av.get_str(2));
+            let +src = Core.Fs.read_or(av.get_str(2), "");
             let +seed = if argc >= 5 { av.get_str(4) } else { "42" };
             if src == "" { let _e = Io.println("error: FileNotFound"); 1 } else { Core.Runner.run_falsifier_src(src, seed) }
         } else if argc >= 4 {
-            let +only = Cli.Main.cli_flag_value(av, "--only");
+            let +only_list = Db.QueryCli.collect_only_flags(av.len().wrap_add(1), av, 4, Core.Str.empty_strs());
             if argc >= 6 && av.get_str(4) == "--replay" {
                 let +src = Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3));
                 if src.starts_with("ERROR") { let _e = Io.println("error: DbReadFailed"); 3 } else { Core.Runner.run_falsifier_src(src, av.get_str(5)) }
-            } else if only != "" {
-                Db.Query.db_test_only(av.get_str(2), av.get_str(3), only)
+            } else if only_list.len() > 0 {
+                Db.QueryCli.db_test_only_list(only_list.len().wrap_add(1), av.get_str(2), av.get_str(3), only_list, 0)
             } else {
                 Db.Query.db_test_cached(av.get_str(2), av.get_str(3))
             }
         } else {
             let +src0 = Db.Mirror.read_dirt_dir(av.get_str(2));
-            let +src = if src0 != "" { src0 } else { Fs.read_file(av.get_str(2)) };
+            let +src = if src0 != "" { src0 } else { Core.Fs.read_or(av.get_str(2), "") };
             if src == "" {
                 let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})");
                 1
@@ -520,7 +520,7 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         if argc < 5 { let _p = Io.println("usage: dirt mutate <db> <branch> <fn_name>"); 1 } else { Db.Query.db_mutate(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "merge" {
         if argc < 4 {
-            let _p = Io.println("usage: dirt merge [db] [branch|pN] [--no-push] [--keep] [--ours|--theirs]");
+            let _p = Io.println("usage: dirt merge [db] [branch|pN] [--keep] [--ours|--theirs]");
             1
         } else {
             Db.Merge.merge_cli(av, av.get_str(2), av.get_str(3))
@@ -692,14 +692,10 @@ fn Cli.Cmd.dispatch_vcs_c(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         }
     } else if cmd == "log" {
         if argc < 3 {
-            let _p = Io.println("usage: dirt log [db] [branch] [--contracts]");
+            let _p = Io.println("usage: dirt log [db] [branch] [-n N|--limit N] [--contracts]");
             1
-        } else if Cli.Main.cli_has_flag(av, "--contracts") {
-            Db.Mirror.db_log_contracts(av.get_str(2))
-        } else if argc >= 4 {
-            Core.Util.print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT 20", av.get_str(3), "", ""))
         } else {
-            Core.Util.print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT 20", "", "", ""))
+            Db.QueryCli.db_log_cli(av)
         }
     } else {
         999
@@ -707,28 +703,28 @@ fn Cli.Cmd.dispatch_vcs_c(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
 }
 
 fn Cli.Cmd.run_unified_check(+av: Array<String>, +db: String, +br: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _nc = if Cli.Main.cli_has_flag(av, "--no-cache") {
+        Sqlite.exec(db, "DELETE FROM verdicts WHERE branch = ?1 OR law_name = '$branch_check_m'", br, "", "")
+    } else {
+        "OK"
+    };
     let +st = Cli.Main.cli_has_flag(av, "--strict");
     let +as_json = Cli.Main.cli_has_flag(av, "--json");
-    if as_json {
-        Db.Query.db_check_opts(db, br, true)
-    } else {
-        let +tcr = Db.Ops.db_toolchain_check(db, st);
-        let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(db, st) } else { tcr };
-        let +crc = if mgr != 0 { mgr } else { Db.Query.db_check_opts(db, br, false) };
-        let _bcr = if crc == 0 {
-            let +br_src = Db.Store.db_load_branch_src(db, br);
-            if br_src.starts_with("ERROR") {
-                "OK"
-            } else {
-                Db.Ops.branch_check_record(db, br, Db.Ops.branch_check_verdict_hash(db, br_src))
-            }
-        } else {
+    let +tcr = Db.Ops.db_toolchain_check(db, st);
+    let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(db, st) } else { tcr };
+    let +crc = if mgr != 0 { mgr } else { Db.Query.db_check_opts(db, br, as_json) };
+    let _bcr = if crc == 0 {
+        let +br_src = Db.Store.db_load_branch_src(db, br);
+        if br_src.starts_with("ERROR") {
             "OK"
-        };
-        let +brc = if crc == 0 { Db.Policy.db_check_budgets(db, br, false) } else { crc };
-        let +has_ht = brc == 0 && Cli.Main.cli_has_flag(av, "--no-tests") == false && Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", br, "", "") != "0";
-        if has_ht { Db.Query.db_test_cached(db, br) } else { brc }
-    }
+        } else {
+            Db.Ops.branch_check_record(db, br, Db.Ops.branch_check_verdict_hash(db, br_src))
+        }
+    } else {
+        "OK"
+    };
+    let +brc = if crc == 0 { Db.Policy.db_check_budgets(db, br, as_json) } else { crc };
+    let +has_ht = as_json == false && brc == 0 && Cli.Main.cli_has_flag(av, "--no-tests") == false && Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", br, "", "") != "0";
+    if has_ht { Db.Query.db_test_cached(db, br) } else { brc }
 }
-
 

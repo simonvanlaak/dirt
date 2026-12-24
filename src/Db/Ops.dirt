@@ -23,22 +23,23 @@ fn Db.Ops.probe_clang_version() -> String needs { Process } {
 }
 
 fn Db.Ops.probe_target_triple() -> String needs { Process } {
-    let +m = Core.Text.first_out_line(Process.run_bin_out("uname", "-m", "", "", "", "")).trim();
+    let +m = Core.Text.first_out_line(Core.Proc.run_out("uname", "-m", "", "", "", "")).trim();
     if m == "aarch64" || m == "arm64" { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
 }
 
-fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String) -> String {
-    Core.Hash.content_hash(f"host-fp-v1\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}")
+fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String) -> String {
+    Core.Hash.content_hash(f"host-fp-v3\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}")
 }
 
 fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
-    let +lsq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
-    let +lpq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
-    Db.Ops.host_fp_of(triple, clang_v, lsq, lpq)
+    let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+    let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
+    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
+    Db.Ops.host_fp_of(triple, clang_v, lsq, lpq, ch)
 }
 
-fn Db.Ops.z3_verdict_key(+smt: String, +z3_v: String, +rlimit: String) -> String {
-    Core.Hash.content_hash(f"dirt-v3|z3=${z3_v}|rlimit=${rlimit}\n${smt}")
+fn Db.Ops.z3_verdict_key(+smt: String, +z3_v: String, +rlimit: String, +compiler_hash: String) -> String {
+    Core.Hash.content_hash(f"dirt-v4|z3=${z3_v}|rlimit=${rlimit}|compiler=${compiler_hash}\n${smt}")
 }
 
 fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
@@ -338,7 +339,7 @@ fn Db.Ops.db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Io 
 }
 
 fn Db.Ops.probe_bin_hash(+bin_name: String) -> String needs { Process } {
-    let +out = Core.Text.first_out_line(Process.run_bin_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
+    let +out = Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
     if out == "" { "none" } else { out.slice(0, 16) }
 }
 
@@ -417,27 +418,29 @@ fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> U64 needs { Pr
     }
 }
 
-fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +native_digest: String) -> String {
+fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String, +native_digest: String) -> String {
     if native_digest == "" {
-        Db.Ops.host_fp_of(triple, clang_v, lib_sqlite, lib_pq)
+        Db.Ops.host_fp_of(triple, clang_v, lib_sqlite, lib_pq, compiler_hash)
     } else {
-        Core.Hash.content_hash(f"host-fp-v2\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${native_digest}")
+        Core.Hash.content_hash(f"host-fp-v4\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}\n${native_digest}")
     }
 }
 
 fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> String needs { Process, Sqlite } {
     let _nt = Db.Pkg.native_libs_ensure_table(db);
-    let +lsq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0", "", "", ""));
-    let +lpq = Core.Text.first_out_line(Process.run_bin_out("readlink", "-f", "/usr/lib/x86_64-linux-gnu/libpq.so.5", "", "", ""));
+    let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+    let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
+    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
     let +raw = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '') FROM (SELECT soname, lib_hash FROM native_libs ORDER BY soname)", "", "", "");
     let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
-    Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, nd)
+    Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, ch, nd)
 }
 
 fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
     let +z3v = Db.Ops.probe_z3_version();
+    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
     let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-    Core.Hash.content_hash(f"dirt-check-v1|prover=${z3v}|fp=${hfp}\n${src}")
+    Core.Hash.content_hash(f"dirt-check-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${src}")
 }
 
 fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> Bool needs { Sqlite } {
@@ -464,5 +467,23 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
             r
         }
     }
+}
+
+fn Db.Ops.probe_file_hash(+path: String) -> String needs { Process } {
+    if path == "" {
+        "absent"
+    } else {
+        let +r = Core.Proc.run_out("sha256sum", path, "", "", "", "");
+        if r.starts_with("0\n") && r.len() >= 66 {
+            Core.Hash.content_hash(r.slice(2, 66))
+        } else {
+            "absent"
+        }
+    }
+}
+
+fn Db.Ops.probe_lib_hash(+so_path: String) -> String needs { Process } {
+    let +rp = Core.Text.first_out_line(Core.Proc.run_out("readlink", "-f", so_path, "", "", ""));
+    Db.Ops.probe_file_hash(rp)
 }
 

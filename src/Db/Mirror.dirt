@@ -17,22 +17,22 @@ fn Db.Mirror.git_mirror_batch(+f1: String, +f2: String, +f3: String, +msg: Strin
         1
     } else {
         let +dir = if f1.starts_with("/") { Core.Str.path_dir(f1) } else { "." };
-        let +a1 = Process.run_bin_out("git", "-C", dir, "add", "-A", f1);
+        let +a1 = Core.Proc.run_out("git", "-C", dir, "add", "-A", f1);
         if a1.starts_with("0\n") == false {
             2
         } else {
-            let +a2 = if f2 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f2) } else { "0\n" };
-            let +a3 = if f3 != "" { Process.run_bin_out("git", "-C", dir, "add", "--", f3) } else { "0\n" };
+            let +a2 = if f2 != "" { Core.Proc.run_out("git", "-C", dir, "add", "--", f2) } else { "0\n" };
+            let +a3 = if f3 != "" { Core.Proc.run_out("git", "-C", dir, "add", "--", f3) } else { "0\n" };
             if a2.starts_with("0\n") == false || a3.starts_with("0\n") == false {
                 2
             } else {
-                let +dq = Process.run_bin_out("git", "-C", dir, "diff", "--cached", "--quiet");
+                let +dq = Core.Proc.run_out("git", "-C", dir, "diff", "--cached", "--quiet");
                 let +m = if msg != "" { msg } else { "dirt: merge main" };
-                let +cr = if dq.starts_with("1\n") { Process.run_bin_out("git", "-C", dir, "commit", "-m", m) } else if dq.starts_with("0\n") { "0\n" } else { "1\n" };
+                let +cr = if dq.starts_with("1\n") { Core.Proc.run_out("git", "-C", dir, "commit", "-m", m) } else if dq.starts_with("0\n") { "0\n" } else { "1\n" };
                 if cr.starts_with("0\n") == false {
                     3
                 } else {
-                    let +pr = Process.run_bin_out("git", "-C", dir, "push", remote, f"HEAD:${branch}");
+                    let +pr = Core.Proc.run_out("git", "-C", dir, "push", remote, f"HEAD:${branch}");
                     if pr.starts_with("0\n") { 0 } else { 4 }
                 }
             }
@@ -133,10 +133,10 @@ fn Db.Mirror.db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 n
 }
 
 fn Db.Mirror.mirror_write_guarded(+db: String, +exp_path: String, +content: String) -> Bool needs { Fs, Process, Sqlite } {
-    let _uw = Process.run_bin_out("chmod", "u+w", exp_path, "", "", "");
-    let +ok = Fs.write_file(exp_path, content);
+    let _uw = Core.Proc.run_out("chmod", "u+w", exp_path, "", "", "");
+    let +ok = Core.Fs.write_ok(exp_path, content);
     if ok {
-        let _ro = Process.run_bin_out("chmod", "444", exp_path, "", "", "");
+        let _ro = Core.Proc.run_out("chmod", "444", exp_path, "", "", "");
         let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
         let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', ?1)", Core.Hash.content_hash(content), "", "");
         true
@@ -195,7 +195,7 @@ fn Db.Mirror.read_dirt_dir_loop(rem: U64, +dir: String, +files: Array<String>, i
         if rel == "" {
             Db.Mirror.read_dirt_dir_loop(rem.sat_sub(1), dir, files, idx.wrap_add(1), acc)
         } else {
-            let +c = Fs.read_file(dir.concat(rel));
+            let +c = Core.Fs.read_or(dir.concat(rel), "");
             Db.Mirror.read_dirt_dir_loop(rem.sat_sub(1), dir, files, idx.wrap_add(1), acc.push(c).push("\n"))
         }
     }
@@ -203,7 +203,7 @@ fn Db.Mirror.read_dirt_dir_loop(rem: U64, +dir: String, +files: Array<String>, i
 
 fn Db.Mirror.read_dirt_dir(+dir0: String) -> String needs { Fs } {
     let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
-    let +mf = Fs.read_file(d.concat("_manifest.txt"));
+    let +mf = Core.Fs.read_or(d.concat("_manifest.txt"), "");
     if mf == "" {
         ""
     } else {
@@ -252,7 +252,7 @@ else
   esac
 fi
 printf '%s\n%s' "$TOP" "$REL""#;
-        let +out = Process.run_bin_out("sh", "-c", script, "_", parent, base);
+        let +out = Core.Proc.run_out("sh", "-c", script, "_", parent, base);
         if out.starts_with("0\n") { out.slice(2, out.len()).trim() } else { "" }
     }
 }
@@ -308,7 +308,7 @@ if [ -n "$P3" ] && [ -d "$REPO/bags" ]; then
   rmdir "$REPO/bags" 2>/dev/null || true
 fi
 exit 0"#;
-        let +out = Process.run_bin_out("sh", "-c", script, "_", args, "");
+        let +out = Core.Proc.run_out("sh", "-c", script, "_", args, "");
         out.starts_with("0\n")
     }
 }
@@ -320,10 +320,10 @@ fn Db.Mirror.git_mirror_ephemeral(+repo_dir: String, +stage_dir: String, +mirror
         let _hd = Db.Mirror.git_hide_mirror_path(repo_dir, mirror_rel, is_dir);
         let +m = if msg != "" { msg } else { "dirt: merge main" };
         let +is_s = if is_dir { "1" } else { "0" };
-        let +w1 = Fs.write_file(f"${stage_dir}/msg.txt", m.concat("\n"));
-        let +w2 = Fs.write_file(f"${stage_dir}/meta.txt", f"${repo_dir}\n${mirror_rel}\n${is_s}\n${remote}\n${branch}\n");
+        let +w1 = Core.Fs.write_ok(f"${stage_dir}/msg.txt", m.concat("\n"));
+        let +w2 = Core.Fs.write_ok(f"${stage_dir}/meta.txt", f"${repo_dir}\n${mirror_rel}\n${is_s}\n${remote}\n${branch}\n");
         if w1 == false || w2 == false {
-            let _rm = Process.run_bin_out("rm", "-rf", stage_dir, "", "", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", stage_dir, "", "", "");
             2
         } else {
             let +script = r#"set -u
@@ -421,7 +421,7 @@ run_locked() {
     fi
   fi
 
-  git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" >/dev/null 2>&1 || return 4
+  PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>&1)" || { printf '%s\n' "$PUSH_ERR"; return 4; }
   return 0
 }
 
@@ -436,15 +436,15 @@ else
   run_locked
   exit $?
 fi"#;
-            let +out = Process.run_bin_out("sh", "-c", script, "_", stage_dir, "");
+            let +out = Core.Proc.run_out("sh", "-c", script, "_", stage_dir, "");
             if out.starts_with("0\n") {
                 0
-            } else if out.starts_with("2\n") {
-                2
-            } else if out.starts_with("3\n") {
-                3
             } else {
-                4
+                let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+                let +detail = if nl.wrap_add(1) < out.len() { out.slice(nl.wrap_add(1), out.len()).trim() } else { "" };
+                let +snip = if detail.len() > 300 { detail.slice(0, 300) } else { detail };
+                let _we = if snip != "" { Core.Fs.write_ok(f"${stage_dir}.err", snip) } else { true };
+                if out.starts_with("2\n") { 2 } else if out.starts_with("3\n") { 3 } else { 4 }
             }
         }
     }
@@ -479,7 +479,7 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 
                 Db.Mirror.reset_conflicts_loop(cs.len().wrap_add(1), db, branch, cs, 0)
             } else { 0 };
             let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
-            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
+            let +tx = "TX:DROP TABLE IF EXISTS temp.rb_keep; DROP TABLE IF EXISTS temp.rb_del; CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main'); DROP TABLE IF EXISTS temp.rb_keep; DROP TABLE IF EXISTS temp.rb_del;";
             let +r = Sqlite.exec(db, tx, branch, "", "");
             if r.starts_with("ERROR") {
                 let _e = Io.println("error: DbWriteFailed");

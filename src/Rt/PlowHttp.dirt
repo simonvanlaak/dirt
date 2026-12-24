@@ -97,28 +97,28 @@
 
 @runtime(ext) fn Rt.PlowHttp.ext__RealHttp__respond_stream_begin(ch: U64, status: U64, hdrs: U64) -> U64 {
     let +o = Rt.Net.rt_http_get(ch);
-    if o == 0 { 0 } else {
+    if o == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpInvalidConn"), __dirt_str_ptr("Http.respond_stream_begin")) } else {
         let +sb = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_new(), __dirt_str_ptr("HTTP/1.1 ")), __dirt_u64_to_str(status)), __dirt_str_ptr(" OK\r\n"));
         let +sb1 = if hdrs != 0 && Rt.Core.rt__str_len(hdrs) > 0 { Rt.Coll.rt__strbuf_push(sb, hdrs) } else { sb };
         let +sb2 = Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"));
-        Rt.PlowHttp.rt_http_write_conn(o, Rt.Coll.rt__strbuf_finish(sb2))
+        Rt.Test.rt__res_ok(Rt.PlowHttp.rt_http_write_conn(o, Rt.Coll.rt__strbuf_finish(sb2)))
     }
 }
 
 @runtime(ext) fn Rt.PlowHttp.ext__RealHttp__respond_stream_chunk(ch: U64, chunk: U64) -> U64 {
     let +o = Rt.Net.rt_http_get(ch);
-    if o == 0 { 0 } else {
+    if o == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpInvalidConn"), __dirt_str_ptr("Http.respond_stream_chunk")) } else {
         let +cl = Rt.Core.rt__str_len(chunk);
-        if cl == 0 { 1 } else {
+        if cl == 0 { Rt.Test.rt__res_ok(1) } else {
             let +sb = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_new(), Rt.PlowHttp.rt_u64_to_hex(cl)), __dirt_str_ptr("\r\n")), chunk), __dirt_str_ptr("\r\n"));
-            Rt.PlowHttp.rt_http_write_conn(o, Rt.Coll.rt__strbuf_finish(sb))
+            Rt.Test.rt__res_ok(Rt.PlowHttp.rt_http_write_conn(o, Rt.Coll.rt__strbuf_finish(sb)))
         }
     }
 }
 
 @runtime(ext) fn Rt.PlowHttp.ext__RealHttp__respond_stream_end(ch: U64) -> U64 {
     let +o = Rt.Net.rt_http_get(ch);
-    if o == 0 { 0 } else {
+    if o == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpInvalidConn"), __dirt_str_ptr("Http.respond_stream_end")) } else {
         let _w = Rt.PlowHttp.rt_http_write_conn(o, __dirt_str_ptr("0\r\n\r\n"));
         let +fd = __dirt_ld64(o, 0);
         let +ssl = __dirt_ld64(o, 16);
@@ -127,7 +127,7 @@
             __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0)
         } else { 0 };
         let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        1
+        Rt.Test.rt__res_ok(1)
     }
 }
 
@@ -141,7 +141,7 @@
 }
 
 @runtime(ext) fn Rt.PlowHttp.rt_http_req_ex_loop(rem: U64, method: U64, cur_url: U64, headers: U64, body: U64) -> U64 {
-    let +resp = Rt.Net.ext__RealHttp__request(method, cur_url, headers, body);
+    let +resp = Rt.Net.rt_http_request_raw(method, cur_url, headers, body);
     if rem == 0 || Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("ERROR:")) == 1 {
         resp
     } else if Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("301\n")) == 1
@@ -170,22 +170,23 @@
 }
 
 @runtime(ext) fn Rt.PlowHttp.ext__RealHttp__request_ex(method: U64, url: U64, headers: U64, body: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
-    Rt.PlowHttp.rt_http_req_ex_loop(max_redirects, method, url, headers, body)
+    Rt.Net.rt_http_res_str(Rt.PlowHttp.rt_http_req_ex_loop(max_redirects, method, url, headers, body), __dirt_str_ptr("Http.request_ex"))
 }
 
 @runtime(ext) fn Rt.PlowHttp.ext__RealHttp__request_stream_ex(method: U64, url: U64, headers: U64, in_path: U64, out_path: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
-    let +in_body = if in_path != 0 && Rt.Core.rt__str_len(in_path) > 0 { Rt.Sys.ext__RealFs__read_file(in_path) } else { Rt.Coll.rt_empty_str() };
+    let +raw_in = if in_path != 0 && Rt.Core.rt__str_len(in_path) > 0 { Rt.Sys.rt_fs_read_raw(in_path) } else { 0 };
+    let +in_body = if raw_in == 0 { Rt.Coll.rt_empty_str() } else { raw_in };
     let +parsed = Rt.PlowHttp.rt_http_req_ex_loop(max_redirects, method, url, headers, in_body);
     if Rt.Core.rt__str_starts_with(parsed, __dirt_str_ptr("ERROR:")) == 1 {
-        0
+        Rt.Test.rt__res_err1(parsed, __dirt_str_ptr("Http.request_stream_ex"))
     } else {
         let +pl = Rt.Core.rt__str_len(parsed);
         let +nl = Rt.Net.rt_find_sub(pl.wrap_add(1), parsed, __dirt_str_ptr("\n"), 0);
         let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_slice(parsed, 0, nl));
         let +sep = Rt.Net.rt_find_sub(pl.wrap_add(1), parsed, __dirt_str_ptr("\n\n"), 0);
         let +body = if sep.wrap_add(2) <= pl { Rt.Core.rt__str_slice(parsed, sep.wrap_add(2), pl) } else { Rt.Coll.rt_empty_str() };
-        let _w = if out_path != 0 && Rt.Core.rt__str_len(out_path) > 0 { Rt.Sys.ext__RealFs__write_file(out_path, body) } else { 0 };
-        if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+        let _w = if out_path != 0 && Rt.Core.rt__str_len(out_path) > 0 { Rt.Sys.rt_fs_write_raw(out_path, body) } else { 0 };
+        if __dirt_ld64(op, 0) == 1 { Rt.Test.rt__res_ok(__dirt_ld64(op, 8)) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: BadHttpStatus"), __dirt_str_ptr("Http.request_stream_ex")) }
     }
 }
 

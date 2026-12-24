@@ -31,25 +31,30 @@ fn Emit.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, P
         let _e = Io.println("error: ".concat(im.err));
         5
     } else {
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        if sr.err != "" {
-            let _e = Io.println("error: ".concat(sr.err));
-            5
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
         } else {
-            let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "");
-            if vrc != 0 {
-                vrc
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
             } else {
-                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                if err != "" {
-                    let _e = Io.println(f"error: CompileError (${err})");
-                    4
-                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                    let _ok = Io.println("compiled_by_dirtc: ok");
-                    0
+                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "");
+                if vrc != 0 {
+                    vrc
                 } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
+                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                    if err != "" {
+                        let _e = Io.println(f"error: CompileError (${err})");
+                        4
+                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    }
                 }
             }
         }
@@ -120,17 +125,17 @@ fn Emit.Build.emit_wasm32_hex(ret_val: U64) -> String {
 fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
     let +nbytes = hex.len().wrap_div(2);
     let +pref = if make_exec { "__DIRT_HEX_X__:" } else { "__DIRT_HEX__:" };
-    if Fs.write_file(out_path, pref.concat(hex)) && Fs.file_size(out_path) == nbytes {
+    if Core.Fs.write_ok(out_path, pref.concat(hex)) && Core.Fs.size_or(out_path, 0) == nbytes {
         true
     } else {
         let +sf = out_path.concat(".wr.sh");
         let +oct = Core.Text.hex_to_octal_loop(nbytes.wrap_add(1), hex, 0, StrBuf::new());
-        if Fs.write_file(sf, f"printf '${oct}' > '${out_path}'\n") == false {
+        if Core.Fs.write_ok(sf, f"printf '${oct}' > '${out_path}'\n") == false {
             false
         } else {
-            let +rc = Process.run_bin_out("sh", sf, "", "", "", "");
-            let _rm = Fs.remove_file(sf);
-            let _ch = if make_exec && rc.starts_with("0\n") { Process.run_bin_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
+            let +rc = Core.Proc.run_out("sh", sf, "", "", "", "");
+            let _rm = Core.Fs.rm_quiet(sf);
+            let _ch = if make_exec && rc.starts_with("0\n") { Core.Proc.run_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
             rc.starts_with("0\n")
         }
     }
@@ -412,33 +417,38 @@ fn Emit.Build.build_direct_target(+src: String, +out_path: String, +target: Stri
         let _e = Io.println(f"error: ${im.err}");
         5
     } else {
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        if sr.err != "" {
-            let _e = Io.println(f"error: ${sr.err}");
-            5
-        } else if provide { RealSqlite } { Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "") } != 0 {
-            5
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
         } else {
-            let +is_wasm = target == "wasm" || target.starts_with("wasm32");
-            let +is_arm = target == "arm64" || target == "aarch64" || target.starts_with("aarch64");
-            let (hex, err) = if is_wasm {
-                Ir.WasmMod.compile(im, syms)
-            } else if is_arm {
-                Ir.Arm64Mod.compile(im, syms)
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println(f"error: ${sr.err}");
+                5
+            } else if provide { RealSqlite } { Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "") } != 0 {
+                5
             } else {
-                Ir.Amd64Mod.compile(im, syms)
-            };
-            if err != "" {
-                let _e = Io.println(f"error: ${err}");
-                4
-            } else if Emit.Build.write_hex_bin(hex, out_path, is_wasm == false) {
-                let +tag = if is_wasm { "wasm32" } else if is_arm { "aarch64" } else { "x86_64" };
-                let +lbl = if is_wasm { "compiled_direct_wasm" } else { "compiled_direct_elf" };
-                let _p = Io.println(f"${lbl}: ${out_path} (${tag}, zero clang)");
-                0
-            } else {
-                let _e = Io.println("error: IoFailed");
-                3
+                let +is_wasm = target == "wasm" || target.starts_with("wasm32");
+                let +is_arm = target == "arm64" || target == "aarch64" || target.starts_with("aarch64");
+                let (hex, err) = if is_wasm {
+                    Ir.WasmMod.compile(im, syms)
+                } else if is_arm {
+                    Ir.Arm64Mod.compile(im, syms)
+                } else {
+                    Ir.Amd64Mod.compile(im, syms)
+                };
+                if err != "" {
+                    let _e = Io.println(f"error: ${err}");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, is_wasm == false) {
+                    let +tag = if is_wasm { "wasm32" } else if is_arm { "aarch64" } else { "x86_64" };
+                    let +lbl = if is_wasm { "compiled_direct_wasm" } else { "compiled_direct_elf" };
+                    let _p = Io.println(f"${lbl}: ${out_path} (${tag}, zero clang)");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
             }
         }
     }

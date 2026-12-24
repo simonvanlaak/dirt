@@ -6,9 +6,9 @@ host_test Test.SelfDb.selftest_rebase_sql_compiles() {
 host_test Test.SelfDb.selftest_db_error_points_at_def() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_diag.dirt.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _w = Fs.write_file("/tmp/dt_diag.dirt", "fn ok_one(x: U64) -> U64 { x.wrap_add(1) }\nfn broken(x: U64) -> U64 {\n    let +y = x.wrap_add(1);\n    true\n}\n");
+        let _w = Core.Fs.write_ok("/tmp/dt_diag.dirt", "fn ok_one(x: U64) -> U64 { x.wrap_add(1) }\nfn broken(x: U64) -> U64 {\n    let +y = x.wrap_add(1);\n    true\n}\n");
         let _t = Db.Store.db_tee_batch(db, "feat", "/tmp/dt_diag.dirt", "");
         let +cr = Emit.Build.compile_dirt_source(Db.Store.db_load_branch_src(db, "feat"));
         let +e = Db.Query.db_explain_err(db, "feat", cr.err);
@@ -29,16 +29,16 @@ host_test Test.SelfDb.selftest_safe_edit_helpers() {
 host_test Test.SelfDb.selftest_git_mirror_batch() {
     provide { RealFs } { provide { RealProcess } {
         let +base = "/tmp/dt_gmb_test";
-        let _rm = Process.run_bin_out("rm", "-rf", base, "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", f"${base}/work", f"${base}/bare.git", "", "");
-        let _i1 = Process.run_bin_out("git", "init", "--bare", f"${base}/bare.git", "", "");
-        let _i2 = Process.run_bin_out("git", "init", f"${base}/work", "", "", "");
-        let _c1 = Process.run_bin_out("git", "-C", f"${base}/work", "config", "user.email", "t@t");
-        let _c2 = Process.run_bin_out("git", "-C", f"${base}/work", "config", "user.name", "T");
-        let _w1 = Fs.write_file(f"${base}/work/a.dirt", "fn a() -> U64 { 1 }\n");
-        let _w2 = Fs.write_file(f"${base}/work/a.dirt.why", "a: init\n");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${base}/work", f"${base}/bare.git", "", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", f"${base}/bare.git", "", "");
+        let _i2 = Core.Proc.run_out("git", "init", f"${base}/work", "", "", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f"${base}/work", "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f"${base}/work", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/work/a.dirt", "fn a() -> U64 { 1 }\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/work/a.dirt.why", "a: init\n");
         let +rc = Db.Mirror.git_mirror_batch(f"${base}/work/a.dirt", f"${base}/work/a.dirt.why", "", "single commit", f"${base}/bare.git", "main");
-        let +cnt = Process.run_bin_out("git", f"--git-dir=${base}/bare.git", "rev-list", "--count", "main", "");
+        let +cnt = Core.Proc.run_out("git", f"--git-dir=${base}/bare.git", "rev-list", "--count", "main", "");
         assert_eq(rc, 0, "git_mirror_batch rc").wrap_add(assert_eq(cnt.trim(), "0\n1", "single commit count"))
     } }
 }
@@ -48,19 +48,19 @@ host_test Test.SelfDb.selftest_namespace_budgets() {
         let +db = "/tmp/dt_budget_test.db";
         let +srcf = "/tmp/dt_budget_test.dirt";
         let +srcf2 = "/tmp/dt_budget_test2.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, srcf, srcf2, "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, srcf, srcf2, "");
         let _i = Db.Store.db_init(db);
         let +rc_list = Db.Policy.db_budget_cli(db, "list", "", "", "");
         let +rc_set = Db.Policy.db_budget_cli(db, "set", "*", "max_defs", "9999");
         let +rc_rm = Db.Policy.db_budget_cli(db, "rm", "*", "", "");
-        let _w1 = Fs.write_file(srcf, "fn Auth.a(x: U64) -> U64 { x }\nfn Auth.b(x: U64) -> U64 { Auth.a(x) }\n");
+        let _w1 = Core.Fs.write_ok(srcf, "fn Auth.a(x: U64) -> U64 { x }\nfn Auth.b(x: U64) -> U64 { Auth.a(x) }\n");
         let _t1 = Db.Store.db_tee_batch(db, "ok_br", srcf, "clean");
         let +rc_ok = Db.Policy.db_check_budgets(db, "ok_br", true);
         let +v_ok = Sqlite.exec(db, "SELECT status FROM verdicts WHERE branch = 'ok_br' AND law_name = '$budgets'", "", "", "");
         let _t2 = Db.Store.db_tee_src_core(db, "bad_br", "A.B.C.D.E.F.G.H.I.deep", "fn A.deep(x: U64) -> U64 { x }", "too deep");
         let +rc_bad = Db.Policy.db_check_budgets(db, "bad_br", true);
         let +v_bad = Sqlite.exec(db, "SELECT status FROM verdicts WHERE branch = 'bad_br' AND law_name = '$budgets'", "", "", "");
-        let _cl = Process.run_bin_out("rm", "-f", db, srcf, srcf2, "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, srcf, srcf2, "");
         assert(rc_list == 0, "budget list ok")
             .wrap_add(assert(rc_set == 7, "budget set rejected as immutable"))
             .wrap_add(assert(rc_rm == 7, "budget rm rejected as immutable"))
@@ -75,9 +75,9 @@ host_test Test.SelfDb.selftest_fast_eval_slice() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_fast_eval.db";
         let +sf = "/tmp/dt_fast_eval.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _w = Fs.write_file(sf, "fn helper(x: U64) -> U64 { x.wrap_add(1) }\nfn target(x: U64) -> U64 { helper(x).wrap_mul(2) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(99) }\n");
+        let _w = Core.Fs.write_ok(sf, "fn helper(x: U64) -> U64 { x.wrap_add(1) }\nfn target(x: U64) -> U64 { helper(x).wrap_mul(2) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(99) }\n");
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
         let +sl = Core.Runner.eval_slice_src(db, "dev", "target(20)");
         let +rc = Db.Query.db_eval(db, "dev", "target(20)");
@@ -91,7 +91,7 @@ host_test Test.SelfDb.selftest_fast_eval_slice() {
 host_test Test.SelfDb.selftest_review_tools() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_rev_tools.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
         let +r_diff = Db.Mirror.db_diff_src(db, "dev", "main");
@@ -124,19 +124,31 @@ host_test Test.SelfDb.selftest_early_cutoff_interface_hash() {
 host_test Test.SelfDb.selftest_toolchain_contract() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_tc_test.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let +k1 = Db.Ops.z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000");
-        let +k2 = Db.Ops.z3_verdict_key("(check-sat)", "Z3 4.13.0", "500000");
-        let +fp1 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3.so.0.8.6", "libpq.so.5.16");
-        let +fp2 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3.so.0.9.0", "libpq.so.5.16");
+        let +k1 = Db.Ops.z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000", "comp-a");
+        let +k2 = Db.Ops.z3_verdict_key("(check-sat)", "Z3 4.13.0", "500000", "comp-a");
+        let +k3 = Db.Ops.z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000", "comp-b");
+        let +fp1 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-a", "libpq-a", "comp-a");
+        let +fp2 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-b", "libpq-a", "comp-a");
+        let +fp3 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-a", "libpq-a", "comp-b");
+        let +self_h = Db.Ops.probe_file_hash("/proc/self/exe");
+        let +miss_h = Db.Ops.probe_file_hash("/tmp/dt_nonexistent_file_999999");
+        let +sq_h = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+        let +no_lib = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libdirt_does_not_exist.so.0");
         let +rc_pin = Db.Ops.db_toolchain_pin(db);
         let +rc_ok = Db.Ops.db_toolchain_check(db, true);
         let _m = Sqlite.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
         let +rc_strict = Db.Ops.db_toolchain_check(db, true);
         let +rc_warn = Db.Ops.db_toolchain_check(db, false);
-        assert(k1 != k2, "z3 upgrade invalidates verdict key")
-            .wrap_add(assert(fp1 != fp2, "libsqlite3 upgrade invalidates host_fp"))
+        assert(k1 != k2, "prover upgrade invalidates verdict key")
+            .wrap_add(assert(k1 != k3, "compiler hash change invalidates verdict key"))
+            .wrap_add(assert(fp1 != fp2, "libsqlite3 hash change invalidates host_fp"))
+            .wrap_add(assert(fp1 != fp3, "compiler hash change invalidates host_fp"))
+            .wrap_add(assert_eq(self_h.len(), 64, "probe_file_hash returns 64-char blake3 hex for /proc/self/exe"))
+            .wrap_add(assert_eq(miss_h, "absent", "probe_file_hash falls back cleanly for missing file"))
+            .wrap_add(assert_eq(sq_h.len(), 64, "probe_lib_hash content-hashes libsqlite3"))
+            .wrap_add(assert_eq(no_lib, "absent", "probe_lib_hash falls back cleanly for missing lib"))
             .wrap_add(assert_eq(rc_pin, 0, "toolchain pin"))
             .wrap_add(assert_eq(rc_ok, 0, "strict check passes when matching"))
             .wrap_add(assert_eq(rc_strict, 7, "strict check fails on mismatch"))
@@ -169,13 +181,13 @@ host_test Test.SelfDb.selftest_readonly_mirror_guard() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_ro_mirror.db";
         let +mp = "/tmp/dt_ro_mirror.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, mp, "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, mp, "", "");
         let _i = Db.Store.db_init(db);
         let _r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, 'origin', 'main')", mp, "", "");
         let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
         let +g_ok = Db.Query.db_check_mirror_guard(db, true);
-        let _uw = Process.run_bin_out("chmod", "u+w", mp, "", "", "");
-        let _tamper = Fs.write_file(mp, "fn tampered() -> U64 { 999 }\n");
+        let _uw = Core.Proc.run_out("chmod", "u+w", mp, "", "", "");
+        let _tamper = Core.Fs.write_ok(mp, "fn tampered() -> U64 { 999 }\n");
         let +g_drift = Db.Query.db_check_mirror_guard(db, true);
         let +g_warn = Db.Query.db_check_mirror_guard(db, false);
         assert(w1, "mirror_write_guarded ok")
@@ -215,7 +227,7 @@ fn main() -> String {
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_async_test.bin") == 0;
-        let +out = if ok_c { Process.run_bin_out("/tmp/dt_async_test.bin", "", "", "", "", "") } else { cr.err };
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_async_test.bin", "", "", "", "", "") } else { cr.err };
         assert_eq(cr.err, "", "async compiles")
             .wrap_add(assert(out.contains("hello_async|TIMEOUT|0##worker:job1|0"), f"async real epoll+timeout+mem output: ${out}"))
     } }
@@ -223,28 +235,36 @@ fn main() -> String {
 
 host_test Test.SelfDb.selftest_db_pool_migrations_and_sql_check() {
     provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn main() -> String {
-    provide { RealDbPool } {
-        let +p = DbPool.open("sqlite:/tmp/dt_pool_test.db", 4);
-        let +m1 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)");
-        let +m2 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)");
-        let _q1 = DbPool.query(p, "TX:DELETE FROM users; INSERT INTO users(id, email) VALUES (1, ?1);", "ada@dirt.dev", "", "");
-        let +got = DbPool.query(p, "SELECT email FROM users WHERE id = 1", "", "", "");
-        let +act = DbPool.active(p);
-        let _cl = DbPool.close(p);
-        f"${m1.to_str()}|${m2.to_str()}|${got}|${act.to_str()}"
+        let +src = r#"fn run_pool() -> Result<String, DbErr> needs { DbPool } {
+    let +p = DbPool.open("sqlite:/tmp/dt_pool_test.db", 4)?;
+    let +m1 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)")?;
+    let +m2 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)")?;
+    let _q1 = DbPool.query(p, "TX:DELETE FROM users; INSERT INTO users(id, email) VALUES (1, ?1);", "ada@dirt.dev", "", "")?;
+    let +got = DbPool.query(p, "SELECT email FROM users WHERE id = 1", "", "", "")?;
+    let +bad_tr = match DbPool.query(p, "SELECT nope FROM missing_tbl", "", "", "") {
+        Result::Ok(_v) => false,
+        Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("DbPool.query"),
+    };
+    let +act = DbPool.active(p);
+    let _cl = DbPool.close(p)?;
+    Result::Ok(f"${m1.to_str()}|${m2.to_str()}|${got}|${act.to_str()}|${bad_tr.to_str()}")
+}
+fn main() -> String {
+    match provide { RealDbPool } { run_pool() } {
+        Result::Ok(s) => s,
+        Result::Err(e) => e.trace(),
     }
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_pool_test.bin") == 0;
-        let +out = if ok_c { Process.run_bin_out("/tmp/dt_pool_test.bin", "", "", "", "", "") } else { cr.err };
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_pool_test.bin", "", "", "", "", "") } else { cr.err };
         let +ddl = "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);";
         let +ok_sql = Db.Query.sql_validate_query(ddl, "SELECT id, email FROM users WHERE id = ?1");
         let +bad_tbl = Db.Query.sql_validate_query(ddl, "SELECT id FROM ghost");
         let +bad_col = Db.Query.sql_validate_query(ddl, "SELECT bogus FROM users");
         assert_eq(cr.err, "", "dbpool compiles")
-            .wrap_add(assert(out.contains("1|1|ada@dirt.dev|0"), f"dbpool output: ${out}"))
+            .wrap_add(assert(out.contains("1|1|ada@dirt.dev|0|1"), f"dbpool output: ${out}"))
             .wrap_add(assert_eq(ok_sql, "", "valid sql passes schema check"))
             .wrap_add(assert(bad_tbl.contains("unknown table 'ghost'"), "unknown table caught"))
             .wrap_add(assert(bad_col.contains("unknown column 'bogus'"), "unknown column caught"))
@@ -274,9 +294,9 @@ host_test Test.SelfDb.selftest_dag_visibility() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_vis_test.db";
         let +sf = "/tmp/dt_vis_test.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, sf, "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, sf, "", "");
         let _i = Db.Store.db_init(db);
-        let _w = Fs.write_file(sf, "fn Auth.Internal.secret(x: U64) -> U64 { x }\nfn Auth.Internal.ok(x: U64) -> U64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: U64) -> U64 { Auth.Internal.secret(x) }\n");
+        let _w = Core.Fs.write_ok(sf, "fn Auth.Internal.secret(x: U64) -> U64 { x }\nfn Auth.Internal.ok(x: U64) -> U64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: U64) -> U64 { Auth.Internal.secret(x) }\n");
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "vis test");
         let _s1 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "private", "");
         let +r_priv = Db.Policy.db_check_visibility(db, "dev");
@@ -293,7 +313,7 @@ host_test Test.SelfDb.selftest_dag_visibility() {
 host_test Test.SelfDb.selftest_provenance_blame_and_contract_log() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_prov_test.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _a1 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('actor', 'agent-1')", "", "", "");
         let _m1 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('model', 'gemini-4')", "", "", "");
@@ -319,7 +339,7 @@ host_test Test.SelfDb.selftest_provenance_blame_and_contract_log() {
 host_test Test.SelfDb.selftest_contract_gated_pr_workflow() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_pr_wf.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _m = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'f', 'fn', 'h0', 1, 'fn f(x: U64) -> U64 { x }')", "", "", "");
         let _b1 = Db.Store.db_tee_src_core(db, "refactor_br", "f", "fn f(x: U64) -> U64 { x.wrap_add(0) }", "body refactor");
@@ -346,7 +366,7 @@ host_test Test.SelfDb.selftest_contract_gated_pr_workflow() {
 host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_rb_test.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _co = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
         let _m0 = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.base', 'fn', 'h0', 1, 'fn App.base() -> U64 { 1 }')", "", "", "");
@@ -371,7 +391,7 @@ host_test Test.SelfDb.selftest_hash_sync_and_ci_worker() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +ldb = "/tmp/dt_sync_local.db";
         let +hdb = "/tmp/dt_sync_hub.db";
-        let _rm = Process.run_bin_out("rm", "-f", ldb, hdb, "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", ldb, hdb, "", "");
         let _i1 = Db.Store.db_init(ldb);
         let _i2 = Db.Store.db_init(hdb);
         let _co = Sqlite.exec(hdb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
@@ -407,7 +427,7 @@ host_test Test.SelfDb.selftest_pkg_blake3_namespaces() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +pub_db = "/tmp/dt_pkg_pub.db";
         let +con_db = "/tmp/dt_pkg_con.db";
-        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_v1.bag", "/tmp/dt_v2.bag");
+        let _rm = Core.Proc.run_out("rm", "-f", pub_db, con_db, "/tmp/dt_v1.bag", "/tmp/dt_v2.bag");
         let _i1 = Db.Store.db_init(pub_db);
         let _i2 = Db.Store.db_init(con_db);
         let _t1 = Db.Store.db_tee_src_core(pub_db, "v1", "Math.inc", "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }", "v1");
@@ -430,17 +450,17 @@ host_test Test.SelfDb.selftest_pkg_add_git_and_http() {
         let +pub_db = "/tmp/dt_add_pub.db";
         let +con_db = "/tmp/dt_add_con.db";
         let +repo = "/tmp/dt_add_repo";
-        let _rm = Process.run_bin_out("rm", "-rf", pub_db, con_db, repo, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", pub_db, con_db, repo, "");
         let _i1 = Db.Store.db_init(pub_db);
         let _i2 = Db.Store.db_init(con_db);
         let _t = Db.Store.db_tee_src_core(pub_db, "v1", "Util.id", "fn Util.id(x: U64) -> U64 { x }", "init");
-        let _mk = Process.run_bin_out("mkdir", "-p", repo, "", "", "");
-        let _gi = Process.run_bin_out("git", "init", repo, "", "", "");
-        let _c1 = Process.run_bin_out("git", "-C", repo, "config", "user.email", "t@t");
-        let _c2 = Process.run_bin_out("git", "-C", repo, "config", "user.name", "T");
+        let _mk = Core.Proc.run_out("mkdir", "-p", repo, "", "", "");
+        let _gi = Core.Proc.run_out("git", "init", repo, "", "", "");
+        let _c1 = Core.Proc.run_out("git", "-C", repo, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", repo, "config", "user.name", "T");
         let _pb = Db.Pkg.db_pkg_publish(pub_db, "v1", "@acme/util", "Util.", f"${repo}/util.bag");
-        let _ga = Process.run_bin_out("git", "-C", repo, "add", "util.bag", "");
-        let _gc = Process.run_bin_out("git", "-C", repo, "commit", "-m", "add bag");
+        let _ga = Core.Proc.run_out("git", "-C", repo, "add", "util.bag", "");
+        let _gc = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "add bag");
         let +r1 = Db.Pkg.db_pkg_add(con_db, "dev", repo, "");
         let +r2 = Db.Pkg.db_pkg_add(con_db, "dev", repo, "");
         let +cnt = Sqlite.exec(con_db, "SELECT COUNT(*) FROM packages WHERE pkg_name = '@acme/util'", "", "", "");
@@ -454,11 +474,11 @@ host_test Test.SelfDb.selftest_pkg_upgrade_cap_escalation() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +pub_db = "/tmp/dt_upg_pub.db";
         let +con_db = "/tmp/dt_upg_con.db";
-        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_p1.bag", "/tmp/dt_p2.bag");
+        let _rm = Core.Proc.run_out("rm", "-f", pub_db, con_db, "/tmp/dt_p1.bag", "/tmp/dt_p2.bag");
         let _i1 = Db.Store.db_init(pub_db);
         let _i2 = Db.Store.db_init(con_db);
         let _t1 = Db.Store.db_tee_src_core(pub_db, "v1", "Parse.ok", "fn Parse.ok(x: U64) -> U64 { x }", "pure v1");
-        let _t2 = Db.Store.db_tee_src_core(pub_db, "v2", "Parse.ok", "fn Parse.ok(x: U64) -> U64 needs { Fs } { let _r = Fs.read_file(\"/etc/passwd\"); x }", "escalated v2");
+        let _t2 = Db.Store.db_tee_src_core(pub_db, "v2", "Parse.ok", "fn Parse.ok(x: U64) -> U64 needs { Fs } { let _r = match Fs.read_file(\"/etc/passwd\") { Result::Ok(s) => s, Result::Err(_e) => \"\" }; x }", "escalated v2");
         let _p1 = Db.Pkg.db_pkg_publish(pub_db, "v1", "@acme/parse", "Parse.", "/tmp/dt_p1.bag");
         let _p2 = Db.Pkg.db_pkg_publish(pub_db, "v2", "@acme/parse", "Parse.", "/tmp/dt_p2.bag");
         let +im1 = Db.Pkg.db_pkg_import(con_db, "dev", "/tmp/dt_p1.bag", "");
@@ -498,7 +518,7 @@ host_test Test.SelfDb.selftest_pkg_guide_and_contracts_context() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +pub_db = "/tmp/dt_gpkg_pub.db";
         let +con_db = "/tmp/dt_gpkg_con.db";
-        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_gpkg.bag", "");
+        let _rm = Core.Proc.run_out("rm", "-f", pub_db, con_db, "/tmp/dt_gpkg.bag", "");
         let _i1 = Db.Store.db_init(pub_db);
         let _i2 = Db.Store.db_init(con_db);
         let +src = "fn Math.inc(x: U64) -> U64 { let +secret_impl_detail = 1; x.wrap_add(secret_impl_detail) }\nfn _hidden() -> U64 { 0 }\n";
@@ -519,28 +539,28 @@ host_test Test.SelfDb.selftest_pkg_guide_and_contracts_context() {
 host_test Test.SelfDb.selftest_bag_native_libs() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dirt_test_bag_native.db";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
         let _b = Db.Vcs.db_branch_create(db, "dev");
         let +fp_before = Db.Ops.probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
         let +body = "fn BagMath.add1(x: U64) -> U64 { x.wrap_add(1) }\n";
         let +rh = Core.Hash.content_hash(body);
         let +bad_script = "/tmp/dirt_test_bad_script.bag";
-        let _w1 = Fs.write_file(bad_script, f"DIRT_BAG_V1\nPKG:@evil/script\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nPOSTINSTALL:rm -rf /\n---BODY---\n${body}");
+        let _w1 = Core.Fs.write_ok(bad_script, f"DIRT_BAG_V1\nPKG:@evil/script\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nPOSTINSTALL:rm -rf /\n---BODY---\n${body}");
         let +rc_script = Db.Pkg.db_pkg_add(db, "dev", bad_script, "");
         let +bad_lib = "/tmp/dirt_test_bad_lib.bag";
-        let _w2 = Fs.write_file(bad_lib, f"DIRT_BAG_V1\nPKG:@acme/pg\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libnonexistent_xyz.so.9|pkg_config=nonexistent|apt=libnonexistent-dev|brew=libnonexistent|pacman=libnonexistent\n---BODY---\n${body}");
+        let _w2 = Core.Fs.write_ok(bad_lib, f"DIRT_BAG_V1\nPKG:@acme/pg\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libnonexistent_xyz.so.9|pkg_config=nonexistent|apt=libnonexistent-dev|brew=libnonexistent|pacman=libnonexistent\n---BODY---\n${body}");
         let +rc_miss = Db.Pkg.db_pkg_add(db, "dev", bad_lib, "");
         let +hint = Db.Pkg.native_lib_install_hint("libpq.so.5|pkg_config=libpq|apt=libpq-dev|brew=libpq|pacman=postgresql-libs");
         let +good_bag = "/tmp/dirt_test_good_native.bag";
-        let _w3 = Fs.write_file(good_bag, f"DIRT_BAG_V1\nPKG:@acme/math\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libm.so.6|apt=libc6\n---BODY---\n${body}");
+        let _w3 = Core.Fs.write_ok(good_bag, f"DIRT_BAG_V1\nPKG:@acme/math\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libm.so.6|apt=libc6\n---BODY---\n${body}");
         let +rc_ok = Db.Pkg.db_pkg_add(db, "dev", good_bag, "MathNat");
         let +fp_after = Db.Ops.probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
         let +rec_hash = Sqlite.exec(db, "SELECT lib_hash FROM native_libs WHERE soname = 'libm.so.6'", "", "", "");
         let _upg = Sqlite.exec(db, "UPDATE native_libs SET lib_hash = 'deadbeef00000001' WHERE soname = 'libm.so.6'", "", "", "");
         let +fp_upgraded = Db.Ops.probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
         let +rc_chk = Db.Pkg.db_bag_check_libs(db);
-        let _cl = Process.run_bin_out("rm", "-f", db, bad_script, bad_lib, good_bag);
+        let _cl = Core.Proc.run_out("rm", "-f", db, bad_script, bad_lib, good_bag);
         if rc_script == 7 && rc_miss == 3 && hint.contains("missing native libpq.so.5 -> install via:") && rc_ok == 0 && rec_hash != "" && rec_hash != "missing" && fp_before != fp_after && fp_after != fp_upgraded && rc_chk == 0 {
             0
         } else {
@@ -563,7 +583,7 @@ host_test Test.SelfDb.selftest_astra_review_fixes() {
         let +bad_ref_pred = Emit.Build.compile_dirt_source("type Port = U64 where 1;\nfn main() -> U64 { 0 }\n");
         let +bad_ref_arg = Emit.Build.compile_dirt_source("type Port = U64 where self > 0;\nfn main() -> U64 { match Port::new(true) { Option::Some(p) => p.value(), Option::None => 0 } }\n");
         let +pr_db = "/tmp/dt_pr_stale.db";
-        let _rm = Fs.remove_file(pr_db);
+        let _rm = Core.Fs.rm_quiet(pr_db);
         let _i = Db.Store.db_init(pr_db);
         let _b = Db.Vcs.db_branch_create(pr_db, "feat");
         let _t1 = Db.Store.db_tee_src_core(pr_db, "feat", "f1", "fn f1() -> U64 { 1 }", "init");
@@ -571,9 +591,9 @@ host_test Test.SelfDb.selftest_astra_review_fixes() {
         let +rc_app = Db.Ops.db_pr_cli(pr_db, "approve", "1", "", "");
         let _t2 = Db.Store.db_tee_src_core(pr_db, "feat", "f1", "fn f1() -> U64 { 2 }", "post-approval edit");
         let +rc_stale = Db.Ops.db_pr_cli(pr_db, "merge", "1", "", "");
-        let _c1 = Fs.remove_file(pr_db);
-        let _c2 = Fs.remove_file("/tmp/dt_bad_dir.elf");
-        let _c3 = Fs.remove_file("/tmp/dt_bad_dir.wasm");
+        let _c1 = Core.Fs.rm_quiet(pr_db);
+        let _c2 = Core.Fs.rm_quiet("/tmp/dt_bad_dir.elf");
+        let _c3 = Core.Fs.rm_quiet("/tmp/dt_bad_dir.wasm");
         assert(rc_signed_bad != 0, "signed I64 wrap_add(0) >= 0 must be falsified")
             .wrap_add(assert(rc_signed_ok == 0, "signed I64 wrap_add(0) == x proves"))
             .wrap_add(assert(rc_dir_elf != 0, "direct elf rejects false law"))
@@ -590,9 +610,9 @@ host_test Test.SelfDb.selftest_fast_test_only_slice() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_fast_test_only.db";
         let +sf = "/tmp/dt_fast_test_only.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _w = Fs.write_file(sf, "struct Pair { a: U64, b: U64 }\nfn helper(p: Pair) -> U64 { p.a.wrap_add(p.b) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(77) }\nhost_test t_target() { assert_eq(helper(Pair { a: 19, b: 23 }), 42, \"sum\") }\nhost_test t_other() { assert_eq(unrelated(1), 78, \"other\") }\n");
+        let _w = Core.Fs.write_ok(sf, "struct Pair { a: U64, b: U64 }\nfn helper(p: Pair) -> U64 { p.a.wrap_add(p.b) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(77) }\nhost_test t_target() { assert_eq(helper(Pair { a: 19, b: 23 }), 42, \"sum\") }\nhost_test t_other() { assert_eq(unrelated(1), 78, \"other\") }\n");
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
         let +sl = Core.Runner.test_slice_src(db, "dev", "t_target");
         let +rc = Db.Query.db_test_only(db, "dev", "t_target");
@@ -610,10 +630,10 @@ host_test Test.SelfDb.selftest_fast_precheck_slice() {
         let +db = "/tmp/dt_fast_precheck.db";
         let +sf = "/tmp/dt_fast_precheck.dirt";
         let +sf2 = "/tmp/dt_fast_precheck_ok.dirt";
-        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _w = Fs.write_file(sf, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\nfn bad_fn(x: U64) -> U64 { \"oops\" }\n");
-        let _w2 = Fs.write_file(sf2, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _w = Core.Fs.write_ok(sf, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\nfn bad_fn(x: U64) -> U64 { \"oops\" }\n");
+        let _w2 = Core.Fs.write_ok(sf2, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\n");
         let _t = Db.Store.db_tee_batch_opt(db, "dev", sf, "init", false);
         let +r_ok = Db.Inspect.db_fast_precheck(db, "dev", ",ok_fn,");
         let +r_bad = Db.Inspect.db_fast_precheck(db, "dev", ",bad_fn,");
@@ -630,8 +650,8 @@ host_test Test.SelfDb.selftest_fast_precheck_slice() {
 
 host_test Test.SelfDb.selftest_rust_collections_net_sync() {
     provide { RealFs } { provide { RealProcess } {
-        let _rm = Process.run_bin_out("rm", "-rf", "/tmp/dt_rcns_test", "", "", "");
-        let _mk = Process.run_bin_out("mkdir", "-p", "/tmp/dt_rcns_test", "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", "/tmp/dt_rcns_test", "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", "/tmp/dt_rcns_test", "", "", "");
         let +src = r#"fn insert_many_set(rem: U64, s: Set<U64>) -> U64 {
     if rem == 0 { s.len() } else { insert_many_set(rem.sat_sub(1), s.insert(rem)) }
 }
@@ -643,6 +663,24 @@ fn rc_churn() -> U64 {
     let +b = Bytes::from_str("abcdef");
     let +sl = b.slice(1, 4);
     a.len().wrap_add(m.len()).wrap_add(s.len()).wrap_add(sb.len()).wrap_add(sl.len())
+}
+fn run_net() -> Result<Bool, NetErr> needs { Net } {
+    let +ip = Net.dns_resolve("localhost")?;
+    let +dns_ok = ip == "127.0.0.1" || ip == "::1";
+    let +p0 = 19471;
+    let +l0 = match Net.tcp_listen(p0) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+    let +port = if l0 > 0 { p0 } else { 19472 };
+    let +listener = if l0 > 0 { l0 } else { Net.tcp_listen(19472)? };
+    let +client = Net.tcp_connect("127.0.0.1", port)?;
+    let +server = Net.tcp_accept(listener)?;
+    let +w1 = Net.tcp_write(client, "ping_tcp")?;
+    let +rd1 = Net.tcp_read(server, 64)?;
+    let +w2 = Net.tcp_write(server, "pong_tcp")?;
+    let +rd2 = Net.tcp_read(client, 64)?;
+    let +c1 = Net.tcp_close(client)?;
+    let +c2 = Net.tcp_close(server)?;
+    let +c3 = Net.tcp_close(listener)?;
+    Result::Ok(dns_ok && listener > 0 && client > 0 && server > 0 && w1 == 8 && rd1 == "ping_tcp" && w2 == 8 && rd2 == "pong_tcp" && c1 && c2 && c3)
 }
 fn run_all() -> String needs { Net, Sync } {
     let +s1 = Set::new().insert("alpha").insert("beta").insert("alpha");
@@ -669,22 +707,7 @@ fn run_all() -> String needs { Net, Sync } {
     let +many_n = insert_many_set(100, Set::new());
     let +r1 = MemStats::reuse_count();
     let +reuse_ok = many_n == 100 && r1 >= r0.wrap_add(90);
-    let +ip = Net.dns_resolve("localhost");
-    let +dns_ok = ip == "127.0.0.1" || ip == "::1";
-    let +p0 = 19471;
-    let +l0 = Net.tcp_listen(p0);
-    let +port = if l0 > 0 { p0 } else { 19472 };
-    let +listener = if l0 > 0 { l0 } else { Net.tcp_listen(19472) };
-    let +client = Net.tcp_connect("127.0.0.1", port);
-    let +server = Net.tcp_accept(listener);
-    let +w1 = Net.tcp_write(client, "ping_tcp");
-    let +rd1 = Net.tcp_read(server, 64);
-    let +w2 = Net.tcp_write(server, "pong_tcp");
-    let +rd2 = Net.tcp_read(client, 64);
-    let +c1 = Net.tcp_close(client);
-    let +c2 = Net.tcp_close(server);
-    let +c3 = Net.tcp_close(listener);
-    let +tcp_ok = listener > 0 && client > 0 && server > 0 && w1 == 8 && rd1 == "ping_tcp" && w2 == 8 && rd2 == "pong_tcp" && c1 && c2 && c3;
+    let +net_ok = match run_net() { Result::Ok(ok) => ok, Result::Err(_e) => false };
     let +mx = Sync.mutex_new();
     let +ml = Sync.mutex_lock(mx);
     let +mu = Sync.mutex_unlock(mx);
@@ -694,7 +717,7 @@ fn run_all() -> String needs { Net, Sync } {
     let +prev = Sync.atomic_fetch_add(at, 2);
     let +al1 = Sync.atomic_load(at);
     let +sync_ok = mx > 0 && ml && mu && at > 0 && al0 == 10 && as1 && prev == 40 && al1 == 42;
-    f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${dns_ok.to_str()}|${tcp_ok.to_str()}|${sync_ok.to_str()}"
+    f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${net_ok.to_str()}|${sync_ok.to_str()}"
 }
 fn main() -> String {
     provide { RealNet } { provide { RealSync } { run_all() } }
@@ -702,9 +725,9 @@ fn main() -> String {
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rcns_test/t.bin") == 0;
-        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
         assert_eq(cr.err, "", "rust_collections_net_sync compiles")
-            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
+            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
     } }
 }
 
@@ -734,8 +757,8 @@ host_test Test.SelfDb.selftest_direct_wasm_and_elf_expanded() {
         let +b64 = Core.Text.hex_to_base64("0061736d01000000");
         let +elf_path = "/tmp/dt_direct_fact.elf";
         let +erc = Emit.Build.build_direct_elf(src, elf_path);
-        let +run_r = if erc == 0 { Process.run_bin_out(elf_path, "", "", "", "", "") } else { "" };
-        let _rm = Fs.remove_file(elf_path);
+        let +run_r = if erc == 0 { Core.Proc.run_out(elf_path, "", "", "", "", "") } else { "" };
+        let _rm = Core.Fs.rm_quiet(elf_path);
         assert(w_ok, f"direct multi-fn WASM32 valid: len=${whex.len().to_str()}")
             .wrap_add(assert_eq(b64, "AGFzbQEAAAA=", "pure-Dirt hex_to_base64 matches WASM header"))
             .wrap_add(assert_eq(erc, 0, "direct multi-fn ELF builds without clang"))

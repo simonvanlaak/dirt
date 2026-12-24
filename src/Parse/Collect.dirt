@@ -543,6 +543,10 @@ fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, p
     let +reg_k = syms.struct_fields.get_str("$pending_reg_key");
     if reg_g != "" && syms.struct_fields.contains(f"$reg_fn:${reg_g}:${reg_k}") {
         Parse.Collect.reg_dup_err(ts, pos, syms, reg_g, reg_k, fname)
+    } else if reg_g == "CliVerb" && Parse.Collect.needs_has_eff(nr.expr, "Io") {
+        Parse.Collect.cli_verb_err(ts, pos, syms, "CliVerbIoForbidden", f"@register(CliVerb, ${reg_k}) fn '${fname}' cannot declare 'needs { Io }'", "remove Io from needs and return (U64, String) via Cli.Out")
+    } else if reg_g == "CliVerb" && tr.bty != "Tuple<U64,String>" {
+        Parse.Collect.cli_verb_err(ts, pos, syms, "CliVerbReturnType", f"@register(CliVerb, ${reg_k}) fn '${fname}' must return (U64, String), got '${tr.bty}'", "change return type to (U64, String)")
     } else {
         let +prt = syms.struct_fields.get_str("$pending_rt");
         let +prt_pos = syms.struct_fields.get_str("$pending_rt_pos");
@@ -712,6 +716,37 @@ fn Parse.Collect.reg_dup_err(+ts: TokStream, pos: U64, +syms: SymTables, +reg_g:
         smt_ctors: syms.smt_ctors,
         main_ret: syms.main_ret,
         err: Cli.Main.fmt_diag("DuplicateRegistryKey", ts, pos, f"duplicate @register(${reg_g}, ${reg_k}) on fn '${fname}' (already registered to '${prev_fn}')", "use a unique key or remove the duplicate registration"),
+    }
+}
+
+fn Parse.Collect.needs_has_eff(+csv: String, +eff: String) -> Bool {
+    let +suf = ",".concat(eff);
+    let +slen = suf.len();
+    csv == eff
+        || csv.starts_with(eff.concat(","))
+        || (csv.len() >= slen && csv.slice(csv.len().sat_sub(slen), csv.len()) == suf)
+        || csv.contains(suf.concat(","))
+}
+
+fn Parse.Collect.cli_verb_err(+ts: TokStream, pos: U64, +syms: SymTables, +code: String, +msg: String, +hint: String) -> SymTables {
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: syms.struct_fields.insert("$pending_reg_group", "").insert("$pending_reg_key", ""),
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: Cli.Main.fmt_diag(code, ts, pos, msg, hint),
     }
 }
 
