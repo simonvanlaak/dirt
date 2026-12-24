@@ -27,3 +27,24 @@ host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_slice_fork_bomb_and_depth_guards() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "host_test ok_one() { 0 }\n";
+        let +bin = "/tmp/dt_slice_guard_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let +crc = Emit.Build.compile_direct_bin(src, bin);
+        let +r_cli = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED '${bin}'", "", "", "");
+        let +r_args = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED '${bin}' find db dev", "", "", "");
+        let +r_clr = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH _DIRT_HT_CLEARED=1 '${bin}'", "", "", "");
+        let +r_dep = Core.Proc.run_out("sh", "-c", f"env DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=3 '${bin}'", "", "", "");
+        let +r_ok = Core.Proc.run_out("sh", "-c", f"env DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=0 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(bin);
+        assert_eq(crc, 0, "slice binary compiles")
+            .wrap_add(assert(r_cli.starts_with("0\n") && r_cli.contains("host_tests: 1/1 passed"), f"plain no-arg invocation still runs: ${r_cli}"))
+            .wrap_add(assert(r_args.starts_with("2\n") && r_args.contains("SliceBinaryNotCli"), f"CLI args rejected on slice binary: ${r_args}"))
+            .wrap_add(assert(r_clr.starts_with("2\n") && r_clr.contains("SliceBinaryNotCli"), f"cleared DIRT_HOST_TESTS rejected on slice binary: ${r_clr}"))
+            .wrap_add(assert(r_dep.starts_with("2\n") && r_dep.contains("HostTestRecursionLimit"), f"DIRT_HT_DEPTH >= 3 rejected: ${r_dep}"))
+            .wrap_add(assert(r_ok.starts_with("0\n") && r_ok.contains("host_tests: 1/1 passed"), f"normal DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=0 passes: ${r_ok}"))
+    } } }
+}
+
