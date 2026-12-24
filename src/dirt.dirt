@@ -6912,15 +6912,19 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             }
         } else if cmd == "pkg" {
             if argc < 4 {
-                let _p = Io.println("usage: dirt pkg audit <bundle> | dirt pkg install <db> <branch> <bundle>");
+                let _p = Io.println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");
                 1
             } else if av.get_str(2) == "audit" {
                 cmd_pkg_audit(av.get_str(3))
+            } else if av.get_str(2) == "publish" && argc >= 8 {
+                db_pkg_publish(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7))
+            } else if av.get_str(2) == "import" && argc >= 6 {
+                db_pkg_import(av.get_str(3), av.get_str(4), av.get_str(5), if argc >= 7 { av.get_str(6) } else { "" })
             } else if av.get_str(2) == "install" && argc >= 6 {
                 let +arc = cmd_pkg_audit(av.get_str(5));
                 if arc != 0 { arc } else { db_pull(av.get_str(3), av.get_str(4), av.get_str(5)) }
             } else {
-                let _p = Io.println("usage: dirt pkg audit <bundle> | dirt pkg install <db> <branch> <bundle>");
+                let _p = Io.println("usage: dirt pkg audit|publish|import|install");
                 1
             }
         } else if cmd == "fmt" {
@@ -13496,6 +13500,98 @@ fn db_cache_cli(+db: String, +sub: String, +a1: String) -> U64 needs { Process, 
     }
 }
 
+fn pkg_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS packages (pkg_name TEXT NOT NULL, root_hash TEXT NOT NULL, namespace TEXT NOT NULL, version TEXT NOT NULL DEFAULT '0.1.0', needs_csv TEXT NOT NULL DEFAULT '', ffi_libs TEXT NOT NULL DEFAULT '', PRIMARY KEY (pkg_name, root_hash))", "", "", "")
+}
+
+fn pkg_extract_needs_csv(+src: String) -> String {
+    let +caps = Array::new().push("Fs").push("Http").push("HttpClient").push("Process").push("Sqlite").push("Pg").push("DbPool").push("Clock").push("Env").push("Crypto").push("Tasks").push("Async").push("Ops").push("Queue").push("Io").push("Diverge");
+    pkg_scan_caps_loop(caps.len().wrap_add(1), src, caps, 0, StrBuf::new())
+}
+
+fn pkg_scan_caps_loop(rem: U64, +src: String, +caps: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= caps.len() {
+        acc.finish()
+    } else {
+        let +c = caps.get_str(idx);
+        let +hit = src.contains(f"needs { ${c}") || src.contains(f", ${c}") || src.contains(f"${c}.");
+        let a1 = if hit { if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) } } else { acc };
+        pkg_scan_caps_loop(rem.sat_sub(1), src, caps, idx.wrap_add(1), a1)
+    }
+}
+
+fn db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name IN (SELECT name FROM need) ORDER BY ord, name";
+    let +body = Sqlite.exec(db, sql, branch, ns_pfx, "");
+    if body == "" || body == "OK" || body.starts_with("ERROR") {
+        let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
+        3
+    } else {
+        let +rh = content_hash(body);
+        let +ncsv = pkg_extract_needs_csv(body);
+        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nROOT:${rh}\nNEEDS:${ncsv}\n---BODY---\n${body}";
+        if Fs.write_file(out_path, bag) == false {
+            let _e = Io.println("error: IoFailed");
+            3
+        } else {
+            let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns_pfx);
+            let _u1 = Sqlite.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
+            let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
+            0
+        }
+    }
+}
+
+fn bag_header_val(+bag: String, +key: String) -> String {
+    let +pfx = key.concat(":");
+    let +p = find_sub_loop(bag.len().wrap_add(1), bag, pfx, 0);
+    if p >= bag.len() {
+        ""
+    } else {
+        let +s = p.wrap_add(pfx.len());
+        let +nl = find_sub_loop(bag.len().sat_sub(s).wrap_add(1), bag, "\n", s);
+        bag.slice(s, nl).trim()
+    }
+}
+
+fn bag_body(+bag: String) -> String {
+    let +m = "---BODY---\n";
+    let +p = find_sub_loop(bag.len().wrap_add(1), bag, m, 0);
+    if p >= bag.len() { "" } else { bag.slice(p.wrap_add(m.len()), bag.len()) }
+}
+
+fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    let +bag = Fs.read_file(bag_path);
+    if bag.starts_with("DIRT_BAG_V1\n") == false {
+        let _e = Io.println(f"error: InvalidBag (${bag_path})");
+        2
+    } else {
+        let +pkg_name = bag_header_val(bag, "PKG");
+        let +rh = bag_header_val(bag, "ROOT");
+        let +ncsv = bag_header_val(bag, "NEEDS");
+        let +body = bag_body(bag);
+        if content_hash(body) != rh {
+            let _e = Io.println(f"error: BagHashMismatch (${pkg_name})");
+            7
+        } else {
+            let +ns = if ns_alias != "" { ns_alias } else { f"Bag_${rh.slice(0, 8)}" };
+            let +def_nm = f"${ns}.bundle";
+            let +res = db_tee_src_core(db, branch, def_nm, body, f"import ${pkg_name}@${rh.slice(0, 12)}");
+            if res.starts_with("stored:") == false {
+                let _e = Io.println(res);
+                5
+            } else {
+                let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns);
+                let _u1 = Sqlite.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
+                let _p = Io.println(f"imported_bag: ${pkg_name} -> ${branch}/${ns} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
+                0
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14656,6 +14752,28 @@ host_test selftest_reapi_action_cache() {
             .wrap_add(assert_eq(sy, 0, "cache sync ok"))
             .wrap_add(assert_eq(hit, "proved(z3)", "reapi cache hit on matching toolchain"))
             .wrap_add(assert_eq(miss, "", "reapi cache miss on mismatched toolchain"))
+    } } } }
+}
+
+host_test selftest_pkg_blake3_namespaces() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pub_db = "/tmp/dt_pkg_pub.db";
+        let +con_db = "/tmp/dt_pkg_con.db";
+        let _rm = Process.run_bin_out("rm", "-f", pub_db, con_db, "/tmp/dt_v1.bag", "/tmp/dt_v2.bag");
+        let _i1 = db_init(pub_db);
+        let _i2 = db_init(con_db);
+        let _t1 = db_tee_src_core(pub_db, "v1", "Math.inc", "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }", "v1");
+        let _t2 = db_tee_src_core(pub_db, "v2", "Math.inc", "fn Math.inc(x: U64) -> U64 { x.wrap_add(2) }", "v2");
+        let +p1 = db_pkg_publish(pub_db, "v1", "@acme/math", "Math.", "/tmp/dt_v1.bag");
+        let +p2 = db_pkg_publish(pub_db, "v2", "@acme/math", "Math.", "/tmp/dt_v2.bag");
+        let +m1 = db_pkg_import(con_db, "dev", "/tmp/dt_v1.bag", "");
+        let +m2 = db_pkg_import(con_db, "dev", "/tmp/dt_v2.bag", "");
+        let +cnt = Sqlite.exec(con_db, "SELECT COUNT(*) FROM packages WHERE pkg_name = '@acme/math'", "", "", "");
+        assert_eq(p1, 0, "publish v1")
+            .wrap_add(assert_eq(p2, 0, "publish v2"))
+            .wrap_add(assert_eq(m1, 0, "import v1"))
+            .wrap_add(assert_eq(m2, 0, "import v2 without collision"))
+            .wrap_add(assert_eq(cnt, "2", "both versions coexist in dirt.db"))
     } } } }
 }
 
