@@ -1,3 +1,114 @@
+fn Test.SelfAx2.ax7_test_bootstrap_and_dump_rc() -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +db = "/tmp/dt_ax7_boot.db";
+    let +out_b = "/tmp/dt_ax7_boot_out";
+    let _rm0 = Core.Proc.run_out("rm", "-f", db, out_b, "", "");
+    let _i = Db.Store.db_init(db);
+    let +self_src = "fn main() -> U64 {\n    provide { RealArgs } { provide { RealProcess } {\n        let +a0 = Args.arg(0);\n        let +a2 = Args.arg(2);\n        if a2 != \"\" {\n            match Process.run_bin_out(\"cp\", \"-f\", a0, a2, \"\", \"\") {\n                Result::Ok(_s) => 0,\n                Result::Err(_e) => 1,\n            }\n        } else {\n            0\n        }\n    } }\n}\n";
+    let +rc_src = "fn Demo.rc_fn(+m: Map<String, U64>, x: U64) -> U64 {\n    let +a = Array::new().push(x);\n    let +b = a.push(2);\n    let +c = b;\n    b.len().wrap_add(c.len()).wrap_add(m.get_u64(\"a\")).wrap_add(m.get_u64(\"b\"))\n}\n";
+    let _t0a = Db.Store.db_tee_src_core(db, "bootbr", "Args", "effect Args {\n    @infallible fn arg_count() -> U64;\n    @infallible fn arg(idx: U64) -> String;\n}\n", "Args effect");
+    let _t0b = Db.Store.db_tee_src_core(db, "bootbr", "RealArgs", "extern layer RealArgs : Args {\n    fn arg_count() -> U64;\n    fn arg(idx: U64) -> String;\n}\n", "RealArgs layer");
+    let _t1 = Db.Store.db_tee_src_core(db, "bootbr", "main", self_src, "mock selfhost main");
+    let _t2 = Db.Store.db_tee_src_core(db, "rcbr", "Demo.rc_fn", rc_src, "rc inspect fn");
+    let _t3 = Db.Store.db_tee_src_core(db, "purebr", "main", "fn main() -> U64 { 0 }", "pure zero-rt main");
+    let +st_ok = Db.Boot.parse_secs_ms("1.25") == 1250 && Db.Boot.parse_secs_ms("0.06") == 60 && Db.Boot.parse_time_stat("30912 0.06\n").1 == 30912;
+    let +av_rc = Array::new().push("dirt").push("dump").push(db).push("rcbr").push("--rc").push("Demo.rc_fn");
+    let +rc_dump = Cli.Ops.cmd_dump(av_rc, av_rc.len());
+    let +av_rc_miss = Array::new().push("dirt").push("dump").push(db).push("rcbr").push("--rc").push("NoSuchFn");
+    let +rc_dump_miss = Cli.Ops.cmd_dump(av_rc_miss, av_rc_miss.len());
+    let +src_full = Db.Store.db_load_branch_src(db, "rcbr");
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src_full);
+    let (rc_txt, rc_cnt) = Ir.Dump.rc_mod(im, syms.struct_fields, "Demo.rc_fn");
+    let +br_bin = Env.get("DIRT_BRANCH_BIN");
+    let +boot_e = if br_bin != "" {
+        let +r2 = Core.Proc.run_out(br_bin, "build", db, "bootbr", out_b, "--stage");
+        let +r2b = match Process.exec(Array::new().push(br_bin).push("build").push(db).push("bootbr").push(out_b).push("--stage").push("2").push("--stats"), Array::new(), false, "", 0, "/tmp/dt_ax7_b2.out", "/tmp/dt_ax7_b2.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
+        let +r3b = match Process.exec(Array::new().push(br_bin).push("bootstrap").push(db).push("bootbr").push("--stage").push("3").push("--out").push(out_b).push("--json"), Array::new(), false, "", 0, "/tmp/dt_ax7_b3.out", "/tmp/dt_ax7_b3.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
+        let +b3_out = Core.Fs.read_or("/tmp/dt_ax7_b3.out", "");
+        let +out_ok = Fs.exists(out_b);
+        let _clb = Core.Proc.run_out("rm", "-f", "/tmp/dt_ax7_b2.out", "/tmp/dt_ax7_b2.err", "/tmp/dt_ax7_b3.out", "/tmp/dt_ax7_b3.err");
+        assert(r2.starts_with("1\n"), "build --stage without value fails cleanly")
+            .wrap_add(assert_eq(if r2b == 0 { 0 } else { 1 }, 0, "dirt build --stage 2 --stats succeeds on branch"))
+            .wrap_add(assert_eq(if r3b == 0 { 0 } else { 1 }, 0, "dirt bootstrap --stage 3 --json succeeds on branch"))
+            .wrap_add(assert(b3_out.contains("\"fixpoint_ok\":true") && out_ok, "bootstrap reports fixpoint_ok=true and writes --out"))
+    } else {
+        let +av_p2 = Array::new().push("dirt").push("build").push(db).push("purebr").push(out_b).push("--stage").push("2").push("--stats");
+        let +rc_p2 = Cli.Cmd.dispatch_build(av_p2, "build", av_p2.len());
+        assert_eq(rc_p2, 4, "stage 2 reports Stage2Failed when mock compiler emits no binary")
+    };
+    let _cl = Core.Proc.run_out("rm", "-f", db, out_b, "", "");
+    boot_e
+        .wrap_add(assert(st_ok, "parse_secs_ms and parse_time_stat decode time output"))
+        .wrap_add(assert_eq(rc_dump, 0, "dirt dump --rc Demo.rc_fn exits 0"))
+        .wrap_add(assert_eq(rc_dump_miss, 1, "dirt dump --rc missing fn exits 1"))
+        .wrap_add(assert_eq(rc_cnt, 1, "rc_mod matched 1 fn"))
+        .wrap_add(assert(rc_txt.contains("Demo.rc_fn") && rc_txt.contains("RETAIN") && rc_txt.contains("ELIDED") && rc_txt.contains("rc_summary:"), "rc_mod reports RETAIN, ELIDED, and rc_summary"))
+}
+
+fn Test.SelfAx2.ax7_test_flags_and_build() -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +db = "/tmp/dt_ax7_flags.db";
+    let +exp_f = "/tmp/dt_ax7_exp.dirt";
+    let +bin_f = "/tmp/dt_ax7_nolaws.bin";
+    let _rm0 = Core.Proc.run_out("rm", "-f", db, exp_f, bin_f, "--out");
+    let _i = Db.Store.db_init(db);
+    let _t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.f", "fn Demo.f(x: U64) -> U64 { x.wrap_add(1) }", "seed fn");
+    let _t2 = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> U64 { Demo.f(1) }", "seed main");
+    let +av_exp_bad = Array::new().push("dirt").push("export").push(db).push("dev").push("--out").push(exp_f);
+    let +rc_exp_bad = Cli.Cmd.dispatch_vcs_a(av_exp_bad, "export", av_exp_bad.len());
+    let +no_lit_out = Fs.exists("--out") == false;
+    let +av_exp_ok = Array::new().push("dirt").push("export").push(db).push("dev").push(exp_f);
+    let +rc_exp_ok = Cli.Cmd.dispatch_vcs_a(av_exp_ok, "export", av_exp_ok.len());
+    let +av_p_unpair = Array::new().push("dirt").push("patch").push(db).push("dev").push("Demo.f").push("--old").push("1");
+    let +rc_p_unpair = Cli.Cmd.dispatch_edit_b(av_p_unpair, "patch", av_p_unpair.len());
+    let +av_p_bad = Array::new().push("dirt").push("patch").push(db).push("dev").push("Demo.f").push("1").push("2").push("--bogus");
+    let +rc_p_bad = Cli.Cmd.dispatch_edit_b(av_p_bad, "patch", av_p_bad.len());
+    let +av_p_ok = Array::new().push("dirt").push("patch").push(db).push("dev").push("Demo.f").push("1").push("2").push("--msg").push("ok");
+    let +rc_p_ok = Cli.Cmd.dispatch_edit_b(av_p_ok, "patch", av_p_ok.len());
+    let +av_b_bad = Array::new().push("dirt").push("build").push(db).push("dev").push(bin_f).push("--bogus");
+    let +rc_b_bad = Cli.Cmd.dispatch_build(av_b_bad, "build", av_b_bad.len());
+    let +av_d_bad = Array::new().push("dirt").push("dump").push(db).push("dev").push("--bogus");
+    let +rc_d_bad = Cli.Ops.cmd_dump(av_d_bad, av_d_bad.len());
+    let +av_bt_bad = Array::new().push("dirt").push("bootstrap").push(db).push("dev").push("--bogus");
+    let +rc_bt_bad = Cli.Ops.cmd_bootstrap(av_bt_bad, av_bt_bad.len());
+    let +av_bt_st = Array::new().push("dirt").push("bootstrap").push(db).push("dev").push("--stage").push("9");
+    let +rc_bt_st = Cli.Ops.cmd_bootstrap(av_bt_st, av_bt_st.len());
+    let _bad_law = Db.Store.db_tee_src_core(db, "dev", "Demo.bad_law", "law Demo.bad_law(x: U64) -> { Demo.f(x) == 0 }", "failing law");
+    let +av_b_laws = Array::new().push("dirt").push("build").push(db).push("dev").push(bin_f);
+    let +rc_b_laws = Cli.Cmd.dispatch_build(av_b_laws, "build", av_b_laws.len());
+    let +av_b_nolaws = Array::new().push("dirt").push("build").push(db).push("dev").push(bin_f).push("--no-laws");
+    let +rc_b_nolaws = Cli.Cmd.dispatch_build(av_b_nolaws, "build", av_b_nolaws.len());
+    let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
+    let +overf = "/tmp/dt_ax7_over.dirt";
+    let _wo = Core.Fs.write_ok(overf, many.concat("fn main() -> U64 { Big.f0() }\n"));
+    let _tb = Db.Store.db_tee_batch_opt(db, "over", overf, "over budget", false);
+    let +rc_b_over = Db.Query.db_build(db, "over", bin_f);
+    let _cl = Core.Proc.run_out("rm", "-f", db, exp_f, bin_f, overf);
+    assert_eq(rc_exp_bad, 1, "export rejects --out flag")
+        .wrap_add(assert(no_lit_out, "export --out did not create literal --out file"))
+        .wrap_add(assert_eq(rc_exp_ok, 0, "export positional path succeeds"))
+        .wrap_add(assert_eq(rc_p_unpair, 1, "patch rejects unpaired --old"))
+        .wrap_add(assert_eq(rc_p_bad, 1, "patch rejects unknown --bogus flag"))
+        .wrap_add(assert_eq(rc_p_ok, 0, "patch positional with --msg succeeds"))
+        .wrap_add(assert_eq(rc_b_bad, 1, "build rejects unknown --bogus flag"))
+        .wrap_add(assert_eq(rc_d_bad, 1, "dump rejects unknown --bogus flag"))
+        .wrap_add(assert_eq(rc_bt_bad, 1, "bootstrap rejects unknown --bogus flag"))
+        .wrap_add(assert_eq(rc_bt_st, 1, "bootstrap rejects invalid --stage 9"))
+        .wrap_add(assert_eq(rc_b_laws, 6, "build fails on falsified law"))
+        .wrap_add(assert_eq(rc_b_nolaws, 0, "build --no-laws succeeds despite falsified law"))
+        .wrap_add(assert_eq(rc_b_over, 7, "db_build enforces structural budgets like compile_file"))
+}
+
+fn Test.SelfAx2.ax7_test_prioritized_output() -> U64 {
+    let +noise_line = "verbose_test_log_line_0123456789abcdef0123456789abcdef0123456789abcdef";
+    let +noise = for acc = ""; i in 0..140 { acc.concat(f"${noise_line}_${i}\n") };
+    let +huge = noise.concat("host_test_fail: Demo.broken | rerun: dirt test --only Demo.broken\nhost_tests: 9/10 passed (1 failed)\ntest_exit: 6\nerror: UnverifiedMerge");
+    let +pri_res = Cli.Out.res_prioritized(6, "merge", huge);
+    let +fmt_res = Db.Runner.format_test_output(huge);
+    assert_eq(pri_res.0, 6, "res_prioritized preserves failure exit code")
+        .wrap_add(assert(Cli.Out.fits(pri_res.1), "res_prioritized fits within Cli.Out token budget"))
+        .wrap_add(assert(pri_res.1.contains("host_test_fail: Demo.broken") && pri_res.1.contains("OutputBudgetExceeded") == false, "res_prioritized keeps host_test_fail and avoids OutputBudgetExceeded"))
+        .wrap_add(assert(fmt_res.contains("host_test_fail: Demo.broken") && fmt_res.len() <= 2700, "format_test_output keeps host_test_fail within byte cap"))
+}
+
 fn Test.SelfAx2.build_large_branch_src() -> String {
     let +s1 = for acc = StrBuf::new(); i in 0..30 {
         acc.push(f"struct Autopilot.Ns0.Rec${i.to_str()} { v: U64 }\n")
@@ -252,6 +363,7 @@ host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
             .wrap_add(assert_eq(rc_ok, 0, "run_unified_check --json passes clean branch"))
             .wrap_add(assert_eq(rc_b, 7, "run_unified_check --json enforces budgets"))
             .wrap_add(assert_eq(rc_st, 7, "run_unified_check --strict --json enforces toolchain check"))
+            .wrap_add(provide { RealEnv } { Test.SelfAx2.ax7_test_flags_and_build().wrap_add(Test.SelfAx2.ax7_test_bootstrap_and_dump_rc()).wrap_add(Test.SelfAx2.ax7_test_prioritized_output()) })
     } } } }
 }
 

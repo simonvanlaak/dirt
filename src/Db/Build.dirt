@@ -54,42 +54,7 @@ fn Db.Build.build_direct_wasm(+src: String, +out_path: String) -> U64 needs { Fs
 }
 
 fn Db.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(im.err));
-        2
-    } else if im.err != "" {
-        let _e = Io.println("error: ".concat(im.err));
-        5
-    } else {
-        let +brc = Db.Policy.src_check_budgets(src, false);
-        if brc != 0 {
-            brc
-        } else {
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
-            } else {
-                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "");
-                if vrc != 0 {
-                    vrc
-                } else {
-                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                    if err != "" {
-                        let _e = Io.println(f"error: CompileError (${err})");
-                        4
-                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                        let _ok = Io.println("compiled_by_dirtc: ok");
-                        0
-                    } else {
-                        let _e = Io.println("error: IoFailed");
-                        3
-                    }
-                }
-            }
-        }
-    }
+    Db.Build.compile_file_opts(src, out_path, true)
 }
 
 fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
@@ -135,6 +100,97 @@ fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String
                 } else {
                     let _e = Io.println("error: IoFailed");
                     3
+                }
+            }
+        }
+    }
+}
+
+fn Db.Build.compile_file_opts(+src: String, +out_path: String, verify_laws: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
+        } else {
+            let +vrc = if verify_laws {
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                if sr.err != "" {
+                    let _e = Io.println("error: ".concat(sr.err));
+                    5
+                } else {
+                    Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+                }
+            } else {
+                let _s = Io.println("laws: skipped (--no-laws)");
+                0
+            };
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let _ok = Io.println("compiled_by_dirtc: ok");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
+fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verify_laws: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
+        } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            if im.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
+                5
+            } else {
+                let +vrc = if verify_laws {
+                    let +sr = Ir.EmitSmt.mod(im, syms);
+                    if sr.err != "" {
+                        let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                        5
+                    } else {
+                        Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch)
+                    }
+                } else {
+                    let _s = Io.println("laws: skipped (--no-laws)");
+                    0
+                };
+                if vrc != 0 {
+                    vrc
+                } else {
+                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                    if err != "" {
+                        let _e = Io.println(f"error: CompileError (${err})");
+                        4
+                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    }
                 }
             }
         }

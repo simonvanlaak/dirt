@@ -1,0 +1,61 @@
+fn Core.Out.append_bytes_loop(rem: U64, +lines: Array<String>, idx: U64, +acc: String, max_bytes: U64, kept: U64) -> (String, U64) {
+    if rem == 0 || idx >= lines.len() {
+        (acc, kept)
+    } else {
+        let +ln = Core.Text.cap_line(lines.get_str(idx), 180);
+        let +cand = if acc == "" { ln } else { f"${acc}\n${ln}" };
+        if cand.len() <= max_bytes {
+            Core.Out.append_bytes_loop(rem.sat_sub(1), lines, idx.wrap_add(1), cand, max_bytes, kept.wrap_add(1))
+        } else {
+            (acc, kept)
+        }
+    }
+}
+
+fn Core.Out.is_priority_line(+line: String) -> Bool {
+    let +t = line.trim();
+    t.starts_with("host_test_fail:") || t.starts_with("host_tests:") || t.starts_with("error:") || t.starts_with("test_exit:") || t.starts_with("budget_violation") || t.starts_with("laws:") || t.starts_with("FAILED") || t.starts_with("FAIL:")
+}
+
+fn Core.Out.prioritize_failure_bytes(+verb: String, +text: String, max_bytes: U64) -> String {
+    if text.len() <= max_bytes {
+        text
+    } else {
+        let +lines = text.split("\n");
+        let (pri, det) = Core.Out.split_priority_loop(lines.len().wrap_add(1), lines, 0, Core.Str.empty_strs(), Core.Str.empty_strs());
+        let +pri_cap = if max_bytes > 300 { max_bytes.sat_sub(200) } else { max_bytes };
+        let (pri_txt, pri_kept) = Core.Out.append_bytes_loop(pri.len().wrap_add(1), pri, 0, "", pri_cap, 0);
+        let +pri_om = pri.len().sat_sub(pri_kept);
+        let +head = if pri_om > 0 {
+            let +m = f"... (+${pri_om} more failure/summary lines of ${pri.len()} total)";
+            if pri_txt == "" { m } else { f"${pri_txt}\n${m}" }
+        } else {
+            pri_txt
+        };
+        let +det_cap = if max_bytes > 160 { max_bytes.sat_sub(120) } else { max_bytes };
+        let (full_txt, det_kept) = Core.Out.append_bytes_loop(det.len().wrap_add(1), det, 0, head, det_cap, 0);
+        let +det_om = det.len().sat_sub(det_kept);
+        let +ftr = if det_om > 0 {
+            f"... (${det_om} verbose output lines omitted from ${verb}; rerun failing test with: dirt test --only <name>)"
+        } else {
+            ""
+        };
+        if ftr == "" { full_txt } else if full_txt == "" { ftr } else { f"${full_txt}\n${ftr}" }
+    }
+}
+
+fn Core.Out.split_priority_loop(rem: U64, +lines: Array<String>, idx: U64, pri: Array<String>, det: Array<String>) -> (Array<String>, Array<String>) {
+    if rem == 0 || idx >= lines.len() {
+        (pri, det)
+    } else {
+        let +ln = lines.get_str(idx);
+        if ln == "" {
+            Core.Out.split_priority_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pri, det)
+        } else if Core.Out.is_priority_line(ln) {
+            Core.Out.split_priority_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pri.push(ln), det)
+        } else {
+            Core.Out.split_priority_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pri, det.push(ln))
+        }
+    }
+}
+

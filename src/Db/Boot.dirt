@@ -1,0 +1,186 @@
+fn Db.Boot.build_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +bad = Core.Args.first_unknown_flag(av, 4, "--config,--target,--stage,--out", "--direct,--no-laws,--stats,--no-cache,--json");
+    if bad != "" {
+        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt build [db] [branch] <out.bin> [--direct] [--target <triple>] [--config <cfg>] [--stage 2|3] [--stats] [--no-laws] [--no-cache] [--json]");
+        1
+    } else {
+        let +has_st = Core.Args.has_flag(av, "--stage");
+        let +st_s = Core.Args.flag_value(av, "--stage");
+        let +no_laws = Core.Args.has_flag(av, "--no-laws");
+        if has_st && st_s == "" {
+            let _e = Io.println("error: MissingFlagValue (--stage) | expected --stage 2 or --stage 3");
+            1
+        } else if st_s != "" {
+            let +st_n = Core.Str.str_to_u64(st_s);
+            if st_n != 2 && st_n != 3 {
+                let _e = Io.println(f"error: InvalidStage (${st_s}) | expected --stage 2 or --stage 3");
+                1
+            } else {
+                let +pos_out = if argc >= 5 && av.get_str(4).starts_with("-") == false { av.get_str(4) } else { "" };
+                let +flag_out = Core.Args.flag_value(av, "--out");
+                let +out_p = if flag_out != "" { flag_out } else { pos_out };
+                Db.Boot.db_bootstrap(av.get_str(2), av.get_str(3), st_n, out_p, no_laws == false, Core.Args.has_flag(av, "--no-cache"), Core.Args.has_flag(av, "--json"))
+            }
+        } else if argc < 5 || av.get_str(4).starts_with("-") {
+            let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct] [--target <triple>] [--config release|dev|asan|wasm32|direct-elf|bootstrap] [--stage 2|3] [--stats] [--no-laws]");
+            1
+        } else {
+            let +cfg_p = Core.Args.flag_value(av, "--config");
+            let +tgt_p = Core.Args.flag_value(av, "--target");
+            if tgt_p != "" {
+                Db.Inspect.db_build_target(av.get_str(2), av.get_str(3), av.get_str(4), tgt_p)
+            } else if cfg_p != "" {
+                Db.Query.db_build_config(av.get_str(2), av.get_str(3), av.get_str(4), cfg_p)
+            } else if Core.Args.has_flag(av, "--direct") {
+                Db.Build.build_direct_elf(Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
+            } else {
+                Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false)
+            }
+        }
+    }
+}
+
+fn Db.Boot.copy_out(+src_bin: String, +out_path: String) -> U64 needs { Process, Io } {
+    if out_path == "" {
+        0
+    } else {
+        let +tmp = f"${out_path}.tmp";
+        let +cp = Core.Proc.run_out("cp", "-f", src_bin, tmp, "", "");
+        let +mv = if cp.starts_with("0\n") { Core.Proc.run_out("mv", "-f", tmp, out_path, "", "") } else { "1\n" };
+        if mv.starts_with("0\n") { 0 } else { let _e = Io.println(f"error: IoFailed (copy to ${out_path})"); 3 }
+    }
+}
+
+fn Db.Boot.db_bootstrap(+db: String, +branch: String, stage: U64, +out_path: String, verify_laws: Bool, no_cache: Bool, want_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
+        } else {
+            let +h = Core.Hash.content_hash(src).slice(0, 16);
+            let +cid = Core.Hash.content_hash(Db.Runner.compiler_id()).slice(0, 8);
+            let +dir = f"/tmp/dirt_boot_${h}";
+            let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+            let +src_p = f"${dir}/src.dirt";
+            let _ws = Core.Fs.write_ok(src_p, src);
+            let +s1_p = f"${dir}/s1_${cid}";
+            let +s2_p = f"${dir}/s2";
+            let +s3_p = f"${dir}/s3";
+            let +s1_cached = no_cache == false && Core.Proc.run_out("test", "-x", s1_p, "", "", "").starts_with("0\n");
+            let +t0 = Db.Boot.now_ms();
+            let +c1 = if s1_cached { 0 } else { Db.Build.compile_file_opts(src, s1_p, verify_laws) };
+            let +s1_ms = if s1_cached { 0 } else { Db.Boot.now_ms().sat_sub(t0) };
+            if c1 != 0 {
+                c1
+            } else {
+                let (rc2, s2_ms, s2_rss) = Db.Boot.run_stage(s1_p, src_p, s2_p, f"${dir}/s2.stat", f"${dir}/s2");
+                if rc2 != 0 || Fs.exists(s2_p) == false {
+                    Db.Boot.print_stage_fail("Stage2Failed", if rc2 == 0 { 4 } else { rc2 }, f"${dir}/s2")
+                } else if stage <= 2 {
+                    let +cp = Db.Boot.copy_out(s2_p, out_path);
+                    if cp != 0 { cp } else { Db.Boot.emit_report(branch, 2, false, s1_ms, s2_ms, s2_rss, 0, 0, s2_p, "", out_path, want_json) }
+                } else {
+                    let (rc3, s3_ms, s3_rss) = Db.Boot.run_stage(s2_p, src_p, s3_p, f"${dir}/s3.stat", f"${dir}/s3");
+                    if rc3 != 0 || Fs.exists(s3_p) == false {
+                        Db.Boot.print_stage_fail("Stage3Failed", if rc3 == 0 { 4 } else { rc3 }, f"${dir}/s3")
+                    } else {
+                        let +fix_ok = Core.Proc.run_out("cmp", "-s", s2_p, s3_p, "", "").starts_with("0\n");
+                        let +cp = if fix_ok { Db.Boot.copy_out(s3_p, out_path) } else { 0 };
+                        if cp != 0 { cp } else { Db.Boot.emit_report(branch, 3, fix_ok, s1_ms, s2_ms, s2_rss, s3_ms, s3_rss, s2_p, s3_p, out_path, want_json) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Boot.emit_report(+branch: String, stage: U64, fix_ok: Bool, s1_ms: U64, s2_ms: U64, s2_rss: U64, s3_ms: U64, s3_rss: U64, +s2_p: String, +s3_p: String, +out_path: String, want_json: Bool) -> U64 needs { Io } {
+    let +fix_s = if stage < 3 { "skipped" } else if fix_ok { "ok" } else { "diverged" };
+    if want_json {
+        let +ok_s = if stage < 3 || fix_ok { "true" } else { "false" };
+        let +fx_b = if fix_ok { "true" } else { "false" };
+        let _p = Io.println(f"{\"ok\":${ok_s},\"branch\":\"${branch}\",\"stage\":${stage},\"fixpoint_ok\":${fx_b},\"stage1_ms\":${s1_ms},\"stage2_ms\":${s2_ms},\"stage2_max_rss_kb\":${s2_rss},\"stage3_ms\":${s3_ms},\"stage3_max_rss_kb\":${s3_rss},\"stage2_bin\":\"${s2_p}\",\"stage3_bin\":\"${s3_p}\",\"out_bin\":\"${out_path}\"}");
+        if stage >= 3 && fix_ok == false { 4 } else { 0 }
+    } else {
+        let +st_s = if stage < 3 || fix_ok { "ok" } else { "diverged" };
+        let _p0 = Io.println(f"bootstrap: ${st_s} (branch=${branch}, stage=${stage}, fixpoint=${fix_s})");
+        let _p1 = Io.println(f"stage1_ms: ${s1_ms}");
+        let _p2 = Io.println(f"stage2_ms: ${s2_ms} stage2_max_rss_kb: ${s2_rss}");
+        let _p3 = if stage >= 3 { Io.println(f"stage3_ms: ${s3_ms} stage3_max_rss_kb: ${s3_rss}") } else { true };
+        let _p4 = Io.println(f"stage2_bin: ${s2_p}");
+        let _p5 = if stage >= 3 { Io.println(f"stage3_bin: ${s3_p}") } else { true };
+        let _p6 = if out_path != "" { Io.println(f"out_bin: ${out_path}") } else { true };
+        if stage >= 3 && fix_ok == false { 4 } else { 0 }
+    }
+}
+
+fn Db.Boot.now_ms() -> U64 needs { Process } {
+    let +r = Core.Proc.run_out("date", "+%s%3N", "", "", "", "");
+    if r.starts_with("0\n") { Core.Str.str_to_u64(r.slice(2, r.len()).trim()) } else { 0 }
+}
+
+fn Db.Boot.parse_secs_ms(+s: String) -> U64 {
+    let +t = s.trim();
+    let +ps = t.split(".");
+    let +sec = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
+    let +frac = if ps.len() >= 2 { ps.get_str(1) } else { "" };
+    let +ms = if frac.len() == 0 {
+        0
+    } else if frac.len() == 1 {
+        Core.Str.str_to_u64(frac).wrap_mul(100)
+    } else if frac.len() == 2 {
+        Core.Str.str_to_u64(frac).wrap_mul(10)
+    } else {
+        Core.Str.str_to_u64(frac.slice(0, 3))
+    };
+    sec.wrap_mul(1000).wrap_add(ms)
+}
+
+fn Db.Boot.parse_time_stat(+raw: String) -> (U64, U64) {
+    let +ps = raw.trim().split(" ");
+    if ps.len() >= 2 {
+        (Db.Boot.parse_secs_ms(ps.get_str(1)), Core.Str.str_to_u64(ps.get_str(0)))
+    } else {
+        (0, 0)
+    }
+}
+
+fn Db.Boot.print_stage_fail(+label: String, rc: U64, +log_base: String) -> U64 needs { Fs, Io } {
+    let +out_s = Core.Fs.read_or(f"${log_base}.out", "").trim();
+    let +err_s = Core.Fs.read_or(f"${log_base}.err", "").trim();
+    let +msg = if out_s != "" && err_s != "" { f"${out_s}\n${err_s}" } else if out_s != "" { out_s } else { err_s };
+    let +capped = Core.Text.summarize_lines(msg.split("\n"), 20, 200, f"full log: ${log_base}.out");
+    let _e = Io.println(f"error: ${label} (exit=${rc})\n${capped}");
+    if msg.contains("budget_violation") { 7 } else if rc == 0 { 4 } else { rc }
+}
+
+fn Db.Boot.run_stage(+bin: String, +src_path: String, +out_path: String, +stat_path: String, +log_base: String) -> (U64, U64, U64) needs { Fs, Process } {
+    let _rm = Core.Proc.run_out("rm", "-f", out_path, stat_path, f"${log_base}.out", f"${log_base}.err");
+    let +out_f = f"${log_base}.out";
+    let +err_f = f"${log_base}.err";
+    if Fs.exists("/usr/bin/time") {
+        let +argv = Array::new().push("/usr/bin/time").push("-f").push("%M %e").push("-o").push(stat_path).push(bin).push(src_path).push(out_path);
+        let +rc_i = match Process.exec(argv, Array::new(), false, "", 0, out_f, err_f) {
+            Result::Ok(c) => c,
+            Result::Err(_e) => -1,
+        };
+        let +rc = if rc_i == 0 { 0 } else if rc_i < 0 { 127 } else { Core.Str.str_to_u64(rc_i.to_str()) };
+        let (ms, rss) = Db.Boot.parse_time_stat(Core.Fs.read_or(stat_path, ""));
+        (rc, ms, rss)
+    } else {
+        let +t0 = Db.Boot.now_ms();
+        let +argv = Array::new().push(bin).push(src_path).push(out_path);
+        let +rc_i = match Process.exec(argv, Array::new(), false, "", 0, out_f, err_f) {
+            Result::Ok(c) => c,
+            Result::Err(_e) => -1,
+        };
+        let +t1 = Db.Boot.now_ms();
+        let +rc = if rc_i == 0 { 0 } else if rc_i < 0 { 127 } else { Core.Str.str_to_u64(rc_i.to_str()) };
+        (rc, t1.sat_sub(t0), 0)
+    }
+}
+

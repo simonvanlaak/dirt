@@ -164,3 +164,124 @@ fn Ir.Dump.op_name(op: U64) -> String {
     else { "Node" }
 }
 
+fn Ir.Dump.rc_decls_loop(rem: U64, +im: IrMod, +p0r: Map<String, String>, idx: U64, +filter: String, sb: StrBuf, fns_c: U64, pr_c: U64, lr_c: U64, le_c: U64) -> (String, U64) {
+    if rem == 0 || idx >= im.decls.names.len() {
+        let +sum = f"rc_summary: fns=${fns_c} params_retained=${pr_c} lets_retained=${lr_c} lets_elided=${le_c}";
+        (sb.push(sum).finish(), fns_c)
+    } else {
+        let +kd = im.decls.kinds.get_str(idx);
+        let +nm = im.decls.names.get_str(idx);
+        let +root = im.decls.roots.get_u64(idx);
+        let +want_kd = kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" || kd == "host_test";
+        let +want_nm = filter == "" || nm == filter || nm.starts_with(filter);
+        if want_kd && want_nm && root > 0 {
+            let +rt = im.decls.ret_tys.get_str(idx);
+            let +cp = im.decls.c_params.get_str(idx);
+            let +pns = Ir.Bin.param_names(cp);
+            let +sb0 = sb.push(f"${kd} ${nm} -> ${rt}\n");
+            let (sb1, pr1) = Ir.Dump.rc_params_loop(pns.len().wrap_add(1), im.arena, root, cp.split(","), pns, p0r, 0, sb0, pr_c);
+            let (sb2, lr1, le1) = Ir.Dump.rc_walk_lets(im.arena.op.len().wrap_mul(4).wrap_add(64), im.arena, root, sb1, lr_c, le_c);
+            Ir.Dump.rc_decls_loop(rem.sat_sub(1), im, p0r, idx.wrap_add(1), filter, sb2, fns_c.wrap_add(1), pr1, lr1, le1)
+        } else {
+            Ir.Dump.rc_decls_loop(rem.sat_sub(1), im, p0r, idx.wrap_add(1), filter, sb, fns_c, pr_c, lr_c, le_c)
+        }
+    }
+}
+
+fn Ir.Dump.rc_flag_names(d: U64) -> String {
+    let +f0 = if d.bit_and(1) != 0 { "rc" } else { "" };
+    let +f1 = if d.bit_and(2) != 0 { if f0 == "" { "retain" } else { f"${f0},retain" } } else { f0 };
+    let +f2 = if d.bit_and(4) != 0 { if f1 == "" { "fresh" } else { f"${f1},fresh" } } else { f1 };
+    let +f3 = if d.bit_and(8) != 0 { if f2 == "" { "tco" } else { f"${f2},tco" } } else { f2 };
+    let +f4 = if d.bit_and(16) != 0 { if f3 == "" { "mut_consumed" } else { f"${f3},mut_consumed" } } else { f3 };
+    if f4 == "" { "none" } else { f4 }
+}
+
+fn Ir.Dump.rc_let_status(d: U64) -> String {
+    if d.bit_and(1) == 0 {
+        "scalar"
+    } else if d.bit_and(2) != 0 {
+        "RETAIN"
+    } else {
+        "ELIDED"
+    }
+}
+
+fn Ir.Dump.rc_mod(+im: IrMod, +sf: Map<String, String>, +filter: String) -> (String, U64) {
+    if im.err != "" {
+        ("error: ".concat(im.err), 0)
+    } else {
+        let +p0r = Ir.Alias.build_p0_reads(im.decls.kinds.len().wrap_add(1), im.arena, im.decls, 0, sf);
+        Ir.Dump.rc_decls_loop(im.decls.names.len().wrap_add(1), im, p0r, 0, filter, StrBuf::new(), 0, 0, 0, 0)
+    }
+}
+
+fn Ir.Dump.rc_params_loop(rem: U64, +ar: IrArena, root: U64, +parts: Array<String>, +pns: Array<String>, +p0r: Map<String, String>, idx: U64, sb: StrBuf, pr_c: U64) -> (StrBuf, U64) {
+    if rem == 0 || idx >= pns.len() || idx >= parts.len() {
+        (sb, pr_c)
+    } else {
+        let +pt = parts.get_str(idx).trim();
+        let +pn = pns.get_str(idx);
+        let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, root, pn, 0);
+        let +ret = Ir.Alias.param_needs_retain(ar, root, pt, pn, p0r);
+        let +st = if ret { "RETAIN" } else { "borrow" };
+        let +us_s = if uses >= 2 { "2+" } else { uses.to_str() };
+        let +ln = f"  param ${pn} (${pt}) | ${st} | uses=${us_s}\n";
+        Ir.Dump.rc_params_loop(rem.sat_sub(1), ar, root, parts, pns, p0r, idx.wrap_add(1), sb.push(ln), if ret { pr_c.wrap_add(1) } else { pr_c })
+    }
+}
+
+fn Ir.Dump.rc_walk_lets(fuel: U64, +ar: IrArena, nid: U64, sb: StrBuf, ret_c: U64, el_c: U64) -> (StrBuf, U64, U64) {
+    if fuel == 0 || nid == 0 {
+        (sb, ret_c, el_c)
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 10 {
+            let +d = ar.d.get_u64(nid);
+            let +st = Ir.Dump.rc_let_status(d);
+            let +fl = Ir.Dump.rc_flag_names(d);
+            let +vn = ar.s2.get_str(nid);
+            let +vt = ar.s3.get_str(nid);
+            let +rhs_op = ar.op.get_u64(ar.a.get_u64(nid));
+            let +rhs_nm = Ir.Dump.op_name(rhs_op);
+            let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, ar.b.get_u64(nid), vn, 0);
+            let +us_s = if uses >= 2 { "2+" } else { uses.to_str() };
+            let +nr = if st == "RETAIN" { ret_c.wrap_add(1) } else { ret_c };
+            let +ne = if st == "ELIDED" { el_c.wrap_add(1) } else { el_c };
+            let +ln = f"  let ${vn}: ${vt} | ${st} | flags=${fl} | rhs=${rhs_nm} | uses=${us_s}\n";
+            let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb.push(ln), nr, ne);
+            Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.b.get_u64(nid), sb1, r1, e1)
+        } else if op == 14 || op == 12 || op == 20 || op == 35 || op == 36 || op == 55 {
+            let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c);
+            let (sb2, r2, e2) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.b.get_u64(nid), sb1, r1, e1);
+            Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.c.get_u64(nid), sb2, r2, e2)
+        } else if op == 19 {
+            let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c);
+            let (sb2, r2, e2) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.b.get_u64(nid), sb1, r1, e1);
+            let (sb3, r3, e3) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.c.get_u64(nid), sb2, r2, e2);
+            Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.d.get_u64(nid), sb3, r3, e3)
+        } else if op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 {
+            let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c);
+            Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.b.get_u64(nid), sb1, r1, e1)
+        } else if op == 15 || op == 33 {
+            let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c);
+            Ir.Dump.rc_walk_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), sb1, r1, e1)
+        } else if op == 13 || op == 22 || op == 24 || op == 32 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.Dump.rc_walk_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), sb, ret_c, el_c)
+        } else {
+            (sb, ret_c, el_c)
+        }
+    }
+}
+
+fn Ir.Dump.rc_walk_list(fuel: U64, +ar: IrArena, head: U64, sb: StrBuf, ret_c: U64, el_c: U64) -> (StrBuf, U64, U64) {
+    if fuel == 0 || head == 0 {
+        (sb, ret_c, el_c)
+    } else {
+        let (sb1, r1, e1) = Ir.Dump.rc_walk_lets(fuel.sat_sub(1), ar, ar.list_val.get_u64(head), sb, ret_c, el_c);
+        Ir.Dump.rc_walk_list(fuel.sat_sub(1), ar, ar.list_next.get_u64(head), sb1, r1, e1)
+    }
+}
+

@@ -1,8 +1,35 @@
+@register(CliCmdClass, "bootstrap")
+fn Cli.Ops.class_bootstrap() -> U64 {
+    2
+}
+
 @register(CliCmdClass, "state")
 fn Cli.Ops.class_state() -> U64 { 2 }
 
 @register(CliCmdClass, "topology")
 fn Cli.Ops.class_topology() -> U64 { 3 }
+
+@register(CliOps, "bootstrap")
+fn Cli.Ops.cmd_bootstrap(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +bad = Core.Args.first_unknown_flag(av, 4, "--stage,--out", "--stats,--no-laws,--no-cache,--json");
+    if argc < 4 {
+        let _p = Io.println("usage: dirt bootstrap [db] [branch] [--stage 2|3] [--out <bin>] [--stats] [--no-laws] [--no-cache] [--json]");
+        1
+    } else if bad != "" {
+        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt bootstrap [db] [branch] [--stage 2|3] [--out <bin>] [--stats] [--no-laws] [--no-cache] [--json]");
+        1
+    } else {
+        let +has_st = Core.Args.has_flag(av, "--stage");
+        let +st_s = Core.Args.flag_value(av, "--stage");
+        let +st_n = if has_st && st_s == "" { 0 } else if st_s == "" { 3 } else { Core.Str.str_to_u64(st_s) };
+        if st_n != 2 && st_n != 3 {
+            let _e = Io.println(f"error: InvalidStage (${st_s}) | expected --stage 2 or --stage 3");
+            1
+        } else {
+            Db.Boot.db_bootstrap(av.get_str(2), av.get_str(3), st_n, Core.Args.flag_value(av, "--out"), Core.Args.has_flag(av, "--no-laws") == false, Core.Args.has_flag(av, "--no-cache"), Core.Args.has_flag(av, "--json"))
+        }
+    }
+}
 
 @register(CliOps, "budget")
 fn Cli.Ops.cmd_budget(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
@@ -26,8 +53,12 @@ fn Cli.Ops.cmd_clone(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, 
 
 @register(CliOps, "dump")
 fn Cli.Ops.cmd_dump(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +bad = Core.Args.first_unknown_flag(av, 4, "", "--ast,--norm,--c,--rc");
     if argc < 4 {
-        let _p = Io.println("usage: dirt dump <db> <branch> [--ast|--norm|--c]");
+        let _p = Io.println("usage: dirt dump [db] [branch] [--ast|--norm|--c|--rc [fn_prefix]]");
+        1
+    } else if bad != "" {
+        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt dump [db] [branch] [--ast|--norm|--c|--rc [fn_prefix]]");
         1
     } else {
         let +src = Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3));
@@ -35,6 +66,22 @@ fn Cli.Ops.cmd_dump(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, S
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
+        } else if flag == "--rc" {
+            let +filt = if argc >= 6 { av.get_str(5) } else { "" };
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            if im.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(av.get_str(2), av.get_str(3), im.err)));
+                5
+            } else {
+                let (out, cnt) = Ir.Dump.rc_mod(im, syms.struct_fields, filt);
+                if filt != "" && cnt == 0 {
+                    let _e = Io.println(f"error: DefNotFound (${filt})");
+                    1
+                } else {
+                    let _p = Io.println(out);
+                    0
+                }
+            }
         } else if flag == "--ast" || flag == "--norm" {
             let +ts = Lex.lex_source(src);
             if ts.err != "" {

@@ -1,3 +1,17 @@
+fn Cli.Out.append_fit_loop(rem: U64, +det: Array<String>, idx: U64, +acc: String, max_tok: U64, kept: U64) -> (String, U64) {
+    if rem == 0 || idx >= det.len() {
+        (acc, kept)
+    } else {
+        let +ln = Core.Text.cap_line(det.get_str(idx), 180);
+        let +cand = if acc == "" { ln } else { f"${acc}\n${ln}" };
+        if Cli.Out.est_tokens(cand) <= max_tok {
+            Cli.Out.append_fit_loop(rem.sat_sub(1), det, idx.wrap_add(1), cand, max_tok, kept.wrap_add(1))
+        } else {
+            (acc, kept)
+        }
+    }
+}
+
 fn Cli.Out.cap_path() -> String needs { Fs } {
     let +st = Core.Fs.read_or("/proc/self/stat", "");
     let +pid = if st == "" { "0" } else { st.split(" ").get_str(0) };
@@ -55,6 +69,33 @@ fn Cli.Out.ok(+verb: String, +text: String) -> (U64, String) {
     Cli.Out.res(0, verb, text)
 }
 
+fn Cli.Out.prioritize_failure_output(+verb: String, +text: String, max_tok: U64) -> String {
+    if Cli.Out.est_tokens(text) <= max_tok {
+        text
+    } else {
+        let +lines = text.split("\n");
+        let (pri, det) = Core.Out.split_priority_loop(lines.len().wrap_add(1), lines, 0, Core.Str.empty_strs(), Core.Str.empty_strs());
+        let +pri_cap = if max_tok > 120 { max_tok.sat_sub(80) } else { max_tok };
+        let (pri_txt, pri_kept) = Cli.Out.append_fit_loop(pri.len().wrap_add(1), pri, 0, "", pri_cap, 0);
+        let +pri_om = pri.len().sat_sub(pri_kept);
+        let +head = if pri_om > 0 {
+            let +m = f"... (+${pri_om} more failure/summary lines of ${pri.len()} total)";
+            if pri_txt == "" { m } else { f"${pri_txt}\n${m}" }
+        } else {
+            pri_txt
+        };
+        let +det_cap = if max_tok > 60 { max_tok.sat_sub(40) } else { max_tok };
+        let (full_txt, det_kept) = Cli.Out.append_fit_loop(det.len().wrap_add(1), det, 0, head, det_cap, 0);
+        let +det_om = det.len().sat_sub(det_kept);
+        let +ftr = if det_om > 0 {
+            f"... (${det_om} verbose output lines omitted from ${verb}; rerun failing test with: dirt test --only <name>)"
+        } else {
+            ""
+        };
+        if ftr == "" { full_txt } else if full_txt == "" { ftr } else { f"${full_txt}\n${ftr}" }
+    }
+}
+
 fn Cli.Out.res(code: U64, +verb: String, +text: String) -> (U64, String) {
     if Cli.Out.fits(text) {
         (code, text)
@@ -62,6 +103,19 @@ fn Cli.Out.res(code: U64, +verb: String, +text: String) -> (U64, String) {
         let +t = Cli.Out.est_tokens(text);
         let +lim = Cli.Out.max_tokens();
         (7, f"error: OutputBudgetExceeded (verb=${verb}, tokens=${t}, limit=${lim}) | hint: narrow output (e.g. --lines A..B, --ns, --limit N, or --def NAME)")
+    }
+}
+
+fn Cli.Out.res_prioritized(code: U64, +verb: String, +text: String) -> (U64, String) {
+    if Cli.Out.fits(text) {
+        (code, text)
+    } else {
+        let +sum = Cli.Out.prioritize_failure_output(verb, text, Cli.Out.max_tokens());
+        if Cli.Out.fits(sum) {
+            (code, sum)
+        } else {
+            (code, Core.Text.cap_line(sum, 2400))
+        }
     }
 }
 
