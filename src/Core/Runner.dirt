@@ -70,12 +70,17 @@ fn Core.Runner.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Io 
 }
 
 fn Core.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(src));
+    let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(Core.Runner.compiler_id().concat("\n").concat(src)));
     let +crc = Emit.Build.compile_file(src, out_bin);
     if crc != 0 {
         crc
     } else {
-        let +res = Process.run_bin_env(out_bin, ek, ev, "", "");
+        let +self_exe = Core.Runner.self_exe_path();
+        let +res = if ek != "" && self_exe != "" {
+            Process.run_bin_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+        } else {
+            Process.run_bin_env(out_bin, ek, ev, "", "")
+        };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -200,7 +205,7 @@ fn Core.Runner.test_slice_src(+db: String, +branch: String, +only: String) -> St
 }
 
 fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
-    let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(slice));
+    let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Core.Runner.compiler_id().concat("\n").concat(slice)));
     let +ready = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
         true
     } else {
@@ -209,7 +214,12 @@ fn Core.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, 
     if ready == false {
         999
     } else {
-        let +res = Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "");
+        let +self_exe = Core.Runner.self_exe_path();
+        let +res = if self_exe != "" {
+            Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "DIRT_SELF_BIN", self_exe)
+        } else {
+            Process.run_bin_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "")
+        };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -235,18 +245,41 @@ fn Core.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool
 }
 
 fn Core.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(src));
+    let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(Core.Runner.compiler_id().concat("\n").concat(src)));
     let +crc = if Process.run_bin_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
     if crc != 0 {
         crc
     } else {
-        let +res = Process.run_bin_env(out_bin, ek, ev, "", "");
+        let +self_exe = Core.Runner.self_exe_path();
+        let +res = if ek != "" && self_exe != "" {
+            Process.run_bin_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+        } else {
+            Process.run_bin_env(out_bin, ek, ev, "", "")
+        };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
         let _p = if body != "" { Io.println(body) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
         code
+    }
+}
+
+fn Core.Runner.self_exe_path() -> String needs { Process } {
+    let +r = Process.run_bin_out("readlink", "-f", "/proc/self/exe", "", "", "");
+    if r.starts_with("0\n") {
+        r.slice(2, r.len()).trim()
+    } else {
+        ""
+    }
+}
+
+fn Core.Runner.compiler_id() -> String needs { Process } {
+    let +r = Process.run_bin_out("sha256sum", "/proc/self/exe", "", "", "", "");
+    if r.starts_with("0\n") && r.len() >= 18 {
+        r.slice(2, 18)
+    } else {
+        "v0"
     }
 }
 
