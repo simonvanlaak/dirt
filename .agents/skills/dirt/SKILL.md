@@ -22,6 +22,8 @@ error Bad { code: U64 }
 fn pos(x: U64) -> Result<U64, Bad> { let +v = if x == 0 { Result::Err(Bad { code: 1 }) } else { Result::Ok(x) }?; Result::Ok(v.wrap_add(1)) }
 effect Clock { fn now() -> U64; } ; layer FixedClock for Clock { fn now() -> U64 { 42 } }
 law ts_42(x: U8) -> { provide { FixedClock } { Clock.now() } == 42 }
+@register(HttpRoute, "GET /health") fn Api.health() -> String { "ok" }
+fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
 # NOT Rust / NOT TypeScript
 - ZERO COMMENTS (// or /* */ = error); rationale goes in --msg.
@@ -31,13 +33,14 @@ law ts_42(x: U8) -> { provide { FixedClock } { Clock.now() } == 42 }
 - NO macros/pub/impl/trait/mod/use/async/await/null/return/for: dot namespaces; Io.println(f"${x}"); Array::new().push(...).
 - Recursion must terminate: decreasing 1st U64 param (rem.sat_sub(1)) + 'if rem == 0', or needs { Diverge }.
 - Explicit effects: 'needs { ... }' or 'provide { Real... / BrowserWeb / Mem... } { ... }'.
+- Avoid central string if/else hubs: use '@register(Group, "key")' + 'dispatch Group(k, ...) else fb' (routes: HttpRoute, jobs: Job).
 
 # DB-First Loop (dirt.db only; worktrees auto-share <git-common-dir>/dirt.db — branch persists per checkout)
-1. Query:  dirt status | log | grep <pat> | find [--kind|--needs] | cat <def> | context <def> [--contracts-only] | deps|callers <def>
+1. Query:  dirt status | log | grep <pat> | find [--kind|--needs|--ns] | cat <def> | context <def> [--contracts-only] | deps|callers <def>
 2. Branch: dirt branch create <br> | dirt switch <br> (persists per checkout; use `dirt -b <br> <cmd>` for one-off cross-branch calls)
 3. Edit:   dirt tee --msg "why" | dirt patch <def> - --msg "why" | dirt batch --msg "why"
 4. Verify: dirt check (types + native prover + budgets + cached host_tests) | dirt run
-5. Merge:  dirt merge (gates + WeakLaw mutation + auto-SemVer + mirror)
+5. Merge:  dirt merge [--ours|--theirs] (fail-fast gates + commutative merge + auto-SemVer + mirror)
 
 # Builtin Effects & Codecs (provide { Real... / BrowserWeb } { ... })
 - Io (RealIo): Io.println(s: String) -> Bool
