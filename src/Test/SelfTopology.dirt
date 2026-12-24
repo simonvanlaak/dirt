@@ -1,0 +1,68 @@
+fn Test.SelfTopology.assert_rc(got: U64, want: U64, +label: String) -> U64 needs { Io } {
+    if got == want {
+        0
+    } else {
+        let _e = Io.println(f"FAIL ${label}: got=${got.to_str()} want=${want.to_str()}");
+        1
+    }
+}
+
+host_test Test.SelfTopology.selftest_topology_rules() {
+    provide { RealIo } {
+        let +ok_src = "topology Core = platform;\ntopology Prove = subsystem;\ntopology Autopilot = stream;\ntopology Autopilot.Platform = platform;\ntopology Test = enabling;\nfn Core.id(x: U64) -> U64 { x }\nfn Prove.secret(x: U64) -> U64 { Core.id(x) }\n@public\nfn Prove.verify(x: U64) -> U64 { Prove.secret(x) }\nfn Autopilot.Platform.prep(x: U64) -> U64 { Core.id(x) }\nfn Autopilot.Intake.run(x: U64) -> U64 { Autopilot.Platform.prep(Prove.verify(x)) }\nfn Autopilot.Execute.run(x: U64) -> U64 { Autopilot.Platform.prep(x) }\nfn Billing.charge(x: U64) -> U64 { Core.id(Prove.verify(x)) }\nfn Test.check_all(x: U64) -> U64 { Billing.charge(Prove.secret(Autopilot.Intake.run(x))) }\nfn main() -> U64 { Billing.charge(Autopilot.Execute.run(0)) }\n";
+        let +cr = Emit.Build.compile_dirt_source(ok_src);
+        let +f0 = if cr.err == "" { 0 } else { let _e = Io.println(f"FAIL compile ok_src: ${cr.err}"); 1 };
+        let +f1 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(ok_src), 0, "valid_nested_topology");
+        let +f1b = Test.SelfTopology.assert_rc(Db.Policy.src_check_budgets(ok_src, false), 0, "src_check_budgets_ok");
+        let +bad_cross = "topology Core = platform;\nfn Billing.a(x: U64) -> U64 { Checkout.b(x) }\nfn Checkout.b(x: U64) -> U64 { x }\nfn main() -> U64 { Billing.a(1) }\n";
+        let +f2 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_cross), 7, "cross_stream_blocked");
+        let +bad_nested = "topology Autopilot = stream;\ntopology Autopilot.Platform = platform;\nfn Autopilot.Intake.a(x: U64) -> U64 { Autopilot.Execute.b(x) }\nfn Autopilot.Execute.b(x: U64) -> U64 { x }\nfn main() -> U64 { Autopilot.Intake.a(1) }\n";
+        let +f3 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_nested), 7, "nested_cross_stream_blocked");
+        let +bad_leak = "topology Autopilot = stream;\ntopology Autopilot.Platform = platform;\nfn Autopilot.Platform.p(x: U64) -> U64 { x }\nfn Billing.a(x: U64) -> U64 { Autopilot.Platform.p(x) }\nfn main() -> U64 { Billing.a(1) }\n";
+        let +f4 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_leak), 7, "local_platform_leak_blocked");
+        let +bad_sub = "topology Prove = subsystem;\nfn Prove.secret(x: U64) -> U64 { x }\nfn Billing.a(x: U64) -> U64 { Prove.secret(x) }\nfn main() -> U64 { Billing.a(1) }\n";
+        let +f5 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_sub), 7, "subsystem_internal_blocked");
+        let +bad_en = "topology Test = enabling;\nfn Test.helper(x: U64) -> U64 { x }\nfn Billing.a(x: U64) -> U64 { Test.helper(x) }\nfn main() -> U64 { Billing.a(1) }\n";
+        let +f6 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_en), 7, "enabling_dep_blocked");
+        let +bad_cyc = "topology P1 = platform;\ntopology P2 = platform;\nfn P1.a(x: U64) -> U64 { P2.b(x) }\nfn P2.b(x: U64) -> U64 { P1.a(x) }\nfn main() -> U64 { P1.a(1) }\n";
+        let +f7 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_cyc), 7, "platform_cycle_blocked");
+        let +bad_role = Emit.Build.compile_dirt_source("topology Core = bogus;\nfn main() -> U64 { 0 }\n");
+        let +f8 = if bad_role.err != "" { 0 } else { let _e = Io.println("FAIL invalid role accepted"); 1 };
+        let +f9 = if Db.Version.is_boundary_decl("Core.$topology", "topology", "topology Core = platform;") { 0 } else { 1 };
+        f0.wrap_add(f1).wrap_add(f1b).wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9)
+    }
+}
+
+host_test Test.SelfTopology.selftest_topology_db_and_cli() {
+    provide { RealSqlite } {
+        provide { RealFs } {
+            provide { RealIo } {
+                let +db = "/tmp/dirt_selftest_topology.db";
+                let _rm = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let _init = Db.Store.db_init(db);
+                let _br = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('dev')", "", "", "");
+                let +r_set1 = Db.Topology.db_topology_cli(db, "set", "dev", "Core", "platform");
+                let +r_set2 = Db.Topology.db_topology_cli(db, "set", "dev", "Autopilot", "stream");
+                let +r_set3 = Db.Topology.db_topology_cli(db, "set", "dev", "Autopilot.Platform", "platform");
+                let +r_list = Db.Topology.db_topology_cli(db, "list", "dev", "", "");
+                let _t1 = Db.Store.db_tee_src_core(db, "dev", "Core.id", "fn Core.id(x: U64) -> U64 { x }", "add Core.id");
+                let _t2 = Db.Store.db_tee_src_core(db, "dev", "Autopilot.Platform.p", "fn Autopilot.Platform.p(x: U64) -> U64 { Core.id(x) }", "add local plat");
+                let _t3 = Db.Store.db_tee_src_core(db, "dev", "Autopilot.Intake.run", "fn Autopilot.Intake.run(x: U64) -> U64 { Autopilot.Platform.p(x) }", "add intake");
+                let +r_ok = Db.Topology.db_check_topology(db, "dev");
+                let _t4 = Db.Store.db_tee_src_core(db, "dev", "Autopilot.Execute.run", "fn Autopilot.Execute.run(x: U64) -> U64 { Autopilot.Intake.run(x) }", "bad cross sub-stream");
+                let +r_bad = Db.Topology.db_check_topology(db, "dev");
+                let +r_rm = Db.Topology.db_topology_cli(db, "rm", "dev", "Autopilot.Platform", "");
+                let _cl = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let +f0 = Test.SelfTopology.assert_rc(r_set1, 0, "cli_set_core");
+                let +f1 = Test.SelfTopology.assert_rc(r_set2, 0, "cli_set_autopilot");
+                let +f2 = Test.SelfTopology.assert_rc(r_set3, 0, "cli_set_autopilot_plat");
+                let +f3 = Test.SelfTopology.assert_rc(r_list, 0, "cli_list");
+                let +f4 = Test.SelfTopology.assert_rc(r_ok, 0, "db_check_ok");
+                let +f5 = Test.SelfTopology.assert_rc(r_bad, 7, "db_check_bad_cross_substream");
+                let +f6 = Test.SelfTopology.assert_rc(r_rm, 0, "cli_rm");
+                f0.wrap_add(f1).wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6)
+            }
+        }
+    }
+}
+
