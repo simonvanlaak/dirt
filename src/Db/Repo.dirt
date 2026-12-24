@@ -120,29 +120,27 @@ fn Db.Repo.cmd_clone(+spec: String, +target_dir0: String) -> U64 needs { Fs, Pro
     } else {
         let +url = Db.Repo.normalize_clone_url(spec);
         let +dir = if target_dir0 != "" { target_dir0 } else { Db.Repo.clone_dir_from_url(url) };
-        let +cl = Core.Proc.run_out("git", "clone", url, dir, "", "");
+        let +script = "URL=\"$(printf '%s\n' \"$1\" | sed -n '1p')\"\nDIR=\"$(printf '%s\n' \"$1\" | sed -n '2p')\"\n(git clone --filter=blob:none --no-checkout \"$URL\" \"$DIR\" 2>/dev/null || git clone --no-checkout \"$URL\" \"$DIR\") && printf '/*\\n!/src/\\n' | git -C \"$DIR\" sparse-checkout set --no-cone --stdin && git -C \"$DIR\" checkout -q";
+        let +cl = Core.Proc.run_out("sh", "-c", script, "_", f"${url}\n${dir}", "");
         if cl.starts_with("0\n") == false {
             let _e = Io.println(f"error: GitCloneFailed (${url}) => ${cl}");
             8
         } else {
             let +root = f"${dir}/";
             let +db = f"${root}dirt.db";
-            let +hrc = Db.Repo.hydrate_main_from_src(db, root, false);
-            if hrc != 0 {
-                hrc
-            } else {
-                let +exp0 = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
-                let +is_dir = exp0.len() > 0 && exp0.slice(exp0.len().sat_sub(1), exp0.len()) == "/";
-                let +gm = if exp0 != "" && exp0 != "OK" && exp0.starts_with("ERROR") == false { Db.Mirror.resolve_git_mirror(db, exp0) } else { "" };
-                let +gm_parts = gm.split("\n");
-                let _hd = if gm_parts.len() >= 2 && gm_parts.get_str(0) != "" && gm_parts.get_str(1) != "" {
-                    Db.Mirror.git_hide_mirror_path(gm_parts.get_str(0), gm_parts.get_str(1), is_dir)
-                } else {
-                    false
-                };
-                let _cp = Db.Repo.cache_pull_release(db, root, true);
-                let _p = Io.println(f"cloned: ${dir} (ready; run 'cd ${dir} && dirt branch create <branch>')");
+            let +prc = Db.Repo.pull_db_release(db, root);
+            if prc == 0 {
+                let _p = Io.println(f"cloned: ${dir} (pulled prebuilt dirt.db from dirt-cache release; ready)");
                 0
+            } else {
+                let +hrc = Db.Repo.hydrate_main_from_src(db, root, false);
+                if hrc != 0 {
+                    hrc
+                } else {
+                    let _cp = if prc != 2 { Db.Repo.cache_pull_release(db, root, true) } else { 0 };
+                    let _p = Io.println(f"cloned: ${dir} (ready; run 'cd ${dir} && dirt branch create <branch>')");
+                    0
+                }
             }
         }
     }
@@ -414,6 +412,43 @@ fn Db.Repo.normalize_clone_url(+spec: String) -> String {
             f"https://github.com/${spec}.git"
         } else {
             spec
+        }
+    }
+}
+
+fn Db.Repo.pull_db_gz(+db: String, +in_gz: String, +repo_root: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +uz = Core.Proc.run_out("sh", "-c", f"gzip -dc '${in_gz}' > '${db}'", "", "", "");
+    if uz.starts_with("0\n") == false {
+        let _rm = Core.Fs.rm_quiet(db);
+        1
+    } else {
+        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
+        if cnt == "" || cnt == "0" || cnt == "OK" || cnt.starts_with("ERROR") {
+            let _rm = Core.Fs.rm_quiet(db);
+            1
+        } else {
+            let +saved = Db.Repo.meta_or(db, "git_head", "");
+            let +cur = Db.Repo.git_head_sha(repo_root);
+            if saved != "" && cur != "" && saved == cur { 0 } else { 2 }
+        }
+    }
+}
+
+fn Db.Repo.pull_db_release(+db: String, +repo_root: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +has_gh = Core.Proc.run_out("sh", "-c", "command -v gh >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    if has_gh == false {
+        1
+    } else {
+        let +tmp = f"/tmp/dirt_rel_db_${Core.Hash.content_hash(db)}.db.gz";
+        let _rm = Core.Fs.rm_quiet(tmp);
+        let +dl = Core.Proc.run_out("sh", "-c", f"cd '${repo_root}' && gh release download dirt-cache -p 'dirt.db.gz' -O '${tmp}' 2>/dev/null", "", "", "");
+        if dl.starts_with("0\n") && Core.Proc.run_out("test", "-s", tmp, "", "", "").starts_with("0\n") {
+            let +rc = Db.Repo.pull_db_gz(db, tmp, repo_root);
+            let _rm2 = Core.Fs.rm_quiet(tmp);
+            rc
+        } else {
+            let _rm2 = Core.Fs.rm_quiet(tmp);
+            1
         }
     }
 }

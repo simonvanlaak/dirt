@@ -101,6 +101,40 @@ host_test Test.SelfCollab.selftest_contract_gate_internal_helper() {
     }
 }
 
+host_test Test.SelfCollab.selftest_pull_prebuilt_db_gz() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +base = "/tmp/dt_prebuilt_db_gz";
+        let +repo = f"${base}/repo";
+        let +db = f"${repo}/dirt.db";
+        let +gz = f"${base}/dirt.db.gz";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${repo}/src", "", "", "");
+        let _gi = Core.Proc.run_out("git", "init", "-b", "main", repo, "");
+        let _c1 = Core.Proc.run_out("git", "-C", repo, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", repo, "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${repo}/src/_manifest.txt", "Math.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${repo}/src/Math.dirt", "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _ga = Core.Proc.run_out("git", "-C", repo, "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "v1");
+        let +hrc = Db.Repo.hydrate_main_from_src(db, f"${repo}/", true);
+        let _cp = Core.Sql.exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", "", "", "");
+        let _gz = Core.Proc.run_out("sh", "-c", f"gzip -c '${db}' > '${gz}'", "", "", "");
+        let _rmdb = Core.Fs.rm_quiet(db);
+        let +rc_exact = Db.Repo.pull_db_gz(db, gz, f"${repo}/");
+        let +got_def = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let _w3 = Core.Fs.write_ok(f"${repo}/src/Math.dirt", "fn Math.inc(x: U64) -> U64 { x.wrap_add(2) }\n");
+        let _ga2 = Core.Proc.run_out("git", "-C", repo, "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "v2");
+        let _rmdb2 = Core.Fs.rm_quiet(db);
+        let +rc_stale = Db.Repo.pull_db_gz(db, gz, f"${repo}/");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(hrc, 0, "hydrate ok")
+            .wrap_add(assert_eq(rc_exact, 0, "pull_db_gz exact match returns 0"))
+            .wrap_add(assert_eq(got_def, "Math.inc", "pull_db_gz restored defs"))
+            .wrap_add(assert_eq(rc_stale, 2, "pull_db_gz stale HEAD returns 2"))
+    }
+}
+
 host_test Test.SelfCollab.selftest_toml_bags_roundtrip() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +dir = "/tmp/dt_toml_bags/";
