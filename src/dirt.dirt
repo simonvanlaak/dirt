@@ -4675,42 +4675,14 @@ fn store_rationale_loop(rem: U64, idx: U64, +db: String, +branch: String, +names
 }
 
 fn db_tee_batch(+db: String, +branch: String, +file_path: String, +msg: String) -> U64 needs { Fs, Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
-        let +ts = lex_source(src);
-        if ts.err.starts_with("CommentsForbidden") {
-            let _e = Io.println("error: ".concat(ts.err));
-            2
-        } else if ts.err != "" {
-            let _e = Io.println("error: ".concat(ts.err));
-            5
-        } else {
-            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
-            if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
-            } else {
-                let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-                let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
-                let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
-                let _rx = reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, db_load_branch_names_map(db, branch), 0);
-                let _rm = store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
-                let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
-                let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
-                let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
-                0
-            }
-        }
-    }
+    db_tee_batch_opt(db, branch, file_path, msg, true)
 }
 
-fn db_tee(+db: String, +branch: String, +name: String, +file_path: String, +msg: String) -> U64 needs { Fs, Sqlite, Io } {
+fn db_tee(+db: String, +branch: String, +name: String, +file_path: String, +msg: String, run_check: Bool) -> U64 needs { Fs, Sqlite, Io } {
     let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
     let +res = db_tee_src_core(db, branch, name, src, msg);
     let _p = Io.println(res);
+    let _pc = if run_check && res.starts_with("stored:") { db_fast_precheck(db, branch, f",${name},") } else { 0 };
     if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
 }
 
@@ -6665,15 +6637,15 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 }
             }
         } else if cmd == "tee" && argc >= 5 && (av.get_str(4) == "-" || av.get_str(4).contains(".dirt")) {
-            let +msg = if argc >= 7 && av.get_str(5) == "--msg" { av.get_str(6) } else { "" };
-            db_tee_batch(av.get_str(2), av.get_str(3), av.get_str(4), msg)
+            let +msg = cli_flag_value(av, "--msg");
+            db_tee_batch_opt(av.get_str(2), av.get_str(3), av.get_str(4), msg, cli_has_flag(av, "--no-check") == false)
         } else if cmd == "tee" {
             if argc < 6 {
-                let _p = Io.println("usage: dirt tee [db] [branch] [name] <file.dirt|-> [--msg <why>] (name inferred from the source when omitted)");
+                let _p = Io.println("usage: dirt tee [db] [branch] [name] <file.dirt|-> [--msg <why>] [--no-check] (name inferred from the source when omitted)");
                 1
             } else {
-                let +msg = if argc >= 8 && av.get_str(6) == "--msg" { av.get_str(7) } else { "" };
-                db_tee(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), msg)
+                let +msg = cli_flag_value(av, "--msg");
+                db_tee(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), msg, cli_has_flag(av, "--no-check") == false)
             }
         } else if cmd == "switch" {
             if argc < 4 { let _p = Io.println("usage: dirt switch [db] <branch> (creates it from main if missing)"); 1 } else { db_switch(av.get_str(2), av.get_str(3)) }
@@ -6700,9 +6672,9 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 let _p = Io.println("usage: dirt patch [db] [branch] <def> (<old> <new> | -) [--msg <why>] [--all] [--dry-run]");
                 1
             } else if av.get_str(5) == "-" {
-                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), "-", "", cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"))
+                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), "-", "", cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"), cli_has_flag(av, "--no-check") == false)
             } else {
-                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"))
+                db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"), cli_has_flag(av, "--all"), cli_has_flag(av, "--dry-run"), cli_has_flag(av, "--no-check") == false)
             }
         } else if cmd == "put" {
             if argc < 6 {
@@ -6719,7 +6691,7 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 db_fill_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), cli_flag_value(av, "--msg"))
             }
         } else if cmd == "batch" {
-            db_batch(av.get_str(2), av.get_str(3), cli_flag_value(av, "--msg"), cli_has_flag(av, "--dry-run"))
+            db_batch(av.get_str(2), av.get_str(3), cli_flag_value(av, "--msg"), cli_has_flag(av, "--dry-run"), cli_has_flag(av, "--no-check") == false)
         } else if cmd == "grep" {
             if argc < 5 {
                 let _p = Io.println("usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)");
@@ -6729,11 +6701,11 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             }
         } else if cmd == "tee-batch" || cmd == "import" {
             if argc < 5 {
-                let _p = Io.println("usage: dirt tee-batch <db> <branch> <file.dirt|-> [--msg <why>]");
+                let _p = Io.println("usage: dirt tee-batch <db> <branch> <file.dirt|-> [--msg <why>] [--no-check]");
                 1
             } else {
-                let +msg = if argc >= 7 && av.get_str(5) == "--msg" { av.get_str(6) } else { "" };
-                db_tee_batch(av.get_str(2), av.get_str(3), av.get_str(4), msg)
+                let +msg = cli_flag_value(av, "--msg");
+                db_tee_batch_opt(av.get_str(2), av.get_str(3), av.get_str(4), msg, cli_has_flag(av, "--no-check") == false)
             }
         } else if cmd == "ls" {
             if argc < 4 { let _p = Io.println("usage: dirt ls [db] [branch] [Ns.prefix]"); 1 } else { print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "")) }
@@ -9099,7 +9071,7 @@ fn check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fnset: Map<Stri
     rec_check_loop(ts.kinds.len().wrap_add(2), ts, 0, cg, eqcg, info)
 }
 
-fn db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool) -> U64 needs { Sqlite, Io } {
+fn db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
     let +pair = if old_arg == "-" { parse_patch_block(read_stdin_all()) } else { (old_arg, new_arg) };
     let (old_s, new_s) = pair;
     if old_s == "" {
@@ -9123,6 +9095,7 @@ fn db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +
         } else {
             let +res = db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
             let _p = Io.println(res);
+            let _pc = if run_check && res.starts_with("patched:") { db_fast_precheck(db, branch, f",${name},") } else { 0 };
             if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
         }
     }
@@ -9174,7 +9147,7 @@ fn batch_tee(+db: String, +branch: String, +src: String, +msg: String) -> String
     }
 }
 
-fn db_batch(+db: String, +branch: String, +msg: String, dry: Bool) -> U64 needs { Sqlite, Io } {
+fn db_batch(+db: String, +branch: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
     if branch == "main" {
         let _e = Io.println("error: ProtectedBranch");
         7
@@ -9185,7 +9158,17 @@ fn db_batch(+db: String, +branch: String, +msg: String, dry: Bool) -> U64 needs 
         let +cp = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2;", tmp, branch, "");
         let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
         let +ok = res.starts_with("ok\n");
+        let +changed = if ok && run_check {
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(t.name, ','), '') FROM defs t LEFT JOIN defs o ON o.branch = ?2 AND o.name = t.name WHERE t.branch = ?1 AND t.hash != COALESCE(o.hash, '')", tmp, branch, "")
+        } else {
+            ""
+        };
         let _sw = if ok && dry == false { Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
+        let _pc = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+            db_fast_precheck(db, if dry { tmp } else { branch }, f",${changed},")
+        } else {
+            0
+        };
         let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1;", tmp, "", "");
         let _p = Io.println(if ok { if dry { f"batch: dry-run ok, nothing written\n${res.slice(3, res.len())}" } else { f"batch: applied\n${res.slice(3, res.len())}" } } else { f"${res}\nbatch: nothing applied" });
         if ok { 0 } else { 5 }
@@ -10923,7 +10906,7 @@ fn db_covers(+db: String, +def_name: String) -> U64 needs { Sqlite, Io } {
 fn db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
     let +sl = test_slice_src(db, branch, only);
-    let +needs_full = selfhost && (sl.contains("suite_dirt_bin") || sl.contains("DIRT_BRANCH_BIN"));
+    let +needs_full = selfhost && sl.contains("fn suite_dirt_bin(");
     let +s_rc = if sl != "" && needs_full == false { run_test_slice(sl, only) } else { 999 };
     if s_rc != 999 {
         s_rc
@@ -15082,6 +15065,73 @@ fn run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io 
     }
 }
 
+fn join_names_csv_loop(rem: U64, +names: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc.push(",").finish()
+    } else {
+        join_names_csv_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.push(",").push(names.get_str(idx)))
+    }
+}
+
+fn precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
+    if names_csv == "" || names_csv == "," || names_csv == ",," {
+        ""
+    } else {
+        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
+        let +res = Sqlite.exec(db, sql, branch, names_csv, "");
+        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+    }
+}
+
+fn db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 needs { Sqlite, Io } {
+    let +sl = precheck_slice_src(db, branch, names_csv);
+    if sl == "" {
+        0
+    } else {
+        let +cr = compile_dirt_source(sl);
+        if cr.err != "" {
+            let _w = Io.println(f"check_warn: ${cr.err}");
+            1
+        } else {
+            0
+        }
+    }
+}
+
+fn db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +msg: String, run_check: Bool) -> U64 needs { Fs, Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +src = if file_path == "-" { read_stdin_all() } else { Fs.read_file(file_path) };
+        let +ts = lex_source(src);
+        if ts.err.starts_with("CommentsForbidden") {
+            let _e = Io.println("error: ".concat(ts.err));
+            2
+        } else if ts.err != "" {
+            let _e = Io.println("error: ".concat(ts.err));
+            5
+        } else {
+            let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+                let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
+                let _st = store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+                let _rx = reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, db_load_branch_names_map(db, branch), 0);
+                let _rm = store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
+                let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
+                let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
+                let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
+                let _pc = if run_check { db_fast_precheck(db, branch, join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new())) } else { 0 };
+                0
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -16696,5 +16746,28 @@ fn main() -> String {
             .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
             .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
     } }
+}
+
+host_test selftest_fast_precheck_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_precheck.db";
+        let +sf = "/tmp/dt_fast_precheck.dirt";
+        let +sf2 = "/tmp/dt_fast_precheck_ok.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _w = Fs.write_file(sf, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\nfn bad_fn(x: U64) -> U64 { \"oops\" }\n");
+        let _w2 = Fs.write_file(sf2, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _t = db_tee_batch_opt(db, "dev", sf, "init", false);
+        let +r_ok = db_fast_precheck(db, "dev", ",ok_fn,");
+        let +r_bad = db_fast_precheck(db, "dev", ",bad_fn,");
+        let +r_tee = db_tee(db, "dev", "ok_fn", sf2, "upd", false);
+        let +r_pat = db_patch_cli(db, "dev", "ok_fn", "x.wrap_add(1)", "x.wrap_add(2)", "bump", false, false, true);
+        let +sl = precheck_slice_src(db, "dev", ",ok_fn,");
+        assert_eq(r_ok, 0, "valid fn passes precheck")
+            .wrap_add(assert_eq(r_bad, 1, "type-error fn warns on precheck"))
+            .wrap_add(assert_eq(r_tee, 0, "db_tee --no-check succeeds"))
+            .wrap_add(assert_eq(r_pat, 0, "db_patch_cli with precheck succeeds"))
+            .wrap_add(assert(sl.contains("fn ok_fn(") && sl.contains("fn bad_fn(") == false, "precheck slices only affected def"))
+    } } } }
 }
 
