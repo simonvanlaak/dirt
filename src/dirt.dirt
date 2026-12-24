@@ -6674,6 +6674,23 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             if argc < 5 { let _p = Io.println("usage: dirt rm <db> <branch> <def>"); 1 } else { db_rm(av.get_str(2), av.get_str(3), av.get_str(4)) }
         } else if cmd == "history" || cmd == "blame" {
             if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
+        } else if cmd == "ci-worker" {
+            if argc < 3 { let _p = Io.println("usage: dirt ci-worker [db] [--once]"); 1 } else { db_ci_worker_once(av.get_str(2)) }
+        } else if cmd == "sync" {
+            if argc < 5 {
+                let _p = Io.println("usage: dirt sync push [db] <branch> <hub> | dirt sync pull [db] <branch> <hub> | dirt sync pg-rbac");
+                1
+            } else if av.get_str(2) == "push" {
+                db_sync_push(av.get_str(3), av.get_str(4), av.get_str(5))
+            } else if av.get_str(2) == "pull" {
+                db_sync_pull(av.get_str(3), av.get_str(4), av.get_str(5))
+            } else if av.get_str(2) == "pg-rbac" {
+                let _p = Io.println(pg_rbac_schema_sql());
+                0
+            } else {
+                let _e = Io.println("usage: dirt sync push|pull|pg-rbac");
+                1
+            }
         } else if cmd == "rollback" {
             if argc < 3 { let _p = Io.println("usage: dirt rollback [db] <sN|hash|--list>"); 1 } else { db_rollback(av.get_str(2), if argc >= 4 { av.get_str(3) } else { "--list" }) }
         } else if cmd == "covers" {
@@ -6975,9 +6992,9 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 fn cli_cmd_class(+cmd: String) -> U64 {
     if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
-    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" {
+    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
-    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" {
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" || cmd == "sync" {
         3
     } else if cmd == "test" || cmd == "falsify" {
         4
@@ -13212,6 +13229,119 @@ fn db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } {
     }
 }
 
+fn pg_rbac_schema_sql() -> String {
+    r#"CREATE ROLE dirt_agent NOLOGIN;
+CREATE ROLE dirt_ci_verifier NOLOGIN;
+CREATE TABLE IF NOT EXISTS ast_nodes (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, src TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS branch_heads (branch TEXT NOT NULL, def_name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, def_name));
+CREATE TABLE IF NOT EXISTS auth_verdicts (hash TEXT NOT NULL, toolchain_fp TEXT NOT NULL, status TEXT NOT NULL, sig TEXT NOT NULL DEFAULT '', PRIMARY KEY (hash, toolchain_fp));
+ALTER TABLE branch_heads ENABLE ROW LEVEL SECURITY;
+CREATE POLICY agent_branch_only ON branch_heads FOR ALL TO dirt_agent USING (branch LIKE 'agent/%') WITH CHECK (branch LIKE 'agent/%');
+GRANT SELECT, INSERT ON ast_nodes TO dirt_agent;
+GRANT SELECT ON auth_verdicts TO dirt_agent;
+REVOKE INSERT, UPDATE, DELETE ON auth_verdicts FROM dirt_agent;
+GRANT ALL ON ast_nodes, branch_heads, auth_verdicts TO dirt_ci_verifier;
+"#
+}
+
+fn sync_stream_loop(rem: U64, +src_db: String, +dst_db: String, +branch: String, +names: Array<String>, idx: U64, sent: U64, skipped: U64) -> (U64, U64) needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        (sent, skipped)
+    } else {
+        let +nm = names.get_str(idx);
+        let +sh = Sqlite.exec(src_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +dh = Sqlite.exec(dst_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        if sh == dh && dh != "" && dh != "OK" {
+            sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent, skipped.wrap_add(1))
+        } else {
+            let +src = Sqlite.exec(src_db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+            let _w = db_tee_src_core(dst_db, branch, nm, src, "hash-sync");
+            sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent.wrap_add(1), skipped)
+        }
+    }
+}
+
+fn db_sync_push(+local_db: String, +branch: String, +hub_db: String) -> U64 needs { Sqlite, Io } {
+    if branch == "" || branch == "main" {
+        let _e = Io.println("error: ProtectedBranch (untrusted clients cannot push directly to main; push an agent/* branch for dirt ci-worker)");
+        7
+    } else if hub_db == "" {
+        let _e = Io.println("usage: dirt sync push [db] <branch> <hub.db>");
+        1
+    } else {
+        let +raw = Sqlite.exec(local_db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            let _e = Io.println(f"error: BranchEmpty (${branch})");
+            3
+        } else {
+            let +ns = raw.split("\n");
+            let +res = sync_stream_loop(ns.len().wrap_add(1), local_db, hub_db, branch, ns, 0, 0, 0);
+            let (sent, skipped) = res;
+            let _pt = pr_ensure_tables(hub_db);
+            let _op = if sent > 0 {
+                Sqlite.exec(hub_db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', 'synced from client')", branch, "", "")
+            } else {
+                "OK"
+            };
+            let _p = Io.println(f"synced_push: ${branch} -> ${hub_db} (sent=${sent.to_str()}, cached=${skipped.to_str()})");
+            0
+        }
+    }
+}
+
+fn db_sync_pull(+local_db: String, +branch: String, +hub_db: String) -> U64 needs { Sqlite, Io } {
+    if branch == "" || hub_db == "" {
+        let _e = Io.println("usage: dirt sync pull [db] <branch> <hub.db>");
+        1
+    } else {
+        let +dst_br = if branch == "main" { "origin_main" } else { branch };
+        let +raw = Sqlite.exec(hub_db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            let _e = Io.println(f"error: BranchEmpty (${hub_db}/${branch})");
+            3
+        } else {
+            let +ns = raw.split("\n");
+            let +res = sync_stream_loop(ns.len().wrap_add(1), hub_db, local_db, dst_br, ns, 0, 0, 0);
+            let (got, skipped) = res;
+            let _p = Io.println(f"synced_pull: ${hub_db}/${branch} -> ${dst_br} (pulled=${got.to_str()}, cached=${skipped.to_str()})");
+            0
+        }
+    }
+}
+
+fn db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _pt = pr_ensure_tables(db);
+    let +row = Sqlite.exec(db, "SELECT id || '\t' || src_branch FROM proposals WHERE status = 'open' ORDER BY id LIMIT 1", "", "", "");
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
+        let _p = Io.println("ci-worker: 0 open proposals");
+        0
+    } else {
+        let +ps = row.split("\t");
+        let +pid = ps.get_str(0);
+        let +br = if ps.len() > 1 { ps.get_str(1) } else { "" };
+        let +crc = db_check(db, br);
+        if crc != 0 {
+            let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> failed");
+            crc
+        } else if branch_has_contract_shift(db, br) {
+            let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'verified' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> verified (contract shift; awaiting human approval)");
+            0
+        } else {
+            let +mrc = db_merge(db, br, false, false);
+            if mrc == 0 {
+                let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'merged' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+                let _p = Io.println(f"ci-worker: p${pid} (${br}) -> merged to main");
+                0
+            } else {
+                let _u = Sqlite.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+                mrc
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14298,6 +14428,30 @@ host_test selftest_semantic_merge_and_rollback() {
             .wrap_add(assert_eq(cnt_after, "3", "main has base + a + b"))
             .wrap_add(assert_eq(rb, 0, "rollback s1 ok"))
             .wrap_add(assert_eq(cnt_rb, "1", "main restored to pre-merge state"))
+    } } } }
+}
+
+host_test selftest_hash_sync_and_ci_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +ldb = "/tmp/dt_sync_local.db";
+        let +hdb = "/tmp/dt_sync_hub.db";
+        let _rm = Process.run_bin_out("rm", "-f", ldb, hdb, "", "");
+        let _i1 = db_init(ldb);
+        let _i2 = db_init(hdb);
+        let _co = Sqlite.exec(hdb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
+        let _t1 = db_tee_src_core(ldb, "agent/f1", "add1", "fn add1(x: U64) -> U64 { x.wrap_add(1) }", "add1");
+        let +bad_main = db_sync_push(ldb, "main", hdb);
+        let +p1 = db_sync_push(ldb, "agent/f1", hdb);
+        let +p2 = db_sync_push(ldb, "agent/f1", hdb);
+        let +ci = db_ci_worker_once(hdb);
+        let +h_main = Sqlite.exec(hdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'add1'", "", "", "");
+        let +rbac = pg_rbac_schema_sql();
+        assert_eq(bad_main, 7, "untrusted push to main blocked")
+            .wrap_add(assert_eq(p1, 0, "first push succeeds"))
+            .wrap_add(assert_eq(p2, 0, "idempotent second push succeeds"))
+            .wrap_add(assert_eq(ci, 0, "ci-worker verifies and merges"))
+            .wrap_add(assert_eq(h_main, "add1", "hub main advanced by ci-worker"))
+            .wrap_add(assert(rbac.contains("ENABLE ROW LEVEL SECURITY") && rbac.contains("dirt_ci_verifier"), "pg rbac schema complete"))
     } } } }
 }
 
