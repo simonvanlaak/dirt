@@ -25,6 +25,8 @@
         Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbOpenFailed"), __dirt_str_ptr("DbPool.open"))
     } else {
         let _b = if f_busy != 0 { __dirt_ccall(f_busy, sq, 5000, 0, 0, 0, 0) } else { 0 };
+        let _w = Rt.Sql.rt_sq_exec_simple(sq, __dirt_str_ptr("PRAGMA journal_mode=WAL;"));
+        let _fk = Rt.Sql.rt_sq_exec_simple(sq, __dirt_str_ptr("PRAGMA foreign_keys=ON;"));
         let +sl = __dirt_alloc(16);
         let _s0 = __dirt_st64(sl, 0, p);
         let _s1 = __dirt_st64(sl, 8, sq);
@@ -181,16 +183,11 @@
 }
 
 @runtime(ext) fn Rt.Sql.ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
-    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("SELECT id, handler, payload FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1"), queue, 0, 0);
-    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR:")) == 1 {
+    let +until = Rt.Sys.ext__RealClock__now().wrap_add(lease_secs);
+    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("TX:UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = (SELECT id FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1) AND status = 'pending' RETURNING id, handler, payload;"), queue, __dirt_u64_to_str(until), 0);
+    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR")) == 1 {
         Rt.Test.rt__res_err1(row, __dirt_str_ptr("Queue.claim_lease"))
-    } else if Rt.Core.rt__str_len(row) == 0 {
-        Rt.Test.rt__res_ok(Rt.Coll.rt_empty_str())
     } else {
-        let +ps = Rt.Coll.rt__str_split(row, __dirt_str_ptr("\t"));
-        let +jid = Rt.Coll.rt__array_get_str(ps, 0);
-        let +until = Rt.Sys.ext__RealClock__now().wrap_add(lease_secs);
-        let _u = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = CAST(?1 AS INTEGER)"), jid, __dirt_u64_to_str(until), 0);
         Rt.Test.rt__res_ok(row)
     }
 }

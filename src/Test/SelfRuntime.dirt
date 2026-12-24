@@ -1066,3 +1066,96 @@ host_test Test.SelfRuntime.selftest_direct_elf_large_munmap() {
     } } }
 }
 
+host_test Test.SelfRuntime.selftest_runtime_hardening() {
+    provide { RealFs } { provide { RealProcess } {
+        let +srv1_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
+    let +sh = Http.listen(18991)?;
+    let +c1 = Http.accept(sh)?;
+    let _r1 = Http.respond_hdr(c1, 302, "Location: http://127.0.0.1:18992/target\r\n", "")?;
+    let +c2 = Http.accept(sh)?;
+    let +b2 = Http.req_body(c2);
+    let _r2 = Http.respond(c2, 200, f"len=${b2.len().to_str()}|tail=${b2.slice(b2.len().sat_sub(4), b2.len())}")?;
+    let _cl = Http.close(sh)?;
+    Result::Ok(0)
+}
+fn main() -> U64 {
+    match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
+}
+"#;
+        let +srv2_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
+    let +sh = Http.listen(18992)?;
+    let +c1 = Http.accept(sh)?;
+    let +auth = Http.req_header(c1, "authorization");
+    let +cook = Http.req_header(c1, "cookie");
+    let +keep = Http.req_header(c1, "x-keep");
+    let _r1 = Http.respond(c1, 200, f"auth=${auth}|cook=${cook}|keep=${keep}")?;
+    let _cl = Http.close(sh)?;
+    Result::Ok(0)
+}
+fn main() -> U64 {
+    match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
+}
+"#;
+        let +cli_src = r#"fn retry_req(rem: U64, +url: String, +hdrs: String) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        match Http.request_ex("GET", url, hdrs, "", 5000, 3) {
+            Result::Ok(r) => r,
+            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_req(rem.sat_sub(1), url, hdrs) },
+        }
+    }
+}
+fn make_big(rem: U64, acc: StrBuf) -> String {
+    if rem == 0 { acc.finish() } else { make_big(rem.sat_sub(1), acc.push("0123456789abcdef")) }
+}
+fn run_db_q() -> Result<Bool, DbErr> needs { Fs, DbPool } {
+    let _rm = match Fs.remove_file("/tmp/dt_hard_pool.db") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +pid = DbPool.open("sqlite:/tmp/dt_hard_pool.db", 4)?;
+    let +jm = DbPool.query_params(pid, "PRAGMA journal_mode;", Array::new())?;
+    let _cl = DbPool.close(pid)?;
+    Result::Ok(jm.contains("wal"))
+}
+fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue } {
+    let _rm = match Fs.remove_file("/tmp/dt_hard_q.db") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let _i = Queue.init("/tmp/dt_hard_q.db")?;
+    let +j1 = Queue.enqueue("/tmp/dt_hard_q.db", "q1", "h1", "{\"k\":1}")?;
+    let +c1 = Queue.claim_lease("/tmp/dt_hard_q.db", "q1", 60)?;
+    let +c2 = Queue.claim_lease("/tmp/dt_hard_q.db", "q1", 60)?;
+    Result::Ok(j1 > 0 && c1.contains("\th1\t") && c2 == "")
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealDbPool } { provide { RealQueue } {
+        let +ch1 = Tasks.chan_new();
+        let +ch2 = Tasks.chan_new();
+        let _s1 = Tasks.spawn_exec(ch1, "/tmp/dt_hard_srv1.bin", "", "");
+        let _s2 = Tasks.spawn_exec(ch2, "/tmp/dt_hard_srv2.bin", "", "");
+        let +r_redir = retry_req(200, "http://127.0.0.1:18991/start", "Authorization: Bearer secret\nCookie: sid=1\nX-Keep: yes");
+        let +big = make_big(2560, StrBuf::new()).concat("END!");
+        let +r_big = match Http.request_ex("POST", "http://127.0.0.1:18991/big", "Content-Type: text/plain", big, 5000, 0) {
+            Result::Ok(v) => v,
+            Result::Err(e) => e.msg,
+        };
+        let _w1 = Tasks.chan_recv(ch1);
+        let _w2 = Tasks.chan_recv(ch2);
+        let +ok_redir = r_redir.contains("auth=|cook=|keep=yes");
+        let +ok_big = r_big.contains("len=40964|tail=END!");
+        let +ok_wal = match run_db_q() { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ok_q = match run_q() { Result::Ok(b) => b, Result::Err(_e) => false };
+        f"redir=${ok_redir.to_str()}|big=${ok_big.to_str()}|wal=${ok_wal.to_str()}|q=${ok_q.to_str()}"
+    } } } } } }
+}
+"#;
+        let +c1 = Emit.Build.compile_dirt_source(srv1_src);
+        let +c2 = Emit.Build.compile_dirt_source(srv2_src);
+        let +c3 = Emit.Build.compile_dirt_source(cli_src);
+        let +ok_b = c1.err == "" && c2.err == "" && c3.err == ""
+            && Emit.Build.compile_direct_bin(srv1_src, "/tmp/dt_hard_srv1.bin") == 0
+            && Emit.Build.compile_direct_bin(srv2_src, "/tmp/dt_hard_srv2.bin") == 0
+            && Emit.Build.compile_direct_bin(cli_src, "/tmp/dt_hard_cli.bin") == 0;
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_hard_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${c1.err}|${c2.err}|${c3.err}" };
+        assert_eq(c1.err, "", "hardening srv1 compiles")
+            .wrap_add(assert_eq(c2.err, "", "hardening srv2 compiles"))
+            .wrap_add(assert_eq(c3.err, "", "hardening cli compiles"))
+            .wrap_add(assert(out.contains("redir=1|big=1|wal=1|q=1"), f"hardening output: ${out}"))
+    } }
+}
+

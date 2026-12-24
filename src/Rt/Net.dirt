@@ -72,9 +72,21 @@
 }
 
 @runtime(ext) fn Rt.Net.ext__RealNet__dns_resolve(host: U64) -> U64 {
-    if Rt.Core.rt__str_len(host) == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DnsEmptyHost"), __dirt_str_ptr("Net.dns_resolve")) }
-    else if Rt.Core.rt__str_eq(host, __dirt_str_ptr("localhost")) == 1 { Rt.Test.rt__res_ok(__dirt_str_ptr("127.0.0.1")) }
-    else { Rt.Test.rt__res_ok(host) }
+    if Rt.Core.rt__str_len(host) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DnsEmptyHost"), __dirt_str_ptr("Net.dns_resolve"))
+    } else {
+        let +ip = Rt.Net.rt_resolve_ipv4(host);
+        if ip == 0 {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DnsResolveFailed"), __dirt_str_ptr("Net.dns_resolve"))
+        } else {
+            let +sb = Rt.Coll.rt__strbuf_new();
+            let +s1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, __dirt_u64_to_str(ip.bit_and(255))), __dirt_str_ptr("."));
+            let +s2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s1, __dirt_u64_to_str(ip.shr(8).bit_and(255))), __dirt_str_ptr("."));
+            let +s3 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s2, __dirt_u64_to_str(ip.shr(16).bit_and(255))), __dirt_str_ptr("."));
+            let +s4 = Rt.Coll.rt__strbuf_push(s3, __dirt_u64_to_str(ip.shr(24).bit_and(255)));
+            Rt.Test.rt__res_ok(Rt.Coll.rt__strbuf_finish(s4))
+        }
+    }
 }
 
 @runtime(ext) fn Rt.Net.rt_http_reg(obj: U64) -> U64 {
@@ -159,58 +171,7 @@
 }
 
 @runtime(ext) fn Rt.Net.rt_http_do_raw(method: U64, url: U64, headers: U64, body_ptr: U64, body_len: U64, is_tls_force: U64) -> U64 {
-    let +u = Rt.Net.rt_parse_url_hp(url);
-    let +host = __dirt_ld64(u, 0);
-    let +port = __dirt_ld64(u, 8);
-    let +path = __dirt_ld64(u, 16);
-    let +use_tls = if is_tls_force == 1 || __dirt_ld64(u, 24) == 1 { 1 } else { 0 };
-    let +h = Rt.Net.rt_tcp_connect_raw(host, port);
-    if h == 0 {
-        __dirt_str_ptr("ERROR: ConnectFailed")
-    } else {
-        let +fd = h.sat_sub(1);
-        let +sb = Rt.Coll.rt__strbuf_new();
-        let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, method), __dirt_str_ptr(" ")), path), __dirt_str_ptr(" HTTP/1.1\r\nHost: ")), host);
-        let +sb2 = Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("\r\nConnection: close\r\n"));
-        let +sb3 = if body_len > 0 { Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("Content-Length: ")), __dirt_u64_to_str(body_len)), __dirt_str_ptr("\r\n")) } else { sb2 };
-        let +sb4 = if headers != 0 && Rt.Core.rt__str_len(headers) > 0 {
-            let +ls = Rt.Text.rt__str_lines(headers);
-            Rt.Net.rt_hdr_lines_loop(Rt.Core.rt__array_len(ls).wrap_add(1), ls, 0, sb3)
-        } else { sb3 };
-        let +req_hdr = Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb4, __dirt_str_ptr("\r\n")));
-        let +resp = if use_tls == 1 {
-            let +lssl = Rt.Crypto.rt_libssl();
-            let +f_meth = __dirt_dlsym(lssl, __dirt_str_ptr("TLS_client_method"));
-            let +f_cnew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_new"));
-            let +f_snew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_new"));
-            let +f_sfd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set_fd"));
-            let +f_conn = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_connect"));
-            let +f_wr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_write"));
-            let +f_rd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_read"));
-            let +f_fr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_free"));
-            let +f_cfr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_free"));
-            if f_meth == 0 { __dirt_str_ptr("ERROR: NoSSL") } else {
-                let +ctx = __dirt_ccall(f_cnew, __dirt_ccall(f_meth, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
-                let +ssl = __dirt_ccall(f_snew, ctx, 0, 0, 0, 0, 0);
-                let _sf = __dirt_ccall(f_sfd, ssl, fd, 0, 0, 0, 0);
-                let +cr = __dirt_ccall(f_conn, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
-                let +out = if cr != 1 { __dirt_str_ptr("ERROR: TLSConnectFailed") } else {
-                    let _w1 = __dirt_ccall(f_wr, ssl, req_hdr, Rt.Core.rt__str_len(req_hdr), 0, 0, 0);
-                    let _w2 = if body_len > 0 { __dirt_ccall(f_wr, ssl, body_ptr, body_len, 0, 0, 0) } else { 0 };
-                    Rt.Net.rt_ssl_read_all(1048576, ssl, f_rd, __dirt_alloc(4096), Rt.Coll.rt__strbuf_new())
-                };
-                let _f1 = __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0);
-                let _f2 = __dirt_ccall(f_cfr, ctx, 0, 0, 0, 0, 0);
-                out
-            }
-        } else {
-            let _w1 = Rt.Sys.rt_write_all_loop(Rt.Core.rt__str_len(req_hdr).wrap_add(1), fd, req_hdr, 0, Rt.Core.rt__str_len(req_hdr));
-            let _w2 = if body_len > 0 { Rt.Sys.rt_write_all_loop(body_len.wrap_add(1), fd, body_ptr, 0, body_len) } else { 1 };
-            Rt.Sys.rt_read_fd_loop(1048576, fd, __dirt_alloc(4096), Rt.Coll.rt__strbuf_new())
-        };
-        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        resp
-    }
+    Rt.Net.rt_http_do_raw_ex(method, url, headers, body_ptr, body_len, is_tls_force, 30000, 1)
 }
 
 @runtime(ext) fn Rt.Net.rt_http_parse_resp(raw: U64, body_only: U64) -> U64 {
@@ -256,7 +217,7 @@
 }
 
 @runtime(ext) fn Rt.Net.ext__RealHttp__get_tls_insecure(url: U64) -> U64 {
-    Rt.Net.rt_http_res_str(Rt.Net.rt_http_parse_resp(Rt.Net.rt_http_do_raw(__dirt_str_ptr("GET"), url, 0, 0, 0, 1), 1), __dirt_str_ptr("Http.get_tls_insecure"))
+    Rt.Net.rt_http_res_str(Rt.Net.rt_http_parse_resp(Rt.Net.rt_http_do_raw_ex(__dirt_str_ptr("GET"), url, 0, 0, 0, 1, 30000, 0), 1), __dirt_str_ptr("Http.get_tls_insecure"))
 }
 
 @runtime(ext) fn Rt.Net.ext__RealHttp__request(method: U64, url: U64, headers: U64, body: U64) -> U64 {
@@ -292,23 +253,13 @@
         let _so = __dirt_sys6(54, fd, 1, 2, one, 4, 0);
         let +sa = Rt.Net.rt_sockaddr_loopback(port);
         let +rb = __dirt_sys6(49, fd, sa, 16, 0, 0, 0);
-        let +rl = if rb == 0 { __dirt_sys6(50, fd, 16, 0, 0, 0, 0) } else { 1 };
+        let +rl = if rb == 0 { __dirt_sys6(50, fd, 128, 0, 0, 0, 0) } else { 1 };
         if rl != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
     }
 }
 
 @runtime(ext) fn Rt.Net.rt_tcp_connect_raw(host: U64, port: U64) -> U64 {
-    let +fd = __dirt_sys6(41, 2, 1, 0, 0, 0, 0);
-    if fd >= 9223372036854775808 { 0 } else {
-        let +sa = Rt.Net.rt_sockaddr_loopback(port);
-        let +ip = Rt.Net.rt_parse_ipv4(host);
-        let _0 = __dirt_st8(sa, 4, ip.bit_and(255));
-        let _1 = __dirt_st8(sa, 5, ip.shr(8).bit_and(255));
-        let _2 = __dirt_st8(sa, 6, ip.shr(16).bit_and(255));
-        let _3 = __dirt_st8(sa, 7, ip.shr(24).bit_and(255));
-        let +rc = __dirt_sys6(42, fd, sa, 16, 0, 0, 0);
-        if rc != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
-    }
+    Rt.Net.rt_tcp_connect_timeout(host, port, 30000)
 }
 
 @runtime(ext) fn Rt.Net.rt_http_res_str(s: U64, site: U64) -> U64 {
@@ -317,5 +268,167 @@
 
 @runtime(ext) fn Rt.Net.rt_http_request_raw(method: U64, url: U64, headers: U64, body: U64) -> U64 {
     Rt.Net.rt_http_parse_resp(Rt.Net.rt_http_do_raw(method, url, headers, body, Rt.Core.rt__str_len(body), 0), 0)
+}
+
+@runtime(ext) fn Rt.Net.rt_parse_ipv4_opt(host: U64) -> U64 {
+    if Rt.Core.rt__str_eq(host, __dirt_str_ptr("localhost")) == 1 {
+        16777343.bit_or(4294967296)
+    } else {
+        let +ps = Rt.Coll.rt__str_split(host, __dirt_str_ptr("."));
+        if Rt.Core.rt__array_len(ps) != 4 {
+            0
+        } else {
+            let +o0 = Rt.Text.rt__str_parse_u64(Rt.Coll.rt__array_get_str(ps, 0));
+            let +o1 = Rt.Text.rt__str_parse_u64(Rt.Coll.rt__array_get_str(ps, 1));
+            let +o2 = Rt.Text.rt__str_parse_u64(Rt.Coll.rt__array_get_str(ps, 2));
+            let +o3 = Rt.Text.rt__str_parse_u64(Rt.Coll.rt__array_get_str(ps, 3));
+            let +v0 = __dirt_ld64(o0, 8);
+            let +v1 = __dirt_ld64(o1, 8);
+            let +v2 = __dirt_ld64(o2, 8);
+            let +v3 = __dirt_ld64(o3, 8);
+            if __dirt_ld64(o0, 0) == 1 && __dirt_ld64(o1, 0) == 1 && __dirt_ld64(o2, 0) == 1 && __dirt_ld64(o3, 0) == 1 && v0 <= 255 && v1 <= 255 && v2 <= 255 && v3 <= 255 {
+                v0.bit_or(v1.shl(8)).bit_or(v2.shl(16)).bit_or(v3.shl(24)).bit_or(4294967296)
+            } else {
+                0
+            }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_resolve_ipv4(host: U64) -> U64 {
+    let +lit = Rt.Net.rt_parse_ipv4_opt(host);
+    if lit != 0 {
+        lit.bit_and(4294967295)
+    } else {
+        let +lc = Rt.Crypto.rt_libc();
+        let +f_gai = __dirt_dlsym(lc, __dirt_str_ptr("getaddrinfo"));
+        let +f_free = __dirt_dlsym(lc, __dirt_str_ptr("freeaddrinfo"));
+        if f_gai == 0 {
+            0
+        } else {
+            let +hints = __dirt_alloc(48);
+            let _h0 = __dirt_st64(hints, 0, 2.shl(32));
+            let _h1 = __dirt_st64(hints, 8, 1);
+            let _h2 = __dirt_st64(hints, 16, 0);
+            let _h3 = __dirt_st64(hints, 24, 0);
+            let _h4 = __dirt_st64(hints, 32, 0);
+            let _h5 = __dirt_st64(hints, 40, 0);
+            let +res_p = __dirt_alloc(8);
+            let _r0 = __dirt_st64(res_p, 0, 0);
+            let +rc = __dirt_ccall(f_gai, host, 0, hints, res_p, 0, 0).bit_and(4294967295);
+            let +res = __dirt_ld64(res_p, 0);
+            if rc != 0 || res == 0 {
+                0
+            } else {
+                let +sa = __dirt_ld64(res, 24);
+                let +ip = if sa != 0 {
+                    __dirt_ld8(sa, 4).bit_or(__dirt_ld8(sa, 5).shl(8)).bit_or(__dirt_ld8(sa, 6).shl(16)).bit_or(__dirt_ld8(sa, 7).shl(24))
+                } else { 0 };
+                let _fr = if f_free != 0 { __dirt_ccall(f_free, res, 0, 0, 0, 0, 0) } else { 0 };
+                ip
+            }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_set_sock_timeout(fd: U64, timeout_ms: U64) -> U64 {
+    if timeout_ms == 0 {
+        0
+    } else {
+        let +tv = __dirt_alloc(16);
+        let _s = __dirt_st64(tv, 0, timeout_ms.wrap_div(1000));
+        let _u = __dirt_st64(tv, 8, timeout_ms.wrap_rem(1000).wrap_mul(1000));
+        let _r1 = __dirt_sys6(54, fd, 1, 20, tv, 16, 0);
+        let _r2 = __dirt_sys6(54, fd, 1, 21, tv, 16, 0);
+        1
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_tcp_connect_timeout(host: U64, port: U64, timeout_ms: U64) -> U64 {
+    let +ip = Rt.Net.rt_resolve_ipv4(host);
+    if ip == 0 {
+        0
+    } else {
+        let +fd = __dirt_sys6(41, 2, 1, 0, 0, 0, 0);
+        if fd >= 9223372036854775808 { 0 } else {
+            let _t = Rt.Net.rt_set_sock_timeout(fd, timeout_ms);
+            let +sa = Rt.Net.rt_sockaddr_loopback(port);
+            let _0 = __dirt_st8(sa, 4, ip.bit_and(255));
+            let _1 = __dirt_st8(sa, 5, ip.shr(8).bit_and(255));
+            let _2 = __dirt_st8(sa, 6, ip.shr(16).bit_and(255));
+            let _3 = __dirt_st8(sa, 7, ip.shr(24).bit_and(255));
+            let +rc = __dirt_sys6(42, fd, sa, 16, 0, 0, 0);
+            if rc != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_http_do_raw_ex(method: U64, url: U64, headers: U64, body_ptr: U64, body_len: U64, is_tls_force: U64, timeout_ms: U64, verify_tls: U64) -> U64 {
+    let +u = Rt.Net.rt_parse_url_hp(url);
+    let +host = __dirt_ld64(u, 0);
+    let +port = __dirt_ld64(u, 8);
+    let +path = __dirt_ld64(u, 16);
+    let +use_tls = if is_tls_force == 1 || __dirt_ld64(u, 24) == 1 { 1 } else { 0 };
+    let +tmo = if timeout_ms == 0 { 30000 } else { timeout_ms };
+    let +h = Rt.Net.rt_tcp_connect_timeout(host, port, tmo);
+    if h == 0 {
+        __dirt_str_ptr("ERROR: ConnectFailed")
+    } else {
+        let +fd = h.sat_sub(1);
+        let +sb = Rt.Coll.rt__strbuf_new();
+        let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, method), __dirt_str_ptr(" ")), path), __dirt_str_ptr(" HTTP/1.1\r\nHost: ")), host);
+        let +sb2 = Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("\r\nConnection: close\r\n"));
+        let +sb3 = if body_len > 0 { Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("Content-Length: ")), __dirt_u64_to_str(body_len)), __dirt_str_ptr("\r\n")) } else { sb2 };
+        let +sb4 = if headers != 0 && Rt.Core.rt__str_len(headers) > 0 {
+            let +ls = Rt.Text.rt__str_lines(headers);
+            Rt.Net.rt_hdr_lines_loop(Rt.Core.rt__array_len(ls).wrap_add(1), ls, 0, sb3)
+        } else { sb3 };
+        let +req_hdr = Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb4, __dirt_str_ptr("\r\n")));
+        let +resp = if use_tls == 1 {
+            Rt.Net.rt_http_tls_exchange(fd, host, req_hdr, body_ptr, body_len, verify_tls)
+        } else {
+            let _w1 = Rt.Sys.rt_write_all_loop(Rt.Core.rt__str_len(req_hdr).wrap_add(1), fd, req_hdr, 0, Rt.Core.rt__str_len(req_hdr));
+            let _w2 = if body_len > 0 { Rt.Sys.rt_write_all_loop(body_len.wrap_add(1), fd, body_ptr, 0, body_len) } else { 1 };
+            Rt.Sys.rt_read_fd_loop(1048576, fd, __dirt_alloc(4096), Rt.Coll.rt__strbuf_new())
+        };
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        resp
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_http_tls_exchange(fd: U64, host: U64, req_hdr: U64, body_ptr: U64, body_len: U64, verify_tls: U64) -> U64 {
+    let +lssl = Rt.Crypto.rt_libssl();
+    let +f_meth = __dirt_dlsym(lssl, __dirt_str_ptr("TLS_client_method"));
+    let +f_cnew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_new"));
+    let +f_snew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_new"));
+    let +f_sfd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set_fd"));
+    let +f_conn = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_connect"));
+    let +f_wr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_write"));
+    let +f_rd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_read"));
+    let +f_fr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_free"));
+    let +f_cfr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_free"));
+    let +f_dvp = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_set_default_verify_paths"));
+    let +f_ver = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_set_verify"));
+    let +f_ctrl = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_ctrl"));
+    let +f_host = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set1_host"));
+    if f_meth == 0 { __dirt_str_ptr("ERROR: NoSSL") } else {
+        let +ctx = __dirt_ccall(f_cnew, __dirt_ccall(f_meth, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
+        let _vp = if verify_tls == 1 && f_dvp != 0 { __dirt_ccall(f_dvp, ctx, 0, 0, 0, 0, 0) } else { 0 };
+        let _vr = if verify_tls == 1 && f_ver != 0 { __dirt_ccall(f_ver, ctx, 1, 0, 0, 0, 0) } else { 0 };
+        let +ssl = __dirt_ccall(f_snew, ctx, 0, 0, 0, 0, 0);
+        let +is_ip = Rt.Net.rt_parse_ipv4_opt(host) != 0;
+        let _sni = if is_ip == false && f_ctrl != 0 { __dirt_ccall(f_ctrl, ssl, 55, 0, host, 0, 0) } else { 0 };
+        let _vh = if verify_tls == 1 && is_ip == false && f_host != 0 { __dirt_ccall(f_host, ssl, host, 0, 0, 0, 0) } else { 0 };
+        let _sf = __dirt_ccall(f_sfd, ssl, fd, 0, 0, 0, 0);
+        let +cr = __dirt_ccall(f_conn, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
+        let +out = if cr != 1 { __dirt_str_ptr("ERROR: TLSConnectFailed") } else {
+            let _w1 = __dirt_ccall(f_wr, ssl, req_hdr, Rt.Core.rt__str_len(req_hdr), 0, 0, 0);
+            let _w2 = if body_len > 0 { __dirt_ccall(f_wr, ssl, body_ptr, body_len, 0, 0, 0) } else { 0 };
+            Rt.Net.rt_ssl_read_all(1048576, ssl, f_rd, __dirt_alloc(4096), Rt.Coll.rt__strbuf_new())
+        };
+        let _f1 = __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0);
+        let _f2 = __dirt_ccall(f_cfr, ctx, 0, 0, 0, 0, 0);
+        out
+    }
 }
 

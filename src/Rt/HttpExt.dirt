@@ -140,8 +140,9 @@
     if sl < ul { Rt.Core.rt__str_slice(url, 0, sl) } else { url }
 }
 
-@runtime(ext) fn Rt.HttpExt.rt_http_req_ex_loop(rem: U64, method: U64, cur_url: U64, headers: U64, body: U64) -> U64 {
-    let +resp = Rt.Net.rt_http_request_raw(method, cur_url, headers, body);
+@runtime(ext) fn Rt.HttpExt.rt_http_req_ex_loop(rem: U64, method: U64, cur_url: U64, headers: U64, body: U64, timeout_ms: U64) -> U64 {
+    let +raw = Rt.Net.rt_http_do_raw_ex(method, cur_url, headers, body, Rt.Core.rt__str_len(body), 0, timeout_ms, 1);
+    let +resp = Rt.Net.rt_http_parse_resp(raw, 0);
     if rem == 0 || Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("ERROR:")) == 1 {
         resp
     } else if Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("301\n")) == 1
@@ -162,7 +163,13 @@
             } else {
                 Rt.Core.rt__str_concat(Rt.HttpExt.rt_url_origin(cur_url), loc)
             };
-            Rt.HttpExt.rt_http_req_ex_loop(rem.sat_sub(1), method, next_url, headers, body)
+            let +same_orig = Rt.Core.rt__str_eq(Rt.HttpExt.rt_url_origin(cur_url), Rt.HttpExt.rt_url_origin(next_url)) == 1;
+            let +next_hdrs = if same_orig { headers } else { Rt.HttpExt.rt_strip_sensitive_hdrs(headers) };
+            let +is_303 = Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("303\n")) == 1;
+            let +is_post_redir = (Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("301\n")) == 1 || Rt.Core.rt__str_starts_with(resp, __dirt_str_ptr("302\n")) == 1) && Rt.Core.rt__str_eq(method, __dirt_str_ptr("POST")) == 1;
+            let +next_m = if is_303 || is_post_redir { __dirt_str_ptr("GET") } else { method };
+            let +next_b = if is_303 || is_post_redir { Rt.Coll.rt_empty_str() } else { body };
+            Rt.HttpExt.rt_http_req_ex_loop(rem.sat_sub(1), next_m, next_url, next_hdrs, next_b, timeout_ms)
         }
     } else {
         resp
@@ -170,13 +177,13 @@
 }
 
 @runtime(ext) fn Rt.HttpExt.ext__RealHttp__request_ex(method: U64, url: U64, headers: U64, body: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
-    Rt.Net.rt_http_res_str(Rt.HttpExt.rt_http_req_ex_loop(max_redirects, method, url, headers, body), __dirt_str_ptr("Http.request_ex"))
+    Rt.Net.rt_http_res_str(Rt.HttpExt.rt_http_req_ex_loop(max_redirects, method, url, headers, body, timeout_ms), __dirt_str_ptr("Http.request_ex"))
 }
 
 @runtime(ext) fn Rt.HttpExt.ext__RealHttp__request_stream_ex(method: U64, url: U64, headers: U64, in_path: U64, out_path: U64, timeout_ms: U64, max_redirects: U64) -> U64 {
     let +raw_in = if in_path != 0 && Rt.Core.rt__str_len(in_path) > 0 { Rt.Sys.rt_fs_read_raw(in_path) } else { 0 };
     let +in_body = if raw_in == 0 { Rt.Coll.rt_empty_str() } else { raw_in };
-    let +parsed = Rt.HttpExt.rt_http_req_ex_loop(max_redirects, method, url, headers, in_body);
+    let +parsed = Rt.HttpExt.rt_http_req_ex_loop(max_redirects, method, url, headers, in_body, timeout_ms);
     if Rt.Core.rt__str_starts_with(parsed, __dirt_str_ptr("ERROR:")) == 1 {
         Rt.Test.rt__res_err1(parsed, __dirt_str_ptr("Http.request_stream_ex"))
     } else {
@@ -227,4 +234,36 @@
 @runtime(ext) fn Rt.HttpExt.ext__MemWeb__set_interval(ms: U64, cb: U64) -> U64 { 2 }
 
 @runtime(ext) fn Rt.HttpExt.ext__MemWeb__clear_timer(id: U64) -> U64 { 1 }
+
+@runtime(ext) fn Rt.HttpExt.rt_strip_auth_loop(rem: U64, lines: U64, i: U64, sb: U64, has_any: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(lines) {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +ln = Rt.Coll.rt__array_get_str(lines, i);
+        let +ll = Rt.Core.rt__str_len(ln);
+        let +col = Rt.Net.rt_find_sub(ll.wrap_add(1), ln, __dirt_str_ptr(":"), 0);
+        let +drop = if col < ll {
+            let +k = Rt.HttpExt.rt_ascii_lower(Rt.Core.rt__str_trim(Rt.Core.rt__str_slice(ln, 0, col)));
+            Rt.Core.rt__str_eq(k, __dirt_str_ptr("authorization")) == 1
+                || Rt.Core.rt__str_eq(k, __dirt_str_ptr("cookie")) == 1
+                || Rt.Core.rt__str_eq(k, __dirt_str_ptr("proxy-authorization")) == 1
+        } else { false };
+        if drop || ll == 0 {
+            Rt.HttpExt.rt_strip_auth_loop(rem.sat_sub(1), lines, i.wrap_add(1), sb, has_any)
+        } else {
+            let +s0 = if has_any == 1 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\n")) } else { sb };
+            let +s1 = Rt.Coll.rt__strbuf_push(s0, ln);
+            Rt.HttpExt.rt_strip_auth_loop(rem.sat_sub(1), lines, i.wrap_add(1), s1, 1)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.HttpExt.rt_strip_sensitive_hdrs(headers: U64) -> U64 {
+    if headers == 0 || Rt.Core.rt__str_len(headers) == 0 {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +lines = Rt.Text.rt__str_lines(headers);
+        Rt.HttpExt.rt_strip_auth_loop(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 0, Rt.Coll.rt__strbuf_new(), 0)
+    }
+}
 

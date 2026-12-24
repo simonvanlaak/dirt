@@ -1,5 +1,5 @@
 @runtime(ext) fn Rt.Async.ext__RealQueue__init(db_url: U64) -> U64 {
-    let +r = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS dirt_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, handler TEXT, payload TEXT, status TEXT, err TEXT, lease_until INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS dirt_crons (name TEXT PRIMARY KEY, expr TEXT, handler TEXT);"), 0, 0, 0);
+    let +r = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS dirt_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, handler TEXT, payload TEXT, status TEXT, err TEXT, lease_until INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS dirt_crons (name TEXT PRIMARY KEY, expr TEXT, handler TEXT);"), 0, 0, 0);
     if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 { Rt.Test.rt__res_err1(r, __dirt_str_ptr("Queue.init")) } else { Rt.Test.rt__res_ok(1) }
 }
 
@@ -14,15 +14,10 @@
 }
 
 @runtime(ext) fn Rt.Async.ext__RealQueue__claim(db_url: U64, queue: U64) -> U64 {
-    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("SELECT id, handler, payload FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1"), queue, 0, 0);
-    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR:")) == 1 {
+    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("TX:UPDATE dirt_jobs SET status = 'running' WHERE id = (SELECT id FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1) AND status = 'pending' RETURNING id, handler, payload;"), queue, 0, 0);
+    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR")) == 1 {
         Rt.Test.rt__res_err1(row, __dirt_str_ptr("Queue.claim"))
-    } else if Rt.Core.rt__str_len(row) == 0 {
-        Rt.Test.rt__res_ok(Rt.Coll.rt_empty_str())
     } else {
-        let +ps = Rt.Coll.rt__str_split(row, __dirt_str_ptr("\t"));
-        let +jid = Rt.Coll.rt__array_get_str(ps, 0);
-        let _u = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'running' WHERE id = CAST(?1 AS INTEGER)"), jid, 0, 0);
         Rt.Test.rt__res_ok(row)
     }
 }

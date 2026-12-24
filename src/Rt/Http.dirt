@@ -44,7 +44,14 @@
     let +p = if Rt.Core.rt__array_len(ps) >= 2 { Rt.Coll.rt__array_get_str(ps, 1) } else { __dirt_str_ptr("/") };
     let +sep = Rt.Net.rt_find_sub(rl.wrap_add(1), req, __dirt_str_ptr("\r\n\r\n"), 0);
     let +hraw = if nl.wrap_add(2) < sep && sep <= rl { Rt.Core.rt__str_slice(req, nl.wrap_add(2), sep) } else { Rt.Coll.rt_empty_str() };
-    let +b = if sep.wrap_add(4) <= rl { Rt.Core.rt__str_slice(req, sep.wrap_add(4), rl) } else { Rt.Coll.rt_empty_str() };
+    let +raw_b = if sep.wrap_add(4) <= rl { Rt.Core.rt__str_slice(req, sep.wrap_add(4), rl) } else { Rt.Coll.rt_empty_str() };
+    let +hlines = Rt.Text.rt__str_lines(hraw);
+    let +te = Rt.HttpExt.rt_ascii_lower(Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(hlines).wrap_add(1), hlines, 0, __dirt_str_ptr("transfer-encoding")));
+    let +b = if Rt.Core.rt__str_contains(te, __dirt_str_ptr("chunked")) == 1 {
+        Rt.Net.rt_dechunk_loop(65536, raw_b, 0, Rt.Core.rt__str_len(raw_b), Rt.Coll.rt__strbuf_new())
+    } else {
+        raw_b
+    };
     let _2 = __dirt_st64(obj, 24, m);
     let _3 = __dirt_st64(obj, 32, p);
     let _4 = __dirt_st64(obj, 40, b);
@@ -63,6 +70,7 @@
         let +ctx = __dirt_ld64(sobj, 8);
         let +cfd = __dirt_sys6(43, __dirt_ld64(sobj, 0), 0, 0, 0, 0, 0);
         if cfd >= 9223372036854775808 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpAcceptTlsFailed"), __dirt_str_ptr("Http.accept_tls")) } else {
+            let _t = Rt.Net.rt_set_sock_timeout(cfd, 30000);
             let +lssl = Rt.Crypto.rt_libssl();
             let +f_snew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_new"));
             let +f_sfd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set_fd"));
@@ -72,13 +80,11 @@
             let _sf = __dirt_ccall(f_sfd, ssl, cfd, 0, 0, 0, 0);
             let +ar = __dirt_ccall(f_acc, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
             if ar != 1 { let _c = __dirt_sys6(3, cfd, 0, 0, 0, 0, 0); Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsHandshakeFailed"), __dirt_str_ptr("Http.accept_tls")) } else {
-                let +buf = Rt.Core.rt_str_alloc(16385);
-                let +n = __dirt_ccall(f_rd, ssl, buf, 16384, 0, 0, 0).bit_and(4294967295);
-                let _z = if n < 16385 { __dirt_st8(buf, n, 0) } else { 0 };
+                let +req = Rt.Http.rt_http_read_full_req(cfd, ssl, f_rd);
                 let +cobj = __dirt_alloc(56);
                 let _0 = __dirt_st64(cobj, 0, cfd);
                 let _1 = __dirt_st64(cobj, 16, ssl);
-                let _pr = Rt.Http.rt_http_parse_conn_req(cobj, buf);
+                let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
                 Rt.Test.rt__res_ok(Rt.Net.rt_http_reg(cobj))
             }
         }
@@ -161,13 +167,12 @@
     if sobj == 0 { 0 } else {
         let +cfd = __dirt_sys6(43, __dirt_ld64(sobj, 0), 0, 0, 0, 0, 0);
         if cfd >= 9223372036854775808 { 0 } else {
-            let +buf = Rt.Core.rt_str_alloc(16385);
-            let +n = __dirt_sys6(0, cfd, buf, 16384, 0, 0, 0);
-            let _z = if n < 16385 { __dirt_st8(buf, n, 0) } else { 0 };
+            let _t = Rt.Net.rt_set_sock_timeout(cfd, 30000);
+            let +req = Rt.Http.rt_http_read_full_req(cfd, 0, 0);
             let +cobj = __dirt_alloc(56);
             let _0 = __dirt_st64(cobj, 0, cfd);
             let _1 = __dirt_st64(cobj, 16, 0);
-            let _pr = Rt.Http.rt_http_parse_conn_req(cobj, buf);
+            let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
             Rt.Net.rt_http_reg(cobj)
         }
     }
@@ -211,6 +216,98 @@
     } else {
         let +m = __dirt_gget(644);
         if m == 0 || Rt.Coll.rt__map_contains(m, url) == 0 { __dirt_str_ptr("ERROR: HttpNotStubbed") } else { Rt.Coll.rt__map_get_str(m, url) }
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_read_chunk(cfd: U64, ssl: U64, f_rd: U64, buf: U64, cap: U64) -> U64 {
+    if ssl != 0 {
+        let +r = __dirt_ccall(f_rd, ssl, buf, cap, 0, 0, 0).bit_and(4294967295);
+        if r == 0 || r >= 2147483648 { 0 } else { r }
+    } else {
+        let +r = __dirt_sys6(0, cfd, buf, cap, 0, 0, 0);
+        if r == 0 || r >= 9223372036854775808 { 0 } else { r }
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_read_hdrs_loop(rem: U64, cfd: U64, ssl: U64, f_rd: U64, buf: U64, sb: U64) -> U64 {
+    let +cur_len = __dirt_ld64(sb, 0);
+    let +cur_data = __dirt_ld64(sb, 16);
+    let +sep = if cur_len >= 4 { Rt.Net.rt_find_sub(cur_len.wrap_add(1), cur_data, __dirt_str_ptr("\r\n\r\n"), 0) } else { cur_len };
+    if rem == 0 || sep < cur_len || cur_len >= 65536 {
+        sb
+    } else {
+        let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, 4096);
+        if n == 0 {
+            sb
+        } else {
+            let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
+            Rt.Http.rt_http_read_hdrs_loop(rem.sat_sub(1), cfd, ssl, f_rd, buf, sb2)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_read_exact_loop(rem: U64, cfd: U64, ssl: U64, f_rd: U64, buf: U64, sb: U64, target_len: U64) -> U64 {
+    let +cur_len = __dirt_ld64(sb, 0);
+    if rem == 0 || cur_len >= target_len {
+        sb
+    } else {
+        let +left = target_len.sat_sub(cur_len);
+        let +want = if left < 16384 { left } else { 16384 };
+        let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, want);
+        if n == 0 {
+            sb
+        } else {
+            let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
+            Rt.Http.rt_http_read_exact_loop(rem.sat_sub(1), cfd, ssl, f_rd, buf, sb2, target_len)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_read_chunked_loop(rem: U64, cfd: U64, ssl: U64, f_rd: U64, buf: U64, sb: U64, body_off: U64) -> U64 {
+    let +cur_len = __dirt_ld64(sb, 0);
+    let +cur_data = __dirt_ld64(sb, 16);
+    let +done = if cur_len >= body_off.wrap_add(5) {
+        Rt.Net.rt_find_sub(cur_len.sat_sub(body_off).wrap_add(1), cur_data, __dirt_str_ptr("0\r\n\r\n"), body_off) < cur_len
+    } else { false };
+    if rem == 0 || done || cur_len >= 16777216 {
+        sb
+    } else {
+        let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, 16384);
+        if n == 0 {
+            sb
+        } else {
+            let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
+            Rt.Http.rt_http_read_chunked_loop(rem.sat_sub(1), cfd, ssl, f_rd, buf, sb2, body_off)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_read_full_req(cfd: U64, ssl: U64, f_rd: U64) -> U64 {
+    let +buf = Rt.Core.rt_str_alloc(16385);
+    let +sb0 = Rt.Http.rt_http_read_hdrs_loop(256, cfd, ssl, f_rd, buf, Rt.Coll.rt__strbuf_new());
+    let +len0 = __dirt_ld64(sb0, 0);
+    let +data0 = __dirt_ld64(sb0, 16);
+    let +sep = if len0 >= 4 { Rt.Net.rt_find_sub(len0.wrap_add(1), data0, __dirt_str_ptr("\r\n\r\n"), 0) } else { len0 };
+    if sep >= len0 {
+        Rt.Coll.rt__strbuf_finish(sb0)
+    } else {
+        let +hpart = Rt.Core.rt__str_slice(data0, 0, sep);
+        let +lines = Rt.Text.rt__str_lines(hpart);
+        let +cl_s = Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("content-length"));
+        let +te_s = Rt.HttpExt.rt_ascii_lower(Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("transfer-encoding")));
+        let +body_off = sep.wrap_add(4);
+        if Rt.Core.rt__str_len(cl_s) > 0 {
+            let +op = Rt.Text.rt__str_parse_u64(cl_s);
+            let +cl = if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 };
+            let +cl_cap = if cl > 16777216 { 16777216 } else { cl };
+            let +sb1 = Rt.Http.rt_http_read_exact_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off.wrap_add(cl_cap));
+            Rt.Coll.rt__strbuf_finish(sb1)
+        } else if Rt.Core.rt__str_contains(te_s, __dirt_str_ptr("chunked")) == 1 {
+            let +sb1 = Rt.Http.rt_http_read_chunked_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off);
+            Rt.Coll.rt__strbuf_finish(sb1)
+        } else {
+            Rt.Coll.rt__strbuf_finish(sb0)
+        }
     }
 }
 

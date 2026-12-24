@@ -38,8 +38,8 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 1. Query: dirt status | log | grep | find | cat | context | deps | callers
 2. Branch: dirt branch create|prune <br> | switch <br>
 3. Edit: dirt tee | patch | rm | batch | batch-patch --msg "why"
-4. Verify: dirt check [--json] | test [--only T] | run
-5. Merge: dirt merge [--ours|--theirs] (gates + auto-SemVer)
+4. Verify: dirt check [--json] | test --only T | run (skip full dirt test before merge)
+5. Merge: dirt merge [--ours|--theirs] (runs full gates/tests + auto-SemVer directly)
 
 # Builtin Effects & Codecs (fallible -> Result<T, *Err>)
 - Io (RealIo): Io.println(s: String) -> Bool; Io.read_line() -> String
