@@ -112,7 +112,12 @@ fn Ir.Opt.annotate_lets(rem: U64, ar: IrArena, idx: U64) -> IrArena {
         } else {
             d1
         };
-        let +nar = if d2 != cur_d { Ir.Arena.set_d(ar, idx, d2) } else { ar };
+        let +d3 = if Ir.Arena.is_rc_ty(vty) && d2.bit_and(3) != 3 && Ir.Opt.is_mut_consumed(ar.op.len().wrap_add(16), ar, body_id, ar.s2.get_str(idx)) {
+            d2.bit_or(16)
+        } else {
+            d2
+        };
+        let +nar = if d3 != cur_d { Ir.Arena.set_d(ar, idx, d3) } else { ar };
         Ir.Opt.annotate_lets(rem.sat_sub(1), nar, idx.wrap_add(1))
     } else {
         Ir.Opt.annotate_lets(rem.sat_sub(1), ar, idx.wrap_add(1))
@@ -227,6 +232,80 @@ fn Ir.Opt.count_uses_p1(fuel: U64, +ar: IrArena, nid: U64, +v: String, acc: U64)
             Ir.Opt.count_uses_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, acc)
         } else {
             acc
+        }
+    }
+}
+
+fn Ir.Opt.is_mut_consumed_list(fuel: U64, +ar: IrArena, lhead: U64, +v: String) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else if Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.list_val.get_u64(lhead), v) {
+        true
+    } else {
+        Ir.Opt.is_mut_consumed_list(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), v)
+    }
+}
+
+fn Ir.Opt.is_mut_consumed_p1(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 14 || op == 12 || op == 35 || op == 36 {
+            Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+        } else if op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 {
+            Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 15 || op == 33 {
+            Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Opt.is_mut_consumed_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 13 || op == 22 || op == 24 || op == 32 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.Opt.is_mut_consumed_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.Opt.is_mut_consumed(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 55 {
+            let +m = ar.s1.get_str(nid);
+            let +recv = ar.a.get_u64(nid);
+            if (m == "push" || m == "set" || m == "insert") && ar.op.get_u64(recv) == 6 && ar.s2.get_str(recv) == v {
+                true
+            } else {
+                Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, recv, v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+            }
+        } else if op == 10 {
+            if Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) {
+                true
+            } else if ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+            }
+        } else if op == 19 {
+            if Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v) {
+                true
+            } else if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.d.get_u64(nid), v)
+            }
+        } else if op == 20 {
+            if Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) {
+                true
+            } else if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.Opt.is_mut_consumed(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+            }
+        } else {
+            Ir.Opt.is_mut_consumed_p1(fuel, ar, nid, v)
         }
     }
 }
