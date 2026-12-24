@@ -246,12 +246,12 @@ host_test Test.SelfAx.selftest_lead_time_batch_and_sliced_tests() {
         let _b0 = Db.Vcs.db_branch_create(db, "dev");
         let +seed = "@@tee\nfn ModX.a(x: U64) -> U64 { x.wrap_add(1) }\nfn ModY.b(x: U64) -> U64 { x.wrap_add(2) }\nhost_test ModX.t() { if ModX.a(1) == 2 { 0 } else { 1 } }\nhost_test ModY.t() { if ModY.b(1) == 3 { 0 } else { 1 } }\n";
         let +r0 = Db.Store.db_batch_core(db, "dev", seed, "seed", false, true);
-        let +sl = Core.Runner.test_slice_src(db, "dev", "ModX.t");
+        let +sl = Db.Runner.test_slice_src(db, "dev", "ModX.t");
         let +bad_batch = "@@patch ModX.a\n<<<OLD\nwrap_add(1)\n===NEW\nwrap_add(99)\n>>>END\n@@patch Missing.fn\n<<<OLD\nx\n===NEW\ny\n>>>END\n";
         let +rb = Db.Store.db_batch_core(db, "dev", bad_batch, "should rollback", false, true);
         let +xa_after_rb = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'ModX.a'", "", "", "");
         let +mcp_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dirt_batch","arguments":{"branch":"dev","msg":"mcp mix","script":"@@patch ModX.a\n<<<OLD\nwrap_add(1)\n===NEW\nwrap_add(10)\n>>>END\n@@tee\nfn ModZ.c(x: U64) -> U64 { x }\n"}}}"#;
-        let +mcp_res = Core.Util.mcp_tool_call(db, mcp_req);
+        let +mcp_res = Db.Mcp.tool_call(db, mcp_req);
         let +xa_after_mcp = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'ModX.a'", "", "", "");
         let +zc_after_mcp = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'ModZ.c'", "", "", "");
         let +prot_rc = Db.Store.db_batch(db, "main", "prot", true, false);
@@ -576,7 +576,7 @@ fn main() -> String {
         let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_proc_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
         let +out_env = Core.Proc.run_env("sh", "DIRT_PROC_TEST_K", "ok99", "-c", "printf '%s' \"$DIRT_PROC_TEST_K\"");
         let +out_stdin = Core.Proc.run_stdin("cat", "", "", "stdin_ok_7");
-        let +erb_rc = provide { RealIo } { Core.Runner.eval_run_bin("/bin/true") };
+        let +erb_rc = provide { RealIo } { Db.Runner.eval_run_bin("/bin/true") };
         assert_eq(rc_bin, 0, "strict_process trace binary compiles")
             .wrap_add(assert_eq(erb_rc, 0, "Core.Runner.eval_run_bin works"))
             .wrap_add(assert(out.contains("EMSG=ERROR: ProcEmptyArgv"), f"ProcErr exec msg non-empty: ${out}"))

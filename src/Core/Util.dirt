@@ -50,10 +50,6 @@ fn Core.Util.pat_binds_var(rem: U64, +ts: TokStream, pos: U64, arrow_pos: U64, +
     }
 }
 
-fn Core.Util.count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, count: U64, depth: U64) -> U64 {
-    count.wrap_add(Check.Types.count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
-}
-
 fn Core.Util.read_stdin_all() -> String needs { Io } {
     Core.Ast.read_stdin_all_loop(200000, StrBuf::new(), true)
 }
@@ -87,91 +83,6 @@ fn Core.Util.extract_json_id(+line: String) -> String {
         } else {
             ""
         }
-    }
-}
-
-fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
-    let +tname = Core.Str.extract_json_str(line, "name");
-    let +br0 = Core.Str.extract_json_str(line, "branch");
-    let +br = if br0 == "" { "main" } else { br0 };
-    let +dname = Core.Str.extract_json_str(line, "def_name");
-    if tname == "dirt_ls" {
-        Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
-    } else if tname == "dirt_cat" {
-        Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
-    } else if tname == "dirt_deps" {
-        Core.Sql.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
-    } else if tname == "dirt_callers" {
-        Core.Sql.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
-    } else if tname == "dirt_sql" {
-        let +q = Core.Str.extract_json_str(line, "query");
-        let +rows = Core.Sql.exec(db, "RO:".concat(q), "", "", "");
-        if rows.starts_with("ERROR") {
-            "error: ReadOnlySql"
-        } else {
-            rows
-        }
-    } else if tname == "dirt_grep" {
-        let +pat = Core.Str.extract_json_str(line, "pattern");
-        Db.Query.db_grep_core(db, br, pat)
-    } else if tname == "dirt_branch_create" {
-        let +bname = Core.Str.extract_json_str(line, "branch");
-        if bname == "" || bname == "main" {
-            "error: InvalidBranch"
-        } else {
-            let _tb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-            let +tx = "TX:INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'branch', 'from main');";
-            let +r = Core.Sql.exec(db, tx, bname, "", "");
-            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { "branch_created: ".concat(bname) }
-        }
-    } else if tname == "dirt_tee" {
-        let +src = Core.Str.extract_json_str(line, "src");
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        Db.Store.db_tee_src_core(db, br, dname, src, msg)
-    } else if tname == "dirt_put" {
-        let +src = Core.Str.extract_json_str(line, "src");
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        Db.Store.db_put_core(db, br, dname, src, msg)
-    } else if tname == "dirt_fill" {
-        let +hole = Core.Str.extract_json_str(line, "hole");
-        let +repl = Core.Str.extract_json_str(line, "expr");
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        Db.Store.db_fill_core(db, br, dname, hole, repl, msg)
-    } else if tname == "dirt_patch" {
-        let +old_s = Core.Str.extract_json_str(line, "old_str");
-        let +new_s = Core.Str.extract_json_str(line, "new_str");
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        Db.Store.db_patch_core(db, br, dname, old_s, new_s, msg, false)
-    } else if tname == "dirt_propose" {
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-        let +r = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
-        if r.starts_with("ERROR") {
-            "error: DbWriteFailed"
-        } else {
-            let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
-            f"proposed: p${pid} (${br} -> main)"
-        }
-    } else if tname == "dirt_batch" {
-        let +script = Core.Fmt.dirt_unescape(Core.Str.extract_json_str(line, "script"));
-        let +msg = Core.Str.extract_json_str(line, "msg");
-        let +dry = Core.Str.extract_json_str(line, "dry_run") == "true";
-        Db.Store.db_batch_core(db, br, script, msg, dry, true)
-    } else if tname == "dirt_check" {
-        let +src = Db.Store.db_load_branch_src(db, br);
-        if src.starts_with("ERROR") {
-            "error: DbReadFailed"
-        } else {
-            let +cr = Emit.Build.check_dirt_source(src);
-            if cr.err != "" {
-                "error: ".concat(cr.err.replace("\n@@ERR@@\n", "\nerror: "))
-            } else {
-                let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db.concat(".mcpchk"), db, br, Db.Ops.probe_file_hash("/proc/self/exe"));
-                if vrc == 0 { "check: ok" } else { "error: LawFalsified" }
-            }
-        }
-    } else {
-        "error: UnknownTool"
     }
 }
 
@@ -304,24 +215,6 @@ fn Core.Util.fsr_chain(rem: U64, +src: String, +ts: TokStream, p: U64, +acc: Str
         } else {
             let +e = src.slice(ts.offsets.get_u64(p.wrap_add(3)), Core.Util.fsr_tok_end(ts, q.sat_sub(1)));
             Core.Util.fsr_chain(rem.sat_sub(1), src, ts, q.wrap_add(1), acc.concat("${").concat(e).concat("}"), pieces.wrap_add(1), Core.Util.fsr_tok_end(ts, q))
-        }
-    }
-}
-
-fn Core.Util.dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>, +vals: Array<String>, agree: U64, skipped: U64, +report: StrBuf) -> String needs { Fs, Process, Sqlite } {
-    if rem == 0 || i >= calls.len() || i >= vals.len() || i >= fdefs.len() {
-        f"${agree}|${skipped}|${report.finish()}"
-    } else {
-        let +prog = f"${fdefs.get_str(i)}\nlaw dt_agree(z: U8) -> { ${calls.get_str(i)} == ${vals.get_str(i)} }\nfn main() -> U64 { 0 }\n";
-        let +lr = Emit.Build.compile_dirt_source(prog);
-        if lr.err.contains("SmtUnsupported") || lr.law_smts.len() == 0 {
-            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped.wrap_add(1), report)
-        } else if lr.err != "" {
-            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"GEN_ERROR: ${calls.get_str(i)} => ${lr.err}\n"))
-        } else if Smt.verify_laws_quiet_loop(1, 0, lr.law_names, lr.law_smts, "/tmp/dirt_dt", "", "", "") == 0 {
-            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree.wrap_add(1), skipped, report)
-        } else {
-            Core.Util.dt_check_cases(rem.sat_sub(1), i.wrap_add(1), fdefs, calls, vals, agree, skipped, report.push(f"DIVERGENCE: ${calls.get_str(i)} => c99=${vals.get_str(i)} but Z3 disagrees | ${fdefs.get_str(i)}\n"))
         }
     }
 }

@@ -80,7 +80,7 @@ fn Core.Str.insert_effs_csv(rem: U64, +csv: String, idx: U64, +vt: Map<String, S
 }
 
 fn Core.Str.str_to_u64(+s: String) -> U64 {
-    Parse.Syntax.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
+    Core.Str.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
 }
 
 fn Core.Str.trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
@@ -231,43 +231,6 @@ fn Core.Str.extract_json_str(+line: String, +key: String) -> String {
     } else {
         let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
         if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
-    }
-}
-
-fn Core.Str.mcp_handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +id = Core.Util.extract_json_id(line);
-    if id == "" {
-        0
-    } else {
-        let +method = Core.Str.extract_json_str(line, "method");
-        let +resp = if method == "initialize" {
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dirt\",\"version\":\"0.2.0\"}}}"
-        } else if method == "ping" {
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{}}"
-        } else if method == "tools/list" {
-            let +t1 = "{\"name\":\"dirt_ls\",\"description\":\"List defs on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
-            let +t2 = "{\"name\":\"dirt_cat\",\"description\":\"Read source of one def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
-            let +t3 = "{\"name\":\"dirt_deps\",\"description\":\"Transitive dependencies of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
-            let +t4 = "{\"name\":\"dirt_callers\",\"description\":\"Transitive blast-radius callers of a def\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"}}}}";
-            let +t5 = "{\"name\":\"dirt_check\",\"description\":\"Type-check and prove laws on a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
-            let +t6 = "{\"name\":\"dirt_sql\",\"description\":\"Read-only SQL query over Dirt DB\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}";
-            let +t7 = "{\"name\":\"dirt_grep\",\"description\":\"Search defs on a branch by substring\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}}}}";
-            let +t8 = "{\"name\":\"dirt_branch_create\",\"description\":\"Create a branch from main\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}}";
-            let +t9 = "{\"name\":\"dirt_tee\",\"description\":\"Create or replace a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t10 = "{\"name\":\"dirt_patch\",\"description\":\"Surgically patch a def in dirt.db (NEVER edit read-only .dirt mirror files on disk)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"old_str\":{\"type\":\"string\"},\"new_str\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t11 = "{\"name\":\"dirt_put\",\"description\":\"Canonicalize, store, verify, and echo a def in dirt.db (NEVER edit .dirt mirror files)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"src\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t12 = "{\"name\":\"dirt_fill\",\"description\":\"Fill a ?hole in a def in dirt.db and return canonicalized output\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"def_name\":{\"type\":\"string\"},\"hole\":{\"type\":\"string\"},\"expr\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t13 = "{\"name\":\"dirt_propose\",\"description\":\"Open a merge proposal for a branch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"}}}}";
-            let +t14 = "{\"name\":\"dirt_batch\",\"description\":\"Atomically apply mixed patch/tee/rm operations across multiple defs in one transaction with combined precheck\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"script\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"},\"dry_run\":{\"type\":\"string\"}}}}";
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13},${t14}]}}"
-        } else if method == "tools/call" {
-            let +out = Core.Util.mcp_tool_call(db, line);
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"${out.json_escape()}\"}]}}"
-        } else {
-            f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
-        };
-        let _p = Io.println(resp);
-        0
     }
 }
 
@@ -436,6 +399,19 @@ fn Core.Str.fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool 
 fn Core.Str.fstring_rewrite(+src: String) -> String {
     let +ts = Lex.lex_source_unexpanded(src);
     if ts.err != "" { src } else { Core.Scan.fsr_rewrite_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, StrBuf::new(), 0) }
+}
+
+fn Core.Str.parse_u64_str(rem: U64, +s: String, idx: U64, acc: U64) -> U64 {
+    if rem == 0 {
+        acc
+    } else {
+        let +b = s.byte_at(idx);
+        if Lex.is_digit(b) {
+            Core.Str.parse_u64_str(rem.sat_sub(1), s, idx.wrap_add(1), acc.wrap_mul(10).wrap_add(b.sat_sub(48)))
+        } else {
+            acc
+        }
+    }
 }
 
 fn Core.Str.scan_fstr(rem: U64, +src: String, i: U64, esc: Bool, depth: U64, in_inner: Bool) -> U64 {
