@@ -33,17 +33,6 @@ npx skills add simonvanlaak/dirt
 
 *(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Zero `clang`, zero `gcc`, zero `z3` — Dirt compiles directly to native x86_64/arm64/WASM32 and verifies proofs 100% natively. Core runtime prerequisite: `libsqlite3` (for `dirt.db`). Optional feature dependencies: `git` (GitHub mirror push & git-repo bags), `libssl`/`libcrypto` (HTTPS & RS256 Crypto), `libpq` (Postgres), `libz` (Archive).)*
 
-### Run the Verified Examples
-
-```bash
-dirt example/ledger/ledger.dirt /tmp/ledger.bin && /tmp/ledger.bin
-dirt example/http_ws/http_ws.dirt /tmp/http_ws.bin && /tmp/http_ws.bin
-dirt example/db_service/db_service.dirt /tmp/db_service.bin && /tmp/db_service.bin
-dirt example/queue_worker/queue_worker.dirt /tmp/queue_worker.bin && /tmp/queue_worker.bin
-```
-
-See [example/README.md](example/README.md) for all 5 examples (Double-Entry Ledger, HTTP/WS Router, Multi-Tenant DB Service, Queue & Cron Worker, and Standalone WASM32 Token Bucket).
-
 ### DB-First Workflow & Auto-SemVer
 
 Code lives in SQLite (`dirt.db`) — `.dirt` mirror files are hidden locally (via git sparse-checkout) and generated ephemerally in `/tmp` only during `dirt push` / `dirt merge`:
@@ -82,6 +71,5 @@ dirt version log                       # Inspect replayable SemVer history (manu
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
 - **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
 - **[src/](src/)** — GitHub-only 1-to-1 per-namespace mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (generated ephemerally in `/tmp` on `dirt push` and hidden locally via git sparse-checkout so main checkouts and worktrees stay mirror-free; canonical source is `dirt.db`).
-- **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
 - **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64`.
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64`), bootstrapping directly from GitHub Releases.

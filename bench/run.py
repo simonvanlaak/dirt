@@ -304,8 +304,20 @@ def run_toolchain_benchmarks(
             }
         )
 
-        ledger_src = ROOT / "example" / "ledger" / "ledger.dirt"
-        if ledger_src.is_file():
+        laws_src = tmp_dir / "laws_bench.dirt"
+        laws_src.write_text(
+            "fn can_transfer(from_bal: U64, amount: U64) -> Bool { amount > 0 && from_bal >= amount }\n"
+            "fn apply_debit(from_bal: U64, amount: U64) -> U64 { if can_transfer(from_bal, amount) { from_bal.sat_sub(amount) } else { from_bal } }\n"
+            "fn apply_credit(from_bal: U64, to_bal: U64, amount: U64) -> U64 { if can_transfer(from_bal, amount) { to_bal.wrap_add(amount) } else { to_bal } }\n"
+            "fn apply_idempotent(from_bal: U64, amount: U64, seen: Bool) -> U64 { if seen { from_bal } else { apply_debit(from_bal, amount) } }\n"
+            "law conservation(a: U32, b: U32, amt: U32) -> { apply_debit(a.to_u64(), amt.to_u64()).wrap_add(apply_credit(a.to_u64(), b.to_u64(), amt.to_u64())) == a.to_u64().wrap_add(b.to_u64()) }\n"
+            "law non_neg_debit(a: U64, amt: U64) -> { apply_debit(a, amt) <= a }\n"
+            "law idempotent(a: U64, amt: U64) -> { apply_idempotent(a, amt, true) == a }\n"
+            "law zero_noop(a: U64, b: U64) -> { apply_debit(a, 0) == a && apply_credit(a, b, 0) == b }\n"
+            "fn main() -> U64 { apply_debit(100, 30) }\n",
+            encoding="utf-8",
+        )
+        if laws_src.is_file():
             cold_samples: list[float] = []
             cached_samples: list[float] = []
             for i in range(tc_runs):
@@ -316,7 +328,7 @@ def run_toolchain_benchmarks(
                 run_cmd([dirt_bin, "branch", "create", "bench"], env=env)
                 env["DIRT_BRANCH"] = "bench"
                 run_cmd(
-                    [dirt_bin, "import", str(ledger_src), "--msg", "bench"],
+                    [dirt_bin, "import", str(laws_src), "--msg", "bench"],
                     env=env,
                 )
                 cold_ms, cold_out, _ = run_cmd([dirt_bin, "check"], env=env)
