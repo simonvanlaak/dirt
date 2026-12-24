@@ -389,13 +389,23 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> U64 needs { Fs, Process, S
     }
 }
 
-fn Db.Inspect.db_build_cf(+db: String, +branch: String, +out_dir: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        Emit.Cf.build_cf_bundle(src, out_dir)
+        let (whex, werr) = Ir.WasmMod.compile_coro_wasm(src);
+        if werr != "" {
+            let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
+            4
+        } else if Emit.Build.write_hex_bin(whex, out_path, false) {
+            let _ok = Io.println(f"built_coro_wasm: ${out_path} (zero clang)");
+            0
+        } else {
+            let _e = Io.println("error: IoFailed");
+            3
+        }
     }
 }
 

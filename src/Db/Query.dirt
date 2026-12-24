@@ -166,7 +166,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
         let +sel = if fp_changed {
             Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
         } else {
-            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash)) AND NOT (EXISTS (SELECT 1 FROM test_cov c WHERE c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "")
+            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash)) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash))", branch, "", "")
         };
         if sel == "" || sel == "OK" {
             let _uf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
@@ -182,7 +182,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
             let +cov = Fs.read_file(covout);
             let _rm1 = Fs.remove_file(covout);
             let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, rc == 0) } else { 0 };
-            let _prom = if rc == 0 { Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT test, def, hash FROM test_cov_b WHERE branch = ?1;", branch, "", "") } else { "OK" };
+            let _prom = if rc == 0 { Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = '$shared' AND test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT '$shared', test, def, hash FROM test_cov_b WHERE branch = ?1; DELETE FROM test_cov WHERE test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT test, def, hash FROM test_cov_b WHERE branch = ?1;", branch, "", "") } else { "OK" };
             let _uf = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
             rc
         }

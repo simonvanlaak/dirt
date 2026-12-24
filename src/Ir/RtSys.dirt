@@ -96,10 +96,41 @@ fn rt_write_all_loop(rem: U64, fd: U64, ptr: U64, off: U64, total: U64) -> U64 {
     }
 }
 
+fn rt_hex_nib(c: U64) -> U64 {
+    if c >= 48 && c <= 57 { c.sat_sub(48) }
+    else if c >= 97 && c <= 102 { c.sat_sub(87) }
+    else if c >= 65 && c <= 70 { c.sat_sub(55) }
+    else { 0 }
+}
+
+fn rt_hex_dec_loop(rem: U64, src: U64, dst: U64, i: U64, nbytes: U64) -> U64 {
+    if rem == 0 || i >= nbytes {
+        1
+    } else {
+        let +p = i.wrap_mul(2);
+        let +b = rt_hex_nib(__dirt_ld8(src, p)).wrap_mul(16).wrap_add(rt_hex_nib(__dirt_ld8(src, p.wrap_add(1))));
+        let _s = __dirt_st8(dst, i, b);
+        rt_hex_dec_loop(rem.sat_sub(1), src, dst, i.wrap_add(1), nbytes)
+    }
+}
+
 @export fn ext__RealFs__write_file(path: U64, content: U64) -> U64 {
-    let +fd = __dirt_sys6(257, 18446744073709551516, path, 577, 420, 0, 0);
+    let +is_hx = rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX_X__:")) == 1;
+    let +is_h = is_hx || rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX__:")) == 1;
+    let +mode = if is_hx { 493 } else { 420 };
+    let +fd = __dirt_sys6(257, 18446744073709551516, path, 577, mode, 0, 0);
     if fd >= 9223372036854775808 {
         0
+    } else if is_h {
+        let +pref = if is_hx { 15 } else { 13 };
+        let +ln = rt__str_len(content).sat_sub(pref);
+        let +nbytes = ln.wrap_div(2);
+        let +buf = __dirt_alloc(nbytes.wrap_add(8));
+        let _d = rt_hex_dec_loop(nbytes.wrap_add(1), content.wrap_add(pref), buf, 0, nbytes);
+        let +ok = rt_write_all_loop(nbytes.wrap_add(1), fd, buf, 0, nbytes);
+        let _fm = if is_hx { __dirt_sys6(91, fd, 493, 0, 0, 0, 0) } else { 0 };
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        ok
     } else {
         let +ln = rt__str_len(content);
         let +ok = rt_write_all_loop(ln.wrap_add(1), fd, content, 0, ln);

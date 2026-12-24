@@ -118,15 +118,21 @@ fn Emit.Build.emit_wasm32_hex(ret_val: U64) -> String {
 }
 
 fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
-    let +sf = out_path.concat(".wr.sh");
-    let +oct = Core.Text.hex_to_octal_loop(hex.len().wrap_div(2).wrap_add(1), hex, 0, StrBuf::new());
-    if Fs.write_file(sf, f"printf '${oct}' > '${out_path}'\n") == false {
-        false
+    let +nbytes = hex.len().wrap_div(2);
+    let +pref = if make_exec { "__DIRT_HEX_X__:" } else { "__DIRT_HEX__:" };
+    if Fs.write_file(out_path, pref.concat(hex)) && Fs.file_size(out_path) == nbytes {
+        true
     } else {
-        let +rc = Process.run_bin_out("sh", sf, "", "", "", "");
-        let _rm = Fs.remove_file(sf);
-        let _ch = if make_exec && rc.starts_with("0\n") { Process.run_bin_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
-        rc.starts_with("0\n")
+        let +sf = out_path.concat(".wr.sh");
+        let +oct = Core.Text.hex_to_octal_loop(nbytes.wrap_add(1), hex, 0, StrBuf::new());
+        if Fs.write_file(sf, f"printf '${oct}' > '${out_path}'\n") == false {
+            false
+        } else {
+            let +rc = Process.run_bin_out("sh", sf, "", "", "", "");
+            let _rm = Fs.remove_file(sf);
+            let _ch = if make_exec && rc.starts_with("0\n") { Process.run_bin_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
+            rc.starts_with("0\n")
+        }
     }
 }
 
@@ -337,7 +343,7 @@ fn Emit.Build.emit_web_host_js() -> String {
       const step = JSON.parse(readStr(stepFn(writeStr(frame), writeStr(resume))));
       if (step.kind === 0) return step.result;
       frame = step.frame;
-      if (step.op === "CfFetch.request" || step.op === "Web.fetch_with") {
+      if (step.op === "Web.fetch_with" || step.op === "Http.request") {
         const [m, u, h, b] = JSON.parse(step.payload);
         const r = await fetch(u, m === "GET" ? { method: m } : { method: m, body: b });
         resume = `${r.status}\n\n${await r.text()}`;

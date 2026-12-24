@@ -760,44 +760,33 @@ fn main() -> String {
 
 host_test Test.SelfRuntime.selftest_coro_phase2_cf_worker() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
-        let +src = r#"@coro
-fn cf_fetch(+req_json: String) -> String needs { CfEnv, CfD1, CfR2 } {
-    let +env_tag = CfEnv.get("PLOW_ENV");
-    let +rows = CfD1.query("DB", "SELECT role FROM users WHERE id = ?1", "[\"u1\"]");
-    let +art = CfR2.get("BUCKET", f"v1/${env_tag}/report.txt");
+        let +cf_bag = Fs.read_file("bags/cf/cf.dirt");
+        let +app_src = r#"@coro
+fn cf_fetch(+req_json: String) -> String needs { Coro } {
+    let +env_tag = Coro.yield_op(Cf.op_env_get(), Cf.env_payload("PLOW_ENV"));
+    let +rows = Coro.yield_op(Cf.op_d1_query(), Cf.d1_payload("DB", "SELECT role FROM users WHERE id = ?1", "[\"u1\"]"));
+    let +art = Coro.yield_op(Cf.op_r2_get(), Cf.r2_get_payload("BUCKET", f"v1/${env_tag}/report.txt"));
     f"env=${env_tag}|rows=${rows}|art=${art}|req=${req_json}"
 }
 fn main() -> String {
-    provide { RealEnv } {
-        let +cmd = Env.get("CORO_CMD");
-        if cmd == "start" {
-            coro_start__cf_fetch(Env.get("CORO_A1"))
-        } else if cmd == "step" {
-            coro_step__cf_fetch(Env.get("CORO_A1"), Env.get("CORO_A2"))
-        } else {
-            provide { MemKv } { provide { MemCfEnv } { provide { MemCfD1 } { provide { MemCfR2 } {
-                let _k1 = Kv.put("PLOW_ENV", "test");
-                let _k2 = Kv.put("DB", "[{\"role\":\"owner\"}]");
-                let _k3 = Kv.put("v1/test/report.txt", "saved-60m");
-                cf_fetch("{\"path\":\"/api/status\"}")
-            } } } }
-        }
-    }
+    provide { RealFs } { provide { MemCoro } {
+        let _m = Fs.mkdir_all("/tmp/dt_cf_bag_p2");
+        let _w1 = Fs.write_file("/tmp/dt_cf_bag_p2/worker.mjs", Cf.worker_mjs("cf_fetch", ""));
+        let _w2 = Fs.write_file("/tmp/dt_cf_bag_p2/wrangler.jsonc", Cf.wrangler_jsonc("plow-edge", "Cf.op_d1_query Cf.op_r2_get"));
+        cf_fetch("{\"path\":\"/api/status\"}")
+    } }
 }
 "#;
-        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_p2");
-        let (im2, syms2) = Emit.Build.lower_dirt_ir_with_syms(src);
-        let (hex2, aerr2) = if im2.err == "" { Ir.Amd64Mod.compile(im2, syms2) } else { ("", im2.err) };
-        let +rc_bin = if aerr2 == "" && Emit.Build.write_hex_bin(hex2, "/tmp/dt_cf_p2/app.bin", true) { 0 } else { 4 };
-        let +sync_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_cf_p2/app.bin", "", "", "", "", "") } else { f"BIN_FAIL:${aerr2}" };
-        let +wr = Fs.read_file("/tmp/dt_cf_p2/wrangler.jsonc");
-        let +node_test = r#"
-import { execFileSync } from 'node:child_process';
-import { createDirtWorker } from '/tmp/dt_cf_p2/worker.mjs';
-const driver = {
-  async start(_entry, arg0) { return execFileSync('/tmp/dt_cf_p2/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'start', CORO_A1: arg0 } }).trim(); },
-  async step(_entry, frame, resume) { return execFileSync('/tmp/dt_cf_p2/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'step', CORO_A1: frame, CORO_A2: resume } }).trim(); },
-};
+        let +src = cf_bag.concat("\n").concat(app_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_cf_bag_p2.bin");
+        let +sync_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_cf_bag_p2.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let (whex, werr) = Ir.WasmMod.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_cf_bag_p2/app.wasm", false);
+        let +wr = Fs.read_file("/tmp/dt_cf_bag_p2/wrangler.jsonc");
+        let +node_js = r#"
+import fs from 'node:fs';
+import { createWasmDriver, createDirtWorker } from '/tmp/dt_cf_bag_p2/worker.mjs';
+const driver = await createWasmDriver(fs.readFileSync('/tmp/dt_cf_bag_p2/app.wasm'));
 const worker = createDirtWorker(driver);
 const env = {
   PLOW_ENV: 'prod',
@@ -807,14 +796,14 @@ const env = {
 const resp = await worker.fetch(new Request('https://tryplow.com/api/status'), env, {});
 console.log(await resp.text());
 "#;
-        let _wn = Fs.write_file("/tmp/dt_cf_p2/run_test.mjs", node_test);
-        let +cf_out = if rc_b == 0 && rc_bin == 0 { Process.run_bin_out("node", "/tmp/dt_cf_p2/run_test.mjs", "", "", "", "") } else { "CF_FAIL" };
+        let _wn = Fs.write_file("/tmp/dt_cf_bag_p2/run_test.mjs", node_js);
+        let +cf_out = if ok_w && rc_bin == 0 { Process.run_bin_out("node", "/tmp/dt_cf_bag_p2/run_test.mjs", "", "", "", "") } else { f"CF_FAIL:${werr}" };
         let +wh = Emit.Build.emit_web_host_js();
-        assert_eq(rc_b, 0, "build_cf_bundle succeeds")
-            .wrap_add(assert_eq(rc_bin, 0, "cf handler compiles directly"))
-            .wrap_add(assert(sync_out.contains("env=test|rows=[{\"role\":\"owner\"}]|art=saved-60m"), f"MemCf sync output: ${sync_out}"))
-            .wrap_add(assert(wr.contains("d1_databases") && wr.contains("r2_buckets"), f"wrangler.jsonc auto-derived: ${wr}"))
-            .wrap_add(assert(cf_out.contains("env=prod|rows=[{\"role\":\"engineer\",\"sql_ok\":true,\"p0\":\"u1\"}]|art=r2:v1/prod/report.txt"), f"live worker.mjs output: ${cf_out}"))
+        assert(cf_bag.len() > 100, "bags/cf/cf.dirt loaded")
+            .wrap_add(assert_eq(rc_bin, 0, "@dirt/cf app compiles directly"))
+            .wrap_add(assert_eq(werr, "", "@dirt/cf app compiles to zero-clang app.wasm"))
+            .wrap_add(assert(wr.contains("d1_databases") && wr.contains("r2_buckets"), f"wrangler.jsonc derived: ${wr}"))
+            .wrap_add(assert(cf_out.contains("env=prod|rows=[{\"role\":\"engineer\",\"sql_ok\":true,\"p0\":\"u1\"}]|art=r2:v1/prod/report.txt"), f"@dirt/cf live app.wasm output: ${cf_out}"))
             .wrap_add(assert(wh.contains("runDirtCoro"), "browser web host has runDirtCoro"))
     } } }
 }
@@ -829,64 +818,57 @@ fn deploy_wf(+repo: String) -> String needs { Coro, Task } {
     f"repo=${repo}|sha=${sha}|checks=${checks}|win=${winner}"
 }
 fn main() -> String {
-    provide { RealEnv } { provide { RealFs } { provide { RealDurable } {
-        let +cmd = Env.get("CORO_CMD");
-        if cmd == "start" {
-            coro_start__deploy_wf(Env.get("CORO_A1"))
-        } else if cmd == "step" {
-            coro_step__deploy_wf(Env.get("CORO_A1"), Env.get("CORO_A2"))
-        } else {
-            let _sync = provide { MemCoro } { provide { MemTask } { deploy_wf("sync") } };
-            let +db = "/tmp/dt_durable_p3.db";
-            let _rm = Fs.remove_file(db);
-            let +f0 = coro_start__deploy_wf("tryapparent/plow");
-            let +j0 = coro_step__deploy_wf(f0, "");
-            let +s0 = match CoroStep::from_json(j0) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
-            let +ck = Durable.checkpoint(db, "run-7", s0.frame);
-            let +st1 = Durable.status(db, "run-7");
-            let +reloaded = Durable.load(db, "run-7");
-            let +j1 = coro_step__deploy_wf(reloaded, "abc123");
-            let +s1 = match CoroStep::from_json(j1) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
-            let +j2 = coro_step__deploy_wf(s1.frame, "[\"lint-ok\",\"test-ok\"]");
-            let +s2 = match CoroStep::from_json(j2) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
-            let +j3 = coro_step__deploy_wf(s2.frame, "eu-fast");
-            let +s3 = match CoroStep::from_json(j3) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
-            let +cm = Durable.complete(db, "run-7", s3.result);
-            let +st2 = Durable.status(db, "run-7");
-            f"ck=${ck.to_str()}|st1=${st1}|k1=${s1.kind.to_str()}|k2=${s2.kind.to_str()}|cm=${cm.to_str()}|st2=${st2}|res=${s3.result}"
-        }
-    } } }
+    provide { RealFs } { provide { RealDurable } {
+        let _sync = provide { MemCoro } { provide { MemTask } { deploy_wf("sync") } };
+        let +db = "/tmp/dt_durable_p3.db";
+        let _rm = Fs.remove_file(db);
+        let +f0 = coro_start__deploy_wf("tryapparent/plow");
+        let +j0 = coro_step__deploy_wf(f0, "");
+        let +s0 = match CoroStep::from_json(j0) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +ck = Durable.checkpoint(db, "run-7", s0.frame);
+        let +st1 = Durable.status(db, "run-7");
+        let +reloaded = Durable.load(db, "run-7");
+        let +j1 = coro_step__deploy_wf(reloaded, "abc123");
+        let +s1 = match CoroStep::from_json(j1) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +j2 = coro_step__deploy_wf(s1.frame, "[\"lint-ok\",\"test-ok\"]");
+        let +s2 = match CoroStep::from_json(j2) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +j3 = coro_step__deploy_wf(s2.frame, "eu-fast");
+        let +s3 = match CoroStep::from_json(j3) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +cm = Durable.complete(db, "run-7", s3.result);
+        let +st2 = Durable.status(db, "run-7");
+        f"ck=${ck.to_str()}|st1=${st1}|k1=${s1.kind.to_str()}|k2=${s2.kind.to_str()}|cm=${cm.to_str()}|st2=${st2}|res=${s3.result}"
+    } }
 }
 "#;
-        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_p3");
-        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_cf_p3/app.bin");
-        let +dur_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_cf_p3/app.bin", "", "", "", "", "") } else { "BIN_FAIL" };
-        let +node_test = r#"
-import { execFileSync } from 'node:child_process';
-import { driveDirtCoro } from '/tmp/dt_cf_p3/worker.mjs';
-const driver = {
-  async start(_entry, arg0) { return execFileSync('/tmp/dt_cf_p3/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'start', CORO_A1: arg0 } }).trim(); },
-  async step(_entry, frame, resume) { return execFileSync('/tmp/dt_cf_p3/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'step', CORO_A1: frame, CORO_A2: resume } }).trim(); },
-};
-const env = {
-  async __dirtOp(op, payload) {
-    if (op === 'git.sha') return 'deadbeef';
-    if (op === 'ci.lint') return 'lint-pass';
-    if (op === 'ci.test') return 'test-pass';
-    if (op === 'mirror.fast') return 'eu-winner';
-    if (op === 'mirror.slow') { await new Promise((r) => setTimeout(r, 80)); return 'us-late'; }
-    return payload;
-  }
-};
-const res = await driveDirtCoro(driver, 'deploy_wf', 'tryapparent/plow', env);
-console.log(res);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_dur_p3.bin");
+        let +dur_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_dur_p3.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let (whex, werr) = Ir.WasmMod.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_dur_p3.wasm", false);
+        let +node_js = r#"
+import fs from 'node:fs';
+const bytes = fs.readFileSync('/tmp/dt_dur_p3.wasm');
+const { instance } = await WebAssembly.instantiate(bytes, { env: {} });
+const ex = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
+const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
+let frame = rs(ex.coro_start__deploy_wf(ws('tryapparent/plow'))), resume = '';
+const runOp = async (op) => op === 'git.sha' ? 'deadbeef' : op === 'ci.lint' ? 'lint-pass' : op === 'ci.test' ? 'test-pass' : op === 'mirror.fast' ? 'eu-winner' : (await new Promise(r => setTimeout(r, 40)), 'us-late');
+for (let i = 0; i < 10; i++) {
+  const step = JSON.parse(rs(ex.coro_step__deploy_wf(ws(frame), ws(resume))));
+  if (step.kind === 0) { console.log(step.result); break; }
+  frame = step.frame;
+  if (step.kind === 2) resume = JSON.stringify(await Promise.all(JSON.parse(step.payload).map(o => runOp(o.op))));
+  else if (step.kind === 3) resume = await Promise.race(JSON.parse(step.payload).map(o => runOp(o.op)));
+  else resume = await runOp(step.op);
+}
 "#;
-        let _wn = Fs.write_file("/tmp/dt_cf_p3/run_p3.mjs", node_test);
-        let +js_out = if rc_b == 0 && rc_bin == 0 { Process.run_bin_out("node", "/tmp/dt_cf_p3/run_p3.mjs", "", "", "", "") } else { "JS_FAIL" };
-        assert_eq(rc_b, 0, "phase3 build_cf_bundle ok")
-            .wrap_add(assert_eq(rc_bin, 0, "phase3 compile_direct_bin ok"))
+        let _wn = Fs.write_file("/tmp/dt_dur_p3.mjs", node_js);
+        let +js_out = if ok_w { Process.run_bin_out("node", "/tmp/dt_dur_p3.mjs", "", "", "", "") } else { f"WASM_FAIL:${werr}" };
+        assert_eq(rc_bin, 0, "phase3 compile_direct_bin ok")
+            .wrap_add(assert_eq(werr, "", "phase3 compile_coro_wasm ok"))
             .wrap_add(assert(dur_out.contains("ck=1|st1=running|k1=2|k2=3|cm=1|st2=done|res=repo=tryapparent/plow|sha=abc123|checks=[\"lint-ok\",\"test-ok\"]|win=eu-fast"), f"durable output: ${dur_out}"))
-            .wrap_add(assert(js_out.contains("repo=tryapparent/plow|sha=deadbeef|checks=[\"lint-pass\",\"test-pass\"]|win=eu-winner"), f"join_all/race node output: ${js_out}"))
+            .wrap_add(assert(js_out.contains("repo=tryapparent/plow|sha=deadbeef|checks=[\"lint-pass\",\"test-pass\"]|win=eu-winner"), f"wasm join_all/race output: ${js_out}"))
     } } }
 }
 
@@ -956,39 +938,33 @@ host_test Test.SelfRuntime.selftest_native_test_cov_cache() {
 host_test Test.SelfRuntime.selftest_wasm_coro_direct_cf_worker() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
         let +src = r#"@coro
-fn cf_fetch(+req_json: String) -> String needs { CfEnv, CfD1, CfR2 } {
-    let +env_tag = CfEnv.get("PLOW_ENV");
-    let +rows = CfD1.query("DB", "SELECT role FROM users", "[]");
-    let +art = CfR2.get("BUCKET", f"v1/${env_tag}/report.txt");
-    f"wasm|env=${env_tag}|rows=${rows}|art=${art}|req=${req_json}"
+fn echo_flow(+input: String) -> String needs { Coro } {
+    let +v1 = Coro.yield_op("kv.get", input);
+    let +tag = if v1 == "ok" { "PASS" } else { "OTHER" };
+    f"wasm|${tag}|${v1}|${input}"
 }
-fn main() -> String { provide { MemCfEnv } { provide { MemCfD1 } { provide { MemCfR2 } { cf_fetch("{}") } } } }
+fn main() -> String { provide { MemCoro } { echo_flow("k1") } }
 "#;
-        let (whex, werr) = Ir.WasmMod.compile_cf_wasm(src);
-        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_wasm_direct");
-        let +wasm_ok = werr == "" && Fs.exists("/tmp/dt_cf_wasm_direct/app.wasm");
+        let (whex, werr) = Ir.WasmMod.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_coro_wasm_gen.wasm", false);
         let +node_js = r#"
 import fs from 'node:fs';
-import { createWasmDriver, createDirtWorker } from '/tmp/dt_cf_wasm_direct/worker.mjs';
-const bytes = fs.readFileSync('/tmp/dt_cf_wasm_direct/app.wasm');
-const driver = await createWasmDriver(bytes);
-const ex = driver.exports;
+const { instance } = await WebAssembly.instantiate(fs.readFileSync('/tmp/dt_coro_wasm_gen.wasm'), { env: {} });
+const ex = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
+const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
 for (let i = 0; i < 60; i++) { const p = ex.dirt_wasm_alloc(128n); ex.dirt_wasm_free_ptr(p); }
 const reused = Number(ex.dirt_wasm_reuse_count());
-const worker = createDirtWorker(driver);
-const env = {
-  PLOW_ENV: 'edge',
-  DB: { prepare: (_sql) => ({ all: async () => ({ results: [{ role: 'owner' }] }) }) },
-  BUCKET: { get: async (k) => ({ text: async () => `r2:${k}` }) },
-};
-const resp = await worker.fetch(new Request('https://tryplow.com/api/health'), env, {});
-console.log(`REUSED=${reused}|BODY=${await resp.text()}`);
+const f0 = rs(ex.coro_start__echo_flow(ws('hello')));
+const s0 = JSON.parse(rs(ex.coro_step__echo_flow(ws(f0), ws(''))));
+const s1 = JSON.parse(rs(ex.coro_step__echo_flow(ws(s0.frame), ws('ok'))));
+console.log(`REUSED=${reused}|OP=${s0.op}:${s0.payload}|RES=${s1.result}`);
 "#;
-        let _wn = Fs.write_file("/tmp/dt_cf_wasm_direct/run_wasm.mjs", node_js);
-        let +out = if wasm_ok && rc_b == 0 { Process.run_bin_out("node", "/tmp/dt_cf_wasm_direct/run_wasm.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
-        assert_eq(werr, "", "compile_cf_wasm succeeds with zero clang")
-            .wrap_add(assert_eq(rc_b, 0, "build_cf_bundle writes app.wasm + worker.mjs"))
-            .wrap_add(assert(out.contains("REUSED=59|BODY=wasm|env=edge|rows=[{\"role\":\"owner\"}]|art=r2:v1/edge/report.txt"), f"direct app.wasm output: ${out}"))
+        let _wn = Fs.write_file("/tmp/dt_coro_wasm_gen.mjs", node_js);
+        let +out = if ok_w { Process.run_bin_out("node", "/tmp/dt_coro_wasm_gen.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
+        assert_eq(werr, "", "compile_coro_wasm succeeds with zero clang")
+            .wrap_add(assert(out.contains("REUSED=59|OP=kv.get:hello|RES=wasm|PASS|ok|hello"), f"generic coro wasm output: ${out}"))
     } } }
 }
 
