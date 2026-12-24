@@ -1,3 +1,52 @@
+fn Emit.Core.add_layer_csv(rem: U64, +hdr: String, pos: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || pos > hdr.len() {
+        acc
+    } else {
+        let +cm = Core.Str.find_sub_loop(hdr.len().sat_sub(pos).wrap_add(1), hdr, ",", pos);
+        let +en = if cm <= hdr.len() { cm } else { hdr.len() };
+        let +nm = hdr.slice(pos, en).trim();
+        let +nacc = if nm != "" { acc.insert(nm, 1) } else { acc };
+        if cm >= hdr.len() {
+            nacc
+        } else {
+            Emit.Core.add_layer_csv(rem.sat_sub(1), hdr, cm.wrap_add(1), nacc)
+        }
+    }
+}
+
+fn Emit.Core.collect_provided_layers(+src: String) -> Map<String, U64> {
+    if src.contains("provide") == false {
+        Core.Util.empty_u64_map()
+    } else {
+        Emit.Core.collect_provided_loop(src.len().wrap_add(1), src, 0, Core.Util.empty_u64_map())
+    }
+}
+
+fn Emit.Core.collect_provided_loop(rem: U64, +src: String, pos: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || pos >= src.len() {
+        acc
+    } else {
+        let +p = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "provide", pos);
+        if p >= src.len() {
+            acc
+        } else {
+            let +q = Emit.Core.skip_ws_pos(src.len().sat_sub(p).wrap_add(1), src, p.wrap_add(7));
+            if q < src.len() && src.byte_at(q) == 123 {
+                let +rb = Core.Str.find_sub_loop(src.len().sat_sub(q).wrap_add(1), src, "}", q.wrap_add(1));
+                if rb < src.len() {
+                    let +hdr = src.slice(q.wrap_add(1), rb);
+                    let +nacc = Emit.Core.add_layer_csv(hdr.len().wrap_add(2), hdr, 0, acc);
+                    Emit.Core.collect_provided_loop(rem.sat_sub(1), src, rb.wrap_add(1), nacc)
+                } else {
+                    acc
+                }
+            } else {
+                Emit.Core.collect_provided_loop(rem.sat_sub(1), src, p.wrap_add(7), acc)
+            }
+        }
+    }
+}
+
 fn Emit.Core.cov_mark_c(+name: String) -> String {
     r#"#ifdef DIRT_ENABLE_COV
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
@@ -54,20 +103,7 @@ fn Emit.Core.layer_provided(+src: String, +lname: String) -> Bool {
     if src.contains(lname) == false || src.contains("provide") == false {
         false
     } else {
-        let +parts = src.split("provide");
-        for found = false; i in 1..parts.len() {
-            if found {
-                true
-            } else {
-                let +p = parts.get_str(i).trim();
-                if p.starts_with("{") && p.contains("}") {
-                    let +hdr = p.slice(1, p.len()).split("}").get_str(0);
-                    Emit.Core.layer_in_list(hdr, lname)
-                } else {
-                    false
-                }
-            }
-        }
+        Emit.Core.collect_provided_layers(src).contains(lname)
     }
 }
 
@@ -83,6 +119,34 @@ fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: S
     }
 }
 
+fn Emit.Core.prelude_entry_m(+src: String, +acc: String, +prov: Map<String, U64>, +lname: String, +ename: String, +edecl: String) -> String {
+    if prov.contains(lname) == false {
+        acc
+    } else {
+        let +has_l = src.starts_with(f"layer ${lname} ") || src.contains(f"\nlayer ${lname} ") || src.starts_with(f"extern layer ${lname} ") || src.contains(f"\nextern layer ${lname} ");
+        if has_l {
+            acc
+        } else {
+            let +has_e = src.starts_with(f"effect ${ename} ") || src.contains(f"\neffect ${ename} ") || acc.contains(f"effect ${ename} ");
+            let +a1 = if has_e == false { f"${acc}\n${edecl}" } else { acc };
+            f"${a1}\nextern layer ${lname} : ${ename} { }"
+        }
+    }
+}
+
+fn Emit.Core.skip_ws_pos(rem: U64, +src: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= src.len() {
+        pos
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            Emit.Core.skip_ws_pos(rem.sat_sub(1), src, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
 fn Emit.Core.std_prelude_coro(+src: String, +acc: String) -> String {
     let +e_dur = "effect Durable { @infallible fn checkpoint(db_url: String, run_id: String, frame_json: String) -> Bool; @infallible fn load(db_url: String, run_id: String) -> String; @infallible fn complete(db_url: String, run_id: String, result: String) -> Bool; @infallible fn status(db_url: String, run_id: String) -> String; }";
     let +e_task = "effect Task { @infallible fn join_all(ops_json: String) -> String; @infallible fn race(ops_json: String) -> String; }";
@@ -90,6 +154,15 @@ fn Emit.Core.std_prelude_coro(+src: String, +acc: String) -> String {
     let +a2 = Emit.Core.prelude_entry(src, a1, "MemDurable", "Durable", e_dur);
     let +a3 = Emit.Core.prelude_entry(src, a2, "RealTask", "Task", e_task);
     Emit.Core.prelude_entry(src, a3, "MemTask", "Task", e_task)
+}
+
+fn Emit.Core.std_prelude_coro_m(+src: String, +acc: String, +prov: Map<String, U64>) -> String {
+    let +e_dur = "effect Durable { @infallible fn checkpoint(db_url: String, run_id: String, frame_json: String) -> Bool; @infallible fn load(db_url: String, run_id: String) -> String; @infallible fn complete(db_url: String, run_id: String, result: String) -> Bool; @infallible fn status(db_url: String, run_id: String) -> String; }";
+    let +e_task = "effect Task { @infallible fn join_all(ops_json: String) -> String; @infallible fn race(ops_json: String) -> String; }";
+    let +a1 = Emit.Core.prelude_entry_m(src, acc, prov, "RealDurable", "Durable", e_dur);
+    let +a2 = Emit.Core.prelude_entry_m(src, a1, prov, "MemDurable", "Durable", e_dur);
+    let +a3 = Emit.Core.prelude_entry_m(src, a2, prov, "RealTask", "Task", e_task);
+    Emit.Core.prelude_entry_m(src, a3, prov, "MemTask", "Task", e_task)
 }
 
 fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
@@ -135,54 +208,55 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> Result<U64, DbErr>; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; fn query_params(pid: U64, sql: String, params: Array<String>) -> Result<String, DbErr>; fn tx_begin(pid: U64) -> Result<Bool, DbErr>; fn tx_commit(pid: U64) -> Result<Bool, DbErr>; fn tx_rollback(pid: U64) -> Result<Bool, DbErr>; fn migrate(pid: U64, version: String, ddl: String) -> Result<Bool, DbErr>; @infallible fn active(pid: U64) -> U64; fn close(pid: U64) -> Result<Bool, DbErr>; }";
     let +e_ops = "effect Ops { @infallible fn log_json(level: String, msg: String, fields_json: String) -> Bool; @infallible fn span_start(name: String, parent_trace: String) -> String; @infallible fn span_end(traceparent: String, status: String) -> Bool; @infallible fn metric_inc(name: String, delta: U64, labels: String) -> U64; @infallible fn install_shutdown() -> Bool; @infallible fn is_shutting_down() -> Bool; @infallible fn trigger_shutdown() -> Bool; }";
     let +e_queue = "effect Queue { fn init(db_url: String) -> Result<Bool, QueueErr>; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> Result<U64, QueueErr>; fn claim(db_url: String, queue: String) -> Result<String, QueueErr>; fn claim_lease(db_url: String, queue: String, lease_secs: U64) -> Result<String, QueueErr>; fn reclaim_expired(db_url: String, queue: String) -> Result<U64, QueueErr>; fn ack(db_url: String, job_id: U64) -> Result<Bool, QueueErr>; fn fail(db_url: String, job_id: U64, err: String) -> Result<Bool, QueueErr>; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Result<Bool, QueueErr>; @infallible fn cron_matches(expr: String, epoch_s: U64) -> Bool; @infallible fn pending_count(db_url: String, queue: String) -> U64; }";
-    let +a1 = Emit.Core.prelude_entry(src, "", "RealClock", "Clock", e_clock);
-    let +a2 = Emit.Core.prelude_entry(src, a1, "RealEnv", "Env", e_env);
-    let +a3 = Emit.Core.prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
-    let +a4 = Emit.Core.prelude_entry(src, a3, "RealHttp", "Http", e_http);
-    let +a5 = Emit.Core.prelude_entry(src, a4, "RealHttpClient", "HttpClient", e_hcli);
-    let +a6 = Emit.Core.prelude_entry(src, a5, "MemHttp", "HttpClient", e_hcli);
-    let +a7 = Emit.Core.prelude_entry(src, a6, "RealFs", "Fs", e_fs);
-    let +a8 = Emit.Core.prelude_entry(src, a7, "ScopedFs", "Fs", e_fs);
-    let +a9 = Emit.Core.prelude_entry(src, a8, "MemFs", "Fs", e_fs);
-    let +a10 = Emit.Core.prelude_entry(src, a9, "RealFsRead", "FsRead", e_fsr);
-    let +a11 = Emit.Core.prelude_entry(src, a10, "RealFsWrite", "FsWrite", e_fsw);
-    let +a12 = Emit.Core.prelude_entry(src, a11, "MemKv", "Kv", e_kv);
-    let +a13 = Emit.Core.prelude_entry(src, a12, "MemTestCtl", "TestCtl", e_ctl);
-    let +a14 = Emit.Core.prelude_entry(src, a13, "RealPg", "Pg", e_pg);
-    let +a15 = Emit.Core.prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
-    let +a16 = Emit.Core.prelude_entry(src, a15, "RealAsync", "Async", e_async);
-    let +a17 = Emit.Core.prelude_entry(src, a16, "MemAsync", "Async", e_async);
-    let +a18 = Emit.Core.prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
-    let +a19 = Emit.Core.prelude_entry(src, a18, "RealOps", "Ops", e_ops);
-    let +a20 = Emit.Core.prelude_entry(src, a19, "MemOps", "Ops", e_ops);
+    let +prov = Emit.Core.collect_provided_layers(src);
+    let +a1 = Emit.Core.prelude_entry_m(src, "", prov, "RealClock", "Clock", e_clock);
+    let +a2 = Emit.Core.prelude_entry_m(src, a1, prov, "RealEnv", "Env", e_env);
+    let +a3 = Emit.Core.prelude_entry_m(src, a2, prov, "RealCrypto", "Crypto", e_crypto);
+    let +a4 = Emit.Core.prelude_entry_m(src, a3, prov, "RealHttp", "Http", e_http);
+    let +a5 = Emit.Core.prelude_entry_m(src, a4, prov, "RealHttpClient", "HttpClient", e_hcli);
+    let +a6 = Emit.Core.prelude_entry_m(src, a5, prov, "MemHttp", "HttpClient", e_hcli);
+    let +a7 = Emit.Core.prelude_entry_m(src, a6, prov, "RealFs", "Fs", e_fs);
+    let +a8 = Emit.Core.prelude_entry_m(src, a7, prov, "ScopedFs", "Fs", e_fs);
+    let +a9 = Emit.Core.prelude_entry_m(src, a8, prov, "MemFs", "Fs", e_fs);
+    let +a10 = Emit.Core.prelude_entry_m(src, a9, prov, "RealFsRead", "FsRead", e_fsr);
+    let +a11 = Emit.Core.prelude_entry_m(src, a10, prov, "RealFsWrite", "FsWrite", e_fsw);
+    let +a12 = Emit.Core.prelude_entry_m(src, a11, prov, "MemKv", "Kv", e_kv);
+    let +a13 = Emit.Core.prelude_entry_m(src, a12, prov, "MemTestCtl", "TestCtl", e_ctl);
+    let +a14 = Emit.Core.prelude_entry_m(src, a13, prov, "RealPg", "Pg", e_pg);
+    let +a15 = Emit.Core.prelude_entry_m(src, a14, prov, "RealTasks", "Tasks", e_tasks);
+    let +a16 = Emit.Core.prelude_entry_m(src, a15, prov, "RealAsync", "Async", e_async);
+    let +a17 = Emit.Core.prelude_entry_m(src, a16, prov, "MemAsync", "Async", e_async);
+    let +a18 = Emit.Core.prelude_entry_m(src, a17, prov, "RealDbPool", "DbPool", e_pool);
+    let +a19 = Emit.Core.prelude_entry_m(src, a18, prov, "RealOps", "Ops", e_ops);
+    let +a20 = Emit.Core.prelude_entry_m(src, a19, prov, "MemOps", "Ops", e_ops);
     let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Result<Bool, ArchiveErr>; fn gzip_decompress_file(in_path: String, out_path: String) -> Result<Bool, ArchiveErr>; fn tar_create_gz(src_dir: String, out_tar_gz: String) -> Result<Bool, ArchiveErr>; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Result<Bool, ArchiveErr>; fn zip_extract(zip_path: String, dest_dir: String) -> Result<Bool, ArchiveErr>; }";
     let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn compile_c_fast(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn compile_wasm(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn run_z3(smt_path: String) -> Result<String, ProcErr>; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr>; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr>; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr>; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<I64, ProcErr>; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<I64, ProcErr>; fn exec(argv: Array<String>, env_lines: Array<String>, clear_env: Bool, cwd: String, timeout_ms: U64, stdout_path: String, stderr_path: String) -> Result<I64, ProcErr>; }";
-    let +a21 = Emit.Core.prelude_entry(src, a20, "RealQueue", "Queue", e_queue);
-    let +a22 = Emit.Core.prelude_entry(src, a21, "MemQueue", "Queue", e_queue);
+    let +a21 = Emit.Core.prelude_entry_m(src, a20, prov, "RealQueue", "Queue", e_queue);
+    let +a22 = Emit.Core.prelude_entry_m(src, a21, prov, "MemQueue", "Queue", e_queue);
     let +e_arena = "effect Arena { @infallible fn mark() -> U64; @infallible fn reset(mark: U64) -> Bool; }";
-    let +a23 = Emit.Core.prelude_entry(src, a22, "RealArchive", "Archive", e_archive);
+    let +a23 = Emit.Core.prelude_entry_m(src, a22, prov, "RealArchive", "Archive", e_archive);
     let +e_net = "effect Net { fn tcp_listen(port: U64) -> Result<U64, NetErr>; fn tcp_accept(listener: U64) -> Result<U64, NetErr>; fn tcp_connect(host: String, port: U64) -> Result<U64, NetErr>; fn tcp_write(fd: U64, data: String) -> Result<I64, NetErr>; fn tcp_read(fd: U64, max_bytes: U64) -> Result<String, NetErr>; fn tcp_close(fd: U64) -> Result<Bool, NetErr>; fn dns_resolve(host: String) -> Result<String, NetErr>; }";
     let +e_sync = "effect Sync { @infallible fn mutex_new() -> U64; @infallible fn mutex_lock(id: U64) -> Bool; @infallible fn mutex_unlock(id: U64) -> Bool; @infallible fn atomic_new(init: U64) -> U64; @infallible fn atomic_load(id: U64) -> U64; @infallible fn atomic_store(id: U64, val: U64) -> Bool; @infallible fn atomic_fetch_add(id: U64, delta: U64) -> U64; }";
-    let +a24 = Emit.Core.prelude_entry(src, a23, "RealProcess", "Process", e_proc);
-    let +a25 = Emit.Core.prelude_entry(src, a24, "RealArena", "Arena", e_arena);
+    let +a24 = Emit.Core.prelude_entry_m(src, a23, prov, "RealProcess", "Process", e_proc);
+    let +a25 = Emit.Core.prelude_entry_m(src, a24, prov, "RealArena", "Arena", e_arena);
     let +e_io = "effect Io { @infallible fn println(s: String) -> Bool; @infallible fn read_line() -> String; }";
     let +e_dom = "effect Dom { @infallible fn create(tag: String) -> U64; @infallible fn set_attr(id: U64, k: String, v: String) -> Bool; @infallible fn set_text(id: U64, text: String) -> Bool; @infallible fn append(parent: U64, child: U64) -> Bool; @infallible fn remove(id: U64) -> Bool; @infallible fn listen(id: U64, ev: String, handler: String) -> Bool; @infallible fn clear(id: U64) -> Bool; }";
-    let +a26 = Emit.Core.prelude_entry(src, a25, "RealNet", "Net", e_net);
-    let +a27 = Emit.Core.prelude_entry(src, a26, "RealSync", "Sync", e_sync);
+    let +a26 = Emit.Core.prelude_entry_m(src, a25, prov, "RealNet", "Net", e_net);
+    let +a27 = Emit.Core.prelude_entry_m(src, a26, prov, "RealSync", "Sync", e_sync);
     let +e_web = "effect Web { @infallible fn fetch(method: String, url: String, body: String, cb_ev: String) -> Bool; @infallible fn fetch_with(method: String, url: String, headers: String, body: String, cb_ev: String) -> Bool; @infallible fn ws_open(url: String, cb_ev: String) -> U64; @infallible fn ws_send(id: U64, msg: String) -> Bool; @infallible fn push_route(path: String) -> Bool; @infallible fn current_route() -> String; @infallible fn current_search() -> String; @infallible fn post_message(target_origin: String, msg: String) -> Bool; @infallible fn set_timeout(ms: U64, cb_ev: String) -> U64; @infallible fn set_interval(ms: U64, cb_ev: String) -> U64; @infallible fn clear_timer(id: U64) -> Bool; }";
     let +e_gpu = "effect GpuUi { @infallible fn window_open(title: String, w: U64, h: U64) -> U64; @infallible fn window_close(win: U64) -> Bool; @infallible fn poll_event(win: U64) -> String; @infallible fn frame_begin(win: U64, r: F64, g: F64, b: F64) -> Bool; @infallible fn draw_rect(win: U64, x: F64, y: F64, w: F64, h: F64, radius: F64, rgba: U64) -> Bool; @infallible fn draw_text(win: U64, x: F64, y: F64, size: F64, rgba: U64, text: String) -> Bool; @infallible fn frame_present(win: U64) -> Bool; }";
-    let +a28 = Emit.Core.prelude_entry(src, a27, "BrowserDom", "Dom", e_dom);
-    let +a29 = Emit.Core.prelude_entry(src, a28, "MemDom", "Dom", e_dom);
+    let +a28 = Emit.Core.prelude_entry_m(src, a27, prov, "BrowserDom", "Dom", e_dom);
+    let +a29 = Emit.Core.prelude_entry_m(src, a28, prov, "MemDom", "Dom", e_dom);
     let +a29b = if (src.contains("Dom.") || src.contains("needs { Dom")) && a29.contains("effect Dom ") == false && src.contains("effect Dom ") == false { f"${a29}\n${e_dom}" } else { a29 };
-    let +a30 = Emit.Core.prelude_entry(src, a29b, "BrowserWeb", "Web", e_web);
-    let +a31 = Emit.Core.prelude_entry(src, a30, "MemWeb", "Web", e_web);
+    let +a30 = Emit.Core.prelude_entry_m(src, a29b, prov, "BrowserWeb", "Web", e_web);
+    let +a31 = Emit.Core.prelude_entry_m(src, a30, prov, "MemWeb", "Web", e_web);
     let +e_coro = "effect Coro { @infallible fn yield_op(op: String, payload_json: String) -> String; @infallible fn yield_all(ops_json: String) -> String; @infallible fn yield_race(ops_json: String) -> String; }";
-    let +a32 = Emit.Core.prelude_entry(src, a31, "RealUi", "GpuUi", e_gpu);
-    let +a33 = Emit.Core.prelude_entry(src, a32, "MemUi", "GpuUi", e_gpu);
-    let +a34 = Emit.Core.prelude_entry(src, a33, "RealCoro", "Coro", e_coro);
-    let +a35 = Emit.Core.prelude_entry(src, a34, "MemCoro", "Coro", e_coro);
-    let +a36 = Emit.Core.std_prelude_coro(src, a35);
-    let +a37 = Emit.Core.prelude_entry(src, a36, "RealIo", "Io", e_io);
+    let +a32 = Emit.Core.prelude_entry_m(src, a31, prov, "RealUi", "GpuUi", e_gpu);
+    let +a33 = Emit.Core.prelude_entry_m(src, a32, prov, "MemUi", "GpuUi", e_gpu);
+    let +a34 = Emit.Core.prelude_entry_m(src, a33, prov, "RealCoro", "Coro", e_coro);
+    let +a35 = Emit.Core.prelude_entry_m(src, a34, prov, "MemCoro", "Coro", e_coro);
+    let +a36 = Emit.Core.std_prelude_coro_m(src, a35, prov);
+    let +a37 = Emit.Core.prelude_entry_m(src, a36, prov, "RealIo", "Io", e_io);
     Emit.Core.std_prelude_errs(src, a37)
 }
 

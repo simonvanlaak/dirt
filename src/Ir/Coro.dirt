@@ -115,7 +115,7 @@ fn Ir.Coro.expand_loop(rem: U64, +src: String, pos: U64, acc: StrBuf, gen: StrBu
 }
 
 fn Ir.Coro.expand_source(+src: String) -> String {
-    if src.contains("@coro") == false {
+    if src.contains("@coro") == false || Ir.Coro.has_coro_attr_loop(src.len().wrap_add(1), src, 0) == false {
         src
     } else {
         let (clean, gen) = Ir.Coro.expand_loop(64, src, 0, StrBuf::new(), StrBuf::new());
@@ -195,6 +195,26 @@ fn Ir.Coro.gen_one_coro(+fn_src: String) -> String {
     let +states_c = Ir.Coro.emit_states_loop(stmts.len().wrap_add(1), stmts, 0, 0, fname, lvars, pnames, StrBuf::new().push(unpack0));
     let +cname = fname.replace(".", "_");
     f"\nstruct CoroFrame__${cname} { state: U64${fdecl} }\n@export fn coro_start__${cname}(${p_raw}) -> String {\n    CoroFrame__${cname} { state: 0${finit} }.to_json()\n}\n@export fn coro_step__${cname}(+_fjson: String, +_resume: String) -> String {\n    match CoroFrame__${cname}::from_json(_fjson) {\n        Result::Ok(_f) => if _f.state == 0 {\n${states_c}        } else {\n            CoroStep { kind: 0, op: \"\", payload: \"\", result: \"\", frame: _fjson }.to_json()\n        },\n        Result::Err(_) => CoroStep { kind: 0, op: \"\", payload: \"\", result: \"ERROR:BadFrame\", frame: \"\" }.to_json(),\n    }\n}\n"
+}
+
+fn Ir.Coro.has_coro_attr_loop(rem: U64, +src: String, pos: U64) -> Bool {
+    if rem == 0 || pos >= src.len() {
+        false
+    } else {
+        let +hit = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "@coro", pos);
+        if hit >= src.len() {
+            false
+        } else {
+            let +ok_l = hit == 0 || src.byte_at(hit.sat_sub(1)) == 10;
+            let +e = hit.wrap_add(5);
+            let +ok_r = e >= src.len() || src.byte_at(e) == 10 || src.byte_at(e) == 13 || src.byte_at(e) == 32;
+            if ok_l && ok_r {
+                true
+            } else {
+                Ir.Coro.has_coro_attr_loop(rem.sat_sub(1), src, e)
+            }
+        }
+    }
 }
 
 fn Ir.Coro.is_suspend_eff(+ename: String) -> Bool {
