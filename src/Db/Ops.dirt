@@ -54,27 +54,23 @@ fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
 }
 
 fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
-    let _t = Db.Ops.toolchain_ensure_table(db);
     let +z3v = Db.Ops.probe_z3_version();
     let +clv = Db.Ops.probe_clang_version();
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
-    let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
+    let _tx = Sqlite.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
     let _p = Io.println(f"toolchain_pinned: z3='${z3v}' rlimit=500000 target='${tri}' host_fp=${hfp.slice(0, 12)}");
     0
 }
 
 fn Db.Ops.db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
-    let _t = Db.Ops.toolchain_ensure_table(db);
     let +pin_z3 = Sqlite.exec(db, "SELECT z3_version FROM toolchain WHERE id = 1", "", "", "");
     let +z3v = Db.Ops.probe_z3_version();
     let +clv = Db.Ops.probe_clang_version();
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
     if pin_z3 == "" || pin_z3 == "OK" || pin_z3.starts_with("ERROR") {
-        let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
-        let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
+        let _tx = Sqlite.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
         0
     } else {
         let +pin_fp = Sqlite.exec(db, "SELECT host_fp FROM toolchain WHERE id = 1", "", "", "");

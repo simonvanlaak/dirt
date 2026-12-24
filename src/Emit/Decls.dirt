@@ -137,18 +137,19 @@ fn Emit.Decls.emit_struct_to_json_fields_loop(rem: U64, +flds: Array<String>, id
         let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
         let +fnm = ent.slice(0, col);
         let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
-        let a1 = if idx > 0 { acc.push(f"  dirt_strbuf_push(${bvar}, \",\");\n") } else { acc };
-        let a2 = a1.push(f"  dirt_strbuf_push(${bvar}, \"\\\"${fnm}\\\":\");\n");
+        let +klen = fnm.len().wrap_add(3).to_str();
+        let a1 = if idx > 0 { acc.push(f"  dirt_jb_raw(&${bvar}, \",\", 1);\n") } else { acc };
+        let a2 = a1.push(f"  dirt_jb_raw(&${bvar}, \"\\\"${fnm}\\\":\", ${klen});\n");
         let +val_code = if fty == "String" {
-            f"  dirt_strbuf_push(${bvar}, \"\\\"\"); dirt_strbuf_push(${bvar}, dirt_str_json_escape(${vvar}.${fnm})); dirt_strbuf_push(${bvar}, \"\\\"\");\n"
+            f"  dirt_jb_str(&${bvar}, ${vvar}.${fnm});\n"
         } else if fty == "Bool" {
-            f"  dirt_strbuf_push(${bvar}, (${vvar}.${fnm}) ? \"true\" : \"false\");\n"
+            f"  if (${vvar}.${fnm}) dirt_jb_raw(&${bvar}, \"true\", 4); else dirt_jb_raw(&${bvar}, \"false\", 5);\n"
         } else if fty == "F64" {
-            f"  dirt_strbuf_push(${bvar}, dirt_f64_to_str(${vvar}.${fnm}));\n"
+            f"  { const char* _fs = dirt_f64_to_str(${vvar}.${fnm}); dirt_jb_raw(&${bvar}, _fs, strlen(_fs)); }\n"
         } else if fty == "I64" {
-            f"  dirt_strbuf_push(${bvar}, dirt_i64_to_str((int64_t)(${vvar}.${fnm})));\n"
+            f"  dirt_jb_i64(&${bvar}, (int64_t)(${vvar}.${fnm}));\n"
         } else {
-            f"  dirt_strbuf_push(${bvar}, dirt_u64_to_str((uint64_t)(${vvar}.${fnm})));\n"
+            f"  dirt_jb_u64(&${bvar}, (uint64_t)(${vvar}.${fnm}));\n"
         };
         Emit.Decls.emit_struct_to_json_fields_loop(rem.sat_sub(1), flds, idx.wrap_add(1), vvar, bvar, a2.push(val_code))
     }
@@ -177,14 +178,15 @@ fn Emit.Decls.emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, 
         let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
         let +fnm = ent.slice(0, col);
         let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +klen = fnm.len().to_str();
         let +stmt = if fty == "String" {
-            f"  { const char* _fv = dirt_json_get_str(s, \"${fnm}\"); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
+            f"  { const char* _fv = dirt_json_cur_str(s, &_cur, \"${fnm}\", ${klen}); if (!_fv) return _o; _v.${fnm} = _fv; }\n"
         } else if fty == "Bool" {
-            f"  { bool _fv = false; if (!dirt_json_get_bool(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+            f"  { bool _fv = false; if (!dirt_json_cur_bool(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
         } else if fty == "I64" {
-            f"  { int64_t _fv = 0; if (!dirt_json_get_i64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+            f"  { int64_t _fv = 0; if (!dirt_json_cur_i64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
         } else {
-            f"  { uint64_t _fv = 0; if (!dirt_json_get_u64(s, \"${fnm}\", &_fv)) return _o; _v.${fnm} = _fv; }\n"
+            f"  { uint64_t _fv = 0; if (!dirt_json_cur_u64(s, &_cur, \"${fnm}\", ${klen}, &_fv)) return _o; _v.${fnm} = _fv; }\n"
         };
         Emit.Decls.emit_struct_from_json_fields_loop(rem.sat_sub(1), flds, idx.wrap_add(1), acc.push(stmt))
     }
@@ -193,7 +195,7 @@ fn Emit.Decls.emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, 
 fn Emit.Decls.emit_struct_from_json_fn(+sname: String, +fl_csv: String) -> String {
     let +flds = fl_csv.split(",");
     let +body = Emit.Decls.emit_struct_from_json_fields_loop(flds.len().wrap_add(1), flds, 0, StrBuf::new());
-    f"static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  if (!dirt_json_is_obj(s)) return _o;\n  ${sname} _v = {0};\n${body}  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
+    f"static Opt__${sname} from_json__${sname}(const char* s) {\n  Opt__${sname} _o = {0};\n  const char* _cur = dirt_json_cur_begin(s);\n  if (!_cur) return _o;\n  ${sname} _v = {0};\n${body}  if (!dirt_json_cur_end(s, _cur)) return _o;\n  _o.is_some = true;\n  _o.val = _v;\n  return _o;\n}\n\n"
 }
 
 fn Emit.Decls.emit_struct_eq_body(

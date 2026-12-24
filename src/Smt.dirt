@@ -146,6 +146,82 @@ fn Smt.find_law_layer(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> Strin
     }
 }
 
+fn Smt.flush_verdicts(+db_path: String, batch: StrBuf) -> String needs { Sqlite } {
+    if db_path != "" && batch.len() > 0 {
+        Sqlite.exec(db_path, "TX:".concat(batch.finish()), "", "", "")
+    } else {
+        "OK"
+    }
+}
+
+fn Smt.push_verdict_sql(+db_path: String, +branch: String, +lname: String, +sh: String, batch: StrBuf) -> StrBuf needs { Sqlite } {
+    if db_path == "" {
+        batch
+    } else if branch.contains("'") || lname.contains("'") || sh.contains("'") {
+        let _u = Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh);
+        batch
+    } else {
+        batch.push(f"INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('${branch}', '${lname}', '${sh}', 'pass');")
+    }
+}
+
+fn Smt.verify_laws_inner(
+    rem: U64,
+    idx: U64,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,
+    +db_path: String,
+    +branch: String,
+    +z3_ver: String,
+    batch: StrBuf,
+) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= law_names.len() {
+        let _fl = Smt.flush_verdicts(db_path, batch);
+        0
+    } else {
+        let +lname = law_names.get_str(idx);
+        let +smt = law_smts.get_str(idx);
+        let +lbl = law_labels.get_str(idx);
+        let +sh = Db.Ops.z3_verdict_key(smt, z3_ver, "500000");
+        let +cached = if db_path != "" {
+            Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
+        } else {
+            ""
+        };
+        if cached == "pass" {
+            let _c = Io.println(f"law_cached: ${lname},z3,${lbl}");
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, batch)
+        } else if smt.starts_with("REFL:") {
+            let _p = Io.println(f"law_pass: ${lname},refl,${lbl}");
+            let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+        } else if Smt.fast_prove_smt(smt) {
+            let _p = Io.println(f"law_pass: ${lname},fast,proved(fast)");
+            let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
+            Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+        } else {
+            let +res = Process.run_z3(smt);
+            if res == "unsat" {
+                let _p = Io.println(f"law_pass: ${lname},z3,${lbl}");
+                let +nb = Smt.push_verdict_sql(db_path, branch, lname, sh, batch);
+                Smt.verify_laws_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, nb)
+            } else {
+                let _fl = Smt.flush_verdicts(db_path, batch);
+                let _u = if db_path != "" {
+                    Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
+                } else {
+                    "OK"
+                };
+                let +ce = if res.starts_with("sat:") { " | counterexample: ".concat(res) } else { "" };
+                let +tag = if res == "sat" || res.starts_with("sat:") { "LawFalsified" } else if res == "unknown" || res.starts_with("unknown") { "LawInconclusive" } else { "SolverError" };
+                let _e = Io.println(f"error: ${tag} (${lname})${ce}");
+                6
+            }
+        }
+    }
+}
+
 fn Smt.verify_laws_loop(
     rem: U64,
     idx: U64,
@@ -158,56 +234,8 @@ fn Smt.verify_laws_loop(
     if rem == 0 || idx >= law_names.len() {
         0
     } else {
-        let +lname = law_names.get_str(idx);
-        let +smt = law_smts.get_str(idx);
-        let +lbl = law_labels.get_str(idx);
-        let +sh = Db.Ops.z3_verdict_key(smt, Db.Ops.probe_z3_version(), "500000");
-        let +cached = if db_path != "" {
-            Sqlite.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
-        } else {
-            ""
-        };
-        if cached == "pass" {
-            let _c = Io.println(f"law_cached: ${lname},z3,${lbl}");
-            Smt.verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
-        } else if smt.starts_with("REFL:") {
-            let _p = Io.println(f"law_pass: ${lname},refl,${lbl}");
-            let _u = if db_path != "" {
-                Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
-            } else {
-                "OK"
-            };
-            Smt.verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
-        } else if Smt.fast_prove_smt(smt) {
-            let _p = Io.println(f"law_pass: ${lname},fast,proved(fast)");
-            let _u = if db_path != "" {
-                Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
-            } else {
-                "OK"
-            };
-            Smt.verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
-        } else {
-            let +res = Process.run_z3(smt);
-            if res == "unsat" {
-                let _p = Io.println(f"law_pass: ${lname},z3,${lbl}");
-                let _u = if db_path != "" {
-                    Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh)
-                } else {
-                    "OK"
-                };
-                Smt.verify_laws_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch)
-            } else {
-                let _u = if db_path != "" {
-                    Sqlite.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
-                } else {
-                    "OK"
-                };
-                let +ce = if res.starts_with("sat:") { " | counterexample: ".concat(res) } else { "" };
-                let +tag = if res == "sat" || res.starts_with("sat:") { "LawFalsified" } else if res == "unknown" || res.starts_with("unknown") { "LawInconclusive" } else { "SolverError" };
-                let _e = Io.println(f"error: ${tag} (${lname})${ce}");
-                6
-            }
-        }
+        let +z3_ver = Db.Ops.probe_z3_version();
+        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, StrBuf::new())
     }
 }
 

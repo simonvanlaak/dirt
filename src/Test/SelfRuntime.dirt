@@ -558,3 +558,26 @@ host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
     if ok { 0 } else { 1 }
 }
 
+host_test Test.SelfRuntime.selftest_z3_persistent_worker() {
+    provide { RealProcess } {
+        let +q_ok = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (< x 10)))\n(assert (not (>= (+ x 1) 1)))\n(check-sat)\n";
+        let +q_sat = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (<= x 255)))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
+        let +q_dt = "(set-logic ALL)\n(declare-datatypes ((C 0)) (((R) (G))))\n(declare-const c C)\n(assert (not (or (= c R) (= c G))))\n(check-sat)\n";
+        let +q_rec = "Z3H:(set-logic ALL)\n(define-fun-rec tri ((n Int)) Int (ite (<= n 0) 0 (+ n (tri (- n 1)))))\n(assert (not (= (tri 4) 10)))\n(check-sat)\n";
+        let +q_bad = "(set-logic ALL)\n(assert (bogus_unknown_sym 1))\n(check-sat)\n";
+        let +r1 = Process.run_z3(q_ok);
+        let +r2 = Process.run_z3(q_sat);
+        let +r3 = Process.run_z3(q_dt);
+        let +r4 = Process.run_z3(q_dt);
+        let +r5 = Process.run_z3(q_rec);
+        let _r6 = Process.run_z3(q_bad);
+        let +r7 = Process.run_z3(q_ok);
+        assert_eq(r1, "unsat", "persistent z3 unsat")
+            .wrap_add(assert(r2.starts_with("sat:") && r2.contains("255"), f"persistent z3 sat model: ${r2}"))
+            .wrap_add(assert_eq(r3, "unsat", "persistent z3 datatypes 1"))
+            .wrap_add(assert_eq(r4, "unsat", "persistent z3 datatypes 2"))
+            .wrap_add(assert_eq(r5, "unsat", "persistent z3 high-rlimit rec"))
+            .wrap_add(assert_eq(r7, "unsat", "persistent z3 recovers after malformed query"))
+    }
+}
+
