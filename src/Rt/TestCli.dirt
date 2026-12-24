@@ -1,3 +1,31 @@
+host_test Rt.TestCli.selftest_alloc_oom_and_merge_lock() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +oom_src = "fn main() -> U64 {\n    let +s = for acc = \"0123456789abcdef\"; i in 0..24 { acc.concat(acc) };\n    s.len()\n}\n";
+        let +oom_bin = "/tmp/dt_oom_guard_bin";
+        let _rm0 = Core.Fs.rm_quiet(oom_bin);
+        let +crc = Db.Build.compile_file(oom_src, oom_bin);
+        let +oom_out = Core.Proc.run_out("sh", "-c", f"ulimit -d 16384 && '${oom_bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(oom_bin);
+        let +db = "/tmp/dt_merge_lock_test.db";
+        let +lk = db.concat(".merge.lock");
+        let _rm2 = Core.Proc.run_out("rm", "-f", db, lk, "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Lock.inc", "fn Lock.inc(x: U64) -> U64 { x.wrap_add(1) }", "inc");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Lock.inc_law", "law Lock.inc_law(x: U32) -> { Lock.inc(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +mout = Core.Proc.run_out(dirt, "merge", db, "dev", "", "");
+        let +has_lk = Fs.exists(lk);
+        let _rm3 = Core.Proc.run_out("rm", "-f", db, lk, "", "");
+        assert_eq(crc, 0, "oom test binary compiles")
+            .wrap_add(assert(oom_out.starts_with("137\n") && oom_out.contains("error: OutOfMemory"), f"OOM exits cleanly with 137 + error: OutOfMemory (not segfault 139): ${oom_out}"))
+            .wrap_add(assert(mout.starts_with("0\n") && mout.contains("merged: dev -> main") && has_lk, f"locked merge succeeds and creates lock file: ${mout}"))
+    } } } }
+}
+
 host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

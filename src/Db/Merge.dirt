@@ -36,13 +36,7 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
     let _p = Io.println(f"merged: ${src_branch} -> main");
     let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
-    let _pr = if Db.Vcs.seed_is_stale(db) {
-        let +se = Db.Runner.self_exe_path();
-        let +sub_p = if se.contains("/tmp/dirt_test_slice_") { 999 } else { Db.Runner.run_self_cmd("promote", db, "") };
-        if sub_p == 999 { Db.Ops.cmd_promote(db) } else { sub_p }
-    } else {
-        0
-    };
+    let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
     if do_push {
         Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" })
     } else {
@@ -65,7 +59,12 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
     } else {
         let +keep = Core.Args.has_flag(av, "--keep");
         let +mode = if Core.Args.has_flag(av, "--ours") { "ours" } else if Core.Args.has_flag(av, "--theirs") { "theirs" } else { "" };
-        if mode != "" {
+        let +lock_p = db.concat(".merge.lock");
+        let +locked = Env.get("DIRT_MERGE_LOCKED") == lock_p;
+        let +exe = if locked { "" } else { Db.Runner.self_exe_path() };
+        if locked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+            Db.Merge.run_locked_merge(lock_p, exe, db, target, keep, mode)
+        } else if mode != "" {
             Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
         } else {
             Db.Vcs.db_merge_entry(db, target, true, keep)
@@ -173,6 +172,31 @@ fn Db.Merge.merge_with_retries(rem: U64, +db: String, +src_branch: String, do_pu
         } else {
             rc
         }
+    }
+}
+
+fn Db.Merge.run_locked_merge(+lock_p: String, +exe: String, +db: String, +target: String, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(lock_p).push("env").push(f"DIRT_MERGE_LOCKED=${lock_p}").push(exe).push("merge").push(db).push(target);
+    let +av1 = if keep { av0.push("--keep") } else { av0 };
+    let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
+    let +lk_key = f"${lock_p}|${target}|${mode}";
+    let +out_f = f"/tmp/dirt_mlk_${Core.Hash.content_hash(lk_key)}.out";
+    let _rm0 = Core.Fs.rm_quiet(out_f);
+    match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+        Result::Ok(code) => {
+            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            let _p = if body != "" { Io.println(body) } else { true };
+            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+        },
+        Result::Err(_e) => {
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            if mode != "" {
+                Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
+            } else {
+                Db.Vcs.db_merge_entry(db, target, true, keep)
+            }
+        },
     }
 }
 
