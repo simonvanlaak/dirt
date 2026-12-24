@@ -2088,8 +2088,10 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_blake3_hex"
     } else if lname == "RealCrypto" && mname == "sha256" {
         "dirt_sha256_hex"
-    } else if lname == "RealCrypto" && mname == "hmac_sha256" {
+    } else if lname == "RealCrypto" && (mname == "hmac_sha256" || mname == "hmac_sha256_hex") {
         "dirt_hmac_sha256_hex"
+    } else if lname == "RealCrypto" && mname == "hmac_sha256_verify" {
+        "dirt_host_hmac_sha256_verify"
     } else if lname == "RealCrypto" && mname == "random_u64" {
         "dirt_host_random_u64"
     } else if lname == "RealCrypto" && mname == "uuid_v4" {
@@ -2098,6 +2100,10 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_jwt_sign_hs256"
     } else if lname == "RealCrypto" && mname == "jwt_verify_hs256" {
         "dirt_host_jwt_verify_hs256"
+    } else if lname == "RealCrypto" && mname == "jwt_sign_rs256" {
+        "dirt_host_jwt_sign_rs256"
+    } else if lname == "RealCrypto" && mname == "jwt_verify_rs256" {
+        "dirt_host_jwt_verify_rs256"
     } else if lname == "RealCrypto" && mname == "pw_hash" {
         "dirt_host_pw_hash"
     } else if lname == "RealCrypto" && mname == "pw_verify" {
@@ -2128,6 +2134,10 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_https_get"
     } else if lname == "RealHttp" && mname == "get_tls_insecure" {
         "dirt_host_https_get_insecure"
+    } else if lname == "RealHttp" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttp" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
     } else if lname == "RealHttp" && mname == "listen_tls" {
         "dirt_host_http_listen_tls"
     } else if lname == "RealHttp" && mname == "accept_tls" {
@@ -2158,8 +2168,16 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_host_http_get"
     } else if lname == "RealHttpClient" && mname == "get_tls" {
         "dirt_host_https_get"
+    } else if lname == "RealHttpClient" && mname == "request" {
+        "dirt_host_http_request"
+    } else if lname == "RealHttpClient" && mname == "request_stream" {
+        "dirt_host_http_request_stream"
     } else if lname == "MemHttp" && (mname == "get" || mname == "get_tls") {
         "dirt_memhttp_get"
+    } else if lname == "MemHttp" && mname == "request" {
+        "dirt_memhttp_request"
+    } else if lname == "MemHttp" && mname == "request_stream" {
+        "dirt_memhttp_request_stream"
     } else if lname == "RealFsRead" && mname == "read_file" {
         "dirt_host_fs_read"
     } else if lname == "RealFsWrite" && mname == "write_file" {
@@ -3700,11 +3718,13 @@ fn emit_c_runtime() -> String {
     let +p22 = "\n#include <dirent.h>\n#include <sys/stat.h>\nstatic int g_dirt_cov_on = 0;\nstatic unsigned g_dirt_cov_gen = 1;\nstatic const char** g_dirt_cov_names = NULL;\nstatic size_t g_dirt_cov_n = 0, g_dirt_cov_cap = 0;\nstatic const char* g_dirt_ht_spec = NULL;\nstatic void dirt_cov_mark(const char* n) { if (g_dirt_cov_n >= g_dirt_cov_cap) { g_dirt_cov_cap = g_dirt_cov_cap ? g_dirt_cov_cap * 2 : 256; g_dirt_cov_names = (const char**)realloc((void*)g_dirt_cov_names, g_dirt_cov_cap * sizeof(const char*)); if (!g_dirt_cov_names) abort(); } g_dirt_cov_names[g_dirt_cov_n++] = n; }\nstatic void dirt_cov_dump(void) { if (!g_dirt_cov_on) return; const char* d = getenv(\"DIRT_COV_DIR\"); if (!d || !d[0]) return; char p[600]; snprintf(p, sizeof(p), \"%s/%ld.cov\", d, (long)getpid()); FILE* f = fopen(p, \"w\"); if (!f) return; for (size_t i = 0; i < g_dirt_cov_n; i++) fprintf(f, \"%s\\n\", g_dirt_cov_names[i]); fclose(f); }\nstatic void dirt_cov_init(void) { const char* d = getenv(\"DIRT_COV_DIR\"); if (d && d[0]) { g_dirt_cov_on = 1; atexit(dirt_cov_dump); } }\nstatic void dirt_cov_collect(FILE* out, const char* dir) { DIR* dh = opendir(dir); if (!dh) return; struct dirent* de; while ((de = readdir(dh)) != NULL) { if (de->d_name[0] == '.') continue; char p[700]; snprintf(p, sizeof(p), \"%s/%s\", dir, de->d_name); FILE* f = fopen(p, \"r\"); if (f) { char line[512]; while (fgets(line, sizeof(line), f)) { size_t l = strlen(line); while (l > 0 && (line[l - 1] == '\\n' || line[l - 1] == '\\r')) line[--l] = '\\0'; if (l && out) fprintf(out, \"%s,\", line); } fclose(f); } unlink(p); } closedir(dh); rmdir(dir); }";
     let +pa = rt_async();
     let +pn = rt_net_tls_ws();
+    let +phc = rt_http_client();
     let +pp = rt_db_pool();
     let +po = rt_ops();
     let +ps = rt_stdlib_ext();
+    let +pcr = rt_crypto_rs256();
     let +pq = rt_queue();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${ps}${pq}${p22}${p21}"
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${phc}${pa}${pp}${po}${ps}${pcr}${pq}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6435,9 +6455,9 @@ fn prelude_entry(+src: String, +acc: String, +lname: String, +ename: String, +ed
 fn std_prelude_for(+src: String) -> String {
     let +e_clock = "effect Clock { fn now() -> U64; fn sleep_ms(ms: U64) -> Bool; fn now_rfc3339() -> String; fn format_rfc3339(epoch_s: U64) -> String; }";
     let +e_env = "effect Env { fn get(key: String) -> String; }";
-    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
-    let +e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
-    let +e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; }";
+    let +e_crypto = "effect Crypto { fn blake3(data: String) -> String; fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn hmac_sha256_hex(secret: String, msg: String) -> String; fn hmac_sha256_verify(secret: String, msg: String, expected_hex: String) -> Bool; fn random_u64() -> U64; fn uuid_v4() -> String; fn jwt_sign_hs256(payload: String, secret: String) -> String; fn jwt_verify_hs256(token: String, secret: String) -> String; fn jwt_sign_rs256(pem_privkey: String, payload_json: String) -> String; fn jwt_verify_rs256(pem_pubkey: String, token: String) -> String; fn pw_hash(pw: String, salt: String) -> String; fn pw_verify(pw: String, stored: String) -> Bool; fn url_encode(s: String) -> String; fn regex_match(pat: String, text: String) -> Bool; }";
+    let +e_http = "effect Http { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn get_tls_insecure(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; fn serve_once(port: U64, body: String) -> String; fn listen(port: U64) -> U64; fn accept(sh: U64) -> U64; fn listen_tls(port: U64, cert_pem: String, key_pem: String) -> U64; fn accept_tls(sh: U64) -> U64; fn req_method(ch: U64) -> String; fn req_path(ch: U64) -> String; fn req_body(ch: U64) -> String; fn respond(ch: U64, status: U64, body: String) -> Bool; fn respond_hdr(ch: U64, status: U64, hdrs: String, body: String) -> Bool; fn ws_upgrade(ch: U64, key: String) -> Bool; fn ws_send(ch: U64, msg: String) -> Bool; fn ws_recv(ch: U64) -> String; fn close(sh: U64) -> Bool; }";
+    let +e_hcli = "effect HttpClient { fn get(url: String) -> String; fn get_tls(url: String) -> String; fn request(method: String, url: String, headers: String, body: String) -> String; fn request_stream(method: String, url: String, headers: String, in_path: String, out_path: String) -> U64; }";
     let +e_fs = "effect Fs { fn read_file(path: String) -> String; fn write_file(path: String, content: String) -> Bool; }";
     let +e_fsr = "effect FsRead { fn read_file(path: String) -> String; }";
     let +e_fsw = "effect FsWrite { fn write_file(path: String, content: String) -> Bool; }";
@@ -14156,6 +14176,476 @@ fn db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
     0
 }
 
+fn rt_http_client() -> String {
+    r#"
+static char dirt_hc_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+static int dirt_hc_starts_ci(const char* s, const char* prefix) {
+    while (*prefix) {
+        if (!*s || dirt_hc_lower(*s) != dirt_hc_lower(*prefix)) return 0;
+        s++; prefix++;
+    }
+    return 1;
+}
+static int dirt_hc_has_hdr(const char* hdrs, const char* name_colon) {
+    if (!hdrs || !hdrs[0]) return 0;
+    const char* p = hdrs;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (dirt_hc_starts_ci(p, name_colon)) return 1;
+        const char* nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+static int dirt_hc_is_chunked(const char* hdrs, size_t hlen) {
+    size_t i = 0;
+    while (i < hlen) {
+        size_t ls = i;
+        while (i < hlen && hdrs[i] != '\n') i++;
+        size_t le = i;
+        if (i < hlen) i++;
+        if (le - ls >= 18 && dirt_hc_starts_ci(hdrs + ls, "transfer-encoding:")) {
+            for (size_t j = ls + 18; j + 7 <= le; j++) {
+                if (dirt_hc_starts_ci(hdrs + j, "chunked")) return 1;
+            }
+        }
+    }
+    return 0;
+}
+static int dirt_hc_parse_url(const char* url, int* is_https, char* host, size_t hcap, char* port, size_t pcap, char* path, size_t pathcap) {
+    if (!url) return 0;
+    const char* rest = NULL;
+    if (strncmp(url, "https://", 8) == 0) {
+        *is_https = 1; rest = url + 8; strncpy(port, "443", pcap - 1); port[pcap - 1] = '\0';
+    } else if (strncmp(url, "http://", 7) == 0) {
+        *is_https = 0; rest = url + 7; strncpy(port, "80", pcap - 1); port[pcap - 1] = '\0';
+    } else {
+        return 0;
+    }
+    const char* sl = strchr(rest, '/');
+    const char* pth = sl ? sl : "/";
+    size_t hlen = sl ? (size_t)(sl - rest) : strlen(rest);
+    if (hlen == 0 || hlen >= hcap) return 0;
+    memcpy(host, rest, hlen); host[hlen] = '\0';
+    char* col = strchr(host, ':');
+    if (col) {
+        *col = '\0';
+        size_t pl = strlen(col + 1);
+        if (pl == 0 || pl >= pcap) return 0;
+        memcpy(port, col + 1, pl + 1);
+    }
+    size_t pathl = strlen(pth);
+    if (pathl >= pathcap) return 0;
+    memcpy(path, pth, pathl + 1);
+    return 1;
+}
+typedef struct {
+    int fd;
+    void* ctx;
+    void* ssl;
+    int (*p_wr)(void*, const void*, int);
+    int (*p_rd)(void*, void*, int);
+    void (*p_sf)(void*);
+    void (*p_cf)(void*);
+} DirtHttpIo;
+static void dirt_hc_close(DirtHttpIo* io) {
+    if (io->ssl && io->p_sf) io->p_sf(io->ssl);
+    if (io->ctx && io->p_cf) io->p_cf(io->ctx);
+    if (io->fd >= 0) close(io->fd);
+    memset(io, 0, sizeof(*io));
+    io->fd = -1;
+}
+static int dirt_hc_connect(int is_https, const char* host, const char* port, DirtHttpIo* io, const char** err_out) {
+    memset(io, 0, sizeof(*io));
+    io->fd = -1;
+    struct addrinfo hints, *ai = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &ai) != 0 || !ai) { *err_out = "ERROR:DnsFailed"; return 0; }
+    int fd = -1;
+    for (struct addrinfo* p = ai; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) { *err_out = "ERROR:ConnectFailed"; return 0; }
+    io->fd = fd;
+    if (!is_https) return 1;
+    typedef void* (*f_meth)(void);
+    typedef void* (*f_cnew)(void*);
+    typedef int (*f_vp)(void*);
+    typedef void (*f_sv)(void*, int, void*);
+    typedef void* (*f_snew)(void*);
+    typedef int (*f_sfd)(void*, int);
+    typedef long (*f_ctrl)(void*, int, long, void*);
+    typedef int (*f_host)(void*, const char*);
+    typedef int (*f_conn)(void*);
+    typedef int (*f_wr)(void*, const void*, int);
+    typedef int (*f_rd)(void*, void*, int);
+    typedef void (*f_fr)(void*);
+    f_meth p_m = (f_meth)dirt_tls_sym("TLS_client_method");
+    f_cnew p_cn = (f_cnew)dirt_tls_sym("SSL_CTX_new");
+    f_vp p_vp = (f_vp)dirt_tls_sym("SSL_CTX_set_default_verify_paths");
+    f_sv p_sv = (f_sv)dirt_tls_sym("SSL_CTX_set_verify");
+    f_snew p_sn = (f_snew)dirt_tls_sym("SSL_new");
+    f_sfd p_fd = (f_sfd)dirt_tls_sym("SSL_set_fd");
+    f_ctrl p_ctrl = (f_ctrl)dirt_tls_sym("SSL_ctrl");
+    f_host p_host = (f_host)dirt_tls_sym("SSL_set1_host");
+    f_conn p_co = (f_conn)dirt_tls_sym("SSL_connect");
+    io->p_wr = (f_wr)dirt_tls_sym("SSL_write");
+    io->p_rd = (f_rd)dirt_tls_sym("SSL_read");
+    io->p_sf = (f_fr)dirt_tls_sym("SSL_free");
+    io->p_cf = (f_fr)dirt_tls_sym("SSL_CTX_free");
+    if (!p_m || !p_cn || !p_sn || !p_fd || !p_co || !io->p_wr || !io->p_rd) {
+        dirt_hc_close(io); *err_out = "ERROR:LibSslUnavailable"; return 0;
+    }
+    io->ctx = p_cn(p_m());
+    if (!io->ctx) { dirt_hc_close(io); *err_out = "ERROR:TlsInitFailed"; return 0; }
+    const char* insec = getenv("DIRT_HTTP_TLS_INSECURE");
+    if (!insec || strcmp(insec, "1") != 0) {
+        if (p_vp) p_vp(io->ctx);
+        if (p_sv) p_sv(io->ctx, 1, NULL);
+    }
+    io->ssl = p_sn(io->ctx);
+    if (!io->ssl) { dirt_hc_close(io); *err_out = "ERROR:TlsInitFailed"; return 0; }
+    p_fd(io->ssl, fd);
+    if (p_ctrl) p_ctrl(io->ssl, 55, 0, (void*)host);
+    if ((!insec || strcmp(insec, "1") != 0) && p_host) p_host(io->ssl, host);
+    if (p_co(io->ssl) != 1) { dirt_hc_close(io); *err_out = "ERROR:TlsHandshakeFailed"; return 0; }
+    return 1;
+}
+static int dirt_hc_write_all(DirtHttpIo* io, const void* buf, size_t len) {
+    const uint8_t* p = (const uint8_t*)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = 0;
+        if (io->ssl) {
+            int chunk = (len - off > 16384) ? 16384 : (int)(len - off);
+            n = (ssize_t)io->p_wr(io->ssl, p + off, chunk);
+        } else {
+            n = send(io->fd, p + off, len - off, MSG_NOSIGNAL);
+        }
+        if (n <= 0) return 0;
+        off += (size_t)n;
+    }
+    return 1;
+}
+static ssize_t dirt_hc_read_some(DirtHttpIo* io, void* buf, size_t cap) {
+    if (io->ssl) return (ssize_t)io->p_rd(io->ssl, buf, (int)cap);
+    return read(io->fd, buf, cap);
+}
+static DirtStrBuf* dirt_hc_build_head(const char* method, const char* host, const char* port, int is_https, const char* path, const char* headers, uint64_t clen, int send_cl) {
+    const char* m = (method && method[0]) ? method : "GET";
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, m);
+    dirt_strbuf_push(sb, " ");
+    dirt_strbuf_push(sb, path);
+    dirt_strbuf_push(sb, " HTTP/1.1\r\n");
+    if (!dirt_hc_has_hdr(headers, "host:")) {
+        dirt_strbuf_push(sb, "Host: ");
+        dirt_strbuf_push(sb, host);
+        if ((!is_https && strcmp(port, "80") != 0) || (is_https && strcmp(port, "443") != 0)) {
+            dirt_strbuf_push(sb, ":");
+            dirt_strbuf_push(sb, port);
+        }
+        dirt_strbuf_push(sb, "\r\n");
+    }
+    if (!dirt_hc_has_hdr(headers, "connection:")) {
+        dirt_strbuf_push(sb, "Connection: close\r\n");
+    }
+    if (headers && headers[0]) {
+        const char* p = headers;
+        while (*p) {
+            const char* nl = strchr(p, '\n');
+            size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+            while (ll > 0 && p[ll - 1] == '\r') ll--;
+            if (ll > 0) {
+                char* line = (char*)malloc(ll + 3);
+                if (!line) abort();
+                memcpy(line, p, ll);
+                line[ll] = '\r'; line[ll + 1] = '\n'; line[ll + 2] = '\0';
+                dirt_strbuf_push(sb, line);
+                free(line);
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    int is_body_m = (strcmp(m, "POST") == 0 || strcmp(m, "PUT") == 0 || strcmp(m, "PATCH") == 0);
+    if ((send_cl || is_body_m) && !dirt_hc_has_hdr(headers, "content-length:")) {
+        char clb[64];
+        snprintf(clb, sizeof(clb), "Content-Length: %llu\r\n", (unsigned long long)clen);
+        dirt_strbuf_push(sb, clb);
+    }
+    dirt_strbuf_push(sb, "\r\n");
+    return sb;
+}
+static int dirt_hc_parse_status(const char* raw, uint64_t* out_status) {
+    if (!raw || strncmp(raw, "HTTP/", 5) != 0) return 0;
+    const char* sp = strchr(raw, ' ');
+    if (!sp) return 0;
+    while (*sp == ' ') sp++;
+    char* endp = NULL;
+    unsigned long long st = strtoull(sp, &endp, 10);
+    if (endp == sp || st < 100 || st > 599) return 0;
+    *out_status = (uint64_t)st;
+    return 1;
+}
+typedef struct {
+    int state;
+    size_t rem;
+    int in_ext;
+} DirtChunkDec;
+static int dirt_hc_chunk_feed(DirtChunkDec* d, const uint8_t* data, size_t len, FILE* outf, DirtStrBuf* outsb) {
+    size_t i = 0;
+    while (i < len && d->state != 3) {
+        if (d->state == 0) {
+            char c = (char)data[i++];
+            if (c == ';') { d->in_ext = 1; }
+            else if (c == '\r') { }
+            else if (c == '\n') {
+                d->in_ext = 0;
+                d->state = (d->rem == 0) ? 3 : 1;
+            } else if (!d->in_ext) {
+                int v = -1;
+                if (c >= '0' && c <= '9') v = c - '0';
+                else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+                if (v >= 0) d->rem = (d->rem << 4) | (size_t)v;
+            }
+        } else if (d->state == 1) {
+            size_t take = (len - i < d->rem) ? (len - i) : d->rem;
+            if (outf && fwrite(data + i, 1, take, outf) != take) return 0;
+            if (outsb) {
+                char* tmp = (char*)malloc(take + 1);
+                if (!tmp) abort();
+                memcpy(tmp, data + i, take); tmp[take] = '\0';
+                dirt_strbuf_push(outsb, tmp);
+                free(tmp);
+            }
+            i += take; d->rem -= take;
+            if (d->rem == 0) d->state = 2;
+        } else if (d->state == 2) {
+            char c = (char)data[i++];
+            if (c == '\n') { d->rem = 0; d->in_ext = 0; d->state = 0; }
+        }
+    }
+    return 1;
+}
+static const char* dirt_host_http_request(const char* method, const char* url, const char* headers, const char* body) {
+    int is_https = 0;
+    char host[256], port[16], path[2048];
+    if (!dirt_hc_parse_url(url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) {
+        return "ERROR:InvalidUrl";
+    }
+    DirtHttpIo io;
+    const char* err = "ERROR:ConnectFailed";
+    if (!dirt_hc_connect(is_https, host, port, &io, &err)) return err;
+    const char* b = body ? body : "";
+    size_t bl = strlen(b);
+    DirtStrBuf* head = dirt_hc_build_head(method, host, port, is_https, path, headers, (uint64_t)bl, bl > 0);
+    const char* hstr = dirt_strbuf_finish(head);
+    int w_ok = dirt_hc_write_all(&io, hstr, strlen(hstr)) && (bl == 0 || dirt_hc_write_all(&io, b, bl));
+    dirt_rc_release(head);
+    if (!w_ok) { dirt_hc_close(&io); return "ERROR:WriteFailed"; }
+    size_t hcap = 8192, hlen = 0;
+    char* hbuf = (char*)malloc(hcap);
+    if (!hbuf) abort();
+    hbuf[0] = '\0';
+    char* hend = NULL;
+    while (!hend) {
+        if (hlen + 1 >= hcap) {
+            if (hcap >= 65536) break;
+            hcap *= 2;
+            hbuf = (char*)realloc(hbuf, hcap);
+            if (!hbuf) abort();
+        }
+        ssize_t n = dirt_hc_read_some(&io, hbuf + hlen, hcap - 1 - hlen);
+        if (n <= 0) break;
+        hlen += (size_t)n;
+        hbuf[hlen] = '\0';
+        hend = strstr(hbuf, "\r\n\r\n");
+    }
+    uint64_t status = 0;
+    if (!hend || !dirt_hc_parse_status(hbuf, &status)) {
+        free(hbuf); dirt_hc_close(&io); return "ERROR:InvalidResponse";
+    }
+    size_t hdr_total = (size_t)(hend - hbuf);
+    int chunked = dirt_hc_is_chunked(hbuf, hdr_total);
+    DirtStrBuf* res = dirt_strbuf_new();
+    char st_s[32];
+    snprintf(st_s, sizeof(st_s), "%llu\n", (unsigned long long)status);
+    dirt_strbuf_push(res, st_s);
+    char* first_nl = strstr(hbuf, "\r\n");
+    if (first_nl && first_nl + 2 < hend) {
+        size_t rh_len = (size_t)(hend - (first_nl + 2));
+        char* norm = (char*)malloc(rh_len + 1);
+        if (!norm) abort();
+        size_t ni = 0;
+        for (size_t i = 0; i < rh_len; i++) {
+            if (first_nl[2 + i] != '\r') norm[ni++] = first_nl[2 + i];
+        }
+        norm[ni] = '\0';
+        dirt_strbuf_push(res, norm);
+        free(norm);
+    }
+    dirt_strbuf_push(res, "\n\n");
+    size_t rem_len = hlen - (size_t)(hend + 4 - hbuf);
+    DirtChunkDec cdec;
+    memset(&cdec, 0, sizeof(cdec));
+    if (rem_len > 0) {
+        if (chunked) {
+            dirt_hc_chunk_feed(&cdec, (const uint8_t*)(hend + 4), rem_len, NULL, res);
+        } else {
+            char* tmp = (char*)malloc(rem_len + 1);
+            if (!tmp) abort();
+            memcpy(tmp, hend + 4, rem_len); tmp[rem_len] = '\0';
+            dirt_strbuf_push(res, tmp);
+            free(tmp);
+        }
+    }
+    free(hbuf);
+    char rbuf[16384];
+    ssize_t rn = 0;
+    while ((rn = dirt_hc_read_some(&io, rbuf, sizeof(rbuf) - 1)) > 0) {
+        if (chunked) {
+            dirt_hc_chunk_feed(&cdec, (const uint8_t*)rbuf, (size_t)rn, NULL, res);
+            if (cdec.state == 3) break;
+        } else {
+            rbuf[rn] = '\0';
+            dirt_strbuf_push(res, rbuf);
+        }
+    }
+    dirt_hc_close(&io);
+    const char* out = dirt_strbuf_finish(res);
+    dirt_rc_release(res);
+    return out;
+}
+static uint64_t dirt_host_http_request_stream(const char* method, const char* url, const char* headers, const char* in_path, const char* out_path) {
+    int is_https = 0;
+    char host[256], port[16], path[2048];
+    if (!dirt_hc_parse_url(url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) {
+        return 0;
+    }
+    FILE* inf = NULL;
+    uint64_t in_len = 0;
+    if (in_path && in_path[0]) {
+        inf = fopen(in_path, "rb");
+        if (!inf) return 0;
+        if (fseek(inf, 0, SEEK_END) != 0) { fclose(inf); return 0; }
+        long sz = ftell(inf);
+        if (sz < 0 || fseek(inf, 0, SEEK_SET) != 0) { fclose(inf); return 0; }
+        in_len = (uint64_t)sz;
+    }
+    DirtHttpIo io;
+    const char* err = NULL;
+    if (!dirt_hc_connect(is_https, host, port, &io, &err)) {
+        if (inf) fclose(inf);
+        return 0;
+    }
+    DirtStrBuf* head = dirt_hc_build_head(method, host, port, is_https, path, headers, in_len, inf != NULL);
+    const char* hstr = dirt_strbuf_finish(head);
+    int w_ok = dirt_hc_write_all(&io, hstr, strlen(hstr));
+    dirt_rc_release(head);
+    if (w_ok && inf) {
+        uint8_t sbuf[16384];
+        size_t nr = 0;
+        while ((nr = fread(sbuf, 1, sizeof(sbuf), inf)) > 0) {
+            if (!dirt_hc_write_all(&io, sbuf, nr)) { w_ok = 0; break; }
+        }
+    }
+    if (inf) fclose(inf);
+    if (!w_ok) { dirt_hc_close(&io); return 0; }
+    size_t hcap = 8192, hlen = 0;
+    char* hbuf = (char*)malloc(hcap);
+    if (!hbuf) abort();
+    hbuf[0] = '\0';
+    char* hend = NULL;
+    while (!hend) {
+        if (hlen + 1 >= hcap) {
+            if (hcap >= 65536) break;
+            hcap *= 2;
+            hbuf = (char*)realloc(hbuf, hcap);
+            if (!hbuf) abort();
+        }
+        ssize_t n = dirt_hc_read_some(&io, hbuf + hlen, hcap - 1 - hlen);
+        if (n <= 0) break;
+        hlen += (size_t)n;
+        hbuf[hlen] = '\0';
+        hend = strstr(hbuf, "\r\n\r\n");
+    }
+    uint64_t status = 0;
+    if (!hend || !dirt_hc_parse_status(hbuf, &status)) {
+        free(hbuf); dirt_hc_close(&io); return 0;
+    }
+    int chunked = dirt_hc_is_chunked(hbuf, (size_t)(hend - hbuf));
+    FILE* outf = NULL;
+    if (out_path && out_path[0]) {
+        outf = fopen(out_path, "wb");
+        if (!outf) { free(hbuf); dirt_hc_close(&io); return 0; }
+    }
+    int io_ok = 1;
+    DirtChunkDec cdec;
+    memset(&cdec, 0, sizeof(cdec));
+    size_t rem_len = hlen - (size_t)(hend + 4 - hbuf);
+    if (rem_len > 0) {
+        if (chunked) {
+            io_ok = dirt_hc_chunk_feed(&cdec, (const uint8_t*)(hend + 4), rem_len, outf, NULL);
+        } else if (outf) {
+            if (fwrite(hend + 4, 1, rem_len, outf) != rem_len) io_ok = 0;
+        }
+    }
+    free(hbuf);
+    uint8_t rbuf[16384];
+    ssize_t rn = 0;
+    while (io_ok && (rn = dirt_hc_read_some(&io, rbuf, sizeof(rbuf))) > 0) {
+        if (chunked) {
+            io_ok = dirt_hc_chunk_feed(&cdec, rbuf, (size_t)rn, outf, NULL);
+            if (cdec.state == 3) break;
+        } else if (outf) {
+            if (fwrite(rbuf, 1, (size_t)rn, outf) != (size_t)rn) io_ok = 0;
+        }
+    }
+    if (outf) fclose(outf);
+    dirt_hc_close(&io);
+    return io_ok ? status : 0;
+}
+static const char* dirt_memhttp_request(const char* method, const char* url, const char* headers, const char* body) {
+    (void)method; (void)headers; (void)body;
+    if (dirt_mem_should_fail()) return "ERROR:InjectedFailure";
+    DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, false);
+    if (!e || !e->v) return "ERROR:NoStub";
+    if (strstr(e->v, "\n\n")) return dirt_rt_dup(e->v);
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, "200\n\n");
+    dirt_strbuf_push(sb, e->v);
+    const char* out = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return out;
+}
+static uint64_t dirt_memhttp_request_stream(const char* method, const char* url, const char* headers, const char* in_path, const char* out_path) {
+    (void)method; (void)headers; (void)in_path;
+    if (dirt_mem_should_fail()) return 0;
+    DirtMemEnt* e = dirt_mem_find(g_dirt_memhttp, 64, url, false);
+    if (!e || !e->v) return 0;
+    if (out_path && out_path[0]) {
+        FILE* f = fopen(out_path, "wb");
+        if (!f) return 0;
+        size_t l = strlen(e->v);
+        if (l > 0 && fwrite(e->v, 1, l, f) != l) { fclose(f); return 0; }
+        fclose(f);
+    }
+    return 200;
+}
+"#
+}
+
 fn test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
     if only == "" {
         ""
@@ -14170,6 +14660,183 @@ fn test_slice_src(+db: String, +branch: String, +only: String) -> String needs {
             if res == "OK" || res.starts_with("ERROR") { "" } else { res }
         }
     }
+}
+
+fn rt_crypto_rs256() -> String {
+    r#"
+static void* g_dirt_crypto_lib = NULL;
+static void* dirt_crypto_sym(const char* name) {
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so.3", RTLD_LAZY);
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so.1.1", RTLD_LAZY);
+    if (!g_dirt_crypto_lib) g_dirt_crypto_lib = dlopen("libcrypto.so", RTLD_LAZY);
+    return g_dirt_crypto_lib ? dlsym(g_dirt_crypto_lib, name) : NULL;
+}
+static int dirt_b64url_dec_bin(const char* s, size_t sl, uint8_t** out_buf, size_t* out_len) {
+    if (!s || sl == 0) return 0;
+    uint8_t* out = (uint8_t*)malloc(sl + 4);
+    if (!out) abort();
+    size_t oi = 0;
+    uint32_t buf = 0;
+    int bits = 0;
+    for (size_t i = 0; i < sl; i++) {
+        char c = s[i];
+        if (c == '=') break;
+        int v = dirt_b64url_val(c);
+        if (v < 0) { free(out); return 0; }
+        buf = (buf << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[oi++] = (uint8_t)((buf >> bits) & 0xFF);
+        }
+    }
+    *out_buf = out;
+    *out_len = oi;
+    return 1;
+}
+static bool dirt_host_hmac_sha256_verify(const char* secret, const char* msg, const char* expected_hex) {
+    if (!expected_hex) return false;
+    const char* exp = expected_hex;
+    if (strncmp(exp, "sha256=", 7) == 0) exp += 7;
+    if (strlen(exp) != 64) return false;
+    char norm[65];
+    for (int i = 0; i < 64; i++) {
+        char c = exp[i];
+        norm[i] = (c >= 'A' && c <= 'F') ? (char)(c + 32) : c;
+    }
+    norm[64] = '\0';
+    const char* computed = dirt_hmac_sha256_hex(secret ? secret : "", msg ? msg : "");
+    return dirt_ct_eq(computed, norm);
+}
+static const char* dirt_host_jwt_sign_rs256(const char* pem_privkey, const char* payload_json) {
+    if (!pem_privkey || !pem_privkey[0]) return "";
+    typedef void* (*f_bio_mem)(const void*, int);
+    typedef int (*f_bio_free)(void*);
+    typedef void* (*f_read_priv)(void*, void*, void*, void*);
+    typedef void (*f_pkey_free)(void*);
+    typedef void* (*f_ctx_new)(void);
+    typedef void (*f_ctx_free)(void*);
+    typedef const void* (*f_sha256)(void);
+    typedef int (*f_sign_init)(void*, void**, const void*, void*, void*);
+    typedef int (*f_sign_upd)(void*, const void*, size_t);
+    typedef int (*f_sign_fin)(void*, unsigned char*, size_t*);
+    f_bio_mem p_bio_mem = (f_bio_mem)dirt_crypto_sym("BIO_new_mem_buf");
+    f_bio_free p_bio_free = (f_bio_free)dirt_crypto_sym("BIO_free");
+    f_read_priv p_read_priv = (f_read_priv)dirt_crypto_sym("PEM_read_bio_PrivateKey");
+    f_pkey_free p_pkey_free = (f_pkey_free)dirt_crypto_sym("EVP_PKEY_free");
+    f_ctx_new p_ctx_new = (f_ctx_new)dirt_crypto_sym("EVP_MD_CTX_new");
+    f_ctx_free p_ctx_free = (f_ctx_free)dirt_crypto_sym("EVP_MD_CTX_free");
+    f_sha256 p_sha256 = (f_sha256)dirt_crypto_sym("EVP_sha256");
+    f_sign_init p_sign_init = (f_sign_init)dirt_crypto_sym("EVP_DigestSignInit");
+    f_sign_upd p_sign_upd = (f_sign_upd)dirt_crypto_sym("EVP_DigestSignUpdate");
+    if (!p_sign_upd) p_sign_upd = (f_sign_upd)dirt_crypto_sym("EVP_DigestUpdate");
+    f_sign_fin p_sign_fin = (f_sign_fin)dirt_crypto_sym("EVP_DigestSignFinal");
+    if (!p_bio_mem || !p_bio_free || !p_read_priv || !p_pkey_free || !p_ctx_new || !p_ctx_free || !p_sha256 || !p_sign_init || !p_sign_upd || !p_sign_fin) {
+        return "";
+    }
+    void* bio = p_bio_mem(pem_privkey, (int)strlen(pem_privkey));
+    if (!bio) return "";
+    void* pkey = p_read_priv(bio, NULL, NULL, NULL);
+    p_bio_free(bio);
+    if (!pkey) return "";
+    void* mctx = p_ctx_new();
+    if (!mctx) { p_pkey_free(pkey); return ""; }
+    const char* hdr = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9";
+    const char* p = payload_json ? payload_json : "{}";
+    const char* p64 = dirt_b64url_enc((const uint8_t*)p, strlen(p));
+    DirtStrBuf* sb = dirt_strbuf_new();
+    dirt_strbuf_push(sb, hdr);
+    dirt_strbuf_push(sb, ".");
+    dirt_strbuf_push(sb, p64);
+    const char* msg = dirt_strbuf_finish(sb);
+    size_t mlen = strlen(msg);
+    size_t siglen = 0;
+    unsigned char* sig = NULL;
+    int ok = 0;
+    if (p_sign_init(mctx, NULL, p_sha256(), NULL, pkey) == 1 &&
+        p_sign_upd(mctx, msg, mlen) == 1 &&
+        p_sign_fin(mctx, NULL, &siglen) == 1 && siglen > 0) {
+        sig = (unsigned char*)malloc(siglen);
+        if (!sig) abort();
+        if (p_sign_fin(mctx, sig, &siglen) == 1) ok = 1;
+    }
+    p_ctx_free(mctx);
+    p_pkey_free(pkey);
+    if (!ok) {
+        free(sig);
+        dirt_rc_release(sb);
+        return "";
+    }
+    const char* sig64 = dirt_b64url_enc(sig, siglen);
+    free(sig);
+    dirt_strbuf_push(sb, ".");
+    dirt_strbuf_push(sb, sig64);
+    const char* tok = dirt_strbuf_finish(sb);
+    dirt_rc_release(sb);
+    return tok;
+}
+static const char* dirt_host_jwt_verify_rs256(const char* pem_pubkey, const char* token) {
+    if (!pem_pubkey || !pem_pubkey[0] || !token || !token[0]) return "";
+    const char* d1 = strchr(token, '.');
+    if (!d1) return "";
+    const char* d2 = strchr(d1 + 1, '.');
+    if (!d2 || strchr(d2 + 1, '.') != NULL) return "";
+    uint8_t* sig = NULL;
+    size_t siglen = 0;
+    if (!dirt_b64url_dec_bin(d2 + 1, strlen(d2 + 1), &sig, &siglen) || siglen == 0) {
+        free(sig);
+        return "";
+    }
+    typedef void* (*f_bio_mem)(const void*, int);
+    typedef int (*f_bio_free)(void*);
+    typedef void* (*f_read_pub)(void*, void*, void*, void*);
+    typedef void (*f_pkey_free)(void*);
+    typedef void* (*f_ctx_new)(void);
+    typedef void (*f_ctx_free)(void*);
+    typedef const void* (*f_sha256)(void);
+    typedef int (*f_ver_init)(void*, void**, const void*, void*, void*);
+    typedef int (*f_ver_upd)(void*, const void*, size_t);
+    typedef int (*f_ver_fin)(void*, const unsigned char*, size_t);
+    f_bio_mem p_bio_mem = (f_bio_mem)dirt_crypto_sym("BIO_new_mem_buf");
+    f_bio_free p_bio_free = (f_bio_free)dirt_crypto_sym("BIO_free");
+    f_read_pub p_read_pub = (f_read_pub)dirt_crypto_sym("PEM_read_bio_PUBKEY");
+    f_pkey_free p_pkey_free = (f_pkey_free)dirt_crypto_sym("EVP_PKEY_free");
+    f_ctx_new p_ctx_new = (f_ctx_new)dirt_crypto_sym("EVP_MD_CTX_new");
+    f_ctx_free p_ctx_free = (f_ctx_free)dirt_crypto_sym("EVP_MD_CTX_free");
+    f_sha256 p_sha256 = (f_sha256)dirt_crypto_sym("EVP_sha256");
+    f_ver_init p_ver_init = (f_ver_init)dirt_crypto_sym("EVP_DigestVerifyInit");
+    f_ver_upd p_ver_upd = (f_ver_upd)dirt_crypto_sym("EVP_DigestVerifyUpdate");
+    if (!p_ver_upd) p_ver_upd = (f_ver_upd)dirt_crypto_sym("EVP_DigestUpdate");
+    f_ver_fin p_ver_fin = (f_ver_fin)dirt_crypto_sym("EVP_DigestVerifyFinal");
+    if (!p_bio_mem || !p_bio_free || !p_read_pub || !p_pkey_free || !p_ctx_new || !p_ctx_free || !p_sha256 || !p_ver_init || !p_ver_upd || !p_ver_fin) {
+        free(sig);
+        return "";
+    }
+    void* bio = p_bio_mem(pem_pubkey, (int)strlen(pem_pubkey));
+    if (!bio) { free(sig); return ""; }
+    void* pkey = p_read_pub(bio, NULL, NULL, NULL);
+    p_bio_free(bio);
+    if (!pkey) { free(sig); return ""; }
+    void* mctx = p_ctx_new();
+    if (!mctx) { p_pkey_free(pkey); free(sig); return ""; }
+    size_t mlen = (size_t)(d2 - token);
+    int ok = (p_ver_init(mctx, NULL, p_sha256(), NULL, pkey) == 1 &&
+              p_ver_upd(mctx, token, mlen) == 1 &&
+              p_ver_fin(mctx, sig, siglen) == 1) ? 1 : 0;
+    p_ctx_free(mctx);
+    p_pkey_free(pkey);
+    free(sig);
+    if (!ok) return "";
+    size_t plen = (size_t)(d2 - (d1 + 1));
+    char* pb = (char*)malloc(plen + 1);
+    if (!pb) abort();
+    memcpy(pb, d1 + 1, plen);
+    pb[plen] = '\0';
+    const char* dec = dirt_b64url_dec(pb);
+    free(pb);
+    return dec;
+}
+"#
 }
 
 fn run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
@@ -15623,5 +16290,156 @@ host_test selftest_fast_test_only_slice() {
             .wrap_add(assert(sl.contains("host_test t_other(") == false, "slice excludes unrelated test"))
             .wrap_add(assert_eq(rc, 0, "db_test_only passes via slice"))
     } } } }
+}
+
+host_test selftest_http_client_and_rs256_hmac() {
+    provide { RealFs } { provide { RealProcess } {
+        let +srv_c = r#"
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+static void send_all(int fd, const void* b, size_t n) {
+    const char* p = (const char*)b;
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = send(fd, p + off, n - off, MSG_NOSIGNAL);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+}
+int main(void) {
+    int sfd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(18981);
+    if (bind(sfd, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(sfd, 16) != 0) return 2;
+    for (int req_i = 0; req_i < 3; req_i++) {
+        int cfd = accept(sfd, NULL, NULL);
+        if (cfd < 0) break;
+        char hbuf[16384];
+        size_t hlen = 0;
+        char* hend = NULL;
+        while (!hend && hlen + 1 < sizeof(hbuf)) {
+            ssize_t n = read(cfd, hbuf + hlen, sizeof(hbuf) - 1 - hlen);
+            if (n <= 0) break;
+            hlen += (size_t)n;
+            hbuf[hlen] = '\0';
+            hend = strstr(hbuf, "\r\n\r\n");
+        }
+        if (!hend) { close(cfd); continue; }
+        char meth[16] = {0}, path[256] = {0};
+        sscanf(hbuf, "%15s %255s", meth, path);
+        size_t clen = 0;
+        const char* cl = strstr(hbuf, "Content-Length:");
+        if (cl && cl < hend) clen = (size_t)strtoull(cl + 15, NULL, 10);
+        char* body = (char*)malloc(clen + 1);
+        size_t have = hlen - (size_t)(hend + 4 - hbuf);
+        size_t take = have < clen ? have : clen;
+        if (take) memcpy(body, hend + 4, take);
+        while (take < clen) {
+            ssize_t n = read(cfd, body + take, clen - take);
+            if (n <= 0) break;
+            take += (size_t)n;
+        }
+        body[take] = '\0';
+        if (strcmp(meth, "POST") == 0) {
+            int has_auth = strstr(hbuf, "Authorization: Bearer ghp_test123") != NULL;
+            int has_ver = strstr(hbuf, "X-GitHub-Api-Version: 2022-11-28") != NULL;
+            char rb[1024];
+            int rl = snprintf(rb, sizeof(rb), "%s|auth=%d|ver=%d", body, has_auth, has_ver);
+            char rh[512];
+            int hl = snprintf(rh, sizeof(rh), "HTTP/1.1 201 Created\r\nX-Echo-Method: POST\r\nX-Custom-Resp: plow-ok\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", rl);
+            send_all(cfd, rh, (size_t)hl);
+            send_all(cfd, rb, (size_t)rl);
+        } else if (strcmp(meth, "PATCH") == 0) {
+            const char* rh = "HTTP/1.1 200 OK\r\nX-Echo-Method: PATCH\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            send_all(cfd, rh, strlen(rh));
+            char c1[64];
+            int c1l = snprintf(c1, sizeof(c1), "%zx\r\n", take);
+            send_all(cfd, c1, (size_t)c1l);
+            send_all(cfd, body, take);
+            send_all(cfd, "\r\n6\r\n|patch\r\n0\r\n\r\n", 18);
+        } else {
+            char rh[256];
+            int hl = snprintf(rh, sizeof(rh), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", take);
+            send_all(cfd, rh, (size_t)hl);
+            send_all(cfd, body, take);
+        }
+        free(body);
+        close(cfd);
+    }
+    close(sfd);
+    return 0;
+}
+"#;
+        let +cli_src = r#"fn retry_post(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        let +r = Http.request("POST", "http://127.0.0.1:18981/v1/issues", "Authorization: Bearer ghp_test123\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28", "{\"title\":\"plow\"}");
+        if r.starts_with("ERROR:") { let _s = Clock.sleep_ms(10); retry_post(rem.sat_sub(1)) } else { r }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_hc_srv.bin", "", "");
+        let +r1 = retry_post(200);
+        let +r2 = Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed");
+        let +st3 = Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat");
+        let +r_err = Http.request("GET", "http://127.0.0.1:1/nope", "", "");
+        let +st_err = Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat");
+        let _srv = Tasks.chan_recv(ch);
+        let +in_s = Fs.read_file("/tmp/dt_hc_in.dat");
+        let +out_s = Fs.read_file("/tmp/dt_hc_out.dat");
+        let +stream_eq = in_s == out_s && out_s.len() > 40000;
+        let +hm = Crypto.hmac_sha256_hex("Jefe", "what do ya want for nothing?");
+        let +hv1 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"sha256=${hm}");
+        let +hv2 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", hm);
+        let +hv3 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", "sha256=0000000000000000000000000000000000000000000000000000000000000000");
+        let +priv = Fs.read_file("/tmp/dt_rs256_priv.pem");
+        let +pubk = Fs.read_file("/tmp/dt_rs256_pub.pem");
+        let +payload = "{\"iss\":\"12345\",\"iat\":1700000000}";
+        let +tok = Crypto.jwt_sign_rs256(priv, payload);
+        let +vok = Crypto.jwt_verify_rs256(pubk, tok);
+        let +vbad_sig = Crypto.jwt_verify_rs256(pubk, f"${tok}X");
+        let +vbad_pay = Crypto.jwt_verify_rs256(pubk, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5OTk5OSJ9.AAAA");
+        let +ok_r1 = r1.starts_with("201\n") && r1.contains("X-Echo-Method: POST") && r1.contains("X-Custom-Resp: plow-ok") && r1.contains("\n\n{\"title\":\"plow\"}|auth=1|ver=1");
+        let +ok_r2 = r2.starts_with("200\n") && r2.contains("X-Echo-Method: PATCH") && r2.contains("\n\nstate=closed|patch");
+        let +ok_hm = hm == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" && hv1 && hv2 && hv3 == false;
+        let +ok_jwt = tok.starts_with("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") && vok == payload && vbad_sig == "" && vbad_pay == "";
+        let +ok_err = r_err.starts_with("ERROR:") && st_err == 0;
+        f"r1=${ok_r1.to_str()}|r2=${ok_r2.to_str()}|st3=${st3.to_str()}|seq=${stream_eq.to_str()}|err=${ok_err.to_str()}|hm=${ok_hm.to_str()}|jwt=${ok_jwt.to_str()}"
+    } } } } }
+}
+"#;
+        let +mem_src = r#"fn main() -> String {
+    provide { MemTestCtl } { provide { MemHttp } { provide { RealFs } {
+        let _s = TestCtl.stub_http("http://mock/plow", "hello-mem");
+        let +r = HttpClient.request("GET", "http://mock/plow", "", "");
+        let +st = HttpClient.request_stream("GET", "http://mock/plow", "", "", "/tmp/dt_hc_mem.dat");
+        let +rd = Fs.read_file("/tmp/dt_hc_mem.dat");
+        f"${r}|${st.to_str()}|${rd}"
+    } } }
+}
+"#;
+        let +cc = compile_dirt_source(cli_src);
+        let +cm = compile_dirt_source(mem_src);
+        let +prep = Process.run_bin_out("sh", "-c", "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/dt_rs256_priv.pem 2>/dev/null && openssl pkey -in /tmp/dt_rs256_priv.pem -pubout -out /tmp/dt_rs256_pub.pem 2>/dev/null && head -c 49152 /dev/zero | tr '\\0' 'Z' > /tmp/dt_hc_in.dat", "", "", "");
+        let +ok_b = cc.err == "" && cm.err == "" && prep.starts_with("0\n") && Fs.write_file("/tmp/dt_hc_srv.c", srv_c) && Process.compile_c_fast("/tmp/dt_hc_srv.c", "/tmp/dt_hc_srv.bin") == 0 && Fs.write_file("/tmp/dt_hc_cli.c", cc.c_code) && Process.compile_c_fast("/tmp/dt_hc_cli.c", "/tmp/dt_hc_cli.bin") == 0 && Fs.write_file("/tmp/dt_hc_mem.c", cm.c_code) && Process.compile_c_fast("/tmp/dt_hc_mem.c", "/tmp/dt_hc_mem.bin") == 0;
+        let +out = if ok_b { Process.run_bin_out("/tmp/dt_hc_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cc.err}|${cm.err}|${prep}" };
+        let +mout = if ok_b { Process.run_bin_out("/tmp/dt_hc_mem.bin", "", "", "", "", "") } else { "MEM_FAIL" };
+        assert_eq(cc.err, "", "http client + rs256 compiles")
+            .wrap_add(assert_eq(cm.err, "", "memhttp request compiles"))
+            .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
+            .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
+    } }
 }
 
