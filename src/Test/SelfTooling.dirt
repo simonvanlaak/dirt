@@ -324,3 +324,36 @@ host_test Test.SelfTooling.selftest_direct_backends_x64_arm64_wasm() {
     } } }
 }
 
+host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_branch_ux_test.db";
+        let _rm0 = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +av_short = Core.Str.empty_strs().push("dirt").push("-b").push("main").push("cat").push(db).push("Foo.bar");
+        let +n_short = Cli.Main.normalize_cli_args(av_short);
+        let +av_long = Core.Str.empty_strs().push("dirt").push("--branch").push("feat1").push("status").push(db);
+        let +n_long = Cli.Main.normalize_cli_args(av_long);
+        let +av_eq = Core.Str.empty_strs().push("dirt").push("--branch=feat2").push("check").push(db);
+        let +n_eq = Cli.Main.normalize_cli_args(av_eq);
+        let +d_repo = "/tmp/dt_checkout_local_repo";
+        let _rm1 = Process.run_bin_out("rm", "-rf", d_repo, "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", d_repo, "", "", "");
+        let _gi = Process.run_bin_out("git", "-C", d_repo, "init", "-b", "main");
+        let +db_repo = d_repo.concat("/dirt.db");
+        let _ir = Db.Store.db_init(db_repo);
+        let +bin = Test.SuiteLang.suite_dirt_bin();
+        let +sh_cmd = f"cd ${d_repo} && DIRT_BRANCH= \"${bin}\" branch create feat1 && DIRT_BRANCH= \"${bin}\" status && DIRT_BRANCH= \"${bin}\" -b main status";
+        let +out = Process.run_bin_out("sh", "-c", sh_cmd, "", "", "");
+        let +saved = Fs.read_file(d_repo.concat("/.git/dirt_branch")).trim();
+        let +head = Sqlite.exec(db_repo, "SELECT value FROM meta WHERE key = 'head'", "", "", "").trim();
+        let _cl = Process.run_bin_out("rm", "-rf", db, d_repo, "", "");
+        assert(n_short.len() == 5 && n_short.get_str(1) == "cat" && n_short.get_str(3) == "main" && n_short.get_str(4) == "Foo.bar", "short -b flag")
+            .wrap_add(assert(n_long.len() == 4 && n_long.get_str(1) == "status" && n_long.get_str(3) == "feat1", "long --branch flag"))
+            .wrap_add(assert(n_eq.len() == 4 && n_eq.get_str(1) == "check" && n_eq.get_str(3) == "feat2", "--branch= flag"))
+            .wrap_add(assert(out.contains("branch: feat1"), f"checkout-local status: ${out}"))
+            .wrap_add(assert(out.contains("branch: main"), f"-b main override: ${out}"))
+            .wrap_add(assert(saved == "feat1", f"main repo .git/dirt_branch saved: ${saved}"))
+            .wrap_add(assert(head == "" || head == "main", f"shared meta.head untouched: ${head}"))
+    } } } } }
+}
+

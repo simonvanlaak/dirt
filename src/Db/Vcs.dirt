@@ -99,7 +99,7 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Sqlite, Io } 
             let _e = Io.println("error: DbWriteFailed");
             3
         } else if Db.Vcs.save_worktree_branch(db, b) {
-            let _p = Io.println(f"branch_created: ${b} (worktree-local)");
+            let _p = Io.println(f"branch_created: ${b} (checkout-local)");
             0
         } else {
             let _hd = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
@@ -418,11 +418,11 @@ fn Db.Vcs.db_switch(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     if rc != 0 {
         rc
     } else if Db.Vcs.save_worktree_branch(db, b) {
-        let _p = Io.println(f"switched: ${b} (worktree-local)");
+        let _p = Io.println(f"switched: ${b} (checkout-local)");
         0
     } else {
         let _m = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
-        let _p = Io.println(f"switched: ${b} | hint: parallel agents sharing one db should each export DIRT_BRANCH=<branch> instead");
+        let _p = Io.println(f"switched: ${b} | hint: parallel agents sharing one checkout should pass `dirt -b <branch>` or DIRT_BRANCH=<branch>");
         0
     }
 }
@@ -622,32 +622,22 @@ fn Db.Vcs.worktree_git_dir() -> String needs { Process } {
     if Core.Util.has_git_marker() == false {
         ""
     } else {
-        let +r = Process.run_bin_out("git", "rev-parse", "--git-dir", "--git-common-dir", "", "");
+        let +r = Process.run_bin_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
         if r.starts_with("0\n") == false {
             ""
         } else {
             let +ls = r.split("\n");
-            if ls.len() < 3 {
-                ""
-            } else {
-                let +d1 = ls.get_str(1).trim();
-                let +d2 = ls.get_str(2).trim();
-                if d1 == "" || d2 == "" || d1 == d2 { "" } else { d1 }
-            }
+            if ls.len() < 2 { "" } else { ls.get_str(1).trim() }
         }
     }
 }
 
 fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool {
-    if db.starts_with("/tmp/") {
+    let +gd = provide { RealProcess } { Db.Vcs.worktree_git_dir() };
+    if gd == "" || (db.starts_with("/tmp/") && gd.starts_with("/tmp/") == false) {
         false
     } else {
-        let +gd = provide { RealProcess } { Db.Vcs.worktree_git_dir() };
-        if gd == "" {
-            false
-        } else {
-            provide { RealFs } { Fs.write_file(gd.concat("/dirt_branch"), b.concat("\n")) }
-        }
+        provide { RealFs } { Fs.write_file(gd.concat("/dirt_branch"), b.concat("\n")) }
     }
 }
 

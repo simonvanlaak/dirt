@@ -216,7 +216,9 @@ fn Cli.Main.cli_current_branch(+db: String) -> String needs { Sqlite, Env, Proce
     if e != "" {
         e
     } else {
-        let +wb = if Env.get("DIRT_DB") != "" { "" } else { Cli.Main.cli_worktree_branch() };
+        let +gd = if Env.get("DIRT_DB") != "" { "" } else { Db.Vcs.worktree_git_dir() };
+        let +use_wt = gd != "" && (db.starts_with("/tmp/") == false || gd.starts_with("/tmp/"));
+        let +wb = if use_wt { Cli.Main.cli_worktree_branch() } else { "" };
         if wb != "" && Cli.Main.cli_branch_exists(db, wb) {
             wb
         } else {
@@ -245,23 +247,27 @@ fn Cli.Main.cli_cmd_class(+cmd: String) -> U64 {
 }
 
 fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqlite, Env, Process } {
-    let +cmd = if av.len() >= 2 { av.get_str(1) } else { "" };
+    let +flag_br = Cli.Args.flag_branch(av);
+    let +av0 = Cli.Args.strip_flag_branch(av);
+    let +cmd = if av0.len() >= 2 { av0.get_str(1) } else { "" };
     let +cls = Cli.Main.cli_cmd_class(cmd);
-    let +a2 = if av.len() >= 3 { av.get_str(2) } else { "" };
+    let +a2 = if av0.len() >= 3 { av0.get_str(2) } else { "" };
     let +is_dir_arg = a2.len() > 0 && a2.slice(a2.len().sat_sub(1), a2.len()) == "/";
     let +file_mode = cls == 4 && (a2 == "-" || is_dir_arg || (a2.contains(".dirt") && Cli.Main.cli_looks_like_db(a2) == false));
-    if cmd == "promote" && av.len() == 2 {
+    if cmd == "promote" && av0.len() == 2 {
         let +fd = Cli.Main.cli_find_db();
-        if fd != "" { av.push(fd) } else { av }
+        if fd != "" { av0.push(fd) } else { av0 }
     } else if cls == 0 || file_mode {
-        av
+        av0
     } else if cls == 3 {
-        let +a3 = if av.len() >= 4 { av.get_str(3) } else { "" };
-        if av.len() >= 3 && Cli.Main.cli_looks_like_db(a3) == false { Cli.Main.cli_insert(av, 3, Cli.Main.cli_default_db()) } else { av }
+        let +a3 = if av0.len() >= 4 { av0.get_str(3) } else { "" };
+        if av0.len() >= 3 && Cli.Main.cli_looks_like_db(a3) == false { Cli.Main.cli_insert(av0, 3, Cli.Main.cli_default_db()) } else { av0 }
     } else {
-        let +av1 = if Cli.Main.cli_looks_like_db(a2) { av } else { Cli.Main.cli_insert(av, 2, Cli.Main.cli_default_db()) };
+        let +av1 = if Cli.Main.cli_looks_like_db(a2) { av0 } else { Cli.Main.cli_insert(av0, 2, Cli.Main.cli_default_db()) };
         if cls == 1 {
             av1
+        } else if flag_br != "" {
+            Cli.Main.cli_insert(av1, 3, flag_br)
         } else {
             let +db = av1.get_str(2);
             let +a3 = if av1.len() >= 4 { av1.get_str(3) } else { "" };
@@ -579,32 +585,21 @@ fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process } {
 }
 
 fn Cli.Main.cli_worktree_branch() -> String needs { Process } {
-    if Core.Util.has_git_marker() == false {
+    let +d1 = Db.Vcs.worktree_git_dir();
+    if d1 == "" {
         ""
     } else {
-        let +r = Process.run_bin_out("git", "rev-parse", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD");
-        if r.starts_with("0\n") == false {
-            ""
+        let +saved = provide { RealFs } { Fs.read_file(d1.concat("/dirt_branch")) }.trim();
+        if saved != "" {
+            saved
         } else {
-            let +ls = r.split("\n");
-            if ls.len() < 4 {
+            let +r = Process.run_bin_out("git", "symbolic-ref", "--short", "HEAD", "", "");
+            if r.starts_with("0\n") == false {
                 ""
             } else {
-                let +d1 = ls.get_str(1).trim();
-                let +d2 = ls.get_str(2).trim();
-                let +b = ls.get_str(3).trim();
-                if d1 == "" || d2 == "" || d1 == d2 {
-                    ""
-                } else {
-                    let +saved = provide { RealFs } { Fs.read_file(d1.concat("/dirt_branch")) }.trim();
-                    if saved != "" {
-                        saved
-                    } else if b == "" || b == "HEAD" || b == "main" {
-                        ""
-                    } else {
-                        Cli.Main.cli_sanitize_branch(b)
-                    }
-                }
+                let +ls = r.split("\n");
+                let +b = if ls.len() < 2 { "" } else { ls.get_str(1).trim() };
+                if b == "" || b == "HEAD" || b == "main" { "" } else { Cli.Main.cli_sanitize_branch(b) }
             }
         }
     }

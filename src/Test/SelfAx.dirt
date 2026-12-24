@@ -282,3 +282,31 @@ host_test Test.SelfAx.selftest_read_line_eof() {
 }
 
 
+host_test Test.SelfAx.selftest_declarative_register() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +ok_src = "@register(Ops, \"mul\")\nfn op_mul(x: U64) -> U64 { x.wrap_mul(3) }\n@register(Ops, \"add\")\nfn op_add(x: U64) -> U64 { x.wrap_add(10) }\nfn run_op(k: String, x: U64) -> U64 { dispatch Ops(k, x) else x.wrap_add(1) }\nlaw disp_add(x: U64) -> { run_op(\"add\", x) == x.wrap_add(10) }\nlaw disp_mul(x: U64) -> { run_op(\"mul\", x) == x.wrap_mul(3) }\nlaw disp_fb(x: U64) -> { run_op(\"other\", x) == x.wrap_add(1) }\nfn empty_disp(k: String) -> U64 { dispatch EmptyGrp(k, 7) else 99 }\nfn main() -> U64 {\n    let +a = run_op(\"add\", 5);\n    let +b = run_op(\"mul\", 4);\n    let +c = run_op(\"nope\", 6);\n    let +d = empty_disp(\"z\");\n    provide { RealIo } { let _p = Io.println(f\"${a.to_str()},${b.to_str()},${c.to_str()},${d.to_str()}\"); 0 }\n}\n";
+        let +bin = "/tmp/dt_reg_test_bin";
+        let _rm0 = Fs.remove_file(bin);
+        let +crc = Emit.Build.compile_file(ok_src, bin);
+        let +run_out = if crc == 0 { Process.run_bin_out(bin, "", "", "", "", "") } else { "COMPILE_FAIL" };
+        let _rm1 = Fs.remove_file(bin);
+        let +bad_ret_src = "@register(BadR, \"a\")\nfn br_a(x: U64) -> String { \"hi\" }\nfn run_br(k: String, x: U64) -> U64 { dispatch BadR(k, x) else 0 }\n";
+        let +bad_ret_cr = Emit.Build.check_dirt_source(bad_ret_src);
+        let +dup_src = "@register(G, \"k\")\nfn f1(x: U64) -> U64 { x }\n@register(G, \"k\")\nfn f2(x: U64) -> U64 { x.wrap_add(1) }\n";
+        let +dup_cr = Emit.Build.check_dirt_source(dup_src);
+        let +eff_bad_src = "effect Ping { fn ping() -> U64; }\n@register(Hooks, \"p\")\nfn on_ping() -> U64 needs { Ping } { Ping.ping() }\nfn call_hooks(k: String) -> U64 { dispatch Hooks(k) else 0 }\n";
+        let +eff_bad_cr = Emit.Build.check_dirt_source(eff_bad_src);
+        let +eff_ok_src = "effect Ping { fn ping() -> U64; }\nlayer FixedPing for Ping { fn ping() -> U64 { 42 } }\n@register(Hooks, \"p\")\nfn on_ping() -> U64 needs { Ping } { Ping.ping() }\nfn call_hooks_needs(k: String) -> U64 needs { Ping } { dispatch Hooks(k) else 0 }\nfn call_hooks_prov(k: String) -> U64 { provide { FixedPing } { dispatch Hooks(k) else 0 } }\n";
+        let +eff_ok_cr = Emit.Build.check_dirt_source(eff_ok_src);
+        let +bad_key_src = "fn bad_k() -> U64 { dispatch EmptyGrp(123) else 0 }\n";
+        let +bad_key_cr = Emit.Build.check_dirt_source(bad_key_src);
+        assert_eq(crc, 0, "multi-handler @register + dispatch compiles and proves laws")
+            .wrap_add(assert_eq(run_out.trim(), "0\n15,12,7,99", "native binary executes matched keys, fallback, and empty group"))
+            .wrap_add(assert(bad_ret_cr.err.contains("TypeMismatch"), "handler return type incompatible with fallback rejected"))
+            .wrap_add(assert(dup_cr.err.contains("DuplicateRegistryKey"), "duplicate @register key rejected"))
+            .wrap_add(assert(eff_bad_cr.err.contains("MissingCapability"), "effectful @register requires caller capability"))
+            .wrap_add(assert_eq(eff_ok_cr.err, "", "effectful @register allowed with needs or provide"))
+            .wrap_add(assert(bad_key_cr.err.contains("TypeMismatch"), "non-String dispatch key rejected"))
+    } } } }
+}
+
