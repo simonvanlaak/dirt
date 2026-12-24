@@ -335,3 +335,45 @@ host_test Test.SelfAx.selftest_shovel_register_and_skill_docs() {
     } } } }
 }
 
+host_test Test.SelfAx.selftest_fallible_effect_contract() {
+    let +bad_eff = "effect CustomApi { fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn main() -> U64 { 0 }\n";
+    let +r_bad = Emit.Build.compile_dirt_source(bad_eff);
+    let +inf_eff = "effect CustomApi { @infallible fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn use_it() -> String needs { CustomApi } { CustomApi.fetch(\"x\") }\nfn main() -> U64 { 0 }\n";
+    let +r_inf = Emit.Build.compile_dirt_source(inf_eff);
+    let +ok_res = "effect CustomApi { fn fetch(u: String) -> Result<String, HttpErr>; }\nextern layer RealCustomApi for CustomApi {}\nfn use_it() -> Result<String, HttpErr> needs { CustomApi } { let +v = CustomApi.fetch(\"x\")?; Result::Ok(v) }\nfn main() -> U64 { 0 }\n";
+    let +r_ok = Emit.Build.compile_dirt_source(ok_res);
+    let +drop_res = "effect CustomApi { fn fetch(u: String) -> Result<String, HttpErr>; }\nextern layer RealCustomApi for CustomApi {}\nfn bad_use() -> U64 needs { CustomApi } { let _ = CustomApi.fetch(\"x\"); 0 }\nfn main() -> U64 { 0 }\n";
+    let +r_drop = Emit.Build.compile_dirt_source(drop_res);
+    let +rt_src = "fn mk() -> Result<String, HttpErr> { Result::Err(HttpErr { msg: \"boom\" }) }\nfn main() -> String { match mk() { Result::Ok(v) => v, Result::Err(e) => e.trace() } }\n";
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(rt_src);
+    let (hex, aerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+    let +c3 = Ir.RtCore.core3_src();
+    assert(r_bad.err.contains("FallibleEffectMustReturnResult"), f"unmarked extern effect rejected: ${r_bad.err}")
+        .wrap_add(assert_eq(r_inf.err, "", "infallible extern effect accepted"))
+        .wrap_add(assert_eq(r_ok.err, "", "Result<String, HttpErr> extern effect accepted"))
+        .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"discarded Result rejected: ${r_drop.err}"))
+        .wrap_add(assert_eq(im.err, "", "prelude HttpErr lowers cleanly"))
+        .wrap_add(assert_eq(aerr, "", "core3_src with rt__res_* compiles cleanly"))
+        .wrap_add(assert(hex.len() > 0, "native binary emitted"))
+        .wrap_add(assert(c3.contains("rt__res_ok") && c3.contains("rt__res_err1") && c3.contains("rt__res_err2"), "rt__res helpers present in core3_src"))
+}
+
+host_test Test.SelfAx.selftest_budget_dispatch_hint() {
+    let +hub_src = "fn Router.handle(+k: String) -> U64 { if k == \"a\" { Api.a() } else if k == \"b\" { Api.b() } else if k == \"c\" { Api.c() } else if k == \"d\" { Api.d() } else { 0 } }";
+    let +tbl_src = "fn Lex.kw(+k: String) -> U64 { if k == \"fn\" { 1 } else if k == \"let\" { 2 } else if k == \"if\" { 3 } else if k == \"else\" { 4 } else { 0 } }";
+    let +orch_src = "fn App.run() -> U64 { let +a = Step.a(); let +b = Step.b(a); let +c = Step.c(b); Step.d(c) }";
+    let +is_hub = Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(hub_src));
+    let +is_tbl = Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(tbl_src));
+    let +is_orch = Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(orch_src));
+    let +txt = Db.Policy.budget_fmt_viol_hint(false, "block", "max_def_tokens", "Router.handle", 1200, 1000, is_hub);
+    let +js = Db.Policy.budget_fmt_viol_hint(true, "block", "max_def_tokens", "Router.handle", 1200, 1000, is_hub);
+    let +plain = Db.Policy.budget_fmt_viol_hint(false, "block", "max_def_tokens", "Lex.kw", 1200, 1000, is_tbl);
+    let +ok = is_hub
+        && is_tbl == false
+        && is_orch == false
+        && txt.contains("hint: consider @register(Group, \"key\") + dispatch")
+        && js.contains("\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"")
+        && plain.contains("hint:") == false;
+    if ok { 0 } else { 1 }
+}
+

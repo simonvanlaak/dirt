@@ -104,16 +104,17 @@ fn Db.Policy.budget_scan_defs_loop(
         let +d = Db.Mirror.ns_depth(nm);
         let +v1 = if d > 8 { viols.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_depth", nm, d, 8)) } else { viols };
         let +b1 = has_block || d > 8;
-        let +toks = Lex.lex_source_unexpanded(src).kinds.len();
+        let +dts = Lex.lex_source_unexpanded(src);
+        let +toks = dts.kinds.len();
         let +prev_t = if ns_effs.contains(ns) { Core.Str.str_to_u64(ns_effs.get_str(ns)) } else { 0 };
         let +nt = ns_effs.insert(ns, prev_t.wrap_add(toks).to_str());
-        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_tokens", nm, toks, 1000)) } else { v1 };
+        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
         let +b2 = b1 || toks > 1000;
         let +bbytes = src.len();
         let +v2b = if bbytes > 65536 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2 };
         let +b2b = b2 || bbytes > 65536;
         let +cone = if cones.contains(nm) { Core.Str.str_to_u64(cones.get_str(nm)) } else { 0 };
-        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_cone", nm, cone, 40)) } else { v2b };
+        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
         let +b3 = b2b || cone > 40;
         Db.Policy.budget_scan_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), cfg, cones, as_json, nc, nt, nlist, v3, b3)
     }
@@ -339,13 +340,13 @@ fn Db.Policy.src_budget_scan_loop(
         let +toks = dts.kinds.len();
         let +prev_t = if ns_toks.contains(ns) { Core.Str.str_to_u64(ns_toks.get_str(ns)) } else { 0 };
         let +nt = ns_toks.insert(ns, prev_t.wrap_add(toks).to_str());
-        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_tokens", nm, toks, 1000)) } else { v1 };
+        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
         let +b2 = b1 || toks > 1000;
         let +bbytes = dsrc.len();
         let +v2b = if bbytes > 65536 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2 };
         let +b2b = b2 || bbytes > 65536;
         let +cone = Db.Policy.src_cone_count_loop(dts.kinds.len().wrap_add(1), dts, 0, nm, defined, Core.Util.empty_u64_map(), 0);
-        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_cone", nm, cone, 40)) } else { v2b };
+        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
         let +b3 = b2b || cone > 40;
         Db.Policy.src_budget_scan_loop(rem.sat_sub(1), sr, idx.wrap_add(1), defined, as_json, nc, nt, nlist, v3, b3)
     }
@@ -369,5 +370,55 @@ fn Db.Policy.src_check_budgets(+src: String, as_json: Bool) -> U64 needs { Io } 
         let _p = Io.println(out);
         if has_block { 7 } else { 0 }
     }
+}
+
+fn Db.Policy.budget_fmt_viol_hint(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64, dispatch_hint: Bool) -> String {
+    if dispatch_hint == false {
+        Db.Policy.budget_fmt_viol(as_json, mode, metric, target, actual, limit)
+    } else if as_json {
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()},\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"}"
+    } else {
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()}) | hint: consider @register(Group, \"key\") + dispatch"
+    }
+}
+
+fn Db.Policy.dispatch_hub_scan_loop(
+    rem: U64,
+    +ts: TokStream,
+    idx: U64,
+    arms: U64,
+    +callees: Map<String, U64>,
+    callee_cnt: U64,
+) -> Bool {
+    let +n = ts.kinds.len();
+    if arms >= 4 && callee_cnt >= 4 {
+        true
+    } else if rem == 0 || idx >= n {
+        false
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +k1 = if idx.wrap_add(1) < n { ts.kinds.get_u64(idx.wrap_add(1)) } else { 0 };
+        let +k2 = if idx.wrap_add(2) < n { ts.kinds.get_u64(idx.wrap_add(2)) } else { 0 };
+        let +is_arm = (k == 1 && k1 == 18 && k2 == 3) || (k == 3 && k1 == 18 && k2 == 1) || (k == 3 && k1 == 16);
+        let +arms2 = if is_arm { arms.wrap_add(1) } else { arms };
+        let +prev_k = if idx > 0 { ts.kinds.get_u64(idx.sat_sub(1)) } else { 0 };
+        let +prev_t = if idx > 0 { ts.texts.get_str(idx.sat_sub(1)) } else { "" };
+        let +is_decl = prev_k == 1 && (prev_t == "fn" || prev_t == "law" || prev_t == "host_test");
+        if k == 1 && k1 == 4 && prev_k != 14 && prev_k != 12 && is_decl == false {
+            let +t = ts.texts.get_str(idx);
+            let +is_kw = t == "if" || t == "while" || t == "match" || t == "let" || t == "provide";
+            if is_kw == false && callees.contains(t) == false {
+                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees.insert(t, 1), callee_cnt.wrap_add(1))
+            } else {
+                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
+            }
+        } else {
+            Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
+        }
+    }
+}
+
+fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
+    Db.Policy.dispatch_hub_scan_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
 }
 

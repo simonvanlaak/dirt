@@ -5,6 +5,7 @@ description: >-
   editing, checking, testing, or explaining Dirt code, even for read-only
   questions.
 ---
+<!-- generated: edit Cli.Tools.dirt_skill_text in dirt.db -->
 
 # Dirt Grammar (EBNF)
 program   := decl*

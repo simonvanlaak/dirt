@@ -475,3 +475,81 @@ fn Check.Types.count_uses_loop(fuel: U64, mode: U64, is_for: Bool, +ts: TokStrea
     }
 }
 
+fn Check.Types.is_legacy_unmigrated_eff(+ename: String) -> Bool {
+    ename == "Io" || ename == "Fs" || ename == "FsRead" || ename == "FsWrite" ||
+    ename == "Sqlite" || ename == "Process" || ename == "Http" || ename == "HttpClient" ||
+    ename == "DbPool" || ename == "Queue" || ename == "Archive" || ename == "Net" ||
+    ename == "Pg" || ename == "Tasks" || ename == "Async" || ename == "Ops" ||
+    ename == "Arena" || ename == "Sync" || ename == "Clock" || ename == "Env" ||
+    ename == "Crypto" || ename == "Args" || ename == "Dom" || ename == "Web" ||
+    ename == "GpuUi" || ename == "Coro" || ename == "Kv" || ename == "TestCtl" ||
+    ename == "Durable" || ename == "Task"
+}
+
+fn Check.Types.check_extern_effect_methods(
+    rem: U64,
+    +ename: String,
+    +mlist: String,
+    idx: U64,
+    +syms: SymTables,
+) -> String {
+    let +mlen = mlist.len();
+    if rem == 0 || idx >= mlen {
+        ""
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
+        let +mname = mlist.slice(idx, end);
+        let +key = f"${ename}.${mname}";
+        let +rty = syms.eff_ret.get_str(key);
+        let +is_inf = syms.struct_fields.get_str("$eff_infallible:".concat(key)) == "1";
+        if is_inf == false && rty.starts_with("Result<") == false {
+            f"FallibleEffectMustReturnResult: extern effect method '${key}' returns '${rty}' | hint: return Result<T, SomeErr> (for '?' and '.trace()') or mark method '@infallible'"
+        } else {
+            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
+            Check.Types.check_extern_effect_methods(rem.sat_sub(1), ename, mlist, next_i, syms)
+        }
+    }
+}
+
+fn Check.Types.check_extern_effect_layers(
+    rem: U64,
+    +layers: String,
+    idx: U64,
+    +syms: SymTables,
+) -> String {
+    let +llen = layers.len();
+    if rem == 0 || idx >= llen {
+        ""
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, layers, idx);
+        let +lname = layers.slice(idx, end);
+        let +next_i = if end < llen { end.wrap_add(1) } else { llen };
+        let +is_ffi = syms.struct_fields.contains("$ffi_lib:".concat(lname));
+        if is_ffi || syms.layer_extern.get_u64(lname) != 1 {
+            Check.Types.check_extern_effect_layers(rem.sat_sub(1), layers, next_i, syms)
+        } else {
+            let +ename = syms.layer_eff.get_str(lname);
+            if ename == "" || Check.Types.is_legacy_unmigrated_eff(ename) {
+                Check.Types.check_extern_effect_layers(rem.sat_sub(1), layers, next_i, syms)
+            } else {
+                let +mlist = syms.eff_methods.get_str(ename);
+                let +merr = Check.Types.check_extern_effect_methods(mlist.len().wrap_add(2), ename, mlist, 0, syms);
+                if merr != "" {
+                    merr
+                } else {
+                    Check.Types.check_extern_effect_layers(rem.sat_sub(1), layers, next_i, syms)
+                }
+            }
+        }
+    }
+}
+
+fn Check.Types.check_extern_effect_results(+syms: SymTables) -> String {
+    let +layers = syms.struct_fields.get_str("$extern_layers");
+    if layers == "" {
+        ""
+    } else {
+        Check.Types.check_extern_effect_layers(layers.len().wrap_add(2), layers, 0, syms)
+    }
+}
+
