@@ -281,34 +281,29 @@ fn Db.Topology.load_pubs_loop(rem: U64, +db: String, +branch: String, +names: Ar
 
 fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
     let +raw = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", branch, "", "");
-    let +has_topo = raw != "" && raw != "OK" && raw.starts_with("ERROR") == false;
-    let +is_self = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND name = 'Db.Topology.check_ratchet'", branch, "", "");
-    let +has_ratchet = is_self != "" && is_self != "0" && is_self != "OK" && is_self.starts_with("ERROR") == false;
-    if has_topo == false && has_ratchet == false {
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         0
     } else {
         let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
-        let +th = Core.Hash.content_hash(f"topo_v2\n${manifest}");
+        let +th = Core.Hash.content_hash(f"topo_v3\n${manifest}");
         let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$topology' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
             0
         } else {
-            let (roles, has_ch) = if has_topo {
-                Db.Topology.load_roles_loop(raw.split("\n").len().wrap_add(1), raw.split("\n"), 0, Core.Str.empty_str_map(), Core.Str.empty_str_map())
+            let (roles, has_ch) = Db.Topology.load_roles_loop(raw.split("\n").len().wrap_add(1), raw.split("\n"), 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+            let +mv = if has_ch.contains("") {
+                let +ns_raw = Core.Sql.exec(db, "SELECT DISTINCT substr(name, 1, instr(name || '.', '.') - 1) FROM defs WHERE branch = ?1 AND instr(name, '.') > 0 ORDER BY 1", branch, "", "");
+                let +ns_list = if ns_raw == "" || ns_raw == "OK" || ns_raw.starts_with("ERROR") { Array::new() } else { ns_raw.split("\n") };
+                Db.Topology.check_missing_roles_loop(ns_list.len().wrap_add(1), ns_list, 0, roles, Array::new())
             } else {
-                (Core.Str.empty_str_map(), Core.Str.empty_str_map())
+                Array::new()
             };
-            let +rv = if has_ratchet { Db.Topology.check_ratchet(db, branch, roles) } else { Array::new() };
-            let +viols = if has_topo {
-                let +pnames_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@public%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
-                let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
-                let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
-                let +edges_raw = Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 ORDER BY def_name, dep_name", branch, "", "");
-                let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-                Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), rv)
-            } else {
-                rv
-            };
+            let +pnames_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@public%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
+            let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
+            let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
+            let +edges_raw = Core.Sql.exec(db, "SELECT d.def_name || '\t' || d.dep_name FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 ORDER BY d.def_name, d.dep_name", branch, "", "");
+            let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
+            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), mv);
             let +st = if viols.len() == 0 { "pass" } else { "fail" };
             let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$topology', ?2, ?3)", branch, th, st);
             if viols.len() == 0 {
@@ -431,38 +426,17 @@ fn Db.Topology.src_check_topology(+src: String) -> U64 needs { Io } {
     }
 }
 
-fn Db.Topology.is_legacy_dirt_ns(+ns: String) -> Bool {
-    ns == "Check" || ns == "Cli" || ns == "Core" || ns == "Db" || ns == "Emit" || ns == "Ir" || ns == "Lex" || ns == "Parse" || ns == "Rt" || ns == "Smt" || ns == "Test" || ns == "Yaml"
-}
-
-fn Db.Topology.check_ratchet_ns_loop(rem: U64, +ns_list: Array<String>, idx: U64, +roles: Map<String, String>, +viols: Array<String>) -> Array<String> {
+fn Db.Topology.check_missing_roles_loop(rem: U64, +ns_list: Array<String>, idx: U64, +roles: Map<String, String>, +viols: Array<String>) -> Array<String> {
     if rem == 0 || idx >= ns_list.len() {
         viols
     } else {
         let +ns = ns_list.get_str(idx);
-        let +v1 = if ns != "" && roles.contains(ns) == false && Db.Topology.is_legacy_dirt_ns(ns) == false {
-            viols.push(f"error: MissingTopologyRole (${ns}) | hint: declare 'topology ${ns} = stream | platform | subsystem | enabling;' before adding a new top-level namespace")
+        let +v1 = if ns != "" && roles.contains(ns) == false {
+            viols.push(f"error: MissingTopologyRole (${ns}) | hint: declare 'topology ${ns} = stream | platform | subsystem | enabling;' for every top-level namespace")
         } else {
             viols
         };
-        Db.Topology.check_ratchet_ns_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), roles, v1)
-    }
-}
-
-fn Db.Topology.check_ratchet(+db: String, +branch: String, +roles: Map<String, String>) -> Array<String> needs { Sqlite } {
-    let +is_self = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND name = 'Db.Topology.check_ratchet'", branch, "", "");
-    if is_self == "" || is_self == "0" || is_self == "OK" || is_self.starts_with("ERROR") {
-        Array::new()
-    } else {
-        let +ns_raw = Core.Sql.exec(db, "SELECT DISTINCT substr(name, 1, instr(name || '.', '.') - 1) FROM defs WHERE branch = ?1 AND instr(name, '.') > 0 ORDER BY 1", branch, "", "");
-        let +ns_list = if ns_raw == "" || ns_raw == "OK" || ns_raw.starts_with("ERROR") { Array::new() } else { ns_raw.split("\n") };
-        let +v0 = Db.Topology.check_ratchet_ns_loop(ns_list.len().wrap_add(1), ns_list, 0, roles, Array::new());
-        let +c_cli = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name != 'main' AND d.def_name NOT LIKE 'Cli.%' AND d.def_name NOT LIKE 'Test.%' AND d.dep_name LIKE 'Cli.%'", branch, "", ""));
-        let +v1 = if c_cli > 0 { v0.push(f"error: TopologyRatchet (non_cli_to_cli=${c_cli.to_str()}, max=0) | hint: compiler/DB namespaces cannot depend on Cli.*; move shared helpers to Core.*") } else { v0 };
-        let +c_core = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name LIKE 'Core.%' AND d.dep_name NOT LIKE 'Core.%' AND instr(d.dep_name, '.') > 0", branch, "", ""));
-        let +v2 = if c_core > 0 { v1.push(f"error: TopologyRatchet (core_to_non_core=${c_core.to_str()}, max=0) | hint: Core.* is a pure platform and cannot depend on non-Core namespaces") } else { v1 };
-        let +c_test = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND d.def_name NOT LIKE 'Test.%' AND d.dep_name LIKE 'Test.%'", branch, "", ""));
-        if c_test > 0 { v2.push(f"error: TopologyRatchet (prod_to_test=${c_test.to_str()}, max=0) | hint: production code cannot depend on Test.*") } else { v2 }
+        Db.Topology.check_missing_roles_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), roles, v1)
     }
 }
 
