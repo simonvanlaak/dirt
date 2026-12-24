@@ -1,0 +1,85 @@
+topology Lsp = stream;
+
+@register(CliOps, "lsp")
+fn Lsp.cmd_lsp(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 { let _p = Io.println("usage: dirt lsp <db>"); 1 } else { Lsp.loop(1000000, av.get_str(2)) }
+}
+
+fn Lsp.format_response(+db: String, +line: String) -> String needs { Sqlite } {
+    let +id = Lex.Util.extract_json_id(line);
+    let +method = Core.Str.extract_json_str(line, "method");
+    let +br0 = Core.Str.extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    if method == "initialize" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"capabilities\":{\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"dirt-lsp\",\"version\":\"1.1.0\"}}}"
+    } else if method == "shutdown" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":null}"
+    } else if method == "textDocument/documentSymbol" {
+        let +rows = Core.Sql.exec(db, "RO:SELECT name FROM defs WHERE branch = ?1 ORDER BY name", br, "", "");
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":[{\"name\":\"${rows.json_escape()}\",\"kind\":12}]}"
+    } else if method == "textDocument/hover" {
+        let +sym = Core.Str.extract_json_str(line, "symbol");
+        let +src = Core.Sql.exec(db, "RO:SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "");
+        let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Lsp.sig_line(src) };
+        let +rat = Core.Sql.exec(db, "RO:SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", br, sym, "").trim();
+        let +st_direct = Core.Sql.exec(db, "RO:SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2", br, sym, "").trim();
+        let +st_laws = Core.Sql.exec(db, "RO:SELECT group_concat(v.law_name || ':' || v.status, ', ') FROM verdicts v JOIN def_deps d ON d.branch = v.branch AND d.def_name = v.law_name WHERE v.branch = ?1 AND d.dep_name = ?2", br, sym, "").trim();
+        let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
+            st_direct
+        } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {
+            st_laws
+        } else {
+            "unproved"
+        };
+        let +rat_part = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
+            f"\nrationale: ${rat}"
+        } else {
+            ""
+        };
+        let +info = f"${sig}${rat_part}\nverdict: ${z3_st}";
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"${info.json_escape()}\"}}}"
+    } else if method == "textDocument/definition" {
+        let +sym = Core.Str.extract_json_str(line, "symbol");
+        let +ord = Core.Sql.exec(db, "RO:SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        let +kind = Core.Sql.exec(db, "RO:SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
+    } else {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+    }
+}
+
+fn Lsp.handle_msg(+db: String, +line: String) -> U64 needs { Sqlite, Io } {
+    let +id = Lex.Util.extract_json_id(line);
+    let +method = Core.Str.extract_json_str(line, "method");
+    if method == "exit" {
+        1
+    } else if id == "" {
+        0
+    } else {
+        let +resp = Lsp.format_response(db, line);
+        let _p = Io.println(resp);
+        0
+    }
+}
+
+fn Lsp.loop(rem: U64, +db: String) -> U64 needs { Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else if line.starts_with("Content-Length:") || line == "" {
+            Lsp.loop(rem.sat_sub(1), db)
+        } else {
+            let +rc = Lsp.handle_msg(db, line);
+            if rc != 0 { 0 } else { Lsp.loop(rem.sat_sub(1), db) }
+        }
+    }
+}
+
+fn Lsp.sig_line(+src: String) -> String {
+    let +nl = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "\n", 0);
+    src.slice(0, nl).trim()
+}
+

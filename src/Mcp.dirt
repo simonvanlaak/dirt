@@ -1,4 +1,11 @@
-fn Db.Mcp.handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+topology Mcp = stream;
+
+@register(CliOps, "mcp")
+fn Mcp.cmd_mcp(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 { let _p = Io.println("usage: dirt mcp <db>"); 1 } else { Mcp.loop(1000000, av.get_str(2)) }
+}
+
+fn Mcp.handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +id = Lex.Util.extract_json_id(line);
     if id == "" {
         0
@@ -25,7 +32,7 @@ fn Db.Mcp.handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sq
             let +t14 = "{\"name\":\"dirt_batch\",\"description\":\"Atomically apply mixed patch/tee/rm operations across multiple defs in one transaction with combined precheck\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"},\"script\":{\"type\":\"string\"},\"msg\":{\"type\":\"string\"},\"dry_run\":{\"type\":\"string\"}}}}";
             f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"tools\":[${t1},${t2},${t3},${t4},${t5},${t6},${t7},${t8},${t9},${t10},${t11},${t12},${t13},${t14}]}}"
         } else if method == "tools/call" {
-            let +out = Db.Mcp.tool_call(db, line);
+            let +out = Mcp.tool_call(db, line);
             f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"${out.json_escape()}\"}]}}"
         } else {
             f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
@@ -35,7 +42,7 @@ fn Db.Mcp.handle_line(+db: String, +line: String) -> U64 needs { Fs, Process, Sq
     }
 }
 
-fn Db.Mcp.loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Mcp.loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     if rem == 0 {
         0
     } else {
@@ -43,13 +50,13 @@ fn Db.Mcp.loop(rem: U64, +db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
         if line == "__EOF__" {
             0
         } else {
-            let _h = if line != "" { Db.Mcp.handle_line(db, line) } else { 0 };
-            Db.Mcp.loop(rem.sat_sub(1), db)
+            let _h = if line != "" { Mcp.handle_line(db, line) } else { 0 };
+            Mcp.loop(rem.sat_sub(1), db)
         }
     }
 }
 
-fn Db.Mcp.tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
+fn Mcp.tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqlite } {
     let +tname = Core.Str.extract_json_str(line, "name");
     let +br0 = Core.Str.extract_json_str(line, "branch");
     let +br = if br0 == "" { "main" } else { br0 };

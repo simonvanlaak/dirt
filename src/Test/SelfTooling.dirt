@@ -202,18 +202,26 @@ host_test Test.SelfTooling.selftest_dirt_shovel_cli() {
         let _i = Db.Store.db_init(db);
         let _t = Db.Store.db_tee_src_core(db, "dev", "Api.health", "fn Api.health() -> String needs { Http } { \"ok\" }", "route");
         let _ws = Core.Fs.write_ok(sch, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\n");
-        let +r_help = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("--help"));
-        let +r_rt = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
-        let +r_dry = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch).push("--dry-run"));
-        let +r_mig = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch));
+        let +r_help = Shovel.cli(Array::new().push("dirt").push("shovel").push("--help"));
+        let +r_rt = Shovel.cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
+        let +r_dry = Shovel.cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch).push("--dry-run"));
+        let +r_mig = Shovel.cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch));
         let +tbl_chk = Core.Sql.exec(app_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='items'", "", "", "");
-        let +r_wrk = Db.Shovel.work_once(app_db);
+        let +r_wrk = Shovel.work_once(app_db);
+        let +r_sh = Shovel.cmd_shovel(Array::new().push("dirt").push("shovel").push("--help"), 3);
+        let +r_mcp = Mcp.cmd_mcp(Array::new().push("dirt").push("mcp"), 2);
+        let +r_lsp = Lsp.cmd_lsp(Array::new().push("dirt").push("lsp"), 2);
+        let +r_bld = Boot.cmd_build(Array::new().push("dirt").push("build"), 2);
         assert_eq(r_help, 0, "shovel --help")
             .wrap_add(assert_eq(r_rt, 0, "shovel routes"))
             .wrap_add(assert_eq(r_dry, 0, "shovel migrate --dry-run"))
             .wrap_add(assert_eq(r_mig, 0, "shovel migrate"))
             .wrap_add(assert_eq(tbl_chk, "items", "items table created by shovel migrate"))
             .wrap_add(assert_eq(r_wrk, 0, "shovel work"))
+            .wrap_add(assert_eq(r_sh, 0, "shovel cmd_shovel"))
+            .wrap_add(assert_eq(r_mcp, 1, "mcp usage"))
+            .wrap_add(assert_eq(r_lsp, 1, "lsp usage"))
+            .wrap_add(assert_eq(r_bld, 1, "boot build usage"))
     } } } } }
 }
 
@@ -303,11 +311,11 @@ host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
             && Db.Inspect.db_build_target(tdb, "main", "/tmp/dirt_tgt_bad.bin", "riscv64-unknown") == 2;
 
         let +hover_req = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"symbol\":\"double_u64\",\"branch\":\"main\"}";
-        let +hover_resp = Cli.Tools.lsp_format_response(tdb, hover_req);
+        let +hover_resp = Lsp.format_response(tdb, hover_req);
         let +hover_ok = hover_resp.contains("fn double_u64") && hover_resp.contains("doubles a u64") && hover_resp.contains("law_double_ok:proved(z3)");
 
         let +def_req = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\",\"symbol\":\"double_u64\",\"branch\":\"main\"}";
-        let +def_resp = Cli.Tools.lsp_format_response(tdb, def_req);
+        let +def_resp = Lsp.format_response(tdb, def_req);
         let +def_ok = def_resp.contains("dirt://main/double_u64") && def_resp.contains("\"range\":") && def_resp.contains("\"kind\":\"fn\"");
 
         let +cr = Emit.Build.compile_dirt_source("fn double_u64(x: U64) -> U64 { x.wrap_add(x) }\nfn main() -> U64 { double_u64(5) }\n");
