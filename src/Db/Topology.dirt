@@ -117,8 +117,14 @@ fn Db.Topology.check_edge(
 ) -> String {
     let +c_ns = Db.Vcs.ns_of(caller);
     let +d_ns = Db.Vcs.ns_of(dep);
-    if c_ns == "" || d_ns == "" || c_ns == d_ns {
+    if d_ns == "" || c_ns == d_ns {
         ""
+    } else if c_ns == "" {
+        if Db.Topology.has_role_ancestor(16, d_ns, "", roles, "enabling") {
+            f"error: TopologyViolation (EnablingDep: ${caller} -> ${dep}) | hint: root production code cannot depend on enabling namespace"
+        } else {
+            ""
+        }
     } else if Db.Topology.has_role_ancestor(16, c_ns, "", roles, "enabling") {
         ""
     } else {
@@ -285,7 +291,7 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sq
         0
     } else {
         let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
-        let +th = Core.Hash.content_hash(f"topo_v3\n${manifest}");
+        let +th = Core.Hash.content_hash(f"topo_v4\n${manifest}");
         let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$topology' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
             0
@@ -298,12 +304,15 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sq
             } else {
                 Array::new()
             };
+            let +ep_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@register%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
+            let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Array::new() } else { ep_raw.split("\n") };
+            let +epv = Db.Topology.check_ep_db_loop(ep_names.len().wrap_add(1), db, branch, ep_names, 0, roles, mv);
             let +pnames_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (src LIKE '@public%' OR src LIKE '@export%') ORDER BY name", branch, "", "");
             let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
             let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
-            let +edges_raw = Core.Sql.exec(db, "SELECT d.def_name || '\t' || d.dep_name FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 ORDER BY d.def_name, d.dep_name", branch, "", "");
+            let +edges_raw = Core.Sql.exec(db, "SELECT d.def_name || '\t' || d.dep_name FROM def_deps d JOIN defs s ON s.branch = d.branch AND s.name = d.def_name WHERE d.branch = ?1 AND s.kind NOT IN ('host_test', 'law') ORDER BY d.def_name, d.dep_name", branch, "", "");
             let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), mv);
+            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
             let +st = if viols.len() == 0 { "pass" } else { "fail" };
             let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$topology', ?2, ?3)", branch, th, st);
             if viols.len() == 0 {
@@ -434,8 +443,9 @@ fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Ma
     if topo_srcs.len() == 0 {
         0
     } else {
-        let (roles, has_ch) = Db.Topology.load_roles_loop(topo_srcs.len().wrap_add(1), topo_srcs, 0, Map::new(), Map::new());
-        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Map::new(), Array::new(), Map::new(), Array::new());
+        let (roles, has_ch) = Db.Topology.load_roles_loop(topo_srcs.len().wrap_add(1), topo_srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+        let +epv = Db.Topology.check_ep_src_loop(sr.names.len().wrap_add(1), sr, 0, roles, Array::new());
+        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
         if viols.len() == 0 {
             0
         } else {
@@ -443,6 +453,79 @@ fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Ma
             let _p = Io.println(out);
             7
         }
+    }
+}
+
+fn Db.Topology.has_ep_attr_loop(rem: U64, +ts: TokStream, pos: U64) -> Bool {
+    if rem == 0 || pos >= ts.kinds.len() || ts.texts.get_str(pos) != "@" {
+        false
+    } else {
+        let +aname = ts.texts.get_str(pos.wrap_add(1));
+        if aname == "register" || aname == "export" {
+            true
+        } else {
+            Db.Topology.has_ep_attr_loop(rem.sat_sub(1), ts, Parse.Syntax.skip_attr(ts, pos))
+        }
+    }
+}
+
+fn Db.Topology.has_entrypoint_src(+src: String) -> Bool {
+    if src.starts_with("@") == false {
+        false
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        Db.Topology.has_ep_attr_loop(ts.kinds.len().wrap_add(1), ts, 0)
+    }
+}
+
+fn Db.Topology.check_entrypoint_def(+nm: String, +src: String, +roles: Map<String, String>) -> String {
+    let +ns = Db.Vcs.ns_of(nm);
+    if ns == "" || Db.Topology.has_entrypoint_src(src) == false {
+        ""
+    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "platform") {
+        f"error: TopologyViolation (PlatformEntrypoint: ${nm}) | hint: @register and @export entrypoints must live in a stream namespace, not platform"
+    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "enabling") {
+        f"error: TopologyViolation (EnablingEntrypoint: ${nm}) | hint: enabling namespaces cannot declare @register or @export production entrypoints"
+    } else {
+        ""
+    }
+}
+
+fn Db.Topology.check_ep_db_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +viols: Array<String>,
+) -> Array<String> needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        viols
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +err = Db.Topology.check_entrypoint_def(nm, src, roles);
+        let +v1 = if err == "" { viols } else { viols.push(err) };
+        Db.Topology.check_ep_db_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), roles, v1)
+    }
+}
+
+fn Db.Topology.check_ep_src_loop(
+    rem: U64,
+    +sr: SplitRes,
+    idx: U64,
+    +roles: Map<String, String>,
+    +viols: Array<String>,
+) -> Array<String> {
+    if rem == 0 || idx >= sr.names.len() {
+        viols
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +err = Db.Topology.check_entrypoint_def(nm, dsrc, roles);
+        let +v1 = if err == "" { viols } else { viols.push(err) };
+        Db.Topology.check_ep_src_loop(rem.sat_sub(1), sr, idx.wrap_add(1), roles, v1)
     }
 }
 

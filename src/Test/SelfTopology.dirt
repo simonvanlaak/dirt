@@ -158,3 +158,34 @@ host_test Test.SelfTopology.selftest_topology_missing_role() {
     }
 }
 
+host_test Test.SelfTopology.selftest_topology_hardening() {
+    provide { RealSqlite } {
+        provide { RealFs } {
+            provide { RealIo } {
+                let +bad_plat_reg = "topology Core = platform;\n@register(HttpRoute, \"/bad\") fn Core.route() -> U64 { 0 }\nfn main() -> U64 { dispatch HttpRoute(\"/bad\") else 1 }\n";
+                let +bad_plat_exp = "topology Core = platform;\n@export fn Core.api() -> U64 { 0 }\nfn main() -> U64 { Core.api() }\n";
+                let +bad_en_reg = "topology Test = enabling;\n@register(HttpRoute, \"/hack\") fn Test.hack() -> U64 { 0 }\nfn main() -> U64 { dispatch HttpRoute(\"/hack\") else 1 }\n";
+                let +bad_en_exp = "topology Test = enabling;\n@export fn Test.exp() -> U64 { 0 }\nfn main() -> U64 { 0 }\n";
+                let +bad_main_en = "topology Test = enabling;\nfn Test.helper() -> U64 { 0 }\nfn main() -> U64 { Test.helper() }\n";
+                let +ok_stream_reg = "topology Core = platform;\ntopology Billing = stream;\n@register(HttpRoute, \"/pay\") fn Billing.pay() -> U64 { Core.id(1) }\nfn Core.id(x: U64) -> U64 { x }\nfn main() -> U64 { dispatch HttpRoute(\"/pay\") else 0 }\n";
+                let +f0 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_plat_reg), 7, "platform_register_blocked");
+                let +f1 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_plat_exp), 7, "platform_export_blocked");
+                let +f2 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_en_reg), 7, "enabling_register_blocked");
+                let +f3 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_en_exp), 7, "enabling_export_blocked");
+                let +f4 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(bad_main_en), 7, "main_to_enabling_blocked");
+                let +f5 = Test.SelfTopology.assert_rc(Db.Topology.src_check_topology(ok_stream_reg), 0, "stream_register_allowed");
+                let +db = "/tmp/dirt_selftest_hardening.db";
+                let _rm = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let _init = Db.Store.db_init(db);
+                let _br = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('dev')", "", "", "");
+                let _t1 = Db.Topology.db_topology_cli(db, "set", "dev", "Core", "platform");
+                let _s1 = Db.Store.db_tee_src_core(db, "dev", "Core.route", "@register(HttpRoute, \"/bad\") fn Core.route() -> U64 { 0 }", "bad plat ep");
+                let +r_db_bad = Db.Topology.db_check_topology(db, "dev");
+                let _cl = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let +f6 = Test.SelfTopology.assert_rc(r_db_bad, 7, "db_platform_register_blocked");
+                f0.wrap_add(f1).wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6)
+            }
+        }
+    }
+}
+
