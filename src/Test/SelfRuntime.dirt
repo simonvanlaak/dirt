@@ -370,14 +370,10 @@ host_test Test.SelfRuntime.selftest_prover_exhaustiveness_and_collections() {
         let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
         let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
         let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
-        let +z3_arr_ok = if arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 {
-            Process.run_z3(arr_law_cr.law_smts.get_str(0))
-        } else {
-            "ERR:".concat(arr_law_cr.err)
-        };
+        let +arr_ok = arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 && Smt.fast_prove_smt(arr_law_cr.law_smts.get_str(0));
         let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
-        let +z3_arr_bad = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
-            Process.run_z3(arr_bad_cr.law_smts.get_str(0))
+        let +arr_bad_ce = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
+            Smt.Eval.find_counterexample(arr_bad_cr.law_smts.get_str(0))
         } else {
             "ERR:".concat(arr_bad_cr.err)
         };
@@ -392,8 +388,8 @@ host_test Test.SelfRuntime.selftest_prover_exhaustiveness_and_collections() {
             .wrap_add(assert(ok_enum_law.err == "", "exhaustive enum match in law accepted"))
             .wrap_add(assert(bad_gen_ref.err.contains("TypeMismatch"), "id<Port>(0) rejected with TypeMismatch"))
             .wrap_add(assert(ok_gen_ref.err == "", "id<Port>(valid_port) accepted"))
-            .wrap_add(assert_eq(z3_arr_ok, "unsat", "Z3 proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
-            .wrap_add(assert(z3_arr_bad.starts_with("sat"), f"Z3 falsifies false array length law: ${z3_arr_bad}"))
+            .wrap_add(assert(arr_ok, "native prover proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
+            .wrap_add(assert(arr_bad_ce.starts_with("sat"), f"native evaluator falsifies false array length law: ${arr_bad_ce}"))
             .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
             .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
     } } } }
@@ -570,29 +566,6 @@ host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
         && bag.starts_with("DIRT_BAG_V1\nPKG:@dirt/ui\n")
         && bag.contains("Ui.patch_node");
     if ok { 0 } else { 1 }
-}
-
-host_test Test.SelfRuntime.selftest_z3_persistent_worker() {
-    provide { RealProcess } {
-        let +q_ok = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (< x 10)))\n(assert (not (>= (+ x 1) 1)))\n(check-sat)\n";
-        let +q_sat = "(set-logic ALL)\n(declare-const x Int)\n(assert (and (>= x 0) (<= x 255)))\n(assert (not (> (mod (+ x 1) 256) x)))\n(check-sat)\n";
-        let +q_dt = "(set-logic ALL)\n(declare-datatypes ((C 0)) (((R) (G))))\n(declare-const c C)\n(assert (not (or (= c R) (= c G))))\n(check-sat)\n";
-        let +q_rec = "Z3H:(set-logic ALL)\n(define-fun-rec tri ((n Int)) Int (ite (<= n 0) 0 (+ n (tri (- n 1)))))\n(assert (not (= (tri 4) 10)))\n(check-sat)\n";
-        let +q_bad = "(set-logic ALL)\n(assert (bogus_unknown_sym 1))\n(check-sat)\n";
-        let +r1 = Process.run_z3(q_ok);
-        let +r2 = Process.run_z3(q_sat);
-        let +r3 = Process.run_z3(q_dt);
-        let +r4 = Process.run_z3(q_dt);
-        let +r5 = Process.run_z3(q_rec);
-        let _r6 = Process.run_z3(q_bad);
-        let +r7 = Process.run_z3(q_ok);
-        assert_eq(r1, "unsat", "persistent z3 unsat")
-            .wrap_add(assert(r2.starts_with("sat:") && r2.contains("255"), f"persistent z3 sat model: ${r2}"))
-            .wrap_add(assert_eq(r3, "unsat", "persistent z3 datatypes 1"))
-            .wrap_add(assert_eq(r4, "unsat", "persistent z3 datatypes 2"))
-            .wrap_add(assert_eq(r5, "unsat", "persistent z3 high-rlimit rec"))
-            .wrap_add(assert_eq(r7, "unsat", "persistent z3 recovers after malformed query"))
-    }
 }
 
 host_test Test.SelfRuntime.selftest_plow_http_crypto_process_db_queue() {
@@ -978,5 +951,44 @@ host_test Test.SelfRuntime.selftest_native_test_cov_cache() {
             }
         }
     }
+}
+
+host_test Test.SelfRuntime.selftest_wasm_coro_direct_cf_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn cf_fetch(+req_json: String) -> String needs { CfEnv, CfD1, CfR2 } {
+    let +env_tag = CfEnv.get("PLOW_ENV");
+    let +rows = CfD1.query("DB", "SELECT role FROM users", "[]");
+    let +art = CfR2.get("BUCKET", f"v1/${env_tag}/report.txt");
+    f"wasm|env=${env_tag}|rows=${rows}|art=${art}|req=${req_json}"
+}
+fn main() -> String { provide { MemCfEnv } { provide { MemCfD1 } { provide { MemCfR2 } { cf_fetch("{}") } } } }
+"#;
+        let (whex, werr) = Ir.WasmMod.compile_cf_wasm(src);
+        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_wasm_direct");
+        let +wasm_ok = werr == "" && Fs.exists("/tmp/dt_cf_wasm_direct/app.wasm");
+        let +node_js = r#"
+import fs from 'node:fs';
+import { createWasmDriver, createDirtWorker } from '/tmp/dt_cf_wasm_direct/worker.mjs';
+const bytes = fs.readFileSync('/tmp/dt_cf_wasm_direct/app.wasm');
+const driver = await createWasmDriver(bytes);
+const ex = driver.exports;
+for (let i = 0; i < 60; i++) { const p = ex.dirt_wasm_alloc(128n); ex.dirt_wasm_free_ptr(p); }
+const reused = Number(ex.dirt_wasm_reuse_count());
+const worker = createDirtWorker(driver);
+const env = {
+  PLOW_ENV: 'edge',
+  DB: { prepare: (_sql) => ({ all: async () => ({ results: [{ role: 'owner' }] }) }) },
+  BUCKET: { get: async (k) => ({ text: async () => `r2:${k}` }) },
+};
+const resp = await worker.fetch(new Request('https://tryplow.com/api/health'), env, {});
+console.log(`REUSED=${reused}|BODY=${await resp.text()}`);
+"#;
+        let _wn = Fs.write_file("/tmp/dt_cf_wasm_direct/run_wasm.mjs", node_js);
+        let +out = if wasm_ok && rc_b == 0 { Process.run_bin_out("node", "/tmp/dt_cf_wasm_direct/run_wasm.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
+        assert_eq(werr, "", "compile_cf_wasm succeeds with zero clang")
+            .wrap_add(assert_eq(rc_b, 0, "build_cf_bundle writes app.wasm + worker.mjs"))
+            .wrap_add(assert(out.contains("REUSED=59|BODY=wasm|env=edge|rows=[{\"role\":\"owner\"}]|art=r2:v1/edge/report.txt"), f"direct app.wasm output: ${out}"))
+    } } }
 }
 

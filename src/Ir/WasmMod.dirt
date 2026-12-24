@@ -131,7 +131,7 @@ fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
         } else {
             let +t_full = Ir.Bin.append(t_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), t_body, 0);
             let +f_full = Ir.Bin.append(f_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), f_body, 0);
-            let +m_full = Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 1);
+            let +m_full = Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 8);
             let +e_full = Ir.Bin.append(e_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), e_cnt), e_body, 0);
             let +c_full = Ir.Bin.append(c_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), c_body, 0);
             let +w0 = Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 0, 97, 115, 109), 1, 0, 0, 0);
@@ -149,6 +149,51 @@ fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
             };
             (Ir.Bin.to_hex(w6.len().wrap_add(1), w6, 0, StrBuf::new()), "")
         }
+    }
+}
+
+fn Ir.WasmMod.strip_host_fns_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos >= src.len() {
+        acc.finish()
+    } else {
+        let +hit = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "fn ", pos);
+        if hit >= src.len() {
+            acc.push(src.slice(pos, src.len())).finish()
+        } else if hit > 0 && src.byte_at(hit.sat_sub(1)) != 10 && src.byte_at(hit.sat_sub(1)) != 32 {
+            Ir.WasmMod.strip_host_fns_loop(rem.sat_sub(1), src, hit.wrap_add(3), acc.push(src.slice(pos, hit.wrap_add(3))))
+        } else {
+            let +after = src.slice(hit, src.len());
+            let +lp = Core.Str.find_sub_loop(after.len().wrap_add(1), after, "(", 0);
+            let +rp = Core.Str.find_sub_loop(after.len().wrap_add(1), after, ")", lp);
+            let +after_rp = after.slice(rp.wrap_add(1), after.len());
+            let +lb0 = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", 0);
+            let +hdr_sig = after_rp.slice(0, lb0);
+            let +has_needs = hdr_sig.contains("needs");
+            let +lb = if has_needs {
+                let +nb_end = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "}", lb0);
+                Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", nb_end.wrap_add(1))
+            } else {
+                lb0
+            };
+            let +rb = Ir.Coro.find_matching_brace(after_rp.len().wrap_add(1), after_rp, lb.wrap_add(1), 1);
+            let +fn_end = hit.wrap_add(rp).wrap_add(1).wrap_add(rb).wrap_add(1);
+            let +fn_name = after.slice(3, lp).trim();
+            let +drop_it = has_needs || fn_name == "main";
+            let +nacc = if drop_it { acc.push(src.slice(pos, hit)) } else { acc.push(src.slice(pos, fn_end)) };
+            Ir.WasmMod.strip_host_fns_loop(rem.sat_sub(1), src, fn_end, nacc)
+        }
+    }
+}
+
+fn Ir.WasmMod.compile_cf_wasm(+src: String) -> (String, String) {
+    let +exp = Ir.Coro.expand_source(src);
+    let +pure_only = Ir.WasmMod.strip_host_fns_loop(256, exp, 0, StrBuf::new());
+    let +full_src = Ir.WasmRt.rt_src().concat("\n").concat(pure_only);
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+    if im.err != "" {
+        ("", im.err)
+    } else {
+        Ir.WasmMod.compile(im, syms)
     }
 }
 

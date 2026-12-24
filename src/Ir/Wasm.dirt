@@ -87,6 +87,20 @@ fn Ir.Wasm.arms(fuel: U64, +ar: IrArena, lhead: U64, scr_slot: U64, +syms: SymTa
             let +c1 = Ir.Bin.bind_local(ctx, p2, scr_slot);
             let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, bid, syms, c1, depth);
             Ir.Bin.with_locals(c2, saved, c2.n_locals, c2.tco_off)
+        } else if pk == "opt_some" || pk == "opt_none" {
+            let +saved = ctx.locals;
+            let +tag_b = Ir.WasmExt.emit_ld64_off(ctx.buf, scr_slot, 0);
+            let +cond_b = if pk == "opt_some" { Ir.Bin.p3(tag_b, 66, 1, 81) } else { Ir.Bin.p1(tag_b, 80) };
+            let +b_if = Ir.Bin.p2(cond_b, 4, 126);
+            let (c2, vs) = if pk == "opt_some" && p2 != "" && p2 != "_" {
+                let (ct, s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(ctx, b_if));
+                let +bl = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(ct.buf, scr_slot, 8), 33), s);
+                (Ir.Bin.bind_local(Ir.Bin.with_buf(ct, bl), p2, s), s)
+            } else { (Ir.Bin.with_buf(ctx, b_if), 0) };
+            let +c3 = Ir.Wasm.expr(fuel.sat_sub(1), ar, bid, syms, c2, depth.wrap_add(1));
+            let +c4 = Ir.Bin.with_locals(Ir.Bin.with_buf(c3, Ir.Bin.p1(c3.buf, 5)), saved, c3.n_locals, c3.tco_off);
+            let +c5 = Ir.Wasm.arms(fuel.sat_sub(1), ar, nxt, scr_slot, syms, c4, depth.wrap_add(1));
+            Ir.Bin.with_buf(c5, Ir.Bin.p1(c5.buf, 11))
         } else if pk == "int" || pk == "enum_tag" || pk == "_" || pk == "var" {
             let +saved = ctx.locals;
             let +c0 = if pk == "var" { Ir.Bin.bind_local(ctx, p2, scr_slot) } else { ctx };
@@ -198,7 +212,10 @@ fn Ir.Wasm.binop(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Direc
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, depth);
         if c1.err != "" { c1 } else {
             let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.b.get_u64(nid), syms, c1, depth);
-            if c2.err != "" { c2 } else if k == 24 {
+            if c2.err != "" { c2 } else if (k == 18 || k == 19) && (lty == "String" || rty == "String") {
+                let +c3 = Ir.WasmExt.call_by_name(c2, "rt__str_eq");
+                if k == 19 { Ir.Bin.with_buf(c3, Ir.Bin.p2(c3.buf, 80, 173)) } else { c3 }
+            } else if k == 24 {
                 Ir.Bin.with_buf(c2, Ir.Bin.p1(c2.buf, 124))
             } else {
                 let +cop = if k == 18 { 81 }
@@ -334,6 +351,9 @@ fn Ir.Wasm.expr_call(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: D
                 let +b1 = Ir.Wasm.tail_store(tmps.len().wrap_add(1), c1.buf, tmps, 0);
                 Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(b1, 12), depth))
             }
+        } else if s2.starts_with("__dirt_") || s2.starts_with("fn_u____dirt_") {
+            let +iname = if s2.starts_with("fn_u__") { s2.slice(6, s2.len()) } else { s2 };
+            Ir.WasmExt.emit_intrinsic(fuel, ar, iname, a, syms, ctx, depth)
         } else if ctx.fn_idx.contains(s2) {
             let +fidx = ctx.fn_idx.get_u64(s2).sat_sub(1);
             let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, ctx, depth);
@@ -370,7 +390,7 @@ fn Ir.Wasm.expr_call(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: D
     } else if op == 52 {
         Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth)
     } else {
-        Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: ir op ${op.to_str()}")
+        Ir.WasmExt.expr_ext(fuel, ar, nid, syms, ctx, depth)
     }
 }
 

@@ -91,6 +91,45 @@ export async function driveDirtCoro(driver, entry, arg0, env) {
   throw new Error("DirtCoroStepLimitExceeded");
 }
 
+export async function createWasmDriver(wasmSource) {
+  const mod = wasmSource instanceof WebAssembly.Module ? wasmSource : await WebAssembly.compile(wasmSource);
+  const { exports: ex } = await WebAssembly.instantiate(mod, { env: {} });
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const writeStr = (s) => {
+    const b = enc.encode(String(s ?? ""));
+    const p = ex.dirt_wasm_alloc(BigInt(b.length + 1));
+    const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1);
+    v.set(b); v[b.length] = 0;
+    return p;
+  };
+  const readStr = (p) => {
+    const ptr = Number(p);
+    if (!ptr) return "";
+    const len = Number(ex.dirt_wasm_str_len(p));
+    return dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
+  };
+  return {
+    exports: ex,
+    async start(entry, arg0) {
+      const fn = ex["coro_start__" + entry];
+      if (!fn) throw new Error("Missing WASM export coro_start__" + entry);
+      const pArg = writeStr(arg0);
+      const res = readStr(fn(pArg));
+      ex.dirt_wasm_free_ptr(pArg);
+      return res;
+    },
+    async step(entry, frame, resume) {
+      const fn = ex["coro_step__" + entry];
+      if (!fn) throw new Error("Missing WASM export coro_step__" + entry);
+      const pF = writeStr(frame), pR = writeStr(resume);
+      const res = readStr(fn(pF, pR));
+      ex.dirt_wasm_free_ptr(pF);
+      ex.dirt_wasm_free_ptr(pR);
+      return res;
+    }
+  };
+}
+
 export function createDirtWorker(driver) {
   return {
     async fetch(request, env, ctx) {
@@ -130,7 +169,7 @@ fn Emit.Cf.build_cf_bundle(+src: String, +out_dir: String) -> U64 needs { Fs, Pr
         let +wm = Emit.Cf.emit_worker_mjs(ef, es);
         let +wj = Emit.Cf.emit_wrangler_jsonc("dirt-worker", src);
         let +ok_w = Fs.write_file(f"${out_dir}/worker.mjs", wm) && Fs.write_file(f"${out_dir}/wrangler.jsonc", wj);
-        let (whex, werr) = Ir.WasmMod.compile(im, syms);
+        let (whex, werr) = Ir.WasmMod.compile_cf_wasm(src);
         let _ww = if werr == "" { Emit.Build.write_hex_bin(whex, f"${out_dir}/app.wasm", false) } else { false };
         if ok_w {
             let _ok = Io.println(f"built_cf_worker: ${out_dir}/worker.mjs (${out_dir}/wrangler.jsonc)");

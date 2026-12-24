@@ -172,11 +172,50 @@ fn Smt.Kernel.prove_manual_smt(+smt: String) -> Bool {
                 false
             } else {
                 let +lines = raw.slice(0, mp).split("\n");
+                let +bounds = Core.Scan.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
                 let +fdefs = Smt.fast_extract_defs_loop(lines.len().wrap_add(1), lines, 0, Map::new());
-                let +goal = Smt.fast_inline_one(48, raw.slice(g0, ep), fdefs);
+                let +raw_goal = raw.slice(g0, ep).trim();
+                let +goal = Smt.fast_inline_one(48, raw_goal, fdefs);
                 let +ps = Core.Util.sexp_args(goal.trim());
-                ps.len() == 3 && ps.get_str(0) == "=" && Smt.Kernel.poly_eq(ps.get_str(1), ps.get_str(2))
+                let +rps = Core.Util.sexp_args(raw_goal);
+                if ps.len() == 3 && ps.get_str(0) == "=" && Smt.Kernel.poly_eq(ps.get_str(1), ps.get_str(2)) {
+                    true
+                } else if rps.len() == 3 && rps.get_str(0) == "=" {
+                    let +ivars = Smt.Eval.extract_int_vars(lines.len().wrap_add(1), lines, 0, Array::new());
+                    Smt.Kernel.try_induction_loop(ivars.len().wrap_add(1), 0, ivars, rps.get_str(1), rps.get_str(2), fdefs, bounds)
+                } else {
+                    false
+                }
             }
+        }
+    }
+}
+
+fn Smt.Kernel.prove_inductive_eq(+var_name: String, +lhs: String, +rhs: String, +fdefs: Map<String, String>, +bounds: Map<String, String>) -> Bool {
+    let +base_l = Smt.fast_inline_one(16, lhs.replace(var_name, "0"), fdefs);
+    let +base_r = Smt.fast_inline_one(16, rhs.replace(var_name, "0"), fdefs);
+    let +base_ok = Smt.fast_prove_goal(16, f"(= ${base_l} ${base_r})", bounds) || Smt.Kernel.poly_eq(base_l, base_r);
+    if base_ok == false {
+        false
+    } else {
+        let +step_var = f"(+ ${var_name} 1)";
+        let +step_l = Smt.fast_inline_one(16, lhs.replace(var_name, step_var), fdefs);
+        let +step_r = Smt.fast_inline_one(16, rhs.replace(var_name, step_var), fdefs);
+        let +rewritten_l = step_l.replace(lhs, rhs);
+        let +step_bounds = bounds.insert(var_name, "1");
+        Smt.fast_prove_goal(16, f"(= ${rewritten_l} ${step_r})", step_bounds) || Smt.Kernel.poly_eq(rewritten_l, step_r)
+    }
+}
+
+fn Smt.Kernel.try_induction_loop(rem: U64, idx: U64, +ivars: Array<String>, +lhs: String, +rhs: String, +fdefs: Map<String, String>, +bounds: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= ivars.len() {
+        false
+    } else {
+        let +v = ivars.get_str(idx);
+        if bounds.contains(v) && Smt.Kernel.prove_inductive_eq(v, lhs, rhs, fdefs, bounds) {
+            true
+        } else {
+            Smt.Kernel.try_induction_loop(rem.sat_sub(1), idx.wrap_add(1), ivars, lhs, rhs, fdefs, bounds)
         }
     }
 }

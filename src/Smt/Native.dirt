@@ -88,7 +88,17 @@ fn Smt.Native.strip_safe_mod(fuel: U64, +e: String, +bounds: Map<String, String>
     } else {
         let +tr = e.trim();
         let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 3 && ps.get_str(0) == "mod" {
+        if ps.len() == 3 && ps.get_str(0) == "-" && ps.get_str(2).trim() == "9223372036854775808" {
+            let +mp = Core.Util.sexp_args(ps.get_str(1).trim());
+            if mp.len() == 3 && mp.get_str(0) == "mod" && mp.get_str(2).trim() == "18446744073709551616" {
+                let +ap = Core.Util.sexp_args(mp.get_str(1).trim());
+                if ap.len() == 3 && ap.get_str(0) == "+" && (ap.get_str(1).trim() == "9223372036854775808" || ap.get_str(2).trim() == "9223372036854775808") {
+                    let +raw_in = if ap.get_str(1).trim() == "9223372036854775808" { ap.get_str(2) } else { ap.get_str(1) };
+                    let +inner = Core.Fmt.fast_norm_expr(6, raw_in);
+                    if bounds.contains(f"signed:${inner}") { inner } else { tr }
+                } else { tr }
+            } else { tr }
+        } else if ps.len() == 3 && ps.get_str(0) == "mod" {
             let +inner = Smt.Native.strip_safe_mod(fuel.sat_sub(1), ps.get_str(1), bounds);
             let +m = ps.get_str(2).trim();
             let +ub = Smt.Native.expr_ub(8, inner, bounds);
@@ -172,10 +182,14 @@ fn Smt.Native.lin_eq(+a: String, +b: String, +bounds: Map<String, String>) -> Bo
     if sa == sb {
         true
     } else {
-        let +m1 = Smt.Native.lin_collect(16, sa, 1, Map::new());
-        let +m2 = Smt.Native.lin_collect(16, sb, 0.to_i64().wrap_sub(1), m1);
-        let +ks1 = Smt.Native.lin_collect_keys(16, sa, Array::new());
-        let +ks2 = Smt.Native.lin_collect_keys(16, sb, ks1);
+        let +pa = Core.Util.sexp_args(sa);
+        let +pb = Core.Util.sexp_args(sb);
+        let +ea = if pa.len() == 3 && pa.get_str(0) == "mod" && pb.len() == 3 && pb.get_str(0) == "mod" && pa.get_str(2).trim() == pb.get_str(2).trim() { pa.get_str(1) } else { sa };
+        let +eb = if pa.len() == 3 && pa.get_str(0) == "mod" && pb.len() == 3 && pb.get_str(0) == "mod" && pa.get_str(2).trim() == pb.get_str(2).trim() { pb.get_str(1) } else { sb };
+        let +m1 = Smt.Native.lin_collect(16, ea, 1, Map::new());
+        let +m2 = Smt.Native.lin_collect(16, eb, 0.to_i64().wrap_sub(1), m1);
+        let +ks1 = Smt.Native.lin_collect_keys(16, ea, Array::new());
+        let +ks2 = Smt.Native.lin_collect_keys(16, eb, ks1);
         Smt.Native.lin_keys_zero(ks2.len().wrap_add(1), ks2, 0, m2)
     }
 }
@@ -188,11 +202,16 @@ fn Smt.Native.lin_ge(+a: String, +b: String, +bounds: Map<String, String>) -> Bo
     } else if bounds.contains(f"le:${sb}|${sa}") || bounds.contains(f"lt:${sb}|${sa}") || bounds.contains(f"eq:${sa}|${sb}") || bounds.contains(f"eq:${sb}|${sa}") {
         true
     } else {
-        let +m1 = Smt.Native.lin_collect(16, sa, 1, Map::new());
-        let +m2 = Smt.Native.lin_collect(16, sb, 0.to_i64().wrap_sub(1), m1);
-        let +ks1 = Smt.Native.lin_collect_keys(16, sa, Array::new());
-        let +ks2 = Smt.Native.lin_collect_keys(16, sb, ks1);
-        Smt.Native.lin_all_nonneg(ks2.len().wrap_add(1), ks2, 0, m2, bounds)
+        let +pa = Core.Util.sexp_args(sa);
+        if sb == "0" && pa.len() == 3 && pa.get_str(0) == "-" && (bounds.contains(f"le:${pa.get_str(2).trim()}|${pa.get_str(1).trim()}") || bounds.contains(f"lt:${pa.get_str(2).trim()}|${pa.get_str(1).trim()}")) {
+            true
+        } else {
+            let +m1 = Smt.Native.lin_collect(16, sa, 1, Map::new());
+            let +m2 = Smt.Native.lin_collect(16, sb, 0.to_i64().wrap_sub(1), m1);
+            let +ks1 = Smt.Native.lin_collect_keys(16, sa, Array::new());
+            let +ks2 = Smt.Native.lin_collect_keys(16, sb, ks1);
+            Smt.Native.lin_all_nonneg(ks2.len().wrap_add(1), ks2, 0, m2, bounds)
+        }
     }
 }
 
@@ -294,6 +313,66 @@ fn Smt.Native.subst_pass2(rem: U64, +body: String, +args: Array<String>, idx: U6
         let +av = args.get_str(idx.wrap_add(1)).trim();
         let +nb = body.replace(f"__DIRT_P${idx.to_str()}__", av);
         Smt.Native.subst_pass2(rem.sat_sub(1), nb, args, idx.wrap_add(1), n_params)
+    }
+}
+
+fn Smt.Native.neg_cond(+c: String) -> String {
+    let +tr = c.trim();
+    let +ps = Core.Util.sexp_args(tr);
+    if ps.len() == 2 && ps.get_str(0) == "not" {
+        ps.get_str(1).trim()
+    } else if ps.len() == 3 {
+        let +op = ps.get_str(0);
+        let +a = ps.get_str(1).trim();
+        let +b = ps.get_str(2).trim();
+        if op == ">" { f"(<= ${a} ${b})" }
+        else if op == ">=" { f"(< ${a} ${b})" }
+        else if op == "<" { f"(>= ${a} ${b})" }
+        else if op == "<=" { f"(> ${a} ${b})" }
+        else if op == "=" && b == "false" { a }
+        else if op == "=" && a == "false" { b }
+        else { f"(not ${tr})" }
+    } else {
+        f"(not ${tr})"
+    }
+}
+
+fn Smt.Native.hyp_implies(+hyp: String, +concl: String) -> Bool {
+    let +hp = Core.Util.sexp_args(hyp.trim());
+    let +cp = Core.Util.sexp_args(concl.trim());
+    if hp.len() == 3 && cp.len() == 3 {
+        let +ho = hp.get_str(0);
+        let +ha = hp.get_str(1).trim();
+        let +hb = hp.get_str(2).trim();
+        let +co = cp.get_str(0);
+        let +ca = cp.get_str(1).trim();
+        let +cb = cp.get_str(2).trim();
+        let +same = ha == ca && hb == cb;
+        let +flip = ha == cb && hb == ca;
+        if same && ((ho == ">" && co == ">=") || (ho == "<" && co == "<=") || (ho == "=" && (co == ">=" || co == "<="))) {
+            true
+        } else if flip && ((ho == ">" && (co == "<" || co == "<=")) || (ho == ">=" && co == "<=") || (ho == "<" && (co == ">" || co == ">=")) || (ho == "<=" && co == ">=") || (ho == "=" && (co == "=" || co == ">=" || co == "<="))) {
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+fn Smt.Native.wrap_ref_asserts(rem: U64, +lines: Array<String>, idx: U64, +fdefs: Map<String, String>, +goal: String) -> String {
+    if rem == 0 || idx >= lines.len() {
+        goal
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +ng = if ln.len() > 14 && ln.starts_with("(assert (let ") && ln.slice(ln.len().sat_sub(1), ln.len()) == ")" {
+            let +pred = Smt.fast_inline_one(24, ln.slice(8, ln.len().sat_sub(1)).trim(), fdefs);
+            f"(=> ${pred} ${goal})"
+        } else {
+            goal
+        };
+        Smt.Native.wrap_ref_asserts(rem.sat_sub(1), lines, idx.wrap_add(1), fdefs, ng)
     }
 }
 
