@@ -1,0 +1,132 @@
+fn Ir.EmitSmtAdt.decl_param(fuel: U64, +sym: String, +bty: String, +syms: SymTables) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: 0, stmts: "", expr: sym, ty: bty, counter: 0, err: "" }
+    } else if bty.starts_with("Option<") {
+        let +inner = Core.Ast.opt_inner(bty);
+        let +tag = f"${sym}__is_some";
+        let +vr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__val", inner, syms);
+        ExprRes { pos: 0, stmts: f"(declare-const ${tag} Bool)\n${vr.stmts}", expr: f"(ite ${tag} (opt__some ${vr.expr}) opt__none)", ty: bty, counter: 0, err: "" }
+    } else if bty.starts_with("Result<") {
+        let +ok_ty = Core.Util.res_ok_ty(bty);
+        let +err_ty = Core.Util.res_err_ty(bty);
+        let +tag = f"${sym}__is_ok";
+        let +okr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__ok", ok_ty, syms);
+        let +errr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__err", err_ty, syms);
+        ExprRes { pos: 0, stmts: f"(declare-const ${tag} Bool)\n${okr.stmts}${errr.stmts}", expr: f"(ite ${tag} (res__ok ${okr.expr}) (res__err ${errr.expr}))", ty: bty, counter: 0, err: "" }
+    } else if syms.struct_fields.contains(f"$fields:${bty}") {
+        let +fl = syms.struct_fields.get_str(f"$fields:${bty}");
+        let +parts = fl.split(",");
+        let +fr = Ir.EmitSmtAdt.decl_struct_fields(fuel.sat_sub(1), sym, parts, 0, syms, "", "");
+        let +e = if fr.expr == "" { f"mk__${bty}" } else { f"(mk__${bty} ${fr.expr})" };
+        ExprRes { pos: 0, stmts: fr.stmts, expr: e, ty: bty, counter: 0, err: "" }
+    } else if syms.struct_fields.contains("$err_root:".concat(bty)) {
+        ExprRes { pos: 0, stmts: "", expr: f"mk__${bty}", ty: bty, counter: 0, err: "" }
+    } else {
+        let +ssort = Smt.smt_sort_of(bty, syms.enum_set);
+        let +st = f"(declare-const ${sym} ${ssort})\n${Smt.Adt.range_assert_sym(sym, bty)}";
+        ExprRes { pos: 0, stmts: st, expr: sym, ty: bty, counter: 0, err: "" }
+    }
+}
+
+fn Ir.EmitSmtAdt.decl_struct_fields(fuel: U64, +sym: String, +parts: Array<String>, idx: U64, +syms: SymTables, +stmts_acc: String, +args_acc: String) -> ExprRes {
+    if fuel == 0 || idx >= parts.len() {
+        ExprRes { pos: 0, stmts: stmts_acc, expr: args_acc, ty: "", counter: 0, err: "" }
+    } else {
+        let +item = parts.get_str(idx);
+        if item == "" {
+            Ir.EmitSmtAdt.decl_struct_fields(fuel.sat_sub(1), sym, parts, idx.wrap_add(1), syms, stmts_acc, args_acc)
+        } else {
+            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+            let +fname = item.slice(0, col);
+            let +fty = item.slice(col.wrap_add(1), item.len());
+            let +dr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__${fname}", fty, syms);
+            let +sep = if args_acc == "" { "" } else { " " };
+            Ir.EmitSmtAdt.decl_struct_fields(fuel.sat_sub(1), sym, parts, idx.wrap_add(1), syms, stmts_acc.concat(dr.stmts), f"${args_acc}${sep}${dr.expr}")
+        }
+    }
+}
+
+fn Ir.EmitSmtAdt.struct_fields_map(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables, +lmap: Map<String, String>, +fmap: Map<String, String>) -> Map<String, String> {
+    if fuel == 0 || lhead == 0 {
+        fmap
+    } else {
+        let +fid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        let +fname = m.arena.s1.get_str(fid);
+        let +vnid = m.arena.a.get_u64(fid);
+        let +vr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, vnid, syms, lmap);
+        if vr.err != "" {
+            fmap.insert("$ERR", vr.err)
+        } else {
+            Ir.EmitSmtAdt.struct_fields_map(fuel.sat_sub(1), m, nxt, syms, lmap, fmap.insert(fname, vr.expr))
+        }
+    }
+}
+
+fn Ir.EmitSmtAdt.struct_fields_order(rem: U64, +parts: Array<String>, idx: U64, +fmap: Map<String, String>, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +item = parts.get_str(idx);
+        if item == "" {
+            Ir.EmitSmtAdt.struct_fields_order(rem.sat_sub(1), parts, idx.wrap_add(1), fmap, acc)
+        } else {
+            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+            let +fname = item.slice(0, col);
+            if fmap.contains(fname) == false {
+                "$ERR"
+            } else {
+                let +fe = fmap.get_str(fname);
+                let +sep = if acc == "" { "" } else { " " };
+                Ir.EmitSmtAdt.struct_fields_order(rem.sat_sub(1), parts, idx.wrap_add(1), fmap, f"${acc}${sep}${fe}")
+            }
+        }
+    }
+}
+
+fn Ir.EmitSmtAdt.arm_adt(fuel: U64, +m: IrMod, +pk: String, +p2: String, gid: U64, nxt: U64, +scr_e: String, +br: ExprRes, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else if pk == "opt_some" {
+        let +val_e = f"(opt__val ${scr_e})";
+        let +body_e = if p2 == "" || p2 == "_" { br.expr } else { f"(let ((v__${p2} ${val_e})) ${br.expr})" };
+        if nxt == 0 && gid == 0 {
+            ExprRes { pos: 0, stmts: "", expr: body_e, ty: br.ty, counter: 0, err: "" }
+        } else {
+            let +rest = Ir.EmitSmt.arms(fuel.sat_sub(1), m, nxt, scr_e, syms, lmap);
+            if rest.err != "" {
+                rest
+            } else if gid > 0 {
+                let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
+                if gr.err != "" { gr } else {
+                    let +g_e = if p2 == "" || p2 == "_" { gr.expr } else { f"(let ((v__${p2} ${val_e})) ${gr.expr})" };
+                    ExprRes { pos: 0, stmts: "", expr: f"(ite (and (opt__is_some ${scr_e}) ${g_e}) ${body_e} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+                }
+            } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(ite (opt__is_some ${scr_e}) ${body_e} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+            }
+        }
+    } else if pk == "opt_none" {
+        if nxt == 0 && gid == 0 {
+            br
+        } else {
+            let +rest = Ir.EmitSmt.arms(fuel.sat_sub(1), m, nxt, scr_e, syms, lmap);
+            if rest.err != "" { rest } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(ite (not (opt__is_some ${scr_e})) ${br.expr} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+            }
+        }
+    } else {
+        let +val_e = if pk == "res_ok" { f"(res__ok_val ${scr_e})" } else { f"(res__err_val ${scr_e})" };
+        let +body_e = if p2 == "" || p2 == "_" { br.expr } else { f"(let ((v__${p2} ${val_e})) ${br.expr})" };
+        if nxt == 0 && gid == 0 {
+            ExprRes { pos: 0, stmts: "", expr: body_e, ty: br.ty, counter: 0, err: "" }
+        } else {
+            let +rest = Ir.EmitSmt.arms(fuel.sat_sub(1), m, nxt, scr_e, syms, lmap);
+            if rest.err != "" { rest } else {
+                let +cond = if pk == "res_ok" { f"(res__is_ok ${scr_e})" } else { f"(not (res__is_ok ${scr_e}))" };
+                ExprRes { pos: 0, stmts: "", expr: f"(ite ${cond} ${body_e} ${rest.expr})", ty: br.ty, counter: 0, err: "" }
+            }
+        }
+    }
+}
+

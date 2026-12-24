@@ -35,25 +35,46 @@ fn Core.Fmt.fast_norm_expr(fuel: U64, +e: String) -> String {
     } else {
         let +tr = e.trim();
         let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 2 && ps.get_str(0) == "not" {
-            let +sub = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-            let +sp = Core.Util.sexp_args(sub);
-            if sub == "true" { "false" }
-            else if sub == "false" { "true" }
-            else if sp.len() == 2 && sp.get_str(0) == "not" { sp.get_str(1).trim() }
-            else { f"(not ${sub})" }
+        if ps.len() == 2 {
+            let +op = ps.get_str(0);
+            if op == "not" {
+                let +sub = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+                let +sp = Core.Util.sexp_args(sub);
+                if sub == "true" { "false" }
+                else if sub == "false" { "true" }
+                else if sp.len() == 2 && sp.get_str(0) == "not" { sp.get_str(1).trim() }
+                else { f"(not ${sub})" }
+            } else if op == "opt__is_some" || op == "opt__val" || op == "res__is_ok" || op == "res__ok_val" || op == "res__err_val" || op.starts_with("fld__") {
+                let +sub = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+                let +r = Core.Sexp.reduce_adt(op, sub);
+                if r != f"(${op} ${sub})" { Core.Fmt.fast_norm_expr(fuel.sat_sub(1), r) } else { r }
+            } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
+                let +sub = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+                f"(${op} ${sub})"
+            } else {
+                tr
+            }
         } else if ps.len() == 4 && ps.get_str(0) == "ite" {
             let +c = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-            let +t = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
-            let +el = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
-            if c == "true" { t } else if c == "false" { el } else if t == el { t } else { f"(ite ${c} ${t} ${el})" }
+            let +t = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(2), c, true));
+            let +el = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(3), c, false));
+            if c == "true" { t }
+            else if c == "false" { el }
+            else if t == el { t }
+            else if t == "true" && el == "false" { c }
+            else if t == "false" && el == "true" { f"(not ${c})" }
+            else { f"(ite ${c} ${t} ${el})" }
         } else if ps.len() == 3 {
             let +op = ps.get_str(0);
             let +a = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
             if op == "+" {
+                let +ap = Core.Util.sexp_args(a);
+                let +bp = Core.Util.sexp_args(b);
                 if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str() }
                 else if a == "0" { b } else if b == "0" { a }
+                else if ap.len() == 3 && ap.get_str(0) == "-" && ap.get_str(2).trim() == b { ap.get_str(1).trim() }
+                else if bp.len() == 3 && bp.get_str(0) == "-" && bp.get_str(2).trim() == a { bp.get_str(1).trim() }
                 else if Core.Str.str_lt(a, b) { f"(+ ${a} ${b})" } else { f"(+ ${b} ${a})" }
             } else if op == "*" {
                 if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str() }
@@ -256,7 +277,7 @@ fn Core.Fmt.fast_norm_bool(+op: String, +a: String, +b: String) -> String {
         else if Lex.is_uint_str(a) && Lex.is_uint_str(b) { "false" }
         else if Smt.Native.is_ctor_atom(a) && Smt.Native.is_ctor_atom(b) { "false" }
         else if a.starts_with("\"") && b.starts_with("\"") { "false" }
-        else { f"(= ${a} ${b})" }
+        else { Core.Sexp.eq_adt(a, b) }
     } else if op == "<" || op == ">" {
         if a == b { "false" }
         else if Lex.is_uint_str(a) && Lex.is_uint_str(b) {

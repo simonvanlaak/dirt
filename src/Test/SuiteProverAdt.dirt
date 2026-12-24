@@ -1,0 +1,39 @@
+fn Test.SuiteProverAdt.suite_prover_result_check_port_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +ok_src = "error PortErr { code: U64 }\nfn check_port(p: U64) -> Result<U64, PortErr> {\n    if p >= 1 && p <= 65535 { Result::Ok(p) } else { Result::Err(PortErr { code: 1 }) }\n}\nlaw check_port_spec(p: U64) -> {\n    match check_port(p) {\n        Result::Ok(v) => v == p && p >= 1 && p <= 65535,\n        Result::Err(_) => p == 0 || p > 65535,\n    }\n}\nfn main() -> U64 { 0 }\n";
+    let +f1 = Core.Runner.run_negative_case(dirt, "prover_result_check_port_ok", "/tmp/dt_ax3_port_ok.dirt", ok_src, "0\n", "law_pass: check_port_spec,native,proved(native)");
+    let +bad_src = "error PortErr { code: U64 }\nfn check_port_bad(p: U64) -> Result<U64, PortErr> {\n    if p <= 65535 { Result::Ok(p) } else { Result::Err(PortErr { code: 1 }) }\n}\nlaw check_port_bad_spec(p: U64) -> {\n    match check_port_bad(p) {\n        Result::Ok(v) => v == p && p >= 1 && p <= 65535,\n        Result::Err(_) => p == 0 || p > 65535,\n    }\n}\nfn main() -> U64 { 0 }\n";
+    let +f2 = Core.Runner.run_negative_case(dirt, "prover_result_check_port_falsified", "/tmp/dt_ax3_port_bad.dirt", bad_src, "6\n", "LawFalsified (check_port_bad_spec) | counterexample: sat:");
+    f1.wrap_add(f2)
+}
+
+fn Test.SuiteProverAdt.suite_prover_option_checked_sub_and_div_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +ok_src = "fn safe_sub(a: U64, b: U64) -> Option<U64> { a.checked_sub(b) }\nlaw safe_sub_spec(a: U64, b: U64) -> {\n    match safe_sub(a, b) {\n        Option::Some(v) => a >= b && v.wrap_add(b) == a,\n        Option::None => a < b,\n    }\n}\nfn safe_div(a: U64, b: U64) -> Option<U64> {\n    if b == 0 { Option::None } else { Option::Some(a.wrap_div(b)) }\n}\nlaw safe_div_spec(a: U64, b: U64) -> {\n    match safe_div(a, b) {\n        Option::Some(_) => b > 0,\n        Option::None => b == 0,\n    }\n}\nfn main() -> U64 { 0 }\n";
+    let +f1 = Core.Runner.run_negative_case(dirt, "prover_option_ok", "/tmp/dt_ax3_opt_ok.dirt", ok_src, "0\n", "law_pass: safe_sub_spec,native,proved(native)");
+    let +bad_src = "fn safe_div(a: U64, b: U64) -> Option<U64> {\n    if b == 0 { Option::None } else { Option::Some(a.wrap_div(b)) }\n}\nlaw bad_div_always_some(a: U64, b: U64) -> {\n    match safe_div(a, b) {\n        Option::Some(_) => true,\n        Option::None => false,\n    }\n}\nfn main() -> U64 { 0 }\n";
+    let +f2 = Core.Runner.run_negative_case(dirt, "prover_option_falsified", "/tmp/dt_ax3_opt_bad.dirt", bad_src, "6\n", "LawFalsified (bad_div_always_some) | counterexample: sat:");
+    f1.wrap_add(f2)
+}
+
+fn Test.SuiteProverAdt.suite_prover_struct_pair_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +ok_src = "struct Pair { a: U64, b: U64 }\nfn swap_pair(p: Pair) -> Pair { Pair { a: p.b, b: p.a } }\nlaw swap_pair_involutive(p: Pair) -> {\n    let +q = swap_pair(swap_pair(p));\n    q.a == p.a && q.b == p.b\n}\nlaw pair_ctor_eq(p: Pair) -> {\n    Pair { a: p.a, b: p.b } == p\n}\nfn main() -> U64 { 0 }\n";
+    let +f1 = Core.Runner.run_negative_case(dirt, "prover_struct_pair_ok", "/tmp/dt_ax3_pair_ok.dirt", ok_src, "0\n", "law_pass: swap_pair_involutive,native,proved(native)");
+    let +bad_src = "struct Pair { a: U64, b: U64 }\nfn swap_pair(p: Pair) -> Pair { Pair { a: p.b, b: p.a } }\nlaw bad_swap_preserves_a(p: Pair) -> {\n    swap_pair(p).a == p.a\n}\nfn main() -> U64 { 0 }\n";
+    let +f2 = Core.Runner.run_negative_case(dirt, "prover_struct_pair_falsified", "/tmp/dt_ax3_pair_bad.dirt", bad_src, "6\n", "LawFalsified (bad_swap_preserves_a) | counterexample: sat:");
+    f1.wrap_add(f2)
+}
+
+host_test Test.SuiteProverAdt.suite_prover_result_check_port() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_prover_result_check_port_body() } } } }
+}
+
+host_test Test.SuiteProverAdt.suite_prover_option_checked_sub_and_div() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_prover_option_checked_sub_and_div_body() } } } }
+}
+
+host_test Test.SuiteProverAdt.suite_prover_struct_pair() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteProverAdt.suite_prover_struct_pair_body() } } } }
+}
+

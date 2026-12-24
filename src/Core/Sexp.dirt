@@ -1,0 +1,96 @@
+fn Core.Sexp.reduce_adt(+op: String, +sub: String) -> String {
+    let +tr = sub.trim();
+    let +sp = Core.Util.sexp_args(tr);
+    if sp.len() == 4 && sp.get_str(0) == "ite" {
+        f"(ite ${sp.get_str(1)} (${op} ${sp.get_str(2)}) (${op} ${sp.get_str(3)}))"
+    } else if op == "opt__is_some" {
+        if tr == "opt__none" { "false" }
+        else if sp.len() == 2 && sp.get_str(0) == "opt__some" { "true" }
+        else { f"(opt__is_some ${tr})" }
+    } else if op == "opt__val" {
+        if sp.len() == 2 && sp.get_str(0) == "opt__some" { sp.get_str(1).trim() }
+        else { f"(opt__val ${tr})" }
+    } else if op == "res__is_ok" {
+        if sp.len() == 2 && sp.get_str(0) == "res__ok" { "true" }
+        else if sp.len() == 2 && sp.get_str(0) == "res__err" { "false" }
+        else { f"(res__is_ok ${tr})" }
+    } else if op == "res__ok_val" {
+        if sp.len() == 2 && sp.get_str(0) == "res__ok" { sp.get_str(1).trim() }
+        else { f"(res__ok_val ${tr})" }
+    } else if op == "res__err_val" {
+        if sp.len() == 2 && sp.get_str(0) == "res__err" { sp.get_str(1).trim() }
+        else { f"(res__err_val ${tr})" }
+    } else if op.starts_with("fld__") {
+        let +k = Core.Str.str_to_u64(op.slice(5, op.len()));
+        if sp.len() > k.wrap_add(1) && sp.get_str(0).starts_with("mk__") {
+            sp.get_str(k.wrap_add(1)).trim()
+        } else {
+            f"(${op} ${tr})"
+        }
+    } else {
+        f"(${op} ${tr})"
+    }
+}
+
+fn Core.Sexp.eq_fields(rem: U64, +ap: Array<String>, +bp: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= ap.len() {
+        acc
+    } else {
+        let +eqi = f"(= ${ap.get_str(idx).trim()} ${bp.get_str(idx).trim()})";
+        let +next = if acc == "true" { eqi } else { f"(and ${acc} ${eqi})" };
+        Core.Sexp.eq_fields(rem.sat_sub(1), ap, bp, idx.wrap_add(1), next)
+    }
+}
+
+fn Core.Sexp.eq_adt(+a: String, +b: String) -> String {
+    let +ap = Core.Util.sexp_args(a.trim());
+    let +bp = Core.Util.sexp_args(b.trim());
+    let +ah = if ap.len() >= 1 { ap.get_str(0) } else { "" };
+    let +bh = if bp.len() >= 1 { bp.get_str(0) } else { "" };
+    if (ah == "opt__some" && b == "opt__none") || (a == "opt__none" && bh == "opt__some") {
+        "false"
+    } else if ah == "opt__some" && bh == "opt__some" && ap.len() == 2 && bp.len() == 2 {
+        f"(= ${ap.get_str(1).trim()} ${bp.get_str(1).trim()})"
+    } else if (ah == "res__ok" && bh == "res__err") || (ah == "res__err" && bh == "res__ok") {
+        "false"
+    } else if ((ah == "res__ok" && bh == "res__ok") || (ah == "res__err" && bh == "res__err")) && ap.len() == 2 && bp.len() == 2 {
+        f"(= ${ap.get_str(1).trim()} ${bp.get_str(1).trim()})"
+    } else if ah.starts_with("mk__") && bh.starts_with("mk__") {
+        if ah != bh || ap.len() != bp.len() {
+            "false"
+        } else {
+            Core.Sexp.eq_fields(ap.len().wrap_add(1), ap, bp, 1, "true")
+        }
+    } else {
+        f"(= ${a} ${b})"
+    }
+}
+
+fn Core.Sexp.subst_ite_cond(fuel: U64, +e: String, +cond: String, take_then: Bool) -> String {
+    if fuel == 0 {
+        e.trim()
+    } else {
+        let +tr = e.trim();
+        let +ps = Core.Util.sexp_args(tr);
+        if ps.len() == 4 && ps.get_str(0) == "ite" {
+            if ps.get_str(1).trim() == cond {
+                let +br = if take_then { ps.get_str(2) } else { ps.get_str(3) };
+                Core.Sexp.subst_ite_cond(fuel.sat_sub(1), br, cond, take_then)
+            } else {
+                let +t = Core.Sexp.subst_ite_cond(fuel.sat_sub(1), ps.get_str(2), cond, take_then);
+                let +el = Core.Sexp.subst_ite_cond(fuel.sat_sub(1), ps.get_str(3), cond, take_then);
+                f"(ite ${ps.get_str(1).trim()} ${t} ${el})"
+            }
+        } else if ps.len() == 3 {
+            let +a = Core.Sexp.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
+            let +b = Core.Sexp.subst_ite_cond(fuel.sat_sub(1), ps.get_str(2), cond, take_then);
+            f"(${ps.get_str(0)} ${a} ${b})"
+        } else if ps.len() == 2 {
+            let +a = Core.Sexp.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
+            f"(${ps.get_str(0)} ${a})"
+        } else {
+            tr
+        }
+    }
+}
+

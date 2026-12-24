@@ -36,7 +36,7 @@ fn Smt.Native.split_bools(rem: U64, +bvars: Array<String>, idx: U64, +goal: Stri
 }
 
 fn Smt.Native.is_ctor_atom(+s: String) -> Bool {
-    s.contains("__") && s.starts_with("v__") == false && s.starts_with("fn__") == false && s.contains(" ") == false && s.contains("(") == false
+    s.contains("__") && s.starts_with("v__") == false && s.starts_with("sf__") == false && s.starts_with("fn__") == false && s.contains(" ") == false && s.contains("(") == false
 }
 
 fn Smt.Native.expr_ub(fuel: U64, +e: String, +bounds: Map<String, String>) -> String {
@@ -179,7 +179,7 @@ fn Smt.Native.lin_collect_keys(fuel: U64, +e: String, +acc: Array<String>) -> Ar
 fn Smt.Native.lin_eq(+a: String, +b: String, +bounds: Map<String, String>) -> Bool {
     let +sa = Smt.Native.strip_safe_mod(12, a, bounds);
     let +sb = Smt.Native.strip_safe_mod(12, b, bounds);
-    if sa == sb {
+    if sa == sb || Smt.Native.var_eq_const(sa, sb, bounds) || Smt.Native.var_eq_const(sb, sa, bounds) {
         true
     } else {
         let +pa = Core.Util.sexp_args(sa);
@@ -243,6 +243,8 @@ fn Smt.Native.find_ite_cond(fuel: U64, +e: String) -> String {
         } else if ps.len() == 3 {
             let +c1 = Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1));
             if c1 != "" { c1 } else { Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(2)) }
+        } else if ps.len() == 2 {
+            Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1))
         } else {
             ""
         }
@@ -268,6 +270,9 @@ fn Smt.Native.subst_ite_cond(fuel: U64, +e: String, +cond: String, take_then: Bo
             let +a = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
             let +b = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(2), cond, take_then);
             f"(${ps.get_str(0)} ${a} ${b})"
+        } else if ps.len() == 2 {
+            let +a = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
+            f"(${ps.get_str(0)} ${a})"
         } else {
             tr
         }
@@ -317,24 +322,7 @@ fn Smt.Native.subst_pass2(rem: U64, +body: String, +args: Array<String>, idx: U6
 }
 
 fn Smt.Native.neg_cond(+c: String) -> String {
-    let +tr = c.trim();
-    let +ps = Core.Util.sexp_args(tr);
-    if ps.len() == 2 && ps.get_str(0) == "not" {
-        ps.get_str(1).trim()
-    } else if ps.len() == 3 {
-        let +op = ps.get_str(0);
-        let +a = ps.get_str(1).trim();
-        let +b = ps.get_str(2).trim();
-        if op == ">" { f"(<= ${a} ${b})" }
-        else if op == ">=" { f"(< ${a} ${b})" }
-        else if op == "<" { f"(>= ${a} ${b})" }
-        else if op == "<=" { f"(> ${a} ${b})" }
-        else if op == "=" && b == "false" { a }
-        else if op == "=" && a == "false" { b }
-        else { f"(not ${tr})" }
-    } else {
-        f"(not ${tr})"
-    }
+    Smt.Native.neg_cond_rec(16, c)
 }
 
 fn Smt.Native.hyp_implies(+hyp: String, +concl: String) -> Bool {
@@ -373,6 +361,43 @@ fn Smt.Native.wrap_ref_asserts(rem: U64, +lines: Array<String>, idx: U64, +fdefs
             goal
         };
         Smt.Native.wrap_ref_asserts(rem.sat_sub(1), lines, idx.wrap_add(1), fdefs, ng)
+    }
+}
+
+fn Smt.Native.neg_cond_rec(fuel: U64, +c: String) -> String {
+    if fuel == 0 {
+        f"(not ${c.trim()})"
+    } else {
+        let +tr = c.trim();
+        let +ps = Core.Util.sexp_args(tr);
+        if ps.len() == 2 && ps.get_str(0) == "not" {
+            ps.get_str(1).trim()
+        } else if ps.len() == 3 {
+            let +op = ps.get_str(0);
+            let +a = ps.get_str(1).trim();
+            let +b = ps.get_str(2).trim();
+            if op == ">" { f"(<= ${a} ${b})" }
+            else if op == ">=" { f"(< ${a} ${b})" }
+            else if op == "<" { f"(>= ${a} ${b})" }
+            else if op == "<=" { f"(> ${a} ${b})" }
+            else if op == "=" && b == "false" { a }
+            else if op == "=" && a == "false" { b }
+            else if op == "and" { f"(or ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
+            else if op == "or" { f"(and ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
+            else { f"(not ${tr})" }
+        } else {
+            f"(not ${tr})"
+        }
+    }
+}
+
+fn Smt.Native.var_eq_const(+v: String, +c: String, +bounds: Map<String, String>) -> Bool {
+    if Lex.is_uint_str(c) && v.contains(" ") == false && bounds.contains(f"ub:${v}") {
+        let +ub = bounds.get_str(f"ub:${v}");
+        let +lb = if bounds.contains(f"lb:${v}") { bounds.get_str(f"lb:${v}") } else if bounds.contains(v) { "0" } else { "" };
+        lb != "" && lb == ub && ub == c
+    } else {
+        false
     }
 }
 

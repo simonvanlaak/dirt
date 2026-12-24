@@ -69,7 +69,10 @@ fn Smt.Eval.eval_expr(fuel: U64, +e: String, +env: Map<String, String>) -> Strin
             env.get_str(tr)
         } else {
             let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 2 && ps.get_str(0) == "not" {
+            if ps.len() >= 2 && ps.get_str(0).starts_with("mk__") {
+                let +args = Smt.Eval.eval_ctor_args(fuel.sat_sub(1), ps, 1, env, "");
+                if args == "" { "" } else { f"(${ps.get_str(0)}${args})" }
+            } else if ps.len() == 2 && ps.get_str(0) == "not" {
                 let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
                 if v == "true" { "false" } else if v == "false" { "true" } else { "" }
             } else if ps.len() == 2 && ps.get_str(0) == "-" {
@@ -77,6 +80,9 @@ fn Smt.Eval.eval_expr(fuel: U64, +e: String, +env: Map<String, String>) -> Strin
                 if v == "9223372036854775808" { "-9223372036854775808" }
                 else if Smt.Eval.is_safe_i64(v) { 0.to_i64().wrap_sub(Smt.Native.str_to_i64(v)).to_str() }
                 else { "" }
+            } else if ps.len() == 2 {
+                let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
+                Smt.Eval.eval_adt_unary(ps.get_str(0), v)
             } else if ps.len() == 4 && ps.get_str(0) == "ite" {
                 let +c = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(1), env);
                 if c == "true" { Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(2), env) }
@@ -132,8 +138,9 @@ fn Smt.Eval.extract_int_vars(rem: U64, +lines: Array<String>, idx: U64, +acc: Ar
 fn Smt.Eval.sample_int(k: U64, +v: String, +bounds: Map<String, String>) -> String {
     let +is_u = bounds.contains(v);
     let +ub = if bounds.contains(f"ub:${v}") { bounds.get_str(f"ub:${v}") } else { "100" };
-    let +ub_safe = if Core.Str.str_to_u64(ub) > 1000000 { "1000" } else { ub };
-    let +c = k.wrap_rem(8);
+    let +ub_num = Core.Str.str_to_u64(ub);
+    let +ub_safe = if ub_num > 1000000 { "1000" } else { ub };
+    let +c = k.wrap_rem(10);
     if c == 0 { "0" }
     else if c == 1 { "1" }
     else if c == 2 { if is_u { "2" } else { "-1" } }
@@ -141,7 +148,9 @@ fn Smt.Eval.sample_int(k: U64, +v: String, +bounds: Map<String, String>) -> Stri
     else if c == 4 { if is_u { "7" } else { "-2" } }
     else if c == 5 { if Core.Str.str_to_u64(ub_safe) > 0 { Core.Str.str_to_u64(ub_safe).sat_sub(1).to_str() } else { "0" } }
     else if c == 6 { "13" }
-    else { if is_u { "42" } else { "-42" } }
+    else if c == 7 { if is_u { "42" } else { "-42" } }
+    else if c == 8 { if is_u && ub_num >= 65535 { "65535" } else { "100" } }
+    else { if is_u && ub_num >= 65536 { "65536" } else { "255" } }
 }
 
 fn Smt.Eval.build_env(rem: U64, idx: U64, +ivars: Array<String>, +bvars: Array<String>, seed: U64, +bounds: Map<String, String>, +env: Map<String, String>) -> Map<String, String> {
@@ -250,5 +259,47 @@ fn Smt.Eval.check_asserts(rem: U64, +asserts: Array<String>, idx: U64, +env: Map
 fn Smt.Eval.is_safe_i64(+s: String) -> Bool {
     if s.starts_with("-") { s.len() > 1 && s.len() <= 16 && Lex.is_uint_str(s.slice(1, s.len())) }
     else { s.len() > 0 && s.len() <= 15 && Lex.is_uint_str(s) }
+}
+
+fn Smt.Eval.eval_adt_unary(+op: String, +v: String) -> String {
+    if v == "" {
+        ""
+    } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
+        f"(${op} ${v})"
+    } else if op == "opt__is_some" {
+        if v == "opt__none" { "false" } else if v.starts_with("(opt__some ") { "true" } else { "" }
+    } else if op == "opt__val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "opt__some" { vp.get_str(1).trim() } else { "" }
+    } else if op == "res__is_ok" {
+        if v.starts_with("(res__ok ") { "true" } else if v.starts_with("(res__err ") { "false" } else { "" }
+    } else if op == "res__ok_val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "res__ok" { vp.get_str(1).trim() } else { "" }
+    } else if op == "res__err_val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "res__err" { vp.get_str(1).trim() } else { "" }
+    } else if op.starts_with("fld__") {
+        let +vp = Core.Util.sexp_args(v);
+        let +k = Core.Str.str_to_u64(op.slice(5, op.len()));
+        if vp.len() > k.wrap_add(1) && vp.get_str(0).starts_with("mk__") { vp.get_str(k.wrap_add(1)).trim() } else { "" }
+    } else {
+        ""
+    }
+}
+
+fn Smt.Eval.eval_ctor_args(fuel: U64, +ps: Array<String>, idx: U64, +env: Map<String, String>, +acc: String) -> String {
+    if fuel == 0 {
+        ""
+    } else if idx >= ps.len() {
+        acc
+    } else {
+        let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(idx), env);
+        if v == "" {
+            ""
+        } else {
+            Smt.Eval.eval_ctor_args(fuel.sat_sub(1), ps, idx.wrap_add(1), env, f"${acc} ${v}")
+        }
+    }
 }
 
