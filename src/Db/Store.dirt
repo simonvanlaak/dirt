@@ -49,6 +49,20 @@ fn Db.Store.reindex_rows_loop(rem: U64, +db: String, +branch: String, +rows: Arr
     }
 }
 
+fn Db.Store.reindex_mentions_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +rows = Core.Sql.exec(db, "SELECT d.name FROM defs d WHERE d.branch = ?1 AND d.name != ?2 AND instr(d.src, ?2) > 0 AND NOT EXISTS (SELECT 1 FROM def_deps x WHERE x.branch = ?1 AND x.def_name = d.name AND x.dep_name = ?2)", branch, nm, "");
+        let +n = if rows == "" || rows == "OK" || rows.starts_with("ERROR") { 0 } else {
+            let +rs = rows.split("\n");
+            Db.Store.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0)
+        };
+        Db.Store.reindex_mentions_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), nset, acc.wrap_add(n))
+    }
+}
+
 fn Db.Store.branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
     b == "main" || Core.Sql.exec(db, "SELECT 1 FROM branches WHERE name = ?1", b, "", "") == "1"
 }
@@ -122,7 +136,7 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
             let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, eff_msg);
             let +nset = Db.Store.db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map());
-            let _rx = Core.Ast.reindex_mentions_loop(2, db, branch, Core.Str.empty_strs().push(name), 0, nset, 0);
+            let _rx = Db.Store.reindex_mentions_loop(2, db, branch, Core.Str.empty_strs().push(name), 0, nset, 0);
             let _rm = if eff_msg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, eff_msg) } else { "OK" };
             let +det = if eff_msg == "" { name } else { f"${name} | ${eff_msg}" };
             let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
@@ -401,7 +415,7 @@ fn Db.Store.batch_tee(+db: String, +branch: String, +src: String, +msg: String) 
         let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         if sr.err != "" { f"error: ${sr.err}" } else {
             let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
-            let _rx = Core.Ast.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
+            let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
             let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
             f"stored: ${sr.names.len()} defs"
         }
@@ -535,7 +549,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _rt = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
                 let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
                 let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
-                let _rx = Core.Ast.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
+                let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
                 let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
                 let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
                 let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };

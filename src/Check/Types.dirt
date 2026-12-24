@@ -200,43 +200,6 @@ fn Check.Types.count_uses_cf(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end
     }
 }
 
-fn Check.Types.check_merge_mutants_loop(
-    rem: U64,
-    +db: String,
-    +st: String,
-    +src: String,
-    +ts: TokStream,
-    +fn_rows: String,
-    idx: U64,
-) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if rem == 0 || idx >= fn_rows.len() {
-        0
-    } else {
-        let +nl = Core.Str.find_sub_loop(fn_rows.len().sat_sub(idx).wrap_add(1), fn_rows, "\n", idx);
-        let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
-        let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
-        if fname == "" || fname == "OK" {
-            Check.Types.check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
-        } else {
-            let +muts = Smt.find_fn_mutations(ts.kinds.len().wrap_add(1), src, ts, 0, fname);
-            let +total = muts.len();
-            if total == 0 {
-                Check.Types.check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
-            } else {
-                let +rel = Core.Sql.exec(db, "WITH RECURSIVE rev(name) AS (SELECT ?1 UNION SELECT d.def_name FROM def_deps d JOIN rev r ON d.dep_name = r.name WHERE d.branch = ?2) SELECT COALESCE(',' || GROUP_CONCAT(d.name, ',') || ',', '') FROM defs d JOIN rev r ON d.name = r.name WHERE d.branch = ?2 AND d.kind = 'law'", fname, st, "");
-                let +rel_ok = if rel.starts_with(",") { rel } else { "" };
-                let +killed = Smt.run_mutations_any_loop(total.wrap_add(1), 0, muts, db, "RO:".concat(Db.Ops.probe_z3_version()), rel_ok);
-                if killed == 0 {
-                    let _e = Io.println(f"error: WeakLaw (${fname}): killed=0/${total.to_str()} | hint: all operator/branch mutations of ${fname} still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
-                    6
-                } else {
-                    Check.Types.check_merge_mutants_loop(rem.sat_sub(1), db, st, src, ts, fn_rows, ni)
-                }
-            }
-        }
-    }
-}
-
 fn Check.Types.check_out(+label: String, +res: String, +expect_prefix: String, +expect_sub: String) -> U64 needs { Io } {
     if res.starts_with(expect_prefix) && res.contains(expect_sub) {
         let _ok = Io.println("PASS: ".concat(label));

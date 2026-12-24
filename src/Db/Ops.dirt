@@ -104,10 +104,6 @@ fn Db.Ops.db_propose(+db: String, +src_branch: String, +target: String, is_refac
     }
 }
 
-fn Db.Ops.probe_z3_version() -> String needs { Process } {
-    "dirt-native-1"
-}
-
 fn Db.Ops.probe_clang_version() -> String needs { Process } {
     "dirt-native-x86_64"
 }
@@ -124,12 +120,8 @@ fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +li
 fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
     let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
     let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
-    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
+    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
     Db.Ops.host_fp_of(triple, clang_v, lsq, lpq, ch)
-}
-
-fn Db.Ops.z3_verdict_key(+smt: String, +z3_v: String, +rlimit: String, +compiler_hash: String) -> String {
-    Core.Hash.content_hash(f"dirt-v4|z3=${z3_v}|rlimit=${rlimit}|compiler=${compiler_hash}\n${smt}")
 }
 
 fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
@@ -137,7 +129,7 @@ fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
 }
 
 fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
-    let +z3v = Db.Ops.probe_z3_version();
+    let +z3v = Core.Hash.probe_z3_version();
     let +clv = Db.Ops.probe_clang_version();
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
@@ -148,7 +140,7 @@ fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
 
 fn Db.Ops.db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
     let +row = Core.Sql.exec(db, "SELECT z3_version || char(9) || host_fp FROM toolchain WHERE id = 1", "", "", "");
-    let +z3v = Db.Ops.probe_z3_version();
+    let +z3v = Core.Hash.probe_z3_version();
     let +clv = Db.Ops.probe_clang_version();
     let +tri = Db.Ops.probe_target_triple();
     let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
@@ -520,15 +512,15 @@ fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> St
     let _nt = Db.Pkg.native_libs_ensure_table(db);
     let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
     let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
-    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
+    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
     let +raw = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '') FROM (SELECT soname, lib_hash FROM native_libs ORDER BY soname)", "", "", "");
     let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
     Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, ch, nd)
 }
 
 fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
-    let +z3v = Db.Ops.probe_z3_version();
-    let +ch = Db.Ops.probe_file_hash("/proc/self/exe");
+    let +z3v = Core.Hash.probe_z3_version();
+    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
     let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
     Core.Hash.content_hash(f"dirt-check-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${src}")
 }
@@ -559,21 +551,8 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
     }
 }
 
-fn Db.Ops.probe_file_hash(+path: String) -> String needs { Process } {
-    if path == "" {
-        "absent"
-    } else {
-        let +r = Core.Proc.run_out("sha256sum", path, "", "", "", "");
-        if r.starts_with("0\n") && r.len() >= 66 {
-            Core.Hash.content_hash(r.slice(2, 66))
-        } else {
-            "absent"
-        }
-    }
-}
-
 fn Db.Ops.probe_lib_hash(+so_path: String) -> String needs { Process } {
     let +rp = Core.Text.first_out_line(Core.Proc.run_out("readlink", "-f", so_path, "", "", ""));
-    Db.Ops.probe_file_hash(rp)
+    Core.Hash.probe_file_hash(rp)
 }
 
