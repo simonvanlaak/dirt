@@ -1,0 +1,34 @@
+struct Event {
+    id: U64,
+    service: String,
+    level: String,
+    latency_us: U64,
+    ok: Bool,
+}
+
+fn main() -> String {
+    let +c0 = MemStats::str_count();
+    let +total = for acc = 0; i in 0..50000 {
+        let +mk = Arena::mark();
+        let +ev = Event {
+            id: i,
+            service: "checkout-api",
+            level: "info",
+            latency_us: i.wrap_mul(13).wrap_add(42),
+            ok: i.wrap_rem(2) == 0,
+        };
+        let +encoded = ev.to_json();
+        let +delta = match Event::from_json(encoded) {
+            Option::Some(parsed) => parsed.id.wrap_add(parsed.latency_us).wrap_add(if parsed.ok { 1 } else { 0 }),
+            Option::None => 0,
+        };
+        let _r = Arena::reset(mk);
+        acc.wrap_add(delta)
+    };
+    let +c1 = MemStats::str_count();
+    if c1 == c0 {
+        total.to_str()
+    } else {
+        f"ARENA_LEAK:${c0.to_str()}:${c1.to_str()}"
+    }
+}
