@@ -131,6 +131,7 @@ fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, st_s:
         let +is_prim = fty == "String" || fty == "Bool" || fty == "I64" || fty == "U64" || fty == "U32" || fty == "U8" || fty == "F64"
             || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>" || fty == "Option<F64>"
             || fty == "Array<String>" || fty == "Array<U64>";
+        let +is_arr_struct = is_prim == false && fty.starts_with("Array<") && fty.len() > 7;
         let +rt = if fty == "String" { "rt__json_get_str" }
             else if fty == "Bool" { "rt__json_get_bool" }
             else if fty == "I64" { "rt__json_get_i64" }
@@ -143,6 +144,7 @@ fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, st_s:
             else if fty == "Array<String>" { "rt__json_get_arr_str" }
             else if fty == "Array<U64>" { "rt__json_get_arr_u64" }
             else if is_prim { "rt__json_get_u64" }
+            else if is_arr_struct { "rt__json_get_raw_arr_objs" }
             else { "rt__json_get_raw_obj" };
         let +c2 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, ks)), 0, ks, rt);
         let (c3, os) = Ir.Bin.alloc_slot(c2);
@@ -153,6 +155,9 @@ fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, st_s:
         let +c5 = if is_prim {
             let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b2, os), 8), st_s), idx.wrap_mul(8));
             Ir.Bin.with_buf(c4, b3)
+        } else if is_arr_struct {
+            let +inner = fty.slice(6, fty.len().sat_sub(1));
+            Ir.Amd64Json.from_json_arr_field(Ir.Bin.with_buf(c4, b2), os, st_s, idx, ks, inner, site, epi)
         } else {
             let +cs1 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b2, os), 8)), "from_json__".concat(fty));
             let (cs2, sub_s) = Ir.Bin.alloc_slot(cs1);
@@ -209,6 +214,9 @@ fn Ir.Amd64Meth.json_val(rem: U64, ctx: DirectCtx, val_s: U64, sb_s: U64, +fty: 
         let (cv, vs) = Ir.Bin.alloc_slot(ce);
         let +cp = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(cv, Ir.Amd64.st_rax(cv.buf, vs)), sb_s, vs, "rt__strbuf_push");
         Ir.Bin.with_buf(cp, Ir.Amd64.st_rax(cp.buf, sb_s))
+    } else if fty.starts_with("Array<") && fty.len() > 7 {
+        let +inner = fty.slice(6, fty.len().sat_sub(1));
+        Ir.Amd64Json.json_arr_val(rem.sat_sub(1), ctx, val_s, sb_s, inner)
     } else if fty == "Bool" || fty == "F64" || fty == "I64" || fty == "U64" || fty == "U32" || fty == "U8" {
         let +rt = if fty == "Bool" { "rt__bool_to_str" }
             else if fty == "F64" { "rt__f64_to_str" }
