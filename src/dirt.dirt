@@ -4394,7 +4394,11 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
             let +r2 = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
             let +r2b = Sqlite.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
             let +r3 = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", clean_src, branch, name);
+            let _ti0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+            let +prev_ih = Sqlite.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
             let _ih = db_record_iface(db, branch, name, clean_src, h);
+            let +cur_ih = Sqlite.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
+            let _pv = db_record_provenance(db, branch, name, h, cur_ih, prev_ih, eff_msg);
             let +nset = db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, empty_u64_map());
             let _rx = reindex_mentions_loop(2, db, branch, empty_strs().push(name), 0, nset, 0);
@@ -6670,8 +6674,10 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             }
         } else if cmd == "log" {
             if argc < 3 {
-                let _p = Io.println("usage: dirt log <db> [branch]");
+                let _p = Io.println("usage: dirt log [db] [branch] [--contracts]");
                 1
+            } else if cli_has_flag(av, "--contracts") {
+                db_log_contracts(av.get_str(2))
             } else if argc >= 4 {
                 print_sql_rows(Sqlite.exec(av.get_str(2), "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT 20", av.get_str(3), "", ""))
             } else {
@@ -10655,6 +10661,9 @@ fn db_history(+db: String, +branch: String, +def_name: String) -> U64 needs { Sq
     } else {
         true
     };
+    let _tp = prov_ensure_table(db);
+    let +provs = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || actor || '/' || model || '\tcc=' || contract_changed || '\t' || intent FROM provenance WHERE def_name = ?1 ORDER BY id DESC LIMIT 20", def_name, "", "");
+    let _pp = if provs != "OK" && provs != "" && provs.starts_with("ERROR") == false { Io.println(provs) } else { true };
     let +snaps = Sqlite.exec(db, "SELECT id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail FROM snapshots WHERE detail LIKE ?1 || '@%' OR detail LIKE '% ' || ?1 || ' %' ORDER BY id DESC LIMIT 20", def_name, "", "");
     if snaps != "OK" && snaps != "" && snaps.starts_with("ERROR") == false {
         let _p2 = Io.println(snaps);
@@ -13003,6 +13012,38 @@ fn db_check_visibility(+db: String, +branch: String) -> U64 needs { Sqlite, Io }
     }
 }
 
+fn prov_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS provenance (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, ast_hash TEXT NOT NULL, iface_hash TEXT NOT NULL, contract_changed INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL DEFAULT 'human', model TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '', intent TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn db_record_provenance(+db: String, +branch: String, +name: String, +ast_h: String, +ih: String, +prev_ih: String, +intent: String) -> String needs { Sqlite } {
+    let _tp = prov_ensure_table(db);
+    let +actor0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'actor'", "", "", "");
+    let +model0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'model'", "", "", "");
+    let +harn0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'harness'", "", "", "");
+    let +actor = if actor0 == "" || actor0 == "OK" || actor0.starts_with("ERROR") { "agent" } else { actor0 };
+    let +model = if model0 == "" || model0 == "OK" || model0.starts_with("ERROR") { "default" } else { model0 };
+    let +harn = if harn0 == "" || harn0 == "OK" || harn0.starts_with("ERROR") { "dirt-cli" } else { harn0 };
+    let +cc = if prev_ih != ih { "1" } else { "0" };
+    let _i1 = Sqlite.exec(db, "INSERT INTO provenance(branch, def_name, ast_hash, iface_hash, contract_changed, actor, model, harness, intent) VALUES (?1, ?2, ?3, '', 0, '', '', '', '')", branch, name, ast_h);
+    let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM provenance", "", "", "");
+    let _u1 = Sqlite.exec(db, "UPDATE provenance SET iface_hash = ?1, contract_changed = CAST(?2 AS INTEGER) WHERE id = CAST(?3 AS INTEGER)", ih, cc, pid);
+    let _u2 = Sqlite.exec(db, "UPDATE provenance SET actor = ?1, model = ?2 WHERE id = CAST(?3 AS INTEGER)", actor, model, pid);
+    Sqlite.exec(db, "UPDATE provenance SET harness = ?1, intent = ?2 WHERE id = CAST(?3 AS INTEGER)", harn, intent, pid)
+}
+
+fn db_log_contracts(+db: String) -> U64 needs { Sqlite, Io } {
+    let _tp = prov_ensure_table(db);
+    let +rows = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent FROM provenance WHERE contract_changed = 1 ORDER BY id DESC LIMIT 50", "", "", "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+        let _p = Io.println("contracts: (no contract shifts recorded)");
+        0
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14012,6 +14053,32 @@ host_test selftest_dag_visibility() {
         assert_eq(r_priv, 7, "private blocks cross-namespace caller")
             .wrap_add(assert_eq(r_allow, 0, "allowlist permits Billing."))
             .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
+    } } } }
+}
+
+host_test selftest_provenance_blame_and_contract_log() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_prov_test.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "", "", "");
+        let _i = db_init(db);
+        let _a1 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('actor', 'agent-1')", "", "", "");
+        let _m1 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('model', 'gemini-4')", "", "", "");
+        let _t1 = db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "initial impl");
+        let +h1 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'calc'", "", "", "");
+        let _a2 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('actor', 'agent-2')", "", "", "");
+        let _m2 = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('model', 'claude-4')", "", "", "");
+        let _t2 = db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "identical ast");
+        let +h2 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'calc'", "", "", "");
+        let _t3 = db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 needs { Io } { x.wrap_add(1) }", "cap shift");
+        let +p_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc'", "", "", "");
+        let +cc_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc' AND contract_changed = 1", "", "", "");
+        let +rc_log = db_log_contracts(db);
+        let +rc_bl = db_history(db, "dev", "calc");
+        assert_eq(h1, h2, "identical ASTs from different models hash identically")
+            .wrap_add(assert_eq(p_cnt, "3", "3 provenance records stored"))
+            .wrap_add(assert_eq(cc_cnt, "2", "2 contract shifts (initial + cap shift)"))
+            .wrap_add(assert_eq(rc_log, 0, "log --contracts ok"))
+            .wrap_add(assert_eq(rc_bl, 0, "blame ok"))
     } } } }
 }
 
