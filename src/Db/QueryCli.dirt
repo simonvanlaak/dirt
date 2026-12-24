@@ -499,6 +499,22 @@ fn Db.QueryCli.rx_search_loop(rem: U64, +pat: String, +text: String, ti: U64) ->
     }
 }
 
+fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, fp_changed: Bool) -> String needs { Sqlite } {
+    if fp_changed {
+        Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
+    } else {
+        let +sh = Db.Policy.is_self_hosting(db);
+        let +db_cli_chg = sh && Core.Sql.exec(db, "SELECT 1 FROM defs x LEFT JOIN defs m ON m.branch = 'main' AND m.name = x.name WHERE x.branch = ?1 AND (x.name LIKE 'Db.%' OR x.name LIKE 'Cli.%') AND x.hash != COALESCE(m.hash, '') LIMIT 1", branch, "", "") == "1";
+        let +smt_chg = sh && Core.Sql.exec(db, "SELECT 1 FROM defs x LEFT JOIN defs m ON m.branch = 'main' AND m.name = x.name WHERE x.branch = ?1 AND (x.name LIKE 'Smt.%' OR x.name LIKE 'Ir.EmitSmt.%') AND x.hash != COALESCE(m.hash, '') LIMIT 1", branch, "", "") == "1";
+        let +comp_chg = sh && Core.Sql.exec(db, "SELECT 1 FROM defs x LEFT JOIN defs m ON m.branch = 'main' AND m.name = x.name WHERE x.branch = ?1 AND (x.name LIKE 'Ir.%' OR x.name LIKE 'Emit.%' OR x.name LIKE 'Parse.%' OR x.name LIKE 'Lex.%' OR x.name LIKE 'Check.%') AND x.hash != COALESCE(m.hash, '') LIMIT 1", branch, "", "") == "1";
+        let +sub_clause = (if db_cli_chg { " OR d.name LIKE 'Test.SuiteVcs.%' OR d.name LIKE 'Test.SuiteLawReq.%'" } else { "" })
+            .concat(if smt_chg { " OR d.name LIKE 'Test.SuiteProverAdt.%' OR d.name LIKE 'Test.SuiteZ3.%'" } else { "" })
+            .concat(if comp_chg { " OR d.name LIKE 'Test.SuiteLang.%' OR d.name LIKE 'Test.SuiteReject.%'" } else { "" });
+        let +q = "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND ((NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.def_name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.def_name))))".concat(sub_clause).concat(")");
+        Core.Sql.exec(db, q, branch, "", "")
+    }
+}
+
 fn Db.QueryCli.warn_ns_budget_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +seen: Map<String, U64>) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() {
         0

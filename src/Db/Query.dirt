@@ -664,11 +664,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
         let +prev_fp = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'last_test_host_fp'", "", "", "");
         let +fp_changed = prev_fp != "" && prev_fp != "OK" && prev_fp.starts_with("ERROR") == false && prev_fp != hfp;
-        let +sel = if fp_changed {
-            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
-        } else {
-            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.def_name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM def_attrs r WHERE r.branch = ?1 AND r.attr = 'runtime' AND r.arg IN ('core', 'core2', 'sys') AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.def_name)))", branch, "", "")
-        };
+        let +sel = Db.QueryCli.select_affected_tests(db, branch, fp_changed);
         if sel == "" || sel == "OK" {
             let _uf = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");

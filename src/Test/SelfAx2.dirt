@@ -323,3 +323,30 @@ host_test Test.SelfAx2.selftest_large_branch_status_and_merge_budget() {
     } } } } } } }
 }
 
+host_test Test.SelfAx2.selftest_subprocess_suite_selection_and_incr_check() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_subproc_incr.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _sh = Core.Sql.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, src, hash, ord) VALUES ('main', 'Emit.Build.compile_dirt_source', 'fn', 'fn Emit.Build.compile_dirt_source() -> U64 { 0 }', 'h1', 1)", "", "", "");
+        let _sh2 = Core.Sql.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, src, hash, ord) VALUES ('main', 'Test.SuiteVcs.fake_cli', 'host_test', 'host_test Test.SuiteVcs.fake_cli() { 0 }', 'ht1', 2)", "", "", "");
+        let _sh3 = Core.Sql.exec(db, "INSERT OR REPLACE INTO defs(branch, name, kind, src, hash, ord) VALUES ('main', 'Db.Ops.helper', 'fn', 'fn Db.Ops.helper(x: U64) -> U64 { x }', 'h2', 3)", "", "", "");
+        let _di0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+        let _di1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('main', 'Emit.Build.compile_dirt_source', 'if1', 'h1')", "", "", "");
+        let _di2 = Core.Sql.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('main', 'Db.Ops.helper', 'if2', 'h2')", "", "", "");
+        let _cv = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+        let _cv2 = Core.Sql.exec(db, "INSERT OR REPLACE INTO test_cov_b(branch, test, def, hash) VALUES ('$shared', 'Test.SuiteVcs.fake_cli', 'Test.SuiteVcs.fake_cli', 'ht1')", "", "", "");
+        let _sn = Db.Inspect.db_save_check_snap(db, "main");
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _ch = Core.Sql.exec(db, "UPDATE defs SET src = 'fn Db.Ops.helper(x: U64) -> U64 { x.wrap_add(1) }', hash = 'h2_new' WHERE branch = 'dev' AND name = 'Db.Ops.helper'", "", "", "");
+        let _di3 = Core.Sql.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('dev', 'Emit.Build.compile_dirt_source', 'if1', 'h1')", "", "", "");
+        let _di4 = Core.Sql.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('dev', 'Db.Ops.helper', 'if2', 'h2_new')", "", "", "");
+        let +sel = Db.QueryCli.select_affected_tests(db, "dev", false);
+        let _add = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.brand_new", "fn Db.Ops.brand_new(x: U64) -> U64 { x }", "add fn");
+        let +sl = Db.Inspect.db_check_incr_slice(db, "dev");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sel.contains("Test.SuiteVcs.fake_cli"), f"Db.* change selects Test.SuiteVcs.* even without static cov edge: ${sel}")
+            .wrap_add(assert(sl.contains("Db.Ops.brand_new"), f"adding a brand-new fn keeps dirt check incremental: ${sl}"))
+    } } } }
+}
+
