@@ -378,57 +378,6 @@ fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: S
     }
 }
 
-fn Emit.Build.c_split_fns_loop(
-    rem: U64,
-    +lines: Array<String>,
-    idx: U64,
-    depth: U64,
-    +cur_bk: String,
-    cur_buf: StrBuf,
-    extra_hdr: StrBuf,
-    +buckets: Array<StrBuf>,
-) -> SplitFnsRes {
-    if rem == 0 || idx >= lines.len() {
-        let +tail = cur_buf.finish();
-        let +fb = if tail != "" && cur_bk != "" {
-            let +bi = Core.Scan.hex_idx(cur_bk);
-            buckets.set(bi, buckets.get(bi).push(tail))
-        } else {
-            buckets
-        };
-        SplitFnsRes { hdr: extra_hdr.finish(), buckets: fb }
-    } else {
-        let +line = lines.get_str(idx);
-        let +nd = Core.Scan.c_update_depth_loop(line.len().wrap_add(1), line, 0, false, false, depth);
-        if depth == 0 && (line.starts_with("static ") || line.starts_with("DIRT_EXPORT ")) {
-            let +prev = cur_buf.finish();
-            let +b1 = if prev != "" && cur_bk != "" {
-                let +bi = Core.Scan.hex_idx(cur_bk);
-                buckets.set(bi, buckets.get(bi).push(prev))
-            } else {
-                buckets
-            };
-            let +nbk = Core.Fmt.c_fn_bucket_key(line);
-            if line.starts_with("static ") {
-                let +rest = line.slice(7, line.len());
-                let +lb = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "{", 0);
-                let +neh = if lb < rest.len() && (rest.contains("layer__") || rest.contains("ref_new__")) {
-                    extra_hdr.push("extern ").push(rest.slice(0, lb).trim()).push(";\n")
-                } else if rest.starts_with("const ") {
-                    extra_hdr.push(Core.Fmt.c_extern_var_decls(rest))
-                } else {
-                    extra_hdr
-                };
-                Emit.Build.c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nbk, StrBuf::new().push(rest).push("\n"), neh, b1)
-            } else {
-                Emit.Build.c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nbk, StrBuf::new().push(line).push("\n"), extra_hdr, b1)
-            }
-        } else {
-            Emit.Build.c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, cur_bk, cur_buf.push(line).push("\n"), extra_hdr, buckets)
-        }
-    }
-}
-
 fn Emit.Build.compile_c_split(+c_code: String, +out_path: String, +opt_flag: String) -> U64 needs { Fs, Process } {
     if c_code.len() < 32768 || c_code.contains("\n#define DIRT_SEC_MAIN 1\n") == false {
         1
