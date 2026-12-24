@@ -191,6 +191,54 @@ fn Core.Fmt.c_fn_bucket_key(+line: String) -> String {
     Core.Hash.content_hash(nm).slice(0, 1)
 }
 
+fn Core.Fmt.fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +hint: String) -> String {
+    let +ln = ts.lines.get_u64(pos);
+    let +cl = ts.cols.get_u64(pos);
+    let +tok = ts.texts.get_str(pos);
+    let +base = f"${code} at ${ln.to_str()}:${cl.to_str()} (token '${tok}'): ${detail}";
+    if hint == "" {
+        base
+    } else {
+        f"${base} | hint: ${hint}"
+    }
+}
+
+fn Core.Fmt.dirt_quote(+s: String) -> String {
+    "\"".concat(s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")).concat("\"")
+}
+
+fn Core.Fmt.dirt_unescape_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() {
+        buf.finish()
+    } else if s.byte_at(i) == 92 && i.wrap_add(1) < s.len() {
+        let +c = s.byte_at(i.wrap_add(1));
+        let +rep = if c == 110 { "\n" } else if c == 116 { "\t" } else if c == 114 { "\r" } else if c == 92 { "\\" } else if c == 34 { "\"" } else if c == 39 { "'" } else { s.slice(i, i.wrap_add(2)) };
+        Core.Fmt.dirt_unescape_loop(rem.sat_sub(1), s, i.wrap_add(2), buf.push(rep))
+    } else {
+        Core.Fmt.dirt_unescape_loop(rem.sat_sub(1), s, i.wrap_add(1), buf.push(s.slice(i, i.wrap_add(1))))
+    }
+}
+
+fn Core.Fmt.dirt_unescape(+s: String) -> String {
+    Core.Fmt.dirt_unescape_loop(s.len().wrap_add(1), s, 0, StrBuf::new())
+}
+
+fn Core.Fmt.ts_tok(+acc: TokStream, k: U64, +t: String, line: U64, col: U64, off: U64) -> TokStream {
+    TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
+}
+
+fn Core.Fmt.ts_append_sub(rem: U64, +acc: TokStream, +sub: TokStream, i: U64, line: U64, col: U64, off: U64) -> TokStream {
+    if rem == 0 || i >= sub.kinds.len() || sub.kinds.get_u64(i) == 0 {
+        acc
+    } else {
+        Core.Fmt.ts_append_sub(rem.sat_sub(1), Core.Fmt.ts_tok(acc, sub.kinds.get_u64(i), sub.texts.get_str(i), line, col, off), sub, i.wrap_add(1), line, col, off)
+    }
+}
+
+fn Core.Fmt.ts_has_kind_loop(rem: U64, +ks: Array<U64>, i: U64, k: U64) -> Bool {
+    if rem == 0 || i >= ks.len() { false } else if ks.get_u64(i) == k { true } else { Core.Fmt.ts_has_kind_loop(rem.sat_sub(1), ks, i.wrap_add(1), k) }
+}
+
 fn Core.Fmt.fast_norm_bool(+op: String, +a: String, +b: String) -> String {
     if op == "and" {
         if a == "false" || b == "false" { "false" }
