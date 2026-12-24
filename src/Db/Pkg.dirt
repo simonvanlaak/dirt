@@ -445,7 +445,7 @@ fn Db.Pkg.semver_bump_auto(+ver: String, +kind: String) -> String {
     let +maj = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
     let +min = if ps.len() >= 2 { Core.Str.str_to_u64(ps.get_str(1)) } else { 1 };
     let +pat = if ps.len() >= 3 { Core.Str.str_to_u64(ps.get_str(2)) } else { 0 };
-    if kind == "major" || kind == "minor" {
+    if kind == "boundary" || kind == "major" || kind == "minor" {
         f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
     } else {
         f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
@@ -487,7 +487,7 @@ fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) 
     if old_src == new_src {
         cur
     } else {
-        let +kind = Db.Pkg.pkg_classify_semver(old_src, new_src);
+        let +kind = Db.Version.classify_boundary_semver(old_src, new_src);
         let +next = Db.Pkg.semver_bump_auto(cur, kind);
         let _w = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", next, "", "");
         let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-bump', ?1)", f"${cur}->${next} (${kind})", "", "");
@@ -498,10 +498,14 @@ fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) 
 }
 
 fn Db.Pkg.semver_extract_kind(+detail: String) -> String {
-    if detail.contains("(major)") || detail == "major" {
+    if detail.contains("(boundary)") || detail == "boundary" {
+        "boundary"
+    } else if detail.contains("(major)") || detail == "major" {
         "major"
     } else if detail.contains("(minor)") || detail == "minor" {
         "minor"
+    } else if detail.contains("(feature)") || detail == "feature" {
+        "feature"
     } else {
         "patch"
     }

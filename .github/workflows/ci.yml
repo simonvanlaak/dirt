@@ -3,9 +3,17 @@ name: ci
 on:
   push:
     branches: [main]
+    paths:
+      - 'VERSION'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Optional reason for manual CI/release run (e.g. hotfix 0.9.1)'
+        required: false
+        default: 'manual trigger'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,7 +23,39 @@ permissions:
   contents: read
 
 jobs:
+  decide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check whether CI should run (0.x.0 boundary, ci.yml edit, PR, or manual)
+        id: check
+        run: |
+          VER="$(tr -d ' \t\r\n' < VERSION)"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running CI (${{ github.event_name }}, VERSION=${VER})."
+          elif echo "${VER}" | grep -Eq '^[0-9]+\.[0-9]+\.0$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running CI (boundary version ${VER})."
+          elif git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qx '.github/workflows/ci.yml'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running CI (ci.yml modified, VERSION=${VER})."
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping full CI for non-boundary version ${VER} (already verified by dirt merge; trigger manually via workflow_dispatch to ship)."
+          fi
+
   gate:
+    needs: [decide]
+    if: needs.decide.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

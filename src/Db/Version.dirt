@@ -1,0 +1,90 @@
+fn Db.Version.is_boundary_decl(+nm: String, +kind: String, +src: String) -> Bool {
+    if kind == "effect" || kind == "struct" || kind == "enum" || kind == "error" || kind == "type" {
+        true
+    } else if kind == "layer" && src.starts_with("extern ") {
+        true
+    } else {
+        let +ns = Db.Vcs.ns_of(nm);
+        ns == "" || ns == "Cli" || ns.starts_with("Cli.")
+    }
+}
+
+fn Db.Version.collect_ns_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +ns = Db.Vcs.ns_of(sr.names.get_str(idx));
+        let +next = if ns != "" { acc.insert(ns, 1) } else { acc };
+        Db.Version.collect_ns_loop(rem.sat_sub(1), sr, idx.wrap_add(1), next)
+    }
+}
+
+fn Db.Version.has_new_ns_or_effect_loop(rem: U64, +new_sr: SplitRes, idx: U64, +old_ns: Map<String, U64>, +old_map: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= new_sr.names.len() {
+        false
+    } else {
+        let +nm = new_sr.names.get_str(idx);
+        let +kd = new_sr.kinds.get_str(idx);
+        let +ns = Db.Vcs.ns_of(nm);
+        let +is_new_ns = ns != "" && old_ns.contains(ns) == false;
+        let +is_new_eff = kd == "effect" && old_map.contains(nm) == false;
+        if is_new_ns || is_new_eff {
+            true
+        } else {
+            Db.Version.has_new_ns_or_effect_loop(rem.sat_sub(1), new_sr, idx.wrap_add(1), old_ns, old_map)
+        }
+    }
+}
+
+fn Db.Version.has_boundary_break_loop(rem: U64, +old_sr: SplitRes, idx: U64, +new_ns: Map<String, U64>, +new_map: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= old_sr.names.len() {
+        false
+    } else {
+        let +nm = old_sr.names.get_str(idx);
+        let +kd = old_sr.kinds.get_str(idx);
+        let +src = old_sr.srcs.get_str(idx);
+        let +ns = Db.Vcs.ns_of(nm);
+        let +ns_gone = ns != "" && new_ns.contains(ns) == false;
+        if ns_gone {
+            true
+        } else if Db.Version.is_boundary_decl(nm, kd, src) {
+            let +old_ih = Db.Store.iface_hash_of(src);
+            if new_map.contains(nm) == false || new_map.get_str(nm) != old_ih {
+                true
+            } else {
+                Db.Version.has_boundary_break_loop(rem.sat_sub(1), old_sr, idx.wrap_add(1), new_ns, new_map)
+            }
+        } else {
+            Db.Version.has_boundary_break_loop(rem.sat_sub(1), old_sr, idx.wrap_add(1), new_ns, new_map)
+        }
+    }
+}
+
+fn Db.Version.has_new_def_loop(rem: U64, +new_sr: SplitRes, idx: U64, +old_map: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= new_sr.names.len() {
+        false
+    } else if old_map.contains(new_sr.names.get_str(idx)) == false {
+        true
+    } else {
+        Db.Version.has_new_def_loop(rem.sat_sub(1), new_sr, idx.wrap_add(1), old_map)
+    }
+}
+
+fn Db.Version.classify_boundary_semver(+old_src: String, +new_src: String) -> String {
+    let +ots = Lex.lex_source_unexpanded(old_src);
+    let +osr = Parse.Syntax.split_decls_loop(ots.kinds.len().wrap_add(2), old_src, ots, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +nts = Lex.lex_source_unexpanded(new_src);
+    let +nsr = Parse.Syntax.split_decls_loop(nts.kinds.len().wrap_add(2), new_src, nts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +old_map = Db.Pkg.pkg_collect_ifaces_loop(osr.names.len().wrap_add(1), osr, 0, Map::new());
+    let +new_map = Db.Pkg.pkg_collect_ifaces_loop(nsr.names.len().wrap_add(1), nsr, 0, Map::new());
+    let +old_ns = Db.Version.collect_ns_loop(osr.names.len().wrap_add(1), osr, 0, Core.Util.empty_u64_map());
+    let +new_ns = Db.Version.collect_ns_loop(nsr.names.len().wrap_add(1), nsr, 0, Core.Util.empty_u64_map());
+    if Db.Version.has_boundary_break_loop(osr.names.len().wrap_add(1), osr, 0, new_ns, new_map) || Db.Version.has_new_ns_or_effect_loop(nsr.names.len().wrap_add(1), nsr, 0, old_ns, old_map) {
+        "boundary"
+    } else if Db.Version.has_new_def_loop(nsr.names.len().wrap_add(1), nsr, 0, old_map) {
+        "feature"
+    } else {
+        "patch"
+    }
+}
+
