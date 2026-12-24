@@ -1,31 +1,3 @@
-@runtime(wasm) fn Rt.Wasm.w_align16(n: U64) -> U64 {
-    let +v = if n == 0 { 16 } else { n };
-    v.wrap_add(15).bit_and(18446744073709551600)
-}
-
-@runtime(wasm) fn Rt.Wasm.w_zero(rem: U64, p: U64, i: U64, n: U64) -> U64 {
-    if rem == 0 || i >= n { 0 } else {
-        let _s = __dirt_st8(p, i, 0);
-        Rt.Wasm.w_zero(rem.sat_sub(1), p, i.wrap_add(1), n)
-    }
-}
-
-@runtime(wasm) fn Rt.Wasm.w_find_free(rem: U64, prev: U64, cur: U64, need: U64) -> U64 {
-    if rem == 0 || cur == 0 {
-        0
-    } else {
-        let +bsz = __dirt_ld64(cur, 0);
-        let +nxt = __dirt_ld64(cur, 8);
-        if bsz >= need {
-            let _u = if prev == 0 { __dirt_st64(8, 0, nxt) } else { __dirt_st64(prev, 8, nxt) };
-            let _c = __dirt_st64(16, 0, __dirt_ld64(16, 0).wrap_add(1));
-            cur.wrap_add(16)
-        } else {
-            Rt.Wasm.w_find_free(rem.sat_sub(1), cur, nxt, need)
-        }
-    }
-}
-
 @runtime(wasm) fn Rt.Wasm.dirt_wasm_alloc(sz: U64) -> U64 {
     let +asz = Rt.Wasm.w_align16(sz);
     let +reused = Rt.Wasm.w_find_free(256, 0, __dirt_ld64(8, 0), asz);
@@ -60,8 +32,6 @@
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.dirt_wasm_reuse_count() -> U64 { __dirt_ld64(16, 0) }
-
 @runtime(wasm) fn Rt.Wasm.dirt_wasm_heap_reset() -> U64 {
     let _a = __dirt_st64(0, 0, 32768);
     let _b = __dirt_st64(8, 0, 0);
@@ -69,50 +39,34 @@
     0
 }
 
-@runtime(wasm) fn Rt.Wasm.w_slen_loop(rem: U64, s: U64, i: U64) -> U64 {
-    if rem == 0 || s == 0 { i } else if __dirt_ld8(s, i) == 0 { i } else { Rt.Wasm.w_slen_loop(rem.sat_sub(1), s, i.wrap_add(1)) }
-}
+@runtime(wasm) fn Rt.Wasm.dirt_wasm_reuse_count() -> U64 { __dirt_ld64(16, 0) }
 
 @runtime(wasm) fn Rt.Wasm.dirt_wasm_str_len(s: U64) -> U64 { Rt.Wasm.w_slen_loop(1048576, s, 0) }
 
-@runtime(wasm) fn Rt.Wasm.rt__str_len(s: U64) -> U64 { Rt.Wasm.w_slen_loop(1048576, s, 0) }
-
-@runtime(wasm) fn Rt.Wasm.w_seq_loop(rem: U64, a: U64, b: U64, i: U64) -> U64 {
-    if rem == 0 { 1 } else {
-        let +ca = __dirt_ld8(a, i);
-        let +cb = __dirt_ld8(b, i);
-        if ca != cb { 0 } else if ca == 0 { 1 } else { Rt.Wasm.w_seq_loop(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+@runtime(wasm) fn Rt.Wasm.rt__json_get_str(j: U64, key: U64) -> U64 {
+    let +opt = Rt.Wasm.dirt_wasm_alloc(16);
+    let +vp = Rt.Wasm.w_jfind_val(1048576, j, 0, key, Rt.Wasm.rt__str_len(key));
+    if vp == 0 || __dirt_ld8(j, vp) != 34 { opt } else {
+        let +jl = Rt.Wasm.rt__str_len(j);
+        let +out = Rt.Wasm.dirt_wasm_alloc(jl.wrap_add(2));
+        if Rt.Wasm.w_junesc(jl.wrap_add(1), j, vp.wrap_add(1), out, 0) == 1 {
+            let _a = __dirt_st64(opt, 0, 1);
+            let _b = __dirt_st64(opt, 8, out);
+            opt
+        } else { opt }
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.rt__str_eq(a: U64, b: U64) -> U64 {
-    if a == b { 1 } else if a == 0 || b == 0 { 0 } else { Rt.Wasm.w_seq_loop(1048576, a, b, 0) }
-}
-
-@runtime(wasm) fn Rt.Wasm.w_sub_at(rem: U64, hay: U64, off: U64, ned: U64, j: U64, nl: U64) -> U64 {
-    if rem == 0 || j >= nl { 1 }
-    else if __dirt_ld8(hay, off.wrap_add(j)) != __dirt_ld8(ned, j) { 0 }
-    else { Rt.Wasm.w_sub_at(rem.sat_sub(1), hay, off, ned, j.wrap_add(1), nl) }
-}
-
-@runtime(wasm) fn Rt.Wasm.w_contains_loop(rem: U64, hay: U64, i: U64, hl: U64, ned: U64, nl: U64) -> U64 {
-    if rem == 0 || i.wrap_add(nl) > hl { 0 }
-    else if Rt.Wasm.w_sub_at(nl.wrap_add(1), hay, i, ned, 0, nl) == 1 { 1 }
-    else { Rt.Wasm.w_contains_loop(rem.sat_sub(1), hay, i.wrap_add(1), hl, ned, nl) }
-}
-
-@runtime(wasm) fn Rt.Wasm.rt__str_contains(hay: U64, ned: U64) -> U64 {
-    let +nl = Rt.Wasm.rt__str_len(ned);
-    if nl == 0 { 1 } else {
-        let +hl = Rt.Wasm.rt__str_len(hay);
-        Rt.Wasm.w_contains_loop(hl.wrap_add(1), hay, 0, hl, ned, nl)
-    }
-}
-
-@runtime(wasm) fn Rt.Wasm.w_memcpy(rem: U64, dst: U64, doff: U64, src: U64, soff: U64, n: U64, i: U64) -> U64 {
-    if rem == 0 || i >= n { 0 } else {
-        let _s = __dirt_st8(dst, doff.wrap_add(i), __dirt_ld8(src, soff.wrap_add(i)));
-        Rt.Wasm.w_memcpy(rem.sat_sub(1), dst, doff, src, soff, n, i.wrap_add(1))
+@runtime(wasm) fn Rt.Wasm.rt__json_get_u64(j: U64, key: U64) -> U64 {
+    let +opt = Rt.Wasm.dirt_wasm_alloc(16);
+    let +vp = Rt.Wasm.w_jfind_val(1048576, j, 0, key, Rt.Wasm.rt__str_len(key));
+    if vp == 0 { opt } else {
+        let +c = __dirt_ld8(j, vp);
+        if c >= 48 && c <= 57 {
+            let _a = __dirt_st64(opt, 0, 1);
+            let _b = __dirt_st64(opt, 8, Rt.Wasm.w_jparse_u64(32, j, vp, 0));
+            opt
+        } else { opt }
     }
 }
 
@@ -126,33 +80,16 @@
     out
 }
 
-@runtime(wasm) fn Rt.Wasm.w_jesc_loop(rem: U64, s: U64, i: U64, n: U64, out: U64, j: U64) -> U64 {
-    if rem == 0 || i >= n {
-        let _z = __dirt_st8(out, j, 0);
-        out
-    } else {
-        let +c = __dirt_ld8(s, i);
-        if c == 34 || c == 92 {
-            let _a = __dirt_st8(out, j, 92);
-            let _b = __dirt_st8(out, j.wrap_add(1), c);
-            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
-        } else if c == 10 {
-            let _a = __dirt_st8(out, j, 92);
-            let _b = __dirt_st8(out, j.wrap_add(1), 110);
-            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
-        } else if c == 13 {
-            let _a = __dirt_st8(out, j, 92);
-            let _b = __dirt_st8(out, j.wrap_add(1), 114);
-            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
-        } else if c == 9 {
-            let _a = __dirt_st8(out, j, 92);
-            let _b = __dirt_st8(out, j.wrap_add(1), 116);
-            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
-        } else {
-            let _a = __dirt_st8(out, j, c);
-            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(1))
-        }
+@runtime(wasm) fn Rt.Wasm.rt__str_contains(hay: U64, ned: U64) -> U64 {
+    let +nl = Rt.Wasm.rt__str_len(ned);
+    if nl == 0 { 1 } else {
+        let +hl = Rt.Wasm.rt__str_len(hay);
+        Rt.Wasm.w_contains_loop(hl.wrap_add(1), hay, 0, hl, ned, nl)
     }
+}
+
+@runtime(wasm) fn Rt.Wasm.rt__str_eq(a: U64, b: U64) -> U64 {
+    if a == b { 1 } else if a == 0 || b == 0 { 0 } else { Rt.Wasm.w_seq_loop(1048576, a, b, 0) }
 }
 
 @runtime(wasm) fn Rt.Wasm.rt__str_json_escape(s: U64) -> U64 {
@@ -161,34 +98,9 @@
     Rt.Wasm.w_jesc_loop(n.wrap_add(1), s, 0, n, out, 0)
 }
 
-@runtime(wasm) fn Rt.Wasm.w_u64_rev(rem: U64, n: U64, buf: U64, k: U64) -> U64 {
-    if rem == 0 || n == 0 { k } else {
-        let _s = __dirt_st8(buf, k, n.wrap_rem(10).wrap_add(48));
-        Rt.Wasm.w_u64_rev(rem.sat_sub(1), n.wrap_div(10), buf, k.wrap_add(1))
-    }
-}
+@runtime(wasm) fn Rt.Wasm.rt__str_len(s: U64) -> U64 { Rt.Wasm.w_slen_loop(1048576, s, 0) }
 
-@runtime(wasm) fn Rt.Wasm.w_rev_copy(rem: U64, src: U64, dst: U64, i: U64, k: U64) -> U64 {
-    if rem == 0 || i >= k { let _z = __dirt_st8(dst, k, 0); dst } else {
-        let _s = __dirt_st8(dst, i, __dirt_ld8(src, k.sat_sub(1).sat_sub(i)));
-        Rt.Wasm.w_rev_copy(rem.sat_sub(1), src, dst, i.wrap_add(1), k)
-    }
-}
-
-@runtime(wasm) fn Rt.Wasm.rt__u64_to_str(n: U64) -> U64 {
-    let +out = Rt.Wasm.dirt_wasm_alloc(32);
-    if n == 0 {
-        let _a = __dirt_st8(out, 0, 48);
-        let _b = __dirt_st8(out, 1, 0);
-        out
-    } else {
-        let +tmp = Rt.Wasm.dirt_wasm_alloc(32);
-        let +k = Rt.Wasm.w_u64_rev(32, n, tmp, 0);
-        let +r = Rt.Wasm.w_rev_copy(32, tmp, out, 0, k);
-        let _f = Rt.Wasm.dirt_wasm_free_ptr(tmp);
-        r
-    }
-}
+@runtime(wasm) fn Rt.Wasm.rt__strbuf_finish(sb: U64) -> U64 { __dirt_ld64(sb, 16) }
 
 @runtime(wasm) fn Rt.Wasm.rt__strbuf_new() -> U64 {
     let +sb = Rt.Wasm.dirt_wasm_alloc(24);
@@ -222,18 +134,74 @@
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.rt__strbuf_finish(sb: U64) -> U64 { __dirt_ld64(sb, 16) }
-
-@runtime(wasm) fn Rt.Wasm.w_jmatch_key(rem: U64, j: U64, pos: U64, key: U64, ki: U64, klen: U64) -> U64 {
-    if rem == 0 || ki >= klen { if __dirt_ld8(j, pos.wrap_add(ki)) == 34 { 1 } else { 0 } }
-    else if __dirt_ld8(j, pos.wrap_add(ki)) != __dirt_ld8(key, ki) { 0 }
-    else { Rt.Wasm.w_jmatch_key(rem.sat_sub(1), j, pos, key, ki.wrap_add(1), klen) }
+@runtime(wasm) fn Rt.Wasm.rt__u64_to_str(n: U64) -> U64 {
+    let +out = Rt.Wasm.dirt_wasm_alloc(32);
+    if n == 0 {
+        let _a = __dirt_st8(out, 0, 48);
+        let _b = __dirt_st8(out, 1, 0);
+        out
+    } else {
+        let +tmp = Rt.Wasm.dirt_wasm_alloc(32);
+        let +k = Rt.Wasm.w_u64_rev(32, n, tmp, 0);
+        let +r = Rt.Wasm.w_rev_copy(32, tmp, out, 0, k);
+        let _f = Rt.Wasm.dirt_wasm_free_ptr(tmp);
+        r
+    }
 }
 
-@runtime(wasm) fn Rt.Wasm.w_jskip_ws(rem: U64, j: U64, p: U64) -> U64 {
-    if rem == 0 { p } else {
-        let +c = __dirt_ld8(j, p);
-        if c == 32 || c == 9 || c == 10 || c == 13 { Rt.Wasm.w_jskip_ws(rem.sat_sub(1), j, p.wrap_add(1)) } else { p }
+@runtime(wasm) fn Rt.Wasm.w_align16(n: U64) -> U64 {
+    let +v = if n == 0 { 16 } else { n };
+    v.wrap_add(15).bit_and(18446744073709551600)
+}
+
+@runtime(wasm) fn Rt.Wasm.w_contains_loop(rem: U64, hay: U64, i: U64, hl: U64, ned: U64, nl: U64) -> U64 {
+    if rem == 0 || i.wrap_add(nl) > hl { 0 }
+    else if Rt.Wasm.w_sub_at(nl.wrap_add(1), hay, i, ned, 0, nl) == 1 { 1 }
+    else { Rt.Wasm.w_contains_loop(rem.sat_sub(1), hay, i.wrap_add(1), hl, ned, nl) }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_find_free(rem: U64, prev: U64, cur: U64, need: U64) -> U64 {
+    if rem == 0 || cur == 0 {
+        0
+    } else {
+        let +bsz = __dirt_ld64(cur, 0);
+        let +nxt = __dirt_ld64(cur, 8);
+        if bsz >= need {
+            let _u = if prev == 0 { __dirt_st64(8, 0, nxt) } else { __dirt_st64(prev, 8, nxt) };
+            let _c = __dirt_st64(16, 0, __dirt_ld64(16, 0).wrap_add(1));
+            cur.wrap_add(16)
+        } else {
+            Rt.Wasm.w_find_free(rem.sat_sub(1), cur, nxt, need)
+        }
+    }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_jesc_loop(rem: U64, s: U64, i: U64, n: U64, out: U64, j: U64) -> U64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(out, j, 0);
+        out
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c == 34 || c == 92 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), c);
+            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 10 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 110);
+            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 13 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 114);
+            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 9 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 116);
+            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else {
+            let _a = __dirt_st8(out, j, c);
+            Rt.Wasm.w_jesc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(1))
+        }
     }
 }
 
@@ -254,6 +222,27 @@
     }
 }
 
+@runtime(wasm) fn Rt.Wasm.w_jmatch_key(rem: U64, j: U64, pos: U64, key: U64, ki: U64, klen: U64) -> U64 {
+    if rem == 0 || ki >= klen { if __dirt_ld8(j, pos.wrap_add(ki)) == 34 { 1 } else { 0 } }
+    else if __dirt_ld8(j, pos.wrap_add(ki)) != __dirt_ld8(key, ki) { 0 }
+    else { Rt.Wasm.w_jmatch_key(rem.sat_sub(1), j, pos, key, ki.wrap_add(1), klen) }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_jparse_u64(rem: U64, j: U64, p: U64, acc: U64) -> U64 {
+    if rem == 0 { acc } else {
+        let +c = __dirt_ld8(j, p);
+        if c >= 48 && c <= 57 { Rt.Wasm.w_jparse_u64(rem.sat_sub(1), j, p.wrap_add(1), acc.wrap_mul(10).wrap_add(c.sat_sub(48))) }
+        else { acc }
+    }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_jskip_ws(rem: U64, j: U64, p: U64) -> U64 {
+    if rem == 0 { p } else {
+        let +c = __dirt_ld8(j, p);
+        if c == 32 || c == 9 || c == 10 || c == 13 { Rt.Wasm.w_jskip_ws(rem.sat_sub(1), j, p.wrap_add(1)) } else { p }
+    }
+}
+
 @runtime(wasm) fn Rt.Wasm.w_junesc(rem: U64, j: U64, p: U64, out: U64, oi: U64) -> U64 {
     if rem == 0 || __dirt_ld8(j, p) == 0 { 0 } else {
         let +c = __dirt_ld8(j, p);
@@ -270,38 +259,49 @@
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.rt__json_get_str(j: U64, key: U64) -> U64 {
-    let +opt = Rt.Wasm.dirt_wasm_alloc(16);
-    let +vp = Rt.Wasm.w_jfind_val(1048576, j, 0, key, Rt.Wasm.rt__str_len(key));
-    if vp == 0 || __dirt_ld8(j, vp) != 34 { opt } else {
-        let +jl = Rt.Wasm.rt__str_len(j);
-        let +out = Rt.Wasm.dirt_wasm_alloc(jl.wrap_add(2));
-        if Rt.Wasm.w_junesc(jl.wrap_add(1), j, vp.wrap_add(1), out, 0) == 1 {
-            let _a = __dirt_st64(opt, 0, 1);
-            let _b = __dirt_st64(opt, 8, out);
-            opt
-        } else { opt }
+@runtime(wasm) fn Rt.Wasm.w_memcpy(rem: U64, dst: U64, doff: U64, src: U64, soff: U64, n: U64, i: U64) -> U64 {
+    if rem == 0 || i >= n { 0 } else {
+        let _s = __dirt_st8(dst, doff.wrap_add(i), __dirt_ld8(src, soff.wrap_add(i)));
+        Rt.Wasm.w_memcpy(rem.sat_sub(1), dst, doff, src, soff, n, i.wrap_add(1))
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.w_jparse_u64(rem: U64, j: U64, p: U64, acc: U64) -> U64 {
-    if rem == 0 { acc } else {
-        let +c = __dirt_ld8(j, p);
-        if c >= 48 && c <= 57 { Rt.Wasm.w_jparse_u64(rem.sat_sub(1), j, p.wrap_add(1), acc.wrap_mul(10).wrap_add(c.sat_sub(48))) }
-        else { acc }
+@runtime(wasm) fn Rt.Wasm.w_rev_copy(rem: U64, src: U64, dst: U64, i: U64, k: U64) -> U64 {
+    if rem == 0 || i >= k { let _z = __dirt_st8(dst, k, 0); dst } else {
+        let _s = __dirt_st8(dst, i, __dirt_ld8(src, k.sat_sub(1).sat_sub(i)));
+        Rt.Wasm.w_rev_copy(rem.sat_sub(1), src, dst, i.wrap_add(1), k)
     }
 }
 
-@runtime(wasm) fn Rt.Wasm.rt__json_get_u64(j: U64, key: U64) -> U64 {
-    let +opt = Rt.Wasm.dirt_wasm_alloc(16);
-    let +vp = Rt.Wasm.w_jfind_val(1048576, j, 0, key, Rt.Wasm.rt__str_len(key));
-    if vp == 0 { opt } else {
-        let +c = __dirt_ld8(j, vp);
-        if c >= 48 && c <= 57 {
-            let _a = __dirt_st64(opt, 0, 1);
-            let _b = __dirt_st64(opt, 8, Rt.Wasm.w_jparse_u64(32, j, vp, 0));
-            opt
-        } else { opt }
+@runtime(wasm) fn Rt.Wasm.w_seq_loop(rem: U64, a: U64, b: U64, i: U64) -> U64 {
+    if rem == 0 { 1 } else {
+        let +ca = __dirt_ld8(a, i);
+        let +cb = __dirt_ld8(b, i);
+        if ca != cb { 0 } else if ca == 0 { 1 } else { Rt.Wasm.w_seq_loop(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+    }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_slen_loop(rem: U64, s: U64, i: U64) -> U64 {
+    if rem == 0 || s == 0 { i } else if __dirt_ld8(s, i) == 0 { i } else { Rt.Wasm.w_slen_loop(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_sub_at(rem: U64, hay: U64, off: U64, ned: U64, j: U64, nl: U64) -> U64 {
+    if rem == 0 || j >= nl { 1 }
+    else if __dirt_ld8(hay, off.wrap_add(j)) != __dirt_ld8(ned, j) { 0 }
+    else { Rt.Wasm.w_sub_at(rem.sat_sub(1), hay, off, ned, j.wrap_add(1), nl) }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_u64_rev(rem: U64, n: U64, buf: U64, k: U64) -> U64 {
+    if rem == 0 || n == 0 { k } else {
+        let _s = __dirt_st8(buf, k, n.wrap_rem(10).wrap_add(48));
+        Rt.Wasm.w_u64_rev(rem.sat_sub(1), n.wrap_div(10), buf, k.wrap_add(1))
+    }
+}
+
+@runtime(wasm) fn Rt.Wasm.w_zero(rem: U64, p: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n { 0 } else {
+        let _s = __dirt_st8(p, i, 0);
+        Rt.Wasm.w_zero(rem.sat_sub(1), p, i.wrap_add(1), n)
     }
 }
 

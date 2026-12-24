@@ -1,3 +1,48 @@
+fn Emit.Core.cov_mark_c(+name: String) -> String {
+    r#"#ifdef DIRT_ENABLE_COV
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
+#endif
+"#)
+}
+
+fn Emit.Core.emit_ts_decls_loop(rem: U64, +sr: SplitRes, idx: U64, tbuf: StrBuf, cbuf: StrBuf) -> (String, String) {
+    if rem == 0 || idx >= sr.names.len() {
+        (tbuf.finish(), cbuf.finish())
+    } else {
+        let +kind = sr.kinds.get_str(idx);
+        let +nm = sr.names.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dts = Lex.lex_source_unexpanded(dsrc);
+        if (kind == "struct" || kind == "error") && dts.kinds.len() >= 4 {
+            let +flds = Emit.Ts.struct_fields_loop(dts.kinds.len().wrap_add(1), dts, 3, StrBuf::new());
+            let t1 = tbuf.push(f"export interface ${nm} {\n${flds}}\n\n");
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
+        } else if kind == "type" && dts.kinds.len() >= 4 {
+            let +tr = Parse.Syntax.parse_type_ref(dts, 3);
+            let t1 = tbuf.push(f"export type ${nm} = ${Core.Fmt.dirt_ty_to_ts(8, tr.bty)};\n\n");
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
+        } else if kind == "fn" && nm != "main" && nm.starts_with("_") == false && dts.kinds.len() >= 5 && dts.kinds.get_u64(2) == 4 {
+            let +pr = Emit.Ts.fn_params_loop(dts.kinds.len().wrap_add(1), dts, 3, 0, StrBuf::new(), StrBuf::new());
+            let +rtr = if pr.pos < dts.kinds.len() && dts.kinds.get_u64(pr.pos) == 15 { Parse.Syntax.parse_type_ref(dts, pr.pos.wrap_add(1)) } else { TypeRes { bty: "Unit", cty: "void", pos: pr.pos } };
+            let +rts = Core.Fmt.dirt_ty_to_ts(8, rtr.bty);
+            let +mname = nm.replace(".", "_");
+            let +url_expr = "this.baseUrl + \"/rpc/".concat(nm).concat("\"");
+            let +m_code = f"  async ${mname}(${pr.params}): Promise<${rts}> {\n    const res = await fetch(${url_expr}, { method: \"POST\", headers: { \"Content-Type\": \"application/json\" }, body: JSON.stringify({ ${pr.names} }) });\n    if (!res.ok) throw new Error(\"HTTP \" + res.status);\n    return (await res.json()) as ${rts};\n  }\n";
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf.push(m_code))
+        } else {
+            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf)
+        }
+    }
+}
+
+fn Emit.Core.emit_ts_source(+src: String) -> String {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +res = Emit.Core.emit_ts_decls_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new(), StrBuf::new());
+    let (types_s, methods_s) = res;
+    f"${types_s}export class DirtClient {\n  constructor(private readonly baseUrl: string) {}\n${methods_s}}\n"
+}
+
 fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: String, +edecl: String) -> String {
     let +used = src.contains(f"{ ${lname} }");
     let +has_l = src.starts_with(f"layer ${lname} ") || src.contains(f"\nlayer ${lname} ") || src.starts_with(f"extern layer ${lname} ") || src.contains(f"\nextern layer ${lname} ");
@@ -8,6 +53,41 @@ fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: S
         let +a1 = if has_e == false { f"${acc}\n${edecl}" } else { acc };
         f"${a1}\nextern layer ${lname} : ${ename} { }"
     }
+}
+
+fn Emit.Core.std_prelude_coro(+src: String, +acc: String) -> String {
+    let +e_dur = "effect Durable { @infallible fn checkpoint(db_url: String, run_id: String, frame_json: String) -> Bool; @infallible fn load(db_url: String, run_id: String) -> String; @infallible fn complete(db_url: String, run_id: String, result: String) -> Bool; @infallible fn status(db_url: String, run_id: String) -> String; }";
+    let +e_task = "effect Task { @infallible fn join_all(ops_json: String) -> String; @infallible fn race(ops_json: String) -> String; }";
+    let +a1 = Emit.Core.prelude_entry(src, acc, "RealDurable", "Durable", e_dur);
+    let +a2 = Emit.Core.prelude_entry(src, a1, "MemDurable", "Durable", e_dur);
+    let +a3 = Emit.Core.prelude_entry(src, a2, "RealTask", "Task", e_task);
+    Emit.Core.prelude_entry(src, a3, "MemTask", "Task", e_task)
+}
+
+fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
+    let +decl_exists = src.contains(f"error ${ename} ") || src.contains(f"error ${ename}{") || src.contains(f"struct ${ename} ") || src.contains(f"enum ${ename} ");
+    if (src.contains(ename) || acc.contains(ename)) && decl_exists == false {
+        f"${acc}\n${edecl}"
+    } else {
+        acc
+    }
+}
+
+fn Emit.Core.std_prelude_errs(+src: String, +acc: String) -> String {
+    let +j_decl = src.contains("error JsonErr ") || src.contains("error JsonErr{") || src.contains("struct JsonErr ") || src.contains("enum JsonErr ");
+    let +a1 = if (src.contains("JsonErr") || src.contains("::from_json(")) && j_decl == false {
+        f"${acc}\nerror JsonErr { field: String, reason: String }"
+    } else {
+        acc
+    };
+    let +a2 = Emit.Core.std_prelude_err_entry(src, a1, "FsErr", "error FsErr { msg: String }");
+    let +a3 = Emit.Core.std_prelude_err_entry(src, a2, "HttpErr", "error HttpErr { msg: String }");
+    let +a4 = Emit.Core.std_prelude_err_entry(src, a3, "DbErr", "error DbErr { msg: String }");
+    let +a5 = Emit.Core.std_prelude_err_entry(src, a4, "QueueErr", "error QueueErr { msg: String }");
+    let +a6 = Emit.Core.std_prelude_err_entry(src, a5, "ArchiveErr", "error ArchiveErr { msg: String }");
+    let +a7 = Emit.Core.std_prelude_err_entry(src, a6, "ProcErr", "error ProcErr { msg: String }");
+    let +a8 = Emit.Core.std_prelude_err_entry(src, a7, "NetErr", "error NetErr { msg: String }");
+    Emit.Core.std_prelude_err_entry(src, a8, "IoErr", "error IoErr { msg: String }")
 }
 
 fn Emit.Core.std_prelude_for(+src: String) -> String {
@@ -76,85 +156,5 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +a36 = Emit.Core.std_prelude_coro(src, a35);
     let +a37 = Emit.Core.prelude_entry(src, a36, "RealIo", "Io", e_io);
     Emit.Core.std_prelude_errs(src, a37)
-}
-
-fn Emit.Core.cov_mark_c(+name: String) -> String {
-    r#"#ifdef DIRT_ENABLE_COV
-  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark(""#.concat(name).concat(r#""); } }
-#endif
-"#)
-}
-
-fn Emit.Core.emit_ts_decls_loop(rem: U64, +sr: SplitRes, idx: U64, tbuf: StrBuf, cbuf: StrBuf) -> (String, String) {
-    if rem == 0 || idx >= sr.names.len() {
-        (tbuf.finish(), cbuf.finish())
-    } else {
-        let +kind = sr.kinds.get_str(idx);
-        let +nm = sr.names.get_str(idx);
-        let +dsrc = sr.srcs.get_str(idx);
-        let +dts = Lex.lex_source_unexpanded(dsrc);
-        if (kind == "struct" || kind == "error") && dts.kinds.len() >= 4 {
-            let +flds = Emit.Ts.struct_fields_loop(dts.kinds.len().wrap_add(1), dts, 3, StrBuf::new());
-            let t1 = tbuf.push(f"export interface ${nm} {\n${flds}}\n\n");
-            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
-        } else if kind == "type" && dts.kinds.len() >= 4 {
-            let +tr = Parse.Syntax.parse_type_ref(dts, 3);
-            let t1 = tbuf.push(f"export type ${nm} = ${Core.Fmt.dirt_ty_to_ts(8, tr.bty)};\n\n");
-            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), t1, cbuf)
-        } else if kind == "fn" && nm != "main" && nm.starts_with("_") == false && dts.kinds.len() >= 5 && dts.kinds.get_u64(2) == 4 {
-            let +pr = Emit.Ts.fn_params_loop(dts.kinds.len().wrap_add(1), dts, 3, 0, StrBuf::new(), StrBuf::new());
-            let +rtr = if pr.pos < dts.kinds.len() && dts.kinds.get_u64(pr.pos) == 15 { Parse.Syntax.parse_type_ref(dts, pr.pos.wrap_add(1)) } else { TypeRes { bty: "Unit", cty: "void", pos: pr.pos } };
-            let +rts = Core.Fmt.dirt_ty_to_ts(8, rtr.bty);
-            let +mname = nm.replace(".", "_");
-            let +url_expr = "this.baseUrl + \"/rpc/".concat(nm).concat("\"");
-            let +m_code = f"  async ${mname}(${pr.params}): Promise<${rts}> {\n    const res = await fetch(${url_expr}, { method: \"POST\", headers: { \"Content-Type\": \"application/json\" }, body: JSON.stringify({ ${pr.names} }) });\n    if (!res.ok) throw new Error(\"HTTP \" + res.status);\n    return (await res.json()) as ${rts};\n  }\n";
-            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf.push(m_code))
-        } else {
-            Emit.Core.emit_ts_decls_loop(rem.sat_sub(1), sr, idx.wrap_add(1), tbuf, cbuf)
-        }
-    }
-}
-
-fn Emit.Core.emit_ts_source(+src: String) -> String {
-    let +ts = Lex.lex_source_unexpanded(src);
-    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-    let +res = Emit.Core.emit_ts_decls_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new(), StrBuf::new());
-    let (types_s, methods_s) = res;
-    f"${types_s}export class DirtClient {\n  constructor(private readonly baseUrl: string) {}\n${methods_s}}\n"
-}
-
-fn Emit.Core.std_prelude_coro(+src: String, +acc: String) -> String {
-    let +e_dur = "effect Durable { @infallible fn checkpoint(db_url: String, run_id: String, frame_json: String) -> Bool; @infallible fn load(db_url: String, run_id: String) -> String; @infallible fn complete(db_url: String, run_id: String, result: String) -> Bool; @infallible fn status(db_url: String, run_id: String) -> String; }";
-    let +e_task = "effect Task { @infallible fn join_all(ops_json: String) -> String; @infallible fn race(ops_json: String) -> String; }";
-    let +a1 = Emit.Core.prelude_entry(src, acc, "RealDurable", "Durable", e_dur);
-    let +a2 = Emit.Core.prelude_entry(src, a1, "MemDurable", "Durable", e_dur);
-    let +a3 = Emit.Core.prelude_entry(src, a2, "RealTask", "Task", e_task);
-    Emit.Core.prelude_entry(src, a3, "MemTask", "Task", e_task)
-}
-
-fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
-    let +decl_exists = src.contains(f"error ${ename} ") || src.contains(f"error ${ename}{") || src.contains(f"struct ${ename} ") || src.contains(f"enum ${ename} ");
-    if (src.contains(ename) || acc.contains(ename)) && decl_exists == false {
-        f"${acc}\n${edecl}"
-    } else {
-        acc
-    }
-}
-
-fn Emit.Core.std_prelude_errs(+src: String, +acc: String) -> String {
-    let +j_decl = src.contains("error JsonErr ") || src.contains("error JsonErr{") || src.contains("struct JsonErr ") || src.contains("enum JsonErr ");
-    let +a1 = if (src.contains("JsonErr") || src.contains("::from_json(")) && j_decl == false {
-        f"${acc}\nerror JsonErr { field: String, reason: String }"
-    } else {
-        acc
-    };
-    let +a2 = Emit.Core.std_prelude_err_entry(src, a1, "FsErr", "error FsErr { msg: String }");
-    let +a3 = Emit.Core.std_prelude_err_entry(src, a2, "HttpErr", "error HttpErr { msg: String }");
-    let +a4 = Emit.Core.std_prelude_err_entry(src, a3, "DbErr", "error DbErr { msg: String }");
-    let +a5 = Emit.Core.std_prelude_err_entry(src, a4, "QueueErr", "error QueueErr { msg: String }");
-    let +a6 = Emit.Core.std_prelude_err_entry(src, a5, "ArchiveErr", "error ArchiveErr { msg: String }");
-    let +a7 = Emit.Core.std_prelude_err_entry(src, a6, "ProcErr", "error ProcErr { msg: String }");
-    let +a8 = Emit.Core.std_prelude_err_entry(src, a7, "NetErr", "error NetErr { msg: String }");
-    Emit.Core.std_prelude_err_entry(src, a8, "IoErr", "error IoErr { msg: String }")
 }
 

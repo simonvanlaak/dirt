@@ -1,28 +1,81 @@
-fn Ir.RtBundle.tier_src(tier: U64) -> String {
-    if tier == 0 { "" } else { "" }
+fn Ir.RtBundle.add_rodata_raw(ctx: DirectCtx, +raw: String) -> (DirectCtx, U64) {
+    let +off = ctx.rodata.len();
+    let +ro1 = Ir.Bin.push_ascii(raw.len().wrap_add(1), ctx.rodata, raw, 0).push(0);
+    let +nc = DirectCtx {
+        buf: ctx.buf,
+        rodata: ro1,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    };
+    (nc, off)
 }
 
-fn Ir.RtBundle.leaf_loop(rem: U64, +nm: String, i: U64, last_dot: U64) -> U64 {
-    if rem == 0 || i >= nm.len() {
-        last_dot
-    } else {
-        let +nd = if nm.byte_at(i) == 46 { i.wrap_add(1) } else { last_dot };
-        Ir.RtBundle.leaf_loop(rem.sat_sub(1), nm, i.wrap_add(1), nd)
+fn Ir.RtBundle.collect_bundles(+src: String, +ts: TokStream, +syms: SymTables) -> SymTables {
+    let +sf0 = Ir.RtBundle.collect_one_tier(src, ts, syms.struct_fields, "core");
+    let +sf1 = Ir.RtBundle.collect_one_tier(src, ts, sf0, "core2");
+    let +sf2 = Ir.RtBundle.collect_one_tier(src, ts, sf1, "sys");
+    let +sf3 = Ir.RtBundle.collect_one_tier(src, ts, sf2, "ext");
+    let +sf4 = Ir.RtBundle.collect_one_tier(src, ts, sf3, "wasm");
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: sf4,
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: syms.err,
     }
 }
 
-fn Ir.RtBundle.leaf_name(+nm: String) -> String {
-    let +st = Ir.RtBundle.leaf_loop(nm.len().wrap_add(1), nm, 0, 0);
-    if st == 0 { nm } else { nm.slice(st, nm.len()) }
+fn Ir.RtBundle.collect_one_tier(+src: String, +ts: TokStream, +sf: Map<String, String>, +tier: String) -> Map<String, String> {
+    let +raw = sf.get_str("$rt_spans:".concat(tier));
+    if raw == "" {
+        sf
+    } else {
+        let +arr = raw.split(",");
+        let +txt = Ir.RtBundle.slice_spans_loop(arr.len().wrap_add(1), src, ts, arr, 0, StrBuf::new());
+        sf.insert("$rt_bundle:".concat(tier), txt).insert("$rt_bundle:has", "1")
+    }
 }
 
-fn Ir.RtBundle.rt_cname(+nm: String) -> String {
-    let +leaf = Ir.RtBundle.leaf_name(nm);
-    if leaf.starts_with("rt__") || leaf.starts_with("ext__") || leaf.starts_with("dirt_wasm_") {
-        leaf
-    } else {
-        "fn_u__".concat(Core.Fmt.c_ident(nm))
-    }
+fn Ir.RtBundle.emit_bundle_fn(ctx: DirectCtx, +syms: SymTables) -> DirectCtx {
+    let +c0 = Ir.Bin.def_sym(ctx, "fn_u__Ir__RtBundle__tier_src", ctx.buf.len());
+    let +c1 = Ir.RtBundle.emit_tier_arm(c0, 1, syms.struct_fields.get_str("$rt_bundle:core"));
+    let +c2 = Ir.RtBundle.emit_tier_arm(c1, 2, syms.struct_fields.get_str("$rt_bundle:core2"));
+    let +c3 = Ir.RtBundle.emit_tier_arm(c2, 4, syms.struct_fields.get_str("$rt_bundle:sys"));
+    let +c4 = Ir.RtBundle.emit_tier_arm(c3, 8, syms.struct_fields.get_str("$rt_bundle:ext"));
+    let +c5 = Ir.RtBundle.emit_tier_arm(c4, 16, syms.struct_fields.get_str("$rt_bundle:wasm"));
+    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(c5, "");
+    let +fpos = c6.buf.len().wrap_add(3);
+    let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(c6.buf, 72, 141, 5), 0), 195);
+    Ir.Bin.add_fix(Ir.Bin.with_buf(c6, b1), fpos, off_empty.to_str(), 2)
+}
+
+fn Ir.RtBundle.emit_tier_arm(ctx: DirectCtx, tier: U64, +raw: String) -> DirectCtx {
+    let (c1, off) = Ir.RtBundle.add_rodata_raw(ctx, raw);
+    let +b0 = Ir.Bin.p2(Ir.Bin.p4(c1.buf, 72, 131, 255, tier), 117, 8);
+    let +fpos = b0.len().wrap_add(3);
+    let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0), 195);
+    Ir.Bin.add_fix(Ir.Bin.with_buf(c1, b1), fpos, off.to_str(), 2)
 }
 
 fn Ir.RtBundle.intrinsic_ptys(+name: String) -> String {
@@ -40,6 +93,58 @@ fn Ir.RtBundle.intrinsic_ptys(+name: String) -> String {
         ""
     } else {
         "NONE"
+    }
+}
+
+fn Ir.RtBundle.leaf_loop(rem: U64, +nm: String, i: U64, last_dot: U64) -> U64 {
+    if rem == 0 || i >= nm.len() {
+        last_dot
+    } else {
+        let +nd = if nm.byte_at(i) == 46 { i.wrap_add(1) } else { last_dot };
+        Ir.RtBundle.leaf_loop(rem.sat_sub(1), nm, i.wrap_add(1), nd)
+    }
+}
+
+fn Ir.RtBundle.leaf_name(+nm: String) -> String {
+    let +st = Ir.RtBundle.leaf_loop(nm.len().wrap_add(1), nm, 0, 0);
+    if st == 0 { nm } else { nm.slice(st, nm.len()) }
+}
+
+fn Ir.RtBundle.low_intrinsic(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+    +txt: String,
+) -> IrLowRes {
+    let +cur_fn = vtypes.get_str("$cur_fn");
+    let +iptys = Ir.RtBundle.intrinsic_ptys(txt);
+    if syms.struct_fields.contains("$fn_rt:".concat(cur_fn)) == false {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ForbiddenIntrinsic", ts, pos, f"intrinsic '${txt}' may only be called from @runtime functions", "use a safe stdlib or effect API instead"))
+    } else if iptys == "NONE" {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownFn", ts, pos, f"unknown runtime intrinsic '${txt}'", ""))
+    } else {
+        let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter, 0, iptys);
+        if ar_r.err != "" {
+            ar_r
+        } else {
+            let +cname = "fn_u__".concat(txt);
+            let (ar1, nid) = Ir.Arena.push(ar_r.arena, 30, "U64", txt, cname, "", ar_r.node, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, "U64", ar_r.counter)
+        }
+    }
+}
+
+fn Ir.RtBundle.rt_cname(+nm: String) -> String {
+    let +leaf = Ir.RtBundle.leaf_name(nm);
+    if leaf.starts_with("rt__") || leaf.starts_with("ext__") || leaf.starts_with("dirt_wasm_") {
+        leaf
+    } else {
+        "fn_u__".concat(Core.Fmt.c_ident(nm))
     }
 }
 
@@ -70,112 +175,7 @@ fn Ir.RtBundle.slice_spans_loop(
     }
 }
 
-fn Ir.RtBundle.collect_one_tier(+src: String, +ts: TokStream, +sf: Map<String, String>, +tier: String) -> Map<String, String> {
-    let +raw = sf.get_str("$rt_spans:".concat(tier));
-    if raw == "" {
-        sf
-    } else {
-        let +arr = raw.split(",");
-        let +txt = Ir.RtBundle.slice_spans_loop(arr.len().wrap_add(1), src, ts, arr, 0, StrBuf::new());
-        sf.insert("$rt_bundle:".concat(tier), txt).insert("$rt_bundle:has", "1")
-    }
-}
-
-fn Ir.RtBundle.collect_bundles(+src: String, +ts: TokStream, +syms: SymTables) -> SymTables {
-    let +sf0 = Ir.RtBundle.collect_one_tier(src, ts, syms.struct_fields, "core");
-    let +sf1 = Ir.RtBundle.collect_one_tier(src, ts, sf0, "core2");
-    let +sf2 = Ir.RtBundle.collect_one_tier(src, ts, sf1, "sys");
-    let +sf3 = Ir.RtBundle.collect_one_tier(src, ts, sf2, "ext");
-    let +sf4 = Ir.RtBundle.collect_one_tier(src, ts, sf3, "wasm");
-    SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: sf4,
-        enum_set: syms.enum_set,
-        c_types: syms.c_types,
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd,
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
-        err: syms.err,
-    }
-}
-
-fn Ir.RtBundle.add_rodata_raw(ctx: DirectCtx, +raw: String) -> (DirectCtx, U64) {
-    let +off = ctx.rodata.len();
-    let +ro1 = Ir.Bin.push_ascii(raw.len().wrap_add(1), ctx.rodata, raw, 0).push(0);
-    let +nc = DirectCtx {
-        buf: ctx.buf,
-        rodata: ro1,
-        str_off: ctx.str_off,
-        fn_idx: ctx.fn_idx,
-        fn_off: ctx.fn_off,
-        locals: ctx.locals,
-        providers: ctx.providers,
-        fix_pos: ctx.fix_pos,
-        fix_sym: ctx.fix_sym,
-        fix_kind: ctx.fix_kind,
-        n_locals: ctx.n_locals,
-        tco_off: ctx.tco_off,
-        err: ctx.err,
-    };
-    (nc, off)
-}
-
-fn Ir.RtBundle.emit_tier_arm(ctx: DirectCtx, tier: U64, +raw: String) -> DirectCtx {
-    let (c1, off) = Ir.RtBundle.add_rodata_raw(ctx, raw);
-    let +b0 = Ir.Bin.p2(Ir.Bin.p4(c1.buf, 72, 131, 255, tier), 117, 8);
-    let +fpos = b0.len().wrap_add(3);
-    let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0), 195);
-    Ir.Bin.add_fix(Ir.Bin.with_buf(c1, b1), fpos, off.to_str(), 2)
-}
-
-fn Ir.RtBundle.emit_bundle_fn(ctx: DirectCtx, +syms: SymTables) -> DirectCtx {
-    let +c0 = Ir.Bin.def_sym(ctx, "fn_u__Ir__RtBundle__tier_src", ctx.buf.len());
-    let +c1 = Ir.RtBundle.emit_tier_arm(c0, 1, syms.struct_fields.get_str("$rt_bundle:core"));
-    let +c2 = Ir.RtBundle.emit_tier_arm(c1, 2, syms.struct_fields.get_str("$rt_bundle:core2"));
-    let +c3 = Ir.RtBundle.emit_tier_arm(c2, 4, syms.struct_fields.get_str("$rt_bundle:sys"));
-    let +c4 = Ir.RtBundle.emit_tier_arm(c3, 8, syms.struct_fields.get_str("$rt_bundle:ext"));
-    let +c5 = Ir.RtBundle.emit_tier_arm(c4, 16, syms.struct_fields.get_str("$rt_bundle:wasm"));
-    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(c5, "");
-    let +fpos = c6.buf.len().wrap_add(3);
-    let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(c6.buf, 72, 141, 5), 0), 195);
-    Ir.Bin.add_fix(Ir.Bin.with_buf(c6, b1), fpos, off_empty.to_str(), 2)
-}
-
-fn Ir.RtBundle.low_intrinsic(
-    fuel: U64,
-    +ts: TokStream,
-    pos: U64,
-    +syms: SymTables,
-    +vtypes: Map<String, String>,
-    ar: IrArena,
-    ds: IrDecls,
-    counter: U64,
-    +txt: String,
-) -> IrLowRes {
-    let +cur_fn = vtypes.get_str("$cur_fn");
-    let +iptys = Ir.RtBundle.intrinsic_ptys(txt);
-    if syms.struct_fields.contains("$fn_rt:".concat(cur_fn)) == false {
-        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ForbiddenIntrinsic", ts, pos, f"intrinsic '${txt}' may only be called from @runtime functions", "use a safe stdlib or effect API instead"))
-    } else if iptys == "NONE" {
-        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownFn", ts, pos, f"unknown runtime intrinsic '${txt}'", ""))
-    } else {
-        let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter, 0, iptys);
-        if ar_r.err != "" {
-            ar_r
-        } else {
-            let +cname = "fn_u__".concat(txt);
-            let (ar1, nid) = Ir.Arena.push(ar_r.arena, 30, "U64", txt, cname, "", ar_r.node, 0, 0, 0);
-            Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, "U64", ar_r.counter)
-        }
-    }
+fn Ir.RtBundle.tier_src(tier: U64) -> String {
+    if tier == 0 { "" } else { "" }
 }
 

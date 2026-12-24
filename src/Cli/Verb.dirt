@@ -1,55 +1,3 @@
-@register(CliVerb, "--version")
-fn Cli.Verb.version_long(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
-    let _av = av;
-    let +fv = Fs.read_file("VERSION").trim();
-    let +v = if fv != "" { fv } else if Core.Proc.run_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
-    Cli.Out.ok("--version", f"dirt ${v} (self-hosted)")
-}
-
-@register(CliVerb, "-V")
-fn Cli.Verb.version_short(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
-    Cli.Verb.version_long(av)
-}
-
-@register(CliVerb, "ls")
-fn Cli.Verb.ls(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
-    let +argc = av.len();
-    if argc < 4 {
-        Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix]")
-    } else {
-        let +rows = Core.Sql.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "");
-        if rows.starts_with("ERROR") {
-            Cli.Out.err(3, "ls", rows)
-        } else if rows == "" || rows == "OK" {
-            Cli.Out.ok("ls", "")
-        } else {
-            Cli.Out.summarize_lines("ls", rows.trim().split("\n"), 40, "pass a namespace prefix like 'dirt ls Core.'")
-        }
-    }
-}
-
-@register(CliVerb, "grep")
-fn Cli.Verb.grep(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
-    let +argc = av.len();
-    if argc < 5 {
-        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)")
-    } else {
-        let +c = Core.Str.str_to_u64(Core.Args.flag_value(av, "-C"));
-        let +a0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-A"));
-        let +b0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-B"));
-        let +a = if a0 > 0 { a0 } else { c };
-        let +b = if b0 > 0 { b0 } else { c };
-        let +out = Db.Query.db_grep_ctx_core(av.get_str(2), av.get_str(3), av.get_str(4), b, a, Core.Args.flag_value(av, "--def"));
-        if out.starts_with("error:") {
-            Cli.Out.err(3, "grep", out)
-        } else if out == "" {
-            Cli.Out.err(1, "grep", "")
-        } else {
-            Cli.Out.summarize_lines("grep", out.trim().split("\n"), 30, "narrow the search pattern or pass --def NAME")
-        }
-    }
-}
-
 @register(CliVerb, "find")
 fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
@@ -90,6 +38,59 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
     }
 }
 
+@register(CliVerb, "grep")
+fn Cli.Verb.grep(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +argc = av.len();
+    if argc < 5 {
+        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)")
+    } else {
+        let +c = Core.Str.str_to_u64(Core.Args.flag_value(av, "-C"));
+        let +a0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-A"));
+        let +b0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-B"));
+        let +a = if a0 > 0 { a0 } else { c };
+        let +b = if b0 > 0 { b0 } else { c };
+        let +out = Db.Query.db_grep_ctx_core(av.get_str(2), av.get_str(3), av.get_str(4), b, a, Core.Args.flag_value(av, "--def"));
+        if out.starts_with("error:") {
+            Cli.Out.err(3, "grep", out)
+        } else if out == "" {
+            Cli.Out.err(1, "grep", "")
+        } else {
+            Cli.Out.summarize_lines("grep", out.trim().split("\n"), 30, "narrow the search pattern or pass --def NAME")
+        }
+    }
+}
+
+@register(CliVerb, "ls")
+fn Cli.Verb.ls(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +argc = av.len();
+    if argc < 4 {
+        Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix]")
+    } else {
+        let +rows = Core.Sql.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "");
+        if rows.starts_with("ERROR") {
+            Cli.Out.err(3, "ls", rows)
+        } else if rows == "" || rows == "OK" {
+            Cli.Out.ok("ls", "")
+        } else {
+            Cli.Out.summarize_lines("ls", rows.trim().split("\n"), 40, "pass a namespace prefix like 'dirt ls Core.'")
+        }
+    }
+}
+
+fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap } {
+    let +stream = cmd == "run" || cmd == "dump" || cmd == "fmt" || cmd == "emit-ts" || cmd == "lsp" || cmd == "mcp";
+    if stream {
+        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
+        (rc, "")
+    } else {
+        let _cl = IoCap.clear();
+        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
+        let +raw = IoCap.drain().strip_suffix("\n");
+        let +v = if cmd == "" { "guide" } else { cmd };
+        Cli.Out.res(rc, v, raw)
+    }
+}
+
 fn Cli.Verb.run_legacy_dispatch(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
     if argc < 2 {
         Cli.Tools.print_guide_topic("")
@@ -123,17 +124,16 @@ fn Cli.Verb.run_legacy_dispatch(+av: Array<String>, +cmd: String, argc: U64) -> 
     }
 }
 
-fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap } {
-    let +stream = cmd == "run" || cmd == "dump" || cmd == "fmt" || cmd == "emit-ts" || cmd == "lsp" || cmd == "mcp";
-    if stream {
-        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
-        (rc, "")
-    } else {
-        let _cl = IoCap.clear();
-        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
-        let +raw = IoCap.drain().strip_suffix("\n");
-        let +v = if cmd == "" { "guide" } else { cmd };
-        Cli.Out.res(rc, v, raw)
-    }
+@register(CliVerb, "--version")
+fn Cli.Verb.version_long(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let _av = av;
+    let +fv = Fs.read_file("VERSION").trim();
+    let +v = if fv != "" { fv } else if Core.Proc.run_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
+    Cli.Out.ok("--version", f"dirt ${v} (self-hosted)")
+}
+
+@register(CliVerb, "-V")
+fn Cli.Verb.version_short(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
+    Cli.Verb.version_long(av)
 }
 

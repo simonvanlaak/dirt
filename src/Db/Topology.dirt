@@ -1,109 +1,53 @@
-fn Db.Topology.lca_loop(rem: U64, +a: Array<String>, +b: Array<String>, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= a.len() || idx >= b.len() {
-        acc
-    } else {
-        let +sa = a.get_str(idx);
-        let +sb = b.get_str(idx);
-        if sa == "" || sa != sb {
-            acc
-        } else {
-            let +next = if acc == "" { sa } else { f"${acc}.${sa}" };
-            Db.Topology.lca_loop(rem.sat_sub(1), a, b, idx.wrap_add(1), next)
-        }
-    }
-}
-
-fn Db.Topology.lca_ns(+a: String, +b: String) -> String {
-    if a == "" || b == "" {
-        ""
-    } else {
-        let +pa = a.split(".");
-        let +pb = b.split(".");
-        Db.Topology.lca_loop(pa.len().wrap_add(1), pa, pb, 0, "")
-    }
-}
-
-fn Db.Topology.child_under(+parent: String, +ns: String) -> String {
-    if ns == "" || ns == parent {
-        ""
-    } else if parent == "" {
-        ns.split(".").get_str(0)
-    } else {
-        let +pfx = parent.concat(".");
-        if ns.starts_with(pfx) == false {
-            ""
-        } else {
-            let +rest = ns.slice(pfx.len(), ns.len());
-            let +seg = rest.split(".").get_str(0);
-            f"${parent}.${seg}"
-        }
-    }
-}
-
-fn Db.Topology.role_of(+ns: String, +roles: Map<String, String>) -> String {
-    if roles.contains(ns) { roles.get_str(ns) } else { "stream" }
-}
-
-fn Db.Topology.has_role_ancestor(rem: U64, +ns: String, +stop: String, +roles: Map<String, String>, +target: String) -> Bool {
-    if rem == 0 || ns == "" || ns == stop {
-        false
-    } else if roles.contains(ns) && roles.get_str(ns) == target {
-        true
-    } else {
-        Db.Topology.has_role_ancestor(rem.sat_sub(1), Db.Vcs.ns_of(ns), stop, roles, target)
-    }
-}
-
-fn Db.Topology.is_public_attr_loop(rem: U64, +ts: TokStream, pos: U64) -> Bool {
-    if rem == 0 || pos >= ts.kinds.len() || ts.texts.get_str(pos) != "@" {
-        false
-    } else {
-        let +aname = ts.texts.get_str(pos.wrap_add(1));
-        if aname == "public" || aname == "export" {
-            true
-        } else {
-            Db.Topology.is_public_attr_loop(rem.sat_sub(1), ts, Parse.Syntax.skip_attr(ts, pos))
-        }
-    }
-}
-
-fn Db.Topology.is_public_src(+src: String) -> Bool {
-    if src.starts_with("@") == false {
-        false
-    } else {
-        let +ts = Lex.lex_source_unexpanded(src);
-        Db.Topology.is_public_attr_loop(ts.kinds.len().wrap_add(1), ts, 0)
-    }
-}
-
-fn Db.Topology.parse_decl(+src: String) -> (String, String) {
-    let +ts = Lex.lex_source_unexpanded(src);
-    if ts.kinds.len() < 4 || ts.texts.get_str(0) != "topology" {
-        ("", "")
-    } else {
-        let +ns = Parse.Syntax.topology_ns(ts.kinds.len().wrap_add(1), ts, 1, "");
-        let +eq = Parse.Syntax.topology_eq_pos(ts.kinds.len().wrap_add(1), ts, 1);
-        let +role = if eq > 0 && eq.wrap_add(1) < ts.kinds.len() { ts.texts.get_str(eq.wrap_add(1)) } else { "" };
-        (ns, role)
-    }
-}
-
-fn Db.Topology.load_roles_loop(
-    rem: U64,
-    +srcs: Array<String>,
-    idx: U64,
+fn Db.Topology.add_plat_edge(
+    +c_ns: String,
+    +d_ns: String,
     +roles: Map<String, String>,
     +has_ch: Map<String, String>,
-) -> (Map<String, String>, Map<String, String>) {
-    if rem == 0 || idx >= srcs.len() {
-        (roles, has_ch)
+    +adj: Map<String, String>,
+    +pnodes: Array<String>,
+    +pseen: Map<String, String>,
+) -> (Map<String, String>, Array<String>, Map<String, String>) {
+    if c_ns == "" || d_ns == "" || c_ns == d_ns {
+        (adj, pnodes, pseen)
     } else {
-        let (ns, role) = Db.Topology.parse_decl(srcs.get_str(idx));
-        if ns != "" && (role == "stream" || role == "platform" || role == "subsystem" || role == "enabling") {
-            let +parent = Db.Vcs.ns_of(ns);
-            Db.Topology.load_roles_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), roles.insert(ns, role), has_ch.insert(parent, "1"))
+        let +lca = Db.Topology.lca_ns(c_ns, d_ns);
+        if has_ch.contains(lca) == false {
+            (adj, pnodes, pseen)
         } else {
-            Db.Topology.load_roles_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), roles, has_ch)
+            let +c_seg = Db.Topology.child_under(lca, c_ns);
+            let +d_seg = Db.Topology.child_under(lca, d_ns);
+            if c_seg != "" && d_seg != "" && c_seg != d_seg && Db.Topology.role_of(c_seg, roles) == "platform" && Db.Topology.role_of(d_seg, roles) == "platform" {
+                let +prev = if adj.contains(c_seg) { adj.get_str(c_seg) } else { "" };
+                let +nadj = if prev == "" { adj.insert(c_seg, d_seg) } else if prev == d_seg || prev.contains(f"\n${d_seg}") || prev.starts_with(f"${d_seg}\n") { adj } else { adj.insert(c_seg, f"${prev}\n${d_seg}") };
+                let +pn1 = if pseen.contains(c_seg) { pnodes } else { pnodes.push(c_seg) };
+                (nadj, pn1, pseen.insert(c_seg, "1"))
+            } else {
+                (adj, pnodes, pseen)
+            }
+        }
+    }
+}
+
+fn Db.Topology.can_unit_call(+caller_unit: String, +cand: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> Bool {
+    if cand == "" || cand == caller_unit {
+        false
+    } else {
+        let +c_role = Db.Topology.role_of(caller_unit, roles);
+        if c_role == "enabling" {
+            true
+        } else {
+            let +lca = Db.Topology.lca_ns(caller_unit, cand);
+            let +d_seg = Db.Topology.child_under(lca, cand);
+            if d_seg == "" || d_seg != cand {
+                false
+            } else {
+                let +d_role = Db.Topology.role_of(d_seg, roles);
+                if c_role == "platform" {
+                    d_role == "platform"
+                } else {
+                    d_role == "platform" || d_role == "subsystem"
+                }
+            }
         }
     }
 }
@@ -160,33 +104,68 @@ fn Db.Topology.check_edge(
     }
 }
 
-fn Db.Topology.dfs_cycle_list(
-    rem: U64,
-    +adj: Map<String, String>,
-    +nbrs: Array<String>,
-    idx: U64,
-    +target: String,
-    +vis: Map<String, String>,
-) -> Bool {
-    if rem == 0 || idx >= nbrs.len() {
-        false
+fn Db.Topology.check_entrypoint_def(+nm: String, +src: String, +roles: Map<String, String>) -> String {
+    let +ns = Db.Vcs.ns_of(nm);
+    if ns == "" || Db.Topology.has_entrypoint_src(src) == false {
+        ""
+    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "platform") {
+        f"error: TopologyViolation (PlatformEntrypoint: ${nm}) | hint: @register and @export entrypoints must live in a stream namespace, not platform"
+    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "enabling") {
+        f"error: TopologyViolation (EnablingEntrypoint: ${nm}) | hint: enabling namespaces cannot declare @register or @export production entrypoints"
     } else {
-        let +n = nbrs.get_str(idx);
-        if n == "" {
-            Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis)
-        } else if n == target {
-            true
-        } else if vis.contains(n) {
-            Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis)
+        ""
+    }
+}
+
+fn Db.Topology.check_ep_db_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +viols: Array<String>,
+) -> Array<String> needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        viols
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +err = Db.Topology.check_entrypoint_def(nm, src, roles);
+        let +v1 = if err == "" { viols } else { viols.push(err) };
+        Db.Topology.check_ep_db_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), roles, v1)
+    }
+}
+
+fn Db.Topology.check_ep_src_loop(
+    rem: U64,
+    +sr: SplitRes,
+    idx: U64,
+    +roles: Map<String, String>,
+    +viols: Array<String>,
+) -> Array<String> {
+    if rem == 0 || idx >= sr.names.len() {
+        viols
+    } else {
+        let +nm = sr.names.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +err = Db.Topology.check_entrypoint_def(nm, dsrc, roles);
+        let +v1 = if err == "" { viols } else { viols.push(err) };
+        Db.Topology.check_ep_src_loop(rem.sat_sub(1), sr, idx.wrap_add(1), roles, v1)
+    }
+}
+
+fn Db.Topology.check_missing_roles_loop(rem: U64, +ns_list: Array<String>, idx: U64, +roles: Map<String, String>, +viols: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= ns_list.len() {
+        viols
+    } else {
+        let +ns = ns_list.get_str(idx);
+        let +v1 = if ns != "" && roles.contains(ns) == false {
+            viols.push(f"error: MissingTopologyRole (${ns}) | hint: declare 'topology ${ns} = stream | platform | subsystem | enabling;' for every top-level namespace")
         } else {
-            let +hit = if adj.contains(n) {
-                let +nexts = adj.get_str(n).split("\n");
-                Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nexts, 0, target, vis.insert(n, "1"))
-            } else {
-                false
-            };
-            if hit { true } else { Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis.insert(n, "1")) }
-        }
+            viols
+        };
+        Db.Topology.check_missing_roles_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), roles, v1)
     }
 }
 
@@ -215,73 +194,45 @@ fn Db.Topology.check_platform_cycles_loop(
     }
 }
 
-fn Db.Topology.add_plat_edge(
-    +c_ns: String,
-    +d_ns: String,
-    +roles: Map<String, String>,
-    +has_ch: Map<String, String>,
-    +adj: Map<String, String>,
-    +pnodes: Array<String>,
-    +pseen: Map<String, String>,
-) -> (Map<String, String>, Array<String>, Map<String, String>) {
-    if c_ns == "" || d_ns == "" || c_ns == d_ns {
-        (adj, pnodes, pseen)
+fn Db.Topology.child_under(+parent: String, +ns: String) -> String {
+    if ns == "" || ns == parent {
+        ""
+    } else if parent == "" {
+        ns.split(".").get_str(0)
     } else {
-        let +lca = Db.Topology.lca_ns(c_ns, d_ns);
-        if has_ch.contains(lca) == false {
-            (adj, pnodes, pseen)
+        let +pfx = parent.concat(".");
+        if ns.starts_with(pfx) == false {
+            ""
         } else {
-            let +c_seg = Db.Topology.child_under(lca, c_ns);
-            let +d_seg = Db.Topology.child_under(lca, d_ns);
-            if c_seg != "" && d_seg != "" && c_seg != d_seg && Db.Topology.role_of(c_seg, roles) == "platform" && Db.Topology.role_of(d_seg, roles) == "platform" {
-                let +prev = if adj.contains(c_seg) { adj.get_str(c_seg) } else { "" };
-                let +nadj = if prev == "" { adj.insert(c_seg, d_seg) } else if prev == d_seg || prev.contains(f"\n${d_seg}") || prev.starts_with(f"${d_seg}\n") { adj } else { adj.insert(c_seg, f"${prev}\n${d_seg}") };
-                let +pn1 = if pseen.contains(c_seg) { pnodes } else { pnodes.push(c_seg) };
-                (nadj, pn1, pseen.insert(c_seg, "1"))
-            } else {
-                (adj, pnodes, pseen)
-            }
+            let +rest = ns.slice(pfx.len(), ns.len());
+            let +seg = rest.split(".").get_str(0);
+            f"${parent}.${seg}"
         }
     }
 }
 
-fn Db.Topology.scan_edges_loop(
+fn Db.Topology.collect_allowed_loop(
     rem: U64,
-    +edges: Array<String>,
+    +caller_unit: String,
+    +cands: Array<String>,
     idx: U64,
     +roles: Map<String, String>,
     +has_ch: Map<String, String>,
-    +pub_map: Map<String, String>,
-    +adj: Map<String, String>,
-    +pnodes: Array<String>,
-    +pseen: Map<String, String>,
-    +viols: Array<String>,
-) -> Array<String> {
-    if rem == 0 || idx >= edges.len() {
-        Db.Topology.check_platform_cycles_loop(pnodes.len().wrap_add(1), pnodes, 0, adj, viols)
+    acc: StrBuf,
+    cnt: U64,
+) -> String {
+    if rem == 0 || idx >= cands.len() {
+        if cnt == 0 { "(none)" } else { acc.finish() }
     } else {
-        let +ep = edges.get_str(idx).split("\t");
-        if ep.len() < 2 {
-            Db.Topology.scan_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), roles, has_ch, pub_map, adj, pnodes, pseen, viols)
+        let +cand = cands.get_str(idx);
+        if Db.Topology.can_unit_call(caller_unit, cand, roles, has_ch) {
+            let +d_role = Db.Topology.role_of(cand, roles);
+            let +lbl = if d_role == "subsystem" { f"${cand}(@public)" } else { cand };
+            let +a1 = if cnt > 0 { acc.push(", ") } else { acc };
+            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, a1.push(lbl), cnt.wrap_add(1))
         } else {
-            let +caller = ep.get_str(0);
-            let +dep = ep.get_str(1);
-            let +err = Db.Topology.check_edge(caller, dep, roles, has_ch, pub_map);
-            let +v1 = if err == "" { viols } else { viols.push(err) };
-            let (nadj, npn, nps) = Db.Topology.add_plat_edge(Db.Vcs.ns_of(caller), Db.Vcs.ns_of(dep), roles, has_ch, adj, pnodes, pseen);
-            Db.Topology.scan_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), roles, has_ch, pub_map, nadj, npn, nps, v1)
+            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, acc, cnt)
         }
-    }
-}
-
-fn Db.Topology.load_pubs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pub_map: Map<String, String>) -> Map<String, String> needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        pub_map
-    } else {
-        let +nm = names.get_str(idx);
-        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let +pm1 = if Db.Topology.is_public_src(src) { pub_map.insert(nm, "1") } else { pub_map };
-        Db.Topology.load_pubs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pm1)
     }
 }
 
@@ -370,6 +321,302 @@ fn Db.Topology.db_topology_cli(+db: String, +sub: String, +branch: String, +ns: 
     }
 }
 
+fn Db.Topology.dfs_cycle_list(
+    rem: U64,
+    +adj: Map<String, String>,
+    +nbrs: Array<String>,
+    idx: U64,
+    +target: String,
+    +vis: Map<String, String>,
+) -> Bool {
+    if rem == 0 || idx >= nbrs.len() {
+        false
+    } else {
+        let +n = nbrs.get_str(idx);
+        if n == "" {
+            Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis)
+        } else if n == target {
+            true
+        } else if vis.contains(n) {
+            Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis)
+        } else {
+            let +hit = if adj.contains(n) {
+                let +nexts = adj.get_str(n).split("\n");
+                Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nexts, 0, target, vis.insert(n, "1"))
+            } else {
+                false
+            };
+            if hit { true } else { Db.Topology.dfs_cycle_list(rem.sat_sub(1), adj, nbrs, idx.wrap_add(1), target, vis.insert(n, "1")) }
+        }
+    }
+}
+
+fn Db.Topology.effective_unit_loop(rem: U64, +ns: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> String {
+    if rem == 0 || ns == "" {
+        ""
+    } else {
+        let +parent = Db.Vcs.ns_of(ns);
+        if roles.contains(ns) || has_ch.contains(parent) {
+            ns
+        } else {
+            Db.Topology.effective_unit_loop(rem.sat_sub(1), parent, roles, has_ch)
+        }
+    }
+}
+
+fn Db.Topology.extract_ns_list_loop(rem: U64, +srcs: Array<String>, idx: U64, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= srcs.len() {
+        out
+    } else {
+        let (ns, role) = Db.Topology.parse_decl(srcs.get_str(idx));
+        let +o1 = if ns != "" && role != "" { out.push(ns) } else { out };
+        Db.Topology.extract_ns_list_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), o1)
+    }
+}
+
+fn Db.Topology.format_unit_line(
+    +unit: String,
+    +cands: Array<String>,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> String {
+    let +role = Db.Topology.role_of(unit, roles);
+    if role == "enabling" {
+        f"${unit}\tenabling\tmay call: * (unreferenced by production)"
+    } else {
+        let +allowed = Db.Topology.collect_allowed_loop(cands.len().wrap_add(1), unit, cands, 0, roles, has_ch, StrBuf::new(), 0);
+        if role == "platform" {
+            f"${unit}\tplatform\tmay call: ${allowed} (DAG, no @register/@export)"
+        } else if role == "subsystem" {
+            f"${unit}\tsubsystem\tmay call: ${allowed} (external callers need @public)"
+        } else {
+            f"${unit}\tstream\tmay call: ${allowed}"
+        }
+    }
+}
+
+fn Db.Topology.has_entrypoint_src(+src: String) -> Bool {
+    if src.starts_with("@") == false {
+        false
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        Db.Topology.has_ep_attr_loop(ts.kinds.len().wrap_add(1), ts, 0)
+    }
+}
+
+fn Db.Topology.has_ep_attr_loop(rem: U64, +ts: TokStream, pos: U64) -> Bool {
+    if rem == 0 || pos >= ts.kinds.len() || ts.texts.get_str(pos) != "@" {
+        false
+    } else {
+        let +aname = ts.texts.get_str(pos.wrap_add(1));
+        if aname == "register" || aname == "export" {
+            true
+        } else {
+            Db.Topology.has_ep_attr_loop(rem.sat_sub(1), ts, Parse.Syntax.skip_attr(ts, pos))
+        }
+    }
+}
+
+fn Db.Topology.has_role_ancestor(rem: U64, +ns: String, +stop: String, +roles: Map<String, String>, +target: String) -> Bool {
+    if rem == 0 || ns == "" || ns == stop {
+        false
+    } else if roles.contains(ns) && roles.get_str(ns) == target {
+        true
+    } else {
+        Db.Topology.has_role_ancestor(rem.sat_sub(1), Db.Vcs.ns_of(ns), stop, roles, target)
+    }
+}
+
+fn Db.Topology.is_public_attr_loop(rem: U64, +ts: TokStream, pos: U64) -> Bool {
+    if rem == 0 || pos >= ts.kinds.len() || ts.texts.get_str(pos) != "@" {
+        false
+    } else {
+        let +aname = ts.texts.get_str(pos.wrap_add(1));
+        if aname == "public" || aname == "export" {
+            true
+        } else {
+            Db.Topology.is_public_attr_loop(rem.sat_sub(1), ts, Parse.Syntax.skip_attr(ts, pos))
+        }
+    }
+}
+
+fn Db.Topology.is_public_src(+src: String) -> Bool {
+    if src.starts_with("@") == false {
+        false
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        Db.Topology.is_public_attr_loop(ts.kinds.len().wrap_add(1), ts, 0)
+    }
+}
+
+fn Db.Topology.lca_loop(rem: U64, +a: Array<String>, +b: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= a.len() || idx >= b.len() {
+        acc
+    } else {
+        let +sa = a.get_str(idx);
+        let +sb = b.get_str(idx);
+        if sa == "" || sa != sb {
+            acc
+        } else {
+            let +next = if acc == "" { sa } else { f"${acc}.${sa}" };
+            Db.Topology.lca_loop(rem.sat_sub(1), a, b, idx.wrap_add(1), next)
+        }
+    }
+}
+
+fn Db.Topology.lca_ns(+a: String, +b: String) -> String {
+    if a == "" || b == "" {
+        ""
+    } else {
+        let +pa = a.split(".");
+        let +pb = b.split(".");
+        Db.Topology.lca_loop(pa.len().wrap_add(1), pa, pb, 0, "")
+    }
+}
+
+fn Db.Topology.load_pubs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pub_map: Map<String, String>) -> Map<String, String> needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        pub_map
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +pm1 = if Db.Topology.is_public_src(src) { pub_map.insert(nm, "1") } else { pub_map };
+        Db.Topology.load_pubs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pm1)
+    }
+}
+
+fn Db.Topology.load_roles_loop(
+    rem: U64,
+    +srcs: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> (Map<String, String>, Map<String, String>) {
+    if rem == 0 || idx >= srcs.len() {
+        (roles, has_ch)
+    } else {
+        let (ns, role) = Db.Topology.parse_decl(srcs.get_str(idx));
+        if ns != "" && (role == "stream" || role == "platform" || role == "subsystem" || role == "enabling") {
+            let +parent = Db.Vcs.ns_of(ns);
+            Db.Topology.load_roles_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), roles.insert(ns, role), has_ch.insert(parent, "1"))
+        } else {
+            Db.Topology.load_roles_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), roles, has_ch)
+        }
+    }
+}
+
+fn Db.Topology.parse_decl(+src: String) -> (String, String) {
+    let +ts = Lex.lex_source_unexpanded(src);
+    if ts.kinds.len() < 4 || ts.texts.get_str(0) != "topology" {
+        ("", "")
+    } else {
+        let +ns = Parse.Syntax.topology_ns(ts.kinds.len().wrap_add(1), ts, 1, "");
+        let +eq = Parse.Syntax.topology_eq_pos(ts.kinds.len().wrap_add(1), ts, 1);
+        let +role = if eq > 0 && eq.wrap_add(1) < ts.kinds.len() { ts.texts.get_str(eq.wrap_add(1)) } else { "" };
+        (ns, role)
+    }
+}
+
+fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", branch, "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        0
+    } else {
+        let +ns = Db.Vcs.ns_of(def_name);
+        if ns == "" {
+            0
+        } else {
+            let +srcs = raw.split("\n");
+            let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+            let +cands = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
+            let +unit = Db.Topology.effective_unit_loop(16, ns, roles, has_ch);
+            if unit == "" {
+                0
+            } else {
+                let _p = Io.println(f"topology: ${Db.Topology.format_unit_line(unit, cands, roles, has_ch)}");
+                0
+            }
+        }
+    }
+}
+
+fn Db.Topology.print_list_loop(
+    rem: U64,
+    +units: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> U64 needs { Io } {
+    if rem == 0 || idx >= units.len() {
+        0
+    } else {
+        let _p = Io.println(Db.Topology.format_unit_line(units.get_str(idx), units, roles, has_ch));
+        Db.Topology.print_list_loop(rem.sat_sub(1), units, idx.wrap_add(1), roles, has_ch)
+    }
+}
+
+fn Db.Topology.role_of(+ns: String, +roles: Map<String, String>) -> String {
+    if roles.contains(ns) { roles.get_str(ns) } else { "stream" }
+}
+
+fn Db.Topology.scan_edges_loop(
+    rem: U64,
+    +edges: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+    +pub_map: Map<String, String>,
+    +adj: Map<String, String>,
+    +pnodes: Array<String>,
+    +pseen: Map<String, String>,
+    +viols: Array<String>,
+) -> Array<String> {
+    if rem == 0 || idx >= edges.len() {
+        Db.Topology.check_platform_cycles_loop(pnodes.len().wrap_add(1), pnodes, 0, adj, viols)
+    } else {
+        let +ep = edges.get_str(idx).split("\t");
+        if ep.len() < 2 {
+            Db.Topology.scan_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), roles, has_ch, pub_map, adj, pnodes, pseen, viols)
+        } else {
+            let +caller = ep.get_str(0);
+            let +dep = ep.get_str(1);
+            let +err = Db.Topology.check_edge(caller, dep, roles, has_ch, pub_map);
+            let +v1 = if err == "" { viols } else { viols.push(err) };
+            let (nadj, npn, nps) = Db.Topology.add_plat_edge(Db.Vcs.ns_of(caller), Db.Vcs.ns_of(dep), roles, has_ch, adj, pnodes, pseen);
+            Db.Topology.scan_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), roles, has_ch, pub_map, nadj, npn, nps, v1)
+        }
+    }
+}
+
+fn Db.Topology.src_check_topology(+src: String) -> U64 needs { Io } {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    if sr.err != "" {
+        0
+    } else {
+        let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
+        Db.Topology.src_check_topology_sr(ts, sr, defined)
+    }
+}
+
+fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Map<String, U64>) -> U64 needs { Io } {
+    let (topo_srcs, pub_map, edges) = Db.Topology.src_scan_decls(sr.names.len().wrap_add(1), ts, sr, 0, defined, Array::new(), Map::new(), Array::new());
+    if topo_srcs.len() == 0 {
+        0
+    } else {
+        let (roles, has_ch) = Db.Topology.load_roles_loop(topo_srcs.len().wrap_add(1), topo_srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+        let +epv = Db.Topology.check_ep_src_loop(sr.names.len().wrap_add(1), sr, 0, roles, Array::new());
+        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
+        if viols.len() == 0 {
+            0
+        } else {
+            let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
+            let _p = Io.println(out);
+            7
+        }
+    }
+}
+
 fn Db.Topology.src_collect_edges_tok(
     rem: U64,
     +ts: TokStream,
@@ -416,253 +663,6 @@ fn Db.Topology.src_scan_decls(
             let +t_en = sr.tends.get_u64(idx);
             let +e1 = Db.Topology.src_collect_edges_tok(t_en.sat_sub(t_st), ts, t_st, nm, defined, Map::new(), edges);
             Db.Topology.src_scan_decls(rem.sat_sub(1), ts, sr, idx.wrap_add(1), defined, topo_srcs, pm1, e1)
-        }
-    }
-}
-
-fn Db.Topology.src_check_topology(+src: String) -> U64 needs { Io } {
-    let +ts = Lex.lex_source_unexpanded(src);
-    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-    if sr.err != "" {
-        0
-    } else {
-        let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
-        Db.Topology.src_check_topology_sr(ts, sr, defined)
-    }
-}
-
-fn Db.Topology.check_missing_roles_loop(rem: U64, +ns_list: Array<String>, idx: U64, +roles: Map<String, String>, +viols: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= ns_list.len() {
-        viols
-    } else {
-        let +ns = ns_list.get_str(idx);
-        let +v1 = if ns != "" && roles.contains(ns) == false {
-            viols.push(f"error: MissingTopologyRole (${ns}) | hint: declare 'topology ${ns} = stream | platform | subsystem | enabling;' for every top-level namespace")
-        } else {
-            viols
-        };
-        Db.Topology.check_missing_roles_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), roles, v1)
-    }
-}
-
-fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Map<String, U64>) -> U64 needs { Io } {
-    let (topo_srcs, pub_map, edges) = Db.Topology.src_scan_decls(sr.names.len().wrap_add(1), ts, sr, 0, defined, Array::new(), Map::new(), Array::new());
-    if topo_srcs.len() == 0 {
-        0
-    } else {
-        let (roles, has_ch) = Db.Topology.load_roles_loop(topo_srcs.len().wrap_add(1), topo_srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
-        let +epv = Db.Topology.check_ep_src_loop(sr.names.len().wrap_add(1), sr, 0, roles, Array::new());
-        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
-        if viols.len() == 0 {
-            0
-        } else {
-            let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
-            let _p = Io.println(out);
-            7
-        }
-    }
-}
-
-fn Db.Topology.has_ep_attr_loop(rem: U64, +ts: TokStream, pos: U64) -> Bool {
-    if rem == 0 || pos >= ts.kinds.len() || ts.texts.get_str(pos) != "@" {
-        false
-    } else {
-        let +aname = ts.texts.get_str(pos.wrap_add(1));
-        if aname == "register" || aname == "export" {
-            true
-        } else {
-            Db.Topology.has_ep_attr_loop(rem.sat_sub(1), ts, Parse.Syntax.skip_attr(ts, pos))
-        }
-    }
-}
-
-fn Db.Topology.has_entrypoint_src(+src: String) -> Bool {
-    if src.starts_with("@") == false {
-        false
-    } else {
-        let +ts = Lex.lex_source_unexpanded(src);
-        Db.Topology.has_ep_attr_loop(ts.kinds.len().wrap_add(1), ts, 0)
-    }
-}
-
-fn Db.Topology.check_entrypoint_def(+nm: String, +src: String, +roles: Map<String, String>) -> String {
-    let +ns = Db.Vcs.ns_of(nm);
-    if ns == "" || Db.Topology.has_entrypoint_src(src) == false {
-        ""
-    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "platform") {
-        f"error: TopologyViolation (PlatformEntrypoint: ${nm}) | hint: @register and @export entrypoints must live in a stream namespace, not platform"
-    } else if Db.Topology.has_role_ancestor(16, ns, "", roles, "enabling") {
-        f"error: TopologyViolation (EnablingEntrypoint: ${nm}) | hint: enabling namespaces cannot declare @register or @export production entrypoints"
-    } else {
-        ""
-    }
-}
-
-fn Db.Topology.check_ep_db_loop(
-    rem: U64,
-    +db: String,
-    +branch: String,
-    +names: Array<String>,
-    idx: U64,
-    +roles: Map<String, String>,
-    +viols: Array<String>,
-) -> Array<String> needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        viols
-    } else {
-        let +nm = names.get_str(idx);
-        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let +err = Db.Topology.check_entrypoint_def(nm, src, roles);
-        let +v1 = if err == "" { viols } else { viols.push(err) };
-        Db.Topology.check_ep_db_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), roles, v1)
-    }
-}
-
-fn Db.Topology.check_ep_src_loop(
-    rem: U64,
-    +sr: SplitRes,
-    idx: U64,
-    +roles: Map<String, String>,
-    +viols: Array<String>,
-) -> Array<String> {
-    if rem == 0 || idx >= sr.names.len() {
-        viols
-    } else {
-        let +nm = sr.names.get_str(idx);
-        let +dsrc = sr.srcs.get_str(idx);
-        let +err = Db.Topology.check_entrypoint_def(nm, dsrc, roles);
-        let +v1 = if err == "" { viols } else { viols.push(err) };
-        Db.Topology.check_ep_src_loop(rem.sat_sub(1), sr, idx.wrap_add(1), roles, v1)
-    }
-}
-
-fn Db.Topology.effective_unit_loop(rem: U64, +ns: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> String {
-    if rem == 0 || ns == "" {
-        ""
-    } else {
-        let +parent = Db.Vcs.ns_of(ns);
-        if roles.contains(ns) || has_ch.contains(parent) {
-            ns
-        } else {
-            Db.Topology.effective_unit_loop(rem.sat_sub(1), parent, roles, has_ch)
-        }
-    }
-}
-
-fn Db.Topology.can_unit_call(+caller_unit: String, +cand: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> Bool {
-    if cand == "" || cand == caller_unit {
-        false
-    } else {
-        let +c_role = Db.Topology.role_of(caller_unit, roles);
-        if c_role == "enabling" {
-            true
-        } else {
-            let +lca = Db.Topology.lca_ns(caller_unit, cand);
-            let +d_seg = Db.Topology.child_under(lca, cand);
-            if d_seg == "" || d_seg != cand {
-                false
-            } else {
-                let +d_role = Db.Topology.role_of(d_seg, roles);
-                if c_role == "platform" {
-                    d_role == "platform"
-                } else {
-                    d_role == "platform" || d_role == "subsystem"
-                }
-            }
-        }
-    }
-}
-
-fn Db.Topology.collect_allowed_loop(
-    rem: U64,
-    +caller_unit: String,
-    +cands: Array<String>,
-    idx: U64,
-    +roles: Map<String, String>,
-    +has_ch: Map<String, String>,
-    acc: StrBuf,
-    cnt: U64,
-) -> String {
-    if rem == 0 || idx >= cands.len() {
-        if cnt == 0 { "(none)" } else { acc.finish() }
-    } else {
-        let +cand = cands.get_str(idx);
-        if Db.Topology.can_unit_call(caller_unit, cand, roles, has_ch) {
-            let +d_role = Db.Topology.role_of(cand, roles);
-            let +lbl = if d_role == "subsystem" { f"${cand}(@public)" } else { cand };
-            let +a1 = if cnt > 0 { acc.push(", ") } else { acc };
-            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, a1.push(lbl), cnt.wrap_add(1))
-        } else {
-            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, acc, cnt)
-        }
-    }
-}
-
-fn Db.Topology.format_unit_line(
-    +unit: String,
-    +cands: Array<String>,
-    +roles: Map<String, String>,
-    +has_ch: Map<String, String>,
-) -> String {
-    let +role = Db.Topology.role_of(unit, roles);
-    if role == "enabling" {
-        f"${unit}\tenabling\tmay call: * (unreferenced by production)"
-    } else {
-        let +allowed = Db.Topology.collect_allowed_loop(cands.len().wrap_add(1), unit, cands, 0, roles, has_ch, StrBuf::new(), 0);
-        if role == "platform" {
-            f"${unit}\tplatform\tmay call: ${allowed} (DAG, no @register/@export)"
-        } else if role == "subsystem" {
-            f"${unit}\tsubsystem\tmay call: ${allowed} (external callers need @public)"
-        } else {
-            f"${unit}\tstream\tmay call: ${allowed}"
-        }
-    }
-}
-
-fn Db.Topology.extract_ns_list_loop(rem: U64, +srcs: Array<String>, idx: U64, +out: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= srcs.len() {
-        out
-    } else {
-        let (ns, role) = Db.Topology.parse_decl(srcs.get_str(idx));
-        let +o1 = if ns != "" && role != "" { out.push(ns) } else { out };
-        Db.Topology.extract_ns_list_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), o1)
-    }
-}
-
-fn Db.Topology.print_list_loop(
-    rem: U64,
-    +units: Array<String>,
-    idx: U64,
-    +roles: Map<String, String>,
-    +has_ch: Map<String, String>,
-) -> U64 needs { Io } {
-    if rem == 0 || idx >= units.len() {
-        0
-    } else {
-        let _p = Io.println(Db.Topology.format_unit_line(units.get_str(idx), units, roles, has_ch));
-        Db.Topology.print_list_loop(rem.sat_sub(1), units, idx.wrap_add(1), roles, has_ch)
-    }
-}
-
-fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", branch, "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        0
-    } else {
-        let +ns = Db.Vcs.ns_of(def_name);
-        if ns == "" {
-            0
-        } else {
-            let +srcs = raw.split("\n");
-            let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
-            let +cands = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
-            let +unit = Db.Topology.effective_unit_loop(16, ns, roles, has_ch);
-            if unit == "" {
-                0
-            } else {
-                let _p = Io.println(f"topology: ${Db.Topology.format_unit_line(unit, cands, roles, has_ch)}");
-                0
-            }
         }
     }
 }

@@ -1,49 +1,8 @@
-fn Ir.WasmMod.section(buf: Array<U64>, sec_id: U64, +body: Array<U64>) -> Array<U64> {
-    let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, sec_id), body.len());
-    Ir.Bin.append(body.len().wrap_add(1), b1, body, 0)
-}
-
-fn Ir.WasmMod.push_i64_params(rem: U64, buf: Array<U64>, n: U64) -> Array<U64> {
-    if rem == 0 || n == 0 {
-        buf
-    } else {
-        Ir.WasmMod.push_i64_params(rem.sat_sub(1), buf.push(126), n.sat_sub(1))
-    }
-}
-
 fn Ir.WasmMod.bind_params(rem: U64, +pns: Array<String>, idx: U64, locs: Map<String, U64>) -> Map<String, U64> {
     if rem == 0 || idx >= pns.len() {
         locs
     } else {
         Ir.WasmMod.bind_params(rem.sat_sub(1), pns, idx.wrap_add(1), locs.insert(pns.get_str(idx), idx))
-    }
-}
-
-fn Ir.WasmMod.push_export(buf: Array<U64>, +name: String, kind: U64, idx: U64) -> Array<U64> {
-    let +b1 = Ir.Bin.push_ascii(name.len().wrap_add(1), Ir.Bin.uleb(10, buf, name.len()), name, 0);
-    Ir.Bin.uleb(10, Ir.Bin.p1(b1, kind), idx)
-}
-
-fn Ir.WasmMod.build_tf(
-    rem: U64,
-    +ds: IrDecls,
-    idx: U64,
-    fn_ord: U64,
-    type_sec: Array<U64>,
-    func_sec: Array<U64>,
-) -> (Array<U64>, Array<U64>) {
-    if rem == 0 || idx >= ds.kinds.len() {
-        (type_sec, func_sec)
-    } else {
-        let +kd = ds.kinds.get_str(idx);
-        if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
-            let +arity = Ir.Bin.param_names(ds.c_params.get_str(idx)).len();
-            let +t1 = Ir.Bin.p2(Ir.WasmMod.push_i64_params(arity.wrap_add(1), Ir.Bin.uleb(10, Ir.Bin.p1(type_sec, 96), arity), arity), 1, 126);
-            let +f1 = Ir.Bin.uleb(10, func_sec, fn_ord);
-            Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord.wrap_add(1), t1, f1)
-        } else {
-            Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord, type_sec, func_sec)
-        }
     }
 }
 
@@ -71,6 +30,66 @@ fn Ir.WasmMod.build_exps(
             Ir.WasmMod.build_exps(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord.wrap_add(1), e1, ec1)
         } else {
             Ir.WasmMod.build_exps(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord, exp_sec, exp_cnt)
+        }
+    }
+}
+
+fn Ir.WasmMod.build_tf(
+    rem: U64,
+    +ds: IrDecls,
+    idx: U64,
+    fn_ord: U64,
+    type_sec: Array<U64>,
+    func_sec: Array<U64>,
+) -> (Array<U64>, Array<U64>) {
+    if rem == 0 || idx >= ds.kinds.len() {
+        (type_sec, func_sec)
+    } else {
+        let +kd = ds.kinds.get_str(idx);
+        if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
+            let +arity = Ir.Bin.param_names(ds.c_params.get_str(idx)).len();
+            let +t1 = Ir.Bin.p2(Ir.WasmMod.push_i64_params(arity.wrap_add(1), Ir.Bin.uleb(10, Ir.Bin.p1(type_sec, 96), arity), arity), 1, 126);
+            let +f1 = Ir.Bin.uleb(10, func_sec, fn_ord);
+            Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord.wrap_add(1), t1, f1)
+        } else {
+            Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord, type_sec, func_sec)
+        }
+    }
+}
+
+fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
+    let +ds = im.decls;
+    let +ar = im.arena;
+    let (ctx0, n_fns) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1), ds, 0, Ir.Bin.ctx_new(), 0);
+    if n_fns == 0 {
+        ("", "DirectWasmUnsupported: no functions found")
+    } else {
+        let (t_body, f_body) = Ir.WasmMod.build_tf(ds.kinds.len().wrap_add(1), ds, 0, 0, Core.Util.empty_u64s(), Core.Util.empty_u64s());
+        let +exp0 = Ir.WasmMod.push_export(Core.Util.empty_u64s(), "memory", 2, 0);
+        let (e_body, e_cnt) = Ir.WasmMod.build_exps(ds.kinds.len().wrap_add(1), ds, 0, 0, exp0, 1);
+        let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, ctx0, Core.Util.empty_u64s());
+        if ctx1.err != "" {
+            ("", ctx1.err)
+        } else {
+            let +t_full = Ir.Bin.append(t_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), t_body, 0);
+            let +f_full = Ir.Bin.append(f_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), f_body, 0);
+            let +m_full = Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 8);
+            let +e_full = Ir.Bin.append(e_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), e_cnt), e_body, 0);
+            let +c_full = Ir.Bin.append(c_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), c_body, 0);
+            let +w0 = Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 0, 97, 115, 109), 1, 0, 0, 0);
+            let +w1 = Ir.WasmMod.section(w0, 1, t_full);
+            let +w2 = Ir.WasmMod.section(w1, 3, f_full);
+            let +w3 = Ir.WasmMod.section(w2, 5, m_full);
+            let +w4 = Ir.WasmMod.section(w3, 7, e_full);
+            let +w5 = Ir.WasmMod.section(w4, 10, c_full);
+            let +w6 = if ctx1.rodata.len() > 0 {
+                let +d0 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 65), 1024), 11);
+                let +d1 = Ir.Bin.append(ctx1.rodata.len().wrap_add(1), Ir.Bin.uleb(10, d0, ctx1.rodata.len()), ctx1.rodata, 0);
+                Ir.WasmMod.section(w5, 11, d1)
+            } else {
+                w5
+            };
+            (Ir.Bin.to_hex(w6.len().wrap_add(1), w6, 0, StrBuf::new()), "")
         }
     }
 }
@@ -119,41 +138,22 @@ fn Ir.WasmMod.emit_code(
     }
 }
 
-fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
-    let +ds = im.decls;
-    let +ar = im.arena;
-    let (ctx0, n_fns) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1), ds, 0, Ir.Bin.ctx_new(), 0);
-    if n_fns == 0 {
-        ("", "DirectWasmUnsupported: no functions found")
+fn Ir.WasmMod.push_export(buf: Array<U64>, +name: String, kind: U64, idx: U64) -> Array<U64> {
+    let +b1 = Ir.Bin.push_ascii(name.len().wrap_add(1), Ir.Bin.uleb(10, buf, name.len()), name, 0);
+    Ir.Bin.uleb(10, Ir.Bin.p1(b1, kind), idx)
+}
+
+fn Ir.WasmMod.push_i64_params(rem: U64, buf: Array<U64>, n: U64) -> Array<U64> {
+    if rem == 0 || n == 0 {
+        buf
     } else {
-        let (t_body, f_body) = Ir.WasmMod.build_tf(ds.kinds.len().wrap_add(1), ds, 0, 0, Core.Util.empty_u64s(), Core.Util.empty_u64s());
-        let +exp0 = Ir.WasmMod.push_export(Core.Util.empty_u64s(), "memory", 2, 0);
-        let (e_body, e_cnt) = Ir.WasmMod.build_exps(ds.kinds.len().wrap_add(1), ds, 0, 0, exp0, 1);
-        let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, ctx0, Core.Util.empty_u64s());
-        if ctx1.err != "" {
-            ("", ctx1.err)
-        } else {
-            let +t_full = Ir.Bin.append(t_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), t_body, 0);
-            let +f_full = Ir.Bin.append(f_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), f_body, 0);
-            let +m_full = Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 8);
-            let +e_full = Ir.Bin.append(e_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), e_cnt), e_body, 0);
-            let +c_full = Ir.Bin.append(c_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), c_body, 0);
-            let +w0 = Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 0, 97, 115, 109), 1, 0, 0, 0);
-            let +w1 = Ir.WasmMod.section(w0, 1, t_full);
-            let +w2 = Ir.WasmMod.section(w1, 3, f_full);
-            let +w3 = Ir.WasmMod.section(w2, 5, m_full);
-            let +w4 = Ir.WasmMod.section(w3, 7, e_full);
-            let +w5 = Ir.WasmMod.section(w4, 10, c_full);
-            let +w6 = if ctx1.rodata.len() > 0 {
-                let +d0 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p3(Core.Util.empty_u64s(), 1, 0, 65), 1024), 11);
-                let +d1 = Ir.Bin.append(ctx1.rodata.len().wrap_add(1), Ir.Bin.uleb(10, d0, ctx1.rodata.len()), ctx1.rodata, 0);
-                Ir.WasmMod.section(w5, 11, d1)
-            } else {
-                w5
-            };
-            (Ir.Bin.to_hex(w6.len().wrap_add(1), w6, 0, StrBuf::new()), "")
-        }
+        Ir.WasmMod.push_i64_params(rem.sat_sub(1), buf.push(126), n.sat_sub(1))
     }
+}
+
+fn Ir.WasmMod.section(buf: Array<U64>, sec_id: U64, +body: Array<U64>) -> Array<U64> {
+    let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, sec_id), body.len());
+    Ir.Bin.append(body.len().wrap_add(1), b1, body, 0)
 }
 
 fn Ir.WasmMod.strip_host_fns_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {

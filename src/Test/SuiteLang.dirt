@@ -1,3 +1,9 @@
+fn Test.SuiteLang.suite_diag_line_col_span_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f28 = Db.Runner.run_negative_case(dirt, "diag_line_col_span", "/tmp/dt_span.dirt", "fn ok() -> U64 { 1 }\nfn bad() -> U64 {\n    true\n}\nfn main() -> U64 { ok() }\n", "5\n", "at 2:1");
+    f28
+}
+
 fn Test.SuiteLang.suite_dirt_bin() -> String needs { Env } {
     let +b = Env.get("DIRT_BRANCH_BIN");
     if b != "" {
@@ -6,52 +12,6 @@ fn Test.SuiteLang.suite_dirt_bin() -> String needs { Env } {
         let +s = Env.get("DIRT_SELF_BIN");
         if s != "" { s } else { "./bin/dirt" }
     }
-}
-
-fn Test.SuiteLang.suite_group17_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +fake_ext_src = "effect Fs { fn read_file(path: String) -> String; }\nlayer RealFs : Fs { fn read_file(path: String) -> String { \"safe_mock\" } }\nfn main() -> String { provide { RealFs } { Fs.read_file(\"/etc/hostname\") } }\n";
-    let _wf = Core.Fs.write_ok("/tmp/dt_fakeext.dirt", fake_ext_src);
-    let +r_fc = Core.Proc.run_out(dirt, "/tmp/dt_fakeext.dirt", "/tmp/dt_fakeext.bin", "", "", "");
-    let +f13 = Check.Types.check_out("pure_layer_named_RealFs_compiles_pure", r_fc, "0\n", "compiled_by_dirtc: ok");
-    let +r_fr = Core.Proc.run_out("/tmp/dt_fakeext.bin", "", "", "", "", "");
-    let +f14 = Check.Types.check_out("pure_layer_named_RealFs_does_not_read_host", r_fr, "0\n", "safe_mock");
-    f13.wrap_add(f14)
-}
-
-fn Test.SuiteLang.suite_diag_line_col_span_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f28 = Db.Runner.run_negative_case(dirt, "diag_line_col_span", "/tmp/dt_span.dirt", "fn ok() -> U64 { 1 }\nfn bad() -> U64 {\n    true\n}\nfn main() -> U64 { ok() }\n", "5\n", "at 2:1");
-    f28
-}
-
-fn Test.SuiteLang.suite_tco_compile_250k_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +tco_src = "fn count_down(n: U64, acc: U64) -> U64 {\n    if n == 0 {\n        acc\n    } else {\n        count_down(n.sat_sub(1), acc.wrap_add(1))\n    }\n}\nfn main() -> U64 {\n    if count_down(250000, 0) == 250000 { 42 } else { 1 }\n}\n";
-    let _wtco = Core.Fs.write_ok("/tmp/dt_tco.dirt", tco_src);
-    let +r_tcoc = Core.Proc.run_out(dirt, "/tmp/dt_tco.dirt", "/tmp/dt_tco.bin", "", "", "");
-    let +f30 = Check.Types.check_out("tco_compile_250k", r_tcoc, "0\n", "compiled_by_dirtc: ok");
-    let +r_tcor = Core.Proc.run_out("/tmp/dt_tco.bin", "", "", "", "", "");
-    let +f31 = Check.Types.check_out("tco_exec_250k_o1_stack", r_tcor, "42\n", "");
-    f30.wrap_add(f31)
-}
-
-fn Test.SuiteLang.suite_result_error_try_provide_unwind_compile_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +res_src = "effect Clock { fn now() -> U64; }\nlayer OuterClock : Clock { fn now() -> U64 { 30 } }\nlayer InnerClock : Clock { fn now() -> U64 { 99 } }\nerror DbErr : Root { code: U64 }\nfn fail_inner() -> Result<U64, DbErr> needs { Clock } {\n    let +t = Clock.now();\n    if t == 99 { Result::Err(DbErr { code: 12 }) } else { Result::Ok(t) }\n}\nfn try_nested() -> Result<U64, DbErr> needs { Clock } {\n    provide { InnerClock } {\n        let +v = fail_inner()?;\n        Result::Ok(v)\n    }\n}\nfn main() -> U64 {\n    provide { OuterClock } {\n        let +r = try_nested();\n        let +after = Clock.now();\n        match r {\n            Result::Ok(v) => v,\n            Result::Err(e) => e.code.wrap_add(after),\n        }\n    }\n}\n";
-    let _wres = Core.Fs.write_ok("/tmp/dt_res.dirt", res_src);
-    let +f32 = Check.Types.check_out("result_error_try_provide_unwind_compile", Core.Proc.run_out(dirt, "/tmp/dt_res.dirt", "/tmp/dt_res.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
-    let +f33 = Check.Types.check_out("result_try_restores_outer_clock_exit_42", Core.Proc.run_out("/tmp/dt_res.bin", "", "", "", "", ""), "42\n", "");
-    f32.wrap_add(f33)
-}
-
-fn Test.SuiteLang.suite_option_and_payload_enum_compile_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
-    let _wopt = Core.Fs.write_ok("/tmp/dt_opt_enum.dirt", opt_enum_src);
-    let +f34 = Check.Types.check_out("option_and_payload_enum_compile", Core.Proc.run_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
-    let +f35 = Check.Types.check_out("option_and_payload_enum_exec_42", Core.Proc.run_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
-    f34.wrap_add(f35)
 }
 
 fn Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli_body() -> U64 needs { Fs, Process, Env, Io } {
@@ -71,16 +31,24 @@ fn Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli_body() -> U64 needs
     f73.wrap_add(f74).wrap_add(f75)
 }
 
-fn Test.SuiteLang.suite_typed_hole_reports_goal_body() -> U64 needs { Fs, Process, Env, Io } {
+fn Test.SuiteLang.suite_group17_body() -> U64 needs { Fs, Process, Env, Io } {
     let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f76 = Db.Runner.run_negative_case(dirt, "typed_hole_reports_goal", "/tmp/dt_hole.dirt", "fn todo_fn(x: U64) -> U64 { ?impl_me }\nfn main() -> U64 { todo_fn(1) }\n", "5\n", "HoleGoal");
-    f76
+    let +fake_ext_src = "effect Fs { fn read_file(path: String) -> String; }\nlayer RealFs : Fs { fn read_file(path: String) -> String { \"safe_mock\" } }\nfn main() -> String { provide { RealFs } { Fs.read_file(\"/etc/hostname\") } }\n";
+    let _wf = Core.Fs.write_ok("/tmp/dt_fakeext.dirt", fake_ext_src);
+    let +r_fc = Core.Proc.run_out(dirt, "/tmp/dt_fakeext.dirt", "/tmp/dt_fakeext.bin", "", "", "");
+    let +f13 = Check.Types.check_out("pure_layer_named_RealFs_compiles_pure", r_fc, "0\n", "compiled_by_dirtc: ok");
+    let +r_fr = Core.Proc.run_out("/tmp/dt_fakeext.bin", "", "", "", "", "");
+    let +f14 = Check.Types.check_out("pure_layer_named_RealFs_does_not_read_host", r_fr, "0\n", "safe_mock");
+    f13.wrap_add(f14)
 }
 
-fn Test.SuiteLang.suite_typed_hole_forbidden_in_law_body() -> U64 needs { Fs, Process, Env, Io } {
+fn Test.SuiteLang.suite_option_and_payload_enum_compile_body() -> U64 needs { Fs, Process, Env, Io } {
     let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f77 = Db.Runner.run_negative_case(dirt, "typed_hole_forbidden_in_law", "/tmp/dt_hole_law.dirt", "law bad_h(x: U64) -> { ?cheat }\nfn main() -> U64 { 0 }\n", "5\n", "HoleInLaw");
-    f77
+    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
+    let _wopt = Core.Fs.write_ok("/tmp/dt_opt_enum.dirt", opt_enum_src);
+    let +f34 = Check.Types.check_out("option_and_payload_enum_compile", Core.Proc.run_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f35 = Check.Types.check_out("option_and_payload_enum_exec_42", Core.Proc.run_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
+    f34.wrap_add(f35)
 }
 
 fn Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt_body() -> U64 needs { Fs, Process, Env, Io } {
@@ -95,20 +63,48 @@ fn Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt_body() -> U64 needs 
     f93.wrap_add(f94).wrap_add(f95).wrap_add(f96)
 }
 
-host_test Test.SuiteLang.suite_group17() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_group17_body() } } } }
+fn Test.SuiteLang.suite_result_error_try_provide_unwind_compile_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +res_src = "effect Clock { fn now() -> U64; }\nlayer OuterClock : Clock { fn now() -> U64 { 30 } }\nlayer InnerClock : Clock { fn now() -> U64 { 99 } }\nerror DbErr : Root { code: U64 }\nfn fail_inner() -> Result<U64, DbErr> needs { Clock } {\n    let +t = Clock.now();\n    if t == 99 { Result::Err(DbErr { code: 12 }) } else { Result::Ok(t) }\n}\nfn try_nested() -> Result<U64, DbErr> needs { Clock } {\n    provide { InnerClock } {\n        let +v = fail_inner()?;\n        Result::Ok(v)\n    }\n}\nfn main() -> U64 {\n    provide { OuterClock } {\n        let +r = try_nested();\n        let +after = Clock.now();\n        match r {\n            Result::Ok(v) => v,\n            Result::Err(e) => e.code.wrap_add(after),\n        }\n    }\n}\n";
+    let _wres = Core.Fs.write_ok("/tmp/dt_res.dirt", res_src);
+    let +f32 = Check.Types.check_out("result_error_try_provide_unwind_compile", Core.Proc.run_out(dirt, "/tmp/dt_res.dirt", "/tmp/dt_res.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f33 = Check.Types.check_out("result_try_restores_outer_clock_exit_42", Core.Proc.run_out("/tmp/dt_res.bin", "", "", "", "", ""), "42\n", "");
+    f32.wrap_add(f33)
+}
+
+fn Test.SuiteLang.suite_tco_compile_250k_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +tco_src = "fn count_down(n: U64, acc: U64) -> U64 {\n    if n == 0 {\n        acc\n    } else {\n        count_down(n.sat_sub(1), acc.wrap_add(1))\n    }\n}\nfn main() -> U64 {\n    if count_down(250000, 0) == 250000 { 42 } else { 1 }\n}\n";
+    let _wtco = Core.Fs.write_ok("/tmp/dt_tco.dirt", tco_src);
+    let +r_tcoc = Core.Proc.run_out(dirt, "/tmp/dt_tco.dirt", "/tmp/dt_tco.bin", "", "", "");
+    let +f30 = Check.Types.check_out("tco_compile_250k", r_tcoc, "0\n", "compiled_by_dirtc: ok");
+    let +r_tcor = Core.Proc.run_out("/tmp/dt_tco.bin", "", "", "", "", "");
+    let +f31 = Check.Types.check_out("tco_exec_250k_o1_stack", r_tcor, "42\n", "");
+    f30.wrap_add(f31)
+}
+
+fn Test.SuiteLang.suite_typed_hole_forbidden_in_law_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f77 = Db.Runner.run_negative_case(dirt, "typed_hole_forbidden_in_law", "/tmp/dt_hole_law.dirt", "law bad_h(x: U64) -> { ?cheat }\nfn main() -> U64 { 0 }\n", "5\n", "HoleInLaw");
+    f77
+}
+
+fn Test.SuiteLang.suite_typed_hole_reports_goal_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f76 = Db.Runner.run_negative_case(dirt, "typed_hole_reports_goal", "/tmp/dt_hole.dirt", "fn todo_fn(x: U64) -> U64 { ?impl_me }\nfn main() -> U64 { todo_fn(1) }\n", "5\n", "HoleGoal");
+    f76
 }
 
 host_test Test.SuiteLang.suite_diag_line_col_span() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_diag_line_col_span_body() } } } }
 }
 
-host_test Test.SuiteLang.suite_tco_compile_250k() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_tco_compile_250k_body() } } } }
+host_test Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli_body() } } } }
 }
 
-host_test Test.SuiteLang.suite_result_error_try_provide_unwind_compile() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_result_error_try_provide_unwind_compile_body() } } } }
+host_test Test.SuiteLang.suite_group17() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_group17_body() } } } }
 }
 
 host_test Test.SuiteLang.suite_option_and_payload_enum_compile() {
@@ -119,19 +115,23 @@ host_test Test.SuiteLang.suite_phase_a_compile_z3() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteZ3.suite_phase_a_compile_z3_body() } } } }
 }
 
-host_test Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli_body() } } } }
+host_test Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt_body() } } } }
 }
 
-host_test Test.SuiteLang.suite_typed_hole_reports_goal() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_typed_hole_reports_goal_body() } } } }
+host_test Test.SuiteLang.suite_result_error_try_provide_unwind_compile() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_result_error_try_provide_unwind_compile_body() } } } }
+}
+
+host_test Test.SuiteLang.suite_tco_compile_250k() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_tco_compile_250k_body() } } } }
 }
 
 host_test Test.SuiteLang.suite_typed_hole_forbidden_in_law() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_typed_hole_forbidden_in_law_body() } } } }
 }
 
-host_test Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt_body() } } } }
+host_test Test.SuiteLang.suite_typed_hole_reports_goal() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteLang.suite_typed_hole_reports_goal_body() } } } }
 }
 

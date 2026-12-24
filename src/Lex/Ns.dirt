@@ -1,11 +1,56 @@
-fn Lex.Ns.merge_ns_tokens(+ts: TokStream) -> TokStream {
-    if ts.err != "" {
-        ts
+fn Lex.Ns.chain_end(rem: U64, +ts: TokStream, j: U64) -> U64 {
+    if rem == 0 || Lex.Ns.link(ts, j) == false { j } else { Lex.Ns.chain_end(rem.sat_sub(1), ts, j.wrap_add(2)) }
+}
+
+fn Lex.Ns.collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || i.wrap_add(1) >= ts.kinds.len() {
+        acc
+    } else if ts.texts.get_str(i) == "effect" && ts.kinds.get_u64(i.wrap_add(1)) == 1 {
+        Lex.Ns.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc.insert(ts.texts.get_str(i.wrap_add(1)), 1))
     } else {
-        let +effs = Lex.Ns.collect_effects(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
-        let +udefs = Lex.Ns.collect_user_defs(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
-        Lex.Ns.merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, udefs, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+        Lex.Ns.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc)
     }
+}
+
+fn Lex.Ns.collect_user_defs(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || i.wrap_add(3) >= ts.kinds.len() {
+        acc
+    } else {
+        let +kw = ts.texts.get_str(i);
+        let +is_decl = kw == "fn" || kw == "law" || kw == "host_test" || kw == "struct" || kw == "enum";
+        if is_decl && Lex.Ns.link(ts, i.wrap_add(1)) {
+            let +j = Lex.Ns.chain_end(16, ts, i.wrap_add(1));
+            let +mt = Lex.Ns.join(16, ts, i.wrap_add(1), j, "");
+            Lex.Ns.collect_user_defs(rem.sat_sub(1), ts, j.wrap_add(1), acc.insert(mt, 1))
+        } else {
+            Lex.Ns.collect_user_defs(rem.sat_sub(1), ts, i.wrap_add(1), acc)
+        }
+    }
+}
+
+fn Lex.Ns.has_lower(rem: U64, +s: String, i: U64) -> Bool {
+    if rem == 0 || i >= s.len() { false } else if (s.byte_at(i) >= 97 && s.byte_at(i) <= 122) || (s.byte_at(i) >= 48 && s.byte_at(i) <= 57) { true } else { Lex.Ns.has_lower(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+fn Lex.Ns.is_pascal(+s: String) -> Bool {
+    s.len() >= 2 && Lex.is_upper(s.byte_at(0)) && s.contains("_") == false && s != "U8" && s != "U16" && s != "U32" && s != "U64" && s != "I8" && s != "I16" && s != "I32" && s != "I64" && s != "F64" && Lex.Ns.has_lower(s.len().wrap_add(1), s, 0)
+}
+
+fn Lex.Ns.join(rem: U64, +ts: TokStream, i: U64, j: U64, +acc: String) -> String {
+    if rem == 0 || i > j { acc } else {
+        let +sep = if acc == "" { "" } else { "." };
+        Lex.Ns.join(rem.sat_sub(1), ts, i.wrap_add(2), j, f"${acc}${sep}${ts.texts.get_str(i)}")
+    }
+}
+
+fn Lex.Ns.link(+ts: TokStream, j: U64) -> Bool {
+    let +t = ts.texts.get_str(j);
+    let +o0 = ts.offsets.get_u64(j);
+    let +o1 = ts.offsets.get_u64(j.wrap_add(1));
+    let +o2 = ts.offsets.get_u64(j.wrap_add(2));
+    let +adj = o1 == o0.wrap_add(t.len()) && o2 == o1.wrap_add(1);
+    let +synth = o1 == o0 && o2 == o0;
+    ts.kinds.get_u64(j) == 1 && Lex.Ns.is_pascal(t) && ts.kinds.get_u64(j.wrap_add(1)) == 14 && ts.kinds.get_u64(j.wrap_add(2)) == 1 && (adj || synth)
 }
 
 fn Lex.Ns.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +udefs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
@@ -26,62 +71,17 @@ fn Lex.Ns.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64
     }
 }
 
-fn Lex.Ns.has_lower(rem: U64, +s: String, i: U64) -> Bool {
-    if rem == 0 || i >= s.len() { false } else if (s.byte_at(i) >= 97 && s.byte_at(i) <= 122) || (s.byte_at(i) >= 48 && s.byte_at(i) <= 57) { true } else { Lex.Ns.has_lower(rem.sat_sub(1), s, i.wrap_add(1)) }
-}
-
-fn Lex.Ns.is_pascal(+s: String) -> Bool {
-    s.len() >= 2 && Lex.is_upper(s.byte_at(0)) && s.contains("_") == false && s != "U8" && s != "U16" && s != "U32" && s != "U64" && s != "I8" && s != "I16" && s != "I32" && s != "I64" && s != "F64" && Lex.Ns.has_lower(s.len().wrap_add(1), s, 0)
+fn Lex.Ns.merge_ns_tokens(+ts: TokStream) -> TokStream {
+    if ts.err != "" {
+        ts
+    } else {
+        let +effs = Lex.Ns.collect_effects(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
+        let +udefs = Lex.Ns.collect_user_defs(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
+        Lex.Ns.merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, udefs, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+    }
 }
 
 fn Lex.Ns.std_effect(+s: String) -> Bool {
     s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Queue" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Archive" || s == "Sqlite" || s == "Diverge"
-}
-
-fn Lex.Ns.collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
-    if rem == 0 || i.wrap_add(1) >= ts.kinds.len() {
-        acc
-    } else if ts.texts.get_str(i) == "effect" && ts.kinds.get_u64(i.wrap_add(1)) == 1 {
-        Lex.Ns.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc.insert(ts.texts.get_str(i.wrap_add(1)), 1))
-    } else {
-        Lex.Ns.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc)
-    }
-}
-
-fn Lex.Ns.link(+ts: TokStream, j: U64) -> Bool {
-    let +t = ts.texts.get_str(j);
-    let +o0 = ts.offsets.get_u64(j);
-    let +o1 = ts.offsets.get_u64(j.wrap_add(1));
-    let +o2 = ts.offsets.get_u64(j.wrap_add(2));
-    let +adj = o1 == o0.wrap_add(t.len()) && o2 == o1.wrap_add(1);
-    let +synth = o1 == o0 && o2 == o0;
-    ts.kinds.get_u64(j) == 1 && Lex.Ns.is_pascal(t) && ts.kinds.get_u64(j.wrap_add(1)) == 14 && ts.kinds.get_u64(j.wrap_add(2)) == 1 && (adj || synth)
-}
-
-fn Lex.Ns.chain_end(rem: U64, +ts: TokStream, j: U64) -> U64 {
-    if rem == 0 || Lex.Ns.link(ts, j) == false { j } else { Lex.Ns.chain_end(rem.sat_sub(1), ts, j.wrap_add(2)) }
-}
-
-fn Lex.Ns.join(rem: U64, +ts: TokStream, i: U64, j: U64, +acc: String) -> String {
-    if rem == 0 || i > j { acc } else {
-        let +sep = if acc == "" { "" } else { "." };
-        Lex.Ns.join(rem.sat_sub(1), ts, i.wrap_add(2), j, f"${acc}${sep}${ts.texts.get_str(i)}")
-    }
-}
-
-fn Lex.Ns.collect_user_defs(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
-    if rem == 0 || i.wrap_add(3) >= ts.kinds.len() {
-        acc
-    } else {
-        let +kw = ts.texts.get_str(i);
-        let +is_decl = kw == "fn" || kw == "law" || kw == "host_test" || kw == "struct" || kw == "enum";
-        if is_decl && Lex.Ns.link(ts, i.wrap_add(1)) {
-            let +j = Lex.Ns.chain_end(16, ts, i.wrap_add(1));
-            let +mt = Lex.Ns.join(16, ts, i.wrap_add(1), j, "");
-            Lex.Ns.collect_user_defs(rem.sat_sub(1), ts, j.wrap_add(1), acc.insert(mt, 1))
-        } else {
-            Lex.Ns.collect_user_defs(rem.sat_sub(1), ts, i.wrap_add(1), acc)
-        }
-    }
 }
 

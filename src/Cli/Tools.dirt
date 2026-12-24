@@ -1,3 +1,122 @@
+fn Cli.Tools.bench_c_harness(iters: U64) -> String {
+    let +n_s = iters.to_str();
+    let +h1 = "static int _dirt_cmp_u64(const void* a, const void* b) {\n  uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;\n  return (x > y) - (x < y);\n}\nint main(void) {\n  dirt_install_crash_handler();\n";
+    let +h2 = f"  const uint64_t iters = ${n_s}ULL;\n";
+    let +h3 = "  uint64_t* samples = (uint64_t*)malloc(iters * sizeof(uint64_t));\n  if (!samples) return 2;\n  for (uint64_t w = 0; w < 10; w++) { (void)fn_u___dirt_bench_target(); }\n  volatile uint64_t sink = 0;\n  for (uint64_t i = 0; i < iters; i++) {\n    struct timespec t0, t1;\n    clock_gettime(CLOCK_MONOTONIC, &t0);\n    sink ^= fn_u___dirt_bench_target();\n    clock_gettime(CLOCK_MONOTONIC, &t1);\n    samples[i] = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL + (uint64_t)(t1.tv_nsec - t0.tv_nsec);\n  }\n  (void)sink;\n  qsort(samples, iters, sizeof(uint64_t), _dirt_cmp_u64);\n  uint64_t p50 = samples[(iters * 50) / 100];\n  uint64_t p95 = samples[(iters * 95) / 100];\n  uint64_t p99 = samples[(iters * 99) / 100];\n  printf(\"%llu\\t%llu\\t%llu\\n\", (unsigned long long)p50, (unsigned long long)p95, (unsigned long long)p99);\n  free(samples);\n  return 0;\n}\n";
+    f"${h1}${h2}${h3}"
+}
+
+fn Cli.Tools.fallback_cmd(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if cmd == "test-only" {
+        let _e = Io.println("error: UnknownCommand (test-only) | hint: did you mean 'dirt test --only <name>'?");
+        1
+    } else if argc >= 3 {
+        let +in_path = av.get_str(1);
+        let +out_path = av.get_str(2);
+        if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
+            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
+            1
+        } else {
+            let +src = Core.Fs.read_or(in_path, "");
+            if src == "" {
+                let _e = Io.println(f"error: FileNotFound (${in_path}) | hint: run 'dirt guide' for CLI syntax");
+                1
+            } else {
+                Db.Build.compile_file(src, out_path)
+            }
+        }
+    } else {
+        let _e = Io.println(f"error: UnknownCommand (${cmd}) | hint: run 'dirt guide' for CLI syntax");
+        1
+    }
+}
+
+fn Cli.Tools.install_dirt_skill(+dest_opt: String) -> U64 needs { Fs, Process, Io } {
+    let +md = Core.Docs.dirt_skill_md().concat("\n");
+    if dest_opt != "" && dest_opt.starts_with("-") == false {
+        let +is_md = dest_opt.len() >= 3 && dest_opt.slice(dest_opt.len().sat_sub(3), dest_opt.len()) == ".md";
+        let +has_sl = dest_opt.len() > 0 && dest_opt.slice(dest_opt.len().sat_sub(1), dest_opt.len()) == "/";
+        let +target = if is_md { dest_opt } else if has_sl { dest_opt.concat("SKILL.md") } else { dest_opt.concat("/SKILL.md") };
+        let +dir = Core.Str.path_dir(target);
+        let _mk = if dir != "" { Core.Proc.run_out("mkdir", "-p", dir, "", "", "") } else { "0\n" };
+        if Core.Fs.write_ok(target, md) {
+            let _p = Io.println(f"installed_skill: ${target}");
+            0
+        } else {
+            let _e = Io.println(f"error: IoFailed (${target})");
+            3
+        }
+    } else {
+        let +hr = Core.Proc.run_out("sh", "-c", "printf %s \"$HOME\"", "", "", "");
+        let +home = if hr.starts_with("0\n") { hr.slice(2, hr.len()).trim() } else { "" };
+        if home == "" {
+            let _e = Io.println("error: HomeNotSet | hint: pass explicit target path to `dirt skill --install <path>`");
+            3
+        } else {
+            let +dir1 = f"${home}/.agents/skills/dirt";
+            let +p1 = f"${dir1}/SKILL.md";
+            let _mk1 = Core.Proc.run_out("mkdir", "-p", dir1, "", "", "");
+            if Core.Fs.write_ok(p1, md) == false {
+                let _e = Io.println(f"error: IoFailed (${p1})");
+                3
+            } else {
+                let _o1 = Io.println(f"installed_skill: ${p1}");
+                let +croot = f"${home}/.claude/skills";
+                let _c2 = if Core.Proc.run_out("test", "-d", croot, "", "", "").starts_with("0\n") {
+                    let +dir2 = f"${croot}/dirt";
+                    let +p2 = f"${dir2}/SKILL.md";
+                    let _mk2 = Core.Proc.run_out("mkdir", "-p", dir2, "", "", "");
+                    if Core.Fs.write_ok(p2, md) { Io.println(f"installed_skill: ${p2}") } else { false }
+                } else { true };
+                0
+            }
+        }
+    }
+}
+
+fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { Sqlite } {
+    let +id = Lex.Util.extract_json_id(line);
+    let +method = Core.Str.extract_json_str(line, "method");
+    let +br0 = Core.Str.extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    if method == "initialize" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"capabilities\":{\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"dirt-lsp\",\"version\":\"1.1.0\"}}}"
+    } else if method == "shutdown" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":null}"
+    } else if method == "textDocument/documentSymbol" {
+        let +rows = Core.Sql.exec(db, "RO:SELECT name FROM defs WHERE branch = ?1 ORDER BY name", br, "", "");
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":[{\"name\":\"${rows.json_escape()}\",\"kind\":12}]}"
+    } else if method == "textDocument/hover" {
+        let +sym = Core.Str.extract_json_str(line, "symbol");
+        let +src = Core.Sql.exec(db, "RO:SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "");
+        let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Cli.Tools.lsp_sig_line(src) };
+        let +rat = Core.Sql.exec(db, "RO:SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", br, sym, "").trim();
+        let +st_direct = Core.Sql.exec(db, "RO:SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2", br, sym, "").trim();
+        let +st_laws = Core.Sql.exec(db, "RO:SELECT group_concat(v.law_name || ':' || v.status, ', ') FROM verdicts v JOIN def_deps d ON d.branch = v.branch AND d.def_name = v.law_name WHERE v.branch = ?1 AND d.dep_name = ?2", br, sym, "").trim();
+        let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
+            st_direct
+        } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {
+            st_laws
+        } else {
+            "unproved"
+        };
+        let +rat_part = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
+            f"\nrationale: ${rat}"
+        } else {
+            ""
+        };
+        let +info = f"${sig}${rat_part}\nverdict: ${z3_st}";
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"${info.json_escape()}\"}}}"
+    } else if method == "textDocument/definition" {
+        let +sym = Core.Str.extract_json_str(line, "symbol");
+        let +ord = Core.Sql.exec(db, "RO:SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        let +kind = Core.Sql.exec(db, "RO:SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
+    } else {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+    }
+}
+
 fn Cli.Tools.lsp_handle_msg(+db: String, +line: String) -> U64 needs { Sqlite, Io } {
     let +id = Lex.Util.extract_json_id(line);
     let +method = Core.Str.extract_json_str(line, "method");
@@ -28,22 +147,9 @@ fn Cli.Tools.lsp_loop(rem: U64, +db: String) -> U64 needs { Sqlite, Io } {
     }
 }
 
-fn Cli.Tools.verify_one_guide_example(+label: String, +src: String, +expect_code: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +bin = "/tmp/dirt_gex_".concat(Core.Hash.content_hash(src));
-    let +crc = Db.Build.compile_file(src, bin);
-    if crc != 0 {
-        let _e = Io.println(f"guide_verify_fail: ${label} (compile/z3 failed)");
-        1
-    } else {
-        let +res = Core.Proc.run_out(bin, "", "", "", "", "");
-        if res.starts_with(expect_code) {
-            let _ok = Io.println("guide_verify_pass: ".concat(label));
-            0
-        } else {
-            let _e = Io.println(f"guide_verify_fail: ${label} => ${res}");
-            1
-        }
-    }
+fn Cli.Tools.lsp_sig_line(+src: String) -> String {
+    let +nl = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "\n", 0);
+    src.slice(0, nl).trim()
 }
 
 fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -146,105 +252,6 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
     }
 }
 
-fn Cli.Tools.bench_c_harness(iters: U64) -> String {
-    let +n_s = iters.to_str();
-    let +h1 = "static int _dirt_cmp_u64(const void* a, const void* b) {\n  uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;\n  return (x > y) - (x < y);\n}\nint main(void) {\n  dirt_install_crash_handler();\n";
-    let +h2 = f"  const uint64_t iters = ${n_s}ULL;\n";
-    let +h3 = "  uint64_t* samples = (uint64_t*)malloc(iters * sizeof(uint64_t));\n  if (!samples) return 2;\n  for (uint64_t w = 0; w < 10; w++) { (void)fn_u___dirt_bench_target(); }\n  volatile uint64_t sink = 0;\n  for (uint64_t i = 0; i < iters; i++) {\n    struct timespec t0, t1;\n    clock_gettime(CLOCK_MONOTONIC, &t0);\n    sink ^= fn_u___dirt_bench_target();\n    clock_gettime(CLOCK_MONOTONIC, &t1);\n    samples[i] = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL + (uint64_t)(t1.tv_nsec - t0.tv_nsec);\n  }\n  (void)sink;\n  qsort(samples, iters, sizeof(uint64_t), _dirt_cmp_u64);\n  uint64_t p50 = samples[(iters * 50) / 100];\n  uint64_t p95 = samples[(iters * 95) / 100];\n  uint64_t p99 = samples[(iters * 99) / 100];\n  printf(\"%llu\\t%llu\\t%llu\\n\", (unsigned long long)p50, (unsigned long long)p95, (unsigned long long)p99);\n  free(samples);\n  return 0;\n}\n";
-    f"${h1}${h2}${h3}"
-}
-
-fn Cli.Tools.lsp_sig_line(+src: String) -> String {
-    let +nl = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "\n", 0);
-    src.slice(0, nl).trim()
-}
-
-fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { Sqlite } {
-    let +id = Lex.Util.extract_json_id(line);
-    let +method = Core.Str.extract_json_str(line, "method");
-    let +br0 = Core.Str.extract_json_str(line, "branch");
-    let +br = if br0 == "" { "main" } else { br0 };
-    if method == "initialize" {
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"capabilities\":{\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"dirt-lsp\",\"version\":\"1.1.0\"}}}"
-    } else if method == "shutdown" {
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":null}"
-    } else if method == "textDocument/documentSymbol" {
-        let +rows = Core.Sql.exec(db, "RO:SELECT name FROM defs WHERE branch = ?1 ORDER BY name", br, "", "");
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":[{\"name\":\"${rows.json_escape()}\",\"kind\":12}]}"
-    } else if method == "textDocument/hover" {
-        let +sym = Core.Str.extract_json_str(line, "symbol");
-        let +src = Core.Sql.exec(db, "RO:SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "");
-        let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Cli.Tools.lsp_sig_line(src) };
-        let +rat = Core.Sql.exec(db, "RO:SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", br, sym, "").trim();
-        let +st_direct = Core.Sql.exec(db, "RO:SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2", br, sym, "").trim();
-        let +st_laws = Core.Sql.exec(db, "RO:SELECT group_concat(v.law_name || ':' || v.status, ', ') FROM verdicts v JOIN def_deps d ON d.branch = v.branch AND d.def_name = v.law_name WHERE v.branch = ?1 AND d.dep_name = ?2", br, sym, "").trim();
-        let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
-            st_direct
-        } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {
-            st_laws
-        } else {
-            "unproved"
-        };
-        let +rat_part = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
-            f"\nrationale: ${rat}"
-        } else {
-            ""
-        };
-        let +info = f"${sig}${rat_part}\nverdict: ${z3_st}";
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"${info.json_escape()}\"}}}"
-    } else if method == "textDocument/definition" {
-        let +sym = Core.Str.extract_json_str(line, "symbol");
-        let +ord = Core.Sql.exec(db, "RO:SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
-        let +kind = Core.Sql.exec(db, "RO:SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
-    } else {
-        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
-    }
-}
-
-fn Cli.Tools.install_dirt_skill(+dest_opt: String) -> U64 needs { Fs, Process, Io } {
-    let +md = Core.Docs.dirt_skill_md().concat("\n");
-    if dest_opt != "" && dest_opt.starts_with("-") == false {
-        let +is_md = dest_opt.len() >= 3 && dest_opt.slice(dest_opt.len().sat_sub(3), dest_opt.len()) == ".md";
-        let +has_sl = dest_opt.len() > 0 && dest_opt.slice(dest_opt.len().sat_sub(1), dest_opt.len()) == "/";
-        let +target = if is_md { dest_opt } else if has_sl { dest_opt.concat("SKILL.md") } else { dest_opt.concat("/SKILL.md") };
-        let +dir = Core.Str.path_dir(target);
-        let _mk = if dir != "" { Core.Proc.run_out("mkdir", "-p", dir, "", "", "") } else { "0\n" };
-        if Core.Fs.write_ok(target, md) {
-            let _p = Io.println(f"installed_skill: ${target}");
-            0
-        } else {
-            let _e = Io.println(f"error: IoFailed (${target})");
-            3
-        }
-    } else {
-        let +hr = Core.Proc.run_out("sh", "-c", "printf %s \"$HOME\"", "", "", "");
-        let +home = if hr.starts_with("0\n") { hr.slice(2, hr.len()).trim() } else { "" };
-        if home == "" {
-            let _e = Io.println("error: HomeNotSet | hint: pass explicit target path to `dirt skill --install <path>`");
-            3
-        } else {
-            let +dir1 = f"${home}/.agents/skills/dirt";
-            let +p1 = f"${dir1}/SKILL.md";
-            let _mk1 = Core.Proc.run_out("mkdir", "-p", dir1, "", "", "");
-            if Core.Fs.write_ok(p1, md) == false {
-                let _e = Io.println(f"error: IoFailed (${p1})");
-                3
-            } else {
-                let _o1 = Io.println(f"installed_skill: ${p1}");
-                let +croot = f"${home}/.claude/skills";
-                let _c2 = if Core.Proc.run_out("test", "-d", croot, "", "", "").starts_with("0\n") {
-                    let +dir2 = f"${croot}/dirt";
-                    let +p2 = f"${dir2}/SKILL.md";
-                    let _mk2 = Core.Proc.run_out("mkdir", "-p", dir2, "", "", "");
-                    if Core.Fs.write_ok(p2, md) { Io.println(f"installed_skill: ${p2}") } else { false }
-                } else { true };
-                0
-            }
-        }
-    }
-}
-
 fn Cli.Tools.print_quickstart() -> U64 needs { Io } {
     let _1 = Io.println("dirt: self-hosted verified DB-native language (zero comments, native-proved laws, BLAKE3 De Bruijn AST, static capabilities)");
     let _2 = Io.println("topics: dirt guide [syntax | types | methods | laws | effects | errors | cli | ci | --verify]");
@@ -256,28 +263,21 @@ fn Cli.Tools.print_quickstart() -> U64 needs { Io } {
     0
 }
 
-fn Cli.Tools.fallback_cmd(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if cmd == "test-only" {
-        let _e = Io.println("error: UnknownCommand (test-only) | hint: did you mean 'dirt test --only <name>'?");
+fn Cli.Tools.verify_one_guide_example(+label: String, +src: String, +expect_code: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +bin = "/tmp/dirt_gex_".concat(Core.Hash.content_hash(src));
+    let +crc = Db.Build.compile_file(src, bin);
+    if crc != 0 {
+        let _e = Io.println(f"guide_verify_fail: ${label} (compile/z3 failed)");
         1
-    } else if argc >= 3 {
-        let +in_path = av.get_str(1);
-        let +out_path = av.get_str(2);
-        if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
-            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
-            1
-        } else {
-            let +src = Core.Fs.read_or(in_path, "");
-            if src == "" {
-                let _e = Io.println(f"error: FileNotFound (${in_path}) | hint: run 'dirt guide' for CLI syntax");
-                1
-            } else {
-                Db.Build.compile_file(src, out_path)
-            }
-        }
     } else {
-        let _e = Io.println(f"error: UnknownCommand (${cmd}) | hint: run 'dirt guide' for CLI syntax");
-        1
+        let +res = Core.Proc.run_out(bin, "", "", "", "", "");
+        if res.starts_with(expect_code) {
+            let _ok = Io.println("guide_verify_pass: ".concat(label));
+            0
+        } else {
+            let _e = Io.println(f"guide_verify_fail: ${label} => ${res}");
+            1
+        }
     }
 }
 

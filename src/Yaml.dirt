@@ -1,63 +1,11 @@
-fn Yaml.ws_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
-    if rem == 0 || pos >= s.len() {
-        pos
-    } else {
-        let +c = s.byte_at(pos);
-        if c == 32 || c == 9 {
-            Yaml.ws_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
-        } else {
-            pos
-        }
-    }
+topology Yaml = stream;
+
+fn Yaml.clean_line(+raw: String) -> String {
+    if raw.len() > 0 && raw.byte_at(raw.len().sat_sub(1)) == 13 { raw.slice(0, raw.len().sat_sub(1)) } else { raw }
 }
 
-fn Yaml.strip_comment_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
-    if rem == 0 || pos >= s.len() {
-        s.len()
-    } else {
-        let +c = s.byte_at(pos);
-        if esc {
-            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
-        } else if in_dq {
-            if c == 92 {
-                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
-            } else if c == 34 {
-                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
-            } else {
-                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
-            }
-        } else if in_sq {
-            if c == 39 {
-                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
-            } else {
-                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
-            }
-        } else if c == 34 {
-            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
-        } else if c == 39 {
-            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
-        } else if c == 35 && (pos == 0 || s.byte_at(pos.sat_sub(1)) == 32 || s.byte_at(pos.sat_sub(1)) == 9) {
-            pos
-        } else {
-            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
-        }
-    }
-}
-
-fn Yaml.strip_comment(+s: String) -> String {
-    let +cut = Yaml.strip_comment_loop(s.len().wrap_add(1), s, 0, false, false, false);
-    s.slice(0, cut).trim()
-}
-
-fn Yaml.unquote(+s: String) -> String {
-    let +t = s.trim();
-    if t.len() >= 2 && t.byte_at(0) == 34 && t.byte_at(t.len().sat_sub(1)) == 34 {
-        t.slice(1, t.len().sat_sub(1)).replace("\\\"", "\"").replace("\\\\", "\\")
-    } else if t.len() >= 2 && t.byte_at(0) == 39 && t.byte_at(t.len().sat_sub(1)) == 39 {
-        t.slice(1, t.len().sat_sub(1)).replace("''", "'")
-    } else {
-        t
-    }
+fn Yaml.dump(+doc: YamlDoc) -> String {
+    Yaml.Emit.dump(doc)
 }
 
 fn Yaml.find_colon_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
@@ -98,6 +46,20 @@ fn Yaml.find_colon_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool
     }
 }
 
+fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
+    let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
+    if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+}
+
+fn Yaml.get(+src: String, +key: String) -> String {
+    let +m = Yaml.parse_flat(src);
+    if m.contains(key) { m.get_str(key) } else { "" }
+}
+
+fn Yaml.is_skip_line(+rest: String) -> Bool {
+    rest == "" || rest.starts_with("#") || rest == "---" || rest == "..."
+}
+
 fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) -> String {
     if rem == 0 || idx >= keys.len() {
         acc.finish()
@@ -107,45 +69,13 @@ fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) ->
     }
 }
 
-fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
-    let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
-    if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+fn Yaml.load(+src: String) -> YamlDoc {
+    Yaml.Parse.parse(src)
 }
 
-fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, cur_len: U64, cur_ind: U64, cur_is_list: Bool) -> U64 {
-    if rem == 0 || cur_len == 0 {
-        cur_len
-    } else {
-        let +top = cur_len.sat_sub(1);
-        let +t_ind = indents.get_u64(top);
-        let +t_list = is_lists.get_u64(top);
-        let +should_pop = if cur_is_list {
-            t_ind > cur_ind || (t_ind == cur_ind && t_list == 1)
-        } else {
-            t_ind >= cur_ind
-        };
-        if should_pop {
-            Yaml.pop_frames_count(rem.sat_sub(1), indents, is_lists, top, cur_ind, cur_is_list)
-        } else {
-            cur_len
-        }
-    }
-}
-
-fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U64>) -> Array<U64> {
-    if rem == 0 || idx >= limit || idx >= arr.len() {
-        acc
-    } else {
-        Yaml.take_u64(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_u64(idx)))
-    }
-}
-
-fn Yaml.take_str(rem: U64, +arr: Array<String>, idx: U64, limit: U64, acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= limit || idx >= arr.len() {
-        acc
-    } else {
-        Yaml.take_str(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_str(idx)))
-    }
+fn Yaml.parse_flat(+src: String) -> Map<String, String> {
+    let +lines = src.split("\n");
+    Yaml.parse_lines_loop(lines.len().wrap_add(1), lines, 0, Array::new(), Array::new(), Core.Str.empty_strs(), Core.Util.empty_u64_map(), Core.Str.empty_str_map())
 }
 
 fn Yaml.parse_lines_loop(
@@ -218,35 +148,105 @@ fn Yaml.parse_lines_loop(
     }
 }
 
-fn Yaml.parse_flat(+src: String) -> Map<String, String> {
-    let +lines = src.split("\n");
-    Yaml.parse_lines_loop(lines.len().wrap_add(1), lines, 0, Array::new(), Array::new(), Core.Str.empty_strs(), Core.Util.empty_u64_map(), Core.Str.empty_str_map())
+fn Yaml.pop_frames_count(rem: U64, +indents: Array<U64>, +is_lists: Array<U64>, cur_len: U64, cur_ind: U64, cur_is_list: Bool) -> U64 {
+    if rem == 0 || cur_len == 0 {
+        cur_len
+    } else {
+        let +top = cur_len.sat_sub(1);
+        let +t_ind = indents.get_u64(top);
+        let +t_list = is_lists.get_u64(top);
+        let +should_pop = if cur_is_list {
+            t_ind > cur_ind || (t_ind == cur_ind && t_list == 1)
+        } else {
+            t_ind >= cur_ind
+        };
+        if should_pop {
+            Yaml.pop_frames_count(rem.sat_sub(1), indents, is_lists, top, cur_ind, cur_is_list)
+        } else {
+            cur_len
+        }
+    }
 }
 
-fn Yaml.get(+src: String, +key: String) -> String {
-    let +m = Yaml.parse_flat(src);
-    if m.contains(key) { m.get_str(key) } else { "" }
+fn Yaml.strip_comment(+s: String) -> String {
+    let +cut = Yaml.strip_comment_loop(s.len().wrap_add(1), s, 0, false, false, false);
+    s.slice(0, cut).trim()
 }
 
-fn Yaml.clean_line(+raw: String) -> String {
-    if raw.len() > 0 && raw.byte_at(raw.len().sat_sub(1)) == 13 { raw.slice(0, raw.len().sat_sub(1)) } else { raw }
+fn Yaml.strip_comment_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else {
+        let +c = s.byte_at(pos);
+        if esc {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        } else if in_dq {
+            if c == 92 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, true)
+            } else if c == 34 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, false, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if in_sq {
+            if c == 39 {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, in_dq, false)
+            } else {
+                Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+            }
+        } else if c == 34 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, true, false)
+        } else if c == 39 {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, in_dq, false)
+        } else if c == 35 && (pos == 0 || s.byte_at(pos.sat_sub(1)) == 32 || s.byte_at(pos.sat_sub(1)) == 9) {
+            pos
+        } else {
+            Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
+    }
 }
 
-fn Yaml.is_skip_line(+rest: String) -> Bool {
-    rest == "" || rest.starts_with("#") || rest == "---" || rest == "..."
+fn Yaml.take_str(rem: U64, +arr: Array<String>, idx: U64, limit: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_str(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_str(idx)))
+    }
 }
 
-topology Yaml = stream;
-
-fn Yaml.load(+src: String) -> YamlDoc {
-    Yaml.Parse.parse(src)
-}
-
-fn Yaml.dump(+doc: YamlDoc) -> String {
-    Yaml.Emit.dump(doc)
+fn Yaml.take_u64(rem: U64, +arr: Array<U64>, idx: U64, limit: U64, acc: Array<U64>) -> Array<U64> {
+    if rem == 0 || idx >= limit || idx >= arr.len() {
+        acc
+    } else {
+        Yaml.take_u64(rem.sat_sub(1), arr, idx.wrap_add(1), limit, acc.push(arr.get_u64(idx)))
+    }
 }
 
 fn Yaml.to_json(+doc: YamlDoc) -> String {
     Yaml.Value.to_json(doc, doc.root)
+}
+
+fn Yaml.unquote(+s: String) -> String {
+    let +t = s.trim();
+    if t.len() >= 2 && t.byte_at(0) == 34 && t.byte_at(t.len().sat_sub(1)) == 34 {
+        t.slice(1, t.len().sat_sub(1)).replace("\\\"", "\"").replace("\\\\", "\\")
+    } else if t.len() >= 2 && t.byte_at(0) == 39 && t.byte_at(t.len().sat_sub(1)) == 39 {
+        t.slice(1, t.len().sat_sub(1)).replace("''", "'")
+    } else {
+        t
+    }
+}
+
+fn Yaml.ws_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +c = s.byte_at(pos);
+        if c == 32 || c == 9 {
+            Yaml.ws_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
 }
 

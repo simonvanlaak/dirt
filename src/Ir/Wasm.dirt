@@ -1,73 +1,3 @@
-fn Ir.Wasm.mask_ty(buf: Array<U64>, +ty: String) -> Array<U64> {
-    let +m = Ir.Bin.width_mask(ty);
-    if m == 0 {
-        buf
-    } else {
-        Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(buf, 66), m), 131)
-    }
-}
-
-fn Ir.Wasm.emit_bool_i32(buf: Array<U64>) -> Array<U64> {
-    Ir.Bin.p3(buf, 66, 0, 82)
-}
-
-fn Ir.Wasm.emit_args(fuel: U64, +ar: IrArena, lhead: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
-    if fuel == 0 || lhead == 0 || ctx.err != "" {
-        ctx
-    } else {
-        let +nid = ar.list_val.get_u64(lhead);
-        let +nxt = ar.list_nxt.get_u64(lhead);
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, nid, syms, ctx, depth);
-        Ir.Wasm.emit_args(fuel.sat_sub(1), ar, nxt, syms, c1, depth)
-    }
-}
-
-fn Ir.Wasm.tail_eval(fuel: U64, +ar: IrArena, lhead: U64, +syms: SymTables, ctx: DirectCtx, depth: U64, tmps: Array<U64>) -> (DirectCtx, Array<U64>) {
-    if fuel == 0 || lhead == 0 || ctx.err != "" {
-        (ctx, tmps)
-    } else {
-        let +nid = ar.list_val.get_u64(lhead);
-        let +nxt = ar.list_nxt.get_u64(lhead);
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, nid, syms, ctx, depth);
-        if c1.err != "" {
-            (c1, tmps)
-        } else {
-            let (c2, tslot) = Ir.Bin.alloc_slot(c1);
-            let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), tslot);
-            Ir.Wasm.tail_eval(fuel.sat_sub(1), ar, nxt, syms, Ir.Bin.with_buf(c2, b1), depth, tmps.push(tslot))
-        }
-    }
-}
-
-fn Ir.Wasm.tail_store(rem: U64, buf: Array<U64>, +tmps: Array<U64>, idx: U64) -> Array<U64> {
-    if rem == 0 || idx >= tmps.len() {
-        buf
-    } else {
-        let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), tmps.get_u64(idx));
-        let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(b1, 33), idx);
-        Ir.Wasm.tail_store(rem.sat_sub(1), b2, tmps, idx.wrap_add(1))
-    }
-}
-
-fn Ir.Wasm.or_cond(rem: U64, +parts: Array<String>, idx: U64, scr_slot: U64, is_enum: Bool, +syms: SymTables, buf: Array<U64>) -> Array<U64> {
-    if rem == 0 || idx >= parts.len() {
-        buf
-    } else {
-        let +item = parts.get_str(idx);
-        let +val = if is_enum {
-            let +ps = item.split("::");
-            Ir.Bin.enum_tag(syms, ps.get_str(0), ps.get_str(1))
-        } else {
-            Core.Str.str_to_u64(item)
-        };
-        let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), scr_slot);
-        let +b2 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), val), 81);
-        let +b3 = Ir.Bin.p1(b2, 173);
-        let +b4 = if idx == 0 { b3 } else { Ir.Bin.p1(b3, 132) };
-        Ir.Wasm.or_cond(rem.sat_sub(1), parts, idx.wrap_add(1), scr_slot, is_enum, syms, b4)
-    }
-}
-
 fn Ir.Wasm.arms(fuel: U64, +ar: IrArena, lhead: U64, scr_slot: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
     if fuel == 0 || ctx.err != "" {
         ctx
@@ -128,65 +58,6 @@ fn Ir.Wasm.arms(fuel: U64, +ar: IrArena, lhead: U64, scr_slot: U64, +syms: SymTa
     }
 }
 
-fn Ir.Wasm.int_op(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-    let +opn = ar.s1.get_str(nid);
-    let +rty = ar.s2.get_str(nid);
-    let +is_s = rty == "I64";
-    let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, depth);
-    if c1.err != "" {
-        c1
-    } else {
-        let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.b.get_u64(nid), syms, c1, depth);
-        if c2.err != "" {
-            c2
-        } else if opn == "wrap_add" || opn == "wrap_sub" || opn == "wrap_mul" || opn == "bit_and" || opn == "bit_or" || opn == "bit_xor" {
-            let +wop = if opn == "wrap_add" { 124 } else if opn == "wrap_sub" { 125 } else if opn == "wrap_mul" { 126 } else if opn == "bit_and" { 131 } else if opn == "bit_or" { 132 } else { 133 };
-            Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(c2.buf, wop), rty))
-        } else if opn == "shl" || opn == "shr" {
-            let +sm = if rty == "U8" { 7 } else if rty == "U32" { 31 } else { 63 };
-            let +b1 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(c2.buf, 66), sm), 131);
-            let +wop = if opn == "shl" { 134 } else if is_s { 135 } else { 136 };
-            Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(b1, wop), rty))
-        } else if opn == "sat_add" || opn == "sat_sub" {
-            let (c3, la) = Ir.Bin.alloc_slot(c2);
-            let (c4, lb) = Ir.Bin.alloc_slot(c3);
-            let (c5, ls) = Ir.Bin.alloc_slot(c4);
-            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c5.buf, 33), lb), 33), la);
-            if opn == "sat_sub" {
-                let +b1 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), la), 32), lb), 125);
-                let +b2 = Ir.Bin.p2(b1, 66, 0);
-                let +b3 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), la), 32), lb), 90);
-                Ir.Bin.with_buf(c5, Ir.Wasm.mask_ty(Ir.Bin.p1(b3, 27), rty))
-            } else {
-                let +maxv = if rty == "U8" { 255 } else if rty == "U32" { 4294967295 } else { 18446744073709551615 };
-                let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), la), 32), lb), 124), 33), ls);
-                let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), maxv), 32), ls);
-                let +b3 = if rty == "U8" || rty == "U32" {
-                    Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), ls), 66), maxv), 86)
-                } else {
-                    Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), ls), 32), la), 84)
-                };
-                Ir.Bin.with_buf(c5, Ir.Bin.p1(b3, 27))
-            }
-        } else if opn == "wrap_div" || opn == "wrap_rem" {
-            let (c3, la) = Ir.Bin.alloc_slot(c2);
-            let (c4, lb) = Ir.Bin.alloc_slot(c3);
-            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c4.buf, 33), lb), 33), la);
-            let +b1 = Ir.Bin.p3(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), lb), 80, 4, 126);
-            let +b2 = Ir.Bin.p3(b1, 66, 0, 5);
-            let +wop = if opn == "wrap_div" { if is_s { 127 } else { 128 } } else { if is_s { 129 } else { 130 } };
-            let +b3 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), la), 32), lb), wop);
-            Ir.Bin.with_buf(c4, Ir.Wasm.mask_ty(Ir.Bin.p1(b3, 11), rty))
-        } else {
-            Ir.Bin.set_err(c2, f"DirectWasmUnsupported: int_op '${opn}'")
-        }
-    }
-    }
-}
-
 fn Ir.Wasm.binop(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
     if fuel == 0 {
         Ir.Bin.set_err(ctx, "FuelExhausted")
@@ -230,6 +101,21 @@ fn Ir.Wasm.binop(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Direc
         }
     }
     }
+}
+
+fn Ir.Wasm.emit_args(fuel: U64, +ar: IrArena, lhead: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
+    if fuel == 0 || lhead == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, nid, syms, ctx, depth);
+        Ir.Wasm.emit_args(fuel.sat_sub(1), ar, nxt, syms, c1, depth)
+    }
+}
+
+fn Ir.Wasm.emit_bool_i32(buf: Array<U64>) -> Array<U64> {
+    Ir.Bin.p3(buf, 66, 0, 82)
 }
 
 fn Ir.Wasm.expr(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
@@ -299,44 +185,6 @@ fn Ir.Wasm.expr(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Direct
     }
 }
 
-fn Ir.Wasm.expr_ctrl(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
-    let +op = ar.op.get_u64(nid);
-    let +s1 = ar.s1.get_str(nid);
-    let +s2 = ar.s2.get_str(nid);
-    let +a = ar.a.get_u64(nid);
-    let +b = ar.b.get_u64(nid);
-    let +c = ar.c.get_u64(nid);
-    let +d = ar.d.get_u64(nid);
-    if op == 14 {
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-        if c1.err != "" { c1 } else {
-            let +b1 = Ir.Bin.p2(Ir.Wasm.emit_bool_i32(c1.buf), 4, 126);
-            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(1));
-            if c2.err != "" { c2 } else {
-                let +c3 = Ir.Wasm.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.with_buf(c2, Ir.Bin.p1(c2.buf, 5)), depth.wrap_add(1));
-                Ir.Bin.with_buf(c3, Ir.Bin.p1(c3.buf, 11))
-            }
-        }
-    } else if op == 15 {
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-        if c1.err != "" { c1 } else {
-            let (c2, scr) = Ir.Bin.alloc_slot(c1);
-            let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), scr);
-            Ir.Wasm.arms(fuel.sat_sub(1), ar, b, scr, syms, Ir.Bin.with_buf(c2, b1), depth)
-        }
-    } else if op == 18 {
-        let +b0 = Ir.Bin.p4(ctx.buf, 2, 64, 3, 64);
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_buf(ctx, b0), depth.wrap_add(2));
-        if c1.err != "" { c1 } else {
-            let +b1 = Ir.Bin.p3(c1.buf, 80, 13, 1);
-            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(2));
-            Ir.Bin.with_buf(c2, Ir.Bin.p4(Ir.Bin.p3(c2.buf, 26, 12, 0), 11, 11, 66, 0))
-        }
-    } else {
-        Ir.Wasm.expr_ctrl_p1(fuel, ar, nid, syms, ctx, depth)
-    }
-}
-
 fn Ir.Wasm.expr_call(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
     let +op = ar.op.get_u64(nid);
     let +s1 = ar.s1.get_str(nid);
@@ -395,6 +243,44 @@ fn Ir.Wasm.expr_call(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: D
     }
 }
 
+fn Ir.Wasm.expr_ctrl(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
+    let +op = ar.op.get_u64(nid);
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    let +b = ar.b.get_u64(nid);
+    let +c = ar.c.get_u64(nid);
+    let +d = ar.d.get_u64(nid);
+    if op == 14 {
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
+        if c1.err != "" { c1 } else {
+            let +b1 = Ir.Bin.p2(Ir.Wasm.emit_bool_i32(c1.buf), 4, 126);
+            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(1));
+            if c2.err != "" { c2 } else {
+                let +c3 = Ir.Wasm.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.with_buf(c2, Ir.Bin.p1(c2.buf, 5)), depth.wrap_add(1));
+                Ir.Bin.with_buf(c3, Ir.Bin.p1(c3.buf, 11))
+            }
+        }
+    } else if op == 15 {
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
+        if c1.err != "" { c1 } else {
+            let (c2, scr) = Ir.Bin.alloc_slot(c1);
+            let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), scr);
+            Ir.Wasm.arms(fuel.sat_sub(1), ar, b, scr, syms, Ir.Bin.with_buf(c2, b1), depth)
+        }
+    } else if op == 18 {
+        let +b0 = Ir.Bin.p4(ctx.buf, 2, 64, 3, 64);
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_buf(ctx, b0), depth.wrap_add(2));
+        if c1.err != "" { c1 } else {
+            let +b1 = Ir.Bin.p3(c1.buf, 80, 13, 1);
+            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(2));
+            Ir.Bin.with_buf(c2, Ir.Bin.p4(Ir.Bin.p3(c2.buf, 26, 12, 0), 11, 11, 66, 0))
+        }
+    } else {
+        Ir.Wasm.expr_ctrl_p1(fuel, ar, nid, syms, ctx, depth)
+    }
+}
+
 fn Ir.Wasm.expr_ctrl_p1(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
     if fuel == 0 {
         Ir.Bin.set_err(ctx, "FuelExhausted")
@@ -429,6 +315,120 @@ fn Ir.Wasm.expr_ctrl_p1(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx
             let +b5 = if has_acc { Ir.Bin.uleb(10, Ir.Bin.p1(b4, 32), acc_s) } else { Ir.Bin.p2(b4, 66, 0) };
             Ir.Bin.with_locals(Ir.Bin.with_buf(cb2, b5), saved, cb2.n_locals, cb2.tco_off)
         }
+    }
+}
+
+fn Ir.Wasm.int_op(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, depth: U64) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+    let +opn = ar.s1.get_str(nid);
+    let +rty = ar.s2.get_str(nid);
+    let +is_s = rty == "I64";
+    let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, depth);
+    if c1.err != "" {
+        c1
+    } else {
+        let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.b.get_u64(nid), syms, c1, depth);
+        if c2.err != "" {
+            c2
+        } else if opn == "wrap_add" || opn == "wrap_sub" || opn == "wrap_mul" || opn == "bit_and" || opn == "bit_or" || opn == "bit_xor" {
+            let +wop = if opn == "wrap_add" { 124 } else if opn == "wrap_sub" { 125 } else if opn == "wrap_mul" { 126 } else if opn == "bit_and" { 131 } else if opn == "bit_or" { 132 } else { 133 };
+            Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(c2.buf, wop), rty))
+        } else if opn == "shl" || opn == "shr" {
+            let +sm = if rty == "U8" { 7 } else if rty == "U32" { 31 } else { 63 };
+            let +b1 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(c2.buf, 66), sm), 131);
+            let +wop = if opn == "shl" { 134 } else if is_s { 135 } else { 136 };
+            Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(b1, wop), rty))
+        } else if opn == "sat_add" || opn == "sat_sub" {
+            let (c3, la) = Ir.Bin.alloc_slot(c2);
+            let (c4, lb) = Ir.Bin.alloc_slot(c3);
+            let (c5, ls) = Ir.Bin.alloc_slot(c4);
+            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c5.buf, 33), lb), 33), la);
+            if opn == "sat_sub" {
+                let +b1 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), la), 32), lb), 125);
+                let +b2 = Ir.Bin.p2(b1, 66, 0);
+                let +b3 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), la), 32), lb), 90);
+                Ir.Bin.with_buf(c5, Ir.Wasm.mask_ty(Ir.Bin.p1(b3, 27), rty))
+            } else {
+                let +maxv = if rty == "U8" { 255 } else if rty == "U32" { 4294967295 } else { 18446744073709551615 };
+                let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), la), 32), lb), 124), 33), ls);
+                let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), maxv), 32), ls);
+                let +b3 = if rty == "U8" || rty == "U32" {
+                    Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), ls), 66), maxv), 86)
+                } else {
+                    Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), ls), 32), la), 84)
+                };
+                Ir.Bin.with_buf(c5, Ir.Bin.p1(b3, 27))
+            }
+        } else if opn == "wrap_div" || opn == "wrap_rem" {
+            let (c3, la) = Ir.Bin.alloc_slot(c2);
+            let (c4, lb) = Ir.Bin.alloc_slot(c3);
+            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c4.buf, 33), lb), 33), la);
+            let +b1 = Ir.Bin.p3(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), lb), 80, 4, 126);
+            let +b2 = Ir.Bin.p3(b1, 66, 0, 5);
+            let +wop = if opn == "wrap_div" { if is_s { 127 } else { 128 } } else { if is_s { 129 } else { 130 } };
+            let +b3 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), la), 32), lb), wop);
+            Ir.Bin.with_buf(c4, Ir.Wasm.mask_ty(Ir.Bin.p1(b3, 11), rty))
+        } else {
+            Ir.Bin.set_err(c2, f"DirectWasmUnsupported: int_op '${opn}'")
+        }
+    }
+    }
+}
+
+fn Ir.Wasm.mask_ty(buf: Array<U64>, +ty: String) -> Array<U64> {
+    let +m = Ir.Bin.width_mask(ty);
+    if m == 0 {
+        buf
+    } else {
+        Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(buf, 66), m), 131)
+    }
+}
+
+fn Ir.Wasm.or_cond(rem: U64, +parts: Array<String>, idx: U64, scr_slot: U64, is_enum: Bool, +syms: SymTables, buf: Array<U64>) -> Array<U64> {
+    if rem == 0 || idx >= parts.len() {
+        buf
+    } else {
+        let +item = parts.get_str(idx);
+        let +val = if is_enum {
+            let +ps = item.split("::");
+            Ir.Bin.enum_tag(syms, ps.get_str(0), ps.get_str(1))
+        } else {
+            Core.Str.str_to_u64(item)
+        };
+        let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), scr_slot);
+        let +b2 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), val), 81);
+        let +b3 = Ir.Bin.p1(b2, 173);
+        let +b4 = if idx == 0 { b3 } else { Ir.Bin.p1(b3, 132) };
+        Ir.Wasm.or_cond(rem.sat_sub(1), parts, idx.wrap_add(1), scr_slot, is_enum, syms, b4)
+    }
+}
+
+fn Ir.Wasm.tail_eval(fuel: U64, +ar: IrArena, lhead: U64, +syms: SymTables, ctx: DirectCtx, depth: U64, tmps: Array<U64>) -> (DirectCtx, Array<U64>) {
+    if fuel == 0 || lhead == 0 || ctx.err != "" {
+        (ctx, tmps)
+    } else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, nid, syms, ctx, depth);
+        if c1.err != "" {
+            (c1, tmps)
+        } else {
+            let (c2, tslot) = Ir.Bin.alloc_slot(c1);
+            let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), tslot);
+            Ir.Wasm.tail_eval(fuel.sat_sub(1), ar, nxt, syms, Ir.Bin.with_buf(c2, b1), depth, tmps.push(tslot))
+        }
+    }
+}
+
+fn Ir.Wasm.tail_store(rem: U64, buf: Array<U64>, +tmps: Array<U64>, idx: U64) -> Array<U64> {
+    if rem == 0 || idx >= tmps.len() {
+        buf
+    } else {
+        let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), tmps.get_u64(idx));
+        let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(b1, 33), idx);
+        Ir.Wasm.tail_store(rem.sat_sub(1), b2, tmps, idx.wrap_add(1))
     }
 }
 

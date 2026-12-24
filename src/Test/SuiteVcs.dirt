@@ -1,3 +1,60 @@
+fn Test.SuiteVcs.suite_ax_grep_finds_def_and_line_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +axdb = "/tmp/dt_ax.dirt.db";
+    let _axcl = Core.Proc.run_out("rm", "-rf", axdb, "", "", "");
+    let _axi = Core.Proc.run_out(dirt, "init", axdb, "", "", "");
+    let _axf = Core.Fs.write_ok("/tmp/dt_ax_fn.dirt", "fn greet(x: U64) -> U64 { x.wrap_add(1) }\nlaw greet_ge(x: U64) -> { x.sat_add(1) >= x }\n");
+    let _axt = Core.Proc.run_out(dirt, "tee-batch", axdb, "f1", "/tmp/dt_ax_fn.dirt", "");
+    let +f153 = Check.Types.check_out("ax_grep_finds_def_and_line", Core.Proc.run_out(dirt, "grep", axdb, "f1", "wrap_add", ""), "0\n", "greet:1:");
+    let +f154 = Check.Types.check_out("ax_patch_updates_def_in_db", Core.Proc.run_out(dirt, "patch", axdb, "f1", "greet", "wrap_add(1)"), "1\n", "usage:");
+    let +f155 = Check.Types.check_out("ax_mcp_write_tools_branch_tee_patch_grep", Core.Proc.run_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_tee\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"src\":\"fn inc10(x: U64) -> U64 { x.wrap_add(10) }\",\"msg\":\"add inc10\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"wrap_add(10)\",\"new_str\":\"wrap_add(20)\",\"msg\":\"bump to 20\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_grep\",\"arguments\":{\"branch\":\"f2\",\"pattern\":\"wrap_add(20)\"}}}\n"), "0\n", "patched: f2/inc10");
+    let +f156 = Check.Types.check_out("ax_mcp_patch_grep_confirms_new_body", Core.Proc.run_out(dirt, "grep", axdb, "f2", "wrap_add(20)", ""), "0\n", "inc10:1:");
+    let +f157 = Check.Types.check_out("ax_patch_ambiguous_rejected_safely", Core.Proc.run_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"U64\",\"new_str\":\"U32\"}}}\n"), "0\n", "PatchTargetAmbiguous");
+    f153.wrap_add(f154).wrap_add(f155).wrap_add(f156).wrap_add(f157)
+}
+
+fn Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +b3_src = "fn main() -> U64 {\n    let +h0 = \"\".blake3();\n    let +h1 = \"abc\".blake3();\n    let +big = for acc = \"\"; i in 0..40 { acc.concat(\"0123456789abcdef0123456789abcdef\") };\n    let +hb = big.blake3();\n    if h0 == \"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\" && h1 == \"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85\" && hb.len() == 64 && hb != h0 { 42 } else { 1 }\n}\n";
+    let _wb3 = Core.Fs.write_ok("/tmp/dt_b3.dirt", b3_src);
+    let +f97 = Check.Types.check_out("blake3_rfc_golden_vectors_and_multichunk", Core.Proc.run_out(dirt, "test", "/tmp/dt_b3.dirt", "", "", ""), "42\n", "");
+    f97
+}
+
+fn Test.SuiteVcs.suite_db_build_wasm_export_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_wasm.dirt.db", "", "", "");
+    let +wasm_src = "@export\nfn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nlaw add_comm(a: U64, b: U64) -> { add_u64(a, b) == add_u64(b, a) }\n";
+    let _ww = Core.Fs.write_ok("/tmp/dt_wasm.dirt", wasm_src);
+    let +wdb = "/tmp/dt_wasm.dirt.db";
+    let _wi = Core.Proc.run_out(dirt, "init", wdb, "", "", "");
+    let _wt = Core.Proc.run_out(dirt, "tee", wdb, "dev", "math", "/tmp/dt_wasm.dirt");
+    let +f27 = Check.Types.check_out("db_build_wasm_export", Core.Proc.run_out(dirt, "build-wasm", wdb, "dev", "/tmp/dt_math.wasm", ""), "0\n", "compiled_wasm_by_dirtc: ok");
+    f27
+}
+
+fn Test.SuiteVcs.suite_db_init_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_suite_dogfood.dirt.db", "", "", "");
+    let +db = "/tmp/dt_suite_dogfood.dirt.db";
+    let +fixture = "/tmp/dt_suite_dogfood_fixture.dirt";
+    let +src = "fn add1(x: U64) -> U64 { x.sat_add(1) }\nlaw add1_ge(x: U64) -> { add1(x) >= x }\nfn main() -> U64 { add1(41) }\n";
+    let +f_wr = match Fs.write_file(fixture, src) { Result::Ok(_) => 0, Result::Err(_) => 1 };
+    let +f15 = Check.Types.check_out("db_init", Core.Proc.run_out(dirt, "init", db, "", "", ""), "0\n", "initialized:");
+    let +f16 = Check.Types.check_out("db_protect_main", Core.Proc.run_out(dirt, "tee", db, "main", "c", fixture), "7\n", "ProtectedBranch");
+    let +f17 = Check.Types.check_out("db_branch_create", Core.Proc.run_out(dirt, "branch", "create", db, "dev", ""), "0\n", "branch_created: dev");
+    let +f18 = Check.Types.check_out("db_tee_compiler", Core.Proc.run_out(dirt, "tee", db, "dev", "compiler", fixture), "0\n", "stored: dev/compiler");
+    let +f19 = Check.Types.check_out("db_ls", Core.Proc.run_out(dirt, "ls", db, "dev", "", ""), "0\n", "compiler");
+    let +f20 = Check.Types.check_out("db_sql_readonly_ok", Core.Proc.run_out(dirt, "sql", db, "SELECT name FROM defs WHERE branch = 'dev'", "", ""), "0\n", "compiler");
+    let +f21 = Check.Types.check_out("db_sql_blocks_mutation", Core.Proc.run_out(dirt, "sql", db, "DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
+    let +f22 = Check.Types.check_out("db_check_z3", Core.Proc.run_out(dirt, "check", db, "dev", "", ""), "0\n", "check: ok");
+    let +f23 = Check.Types.check_out("db_merge_to_main", Core.Proc.run_out(dirt, "merge", db, "dev", "", ""), "0\n", "merged: dev -> main");
+    let +f24 = Check.Types.check_out("db_log_snapshots", Core.Proc.run_out(dirt, "log", db, "", "", ""), "0\n", "merge");
+    let +f25 = Check.Types.check_out("db_mv_o1_rename", Core.Proc.run_out(dirt, "mv", db, "dev", "compiler", "compiler_v2"), "0\n", "renamed: compiler -> compiler_v2");
+    let +f26 = Check.Types.check_out("db_build_from_main", Core.Proc.run_out(dirt, "build", db, "main", "/tmp/dt_from_db", ""), "0\n", "compiled_by_dirtc: ok");
+    f_wr.wrap_add(f15).wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19).wrap_add(f20).wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26)
+}
+
 fn Test.SuiteVcs.suite_db_tee_batch_per_def_body() -> U64 needs { Fs, Process, Env, Io } {
     let +dirt = Test.SuiteLang.suite_dirt_bin();
     let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_dag.dirt.db", "", "", "");
@@ -28,153 +85,6 @@ fn Test.SuiteVcs.suite_db_tee_batch_per_def_body() -> U64 needs { Fs, Process, E
     let _g3 = Core.Proc.run_out("git", "-C", "/tmp/dt_work", "config", "user.email", "dirt@test");
     let _g4 = Core.Proc.run_out("git", "-C", "/tmp/dt_work", "config", "user.name", "Dirt");
     f38.wrap_add(f39).wrap_add(f40).wrap_add(f41).wrap_add(f42).wrap_add(f43).wrap_add(f44).wrap_add(f52).wrap_add(f53).wrap_add(f54).wrap_add(f55).wrap_add(f56).wrap_add(Test.SuiteVcs.suite_db_tee_batch_per_def_p2(dirt, ddb))
-}
-
-fn Test.SuiteVcs.suite_db_init_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_suite_dogfood.dirt.db", "", "", "");
-    let +db = "/tmp/dt_suite_dogfood.dirt.db";
-    let +fixture = "/tmp/dt_suite_dogfood_fixture.dirt";
-    let +src = "fn add1(x: U64) -> U64 { x.sat_add(1) }\nlaw add1_ge(x: U64) -> { add1(x) >= x }\nfn main() -> U64 { add1(41) }\n";
-    let +f_wr = match Fs.write_file(fixture, src) { Result::Ok(_) => 0, Result::Err(_) => 1 };
-    let +f15 = Check.Types.check_out("db_init", Core.Proc.run_out(dirt, "init", db, "", "", ""), "0\n", "initialized:");
-    let +f16 = Check.Types.check_out("db_protect_main", Core.Proc.run_out(dirt, "tee", db, "main", "c", fixture), "7\n", "ProtectedBranch");
-    let +f17 = Check.Types.check_out("db_branch_create", Core.Proc.run_out(dirt, "branch", "create", db, "dev", ""), "0\n", "branch_created: dev");
-    let +f18 = Check.Types.check_out("db_tee_compiler", Core.Proc.run_out(dirt, "tee", db, "dev", "compiler", fixture), "0\n", "stored: dev/compiler");
-    let +f19 = Check.Types.check_out("db_ls", Core.Proc.run_out(dirt, "ls", db, "dev", "", ""), "0\n", "compiler");
-    let +f20 = Check.Types.check_out("db_sql_readonly_ok", Core.Proc.run_out(dirt, "sql", db, "SELECT name FROM defs WHERE branch = 'dev'", "", ""), "0\n", "compiler");
-    let +f21 = Check.Types.check_out("db_sql_blocks_mutation", Core.Proc.run_out(dirt, "sql", db, "DELETE FROM defs", "", ""), "7\n", "ReadOnlySql");
-    let +f22 = Check.Types.check_out("db_check_z3", Core.Proc.run_out(dirt, "check", db, "dev", "", ""), "0\n", "check: ok");
-    let +f23 = Check.Types.check_out("db_merge_to_main", Core.Proc.run_out(dirt, "merge", db, "dev", "", ""), "0\n", "merged: dev -> main");
-    let +f24 = Check.Types.check_out("db_log_snapshots", Core.Proc.run_out(dirt, "log", db, "", "", ""), "0\n", "merge");
-    let +f25 = Check.Types.check_out("db_mv_o1_rename", Core.Proc.run_out(dirt, "mv", db, "dev", "compiler", "compiler_v2"), "0\n", "renamed: compiler -> compiler_v2");
-    let +f26 = Check.Types.check_out("db_build_from_main", Core.Proc.run_out(dirt, "build", db, "main", "/tmp/dt_from_db", ""), "0\n", "compiled_by_dirtc: ok");
-    f_wr.wrap_add(f15).wrap_add(f16).wrap_add(f17).wrap_add(f18).wrap_add(f19).wrap_add(f20).wrap_add(f21).wrap_add(f22).wrap_add(f23).wrap_add(f24).wrap_add(f25).wrap_add(f26)
-}
-
-fn Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_mut.dirt.db", "", "", "");
-    let +mdb = "/tmp/dt_mut.dirt.db";
-    let _mi = Core.Proc.run_out(dirt, "init", mdb, "", "", "");
-    let _m1 = Core.Fs.write_ok("/tmp/dt_mut_strong.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: U64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> U64 { pick(0) }\n");
-    let _mt1 = Core.Proc.run_out(dirt, "tee-batch", mdb, "strong", "/tmp/dt_mut_strong.dirt", "");
-    let +f50 = Check.Types.check_out("mutation_gate_kills_strong_law", Core.Proc.run_out(dirt, "mutate", mdb, "strong", "pick", ""), "0\n", "mutation_gate: killed=2/2");
-    let _m2 = Core.Fs.write_ok("/tmp/dt_mut_weak.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: U64) -> { pick(x) == pick(x) }\nfn main() -> U64 { pick(0) }\n");
-    let _mt2 = Core.Proc.run_out(dirt, "tee-batch", mdb, "weak", "/tmp/dt_mut_weak.dirt", "");
-    let +f51 = Check.Types.check_out("mutation_gate_catches_weak_law", Core.Proc.run_out(dirt, "mutate", mdb, "weak", "pick", ""), "6\n", "WeakLaw");
-    f50.wrap_add(f51)
-}
-
-fn Test.SuiteVcs.suite_db_build_wasm_export_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_wasm.dirt.db", "", "", "");
-    let +wasm_src = "@export\nfn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nlaw add_comm(a: U64, b: U64) -> { add_u64(a, b) == add_u64(b, a) }\n";
-    let _ww = Core.Fs.write_ok("/tmp/dt_wasm.dirt", wasm_src);
-    let +wdb = "/tmp/dt_wasm.dirt.db";
-    let _wi = Core.Proc.run_out(dirt, "init", wdb, "", "", "");
-    let _wt = Core.Proc.run_out(dirt, "tee", wdb, "dev", "math", "/tmp/dt_wasm.dirt");
-    let +f27 = Check.Types.check_out("db_build_wasm_export", Core.Proc.run_out(dirt, "build-wasm", wdb, "dev", "/tmp/dt_math.wasm", ""), "0\n", "compiled_wasm_by_dirtc: ok");
-    f27
-}
-
-fn Test.SuiteVcs.suite_guide_cli_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f0 = Check.Types.check_out("guide_cli", Core.Proc.run_out(dirt, "guide", "", "", "", ""), "0\n", "self-hosted");
-    f0
-}
-
-fn Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +b3_src = "fn main() -> U64 {\n    let +h0 = \"\".blake3();\n    let +h1 = \"abc\".blake3();\n    let +big = for acc = \"\"; i in 0..40 { acc.concat(\"0123456789abcdef0123456789abcdef\") };\n    let +hb = big.blake3();\n    if h0 == \"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\" && h1 == \"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85\" && hb.len() == 64 && hb != h0 { 42 } else { 1 }\n}\n";
-    let _wb3 = Core.Fs.write_ok("/tmp/dt_b3.dirt", b3_src);
-    let +f97 = Check.Types.check_out("blake3_rfc_golden_vectors_and_multichunk", Core.Proc.run_out(dirt, "test", "/tmp/dt_b3.dirt", "", "", ""), "42\n", "");
-    f97
-}
-
-fn Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +adb = "/tmp/dt_alpha.dirt.db";
-    let _acl = Core.Proc.run_out("rm", "-rf", adb, "", "", "");
-    let _ai = Core.Proc.run_out(dirt, "init", adb, "", "", "");
-    let _asrc = Core.Fs.write_ok("/tmp/dt_alpha.dirt", "fn f(a: U64) -> U64 { let x = a.wrap_add(1); if x == 0 { 0 } else { x } }\nfn g(b: U64) -> U64 { let y = b.wrap_add(1); if y == 0 { 0 } else { y } }\nfn caller(n: U64) -> U64 { f(n) }\nlaw caller_ok(n: U64) -> { caller(n) == g(n) }\nfn main() -> U64 { caller(41) }\n");
-    let _at = Core.Proc.run_out(dirt, "tee-batch", adb, "dev", "/tmp/dt_alpha.dirt", "");
-    let +hf = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f'", "", "");
-    let +hg = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'g'", "", "");
-    let +f98 = if hf == hg && hf.len() > 64 {
-        let _ok = Io.println("PASS: debruijn_alpha_equiv_blake3_hash");
-        0
-    } else {
-        let _fl = Io.println(f"FAIL: debruijn_alpha_equiv_blake3_hash => ${hf} vs ${hg}");
-        1
-    };
-    let +f99 = Check.Types.check_out("dump_ast_desugars_if_to_match", Core.Proc.run_out(dirt, "dump", adb, "dev", "--ast", ""), "0\n", "(Match");
-    let +f100 = Check.Types.check_out("dump_norm_shows_v1_debruijn", Core.Proc.run_out(dirt, "dump", adb, "dev", "--norm", ""), "0\n", "@db(0)");
-    let _amv = Core.Proc.run_out(dirt, "mv", adb, "dev", "f", "f_renamed");
-    let +f101 = Check.Types.check_out("semantic_mv_rewrites_callers_and_checks_z3", Core.Proc.run_out(dirt, "check", adb, "dev", "", ""), "0\n", "check: ok");
-    let +hf2 = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f_renamed'", "", "");
-    let +f102 = if hf == hf2 {
-        let _ok = Io.println("PASS: semantic_mv_preserves_canonical_blake3_hash");
-        0
-    } else {
-        let _fl = Io.println(f"FAIL: semantic_mv_preserves_canonical_blake3_hash => ${hf} vs ${hf2}");
-        1
-    };
-    let +f103 = Check.Types.check_out("semantic_mv_builds_and_runs_42", Core.Proc.run_out(dirt, "test", adb, "dev", "", ""), "42\n", "");
-    f98.wrap_add(f99).wrap_add(f100).wrap_add(f101).wrap_add(f102).wrap_add(f103).wrap_add(Test.SuiteVcs.suite_dump_ast_p2(dirt, hf))
-}
-
-fn Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +mgdb = "/tmp/dt_mgates.dirt.db";
-    let _mgcl = Core.Proc.run_out("rm", "-rf", mgdb, "", "", "");
-    let _mgi = Core.Proc.run_out(dirt, "init", mgdb, "", "", "");
-    let _wunc = Core.Fs.write_ok("/tmp/dt_mg_uncov.dirt", "fn lonely(x: U64) -> U64 { x.wrap_add(1) }\n");
-    let _mgt1 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "uncov_br", "/tmp/dt_mg_uncov.dirt", "");
-    let +f143 = Check.Types.check_out("merge_gate_blocks_uncovered_fn", Core.Proc.run_out(dirt, "merge", mgdb, "uncov_br", "", ""), "6\n", "UncoveredDef (lonely)");
-    let _wvac = Core.Fs.write_ok("/tmp/dt_mg_vac.dirt", "fn pick2(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw vac_law(x: U64) -> { pick2(x) == pick2(x) }\n");
-    let _mgt2 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "vac_br", "/tmp/dt_mg_vac.dirt", "");
-    let +f144 = Check.Types.check_out("merge_gate_blocks_vacuous_law_weaklaw", Core.Proc.run_out(dirt, "merge", mgdb, "vac_br", "", ""), "6\n", "WeakLaw (pick2)");
-    let _whtb = Core.Fs.write_ok("/tmp/dt_mg_htbad.dirt", "fn hfn(p: String) -> Bool needs { Fs } { Fs.exists(p) }\nhost_test hfn_bad() { if provide { RealFs } { hfn(\"/tmp/dt_mg_htbad.dirt\") } == false { 0 } else { 1 } }\n");
-    let _mgt3 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "htbad_br", "/tmp/dt_mg_htbad.dirt", "");
-    let +f145 = Check.Types.check_out("merge_gate_blocks_failing_host_test", Core.Proc.run_out(dirt, "merge", mgdb, "htbad_br", "", ""), "1\n", "HostTestFailed");
-    let _whtg = Core.Fs.write_ok("/tmp/dt_mg_htok.dirt", "fn hfn(p: String) -> Bool needs { Fs } { Fs.exists(p) }\nhost_test hfn_ok() { if provide { RealFs } { hfn(\"/tmp/dt_mg_htok.dirt\") } { 0 } else { 1 } }\n");
-    let _mgt4 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "htok_br", "/tmp/dt_mg_htok.dirt", "");
-    let +f146 = Check.Types.check_out("merge_gate_passes_covered_host_test", Core.Proc.run_out(dirt, "merge", mgdb, "htok_br", "", ""), "0\n", "merged: htok_br -> main");
-    f143.wrap_add(f144).wrap_add(f145).wrap_add(f146)
-}
-
-fn Test.SuiteVcs.suite_guide_topics_types_and_errors_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f147 = Check.Types.check_out("guide_topics_types_and_errors", Core.Proc.run_out(dirt, "guide", "errors", "", "", ""), "0\n", "UncoveredDef");
-    f147
-}
-
-fn Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f148 = Check.Types.check_out("guide_self_verify_compiles_and_proves_all_examples", Core.Proc.run_out(dirt, "guide", "--verify", "", "", ""), "0\n", "guide_verify: 3/3 examples compiled, proved, and executed ok");
-    f148
-}
-
-fn Test.SuiteVcs.suite_ax_grep_finds_def_and_line_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +axdb = "/tmp/dt_ax.dirt.db";
-    let _axcl = Core.Proc.run_out("rm", "-rf", axdb, "", "", "");
-    let _axi = Core.Proc.run_out(dirt, "init", axdb, "", "", "");
-    let _axf = Core.Fs.write_ok("/tmp/dt_ax_fn.dirt", "fn greet(x: U64) -> U64 { x.wrap_add(1) }\nlaw greet_ge(x: U64) -> { x.sat_add(1) >= x }\n");
-    let _axt = Core.Proc.run_out(dirt, "tee-batch", axdb, "f1", "/tmp/dt_ax_fn.dirt", "");
-    let +f153 = Check.Types.check_out("ax_grep_finds_def_and_line", Core.Proc.run_out(dirt, "grep", axdb, "f1", "wrap_add", ""), "0\n", "greet:1:");
-    let +f154 = Check.Types.check_out("ax_patch_updates_def_in_db", Core.Proc.run_out(dirt, "patch", axdb, "f1", "greet", "wrap_add(1)"), "1\n", "usage:");
-    let +f155 = Check.Types.check_out("ax_mcp_write_tools_branch_tee_patch_grep", Core.Proc.run_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_tee\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"src\":\"fn inc10(x: U64) -> U64 { x.wrap_add(10) }\",\"msg\":\"add inc10\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"wrap_add(10)\",\"new_str\":\"wrap_add(20)\",\"msg\":\"bump to 20\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_grep\",\"arguments\":{\"branch\":\"f2\",\"pattern\":\"wrap_add(20)\"}}}\n"), "0\n", "patched: f2/inc10");
-    let +f156 = Check.Types.check_out("ax_mcp_patch_grep_confirms_new_body", Core.Proc.run_out(dirt, "grep", axdb, "f2", "wrap_add(20)", ""), "0\n", "inc10:1:");
-    let +f157 = Check.Types.check_out("ax_patch_ambiguous_rejected_safely", Core.Proc.run_stdin(dirt, "mcp", axdb, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_patch\",\"arguments\":{\"branch\":\"f2\",\"def_name\":\"inc10\",\"old_str\":\"U64\",\"new_str\":\"U32\"}}}\n"), "0\n", "PatchTargetAmbiguous");
-    f153.wrap_add(f154).wrap_add(f155).wrap_add(f156).wrap_add(f157)
-}
-
-fn Test.SuiteVcs.suite_guide_documents_tier2_layers_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f166 = Check.Types.check_out("guide_documents_tier2_layers", Core.Proc.run_out(dirt, "guide", "effects", "", "", ""), "0\n", "MemTestCtl");
-    f166
 }
 
 fn Test.SuiteVcs.suite_db_tee_batch_per_def_p2(+dirt: String, +ddb: String) -> U64 needs { Fs, Process, Io } {
@@ -225,6 +135,38 @@ fn Test.SuiteVcs.suite_db_tee_batch_per_def_p2(+dirt: String, +ddb: String) -> U
     let +f87 = Check.Types.check_out("sql_ro_blocks_cte_delete_mcp", Core.Proc.run_stdin(dirt, "mcp", ddb, mcp_cte), "0\n", "ReadOnlySql");
     let +f88 = Check.Types.check_out("db_intact_after_cte_attack", Core.Proc.run_out(dirt, "ls", ddb, "dev", "", ""), "0\n", "mid_law");
     f57.wrap_add(f58).wrap_add(f59).wrap_add(f60).wrap_add(f61).wrap_add(f62).wrap_add(f63).wrap_add(f64).wrap_add(f65).wrap_add(f66).wrap_add(f86).wrap_add(f87).wrap_add(f88)
+}
+
+fn Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +adb = "/tmp/dt_alpha.dirt.db";
+    let _acl = Core.Proc.run_out("rm", "-rf", adb, "", "", "");
+    let _ai = Core.Proc.run_out(dirt, "init", adb, "", "", "");
+    let _asrc = Core.Fs.write_ok("/tmp/dt_alpha.dirt", "fn f(a: U64) -> U64 { let x = a.wrap_add(1); if x == 0 { 0 } else { x } }\nfn g(b: U64) -> U64 { let y = b.wrap_add(1); if y == 0 { 0 } else { y } }\nfn caller(n: U64) -> U64 { f(n) }\nlaw caller_ok(n: U64) -> { caller(n) == g(n) }\nfn main() -> U64 { caller(41) }\n");
+    let _at = Core.Proc.run_out(dirt, "tee-batch", adb, "dev", "/tmp/dt_alpha.dirt", "");
+    let +hf = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f'", "", "");
+    let +hg = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'g'", "", "");
+    let +f98 = if hf == hg && hf.len() > 64 {
+        let _ok = Io.println("PASS: debruijn_alpha_equiv_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: debruijn_alpha_equiv_blake3_hash => ${hf} vs ${hg}");
+        1
+    };
+    let +f99 = Check.Types.check_out("dump_ast_desugars_if_to_match", Core.Proc.run_out(dirt, "dump", adb, "dev", "--ast", ""), "0\n", "(Match");
+    let +f100 = Check.Types.check_out("dump_norm_shows_v1_debruijn", Core.Proc.run_out(dirt, "dump", adb, "dev", "--norm", ""), "0\n", "@db(0)");
+    let _amv = Core.Proc.run_out(dirt, "mv", adb, "dev", "f", "f_renamed");
+    let +f101 = Check.Types.check_out("semantic_mv_rewrites_callers_and_checks_z3", Core.Proc.run_out(dirt, "check", adb, "dev", "", ""), "0\n", "check: ok");
+    let +hf2 = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f_renamed'", "", "");
+    let +f102 = if hf == hf2 {
+        let _ok = Io.println("PASS: semantic_mv_preserves_canonical_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: semantic_mv_preserves_canonical_blake3_hash => ${hf} vs ${hf2}");
+        1
+    };
+    let +f103 = Check.Types.check_out("semantic_mv_builds_and_runs_42", Core.Proc.run_out(dirt, "test", adb, "dev", "", ""), "42\n", "");
+    f98.wrap_add(f99).wrap_add(f100).wrap_add(f101).wrap_add(f102).wrap_add(f103).wrap_add(Test.SuiteVcs.suite_dump_ast_p2(dirt, hf))
 }
 
 fn Test.SuiteVcs.suite_dump_ast_p2(+dirt: String, +hf: String) -> U64 needs { Fs, Process, Io } {
@@ -286,51 +228,109 @@ fn Test.SuiteVcs.suite_dump_ast_p3(+dirt: String, +hf: String, +edb2: String) ->
     f117.wrap_add(f118).wrap_add(f134).wrap_add(f135).wrap_add(f136).wrap_add(f140).wrap_add(f141).wrap_add(f142)
 }
 
-host_test Test.SuiteVcs.suite_db_tee_batch_per_def() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_tee_batch_per_def_body() } } } }
+fn Test.SuiteVcs.suite_guide_cli_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f0 = Check.Types.check_out("guide_cli", Core.Proc.run_out(dirt, "guide", "", "", "", ""), "0\n", "self-hosted");
+    f0
 }
 
-host_test Test.SuiteVcs.suite_db_init() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_init_body() } } } }
+fn Test.SuiteVcs.suite_guide_documents_tier2_layers_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f166 = Check.Types.check_out("guide_documents_tier2_layers", Core.Proc.run_out(dirt, "guide", "effects", "", "", ""), "0\n", "MemTestCtl");
+    f166
 }
 
-host_test Test.SuiteVcs.suite_mutation_gate_kills_strong_law() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() } } } }
+fn Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f148 = Check.Types.check_out("guide_self_verify_compiles_and_proves_all_examples", Core.Proc.run_out(dirt, "guide", "--verify", "", "", ""), "0\n", "guide_verify: 3/3 examples compiled, proved, and executed ok");
+    f148
 }
 
-host_test Test.SuiteVcs.suite_db_build_wasm_export() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_build_wasm_export_body() } } } }
+fn Test.SuiteVcs.suite_guide_topics_types_and_errors_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +f147 = Check.Types.check_out("guide_topics_types_and_errors", Core.Proc.run_out(dirt, "guide", "errors", "", "", ""), "0\n", "UncoveredDef");
+    f147
 }
 
-host_test Test.SuiteVcs.suite_guide_cli() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_cli_body() } } } }
+fn Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let +mgdb = "/tmp/dt_mgates.dirt.db";
+    let _mgcl = Core.Proc.run_out("rm", "-rf", mgdb, "", "", "");
+    let _mgi = Core.Proc.run_out(dirt, "init", mgdb, "", "", "");
+    let _wunc = Core.Fs.write_ok("/tmp/dt_mg_uncov.dirt", "fn lonely(x: U64) -> U64 { x.wrap_add(1) }\n");
+    let _mgt1 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "uncov_br", "/tmp/dt_mg_uncov.dirt", "");
+    let +f143 = Check.Types.check_out("merge_gate_blocks_uncovered_fn", Core.Proc.run_out(dirt, "merge", mgdb, "uncov_br", "", ""), "6\n", "UncoveredDef (lonely)");
+    let _wvac = Core.Fs.write_ok("/tmp/dt_mg_vac.dirt", "fn pick2(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw vac_law(x: U64) -> { pick2(x) == pick2(x) }\n");
+    let _mgt2 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "vac_br", "/tmp/dt_mg_vac.dirt", "");
+    let +f144 = Check.Types.check_out("merge_gate_blocks_vacuous_law_weaklaw", Core.Proc.run_out(dirt, "merge", mgdb, "vac_br", "", ""), "6\n", "WeakLaw (pick2)");
+    let _whtb = Core.Fs.write_ok("/tmp/dt_mg_htbad.dirt", "fn hfn(p: String) -> Bool needs { Fs } { Fs.exists(p) }\nhost_test hfn_bad() { if provide { RealFs } { hfn(\"/tmp/dt_mg_htbad.dirt\") } == false { 0 } else { 1 } }\n");
+    let _mgt3 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "htbad_br", "/tmp/dt_mg_htbad.dirt", "");
+    let +f145 = Check.Types.check_out("merge_gate_blocks_failing_host_test", Core.Proc.run_out(dirt, "merge", mgdb, "htbad_br", "", ""), "1\n", "HostTestFailed");
+    let _whtg = Core.Fs.write_ok("/tmp/dt_mg_htok.dirt", "fn hfn(p: String) -> Bool needs { Fs } { Fs.exists(p) }\nhost_test hfn_ok() { if provide { RealFs } { hfn(\"/tmp/dt_mg_htok.dirt\") } { 0 } else { 1 } }\n");
+    let _mgt4 = Core.Proc.run_out(dirt, "tee-batch", mgdb, "htok_br", "/tmp/dt_mg_htok.dirt", "");
+    let +f146 = Check.Types.check_out("merge_gate_passes_covered_host_test", Core.Proc.run_out(dirt, "merge", mgdb, "htok_br", "", ""), "0\n", "merged: htok_br -> main");
+    f143.wrap_add(f144).wrap_add(f145).wrap_add(f146)
 }
 
-host_test Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() } } } }
-}
-
-host_test Test.SuiteVcs.suite_dump_ast_desugars_if_to_match() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() } } } }
-}
-
-host_test Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() } } } }
-}
-
-host_test Test.SuiteVcs.suite_guide_topics_types_and_errors() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_topics_types_and_errors_body() } } } }
-}
-
-host_test Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples() {
-    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() } } } }
+fn Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() -> U64 needs { Fs, Process, Env, Io } {
+    let +dirt = Test.SuiteLang.suite_dirt_bin();
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_mut.dirt.db", "", "", "");
+    let +mdb = "/tmp/dt_mut.dirt.db";
+    let _mi = Core.Proc.run_out(dirt, "init", mdb, "", "", "");
+    let _m1 = Core.Fs.write_ok("/tmp/dt_mut_strong.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: U64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> U64 { pick(0) }\n");
+    let _mt1 = Core.Proc.run_out(dirt, "tee-batch", mdb, "strong", "/tmp/dt_mut_strong.dirt", "");
+    let +f50 = Check.Types.check_out("mutation_gate_kills_strong_law", Core.Proc.run_out(dirt, "mutate", mdb, "strong", "pick", ""), "0\n", "mutation_gate: killed=2/2");
+    let _m2 = Core.Fs.write_ok("/tmp/dt_mut_weak.dirt", "fn pick(x: U64) -> U64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: U64) -> { pick(x) == pick(x) }\nfn main() -> U64 { pick(0) }\n");
+    let _mt2 = Core.Proc.run_out(dirt, "tee-batch", mdb, "weak", "/tmp/dt_mut_weak.dirt", "");
+    let +f51 = Check.Types.check_out("mutation_gate_catches_weak_law", Core.Proc.run_out(dirt, "mutate", mdb, "weak", "pick", ""), "6\n", "WeakLaw");
+    f50.wrap_add(f51)
 }
 
 host_test Test.SuiteVcs.suite_ax_grep_finds_def_and_line() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_ax_grep_finds_def_and_line_body() } } } }
 }
 
+host_test Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_blake3_rfc_golden_vectors_and_multichunk_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_db_build_wasm_export() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_build_wasm_export_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_db_init() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_init_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_db_tee_batch_per_def() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_db_tee_batch_per_def_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_dump_ast_desugars_if_to_match() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_dump_ast_desugars_if_to_match_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_cli_body() } } } }
+}
+
 host_test Test.SuiteVcs.suite_guide_documents_tier2_layers() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_documents_tier2_layers_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_self_verify_compiles_and_proves_all_examples_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_guide_topics_types_and_errors() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_guide_topics_types_and_errors_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_merge_gate_blocks_uncovered_fn_body() } } } }
+}
+
+host_test Test.SuiteVcs.suite_mutation_gate_kills_strong_law() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { Test.SuiteVcs.suite_mutation_gate_kills_strong_law_body() } } } }
 }
 

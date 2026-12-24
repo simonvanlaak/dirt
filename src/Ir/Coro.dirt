@@ -1,92 +1,10 @@
-fn Ir.Coro.is_suspend_eff(+ename: String) -> Bool {
-    ename == "Coro" || ename == "Task" || ename == "Durable"
-}
-
-fn Ir.Coro.find_matching_brace(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
-    if rem == 0 || idx >= s.len() {
-        idx
+fn Ir.Coro.arr_contains(rem: U64, +arr: Array<String>, idx: U64, +target: String) -> Bool {
+    if rem == 0 || idx >= arr.len() {
+        false
+    } else if arr.get_str(idx) == target {
+        true
     } else {
-        let +b = s.byte_at(idx);
-        if b == 123 {
-            Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth.wrap_add(1))
-        } else if b == 125 {
-            if depth <= 1 { idx } else { Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth.sat_sub(1)) }
-        } else {
-            Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth)
-        }
-    }
-}
-
-fn Ir.Coro.split_top_stmts(rem: U64, +body: String, idx: U64, start: U64, depth: U64, in_str: Bool, acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= body.len() {
-        let +tail = body.slice(start, body.len()).trim();
-        if tail == "" { acc } else { acc.push(tail) }
-    } else {
-        let +b = body.byte_at(idx);
-        if in_str {
-            if b == 92 && idx.wrap_add(1) < body.len() {
-                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(2), start, depth, true, acc)
-            } else if b == 34 {
-                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, false, acc)
-            } else {
-                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, true, acc)
-            }
-        } else if b == 34 {
-            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, true, acc)
-        } else if b == 123 || b == 40 || b == 91 {
-            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth.wrap_add(1), false, acc)
-        } else if b == 125 || b == 41 || b == 93 {
-            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth.sat_sub(1), false, acc)
-        } else if b == 59 && depth == 0 {
-            let +part = body.slice(start, idx).trim();
-            let +nacc = if part == "" { acc } else { acc.push(part) };
-            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), idx.wrap_add(1), 0, false, nacc)
-        } else {
-            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, false, acc)
-        }
-    }
-}
-
-fn Ir.Coro.split_args_top(rem: U64, +s: String, idx: U64, start: U64, depth: U64, in_str: Bool, acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= s.len() {
-        let +tail = s.slice(start, s.len()).trim();
-        if tail == "" { acc } else { acc.push(tail) }
-    } else {
-        let +b = s.byte_at(idx);
-        if in_str {
-            if b == 92 && idx.wrap_add(1) < s.len() {
-                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(2), start, depth, true, acc)
-            } else if b == 34 {
-                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, false, acc)
-            } else {
-                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, true, acc)
-            }
-        } else if b == 34 {
-            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, true, acc)
-        } else if b == 123 || b == 40 || b == 91 {
-            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth.wrap_add(1), false, acc)
-        } else if b == 125 || b == 41 || b == 93 {
-            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth.sat_sub(1), false, acc)
-        } else if b == 44 && depth == 0 {
-            let +part = s.slice(start, idx).trim();
-            let +nacc = if part == "" { acc } else { acc.push(part) };
-            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), idx.wrap_add(1), 0, false, nacc)
-        } else {
-            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, false, acc)
-        }
-    }
-}
-
-fn Ir.Coro.parse_param_names(rem: U64, +parts: Array<String>, idx: U64, acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= parts.len() {
-        acc
-    } else {
-        let +p = parts.get_str(idx).trim();
-        let +col = Core.Str.find_sub_loop(p.len().wrap_add(1), p, ":", 0);
-        let +nm0 = if col < p.len() { p.slice(0, col).trim() } else { p };
-        let +nm = if nm0.starts_with("+") { nm0.slice(1, nm0.len()).trim() } else { nm0 };
-        let +nacc = if nm == "" { acc } else { acc.push(nm) };
-        Ir.Coro.parse_param_names(rem.sat_sub(1), parts, idx.wrap_add(1), nacc)
+        Ir.Coro.arr_contains(rem.sat_sub(1), arr, idx.wrap_add(1), target)
     }
 }
 
@@ -104,67 +22,6 @@ fn Ir.Coro.collect_let_vars(rem: U64, +stmts: Array<String>, idx: U64, acc: Arra
             acc
         };
         Ir.Coro.collect_let_vars(rem.sat_sub(1), stmts, idx.wrap_add(1), nacc)
-    }
-}
-
-fn Ir.Coro.frame_fields_decl(rem: U64, +vars: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= vars.len() {
-        acc.finish()
-    } else {
-        let +v = vars.get_str(idx);
-        Ir.Coro.frame_fields_decl(rem.sat_sub(1), vars, idx.wrap_add(1), acc.push(f", ${v}: String"))
-    }
-}
-
-fn Ir.Coro.frame_init_fields(rem: U64, +vars: Array<String>, +pnames: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= vars.len() {
-        acc.finish()
-    } else {
-        let +v = vars.get_str(idx);
-        let +is_p = Ir.Coro.arr_contains(pnames.len().wrap_add(1), pnames, 0, v);
-        let +val = if is_p { v } else { "\"\"" };
-        Ir.Coro.frame_init_fields(rem.sat_sub(1), vars, pnames, idx.wrap_add(1), acc.push(f", ${v}: ${val}"))
-    }
-}
-
-fn Ir.Coro.arr_contains(rem: U64, +arr: Array<String>, idx: U64, +target: String) -> Bool {
-    if rem == 0 || idx >= arr.len() {
-        false
-    } else if arr.get_str(idx) == target {
-        true
-    } else {
-        Ir.Coro.arr_contains(rem.sat_sub(1), arr, idx.wrap_add(1), target)
-    }
-}
-
-fn Ir.Coro.frame_copy_fields(rem: U64, +vars: Array<String>, idx: U64, +live: Array<String>, acc: StrBuf) -> String {
-    if rem == 0 || idx >= vars.len() {
-        acc.finish()
-    } else {
-        let +v = vars.get_str(idx);
-        let +val = if Ir.Coro.arr_contains(live.len().wrap_add(1), live, 0, v) { v } else { f"_f.${v}" };
-        Ir.Coro.frame_copy_fields(rem.sat_sub(1), vars, idx.wrap_add(1), live, acc.push(f", ${v}: ${val}"))
-    }
-}
-
-fn Ir.Coro.unpack_vars(rem: U64, +vars: Array<String>, idx: U64, +skip_var: String, acc: StrBuf) -> String {
-    if rem == 0 || idx >= vars.len() {
-        acc.finish()
-    } else {
-        let +v = vars.get_str(idx);
-        let +line = if v == skip_var { "" } else { f"        let +${v} = _f.${v};\n" };
-        Ir.Coro.unpack_vars(rem.sat_sub(1), vars, idx.wrap_add(1), skip_var, acc.push(line))
-    }
-}
-
-fn Ir.Coro.pack_args_json_expr(rem: U64, +args: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= args.len() {
-        acc.push(".push(\"]\").finish()").finish()
-    } else {
-        let +a = args.get_str(idx);
-        let +a1 = if idx > 0 { acc.push(".push(\",\")") } else { acc };
-        let +a2 = a1.push(".push(\"\\\"\").push(").push(a).push(".json_escape()).push(\"\\\"\")");
-        Ir.Coro.pack_args_json_expr(rem.sat_sub(1), args, idx.wrap_add(1), a2)
     }
 }
 
@@ -229,34 +86,6 @@ fn Ir.Coro.emit_states_loop(rem: U64, +stmts: Array<String>, idx: U64, state_id:
     }
 }
 
-fn Ir.Coro.gen_one_coro(+fn_src: String) -> String {
-    let +lp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, "(", 0);
-    let +rp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, ")", lp);
-    let +fname = fn_src.slice(3, lp).trim();
-    let +p_raw = fn_src.slice(lp.wrap_add(1), rp).trim();
-    let +pparts = Ir.Coro.split_args_top(p_raw.len().wrap_add(1), p_raw, 0, 0, 0, false, Core.Str.empty_strs());
-    let +pnames = Ir.Coro.parse_param_names(pparts.len().wrap_add(1), pparts, 0, Core.Str.empty_strs());
-    let +after_rp = fn_src.slice(rp.wrap_add(1), fn_src.len());
-    let +needs_pos = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "needs", 0);
-    let +search_from = if needs_pos < after_rp.len() {
-        let +nb_end = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "}", needs_pos);
-        nb_end.wrap_add(1)
-    } else {
-        0
-    };
-    let +lb = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", search_from);
-    let +rb = Ir.Coro.find_matching_brace(after_rp.len().wrap_add(1), after_rp, lb.wrap_add(1), 1);
-    let +body = after_rp.slice(lb.wrap_add(1), rb).trim();
-    let +stmts = Ir.Coro.split_top_stmts(body.len().wrap_add(1), body, 0, 0, 0, false, Core.Str.empty_strs());
-    let +lvars = Ir.Coro.collect_let_vars(stmts.len().wrap_add(1), stmts, 0, pnames);
-    let +fdecl = Ir.Coro.frame_fields_decl(lvars.len().wrap_add(1), lvars, 0, StrBuf::new());
-    let +finit = Ir.Coro.frame_init_fields(lvars.len().wrap_add(1), lvars, pnames, 0, StrBuf::new());
-    let +unpack0 = Ir.Coro.unpack_vars(pnames.len().wrap_add(1), pnames, 0, "", StrBuf::new());
-    let +states_c = Ir.Coro.emit_states_loop(stmts.len().wrap_add(1), stmts, 0, 0, fname, lvars, pnames, StrBuf::new().push(unpack0));
-    let +cname = fname.replace(".", "_");
-    f"\nstruct CoroFrame__${cname} { state: U64${fdecl} }\n@export fn coro_start__${cname}(${p_raw}) -> String {\n    CoroFrame__${cname} { state: 0${finit} }.to_json()\n}\n@export fn coro_step__${cname}(+_fjson: String, +_resume: String) -> String {\n    match CoroFrame__${cname}::from_json(_fjson) {\n        Result::Ok(_f) => if _f.state == 0 {\n${states_c}        } else {\n            CoroStep { kind: 0, op: \"\", payload: \"\", result: \"\", frame: _fjson }.to_json()\n        },\n        Result::Err(_) => CoroStep { kind: 0, op: \"\", payload: \"\", result: \"ERROR:BadFrame\", frame: \"\" }.to_json(),\n    }\n}\n"
-}
-
 fn Ir.Coro.expand_loop(rem: U64, +src: String, pos: U64, acc: StrBuf, gen: StrBuf) -> (String, String) {
     if rem == 0 || pos >= src.len() {
         (acc.finish(), gen.finish())
@@ -292,6 +121,177 @@ fn Ir.Coro.expand_source(+src: String) -> String {
         let (clean, gen) = Ir.Coro.expand_loop(64, src, 0, StrBuf::new(), StrBuf::new());
         let +step_decl = if src.contains("struct CoroStep ") { "" } else { "\nstruct CoroStep { kind: U64, op: String, payload: String, result: String, frame: String }\n" };
         clean.concat(step_decl).concat(gen)
+    }
+}
+
+fn Ir.Coro.find_matching_brace(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
+    if rem == 0 || idx >= s.len() {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 123 {
+            Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth.wrap_add(1))
+        } else if b == 125 {
+            if depth <= 1 { idx } else { Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth.sat_sub(1)) }
+        } else {
+            Ir.Coro.find_matching_brace(rem.sat_sub(1), s, idx.wrap_add(1), depth)
+        }
+    }
+}
+
+fn Ir.Coro.frame_copy_fields(rem: U64, +vars: Array<String>, idx: U64, +live: Array<String>, acc: StrBuf) -> String {
+    if rem == 0 || idx >= vars.len() {
+        acc.finish()
+    } else {
+        let +v = vars.get_str(idx);
+        let +val = if Ir.Coro.arr_contains(live.len().wrap_add(1), live, 0, v) { v } else { f"_f.${v}" };
+        Ir.Coro.frame_copy_fields(rem.sat_sub(1), vars, idx.wrap_add(1), live, acc.push(f", ${v}: ${val}"))
+    }
+}
+
+fn Ir.Coro.frame_fields_decl(rem: U64, +vars: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= vars.len() {
+        acc.finish()
+    } else {
+        let +v = vars.get_str(idx);
+        Ir.Coro.frame_fields_decl(rem.sat_sub(1), vars, idx.wrap_add(1), acc.push(f", ${v}: String"))
+    }
+}
+
+fn Ir.Coro.frame_init_fields(rem: U64, +vars: Array<String>, +pnames: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= vars.len() {
+        acc.finish()
+    } else {
+        let +v = vars.get_str(idx);
+        let +is_p = Ir.Coro.arr_contains(pnames.len().wrap_add(1), pnames, 0, v);
+        let +val = if is_p { v } else { "\"\"" };
+        Ir.Coro.frame_init_fields(rem.sat_sub(1), vars, pnames, idx.wrap_add(1), acc.push(f", ${v}: ${val}"))
+    }
+}
+
+fn Ir.Coro.gen_one_coro(+fn_src: String) -> String {
+    let +lp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, "(", 0);
+    let +rp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, ")", lp);
+    let +fname = fn_src.slice(3, lp).trim();
+    let +p_raw = fn_src.slice(lp.wrap_add(1), rp).trim();
+    let +pparts = Ir.Coro.split_args_top(p_raw.len().wrap_add(1), p_raw, 0, 0, 0, false, Core.Str.empty_strs());
+    let +pnames = Ir.Coro.parse_param_names(pparts.len().wrap_add(1), pparts, 0, Core.Str.empty_strs());
+    let +after_rp = fn_src.slice(rp.wrap_add(1), fn_src.len());
+    let +needs_pos = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "needs", 0);
+    let +search_from = if needs_pos < after_rp.len() {
+        let +nb_end = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "}", needs_pos);
+        nb_end.wrap_add(1)
+    } else {
+        0
+    };
+    let +lb = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", search_from);
+    let +rb = Ir.Coro.find_matching_brace(after_rp.len().wrap_add(1), after_rp, lb.wrap_add(1), 1);
+    let +body = after_rp.slice(lb.wrap_add(1), rb).trim();
+    let +stmts = Ir.Coro.split_top_stmts(body.len().wrap_add(1), body, 0, 0, 0, false, Core.Str.empty_strs());
+    let +lvars = Ir.Coro.collect_let_vars(stmts.len().wrap_add(1), stmts, 0, pnames);
+    let +fdecl = Ir.Coro.frame_fields_decl(lvars.len().wrap_add(1), lvars, 0, StrBuf::new());
+    let +finit = Ir.Coro.frame_init_fields(lvars.len().wrap_add(1), lvars, pnames, 0, StrBuf::new());
+    let +unpack0 = Ir.Coro.unpack_vars(pnames.len().wrap_add(1), pnames, 0, "", StrBuf::new());
+    let +states_c = Ir.Coro.emit_states_loop(stmts.len().wrap_add(1), stmts, 0, 0, fname, lvars, pnames, StrBuf::new().push(unpack0));
+    let +cname = fname.replace(".", "_");
+    f"\nstruct CoroFrame__${cname} { state: U64${fdecl} }\n@export fn coro_start__${cname}(${p_raw}) -> String {\n    CoroFrame__${cname} { state: 0${finit} }.to_json()\n}\n@export fn coro_step__${cname}(+_fjson: String, +_resume: String) -> String {\n    match CoroFrame__${cname}::from_json(_fjson) {\n        Result::Ok(_f) => if _f.state == 0 {\n${states_c}        } else {\n            CoroStep { kind: 0, op: \"\", payload: \"\", result: \"\", frame: _fjson }.to_json()\n        },\n        Result::Err(_) => CoroStep { kind: 0, op: \"\", payload: \"\", result: \"ERROR:BadFrame\", frame: \"\" }.to_json(),\n    }\n}\n"
+}
+
+fn Ir.Coro.is_suspend_eff(+ename: String) -> Bool {
+    ename == "Coro" || ename == "Task" || ename == "Durable"
+}
+
+fn Ir.Coro.pack_args_json_expr(rem: U64, +args: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= args.len() {
+        acc.push(".push(\"]\").finish()").finish()
+    } else {
+        let +a = args.get_str(idx);
+        let +a1 = if idx > 0 { acc.push(".push(\",\")") } else { acc };
+        let +a2 = a1.push(".push(\"\\\"\").push(").push(a).push(".json_escape()).push(\"\\\"\")");
+        Ir.Coro.pack_args_json_expr(rem.sat_sub(1), args, idx.wrap_add(1), a2)
+    }
+}
+
+fn Ir.Coro.parse_param_names(rem: U64, +parts: Array<String>, idx: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +p = parts.get_str(idx).trim();
+        let +col = Core.Str.find_sub_loop(p.len().wrap_add(1), p, ":", 0);
+        let +nm0 = if col < p.len() { p.slice(0, col).trim() } else { p };
+        let +nm = if nm0.starts_with("+") { nm0.slice(1, nm0.len()).trim() } else { nm0 };
+        let +nacc = if nm == "" { acc } else { acc.push(nm) };
+        Ir.Coro.parse_param_names(rem.sat_sub(1), parts, idx.wrap_add(1), nacc)
+    }
+}
+
+fn Ir.Coro.split_args_top(rem: U64, +s: String, idx: U64, start: U64, depth: U64, in_str: Bool, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= s.len() {
+        let +tail = s.slice(start, s.len()).trim();
+        if tail == "" { acc } else { acc.push(tail) }
+    } else {
+        let +b = s.byte_at(idx);
+        if in_str {
+            if b == 92 && idx.wrap_add(1) < s.len() {
+                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(2), start, depth, true, acc)
+            } else if b == 34 {
+                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, false, acc)
+            } else {
+                Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, true, acc)
+            }
+        } else if b == 34 {
+            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, true, acc)
+        } else if b == 123 || b == 40 || b == 91 {
+            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth.wrap_add(1), false, acc)
+        } else if b == 125 || b == 41 || b == 93 {
+            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth.sat_sub(1), false, acc)
+        } else if b == 44 && depth == 0 {
+            let +part = s.slice(start, idx).trim();
+            let +nacc = if part == "" { acc } else { acc.push(part) };
+            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), idx.wrap_add(1), 0, false, nacc)
+        } else {
+            Ir.Coro.split_args_top(rem.sat_sub(1), s, idx.wrap_add(1), start, depth, false, acc)
+        }
+    }
+}
+
+fn Ir.Coro.split_top_stmts(rem: U64, +body: String, idx: U64, start: U64, depth: U64, in_str: Bool, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= body.len() {
+        let +tail = body.slice(start, body.len()).trim();
+        if tail == "" { acc } else { acc.push(tail) }
+    } else {
+        let +b = body.byte_at(idx);
+        if in_str {
+            if b == 92 && idx.wrap_add(1) < body.len() {
+                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(2), start, depth, true, acc)
+            } else if b == 34 {
+                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, false, acc)
+            } else {
+                Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, true, acc)
+            }
+        } else if b == 34 {
+            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, true, acc)
+        } else if b == 123 || b == 40 || b == 91 {
+            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth.wrap_add(1), false, acc)
+        } else if b == 125 || b == 41 || b == 93 {
+            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth.sat_sub(1), false, acc)
+        } else if b == 59 && depth == 0 {
+            let +part = body.slice(start, idx).trim();
+            let +nacc = if part == "" { acc } else { acc.push(part) };
+            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), idx.wrap_add(1), 0, false, nacc)
+        } else {
+            Ir.Coro.split_top_stmts(rem.sat_sub(1), body, idx.wrap_add(1), start, depth, false, acc)
+        }
+    }
+}
+
+fn Ir.Coro.unpack_vars(rem: U64, +vars: Array<String>, idx: U64, +skip_var: String, acc: StrBuf) -> String {
+    if rem == 0 || idx >= vars.len() {
+        acc.finish()
+    } else {
+        let +v = vars.get_str(idx);
+        let +line = if v == skip_var { "" } else { f"        let +${v} = _f.${v};\n" };
+        Ir.Coro.unpack_vars(rem.sat_sub(1), vars, idx.wrap_add(1), skip_var, acc.push(line))
     }
 }
 

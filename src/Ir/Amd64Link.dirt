@@ -1,13 +1,3 @@
-fn Ir.Amd64Link.has_unresolved(rem: U64, +ctx: DirectCtx, idx: U64) -> Bool {
-    if rem == 0 || idx >= ctx.fix_sym.len() {
-        false
-    } else if ctx.fix_kind.get_u64(idx) == 1 && ctx.fn_off.contains(ctx.fix_sym.get_str(idx)) == false {
-        true
-    } else {
-        Ir.Amd64Link.has_unresolved(rem.sat_sub(1), ctx, idx.wrap_add(1))
-    }
-}
-
 fn Ir.Amd64Link.classify_loop(rem: U64, +ctx: DirectCtx, idx: U64, mask: U64) -> U64 {
     if rem == 0 || idx >= ctx.fix_sym.len() {
         mask
@@ -44,6 +34,24 @@ fn Ir.Amd64Link.collect_needed(rem: U64, +ctx: DirectCtx, idx: U64, +acc: Map<St
         Ir.Amd64Link.collect_needed(rem.sat_sub(1), ctx, idx.wrap_add(1), na)
     } else {
         Ir.Amd64Link.collect_needed(rem.sat_sub(1), ctx, idx.wrap_add(1), acc)
+    }
+}
+
+fn Ir.Amd64Link.emit_loop(rem: U64, +ar: IrArena, +ds: IrDecls, +syms: SymTables, ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
+    if rem == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +needed = Ir.Amd64Link.collect_needed(ctx.fix_sym.len().wrap_add(1), ctx, 0, Core.Util.empty_u64_map());
+        if needed.len() == 0 {
+            ctx
+        } else {
+            let (c1, nord, em) = Ir.Amd64Link.emit_pass(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, needed, ctx, fn_ord, 0);
+            if em == 0 || c1.err != "" {
+                c1
+            } else {
+                Ir.Amd64Link.emit_loop(rem.sat_sub(1), ar, ds, syms, c1, nord)
+            }
+        }
     }
 }
 
@@ -108,21 +116,51 @@ fn Ir.Amd64Link.emit_pass(
     }
 }
 
-fn Ir.Amd64Link.emit_loop(rem: U64, +ar: IrArena, +ds: IrDecls, +syms: SymTables, ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
-    if rem == 0 || ctx.err != "" {
-        ctx
+fn Ir.Amd64Link.find_enclosing_fn(rem: U64, +lines: Array<String>, idx: U64) -> String {
+    if rem == 0 {
+        "<unknown>"
     } else {
-        let +needed = Ir.Amd64Link.collect_needed(ctx.fix_sym.len().wrap_add(1), ctx, 0, Core.Util.empty_u64_map());
-        if needed.len() == 0 {
-            ctx
+        let +ln = lines.get_str(idx).trim();
+        let +p_fn = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "fn ", 0);
+        if p_fn < ln.len() && (p_fn == 0 || ln.starts_with("@export fn ")) {
+            let +rest = ln.slice(p_fn.wrap_add(3), ln.len());
+            let +p_lp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "(", 0);
+            rest.slice(0, p_lp)
+        } else if idx == 0 {
+            "<top-level>"
         } else {
-            let (c1, nord, em) = Ir.Amd64Link.emit_pass(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, needed, ctx, fn_ord, 0);
-            if em == 0 || c1.err != "" {
-                c1
-            } else {
-                Ir.Amd64Link.emit_loop(rem.sat_sub(1), ar, ds, syms, c1, nord)
-            }
+            Ir.Amd64Link.find_enclosing_fn(rem.sat_sub(1), lines, idx.sat_sub(1))
         }
+    }
+}
+
+fn Ir.Amd64Link.fmt_rt_err(+rsrc: String, +tag: String, +err: String) -> String {
+    let +ap = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
+    if ap >= err.len() {
+        f"${tag}: ${err}"
+    } else {
+        let +num_start = ap.wrap_add(4);
+        let +col_p = Core.Str.find_sub_loop(err.len().sat_sub(num_start).wrap_add(1), err, ":", num_start);
+        let +lno = if col_p < err.len() { Core.Str.str_to_u64(err.slice(num_start, col_p)) } else { 0 };
+        let +lines = rsrc.split("\n");
+        if lno == 0 || lno > lines.len() {
+            f"${tag}: ${err}"
+        } else {
+            let +idx = lno.sat_sub(1);
+            let +fnm = Ir.Amd64Link.find_enclosing_fn(80, lines, idx);
+            let +snip = lines.get_str(idx).trim();
+            f"${tag}: ${err} [in ${fnm}: ${snip}]"
+        }
+    }
+}
+
+fn Ir.Amd64Link.has_unresolved(rem: U64, +ctx: DirectCtx, idx: U64) -> Bool {
+    if rem == 0 || idx >= ctx.fix_sym.len() {
+        false
+    } else if ctx.fix_kind.get_u64(idx) == 1 && ctx.fn_off.contains(ctx.fix_sym.get_str(idx)) == false {
+        true
+    } else {
+        Ir.Amd64Link.has_unresolved(rem.sat_sub(1), ctx, idx.wrap_add(1))
     }
 }
 
@@ -178,44 +216,6 @@ fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: U64, +syms: SymTables) -> DirectCtx
                     Ir.Amd64Link.emit_loop(32, rim.arena, rim.decls, rsyms, ctx1, fn_ord)
                 }
             }
-        }
-    }
-}
-
-fn Ir.Amd64Link.find_enclosing_fn(rem: U64, +lines: Array<String>, idx: U64) -> String {
-    if rem == 0 {
-        "<unknown>"
-    } else {
-        let +ln = lines.get_str(idx).trim();
-        let +p_fn = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "fn ", 0);
-        if p_fn < ln.len() && (p_fn == 0 || ln.starts_with("@export fn ")) {
-            let +rest = ln.slice(p_fn.wrap_add(3), ln.len());
-            let +p_lp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "(", 0);
-            rest.slice(0, p_lp)
-        } else if idx == 0 {
-            "<top-level>"
-        } else {
-            Ir.Amd64Link.find_enclosing_fn(rem.sat_sub(1), lines, idx.sat_sub(1))
-        }
-    }
-}
-
-fn Ir.Amd64Link.fmt_rt_err(+rsrc: String, +tag: String, +err: String) -> String {
-    let +ap = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
-    if ap >= err.len() {
-        f"${tag}: ${err}"
-    } else {
-        let +num_start = ap.wrap_add(4);
-        let +col_p = Core.Str.find_sub_loop(err.len().sat_sub(num_start).wrap_add(1), err, ":", num_start);
-        let +lno = if col_p < err.len() { Core.Str.str_to_u64(err.slice(num_start, col_p)) } else { 0 };
-        let +lines = rsrc.split("\n");
-        if lno == 0 || lno > lines.len() {
-            f"${tag}: ${err}"
-        } else {
-            let +idx = lno.sat_sub(1);
-            let +fnm = Ir.Amd64Link.find_enclosing_fn(80, lines, idx);
-            let +snip = lines.get_str(idx).trim();
-            f"${tag}: ${err} [in ${fnm}: ${snip}]"
         }
     }
 }

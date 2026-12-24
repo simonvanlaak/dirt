@@ -1,3 +1,108 @@
+fn Core.Scan.c_collect_buckets_loop(rem: U64, i: U64, +buckets: Array<StrBuf>, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i >= 16 {
+        acc
+    } else {
+        Core.Scan.c_collect_buckets_loop(rem.sat_sub(1), i.wrap_add(1), buckets, acc.push(buckets.get(i).finish()))
+    }
+}
+
+fn Core.Scan.c_extern_multi_loop(rem: U64, +parts: Array<String>, idx: U64, +ty: String, acc: StrBuf) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc.finish()
+    } else {
+        let +p = parts.get_str(idx);
+        let +eq = Core.Str.find_sub_loop(p.len().wrap_add(1), p, "=", 0);
+        let +nm = p.slice(0, eq).trim();
+        Core.Scan.c_extern_multi_loop(rem.sat_sub(1), parts, idx.wrap_add(1), ty, acc.push("extern ").push(ty).push(" ").push(nm).push(";\n"))
+    }
+}
+
+fn Core.Scan.c_update_depth_loop(rem: U64, +s: String, i: U64, in_dq: Bool, in_sq: Bool, depth: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        depth
+    } else {
+        let +c = s.byte_at(i);
+        if in_dq {
+            if c == 92 {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), true, false, depth)
+            } else if c == 34 {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+            } else {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
+            }
+        } else if in_sq {
+            if c == 92 {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), false, true, depth)
+            } else if c == 39 {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+            } else {
+                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
+            }
+        } else if c == 34 {
+            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
+        } else if c == 39 {
+            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
+        } else if c == 123 {
+            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.wrap_add(1))
+        } else if c == 125 {
+            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.sat_sub(1))
+        } else {
+            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+        }
+    }
+}
+
+fn Core.Scan.empty_strbufs_16(rem: U64, acc: Array<StrBuf>) -> Array<StrBuf> {
+    if rem == 0 {
+        acc
+    } else {
+        Core.Scan.empty_strbufs_16(rem.sat_sub(1), acc.push(StrBuf::new()))
+    }
+}
+
+fn Core.Scan.find_body_brace_loop(rem: U64, +ts: TokStream, idx: U64, pdepth: U64, after_needs: Bool) -> U64 {
+    if rem == 0 || idx >= ts.kinds.len() {
+        ts.kinds.len()
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +t = ts.texts.get_str(idx);
+        if k == 4 {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.wrap_add(1), after_needs)
+        } else if k == 5 {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.sat_sub(1), after_needs)
+        } else if pdepth == 0 && t == "needs" {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
+        } else if pdepth == 0 && k == 6 && after_needs {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
+        } else if pdepth == 0 && k == 7 && after_needs {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, false)
+        } else if pdepth == 0 && k == 6 && after_needs == false {
+            idx
+        } else {
+            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, after_needs)
+        }
+    }
+}
+
+fn Core.Scan.find_semi_balanced(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
+    if rem == 0 {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 0 {
+            pos
+        } else if depth == 0 && (k == 13 || k == 7) {
+            pos
+        } else if k == 4 || k == 6 {
+            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
+        } else if (k == 5 || k == 7) && depth > 0 {
+            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
+        } else {
+            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
+        }
+    }
+}
+
 fn Core.Scan.fsr_match_paren(rem: U64, +ts: TokStream, j: U64, depth: U64, bad: Bool) -> U64 {
     if rem == 0 || j >= ts.kinds.len() || ts.kinds.get_u64(j) == 0 {
         0
@@ -37,27 +142,24 @@ fn Core.Scan.fsr_rewrite_loop(rem: U64, +src: String, +ts: TokStream, i: U64, co
     }
 }
 
-fn Core.Scan.find_body_brace_loop(rem: U64, +ts: TokStream, idx: U64, pdepth: U64, after_needs: Bool) -> U64 {
-    if rem == 0 || idx >= ts.kinds.len() {
-        ts.kinds.len()
+fn Core.Scan.hex_idx(+h: String) -> U64 {
+    let +b = h.byte_at(0);
+    if b >= 48 && b <= 57 {
+        b.sat_sub(48)
+    } else if b >= 97 && b <= 102 {
+        b.sat_sub(87)
     } else {
-        let +k = ts.kinds.get_u64(idx);
-        let +t = ts.texts.get_str(idx);
-        if k == 4 {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.wrap_add(1), after_needs)
-        } else if k == 5 {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth.sat_sub(1), after_needs)
-        } else if pdepth == 0 && t == "needs" {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
-        } else if pdepth == 0 && k == 6 && after_needs {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, true)
-        } else if pdepth == 0 && k == 7 && after_needs {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, false)
-        } else if pdepth == 0 && k == 6 && after_needs == false {
-            idx
-        } else {
-            Core.Scan.find_body_brace_loop(rem.sat_sub(1), ts, idx.wrap_add(1), pdepth, after_needs)
-        }
+        0
+    }
+}
+
+fn Core.Scan.precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
+    if names_csv == "" || names_csv == "," || names_csv == ",," {
+        ""
+    } else {
+        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
+        let +res = Core.Sql.exec(db, sql, branch, names_csv, "");
+        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
     }
 }
 
@@ -68,6 +170,19 @@ fn Core.Scan.skip_block_comment_loop(rem: U64, +s: String, pos: U64) -> U64 {
         pos.wrap_add(2)
     } else {
         Core.Scan.skip_block_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+    }
+}
+
+fn Core.Scan.sql_check_col_list_loop(rem: U64, +cols: Array<String>, idx: U64, +tbl: String, +known: String) -> String {
+    if rem == 0 || idx >= cols.len() {
+        ""
+    } else {
+        let +c = cols.get_str(idx).trim();
+        if c == "" || c == "*" || c.contains("(") || known.contains(f",${c},") {
+            Core.Scan.sql_check_col_list_loop(rem.sat_sub(1), cols, idx.wrap_add(1), tbl, known)
+        } else {
+            f"SqlSchemaError: unknown column '${c}' in table '${tbl}'"
+        }
     }
 }
 
@@ -110,126 +225,11 @@ fn Core.Scan.sql_parse_schema_loop(rem: U64, +stmts: Array<String>, idx: U64, +a
     }
 }
 
-fn Core.Scan.sql_check_col_list_loop(rem: U64, +cols: Array<String>, idx: U64, +tbl: String, +known: String) -> String {
-    if rem == 0 || idx >= cols.len() {
-        ""
-    } else {
-        let +c = cols.get_str(idx).trim();
-        if c == "" || c == "*" || c.contains("(") || known.contains(f",${c},") {
-            Core.Scan.sql_check_col_list_loop(rem.sat_sub(1), cols, idx.wrap_add(1), tbl, known)
-        } else {
-            f"SqlSchemaError: unknown column '${c}' in table '${tbl}'"
-        }
-    }
-}
-
-fn Core.Scan.precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
-    if names_csv == "" || names_csv == "," || names_csv == ",," {
-        ""
-    } else {
-        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-        let +res = Core.Sql.exec(db, sql, branch, names_csv, "");
-        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-    }
-}
-
-fn Core.Scan.find_semi_balanced(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
-    if rem == 0 {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if k == 0 {
-            pos
-        } else if depth == 0 && (k == 13 || k == 7) {
-            pos
-        } else if k == 4 || k == 6 {
-            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
-        } else if (k == 5 || k == 7) && depth > 0 {
-            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
-        } else {
-            Core.Scan.find_semi_balanced(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
-        }
-    }
-}
-
-fn Core.Scan.c_update_depth_loop(rem: U64, +s: String, i: U64, in_dq: Bool, in_sq: Bool, depth: U64) -> U64 {
-    if rem == 0 || i >= s.len() {
-        depth
-    } else {
-        let +c = s.byte_at(i);
-        if in_dq {
-            if c == 92 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), true, false, depth)
-            } else if c == 34 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-            } else {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
-            }
-        } else if in_sq {
-            if c == 92 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), false, true, depth)
-            } else if c == 39 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-            } else {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
-            }
-        } else if c == 34 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
-        } else if c == 39 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
-        } else if c == 123 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.wrap_add(1))
-        } else if c == 125 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.sat_sub(1))
-        } else {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-        }
-    }
-}
-
-fn Core.Scan.c_extern_multi_loop(rem: U64, +parts: Array<String>, idx: U64, +ty: String, acc: StrBuf) -> String {
-    if rem == 0 || idx >= parts.len() {
-        acc.finish()
-    } else {
-        let +p = parts.get_str(idx);
-        let +eq = Core.Str.find_sub_loop(p.len().wrap_add(1), p, "=", 0);
-        let +nm = p.slice(0, eq).trim();
-        Core.Scan.c_extern_multi_loop(rem.sat_sub(1), parts, idx.wrap_add(1), ty, acc.push("extern ").push(ty).push(" ").push(nm).push(";\n"))
-    }
-}
-
-fn Core.Scan.c_collect_buckets_loop(rem: U64, i: U64, +buckets: Array<StrBuf>, +acc: Array<String>) -> Array<String> {
-    if rem == 0 || i >= 16 {
-        acc
-    } else {
-        Core.Scan.c_collect_buckets_loop(rem.sat_sub(1), i.wrap_add(1), buckets, acc.push(buckets.get(i).finish()))
-    }
-}
-
-fn Core.Scan.empty_strbufs_16(rem: U64, acc: Array<StrBuf>) -> Array<StrBuf> {
-    if rem == 0 {
-        acc
-    } else {
-        Core.Scan.empty_strbufs_16(rem.sat_sub(1), acc.push(StrBuf::new()))
-    }
-}
-
-fn Core.Scan.hex_idx(+h: String) -> U64 {
-    let +b = h.byte_at(0);
-    if b >= 48 && b <= 57 {
-        b.sat_sub(48)
-    } else if b >= 97 && b <= 102 {
-        b.sat_sub(87)
-    } else {
-        0
-    }
+law Core.Scan.binop_prec_and_gt_or(k: U64) -> {
+    Core.Ast.binop_prec(22) > Core.Ast.binop_prec(23) && Core.Ast.binop_prec(18) > Core.Ast.binop_prec(22)
 }
 
 law Core.Scan.binop_prec_bounded(k: U64) -> {
     Core.Ast.binop_prec(k) <= 4
-}
-
-law Core.Scan.binop_prec_and_gt_or(k: U64) -> {
-    Core.Ast.binop_prec(22) > Core.Ast.binop_prec(23) && Core.Ast.binop_prec(18) > Core.Ast.binop_prec(22)
 }
 

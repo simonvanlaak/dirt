@@ -1,23 +1,24 @@
-host_test Test.SelfLang.selftest_quote() {
-    if Core.Fmt.dirt_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"" { 0 } else { 1 }
-}
-
 host_test Test.SelfLang.selftest_compile_tier1b() {
     let +r = Emit.Build.compile_dirt_source("fn main() -> U64 { let +t = (1, 2); t.0 }\n");
     if r.err == "" && r.c_code.contains("(Tuple") && r.c_code.contains("(TupleGet") { 0 } else { 1 }
 }
 
-host_test Test.SelfLang.selftest_ffi_thunk_codegen() {
-    let +src = "effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }\n";
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-    if im.err == "" && err == "" && hex.contains("646c73796d") && hex.contains("6c69626d2e736f2e36") { 0 } else { 1 }
+host_test Test.SelfLang.selftest_cov_mark_codegen() {
+    let +r = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { f(1) }\n");
+    if r.err == "" && r.c_code.contains("(IrDecl fn f") && Emit.Core.cov_mark_c("a.b").contains("dirt_cov_mark(\"a.b\")") { 0 } else { 1 }
 }
 
-host_test Test.SelfLang.selftest_std_prelude_and_unknown_layer() {
-    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { match Fs.write_file(\"a\", \"b\") { Result::Ok(_b) => 42, Result::Err(_e) => 1 } } }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
-    if ok.err == "" && ok.c_code.contains("(Provide:") && ok.c_code.contains("MemFs:Fs") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
+host_test Test.SelfLang.selftest_deep_and_alnum_namespaces() {
+    let +src = "fn Test.Suite.Z3.add1(x: U64) -> U64 { x.wrap_add(1) }\nfn Alpha.Beta.Gamma.run(x: U64) -> U64 { Test.Suite.Z3.add1(x) }\nfn main() -> U64 { Alpha.Beta.Gamma.run(41) }\n";
+    let +r = Emit.Build.compile_dirt_source(src);
+    if r.err == "" && r.c_code.contains("(IrDecl fn Test.Suite.Z3.add1") && r.c_code.contains("(IrDecl fn Alpha.Beta.Gamma.run") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_dual_mode_main() {
+    let +src = "fn f(x: U64) -> U64 { x.wrap_add(1) }\nhost_test f_ok() { if f(1) == 2 { 0 } else { 1 } }\nfn main() -> U64 { f(41) }\n";
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+    if im.err == "" && err == "" && hex.contains("444952545f484f53545f5445535453") { 0 } else { 1 }
 }
 
 host_test Test.SelfLang.selftest_effect_call_checks() {
@@ -28,78 +29,30 @@ host_test Test.SelfLang.selftest_effect_call_checks() {
     if unk.err.contains("UnknownEffectOp") && ari.err.contains("ArityMismatch") && typ.err.contains("TypeMismatch") && ok.err == "" { 0 } else { 1 }
 }
 
-host_test Test.SelfLang.selftest_raw_strings() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { r#\"a \"q\" \\ b\nline2\"# }\n");
-    let +r2 = Emit.Build.compile_dirt_source("fn main() -> String { r\"x\\y\" }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { r#\"open }\n");
-    if r.err == "" && r.c_code.contains("(Str ") && r2.err == "" && r2.c_code.contains("(Str ") && bad.err.contains("unterminated raw string") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_grep_ctx() {
-    let +ls = "a\nb\nhit1\nc\nd\ne\nhit2\nf".split("\n");
-    let +out = Core.Ast.grep_ctx_loop(ls.len().wrap_add(1), "d", ls, 0, "hit", 1, 1, 0, 0, StrBuf::new());
-    if out == "d-2- b\nd:3: hit1\nd-4- c\n--\nd-6- e\nd:7: hit2\nd-8- f\n" && Core.Args.flag_value(Core.Str.empty_strs().push("-A").push("3"), "-A") == "3" && Core.Args.flag_value(Core.Str.empty_strs().push("-B7"), "-B") == "7" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_path_helpers() {
-    if Core.Str.path_dir("../../dirt.db") == "../../" && Core.Str.path_dir("dirt.db") == "" && Core.Util.resolve_rel_to_db("../dirt.db", "src/dirt.dirt") == "../src/dirt.dirt" && Core.Util.resolve_rel_to_db("x/dirt.db", "/abs/f") == "/abs/f" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_namespaces() {
-    let +r = Emit.Build.compile_dirt_source("fn Auth.hash(x: U64) -> U64 { x.wrap_mul(31) }\nfn Auth.Token.check(x: U64) -> Bool { Auth.hash(x) > 0 }\nlaw Auth.hash_mul(x: U64) -> { Auth.hash(x) == x.wrap_mul(31) }\nfn main() -> U64 { if Auth.Token.check(2) { Auth.hash(1).wrap_add(11) } else { 0 } }\n");
-    let +ts = Lex.lex_source("Io.println(Auth.verify(x)); a.b; Billing.Tax.rate");
-    if r.err == "" && r.c_code.contains("(IrDecl fn Auth.hash") && r.c_code.contains("(IrDecl fn Auth.Token.check") && ts.texts.get_str(0) == "Io" && ts.texts.get_str(1) == "." && ts.texts.get_str(4) == "Auth.verify" && Db.Vcs.ns_of("Billing.Tax.rate") == "Billing.Tax" && Db.Vcs.ns_of("plain") == "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_dual_mode_main() {
-    let +src = "fn f(x: U64) -> U64 { x.wrap_add(1) }\nhost_test f_ok() { if f(1) == 2 { 0 } else { 1 } }\nfn main() -> U64 { f(41) }\n";
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-    if im.err == "" && err == "" && hex.contains("444952545f484f53545f5445535453") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_cov_mark_codegen() {
-    let +r = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { f(1) }\n");
-    if r.err == "" && r.c_code.contains("(IrDecl fn f") && Emit.Core.cov_mark_c("a.b").contains("dirt_cov_mark(\"a.b\")") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_invalid_escape() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\u0000b\" }\n");
-    let +ok = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\n\\t\\\\\\\"b\" }\n");
-    if r.err.contains("InvalidEscape") && r.err.contains("\\u") && ok.err == "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstrings() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +n = 42; let +s = \"w\"; let +a = f\"a${n}b${s}c\"; let +b = fr#\"{${a}}=${s.concat(\"!\")}\"#; b }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { f\"x${1 +}\" }\n");
-    if r.err == "" && r.c_code.contains("(Method:String concat") && bad.err != "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_raw_and_fstring_fmt_roundtrip() {
-    let +ts = Lex.lex_source_unexpanded("fn main() -> String { fr#\"a{${b}}\"# }");
-    if Core.Str.fmt_tok_text(ts.kinds.get_u64(7), ts.texts.get_str(7)) == "fr#\"a{${b}}\"#" && Core.Str.fmt_tok_text(36, "x\\y") == "r#\"x\\y\"#" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstring_rewrite() {
-    let +a = Lex.Util.fstring_rewrite("fn f(+x: String, n: U64) -> String { \"a\".concat(x).concat(\"b\").concat(n.to_str()) }");
-    let +b = Lex.Util.fstring_rewrite("fn g(+x: String) -> String { x.concat(\"q\") }");
-    let +c = Lex.Util.fstring_rewrite("fn h(+x: String) -> String { \"a\".concat(x.replace(\"1\", \"2\")).concat(\"b\") }");
-    if a == "fn f(+x: String, n: U64) -> String { f\"a${x}b${n.to_str()}\" }" && b.contains("x.concat(\"q\")") && c.contains("x.replace") && c.contains(".concat(") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_tuple_value_not_type() {
-    let +r = Emit.Build.compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
-    if r.err == "" && r.c_code.contains("(Tuple") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstring_inner_literals() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
-    if r.err == "" && Core.Fmt.dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_locate_line() {
-    let +rows = "a\t2\nb\t0\nc\t4".split("\n");
-    if Core.Text.locate_line_loop(5, rows, 0, 1, 1) == "a:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 3) == "a:3" && Core.Text.locate_line_loop(5, rows, 0, 1, 5) == "b:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 8) == "c:2" && Lex.digits_end(9, "12ab", 0) == 2 { 0 } else { 1 }
+host_test Test.SelfLang.selftest_extern_layer_outside_entrypoint() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +bad_real = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
+        let +bad_mem = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { MemFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
+        let +bad_law = Emit.Build.compile_dirt_source("law bad_ext(x: U64) -> { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { 0 }\n");
+        let +pure_src = "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn helper() -> U64 { provide { FixedClock } { Clock.now() } }\nfn main() -> U64 { helper() }\n";
+        let +pure_ok = Emit.Build.compile_dirt_source(pure_src);
+        let +pure_bin = "/tmp/dt_ax4_pure_layer.bin";
+        let _rm0 = Core.Fs.rm_quiet(pure_bin);
+        let +crc = Db.Build.compile_file(pure_src, pure_bin);
+        let +run_out = if crc == 0 { Core.Proc.run_out(pure_bin, "", "", "", "", "") } else { "" };
+        let _rm1 = Core.Fs.rm_quiet(pure_bin);
+        let +ok_main = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\n");
+        let +ok_ht = Emit.Build.compile_dirt_source("host_test t_real() { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
+        let +ok_exp = Emit.Build.compile_dirt_source("@export fn api_entry() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
+        assert(bad_real.err.contains("ExternLayerOutsideEntrypoint") && bad_real.err.contains("needs { Fs }"), "RealFs in non-entry fn rejected with hint")
+            .wrap_add(assert(bad_mem.err.contains("ExternLayerOutsideEntrypoint"), "MemFs in non-entry fn rejected"))
+            .wrap_add(assert(bad_law.err.contains("ExternLayerInPure"), "RealFs in law still returns ExternLayerInPure"))
+            .wrap_add(assert(pure_ok.err == "", "pure user layer in non-entry fn compiles"))
+            .wrap_add(assert(crc == 0 && run_out.starts_with("42\n"), "pure user layer in non-entry fn runs and returns 42"))
+            .wrap_add(assert(ok_main.err == "", "RealFs in main compiles"))
+            .wrap_add(assert(ok_ht.err == "", "RealFs in host_test compiles"))
+            .wrap_add(assert(ok_exp.err == "", "RealFs in @export compiles"))
+    }
 }
 
 host_test Test.SelfLang.selftest_fast_path_solver() {
@@ -115,6 +68,80 @@ host_test Test.SelfLang.selftest_fast_path_solver() {
         .wrap_add(assert(Smt.fast_prove_smt(ok_taut), "excluded middle discharged"))
         .wrap_add(assert(Smt.fast_prove_smt(bad_wrap) == false, "u8 wrap overflow NOT falsely proved"))
         .wrap_add(assert(Smt.fast_prove_smt(bad_eq) == false, "unequal vars NOT falsely proved"))
+}
+
+host_test Test.SelfLang.selftest_ffi_thunk_codegen() {
+    let +src = "effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }\n";
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+    if im.err == "" && err == "" && hex.contains("646c73796d") && hex.contains("6c69626d2e736f2e36") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstring_inner_literals() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
+    if r.err == "" && Core.Fmt.dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstring_rewrite() {
+    let +a = Lex.Util.fstring_rewrite("fn f(+x: String, n: U64) -> String { \"a\".concat(x).concat(\"b\").concat(n.to_str()) }");
+    let +b = Lex.Util.fstring_rewrite("fn g(+x: String) -> String { x.concat(\"q\") }");
+    let +c = Lex.Util.fstring_rewrite("fn h(+x: String) -> String { \"a\".concat(x.replace(\"1\", \"2\")).concat(\"b\") }");
+    if a == "fn f(+x: String, n: U64) -> String { f\"a${x}b${n.to_str()}\" }" && b.contains("x.concat(\"q\")") && c.contains("x.replace") && c.contains(".concat(") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_fstrings() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +n = 42; let +s = \"w\"; let +a = f\"a${n}b${s}c\"; let +b = fr#\"{${a}}=${s.concat(\"!\")}\"#; b }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { f\"x${1 +}\" }\n");
+    if r.err == "" && r.c_code.contains("(Method:String concat") && bad.err != "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_grep_ctx() {
+    let +ls = "a\nb\nhit1\nc\nd\ne\nhit2\nf".split("\n");
+    let +out = Core.Ast.grep_ctx_loop(ls.len().wrap_add(1), "d", ls, 0, "hit", 1, 1, 0, 0, StrBuf::new());
+    if out == "d-2- b\nd:3: hit1\nd-4- c\n--\nd-6- e\nd:7: hit2\nd-8- f\n" && Core.Args.flag_value(Core.Str.empty_strs().push("-A").push("3"), "-A") == "3" && Core.Args.flag_value(Core.Str.empty_strs().push("-B7"), "-B") == "7" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_invalid_escape() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\u0000b\" }\n");
+    let +ok = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\n\\t\\\\\\\"b\" }\n");
+    if r.err.contains("InvalidEscape") && r.err.contains("\\u") && ok.err == "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_locate_line() {
+    let +rows = "a\t2\nb\t0\nc\t4".split("\n");
+    if Core.Text.locate_line_loop(5, rows, 0, 1, 1) == "a:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 3) == "a:3" && Core.Text.locate_line_loop(5, rows, 0, 1, 5) == "b:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 8) == "c:2" && Lex.digits_end(9, "12ab", 0) == 2 { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_namespaces() {
+    let +r = Emit.Build.compile_dirt_source("fn Auth.hash(x: U64) -> U64 { x.wrap_mul(31) }\nfn Auth.Token.check(x: U64) -> Bool { Auth.hash(x) > 0 }\nlaw Auth.hash_mul(x: U64) -> { Auth.hash(x) == x.wrap_mul(31) }\nfn main() -> U64 { if Auth.Token.check(2) { Auth.hash(1).wrap_add(11) } else { 0 } }\n");
+    let +ts = Lex.lex_source("Io.println(Auth.verify(x)); a.b; Billing.Tax.rate");
+    if r.err == "" && r.c_code.contains("(IrDecl fn Auth.hash") && r.c_code.contains("(IrDecl fn Auth.Token.check") && ts.texts.get_str(0) == "Io" && ts.texts.get_str(1) == "." && ts.texts.get_str(4) == "Auth.verify" && Db.Vcs.ns_of("Billing.Tax.rate") == "Billing.Tax" && Db.Vcs.ns_of("plain") == "" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_path_helpers() {
+    if Core.Str.path_dir("../../dirt.db") == "../../" && Core.Str.path_dir("dirt.db") == "" && Core.Util.resolve_rel_to_db("../dirt.db", "src/dirt.dirt") == "../src/dirt.dirt" && Core.Util.resolve_rel_to_db("x/dirt.db", "/abs/f") == "/abs/f" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_postel_semis_and_run() {
+    let +src = "fn main() -> U64 {\n    provide { RealIo } { Io.println(\"hi\"); };\n    { 1; 42; }\n}\n";
+    let +r = Emit.Build.compile_dirt_source(src);
+    if r.err == "" && r.c_code.contains("(Provide:") && r.c_code.contains("(EffCall:") { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_quote() {
+    if Core.Fmt.dirt_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_raw_and_fstring_fmt_roundtrip() {
+    let +ts = Lex.lex_source_unexpanded("fn main() -> String { fr#\"a{${b}}\"# }");
+    if Core.Str.fmt_tok_text(ts.kinds.get_u64(7), ts.texts.get_str(7)) == "fr#\"a{${b}}\"#" && Core.Str.fmt_tok_text(36, "x\\y") == "r#\"x\\y\"#" { 0 } else { 1 }
+}
+
+host_test Test.SelfLang.selftest_raw_strings() {
+    let +r = Emit.Build.compile_dirt_source("fn main() -> String { r#\"a \"q\" \\ b\nline2\"# }\n");
+    let +r2 = Emit.Build.compile_dirt_source("fn main() -> String { r\"x\\y\" }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { r#\"open }\n");
+    if r.err == "" && r.c_code.contains("(Str ") && r2.err == "" && r2.c_code.contains("(Str ") && bad.err.contains("unterminated raw string") { 0 } else { 1 }
 }
 
 host_test Test.SelfLang.selftest_reapi_action_cache() {
@@ -134,6 +161,71 @@ host_test Test.SelfLang.selftest_reapi_action_cache() {
             .wrap_add(assert_eq(hit, "proved(z3)", "reapi cache hit on matching toolchain"))
             .wrap_add(assert_eq(miss, "", "reapi cache miss on mismatched toolchain"))
     } } } }
+}
+
+host_test Test.SelfLang.selftest_rust_combinators_tuples_errors() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"error ErrA : NotFound { code: U64 }
+error ErrB : Timeout { ms: U64 }
+fn side_effect() -> () {
+    ()
+}
+fn opt_step(x: U64) -> Option<U64> {
+    if x == 0 { Option::None } else { Option::Some(x.wrap_add(10)) }
+}
+fn opt_chain(x: U64) -> Option<U64> {
+    let +a = opt_step(x)?;
+    let +b = opt_step(a)?;
+    Option::Some(b)
+}
+fn res_a(x: U64) -> Result<U64, ErrA> {
+    if x == 0 { Result::Err(ErrA { code: 404 }) } else { Result::Ok(x.wrap_add(1)) }
+}
+fn res_b(x: U64) -> Result<U64, ErrB> {
+    if x == 2 { Result::Err(ErrB { ms: 500 }) } else { Result::Ok(x.wrap_add(5)) }
+}
+fn res_combined(x: U64) -> Result<U64, ErrA | ErrB> {
+    let +a = res_a(x)?;
+    let +b = res_b(a)?;
+    Result::Ok(b)
+}
+fn make_triple() -> (U64, String, Bool) {
+    (20, "dirt", true)
+}
+fn make_quad() -> (U64, String, Bool, U64) {
+    (1, "ok", false, 9)
+}
+fn main() -> U64 {
+    let _u = side_effect();
+    let +o1 = opt_chain(5);
+    let +o2 = opt_chain(0);
+    let +ok_opt = o1.is_some() && o1.is_none() == false && o1.unwrap_or(0) == 25 && o2.is_none() && o2.is_some() == false && o2.unwrap_or(7) == 7;
+    let +r1 = res_combined(10);
+    let +r2 = res_combined(0);
+    let +r3 = res_combined(1);
+    let +ok_res = r1.is_ok() && r1.is_err() == false && r1.unwrap_or(0) == 16 && r2.is_err() && r2.is_ok() == false && r2.unwrap_or(99) == 99 && r3.is_err() && r3.unwrap_or(88) == 88;
+    let +tr_ok = match r2 { Result::Ok(_) => false, Result::Err(e) => e.trace().contains("res_combined") };
+    let +t3 = make_triple();
+    let (a3, b3, c3) = make_triple();
+    let +ok_t3 = t3.0 == 20 && t3.1 == "dirt" && t3.2 && a3 == 20 && b3 == "dirt" && c3;
+    let +t4 = make_quad();
+    let (a4, b4, c4, d4) = t4;
+    let +ok_t4 = t4.0 == 1 && t4.1 == "ok" && t4.2 == false && t4.3 == 9 && a4 == 1 && b4 == "ok" && c4 == false && d4 == 9;
+    if ok_opt && ok_res && tr_ok && ok_t3 && ok_t4 { 42 } else { 1 }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_ergo.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
+        let +bad_opt_try = Emit.Build.compile_dirt_source("fn f(x: Option<U64>) -> U64 { x? }\nfn main() -> U64 { 0 }\n");
+        let +bad_err_try = Emit.Build.compile_dirt_source("error E1 : NotFound { c: U64 }\nerror E2 : Timeout { c: U64 }\nerror E3 : Conflict { c: U64 }\nfn g() -> Result<U64, E3> { Result::Ok(1) }\nfn f() -> Result<U64, E1 | E2> { g()? }\nfn main() -> U64 { 0 }\n");
+        assert_eq(cr.err, "", "ergonomics program compiles")
+            .wrap_add(assert(out.starts_with("42\n"), f"ergonomics binary exits 42, got: ${out}"))
+            .wrap_add(assert(bad_opt_try.err.contains("TypeMismatch"), "Option ? in non-Option fn rejected"))
+            .wrap_add(assert(bad_err_try.err.contains("TypeMismatch"), "non-member error union ? rejected"))
+            .wrap_add(assert_eq(Check.Types.tup_first("Tuple<U64,String,Bool>"), "U64", "tup_first on 3-tuple"))
+            .wrap_add(assert_eq(Check.Types.tup_second("Tuple<U64,String,Bool>"), "String", "tup_second on 3-tuple"))
+    } }
 }
 
 host_test Test.SelfLang.selftest_rust_traits_closures_patterns() {
@@ -237,87 +329,15 @@ fn main() -> String {
     } }
 }
 
-host_test Test.SelfLang.selftest_rust_combinators_tuples_errors() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"error ErrA : NotFound { code: U64 }
-error ErrB : Timeout { ms: U64 }
-fn side_effect() -> () {
-    ()
-}
-fn opt_step(x: U64) -> Option<U64> {
-    if x == 0 { Option::None } else { Option::Some(x.wrap_add(10)) }
-}
-fn opt_chain(x: U64) -> Option<U64> {
-    let +a = opt_step(x)?;
-    let +b = opt_step(a)?;
-    Option::Some(b)
-}
-fn res_a(x: U64) -> Result<U64, ErrA> {
-    if x == 0 { Result::Err(ErrA { code: 404 }) } else { Result::Ok(x.wrap_add(1)) }
-}
-fn res_b(x: U64) -> Result<U64, ErrB> {
-    if x == 2 { Result::Err(ErrB { ms: 500 }) } else { Result::Ok(x.wrap_add(5)) }
-}
-fn res_combined(x: U64) -> Result<U64, ErrA | ErrB> {
-    let +a = res_a(x)?;
-    let +b = res_b(a)?;
-    Result::Ok(b)
-}
-fn make_triple() -> (U64, String, Bool) {
-    (20, "dirt", true)
-}
-fn make_quad() -> (U64, String, Bool, U64) {
-    (1, "ok", false, 9)
-}
-fn main() -> U64 {
-    let _u = side_effect();
-    let +o1 = opt_chain(5);
-    let +o2 = opt_chain(0);
-    let +ok_opt = o1.is_some() && o1.is_none() == false && o1.unwrap_or(0) == 25 && o2.is_none() && o2.is_some() == false && o2.unwrap_or(7) == 7;
-    let +r1 = res_combined(10);
-    let +r2 = res_combined(0);
-    let +r3 = res_combined(1);
-    let +ok_res = r1.is_ok() && r1.is_err() == false && r1.unwrap_or(0) == 16 && r2.is_err() && r2.is_ok() == false && r2.unwrap_or(99) == 99 && r3.is_err() && r3.unwrap_or(88) == 88;
-    let +tr_ok = match r2 { Result::Ok(_) => false, Result::Err(e) => e.trace().contains("res_combined") };
-    let +t3 = make_triple();
-    let (a3, b3, c3) = make_triple();
-    let +ok_t3 = t3.0 == 20 && t3.1 == "dirt" && t3.2 && a3 == 20 && b3 == "dirt" && c3;
-    let +t4 = make_quad();
-    let (a4, b4, c4, d4) = t4;
-    let +ok_t4 = t4.0 == 1 && t4.1 == "ok" && t4.2 == false && t4.3 == 9 && a4 == 1 && b4 == "ok" && c4 == false && d4 == 9;
-    if ok_opt && ok_res && tr_ok && ok_t3 && ok_t4 { 42 } else { 1 }
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_ergo.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_ergo.bin", "", "", "", "", "") } else { cr.err };
-        let +bad_opt_try = Emit.Build.compile_dirt_source("fn f(x: Option<U64>) -> U64 { x? }\nfn main() -> U64 { 0 }\n");
-        let +bad_err_try = Emit.Build.compile_dirt_source("error E1 : NotFound { c: U64 }\nerror E2 : Timeout { c: U64 }\nerror E3 : Conflict { c: U64 }\nfn g() -> Result<U64, E3> { Result::Ok(1) }\nfn f() -> Result<U64, E1 | E2> { g()? }\nfn main() -> U64 { 0 }\n");
-        assert_eq(cr.err, "", "ergonomics program compiles")
-            .wrap_add(assert(out.starts_with("42\n"), f"ergonomics binary exits 42, got: ${out}"))
-            .wrap_add(assert(bad_opt_try.err.contains("TypeMismatch"), "Option ? in non-Option fn rejected"))
-            .wrap_add(assert(bad_err_try.err.contains("TypeMismatch"), "non-member error union ? rejected"))
-            .wrap_add(assert_eq(Check.Types.tup_first("Tuple<U64,String,Bool>"), "U64", "tup_first on 3-tuple"))
-            .wrap_add(assert_eq(Check.Types.tup_second("Tuple<U64,String,Bool>"), "String", "tup_second on 3-tuple"))
-    } }
+host_test Test.SelfLang.selftest_std_prelude_and_unknown_layer() {
+    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { match Fs.write_file(\"a\", \"b\") { Result::Ok(_b) => 42, Result::Err(_e) => 1 } } }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
+    if ok.err == "" && ok.c_code.contains("(Provide:") && ok.c_code.contains("MemFs:Fs") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
 }
 
-host_test Test.SelfLang.selftest_deep_and_alnum_namespaces() {
-    let +src = "fn Test.Suite.Z3.add1(x: U64) -> U64 { x.wrap_add(1) }\nfn Alpha.Beta.Gamma.run(x: U64) -> U64 { Test.Suite.Z3.add1(x) }\nfn main() -> U64 { Alpha.Beta.Gamma.run(41) }\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(IrDecl fn Test.Suite.Z3.add1") && r.c_code.contains("(IrDecl fn Alpha.Beta.Gamma.run") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_user_ns_named_like_effect() {
-    let +src = "fn Queue.score_job(p: U64, age: U64) -> U64 { p.wrap_mul(1000).sat_add(age) }\nlaw Queue.score_pos(age: U64) -> { if age <= 10000 { Queue.score_job(2, age) >= Queue.score_job(1, age) } else { true } }\nfn main() -> U64 { Queue.score_job(2, 42) }\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(IrDecl fn Queue.score_job") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_postel_semis_and_run() {
-    let +src = "fn main() -> U64 {\n    provide { RealIo } { Io.println(\"hi\"); };\n    { 1; 42; }\n}\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(Provide:") && r.c_code.contains("(EffCall:") { 0 } else { 1 }
+host_test Test.SelfLang.selftest_tuple_value_not_type() {
+    let +r = Emit.Build.compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
+    if r.err == "" && r.c_code.contains("(Tuple") { 0 } else { 1 }
 }
 
 host_test Test.SelfLang.selftest_typed_ir_pipeline() {
@@ -344,29 +364,9 @@ host_test Test.SelfLang.selftest_typed_ir_pipeline() {
     } } } }
 }
 
-host_test Test.SelfLang.selftest_extern_layer_outside_entrypoint() {
-    provide { RealFs, RealProcess, RealSqlite, RealIo } {
-        let +bad_real = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
-        let +bad_mem = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { MemFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
-        let +bad_law = Emit.Build.compile_dirt_source("law bad_ext(x: U64) -> { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { 0 }\n");
-        let +pure_src = "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn helper() -> U64 { provide { FixedClock } { Clock.now() } }\nfn main() -> U64 { helper() }\n";
-        let +pure_ok = Emit.Build.compile_dirt_source(pure_src);
-        let +pure_bin = "/tmp/dt_ax4_pure_layer.bin";
-        let _rm0 = Core.Fs.rm_quiet(pure_bin);
-        let +crc = Db.Build.compile_file(pure_src, pure_bin);
-        let +run_out = if crc == 0 { Core.Proc.run_out(pure_bin, "", "", "", "", "") } else { "" };
-        let _rm1 = Core.Fs.rm_quiet(pure_bin);
-        let +ok_main = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\n");
-        let +ok_ht = Emit.Build.compile_dirt_source("host_test t_real() { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
-        let +ok_exp = Emit.Build.compile_dirt_source("@export fn api_entry() -> U64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 0 } else { 1 } } }\nfn main() -> U64 { 0 }\n");
-        assert(bad_real.err.contains("ExternLayerOutsideEntrypoint") && bad_real.err.contains("needs { Fs }"), "RealFs in non-entry fn rejected with hint")
-            .wrap_add(assert(bad_mem.err.contains("ExternLayerOutsideEntrypoint"), "MemFs in non-entry fn rejected"))
-            .wrap_add(assert(bad_law.err.contains("ExternLayerInPure"), "RealFs in law still returns ExternLayerInPure"))
-            .wrap_add(assert(pure_ok.err == "", "pure user layer in non-entry fn compiles"))
-            .wrap_add(assert(crc == 0 && run_out.starts_with("42\n"), "pure user layer in non-entry fn runs and returns 42"))
-            .wrap_add(assert(ok_main.err == "", "RealFs in main compiles"))
-            .wrap_add(assert(ok_ht.err == "", "RealFs in host_test compiles"))
-            .wrap_add(assert(ok_exp.err == "", "RealFs in @export compiles"))
-    }
+host_test Test.SelfLang.selftest_user_ns_named_like_effect() {
+    let +src = "fn Queue.score_job(p: U64, age: U64) -> U64 { p.wrap_mul(1000).sat_add(age) }\nlaw Queue.score_pos(age: U64) -> { if age <= 10000 { Queue.score_job(2, age) >= Queue.score_job(1, age) } else { true } }\nfn main() -> U64 { Queue.score_job(2, 42) }\n";
+    let +r = Emit.Build.compile_dirt_source(src);
+    if r.err == "" && r.c_code.contains("(IrDecl fn Queue.score_job") { 0 } else { 1 }
 }
 

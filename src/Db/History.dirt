@@ -3,84 +3,6 @@ fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
     Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS conflict_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, kind TEXT NOT NULL)", "", "", "")
 }
 
-fn Db.History.record_batch_prov_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +names: Array<String>,
-    +msg: String,
-) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        0
-    } else {
-        let +nm = names.get_str(idx);
-        let +h = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let +ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let _pv = Db.Store.db_record_provenance(db, branch, nm, h, ih, ih, msg);
-        Db.History.record_batch_prov_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
-    }
-}
-
-fn Db.History.record_conflicts_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +names: Array<String>,
-    +kind: String,
-    printed: U64,
-) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || idx >= names.len() {
-        printed
-    } else {
-        let +nm = names.get_str(idx).trim();
-        if nm == "" {
-            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, printed)
-        } else {
-            let _ins = Core.Sql.exec(db, "INSERT INTO conflict_events(branch, def_name, kind) VALUES (?1, ?2, ?3)", branch, nm, kind);
-            let +cnt_s = Core.Sql.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", "");
-            let +cnt = Core.Str.str_to_u64(cnt_s);
-            let +p2 = if cnt >= 2 && printed < 2 {
-                let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_str()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
-                printed.wrap_add(1)
-            } else {
-                printed
-            };
-            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
-        }
-    }
-}
-
-fn Db.History.record_conflicts(+db: String, +branch: String, +conflicts_raw: String, +kind: String) -> U64 needs { Sqlite, Io } {
-    let _et = Db.History.ensure_tables(db);
-    let +names = conflicts_raw.split("\n");
-    Db.History.record_conflicts_loop(names.len().wrap_add(1), 0, db, branch, names, kind, 0)
-}
-
-fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> String needs { Sqlite } {
-    let +tot_s = Core.Sql.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", "");
-    let +tot = Core.Str.str_to_u64(tot_s);
-    if tot < 4 {
-        ""
-    } else {
-        let +sql = "SELECT p2.def_name || '|' || COUNT(DISTINCT p2.branch) FROM provenance p1 JOIN provenance p2 ON p1.branch = p2.branch AND p1.def_name != p2.def_name WHERE p1.def_name = ?1 AND p1.branch != 'main' AND NOT EXISTS (SELECT 1 FROM def_deps d WHERE d.branch = ?2 AND ((d.def_name = p1.def_name AND d.dep_name = p2.def_name) OR (d.def_name = p2.def_name AND d.dep_name = p1.def_name))) GROUP BY p2.def_name ORDER BY COUNT(DISTINCT p2.branch) DESC, p2.def_name ASC LIMIT 1";
-        let +row = Core.Sql.exec(db, sql, def_name, branch, "");
-        if row == "" || row == "OK" || row.starts_with("ERROR") || row.contains("|") == false {
-            ""
-        } else {
-            let +parts = row.split("|");
-            let +other = parts.get_str(0);
-            let +co = Core.Str.str_to_u64(parts.get_str(1));
-            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) {
-                f"${other}|${co.to_str()}|${tot.to_str()}"
-            } else {
-                ""
-            }
-        }
-    }
-}
-
 fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
     let +rat = Core.Sql.exec(db, "SELECT intent FROM (SELECT intent, MAX(id) AS mid FROM provenance WHERE def_name = ?1 AND intent != '' GROUP BY intent ORDER BY mid DESC LIMIT 2)", def_name, "", "");
@@ -108,6 +30,11 @@ fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: Strin
         Io.println(f"history_fragile: ${def_name} has ${fc.to_str()} fix-edits and 0 laws — consider adding a law")
     } else { true };
     0
+}
+
+fn Db.History.print_edit_notes(+db: String, +branch: String, +edited_csv: String, +names: Array<String>) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    Db.History.print_edit_notes_loop(names.len().wrap_add(1), 0, db, branch, edited_csv, names, 0)
 }
 
 fn Db.History.print_edit_notes_loop(
@@ -153,11 +80,6 @@ fn Db.History.print_edit_notes_loop(
     }
 }
 
-fn Db.History.print_edit_notes(+db: String, +branch: String, +edited_csv: String, +names: Array<String>) -> U64 needs { Sqlite, Io } {
-    let _et = Db.History.ensure_tables(db);
-    Db.History.print_edit_notes_loop(names.len().wrap_add(1), 0, db, branch, edited_csv, names, 0)
-}
-
 fn Db.History.print_hotspots(+db: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
     let +conf = Core.Sql.exec(db, "SELECT def_name || ' (' || COUNT(*) || ' conflicts)' FROM conflict_events GROUP BY def_name ORDER BY COUNT(*) DESC, def_name ASC LIMIT 5", "", "", "");
@@ -179,5 +101,83 @@ fn Db.History.print_hotspots(+db: String) -> U64 needs { Sqlite, Io } {
         Io.println("hotspots_churn: none")
     };
     0
+}
+
+fn Db.History.record_batch_prov_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    +msg: String,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +h = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let _pv = Db.Store.db_record_provenance(db, branch, nm, h, ih, ih, msg);
+        Db.History.record_batch_prov_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
+    }
+}
+
+fn Db.History.record_conflicts(+db: String, +branch: String, +conflicts_raw: String, +kind: String) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    let +names = conflicts_raw.split("\n");
+    Db.History.record_conflicts_loop(names.len().wrap_add(1), 0, db, branch, names, kind, 0)
+}
+
+fn Db.History.record_conflicts_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    +kind: String,
+    printed: U64,
+) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        printed
+    } else {
+        let +nm = names.get_str(idx).trim();
+        if nm == "" {
+            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, printed)
+        } else {
+            let _ins = Core.Sql.exec(db, "INSERT INTO conflict_events(branch, def_name, kind) VALUES (?1, ?2, ?3)", branch, nm, kind);
+            let +cnt_s = Core.Sql.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", "");
+            let +cnt = Core.Str.str_to_u64(cnt_s);
+            let +p2 = if cnt >= 2 && printed < 2 {
+                let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_str()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
+                printed.wrap_add(1)
+            } else {
+                printed
+            };
+            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
+        }
+    }
+}
+
+fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> String needs { Sqlite } {
+    let +tot_s = Core.Sql.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", "");
+    let +tot = Core.Str.str_to_u64(tot_s);
+    if tot < 4 {
+        ""
+    } else {
+        let +sql = "SELECT p2.def_name || '|' || COUNT(DISTINCT p2.branch) FROM provenance p1 JOIN provenance p2 ON p1.branch = p2.branch AND p1.def_name != p2.def_name WHERE p1.def_name = ?1 AND p1.branch != 'main' AND NOT EXISTS (SELECT 1 FROM def_deps d WHERE d.branch = ?2 AND ((d.def_name = p1.def_name AND d.dep_name = p2.def_name) OR (d.def_name = p2.def_name AND d.dep_name = p1.def_name))) GROUP BY p2.def_name ORDER BY COUNT(DISTINCT p2.branch) DESC, p2.def_name ASC LIMIT 1";
+        let +row = Core.Sql.exec(db, sql, def_name, branch, "");
+        if row == "" || row == "OK" || row.starts_with("ERROR") || row.contains("|") == false {
+            ""
+        } else {
+            let +parts = row.split("|");
+            let +other = parts.get_str(0);
+            let +co = Core.Str.str_to_u64(parts.get_str(1));
+            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) {
+                f"${other}|${co.to_str()}|${tot.to_str()}"
+            } else {
+                ""
+            }
+        }
+    }
 }
 

@@ -1,118 +1,29 @@
-fn Emit.Build.u64_to_hex_loop(rem: U64, val: U64, shift: U64, +acc: String) -> String {
-    if rem == 0 {
-        acc
+fn Emit.Build.c_split_effs_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
+    if rem == 0 || idx >= lines.len() {
+        (hdr.finish(), rtc.finish())
     } else {
-        let +nib = Core.Str.hex_nibble(val.shr(shift));
-        Emit.Build.u64_to_hex_loop(rem.sat_sub(1), val, shift.sat_sub(4), acc.concat(nib))
-    }
-}
-
-fn Emit.Build.compile_dirt_source(+src0: String) -> CompileRes {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src0);
-    if im.err != "" {
-        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
-    } else {
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        if sr.err != "" {
-            sr
+        let +line = lines.get_str(idx);
+        if line.starts_with("static ") {
+            let +rest = line.slice(7, line.len());
+            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr.push(Core.Fmt.c_extern_var_decls(rest)), rtc.push(rest).push("\n"))
         } else {
-            let +ir_txt = Ir.Dump.mod(im);
-            CompileRes { c_code: ir_txt, wasm_code: "", law_names: sr.law_names, law_smts: sr.law_smts, law_labels: sr.law_labels, err: "" }
+            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr, rtc)
         }
     }
 }
 
-fn Emit.Build.emit_elf64_x86_64_hex(exit_code: U64, +msg: String) -> String {
-    let +msg_hex = Core.Text.str_to_hex_loop(msg.len().wrap_add(1), msg, 0, StrBuf::new());
-    let +exit_code_asm = "48c7c03c00000048c7c7".concat(Core.Text.hex_u32_le(exit_code)).concat("0f05");
-    let +code_hex = if msg.len() > 0 {
-        let +write_asm = "48c7c00100000048c7c701000000488d351900000048c7c2".concat(Core.Text.hex_u32_le(msg.len())).concat("0f05");
-        write_asm.concat(exit_code_asm).concat(msg_hex)
+fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        hdr.finish()
     } else {
-        exit_code_asm
-    };
-    let +code_bytes = code_hex.len().wrap_div(2);
-    let +total = code_bytes.wrap_add(120);
-    let +ehdr = "7f454c4602010100000000000000000002003e0001000000"
-        .concat(Core.Text.hex_u64_le(4194424))
-        .concat(Core.Text.hex_u64_le(64))
-        .concat(Core.Text.hex_u64_le(0))
-        .concat("00000000400038000100000000000000");
-    let +phdr = Core.Text.hex_u32_le(1)
-        .concat(Core.Text.hex_u32_le(5))
-        .concat(Core.Text.hex_u64_le(0))
-        .concat(Core.Text.hex_u64_le(4194304))
-        .concat(Core.Text.hex_u64_le(4194304))
-        .concat(Core.Text.hex_u64_le(total))
-        .concat(Core.Text.hex_u64_le(total))
-        .concat(Core.Text.hex_u64_le(4096));
-    ehdr.concat(phdr).concat(code_hex)
-}
-
-fn Emit.Build.sleb128_i32_loop(rem: U64, v: U64, acc: StrBuf) -> String {
-    if rem == 0 {
-        acc.finish()
-    } else {
-        let +b = v.bit_and(127);
-        let +is_neg = v >= 9223372036854775808;
-        let +nv = if is_neg { v.shr(7).bit_or(18302628885633695744) } else { v.shr(7) };
-        if (nv == 0 && b < 64) || (nv == 18446744073709551615 && b >= 64) {
-            acc.push(Core.Text.hex_byte(b)).finish()
+        let +line = lines.get_str(idx);
+        let +nh = if line.starts_with("static ") {
+            hdr.push("extern ").push(line.slice(7, line.len())).push("\n")
         } else {
-            Emit.Build.sleb128_i32_loop(rem.sat_sub(1), nv, acc.push(Core.Text.hex_byte(b.bit_or(128))))
-        }
+            hdr.push(line).push("\n")
+        };
+        Emit.Build.c_split_fwd_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nh)
     }
-}
-
-fn Emit.Build.emit_wasm32_hex(ret_val: U64) -> String {
-    let +imm = Emit.Build.sleb128_i32_loop(10, ret_val, StrBuf::new());
-    let +body = "0042".concat(imm).concat("0b");
-    let +body_len = body.len().wrap_div(2);
-    let +code_sec_len = body_len.wrap_add(2);
-    "0061736d01000000"
-        .concat("0105016000017e")
-        .concat("03020100")
-        .concat("070801046d61696e0000")
-        .concat("0a").concat(Core.Text.hex_byte(code_sec_len)).concat("01").concat(Core.Text.hex_byte(body_len)).concat(body)
-}
-
-fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
-    let +nbytes = hex.len().wrap_div(2);
-    let +pref = if make_exec { "__DIRT_HEX_X__:" } else { "__DIRT_HEX__:" };
-    if Core.Fs.write_ok(out_path, pref.concat(hex)) && Core.Fs.size_or(out_path, 0) == nbytes {
-        true
-    } else {
-        let +sf = out_path.concat(".wr.sh");
-        let +oct = Core.Text.hex_to_octal_loop(nbytes.wrap_add(1), hex, 0, StrBuf::new());
-        if Core.Fs.write_ok(sf, f"printf '${oct}' > '${out_path}'\n") == false {
-            false
-        } else {
-            let +rc = Core.Proc.run_out("sh", sf, "", "", "", "");
-            let _rm = Core.Fs.rm_quiet(sf);
-            let _ch = if make_exec && rc.starts_with("0\n") { Core.Proc.run_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
-            rc.starts_with("0\n")
-        }
-    }
-}
-
-fn Emit.Build.config_of_name(+prof: String) -> BuildConfig {
-    if prof == "dev" {
-        BuildConfig { name: "dev", target: "native-elf", opt: "O0", sanitizer: "none", stage: 1 }
-    } else if prof == "asan" {
-        BuildConfig { name: "asan", target: "native-elf", opt: "O1", sanitizer: "address,undefined", stage: 1 }
-    } else if prof == "wasm32" {
-        BuildConfig { name: "wasm32", target: "wasm32", opt: "O2", sanitizer: "none", stage: 1 }
-    } else if prof == "direct-elf" {
-        BuildConfig { name: "direct-elf", target: "direct-elf64", opt: "none", sanitizer: "none", stage: 1 }
-    } else if prof == "bootstrap" {
-        BuildConfig { name: "bootstrap", target: "selfhost-3stage", opt: "O3", sanitizer: "none", stage: 3 }
-    } else {
-        BuildConfig { name: "release", target: "native-elf", opt: "O3", sanitizer: "none", stage: 1 }
-    }
-}
-
-fn Emit.Build.config_key(+cfg: BuildConfig) -> String {
-    Core.Hash.content_hash(f"cfg-v1|${cfg.target}|${cfg.opt}|${cfg.sanitizer}|s${cfg.stage.to_str()}")
 }
 
 fn Emit.Build.c_split_rt_loop(rem: U64, +lines: Array<String>, idx: U64, depth: U64, in_fn: Bool, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
@@ -155,32 +66,150 @@ fn Emit.Build.c_split_rt_loop(rem: U64, +lines: Array<String>, idx: U64, depth: 
     }
 }
 
-fn Emit.Build.c_split_effs_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
-    if rem == 0 || idx >= lines.len() {
-        (hdr.finish(), rtc.finish())
+fn Emit.Build.check_dirt_source(+src0: String) -> CompileRes {
+    let (im, syms) = Emit.Build.lower_dirt_ir_opts(src0, false, true);
+    if im.err != "" {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
     } else {
-        let +line = lines.get_str(idx);
-        if line.starts_with("static ") {
-            let +rest = line.slice(7, line.len());
-            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr.push(Core.Fmt.c_extern_var_decls(rest)), rtc.push(rest).push("\n"))
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        CompileRes { c_code: "", wasm_code: "", law_names: sr.law_names, law_smts: sr.law_smts, law_labels: sr.law_labels, err: sr.err }
+    }
+}
+
+fn Emit.Build.compile_coro_wasm(+src: String) -> (String, String) {
+    let +exp = Ir.Coro.expand_source(src);
+    let +pure_only = Ir.WasmMod.strip_host_fns_loop(256, exp, 0, StrBuf::new());
+    let +full_src = Ir.RtBundle.tier_src(16).concat("\n").concat(pure_only);
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+    if im.err != "" {
+        ("", im.err)
+    } else {
+        Ir.WasmMod.compile(im, syms)
+    }
+}
+
+fn Emit.Build.compile_direct_bin(+src: String, +out_path: String) -> U64 needs { Fs, Process } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err != "" {
+        5
+    } else {
+        let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+        if err != "" {
+            4
+        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+            0
         } else {
-            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr, rtc)
+            3
         }
     }
 }
 
-fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf) -> String {
-    if rem == 0 || idx >= lines.len() {
-        hdr.finish()
+fn Emit.Build.compile_dirt_source(+src0: String) -> CompileRes {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src0);
+    if im.err != "" {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
     } else {
-        let +line = lines.get_str(idx);
-        let +nh = if line.starts_with("static ") {
-            hdr.push("extern ").push(line.slice(7, line.len())).push("\n")
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            sr
         } else {
-            hdr.push(line).push("\n")
-        };
-        Emit.Build.c_split_fwd_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nh)
+            let +ir_txt = Ir.Dump.mod(im);
+            CompileRes { c_code: ir_txt, wasm_code: "", law_names: sr.law_names, law_smts: sr.law_smts, law_labels: sr.law_labels, err: "" }
+        }
     }
+}
+
+fn Emit.Build.compile_file_db(+src: String, +out_path: String, +db: String, +branch: String, +opt_flag: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        if sr.err != "" {
+            let _e = Io.println("error: ".concat(sr.err));
+            5
+        } else {
+            let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let _ok = Io.println("compiled_by_dirtc: ok");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Build.config_key(+cfg: BuildConfig) -> String {
+    Core.Hash.content_hash(f"cfg-v1|${cfg.target}|${cfg.opt}|${cfg.sanitizer}|s${cfg.stage.to_str()}")
+}
+
+fn Emit.Build.config_of_name(+prof: String) -> BuildConfig {
+    if prof == "dev" {
+        BuildConfig { name: "dev", target: "native-elf", opt: "O0", sanitizer: "none", stage: 1 }
+    } else if prof == "asan" {
+        BuildConfig { name: "asan", target: "native-elf", opt: "O1", sanitizer: "address,undefined", stage: 1 }
+    } else if prof == "wasm32" {
+        BuildConfig { name: "wasm32", target: "wasm32", opt: "O2", sanitizer: "none", stage: 1 }
+    } else if prof == "direct-elf" {
+        BuildConfig { name: "direct-elf", target: "direct-elf64", opt: "none", sanitizer: "none", stage: 1 }
+    } else if prof == "bootstrap" {
+        BuildConfig { name: "bootstrap", target: "selfhost-3stage", opt: "O3", sanitizer: "none", stage: 3 }
+    } else {
+        BuildConfig { name: "release", target: "native-elf", opt: "O3", sanitizer: "none", stage: 1 }
+    }
+}
+
+fn Emit.Build.emit_elf64_x86_64_hex(exit_code: U64, +msg: String) -> String {
+    let +msg_hex = Core.Text.str_to_hex_loop(msg.len().wrap_add(1), msg, 0, StrBuf::new());
+    let +exit_code_asm = "48c7c03c00000048c7c7".concat(Core.Text.hex_u32_le(exit_code)).concat("0f05");
+    let +code_hex = if msg.len() > 0 {
+        let +write_asm = "48c7c00100000048c7c701000000488d351900000048c7c2".concat(Core.Text.hex_u32_le(msg.len())).concat("0f05");
+        write_asm.concat(exit_code_asm).concat(msg_hex)
+    } else {
+        exit_code_asm
+    };
+    let +code_bytes = code_hex.len().wrap_div(2);
+    let +total = code_bytes.wrap_add(120);
+    let +ehdr = "7f454c4602010100000000000000000002003e0001000000"
+        .concat(Core.Text.hex_u64_le(4194424))
+        .concat(Core.Text.hex_u64_le(64))
+        .concat(Core.Text.hex_u64_le(0))
+        .concat("00000000400038000100000000000000");
+    let +phdr = Core.Text.hex_u32_le(1)
+        .concat(Core.Text.hex_u32_le(5))
+        .concat(Core.Text.hex_u64_le(0))
+        .concat(Core.Text.hex_u64_le(4194304))
+        .concat(Core.Text.hex_u64_le(4194304))
+        .concat(Core.Text.hex_u64_le(total))
+        .concat(Core.Text.hex_u64_le(total))
+        .concat(Core.Text.hex_u64_le(4096));
+    ehdr.concat(phdr).concat(code_hex)
+}
+
+fn Emit.Build.emit_wasm32_hex(ret_val: U64) -> String {
+    let +imm = Emit.Build.sleb128_i32_loop(10, ret_val, StrBuf::new());
+    let +body = "0042".concat(imm).concat("0b");
+    let +body_len = body.len().wrap_div(2);
+    let +code_sec_len = body_len.wrap_add(2);
+    "0061736d01000000"
+        .concat("0105016000017e")
+        .concat("03020100")
+        .concat("070801046d61696e0000")
+        .concat("0a").concat(Core.Text.hex_byte(code_sec_len)).concat("01").concat(Core.Text.hex_byte(body_len)).concat(body)
 }
 
 fn Emit.Build.emit_web_host_js() -> String {
@@ -314,74 +343,63 @@ fn Emit.Build.emit_web_html(+title: String, +wasm_b64: String) -> String {
     f"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>${title}</title>\n<style>${css}</style>\n</head>\n<body>\n<div id=\"app\"></div>\n<script>\n${js}\n(function(){const b=atob(\"${wasm_b64}\"),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);mountDirtWeb(u.buffer,document.getElementById(\"app\"));})();\n</script>\n</body>\n</html>\n"
 }
 
-fn Emit.Build.compile_file_db(+src: String, +out_path: String, +db: String, +branch: String, +opt_flag: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(im.err));
-        2
-    } else if im.err != "" {
-        let _e = Io.println("error: ".concat(im.err));
-        5
-    } else {
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        if sr.err != "" {
-            let _e = Io.println("error: ".concat(sr.err));
-            5
-        } else {
-            let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
-            if vrc != 0 {
-                vrc
-            } else {
-                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                if err != "" {
-                    let _e = Io.println(f"error: CompileError (${err})");
-                    4
-                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                    let _ok = Io.println("compiled_by_dirtc: ok");
-                    0
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
-                }
-            }
-        }
-    }
-}
-
 fn Emit.Build.lower_dirt_ir(+src0: String) -> IrMod {
     let (im, _s) = Emit.Build.lower_dirt_ir_with_syms(src0);
     im
 }
 
-fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
-    Emit.Build.lower_dirt_ir_opts(src0, true, false)
-}
-
-fn Emit.Build.compile_direct_bin(+src: String, +out_path: String) -> U64 needs { Fs, Process } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err != "" {
-        5
+fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { Arena } {
+    let +src1 = Ir.Coro.expand_source(src0);
+    let +src = src1.concat(Emit.Core.std_prelude_for(src1));
+    let +init_syms = SymTables {
+        eff_ret: Core.Str.empty_str_map(),
+        eff_methods: Core.Str.empty_str_map(),
+        layer_eff: Core.Str.empty_str_map(),
+        layer_extern: Core.Util.empty_u64_map(),
+        fn_ret: Core.Str.empty_str_map(),
+        fn_needs: Core.Str.empty_str_map(),
+        fn_export: Core.Util.empty_u64_map(),
+        struct_fields: Core.Str.empty_str_map(),
+        enum_set: Core.Util.empty_u64_map(),
+        c_types: "",
+        c_effs: "",
+        c_fwd: StrBuf::new(),
+        wasm_fwd: StrBuf::new(),
+        smt_sorts: "",
+        smt_ctors: "",
+        main_ret: "",
+        err: "",
+    };
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
     } else {
-        let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-        if err != "" {
-            4
-        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-            0
+        let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
+        let +d_err = Ir.LowMulti.join_err(syms.err, eff_res_err);
+        if d_err != "" {
+            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms)
         } else {
-            3
+            let +mk_cg = Arena.mark();
+            let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
+            let +mrec_err = Ir.Term.check_rec_measures(ts, cg, syms.fn_ret);
+            if mrec_err != "" {
+                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
+            } else {
+                let _rcg = Arena.reset(mk_cg);
+                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
+                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
+                let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
+                if gt.err != "" {
+                    (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
+                } else {
+                    let +syms2 = SymTables { eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern, fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields, enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd, smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "" };
+                    let +syms3 = Ir.RtBundle.collect_bundles(src, ts, syms2);
+                    let +raw = Ir.LowMod.mod(ts, syms3);
+                    if raw.err != "" { (raw, syms3) } else { (Ir.Opt.run(raw), syms3) }
+                }
+            }
         }
-    }
-}
-
-fn Emit.Build.compile_coro_wasm(+src: String) -> (String, String) {
-    let +exp = Ir.Coro.expand_source(src);
-    let +pure_only = Ir.WasmMod.strip_host_fns_loop(256, exp, 0, StrBuf::new());
-    let +full_src = Ir.RtBundle.tier_src(16).concat("\n").concat(pure_only);
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
-    if im.err != "" {
-        ("", im.err)
-    } else {
-        Ir.WasmMod.compile(im, syms)
     }
 }
 
@@ -466,13 +484,22 @@ fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: Bool, multi_err: Bool) 
     }
 }
 
-fn Emit.Build.check_dirt_source(+src0: String) -> CompileRes {
-    let (im, syms) = Emit.Build.lower_dirt_ir_opts(src0, false, true);
-    if im.err != "" {
-        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
+fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
+    Emit.Build.lower_dirt_ir_opts(src0, true, false)
+}
+
+fn Emit.Build.sleb128_i32_loop(rem: U64, v: U64, acc: StrBuf) -> String {
+    if rem == 0 {
+        acc.finish()
     } else {
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        CompileRes { c_code: "", wasm_code: "", law_names: sr.law_names, law_smts: sr.law_smts, law_labels: sr.law_labels, err: sr.err }
+        let +b = v.bit_and(127);
+        let +is_neg = v >= 9223372036854775808;
+        let +nv = if is_neg { v.shr(7).bit_or(18302628885633695744) } else { v.shr(7) };
+        if (nv == 0 && b < 64) || (nv == 18446744073709551615 && b >= 64) {
+            acc.push(Core.Text.hex_byte(b)).finish()
+        } else {
+            Emit.Build.sleb128_i32_loop(rem.sat_sub(1), nv, acc.push(Core.Text.hex_byte(b.bit_or(128))))
+        }
     }
 }
 
@@ -481,57 +508,30 @@ fn Emit.Build.typecheck_dirt_source(+src0: String) -> String {
     im.err
 }
 
-fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { Arena } {
-    let +src1 = Ir.Coro.expand_source(src0);
-    let +src = src1.concat(Emit.Core.std_prelude_for(src1));
-    let +init_syms = SymTables {
-        eff_ret: Core.Str.empty_str_map(),
-        eff_methods: Core.Str.empty_str_map(),
-        layer_eff: Core.Str.empty_str_map(),
-        layer_extern: Core.Util.empty_u64_map(),
-        fn_ret: Core.Str.empty_str_map(),
-        fn_needs: Core.Str.empty_str_map(),
-        fn_export: Core.Util.empty_u64_map(),
-        struct_fields: Core.Str.empty_str_map(),
-        enum_set: Core.Util.empty_u64_map(),
-        c_types: "",
-        c_effs: "",
-        c_fwd: StrBuf::new(),
-        wasm_fwd: StrBuf::new(),
-        smt_sorts: "",
-        smt_ctors: "",
-        main_ret: "",
-        err: "",
-    };
-    let +ts = Lex.lex_source(src);
-    if ts.err != "" {
-        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
+fn Emit.Build.u64_to_hex_loop(rem: U64, val: U64, shift: U64, +acc: String) -> String {
+    if rem == 0 {
+        acc
     } else {
-        let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
-        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
-        let +d_err = Ir.LowMulti.join_err(syms.err, eff_res_err);
-        if d_err != "" {
-            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms)
+        let +nib = Core.Str.hex_nibble(val.shr(shift));
+        Emit.Build.u64_to_hex_loop(rem.sat_sub(1), val, shift.sat_sub(4), acc.concat(nib))
+    }
+}
+
+fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
+    let +nbytes = hex.len().wrap_div(2);
+    let +pref = if make_exec { "__DIRT_HEX_X__:" } else { "__DIRT_HEX__:" };
+    if Core.Fs.write_ok(out_path, pref.concat(hex)) && Core.Fs.size_or(out_path, 0) == nbytes {
+        true
+    } else {
+        let +sf = out_path.concat(".wr.sh");
+        let +oct = Core.Text.hex_to_octal_loop(nbytes.wrap_add(1), hex, 0, StrBuf::new());
+        if Core.Fs.write_ok(sf, f"printf '${oct}' > '${out_path}'\n") == false {
+            false
         } else {
-            let +mk_cg = Arena.mark();
-            let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
-            let +mrec_err = Ir.Term.check_rec_measures(ts, cg, syms.fn_ret);
-            if mrec_err != "" {
-                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
-            } else {
-                let _rcg = Arena.reset(mk_cg);
-                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
-                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
-                let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
-                if gt.err != "" {
-                    (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
-                } else {
-                    let +syms2 = SymTables { eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern, fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields, enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd, smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "" };
-                    let +syms3 = Ir.RtBundle.collect_bundles(src, ts, syms2);
-                    let +raw = Ir.LowMod.mod(ts, syms3);
-                    if raw.err != "" { (raw, syms3) } else { (Ir.Opt.run(raw), syms3) }
-                }
-            }
+            let +rc = Core.Proc.run_out("sh", sf, "", "", "", "");
+            let _rm = Core.Fs.rm_quiet(sf);
+            let _ch = if make_exec && rc.starts_with("0\n") { Core.Proc.run_out("chmod", "+x", out_path, "", "", "") } else { "0\n" };
+            rc.starts_with("0\n")
         }
     }
 }

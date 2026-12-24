@@ -87,34 +87,6 @@ host_test Test.SelfAx2.selftest_ax3_clear_failure_diagnostics() {
     } } }
 }
 
-host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
-        let +over_src = many.concat("fn main() -> U64 { Big.f0() }\n");
-        let +rc_cf = Db.Build.compile_file(over_src, "/tmp/dt_budget_cf.bin");
-        let +rc_dt = Db.Build.build_direct_target(over_src, "/tmp/dt_budget_dt.bin", "x86_64");
-        let +db = "/tmp/dt_json_check_parity.db";
-        let +overf = "/tmp/dt_json_over.dirt";
-        let _rm = Core.Proc.run_out("rm", "-f", db, overf, "", "");
-        let _i = Db.Store.db_init(db);
-        let _p1 = Db.Store.db_tee_src_core(db, "dev", "ok", "fn ok(x: U64) -> U64 { x }\n", "seed");
-        let +av_json = Array::new().push("dirt").push("check").push("--json");
-        let +rc_ok = Cli.Cmd.run_unified_check(av_json, db, "dev");
-        let _wo = Core.Fs.write_ok(overf, over_src);
-        let _p2 = Db.Store.db_tee_batch(db, "dev", overf, "over");
-        let +rc_b = Cli.Cmd.run_unified_check(av_json, db, "dev");
-        let _m = Core.Sql.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
-        let +av_strict = Array::new().push("dirt").push("check").push("--strict").push("--json");
-        let +rc_st = Cli.Cmd.run_unified_check(av_strict, db, "dev");
-        let _cl = Core.Proc.run_out("rm", "-f", db, overf, "/tmp/dt_budget_cf.bin", "/tmp/dt_budget_dt.bin");
-        assert_eq(rc_cf, 7, "compile_file rejects budget violation with exit 7")
-            .wrap_add(assert_eq(rc_dt, 7, "build_direct_target rejects budget violation with exit 7"))
-            .wrap_add(assert_eq(rc_ok, 0, "run_unified_check --json passes clean branch"))
-            .wrap_add(assert_eq(rc_b, 7, "run_unified_check --json enforces budgets"))
-            .wrap_add(assert_eq(rc_st, 7, "run_unified_check --strict --json enforces toolchain check"))
-    } } } }
-}
-
 host_test Test.SelfAx2.selftest_ax4_language_and_gate_traps() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } { provide { RealSqlite } {
         let +prog = "effect A { @infallible fn a() -> U64; }\nlayer LA for A { fn a() -> U64 { 20 } }\neffect B { @infallible fn b() -> U64; }\nlayer LB for B { fn b() -> U64 { 22 } }\nlaw ab_42(x: U8) -> { provide { LA, LB } { A.a().wrap_add(B.b()) } == 42 }\nfn main() -> U64 { provide { LA, LB } { let +s = \"hi\\nworld\"; let +f = f\"v=${s.replace(\"\\n\", \"|\")}\"; if f == \"v=hi|world\" { A.a().wrap_add(B.b()) } else { 1 } } }\n";
@@ -227,5 +199,33 @@ host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
             .wrap_add(assert_eq(rc_on, 7, "contract_gate=on blocks shift merge"))
             .wrap_add(assert_eq(on_pr, "open", "contract_gate=on opens auto-pr"))
     } } } } }
+}
+
+host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
+        let +over_src = many.concat("fn main() -> U64 { Big.f0() }\n");
+        let +rc_cf = Db.Build.compile_file(over_src, "/tmp/dt_budget_cf.bin");
+        let +rc_dt = Db.Build.build_direct_target(over_src, "/tmp/dt_budget_dt.bin", "x86_64");
+        let +db = "/tmp/dt_json_check_parity.db";
+        let +overf = "/tmp/dt_json_over.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, overf, "", "");
+        let _i = Db.Store.db_init(db);
+        let _p1 = Db.Store.db_tee_src_core(db, "dev", "ok", "fn ok(x: U64) -> U64 { x }\n", "seed");
+        let +av_json = Array::new().push("dirt").push("check").push("--json");
+        let +rc_ok = Cli.Cmd.run_unified_check(av_json, db, "dev");
+        let _wo = Core.Fs.write_ok(overf, over_src);
+        let _p2 = Db.Store.db_tee_batch(db, "dev", overf, "over");
+        let +rc_b = Cli.Cmd.run_unified_check(av_json, db, "dev");
+        let _m = Core.Sql.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
+        let +av_strict = Array::new().push("dirt").push("check").push("--strict").push("--json");
+        let +rc_st = Cli.Cmd.run_unified_check(av_strict, db, "dev");
+        let _cl = Core.Proc.run_out("rm", "-f", db, overf, "/tmp/dt_budget_cf.bin", "/tmp/dt_budget_dt.bin");
+        assert_eq(rc_cf, 7, "compile_file rejects budget violation with exit 7")
+            .wrap_add(assert_eq(rc_dt, 7, "build_direct_target rejects budget violation with exit 7"))
+            .wrap_add(assert_eq(rc_ok, 0, "run_unified_check --json passes clean branch"))
+            .wrap_add(assert_eq(rc_b, 7, "run_unified_check --json enforces budgets"))
+            .wrap_add(assert_eq(rc_st, 7, "run_unified_check --strict --json enforces toolchain check"))
+    } } } }
 }
 

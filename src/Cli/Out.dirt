@@ -1,9 +1,22 @@
-fn Cli.Out.is_word_byte(b: U64) -> Bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+fn Cli.Out.cap_path() -> String needs { Fs } {
+    let +st = Core.Fs.read_or("/proc/self/stat", "");
+    let +pid = if st == "" { "0" } else { st.split(" ").get_str(0) };
+    f"/tmp/dirt_cli_cap_${pid}.log"
 }
 
-fn Cli.Out.is_ws_byte(b: U64) -> Bool {
-    b == 32 || b == 9 || b == 10 || b == 13
+fn Cli.Out.err(code: U64, +verb: String, +text: String) -> (U64, String) {
+    Cli.Out.res(code, verb, text)
+}
+
+fn Cli.Out.est_tokens(+s: String) -> U64 {
+    let +n = s.len();
+    if n == 0 {
+        0
+    } else {
+        let +t = Cli.Out.est_tokens_loop(n.wrap_add(1), s, 0, n, false, 0);
+        let +floor_t = n.wrap_add(3).wrap_div(4);
+        if t > floor_t { t } else { floor_t }
+    }
 }
 
 fn Cli.Out.est_tokens_loop(rem: U64, +s: String, i: U64, n: U64, in_word: Bool, acc: U64) -> U64 {
@@ -22,19 +35,24 @@ fn Cli.Out.est_tokens_loop(rem: U64, +s: String, i: U64, n: U64, in_word: Bool, 
     }
 }
 
-fn Cli.Out.est_tokens(+s: String) -> U64 {
-    let +n = s.len();
-    if n == 0 {
-        0
-    } else {
-        let +t = Cli.Out.est_tokens_loop(n.wrap_add(1), s, 0, n, false, 0);
-        let +floor_t = n.wrap_add(3).wrap_div(4);
-        if t > floor_t { t } else { floor_t }
-    }
+fn Cli.Out.fits(+text: String) -> Bool {
+    Cli.Out.est_tokens(text) <= Cli.Out.max_tokens()
 }
 
-fn Cli.Out.token_budget_ok(tokens: U64) -> Bool {
-    tokens <= 1200
+fn Cli.Out.is_word_byte(b: U64) -> Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn Cli.Out.is_ws_byte(b: U64) -> Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn Cli.Out.max_tokens() -> U64 {
+    1200
+}
+
+fn Cli.Out.ok(+verb: String, +text: String) -> (U64, String) {
+    Cli.Out.res(0, verb, text)
 }
 
 fn Cli.Out.res(code: U64, +verb: String, +text: String) -> (U64, String) {
@@ -47,22 +65,8 @@ fn Cli.Out.res(code: U64, +verb: String, +text: String) -> (U64, String) {
     }
 }
 
-fn Cli.Out.ok(+verb: String, +text: String) -> (U64, String) {
-    Cli.Out.res(0, verb, text)
-}
-
-fn Cli.Out.err(code: U64, +verb: String, +text: String) -> (U64, String) {
-    Cli.Out.res(code, verb, text)
-}
-
-fn Cli.Out.top_lines_loop(rem: U64, +lines: Array<String>, i: U64, lim: U64, +sb: StrBuf) -> StrBuf {
-    if rem == 0 || i >= lim {
-        sb
-    } else {
-        let +s1 = if i > 0 { sb.push("\n") } else { sb };
-        let +s2 = s1.push(lines.get_str(i));
-        Cli.Out.top_lines_loop(rem.sat_sub(1), lines, i.wrap_add(1), lim, s2)
-    }
+fn Cli.Out.summarize_lines(+verb: String, +lines: Array<String>, max_lines: U64, +hint: String) -> (U64, String) {
+    Cli.Out.summarize_lines_fit(16, verb, lines, max_lines, hint)
 }
 
 fn Cli.Out.summarize_lines_fit(rem: U64, +verb: String, +lines: Array<String>, lim: U64, +hint: String) -> (U64, String) {
@@ -85,33 +89,29 @@ fn Cli.Out.summarize_lines_fit(rem: U64, +verb: String, +lines: Array<String>, l
     }
 }
 
-fn Cli.Out.summarize_lines(+verb: String, +lines: Array<String>, max_lines: U64, +hint: String) -> (U64, String) {
-    Cli.Out.summarize_lines_fit(16, verb, lines, max_lines, hint)
+fn Cli.Out.token_budget_ok(tokens: U64) -> Bool {
+    tokens <= 1200
 }
 
-fn Cli.Out.max_tokens() -> U64 {
-    1200
-}
-
-fn Cli.Out.cap_path() -> String needs { Fs } {
-    let +st = Core.Fs.read_or("/proc/self/stat", "");
-    let +pid = if st == "" { "0" } else { st.split(" ").get_str(0) };
-    f"/tmp/dirt_cli_cap_${pid}.log"
-}
-
-fn Cli.Out.fits(+text: String) -> Bool {
-    Cli.Out.est_tokens(text) <= Cli.Out.max_tokens()
+fn Cli.Out.top_lines_loop(rem: U64, +lines: Array<String>, i: U64, lim: U64, +sb: StrBuf) -> StrBuf {
+    if rem == 0 || i >= lim {
+        sb
+    } else {
+        let +s1 = if i > 0 { sb.push("\n") } else { sb };
+        let +s2 = s1.push(lines.get_str(i));
+        Cli.Out.top_lines_loop(rem.sat_sub(1), lines, i.wrap_add(1), lim, s2)
+    }
 }
 
 law Cli.Out.budget_monotone(a: U64) -> {
     if a <= 1200 { Cli.Out.token_budget_ok(a) == true } else { Cli.Out.token_budget_ok(a) == false }
 }
 
-law Cli.Out.zero_always_fits(x: U64) -> {
-    Cli.Out.token_budget_ok(0)
-}
-
 law Cli.Out.word_not_ws(b: U64) -> {
     if Cli.Out.is_word_byte(b) { Cli.Out.is_ws_byte(b) == false } else { true }
+}
+
+law Cli.Out.zero_always_fits(x: U64) -> {
+    Cli.Out.token_budget_ok(0)
 }
 

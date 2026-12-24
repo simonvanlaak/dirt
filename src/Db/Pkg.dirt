@@ -31,51 +31,14 @@ fn Db.Pkg.audit_bundle_caps_loop(
     }
 }
 
-fn Db.Pkg.pkg_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS packages (pkg_name TEXT NOT NULL, root_hash TEXT NOT NULL, namespace TEXT NOT NULL, version TEXT NOT NULL DEFAULT '0.1.0', needs_csv TEXT NOT NULL DEFAULT '', ffi_libs TEXT NOT NULL DEFAULT '', PRIMARY KEY (pkg_name, root_hash))", "", "", "")
+fn Db.Pkg.bag_body(+bag: String) -> String {
+    let +m = "---BODY---\n";
+    let +p = Core.Str.find_sub_loop(bag.len().wrap_add(1), bag, m, 0);
+    if p >= bag.len() { "" } else { bag.slice(p.wrap_add(m.len()), bag.len()) }
 }
 
-fn Db.Pkg.pkg_extract_needs_csv(+src: String) -> String {
-    let +caps = Array::new().push("Fs").push("Http").push("HttpClient").push("Process").push("Archive").push("Sqlite").push("Pg").push("DbPool").push("Clock").push("Env").push("Crypto").push("Tasks").push("Async").push("Ops").push("Queue").push("Io").push("Diverge");
-    Db.Pkg.pkg_scan_caps_loop(caps.len().wrap_add(1), src, caps, 0, StrBuf::new())
-}
-
-fn Db.Pkg.pkg_scan_caps_loop(rem: U64, +src: String, +caps: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= caps.len() {
-        acc.finish()
-    } else {
-        let +c = caps.get_str(idx);
-        let +hit = src.contains(f"needs { ${c}") || src.contains(f", ${c}") || src.contains(f"${c}.");
-        let a1 = if hit { if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) } } else { acc };
-        Db.Pkg.pkg_scan_caps_loop(rem.sat_sub(1), src, caps, idx.wrap_add(1), a1)
-    }
-}
-
-fn Db.Pkg.db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
-    let _t = Db.Pkg.pkg_ensure_table(db);
-    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name IN (SELECT name FROM need) ORDER BY ord, name";
-    let +body = Core.Sql.exec(db, sql, branch, ns_pfx, "");
-    if body == "" || body == "OK" || body.starts_with("ERROR") {
-        let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
-        3
-    } else {
-        let +rh = Core.Hash.content_hash(body);
-        let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
-        let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
-        let +prev_v = Core.Sql.exec(db, "SELECT version FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
-        let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { Db.Pkg.semver_bump(prev_v, "patch") };
-        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n---BODY---\n${body}";
-        if Core.Fs.write_ok(out_path, bag) == false {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else {
-            let _i1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns_pfx);
-            let _u1 = Core.Sql.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
-            let _uv = Core.Sql.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh);
-            let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
-            0
-        }
-    }
+fn Db.Pkg.bag_has_install_script(+bag: String) -> Bool {
+    bag.contains("\nPOSTINSTALL:") || bag.contains("\nPREINSTALL:") || bag.contains("\nINSTALL_SCRIPT:") || bag.starts_with("POSTINSTALL:") || bag.starts_with("PREINSTALL:") || bag.starts_with("INSTALL_SCRIPT:")
 }
 
 fn Db.Pkg.bag_header_val(+bag: String, +key: String) -> String {
@@ -90,10 +53,63 @@ fn Db.Pkg.bag_header_val(+bag: String, +key: String) -> String {
     }
 }
 
-fn Db.Pkg.bag_body(+bag: String) -> String {
-    let +m = "---BODY---\n";
-    let +p = Core.Str.find_sub_loop(bag.len().wrap_add(1), bag, m, 0);
-    if p >= bag.len() { "" } else { bag.slice(p.wrap_add(m.len()), bag.len()) }
+fn Db.Pkg.cap_diff_loop(rem: U64, +old_csv: String, +new_caps: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= new_caps.len() {
+        acc.finish()
+    } else {
+        let +c = new_caps.get_str(idx).trim();
+        let +had = c == "" || f",${old_csv},".contains(f",${c},");
+        let a1 = if had { acc } else if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) };
+        Db.Pkg.cap_diff_loop(rem.sat_sub(1), old_csv, new_caps, idx.wrap_add(1), a1)
+    }
+}
+
+fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) -> String needs { Fs, Sqlite, Io } {
+    let +cur = Db.Pkg.db_version_get(db);
+    if old_src == new_src {
+        cur
+    } else {
+        let +kind = Db.Version.classify_boundary_semver(old_src, new_src);
+        let +next = Db.Pkg.semver_bump_auto(cur, kind);
+        let _w = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", next, "", "");
+        let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-bump', ?1)", f"${cur}->${next} (${kind})", "", "");
+        let _wf = Core.Fs.write_ok(Core.Util.resolve_rel_to_db(db, "VERSION"), next.concat("\n"));
+        let _p = Io.println(f"version: ${cur} -> ${next} (${kind})");
+        next
+    }
+}
+
+fn Db.Pkg.db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
+    let _nt = Db.Pkg.native_libs_ensure_table(db);
+    let +rows = Core.Sql.exec(db, "SELECT soname || ' | ' || resolved_path || ' | ' || lib_hash || ' | ' || pkg_name FROM native_libs ORDER BY soname", "", "", "");
+    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    let _p1 = if rows != "" && rows != "OK" && rows.starts_with("ERROR") == false { Io.println(rows) } else { Io.println("native_libs: none") };
+    let _p2 = Io.println(f"host_fp: ${hfp.slice(0, 12)}");
+    0
+}
+
+fn Db.Pkg.db_pkg_add(+db: String, +branch: String, +spec: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
+    let _t = Db.Pkg.pkg_ensure_table(db);
+    if spec == "" {
+        let _e = Io.println("usage: dirt add [db] [branch] <@dirt/name|url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
+        1
+    } else {
+        let +bag_path = Db.Bags.resolve_spec(spec);
+        if bag_path == "" {
+            let _e = Io.println(f"error: PkgFetchFailed (${spec})");
+            3
+        } else {
+            let +bag = Core.Fs.read_or(bag_path, "");
+            let +dcsv = Db.Pkg.bag_header_val(bag, "DEPS");
+            let +drc = if dcsv != "" {
+                let +deps = dcsv.split(",");
+                Db.Bags.add_deps_loop(deps.len().wrap_add(1), db, branch, deps, 0)
+            } else {
+                0
+            };
+            if drc != 0 { drc } else { Db.Bags.import_resolved(db, branch, spec, bag_path, ns_alias) }
+        }
+    }
 }
 
 fn Db.Pkg.db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -144,47 +160,30 @@ fn Db.Pkg.db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_ali
     }
 }
 
-fn Db.Pkg.db_pkg_add(+db: String, +branch: String, +spec: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
+fn Db.Pkg.db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
     let _t = Db.Pkg.pkg_ensure_table(db);
-    if spec == "" {
-        let _e = Io.println("usage: dirt add [db] [branch] <@dirt/name|url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
-        1
+    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name IN (SELECT name FROM need) ORDER BY ord, name";
+    let +body = Core.Sql.exec(db, sql, branch, ns_pfx, "");
+    if body == "" || body == "OK" || body.starts_with("ERROR") {
+        let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
+        3
     } else {
-        let +bag_path = Db.Bags.resolve_spec(spec);
-        if bag_path == "" {
-            let _e = Io.println(f"error: PkgFetchFailed (${spec})");
+        let +rh = Core.Hash.content_hash(body);
+        let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
+        let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
+        let +prev_v = Core.Sql.exec(db, "SELECT version FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+        let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { Db.Pkg.semver_bump(prev_v, "patch") };
+        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n---BODY---\n${body}";
+        if Core.Fs.write_ok(out_path, bag) == false {
+            let _e = Io.println("error: IoFailed");
             3
         } else {
-            let +bag = Core.Fs.read_or(bag_path, "");
-            let +dcsv = Db.Pkg.bag_header_val(bag, "DEPS");
-            let +drc = if dcsv != "" {
-                let +deps = dcsv.split(",");
-                Db.Bags.add_deps_loop(deps.len().wrap_add(1), db, branch, deps, 0)
-            } else {
-                0
-            };
-            if drc != 0 { drc } else { Db.Bags.import_resolved(db, branch, spec, bag_path, ns_alias) }
+            let _i1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns_pfx);
+            let _u1 = Core.Sql.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
+            let _uv = Core.Sql.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh);
+            let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
+            0
         }
-    }
-}
-
-fn Db.Pkg.cap_diff_loop(rem: U64, +old_csv: String, +new_caps: Array<String>, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= new_caps.len() {
-        acc.finish()
-    } else {
-        let +c = new_caps.get_str(idx).trim();
-        let +had = c == "" || f",${old_csv},".contains(f",${c},");
-        let a1 = if had { acc } else if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) };
-        Db.Pkg.cap_diff_loop(rem.sat_sub(1), old_csv, new_caps, idx.wrap_add(1), a1)
-    }
-}
-
-fn Db.Pkg.pkg_cap_diff(+old_csv: String, +new_csv: String) -> String {
-    if new_csv == "" {
-        ""
-    } else {
-        let +nc = new_csv.split(",");
-        Db.Pkg.cap_diff_loop(nc.len().wrap_add(1), old_csv, nc, 0, StrBuf::new())
     }
 }
 
@@ -210,34 +209,173 @@ fn Db.Pkg.db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approv
     }
 }
 
-fn Db.Pkg.pkg_extract_ffi_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {
-    if rem == 0 || pos >= src.len() {
-        acc.finish()
+fn Db.Pkg.db_version_derive(+db: String) -> String needs { Sqlite } {
+    let +raw = Core.Sql.exec(db, "SELECT action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let +m = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'version'", "", "", "");
+        if m == "" || m == "OK" || m.starts_with("ERROR") { "0.1.0" } else { m }
     } else {
-        let +p = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "@ffi(\"", pos);
-        if p >= src.len() {
-            acc.finish()
+        let +rows = raw.split("\n");
+        Db.Pkg.semver_fold_loop(rows.len().wrap_add(1), rows, 0, "0.1.0")
+    }
+}
+
+fn Db.Pkg.db_version_get(+db: String) -> String needs { Sqlite } {
+    Db.Pkg.db_version_derive(db)
+}
+
+fn Db.Pkg.db_version_log(+db: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Core.Sql.exec(db, "SELECT id || '|' || action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _p = Io.println(f"0.1.0 (initial; no version events yet)");
+        0
+    } else {
+        let +rows = raw.split("\n");
+        let +txt = Db.Pkg.db_version_log_loop(rows.len().wrap_add(1), rows, 0, "0.1.0", StrBuf::new());
+        let _p = Io.println(txt.trim());
+        0
+    }
+}
+
+fn Db.Pkg.db_version_log_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: String, out: StrBuf) -> String {
+    if rem == 0 || idx >= rows.len() {
+        out.finish()
+    } else {
+        let +row = rows.get_str(idx).trim();
+        let +ps = row.split("|");
+        if ps.len() >= 3 {
+            let +id = ps.get_str(0);
+            let +act = ps.get_str(1);
+            let +det = ps.get_str(2);
+            let +next = if act == "version-set" && Db.Pkg.semver_is_valid(det) {
+                det
+            } else if act == "version-bump" {
+                Db.Pkg.semver_bump_auto(acc, Db.Pkg.semver_extract_kind(det))
+            } else {
+                acc
+            };
+            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next, out.push(f"#${id} ${act} ${det} => ${next}\n"))
         } else {
-            let +s = p.wrap_add(6);
-            let +e = Core.Str.find_sub_loop(src.len().sat_sub(s).wrap_add(1), src, "\"", s);
-            let +lib = src.slice(s, e);
-            let a1 = if lib == "" { acc } else if acc.finish() == "" { StrBuf::new().push(lib) } else { acc.push(",").push(lib) };
-            Db.Pkg.pkg_extract_ffi_loop(rem.sat_sub(1), src, e.wrap_add(1), a1)
+            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), acc, out)
         }
     }
 }
 
-fn Db.Pkg.pkg_extract_ffi_csv(+src: String) -> String {
-    Db.Pkg.pkg_extract_ffi_loop(32, src, 0, StrBuf::new())
+fn Db.Pkg.db_version_set(+db: String, +ver: String) -> U64 needs { Fs, Sqlite, Io } {
+    if Db.Pkg.semver_is_valid(ver) == false {
+        let _e = Io.println(f"error: InvalidSemver (${ver}) | hint: expected M.x.y such as 1.0.0");
+        1
+    } else {
+        let _w = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", ver, "", "");
+        let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-set', ?1)", ver, "", "");
+        let +vp = Core.Util.resolve_rel_to_db(db, "VERSION");
+        let _wf = Core.Fs.write_ok(vp, ver.concat("\n"));
+        let _p = Io.println(f"version: ${ver}");
+        0
+    }
 }
 
-fn Db.Pkg.pkg_collect_ifaces_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || idx >= sr.names.len() {
-        acc
+fn Db.Pkg.native_lib_install_hint(+spec: String) -> String needs { Process } {
+    let +so = Db.Pkg.native_spec_soname(spec);
+    let +apt_pkg = Db.Pkg.native_spec_field(spec, "apt");
+    let +brew_pkg = Db.Pkg.native_spec_field(spec, "brew");
+    let +pac_pkg = Db.Pkg.native_spec_field(spec, "pacman");
+    let +has_apt = Core.Proc.run_out("sh", "-c", "command -v apt-get >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_brew = Core.Proc.run_out("sh", "-c", "command -v brew >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +has_pac = Core.Proc.run_out("sh", "-c", "command -v pacman >/dev/null 2>&1", "", "", "").starts_with("0\n");
+    let +cmd = if has_apt && apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if has_brew && brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if has_pac && pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
+    } else if apt_pkg != "" {
+        f"sudo apt install ${apt_pkg}"
+    } else if brew_pkg != "" {
+        f"brew install ${brew_pkg}"
+    } else if pac_pkg != "" {
+        f"sudo pacman -S ${pac_pkg}"
     } else {
-        let +nm = sr.names.get_str(idx);
-        let +ih = Db.Store.iface_hash_of(sr.srcs.get_str(idx));
-        Db.Pkg.pkg_collect_ifaces_loop(rem.sat_sub(1), sr, idx.wrap_add(1), acc.insert(nm, ih))
+        f"install system library '${so}'"
+    };
+    f"missing native ${so} -> install via: ${cmd}"
+}
+
+fn Db.Pkg.native_libs_check_loop(rem: U64, +specs: Array<String>, idx: U64) -> String needs { Process } {
+    if rem == 0 || idx >= specs.len() {
+        ""
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = Db.Pkg.native_spec_soname(sp);
+        if so == "" {
+            Db.Pkg.native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+        } else {
+            let +rp = Core.Text.resolve_native_lib_path(so);
+            if rp == "" {
+                Db.Pkg.native_lib_install_hint(sp)
+            } else {
+                Db.Pkg.native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn Db.Pkg.native_libs_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS native_libs (soname TEXT PRIMARY KEY, resolved_path TEXT NOT NULL, lib_hash TEXT NOT NULL, pkg_name TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn Db.Pkg.native_libs_record_loop(rem: U64, +db: String, +pkg_name: String, +specs: Array<String>, idx: U64) -> U64 needs { Process, Sqlite } {
+    if rem == 0 || idx >= specs.len() {
+        0
+    } else {
+        let +sp = specs.get_str(idx).trim();
+        let +so = Db.Pkg.native_spec_soname(sp);
+        if so == "" {
+            Db.Pkg.native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        } else {
+            let +rp = Core.Text.resolve_native_lib_path(so);
+            let +h = if rp != "" {
+                let +sh = Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"sha256sum '${rp}' 2>/dev/null | cut -d' ' -f1", "", "", ""));
+                if sh != "" { sh.slice(0, 16) } else { Core.Hash.content_hash(rp).slice(0, 16) }
+            } else {
+                "missing"
+            };
+            let _i = Core.Sql.exec(db, "INSERT OR REPLACE INTO native_libs(soname, resolved_path, lib_hash, pkg_name) VALUES (?1, ?2, ?3, '')", so, rp, h);
+            let _u = Core.Sql.exec(db, "UPDATE native_libs SET pkg_name = ?1 WHERE soname = ?2", pkg_name, so, "");
+            Db.Pkg.native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Db.Pkg.native_spec_field(+spec: String, +key: String) -> String {
+    let +parts = spec.split("|");
+    Db.Pkg.native_spec_field_loop(parts.len().wrap_add(1), parts, 0, f"${key}=")
+}
+
+fn Db.Pkg.native_spec_field_loop(rem: U64, +parts: Array<String>, idx: U64, +pfx: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        ""
+    } else {
+        let +p = parts.get_str(idx).trim();
+        if p.starts_with(pfx) {
+            p.slice(pfx.len(), p.len()).trim()
+        } else {
+            Db.Pkg.native_spec_field_loop(rem.sat_sub(1), parts, idx.wrap_add(1), pfx)
+        }
+    }
+}
+
+fn Db.Pkg.native_spec_soname(+spec: String) -> String {
+    let +parts = spec.split("|");
+    if parts.len() == 0 { "" } else { parts.get_str(0).trim() }
+}
+
+fn Db.Pkg.pkg_cap_diff(+old_csv: String, +new_csv: String) -> String {
+    if new_csv == "" {
+        ""
+    } else {
+        let +nc = new_csv.split(",");
+        Db.Pkg.cap_diff_loop(nc.len().wrap_add(1), old_csv, nc, 0, StrBuf::new())
     }
 }
 
@@ -270,18 +408,20 @@ fn Db.Pkg.pkg_classify_semver(+old_src: String, +new_src: String) -> String {
     }
 }
 
-fn Db.Pkg.semver_bump(+ver: String, +kind: String) -> String {
-    let +ps = ver.split(".");
-    let +maj = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
-    let +min = if ps.len() >= 2 { Core.Str.str_to_u64(ps.get_str(1)) } else { 1 };
-    let +pat = if ps.len() >= 3 { Core.Str.str_to_u64(ps.get_str(2)) } else { 0 };
-    if kind == "major" {
-        f"${maj.wrap_add(1).to_str()}.0.0"
-    } else if kind == "minor" {
-        f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
+fn Db.Pkg.pkg_collect_ifaces_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
     } else {
-        f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
+        let +nm = sr.names.get_str(idx);
+        let +ih = Db.Store.iface_hash_of(sr.srcs.get_str(idx));
+        Db.Pkg.pkg_collect_ifaces_loop(rem.sat_sub(1), sr, idx.wrap_add(1), acc.insert(nm, ih))
     }
+}
+
+fn Db.Pkg.pkg_contract_summary(+src: String) -> String {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    Db.Pkg.pkg_contract_summary_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new())
 }
 
 fn Db.Pkg.pkg_contract_summary_loop(rem: U64, +sr: SplitRes, idx: U64, acc: StrBuf) -> String {
@@ -300,118 +440,59 @@ fn Db.Pkg.pkg_contract_summary_loop(rem: U64, +sr: SplitRes, idx: U64, acc: StrB
     }
 }
 
-fn Db.Pkg.pkg_contract_summary(+src: String) -> String {
-    let +ts = Lex.lex_source_unexpanded(src);
-    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-    Db.Pkg.pkg_contract_summary_loop(sr.names.len().wrap_add(1), sr, 0, StrBuf::new())
+fn Db.Pkg.pkg_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS packages (pkg_name TEXT NOT NULL, root_hash TEXT NOT NULL, namespace TEXT NOT NULL, version TEXT NOT NULL DEFAULT '0.1.0', needs_csv TEXT NOT NULL DEFAULT '', ffi_libs TEXT NOT NULL DEFAULT '', PRIMARY KEY (pkg_name, root_hash))", "", "", "")
 }
 
-fn Db.Pkg.bag_has_install_script(+bag: String) -> Bool {
-    bag.contains("\nPOSTINSTALL:") || bag.contains("\nPREINSTALL:") || bag.contains("\nINSTALL_SCRIPT:") || bag.starts_with("POSTINSTALL:") || bag.starts_with("PREINSTALL:") || bag.starts_with("INSTALL_SCRIPT:")
+fn Db.Pkg.pkg_extract_ffi_csv(+src: String) -> String {
+    Db.Pkg.pkg_extract_ffi_loop(32, src, 0, StrBuf::new())
 }
 
-fn Db.Pkg.native_spec_field(+spec: String, +key: String) -> String {
-    let +parts = spec.split("|");
-    Db.Pkg.native_spec_field_loop(parts.len().wrap_add(1), parts, 0, f"${key}=")
-}
-
-fn Db.Pkg.native_spec_field_loop(rem: U64, +parts: Array<String>, idx: U64, +pfx: String) -> String {
-    if rem == 0 || idx >= parts.len() {
-        ""
+fn Db.Pkg.pkg_extract_ffi_loop(rem: U64, +src: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos >= src.len() {
+        acc.finish()
     } else {
-        let +p = parts.get_str(idx).trim();
-        if p.starts_with(pfx) {
-            p.slice(pfx.len(), p.len()).trim()
+        let +p = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "@ffi(\"", pos);
+        if p >= src.len() {
+            acc.finish()
         } else {
-            Db.Pkg.native_spec_field_loop(rem.sat_sub(1), parts, idx.wrap_add(1), pfx)
+            let +s = p.wrap_add(6);
+            let +e = Core.Str.find_sub_loop(src.len().sat_sub(s).wrap_add(1), src, "\"", s);
+            let +lib = src.slice(s, e);
+            let a1 = if lib == "" { acc } else if acc.finish() == "" { StrBuf::new().push(lib) } else { acc.push(",").push(lib) };
+            Db.Pkg.pkg_extract_ffi_loop(rem.sat_sub(1), src, e.wrap_add(1), a1)
         }
     }
 }
 
-fn Db.Pkg.native_spec_soname(+spec: String) -> String {
-    let +parts = spec.split("|");
-    if parts.len() == 0 { "" } else { parts.get_str(0).trim() }
+fn Db.Pkg.pkg_extract_needs_csv(+src: String) -> String {
+    let +caps = Array::new().push("Fs").push("Http").push("HttpClient").push("Process").push("Archive").push("Sqlite").push("Pg").push("DbPool").push("Clock").push("Env").push("Crypto").push("Tasks").push("Async").push("Ops").push("Queue").push("Io").push("Diverge");
+    Db.Pkg.pkg_scan_caps_loop(caps.len().wrap_add(1), src, caps, 0, StrBuf::new())
 }
 
-fn Db.Pkg.native_lib_install_hint(+spec: String) -> String needs { Process } {
-    let +so = Db.Pkg.native_spec_soname(spec);
-    let +apt_pkg = Db.Pkg.native_spec_field(spec, "apt");
-    let +brew_pkg = Db.Pkg.native_spec_field(spec, "brew");
-    let +pac_pkg = Db.Pkg.native_spec_field(spec, "pacman");
-    let +has_apt = Core.Proc.run_out("sh", "-c", "command -v apt-get >/dev/null 2>&1", "", "", "").starts_with("0\n");
-    let +has_brew = Core.Proc.run_out("sh", "-c", "command -v brew >/dev/null 2>&1", "", "", "").starts_with("0\n");
-    let +has_pac = Core.Proc.run_out("sh", "-c", "command -v pacman >/dev/null 2>&1", "", "", "").starts_with("0\n");
-    let +cmd = if has_apt && apt_pkg != "" {
-        f"sudo apt install ${apt_pkg}"
-    } else if has_brew && brew_pkg != "" {
-        f"brew install ${brew_pkg}"
-    } else if has_pac && pac_pkg != "" {
-        f"sudo pacman -S ${pac_pkg}"
-    } else if apt_pkg != "" {
-        f"sudo apt install ${apt_pkg}"
-    } else if brew_pkg != "" {
-        f"brew install ${brew_pkg}"
-    } else if pac_pkg != "" {
-        f"sudo pacman -S ${pac_pkg}"
+fn Db.Pkg.pkg_scan_caps_loop(rem: U64, +src: String, +caps: Array<String>, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= caps.len() {
+        acc.finish()
     } else {
-        f"install system library '${so}'"
-    };
-    f"missing native ${so} -> install via: ${cmd}"
-}
-
-fn Db.Pkg.native_libs_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS native_libs (soname TEXT PRIMARY KEY, resolved_path TEXT NOT NULL, lib_hash TEXT NOT NULL, pkg_name TEXT NOT NULL DEFAULT '')", "", "", "")
-}
-
-fn Db.Pkg.native_libs_check_loop(rem: U64, +specs: Array<String>, idx: U64) -> String needs { Process } {
-    if rem == 0 || idx >= specs.len() {
-        ""
-    } else {
-        let +sp = specs.get_str(idx).trim();
-        let +so = Db.Pkg.native_spec_soname(sp);
-        if so == "" {
-            Db.Pkg.native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
-        } else {
-            let +rp = Core.Text.resolve_native_lib_path(so);
-            if rp == "" {
-                Db.Pkg.native_lib_install_hint(sp)
-            } else {
-                Db.Pkg.native_libs_check_loop(rem.sat_sub(1), specs, idx.wrap_add(1))
-            }
-        }
+        let +c = caps.get_str(idx);
+        let +hit = src.contains(f"needs { ${c}") || src.contains(f", ${c}") || src.contains(f"${c}.");
+        let a1 = if hit { if acc.finish() == "" { StrBuf::new().push(c) } else { acc.push(",").push(c) } } else { acc };
+        Db.Pkg.pkg_scan_caps_loop(rem.sat_sub(1), src, caps, idx.wrap_add(1), a1)
     }
 }
 
-fn Db.Pkg.native_libs_record_loop(rem: U64, +db: String, +pkg_name: String, +specs: Array<String>, idx: U64) -> U64 needs { Process, Sqlite } {
-    if rem == 0 || idx >= specs.len() {
-        0
+fn Db.Pkg.semver_bump(+ver: String, +kind: String) -> String {
+    let +ps = ver.split(".");
+    let +maj = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
+    let +min = if ps.len() >= 2 { Core.Str.str_to_u64(ps.get_str(1)) } else { 1 };
+    let +pat = if ps.len() >= 3 { Core.Str.str_to_u64(ps.get_str(2)) } else { 0 };
+    if kind == "major" {
+        f"${maj.wrap_add(1).to_str()}.0.0"
+    } else if kind == "minor" {
+        f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
     } else {
-        let +sp = specs.get_str(idx).trim();
-        let +so = Db.Pkg.native_spec_soname(sp);
-        if so == "" {
-            Db.Pkg.native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
-        } else {
-            let +rp = Core.Text.resolve_native_lib_path(so);
-            let +h = if rp != "" {
-                let +sh = Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"sha256sum '${rp}' 2>/dev/null | cut -d' ' -f1", "", "", ""));
-                if sh != "" { sh.slice(0, 16) } else { Core.Hash.content_hash(rp).slice(0, 16) }
-            } else {
-                "missing"
-            };
-            let _i = Core.Sql.exec(db, "INSERT OR REPLACE INTO native_libs(soname, resolved_path, lib_hash, pkg_name) VALUES (?1, ?2, ?3, '')", so, rp, h);
-            let _u = Core.Sql.exec(db, "UPDATE native_libs SET pkg_name = ?1 WHERE soname = ?2", pkg_name, so, "");
-            Db.Pkg.native_libs_record_loop(rem.sat_sub(1), db, pkg_name, specs, idx.wrap_add(1))
-        }
+        f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
     }
-}
-
-fn Db.Pkg.db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
-    let _nt = Db.Pkg.native_libs_ensure_table(db);
-    let +rows = Core.Sql.exec(db, "SELECT soname || ' | ' || resolved_path || ' | ' || lib_hash || ' | ' || pkg_name FROM native_libs ORDER BY soname", "", "", "");
-    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-    let _p1 = if rows != "" && rows != "OK" && rows.starts_with("ERROR") == false { Io.println(rows) } else { Io.println("native_libs: none") };
-    let _p2 = Io.println(f"host_fp: ${hfp.slice(0, 12)}");
-    0
 }
 
 fn Db.Pkg.semver_bump_auto(+ver: String, +kind: String) -> String {
@@ -423,51 +504,6 @@ fn Db.Pkg.semver_bump_auto(+ver: String, +kind: String) -> String {
         f"${maj.to_str()}.${min.wrap_add(1).to_str()}.0"
     } else {
         f"${maj.to_str()}.${min.to_str()}.${pat.wrap_add(1).to_str()}"
-    }
-}
-
-fn Db.Pkg.semver_is_valid(+ver: String) -> Bool {
-    let +ps = ver.split(".");
-    if ps.len() != 3 {
-        false
-    } else {
-        let +a = ps.get_str(0);
-        let +b = ps.get_str(1);
-        let +c = ps.get_str(2);
-        a.len() > 0 && b.len() > 0 && c.len() > 0 && Core.Str.str_to_u64(a).to_str() == a && Core.Str.str_to_u64(b).to_str() == b && Core.Str.str_to_u64(c).to_str() == c
-    }
-}
-
-fn Db.Pkg.db_version_get(+db: String) -> String needs { Sqlite } {
-    Db.Pkg.db_version_derive(db)
-}
-
-fn Db.Pkg.db_version_set(+db: String, +ver: String) -> U64 needs { Fs, Sqlite, Io } {
-    if Db.Pkg.semver_is_valid(ver) == false {
-        let _e = Io.println(f"error: InvalidSemver (${ver}) | hint: expected M.x.y such as 1.0.0");
-        1
-    } else {
-        let _w = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", ver, "", "");
-        let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-set', ?1)", ver, "", "");
-        let +vp = Core.Util.resolve_rel_to_db(db, "VERSION");
-        let _wf = Core.Fs.write_ok(vp, ver.concat("\n"));
-        let _p = Io.println(f"version: ${ver}");
-        0
-    }
-}
-
-fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) -> String needs { Fs, Sqlite, Io } {
-    let +cur = Db.Pkg.db_version_get(db);
-    if old_src == new_src {
-        cur
-    } else {
-        let +kind = Db.Version.classify_boundary_semver(old_src, new_src);
-        let +next = Db.Pkg.semver_bump_auto(cur, kind);
-        let _w = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", next, "", "");
-        let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'version-bump', ?1)", f"${cur}->${next} (${kind})", "", "");
-        let _wf = Core.Fs.write_ok(Core.Util.resolve_rel_to_db(db, "VERSION"), next.concat("\n"));
-        let _p = Io.println(f"version: ${cur} -> ${next} (${kind})");
-        next
     }
 }
 
@@ -508,51 +544,15 @@ fn Db.Pkg.semver_fold_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Strin
     }
 }
 
-fn Db.Pkg.db_version_derive(+db: String) -> String needs { Sqlite } {
-    let +raw = Core.Sql.exec(db, "SELECT action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        let +m = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'version'", "", "", "");
-        if m == "" || m == "OK" || m.starts_with("ERROR") { "0.1.0" } else { m }
+fn Db.Pkg.semver_is_valid(+ver: String) -> Bool {
+    let +ps = ver.split(".");
+    if ps.len() != 3 {
+        false
     } else {
-        let +rows = raw.split("\n");
-        Db.Pkg.semver_fold_loop(rows.len().wrap_add(1), rows, 0, "0.1.0")
-    }
-}
-
-fn Db.Pkg.db_version_log_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: String, out: StrBuf) -> String {
-    if rem == 0 || idx >= rows.len() {
-        out.finish()
-    } else {
-        let +row = rows.get_str(idx).trim();
-        let +ps = row.split("|");
-        if ps.len() >= 3 {
-            let +id = ps.get_str(0);
-            let +act = ps.get_str(1);
-            let +det = ps.get_str(2);
-            let +next = if act == "version-set" && Db.Pkg.semver_is_valid(det) {
-                det
-            } else if act == "version-bump" {
-                Db.Pkg.semver_bump_auto(acc, Db.Pkg.semver_extract_kind(det))
-            } else {
-                acc
-            };
-            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next, out.push(f"#${id} ${act} ${det} => ${next}\n"))
-        } else {
-            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), acc, out)
-        }
-    }
-}
-
-fn Db.Pkg.db_version_log(+db: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Core.Sql.exec(db, "SELECT id || '|' || action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        let _p = Io.println(f"0.1.0 (initial; no version events yet)");
-        0
-    } else {
-        let +rows = raw.split("\n");
-        let +txt = Db.Pkg.db_version_log_loop(rows.len().wrap_add(1), rows, 0, "0.1.0", StrBuf::new());
-        let _p = Io.println(txt.trim());
-        0
+        let +a = ps.get_str(0);
+        let +b = ps.get_str(1);
+        let +c = ps.get_str(2);
+        a.len() > 0 && b.len() > 0 && c.len() > 0 && Core.Str.str_to_u64(a).to_str() == a && Core.Str.str_to_u64(b).to_str() == b && Core.Str.str_to_u64(c).to_str() == c
     }
 }
 

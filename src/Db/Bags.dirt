@@ -1,14 +1,24 @@
+fn Db.Bags.add_deps_loop(rem: U64, +db: String, +branch: String, +deps: Array<String>, idx: U64) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
+    if rem == 0 || idx >= deps.len() {
+        0
+    } else {
+        let +dep = deps.get_str(idx).trim();
+        let +rc = if dep == "" {
+            0
+        } else {
+            let +dp = Db.Bags.resolve_spec(dep);
+            Db.Bags.import_resolved(db, branch, dep, dp, "")
+        };
+        if rc != 0 { rc } else { Db.Bags.add_deps_loop(rem.sat_sub(1), db, branch, deps, idx.wrap_add(1)) }
+    }
+}
+
 fn Db.Bags.cache_dir() -> String needs { Fs, Process } {
     let +hr = Core.Proc.run_out("sh", "-c", "printf '%s' \"${HOME:-}\"", "", "", "");
     let +home = if hr.starts_with("0\n") { Core.Text.first_out_line(hr).trim() } else { "" };
     let +dir = if home != "" { f"${home}/.cache/dirt/bags" } else { "/tmp/dirt_bag_cache" };
     let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
     dir
-}
-
-fn Db.Bags.slug_of(+spec: String) -> String {
-    let +raw = if spec.starts_with("@dirt/") { spec.slice(6, spec.len()) } else { spec };
-    raw.replace("-", "_")
 }
 
 fn Db.Bags.default_ns(+spec: String) -> String {
@@ -23,8 +33,23 @@ fn Db.Bags.default_ns(+spec: String) -> String {
     }
 }
 
-fn Db.Bags.resolve_spec(+spec: String) -> String needs { Fs, Process, Http } {
-    Db.Bags.resolve_spec_mode(spec, false)
+fn Db.Bags.fetch_url_mode(+url: String, +cache_path: String, refresh: Bool) -> String needs { Fs, Process, Http } {
+    if refresh == false && Fs.exists(cache_path) {
+        cache_path
+    } else {
+        let +tmp = f"${cache_path}.tmp";
+        let +st = match Http.request_stream("GET", url, "", "", tmp) {
+            Result::Ok(code) => code,
+            Result::Err(_e) => 0,
+        };
+        if st >= 200 && st < 300 {
+            let _mv = Core.Proc.run_out("mv", "-f", tmp, cache_path, "", "");
+            cache_path
+        } else {
+            let _rm = Core.Fs.rm_quiet(tmp);
+            if Fs.exists(cache_path) { cache_path } else { "" }
+        }
+    }
 }
 
 fn Db.Bags.import_resolved(+db: String, +branch: String, +spec: String, +bag_path: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -46,18 +71,18 @@ fn Db.Bags.import_resolved(+db: String, +branch: String, +spec: String, +bag_pat
     }
 }
 
-fn Db.Bags.add_deps_loop(rem: U64, +db: String, +branch: String, +deps: Array<String>, idx: U64) -> U64 needs { Fs, Process, Sqlite, Http, Io } {
-    if rem == 0 || idx >= deps.len() {
+fn Db.Bags.list_installed(+db: String) -> U64 needs { Sqlite, Io } {
+    let _t = Db.Pkg.pkg_ensure_table(db);
+    let +rows = Core.Sql.exec(db, "SELECT pkg_name || '  v' || version || '  ns=' || namespace || '  root=' || substr(root_hash, 1, 12) || '  needs=[' || needs_csv || ']' FROM packages ORDER BY pkg_name, rowid DESC", "", "", "");
+    if rows == "" || rows == "OK" {
+        let _p = Io.println("(no bags installed)");
         0
+    } else if rows.starts_with("ERROR") {
+        let _e = Io.println(rows);
+        3
     } else {
-        let +dep = deps.get_str(idx).trim();
-        let +rc = if dep == "" {
-            0
-        } else {
-            let +dp = Db.Bags.resolve_spec(dep);
-            Db.Bags.import_resolved(db, branch, dep, dp, "")
-        };
-        if rc != 0 { rc } else { Db.Bags.add_deps_loop(rem.sat_sub(1), db, branch, deps, idx.wrap_add(1)) }
+        let _p = Io.println(rows);
+        0
     }
 }
 
@@ -89,25 +114,6 @@ fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +n
     }
 }
 
-fn Db.Bags.fetch_url_mode(+url: String, +cache_path: String, refresh: Bool) -> String needs { Fs, Process, Http } {
-    if refresh == false && Fs.exists(cache_path) {
-        cache_path
-    } else {
-        let +tmp = f"${cache_path}.tmp";
-        let +st = match Http.request_stream("GET", url, "", "", tmp) {
-            Result::Ok(code) => code,
-            Result::Err(_e) => 0,
-        };
-        if st >= 200 && st < 300 {
-            let _mv = Core.Proc.run_out("mv", "-f", tmp, cache_path, "", "");
-            cache_path
-        } else {
-            let _rm = Core.Fs.rm_quiet(tmp);
-            if Fs.exists(cache_path) { cache_path } else { "" }
-        }
-    }
-}
-
 fn Db.Bags.resolve_dirt_bag_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
     let +slug = Db.Bags.slug_of(spec);
     let +fname = f"dirt_${slug}.bag";
@@ -125,6 +131,10 @@ fn Db.Bags.resolve_dirt_bag_mode(+spec: String, refresh: Bool) -> String needs {
         let +url = f"https://raw.githubusercontent.com/simonvanlaak/dirt/main/bags/${slug}/${fname}";
         Db.Bags.fetch_url_mode(url, cpath, refresh)
     }
+}
+
+fn Db.Bags.resolve_spec(+spec: String) -> String needs { Fs, Process, Http } {
+    Db.Bags.resolve_spec_mode(spec, false)
 }
 
 fn Db.Bags.resolve_spec_mode(+spec: String, refresh: Bool) -> String needs { Fs, Process, Http } {
@@ -149,19 +159,9 @@ fn Db.Bags.resolve_spec_mode(+spec: String, refresh: Bool) -> String needs { Fs,
     }
 }
 
-fn Db.Bags.list_installed(+db: String) -> U64 needs { Sqlite, Io } {
-    let _t = Db.Pkg.pkg_ensure_table(db);
-    let +rows = Core.Sql.exec(db, "SELECT pkg_name || '  v' || version || '  ns=' || namespace || '  root=' || substr(root_hash, 1, 12) || '  needs=[' || needs_csv || ']' FROM packages ORDER BY pkg_name, rowid DESC", "", "", "");
-    if rows == "" || rows == "OK" {
-        let _p = Io.println("(no bags installed)");
-        0
-    } else if rows.starts_with("ERROR") {
-        let _e = Io.println(rows);
-        3
-    } else {
-        let _p = Io.println(rows);
-        0
-    }
+fn Db.Bags.slug_of(+spec: String) -> String {
+    let +raw = if spec.starts_with("@dirt/") { spec.slice(6, spec.len()) } else { spec };
+    raw.replace("-", "_")
 }
 
 fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_caps: Bool, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Http, Io } {

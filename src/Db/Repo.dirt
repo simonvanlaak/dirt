@@ -1,355 +1,3 @@
-fn Db.Repo.repo_root_of(+db: String) -> String {
-    let +d0 = Core.Str.path_dir(db);
-    let +d = if d0 == "" { "./" } else { d0 };
-    if d.len() > 5 && d.slice(d.len().sat_sub(5), d.len()) == ".git/" {
-        d.slice(0, d.len().sat_sub(5))
-    } else {
-        d
-    }
-}
-
-fn Db.Repo.git_head_sha(+repo_root: String) -> String needs { Process } {
-    let +out = Core.Proc.run_out("git", "-C", repo_root, "rev-parse", "HEAD", "");
-    if out.starts_with("0\n") { Core.Text.first_out_line(out).trim() } else { "" }
-}
-
-fn Db.Repo.git_default_branch(+repo_root: String) -> String needs { Process } {
-    let +out = Core.Proc.run_out("git", "-C", repo_root, "symbolic-ref", "--short", "HEAD");
-    if out.starts_with("0\n") {
-        let +b = Core.Text.first_out_line(out).trim();
-        if b != "" { b } else { "main" }
-    } else {
-        "main"
-    }
-}
-
-fn Db.Repo.toml_get_loop(rem: U64, +lines: Array<String>, idx: U64, +pfx: String) -> String {
-    if rem == 0 || idx >= lines.len() {
-        ""
-    } else {
-        let +ln = lines.get_str(idx).trim();
-        if ln.starts_with(pfx) {
-            let +rest = ln.slice(pfx.len(), ln.len()).trim();
-            if rest.starts_with("=") {
-                let +v = rest.slice(1, rest.len()).trim();
-                if v.len() >= 2 && v.byte_at(0) == 34 && v.byte_at(v.len().sat_sub(1)) == 34 {
-                    Core.Fmt.dirt_unescape(v.slice(1, v.len().sat_sub(1)))
-                } else {
-                    v
-                }
-            } else {
-                Db.Repo.toml_get_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pfx)
-            }
-        } else {
-            Db.Repo.toml_get_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pfx)
-        }
-    }
-}
-
-fn Db.Repo.toml_get(+content: String, +key: String) -> String {
-    if content == "" || key == "" {
-        ""
-    } else {
-        let +ls = content.split("\n");
-        Db.Repo.toml_get_loop(ls.len().wrap_add(1), ls, 0, key)
-    }
-}
-
-fn Db.Repo.meta_or(+db: String, +key: String, +fallback: String) -> String needs { Sqlite } {
-    let +v = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = ?1", key, "", "");
-    if v == "" || v == "OK" || v.starts_with("ERROR") { fallback } else { v }
-}
-
-fn Db.Repo.dirt_toml_text(+db: String) -> String needs { Sqlite } {
-    let +sh = Db.Repo.meta_or(db, "self_hosting", "off");
-    let +cg = Db.Repo.meta_or(db, "contract_gate", "off");
-    let +cp = Db.Repo.meta_or(db, "coverage_policy", "on");
-    let +mp = Db.Repo.meta_or(db, "mutate_policy", "on");
-    let +exp0 = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
-    let +grem0 = Core.Sql.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
-    let +gbr0 = Core.Sql.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
-    let +src_dir = if exp0 != "" && exp0 != "OK" && exp0.starts_with("ERROR") == false { exp0 } else { "src/" };
-    let +grem = if grem0 != "" && grem0 != "OK" && grem0.starts_with("ERROR") == false { grem0 } else { "origin" };
-    let +gbr = if gbr0 != "" && gbr0 != "OK" && gbr0.starts_with("ERROR") == false { gbr0 } else { "main" };
-    f"[dirt]\nversion = \"1\"\nsrc = \"${src_dir}\"\n\n[policy]\nself_hosting = \"${sh}\"\ncontract_gate = \"${cg}\"\ncoverage_policy = \"${cp}\"\nmutate_policy = \"${mp}\"\n\n[remote]\ngit_remote = \"${grem}\"\ngit_branch = \"${gbr}\"\n"
-}
-
-fn Db.Repo.write_dirt_toml(+db: String, +repo_root: String) -> U64 needs { Fs, Sqlite } {
-    let +path = f"${repo_root}dirt.toml";
-    if Core.Fs.write_ok(path, Db.Repo.dirt_toml_text(db)) { 0 } else { 3 }
-}
-
-fn Db.Repo.load_dirt_toml(+db: String, +repo_root: String) -> U64 needs { Fs, Process, Sqlite } {
-    let +raw = Core.Fs.read_or(f"${repo_root}dirt.toml", "");
-    let +src_dir = if raw != "" && Db.Repo.toml_get(raw, "src") != "" { Db.Repo.toml_get(raw, "src") } else { "src/" };
-    let +grem = if raw != "" && Db.Repo.toml_get(raw, "git_remote") != "" { Db.Repo.toml_get(raw, "git_remote") } else { "origin" };
-    let +gbr = if raw != "" && Db.Repo.toml_get(raw, "git_branch") != "" { Db.Repo.toml_get(raw, "git_branch") } else { Db.Repo.git_default_branch(repo_root) };
-    let _c1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
-    let _c2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let _r0 = Core.Sql.exec(db, "INSERT OR IGNORE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, ?2, ?3)", src_dir, grem, gbr);
-    let +ver_raw = Core.Fs.read_or(f"${repo_root}VERSION", "").trim();
-    let _mv = if ver_raw != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", ver_raw, "", "") } else { "OK" };
-    if raw == "" {
-        0
-    } else {
-        let +sh = Db.Repo.toml_get(raw, "self_hosting");
-        let +cg = Db.Repo.toml_get(raw, "contract_gate");
-        let +cp = Db.Repo.toml_get(raw, "coverage_policy");
-        let +mp = Db.Repo.toml_get(raw, "mutate_policy");
-        let _m1 = if sh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('self_hosting', ?1)", sh, "", "") } else { "OK" };
-        let _m2 = if cg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('contract_gate', ?1)", cg, "", "") } else { "OK" };
-        let _m3 = if cp != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', ?1)", cp, "", "") } else { "OK" };
-        let _m4 = if mp != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mutate_policy', ?1)", mp, "", "") } else { "OK" };
-        0
-    }
-}
-
-fn Db.Repo.has_repo_src(+repo_root: String) -> Bool needs { Process } {
-    if Core.Proc.run_out("test", "-f", f"${repo_root}src/_manifest.txt", "", "", "").starts_with("0\n") {
-        true
-    } else {
-        Core.Proc.run_out("git", "-C", repo_root, "cat-file", "-e", "HEAD:src/_manifest.txt").starts_with("0\n")
-    }
-}
-
-fn Db.Repo.read_repo_src(+repo_root: String) -> String needs { Fs, Process } {
-    let +disk = Db.Mirror.read_dirt_dir(f"${repo_root}src/");
-    if disk != "" {
-        disk
-    } else {
-        let +gh = Db.Repo.git_head_sha(repo_root);
-        if gh == "" {
-            ""
-        } else {
-            let +hk = f"${repo_root}|${gh}";
-            let +tmp = f"/tmp/dirt_hydrate_${Core.Hash.content_hash(hk)}";
-            let +ex = Core.Proc.run_out("sh", "-c", f"rm -rf '${tmp}' && mkdir -p '${tmp}' && git -C '${repo_root}' archive HEAD src | tar -xf - -C '${tmp}'", "", "", "");
-            let +res = if ex.starts_with("0\n") { Db.Mirror.read_dirt_dir(f"${tmp}/src/") } else { "" };
-            let _cl = Core.Proc.run_out("rm", "-rf", tmp, "", "", "");
-            res
-        }
-    }
-}
-
-fn Db.Repo.hydrate_load_hashes_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || idx >= rows.len() {
-        acc
-    } else {
-        let +ps = rows.get_str(idx).split("\t");
-        let +next = if ps.len() >= 2 { acc.insert(ps.get_str(0), ps.get_str(1)) } else { acc };
-        Db.Repo.hydrate_load_hashes_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
-    }
-}
-
-@why("Avoid O(N^2) canon_decl_norm on >64KB declarations")
-fn Db.Repo.fast_decl_hash(+dsrc: String) -> String {
-    if dsrc.len() > 65536 {
-        Core.Hash.content_hash(dsrc)
-    } else {
-        Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc))
-    }
-}
-
-fn Db.Repo.hydrate_apply_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +ts: TokStream,
-    +sr: SplitRes,
-    +old_hashes: Map<String, String>,
-    updated: U64,
-) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= sr.names.len() {
-        updated
-    } else {
-        let +dname = sr.names.get_str(idx);
-        let +dkind = sr.kinds.get_str(idx);
-        let +dsrc = sr.srcs.get_str(idx);
-        let +dh = Db.Repo.fast_decl_hash(dsrc);
-        let +same = old_hashes.contains(dname) && old_hashes.get_str(dname) == dh;
-        if same {
-            Db.Repo.hydrate_apply_loop(rem.sat_sub(1), idx.wrap_add(1), db, ts, sr, old_hashes, updated)
-        } else {
-            let +ord_s = idx.wrap_add(1).to_str();
-            let +ih = if dkind == "fn" || dkind == "extern" {
-                Db.Store.iface_hash_of(dsrc)
-            } else {
-                Core.Hash.content_hash("iface-v1\n".concat(dh))
-            };
-            let +tx = f"TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', ?1, '${dkind}', '${dh}', ${ord_s}, ?2); INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('main', ?1, '${ih}', '${dh}'); DELETE FROM def_deps WHERE branch = 'main' AND def_name = ?1;";
-            let _w = Core.Sql.exec(db, tx, dname, dsrc, "");
-            let _ia = Db.Store.index_def_attrs(db, "main", dname, dsrc);
-            let +t0 = sr.tstarts.get_u64(idx);
-            let +t1 = sr.tends.get_u64(idx);
-            let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, "main", dname, ts, t0, t1, sr.name_set, Core.Util.empty_u64_map());
-            Db.Repo.hydrate_apply_loop(rem.sat_sub(1), idx.wrap_add(1), db, ts, sr, old_hashes, updated.wrap_add(1))
-        }
-    }
-}
-
-fn Db.Repo.hydrate_prune_loop(rem: U64, +db: String, +old_rows: Array<String>, idx: U64, +new_set: Map<String, U64>, removed: U64) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= old_rows.len() {
-        removed
-    } else {
-        let +ps = old_rows.get_str(idx).split("\t");
-        let +nm = if ps.len() >= 1 { ps.get_str(0) } else { "" };
-        if nm != "" && new_set.contains(nm) == false {
-            let _d = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = 'main' AND name = ?1; DELETE FROM def_deps WHERE branch = 'main' AND (def_name = ?1 OR dep_name = ?1); DELETE FROM def_attrs WHERE branch = 'main' AND def_name = ?1; DELETE FROM def_iface WHERE branch = 'main' AND name = ?1;", nm, "", "");
-            Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed.wrap_add(1))
-        } else {
-            Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed)
-        }
-    }
-}
-
-fn Db.Repo.db_init_quiet(+db: String) -> U64 needs { Sqlite } {
-    let _wal = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
-    let _syn = Core.Sql.exec(db, "PRAGMA synchronous=NORMAL", "", "", "");
-    let _r1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _r1b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", "");
-    let _r1a = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
-    let _r1c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _r1d = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _r2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
-    let _r3 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
-    let _r4 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
-    let _r4b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
-    let _r4c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-    let _r4d = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-    let _r4e = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let _r5 = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    let _v0 = Core.Sql.exec(db, "INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0.1.0')", "", "", "");
-    0
-}
-
-fn Db.Repo.hydrate_main_core(+db: String, +repo_root: String) -> (U64, String) needs { Fs, Process, Sqlite } {
-    let +combined = Db.Repo.read_repo_src(repo_root);
-    if combined == "" {
-        (1, f"error: SrcManifestMissing (${repo_root}src/_manifest.txt)")
-    } else {
-        let _in = Db.Repo.db_init_quiet(db);
-        let +ts = Lex.lex_source(combined);
-        if ts.err != "" {
-            (5, "error: ".concat(ts.err))
-        } else {
-            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), combined, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-            if sr.err != "" {
-                (5, "error: ".concat(sr.err))
-            } else {
-                let +old_raw = Core.Sql.exec(db, "SELECT name || '\t' || hash FROM defs WHERE branch = 'main'", "", "", "");
-                let +old_rows = if old_raw == "" || old_raw == "OK" || old_raw.starts_with("ERROR") { Array::new() } else { old_raw.split("\n") };
-                let +old_hashes = Db.Repo.hydrate_load_hashes_loop(old_rows.len().wrap_add(1), old_rows, 0, Map::new());
-                let +upd = Db.Repo.hydrate_apply_loop(sr.names.len().wrap_add(1), 0, db, ts, sr, old_hashes, 0);
-                let +rem_n = Db.Repo.hydrate_prune_loop(old_rows.len().wrap_add(1), db, old_rows, 0, sr.name_set, 0);
-                let _tl = Db.Repo.load_dirt_toml(db, repo_root);
-                let +sh = Core.Hash.content_hash(combined);
-                let +gh = Db.Repo.git_head_sha(repo_root);
-                let _m1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('src_hash', ?1)", sh, "", "");
-                let _m2 = if gh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', ?1)", gh, "", "") } else { "OK" };
-                let _m3 = if Db.Repo.meta_or(db, "self_hosting", "off") == "on" {
-                    Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main")), "", "")
-                } else {
-                    "OK"
-                };
-                (0, f"hydrated: ${db} from ${repo_root}src/ (defs=${sr.names.len().to_str()}, updated=${upd.to_str()}, removed=${rem_n.to_str()})")
-            }
-        }
-    }
-}
-
-fn Db.Repo.hydrate_main_from_src(+db: String, +repo_root: String, quiet: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let (rc, msg) = Db.Repo.hydrate_main_core(db, repo_root);
-    let _p = if quiet == false && msg != "" { Io.println(msg) } else { true };
-    rc
-}
-
-fn Db.Repo.ensure_repo_db_synced(+db: String) -> U64 needs { Fs, Process, Sqlite } {
-    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") {
-        0
-    } else {
-        let +root = Db.Repo.repo_root_of(db);
-        if Db.Repo.has_repo_src(root) == false {
-            0
-        } else {
-            let +has_db = Core.Proc.run_out("test", "-s", db, "", "", "").starts_with("0\n");
-            if has_db == false {
-                let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
-                rc
-            } else {
-                let +saved_head = Db.Repo.meta_or(db, "git_head", "");
-                let +cur_head = Db.Repo.git_head_sha(root);
-                if saved_head != "" && cur_head != "" && saved_head != cur_head {
-                    let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
-                    rc
-                } else {
-                    0
-                }
-            }
-        }
-    }
-}
-
-fn Db.Repo.semantic_count_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64, cutoffs: U64, shifts: U64) -> (U64, U64) needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        (cutoffs, shifts)
-    } else {
-        let +nm = names.get_str(idx);
-        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
-        let +s2r = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
-        let +ih1 = Db.Store.iface_hash_of(s1);
-        let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { Db.Store.iface_hash_of(s2r) };
-        if ih1 == ih2 {
-            Db.Repo.semantic_count_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
-        } else {
-            Db.Repo.semantic_count_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
-        }
-    }
-}
-
-fn Db.Repo.semantic_commit_msg(+db: String, +src_br: String, +tgt_br: String) -> String needs { Sqlite } {
-    let +raw = Core.Sql.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", src_br, tgt_br, "");
-    let +res = if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        (0, 0)
-    } else {
-        let +ns = raw.split("\n");
-        Db.Repo.semantic_count_loop(ns.len().wrap_add(1), db, src_br, tgt_br, ns, 0, 0, 0)
-    };
-    let (cutoffs, shifts) = res;
-    let +total = cutoffs.wrap_add(shifts);
-    let +actor = Db.Repo.meta_or(db, "actor", "");
-    let +model = Db.Repo.meta_or(db, "model", "");
-    let +t1 = f"Dirt-Branch: ${src_br}\nDirt-Defs-Changed: ${total.to_str()}\nDirt-Early-Cutoff: ${cutoffs.to_str()}\nDirt-Contract-Shifted: ${shifts.to_str()}";
-    let +t2 = if actor != "" { f"${t1}\nDirt-Actor: ${actor}" } else { t1 };
-    let +t3 = if model != "" { f"${t2}\nDirt-Model: ${model}" } else { t2 };
-    f"dirt: merge ${src_br} -> ${tgt_br} (defs=${total.to_str()}, early_cutoff=${cutoffs.to_str()}, contract_shifted=${shifts.to_str()})\n\n${t3}"
-}
-
-fn Db.Repo.normalize_clone_url(+spec: String) -> String {
-    if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("git@") || spec.starts_with("ssh://") || spec.starts_with("/") || spec.starts_with("./") || spec.starts_with("../") {
-        spec
-    } else if spec.starts_with("github.com/") {
-        if spec.contains(".git") { f"https://${spec}" } else { f"https://${spec}.git" }
-    } else {
-        let +ps = spec.split("/");
-        if ps.len() == 2 && ps.get_str(0) != "" && ps.get_str(1) != "" {
-            f"https://github.com/${spec}.git"
-        } else {
-            spec
-        }
-    }
-}
-
-fn Db.Repo.clone_dir_from_url(+spec: String) -> String {
-    let +trimmed = if spec.len() > 0 && spec.slice(spec.len().sat_sub(1), spec.len()) == "/" { spec.slice(0, spec.len().sat_sub(1)) } else { spec };
-    let +ps = trimmed.split("/");
-    let +last = if ps.len() > 0 { ps.get_str(ps.len().sat_sub(1)) } else { "repo" };
-    if last.len() > 4 && last.slice(last.len().sat_sub(4), last.len()) == ".git" {
-        last.slice(0, last.len().sat_sub(4))
-    } else {
-        last
-    }
-}
-
 fn Db.Repo.cache_export_file(+db: String, +out_gz: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _tc = Db.Ops.cache_ensure_table(db);
     let +vrows = Core.Sql.exec(db, "SELECT 'V' || char(9) || branch || char(9) || law_name || char(9) || hash || char(9) || status FROM verdicts WHERE status = 'pass' ORDER BY branch, law_name", "", "", "");
@@ -374,24 +22,6 @@ fn Db.Repo.cache_export_file(+db: String, +out_gz: String) -> U64 needs { Fs, Pr
     }
 }
 
-fn Db.Repo.cache_import_loop(rem: U64, +db: String, +lines: Array<String>, idx: U64, loaded: U64) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= lines.len() {
-        loaded
-    } else {
-        let +ln = lines.get_str(idx);
-        let +ps = ln.split("\t");
-        if ps.len() >= 5 && ps.get_str(0) == "V" && ps.get_str(4) == "pass" {
-            let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", ps.get_str(1), ps.get_str(2), ps.get_str(3));
-            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded.wrap_add(1))
-        } else if ps.len() >= 6 && ps.get_str(0) == "A" {
-            let _p = Db.Ops.db_cache_put(db, ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4), ps.get_str(5));
-            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded.wrap_add(1))
-        } else {
-            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded)
-        }
-    }
-}
-
 fn Db.Repo.cache_import_file(+db: String, +in_gz: String, quiet: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _in = Db.Repo.db_init_quiet(db);
     let _tc = Db.Ops.cache_ensure_table(db);
@@ -410,6 +40,24 @@ fn Db.Repo.cache_import_file(+db: String, +in_gz: String, quiet: Bool) -> U64 ne
             let +n = Db.Repo.cache_import_loop(ls.len().wrap_add(1), db, ls, 1, 0);
             let _p = if quiet == false { Io.println(f"cache_imported: ${n.to_str()} entries from ${in_gz}") } else { true };
             0
+        }
+    }
+}
+
+fn Db.Repo.cache_import_loop(rem: U64, +db: String, +lines: Array<String>, idx: U64, loaded: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= lines.len() {
+        loaded
+    } else {
+        let +ln = lines.get_str(idx);
+        let +ps = ln.split("\t");
+        if ps.len() >= 5 && ps.get_str(0) == "V" && ps.get_str(4) == "pass" {
+            let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", ps.get_str(1), ps.get_str(2), ps.get_str(3));
+            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded.wrap_add(1))
+        } else if ps.len() >= 6 && ps.get_str(0) == "A" {
+            let _p = Db.Ops.db_cache_put(db, ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4), ps.get_str(5));
+            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded.wrap_add(1))
+        } else {
+            Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded)
         }
     }
 }
@@ -451,6 +99,17 @@ fn Db.Repo.cache_push_release(+db: String, +repo_root: String) -> U64 needs { Fs
             let _e = Io.println(f"error: CachePushFailed => ${up}");
             8
         }
+    }
+}
+
+fn Db.Repo.clone_dir_from_url(+spec: String) -> String {
+    let +trimmed = if spec.len() > 0 && spec.slice(spec.len().sat_sub(1), spec.len()) == "/" { spec.slice(0, spec.len().sat_sub(1)) } else { spec };
+    let +ps = trimmed.split("/");
+    let +last = if ps.len() > 0 { ps.get_str(ps.len().sat_sub(1)) } else { "repo" };
+    if last.len() > 4 && last.slice(last.len().sat_sub(4), last.len()) == ".git" {
+        last.slice(0, last.len().sat_sub(4))
+    } else {
+        last
     }
 }
 
@@ -504,5 +163,346 @@ fn Db.Repo.cmd_git_pull(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
             0
         }
     }
+}
+
+fn Db.Repo.db_init_quiet(+db: String) -> U64 needs { Sqlite } {
+    let _wal = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
+    let _syn = Core.Sql.exec(db, "PRAGMA synchronous=NORMAL", "", "", "");
+    let _r1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _r1b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", "");
+    let _r1a = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
+    let _r1c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _r1d = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _r2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
+    let _r3 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
+    let _r4 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
+    let _r4b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
+    let _r4c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+    let _r4d = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+    let _r4e = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+    let _r5 = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
+    let _v0 = Core.Sql.exec(db, "INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0.1.0')", "", "", "");
+    0
+}
+
+fn Db.Repo.dirt_toml_text(+db: String) -> String needs { Sqlite } {
+    let +sh = Db.Repo.meta_or(db, "self_hosting", "off");
+    let +cg = Db.Repo.meta_or(db, "contract_gate", "off");
+    let +cp = Db.Repo.meta_or(db, "coverage_policy", "on");
+    let +mp = Db.Repo.meta_or(db, "mutate_policy", "on");
+    let +exp0 = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +grem0 = Core.Sql.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
+    let +gbr0 = Core.Sql.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
+    let +src_dir = if exp0 != "" && exp0 != "OK" && exp0.starts_with("ERROR") == false { exp0 } else { "src/" };
+    let +grem = if grem0 != "" && grem0 != "OK" && grem0.starts_with("ERROR") == false { grem0 } else { "origin" };
+    let +gbr = if gbr0 != "" && gbr0 != "OK" && gbr0.starts_with("ERROR") == false { gbr0 } else { "main" };
+    f"[dirt]\nversion = \"1\"\nsrc = \"${src_dir}\"\n\n[policy]\nself_hosting = \"${sh}\"\ncontract_gate = \"${cg}\"\ncoverage_policy = \"${cp}\"\nmutate_policy = \"${mp}\"\n\n[remote]\ngit_remote = \"${grem}\"\ngit_branch = \"${gbr}\"\n"
+}
+
+fn Db.Repo.ensure_repo_db_synced(+db: String) -> U64 needs { Fs, Process, Sqlite } {
+    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        0
+    } else {
+        let +root = Db.Repo.repo_root_of(db);
+        if Db.Repo.has_repo_src(root) == false {
+            0
+        } else {
+            let +has_db = Core.Proc.run_out("test", "-s", db, "", "", "").starts_with("0\n");
+            if has_db == false {
+                let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
+                rc
+            } else {
+                let +saved_head = Db.Repo.meta_or(db, "git_head", "");
+                let +cur_head = Db.Repo.git_head_sha(root);
+                if saved_head != "" && cur_head != "" && saved_head != cur_head {
+                    let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
+                    rc
+                } else {
+                    0
+                }
+            }
+        }
+    }
+}
+
+@why("Avoid O(N^2) canon_decl_norm on >64KB declarations")
+fn Db.Repo.fast_decl_hash(+dsrc: String) -> String {
+    if dsrc.len() > 65536 {
+        Core.Hash.content_hash(dsrc)
+    } else {
+        Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc))
+    }
+}
+
+fn Db.Repo.git_default_branch(+repo_root: String) -> String needs { Process } {
+    let +out = Core.Proc.run_out("git", "-C", repo_root, "symbolic-ref", "--short", "HEAD");
+    if out.starts_with("0\n") {
+        let +b = Core.Text.first_out_line(out).trim();
+        if b != "" { b } else { "main" }
+    } else {
+        "main"
+    }
+}
+
+fn Db.Repo.git_head_sha(+repo_root: String) -> String needs { Process } {
+    let +out = Core.Proc.run_out("git", "-C", repo_root, "rev-parse", "HEAD", "");
+    if out.starts_with("0\n") { Core.Text.first_out_line(out).trim() } else { "" }
+}
+
+fn Db.Repo.has_repo_src(+repo_root: String) -> Bool needs { Process } {
+    if Core.Proc.run_out("test", "-f", f"${repo_root}src/_manifest.txt", "", "", "").starts_with("0\n") {
+        true
+    } else {
+        Core.Proc.run_out("git", "-C", repo_root, "cat-file", "-e", "HEAD:src/_manifest.txt").starts_with("0\n")
+    }
+}
+
+fn Db.Repo.hydrate_apply_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +ts: TokStream,
+    +sr: SplitRes,
+    +old_hashes: Map<String, String>,
+    updated: U64,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= sr.names.len() {
+        updated
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dh = Db.Repo.fast_decl_hash(dsrc);
+        let +same = old_hashes.contains(dname) && old_hashes.get_str(dname) == dh;
+        if same {
+            Db.Repo.hydrate_apply_loop(rem.sat_sub(1), idx.wrap_add(1), db, ts, sr, old_hashes, updated)
+        } else {
+            let +ord_s = idx.wrap_add(1).to_str();
+            let +ih = if dkind == "fn" || dkind == "extern" {
+                Db.Store.iface_hash_of(dsrc)
+            } else {
+                Core.Hash.content_hash("iface-v1\n".concat(dh))
+            };
+            let +tx = f"TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', ?1, '${dkind}', '${dh}', ${ord_s}, ?2); INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES ('main', ?1, '${ih}', '${dh}'); DELETE FROM def_deps WHERE branch = 'main' AND def_name = ?1;";
+            let _w = Core.Sql.exec(db, tx, dname, dsrc, "");
+            let _ia = Db.Store.index_def_attrs(db, "main", dname, dsrc);
+            let +t0 = sr.tstarts.get_u64(idx);
+            let +t1 = sr.tends.get_u64(idx);
+            let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, "main", dname, ts, t0, t1, sr.name_set, Core.Util.empty_u64_map());
+            Db.Repo.hydrate_apply_loop(rem.sat_sub(1), idx.wrap_add(1), db, ts, sr, old_hashes, updated.wrap_add(1))
+        }
+    }
+}
+
+fn Db.Repo.hydrate_load_hashes_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +ps = rows.get_str(idx).split("\t");
+        let +next = if ps.len() >= 2 { acc.insert(ps.get_str(0), ps.get_str(1)) } else { acc };
+        Db.Repo.hydrate_load_hashes_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
+    }
+}
+
+fn Db.Repo.hydrate_main_core(+db: String, +repo_root: String) -> (U64, String) needs { Fs, Process, Sqlite } {
+    let +combined = Db.Repo.read_repo_src(repo_root);
+    if combined == "" {
+        (1, f"error: SrcManifestMissing (${repo_root}src/_manifest.txt)")
+    } else {
+        let _in = Db.Repo.db_init_quiet(db);
+        let +ts = Lex.lex_source(combined);
+        if ts.err != "" {
+            (5, "error: ".concat(ts.err))
+        } else {
+            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), combined, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            if sr.err != "" {
+                (5, "error: ".concat(sr.err))
+            } else {
+                let +old_raw = Core.Sql.exec(db, "SELECT name || '\t' || hash FROM defs WHERE branch = 'main'", "", "", "");
+                let +old_rows = if old_raw == "" || old_raw == "OK" || old_raw.starts_with("ERROR") { Array::new() } else { old_raw.split("\n") };
+                let +old_hashes = Db.Repo.hydrate_load_hashes_loop(old_rows.len().wrap_add(1), old_rows, 0, Map::new());
+                let +upd = Db.Repo.hydrate_apply_loop(sr.names.len().wrap_add(1), 0, db, ts, sr, old_hashes, 0);
+                let +rem_n = Db.Repo.hydrate_prune_loop(old_rows.len().wrap_add(1), db, old_rows, 0, sr.name_set, 0);
+                let _tl = Db.Repo.load_dirt_toml(db, repo_root);
+                let +sh = Core.Hash.content_hash(combined);
+                let +gh = Db.Repo.git_head_sha(repo_root);
+                let _m1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('src_hash', ?1)", sh, "", "");
+                let _m2 = if gh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', ?1)", gh, "", "") } else { "OK" };
+                let _m3 = if Db.Repo.meta_or(db, "self_hosting", "off") == "on" {
+                    Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main")), "", "")
+                } else {
+                    "OK"
+                };
+                (0, f"hydrated: ${db} from ${repo_root}src/ (defs=${sr.names.len().to_str()}, updated=${upd.to_str()}, removed=${rem_n.to_str()})")
+            }
+        }
+    }
+}
+
+fn Db.Repo.hydrate_main_from_src(+db: String, +repo_root: String, quiet: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let (rc, msg) = Db.Repo.hydrate_main_core(db, repo_root);
+    let _p = if quiet == false && msg != "" { Io.println(msg) } else { true };
+    rc
+}
+
+fn Db.Repo.hydrate_prune_loop(rem: U64, +db: String, +old_rows: Array<String>, idx: U64, +new_set: Map<String, U64>, removed: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= old_rows.len() {
+        removed
+    } else {
+        let +ps = old_rows.get_str(idx).split("\t");
+        let +nm = if ps.len() >= 1 { ps.get_str(0) } else { "" };
+        if nm != "" && new_set.contains(nm) == false {
+            let _d = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = 'main' AND name = ?1; DELETE FROM def_deps WHERE branch = 'main' AND (def_name = ?1 OR dep_name = ?1); DELETE FROM def_attrs WHERE branch = 'main' AND def_name = ?1; DELETE FROM def_iface WHERE branch = 'main' AND name = ?1;", nm, "", "");
+            Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed.wrap_add(1))
+        } else {
+            Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed)
+        }
+    }
+}
+
+fn Db.Repo.load_dirt_toml(+db: String, +repo_root: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +raw = Core.Fs.read_or(f"${repo_root}dirt.toml", "");
+    let +src_dir = if raw != "" && Db.Repo.toml_get(raw, "src") != "" { Db.Repo.toml_get(raw, "src") } else { "src/" };
+    let +grem = if raw != "" && Db.Repo.toml_get(raw, "git_remote") != "" { Db.Repo.toml_get(raw, "git_remote") } else { "origin" };
+    let +gbr = if raw != "" && Db.Repo.toml_get(raw, "git_branch") != "" { Db.Repo.toml_get(raw, "git_branch") } else { Db.Repo.git_default_branch(repo_root) };
+    let _c1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
+    let _c2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+    let _r0 = Core.Sql.exec(db, "INSERT OR IGNORE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, ?2, ?3)", src_dir, grem, gbr);
+    let +ver_raw = Core.Fs.read_or(f"${repo_root}VERSION", "").trim();
+    let _mv = if ver_raw != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", ver_raw, "", "") } else { "OK" };
+    if raw == "" {
+        0
+    } else {
+        let +sh = Db.Repo.toml_get(raw, "self_hosting");
+        let +cg = Db.Repo.toml_get(raw, "contract_gate");
+        let +cp = Db.Repo.toml_get(raw, "coverage_policy");
+        let +mp = Db.Repo.toml_get(raw, "mutate_policy");
+        let _m1 = if sh != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('self_hosting', ?1)", sh, "", "") } else { "OK" };
+        let _m2 = if cg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('contract_gate', ?1)", cg, "", "") } else { "OK" };
+        let _m3 = if cp != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', ?1)", cp, "", "") } else { "OK" };
+        let _m4 = if mp != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mutate_policy', ?1)", mp, "", "") } else { "OK" };
+        0
+    }
+}
+
+fn Db.Repo.meta_or(+db: String, +key: String, +fallback: String) -> String needs { Sqlite } {
+    let +v = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = ?1", key, "", "");
+    if v == "" || v == "OK" || v.starts_with("ERROR") { fallback } else { v }
+}
+
+fn Db.Repo.normalize_clone_url(+spec: String) -> String {
+    if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("git@") || spec.starts_with("ssh://") || spec.starts_with("/") || spec.starts_with("./") || spec.starts_with("../") {
+        spec
+    } else if spec.starts_with("github.com/") {
+        if spec.contains(".git") { f"https://${spec}" } else { f"https://${spec}.git" }
+    } else {
+        let +ps = spec.split("/");
+        if ps.len() == 2 && ps.get_str(0) != "" && ps.get_str(1) != "" {
+            f"https://github.com/${spec}.git"
+        } else {
+            spec
+        }
+    }
+}
+
+fn Db.Repo.read_repo_src(+repo_root: String) -> String needs { Fs, Process } {
+    let +disk = Db.Mirror.read_dirt_dir(f"${repo_root}src/");
+    if disk != "" {
+        disk
+    } else {
+        let +gh = Db.Repo.git_head_sha(repo_root);
+        if gh == "" {
+            ""
+        } else {
+            let +hk = f"${repo_root}|${gh}";
+            let +tmp = f"/tmp/dirt_hydrate_${Core.Hash.content_hash(hk)}";
+            let +ex = Core.Proc.run_out("sh", "-c", f"rm -rf '${tmp}' && mkdir -p '${tmp}' && git -C '${repo_root}' archive HEAD src | tar -xf - -C '${tmp}'", "", "", "");
+            let +res = if ex.starts_with("0\n") { Db.Mirror.read_dirt_dir(f"${tmp}/src/") } else { "" };
+            let _cl = Core.Proc.run_out("rm", "-rf", tmp, "", "", "");
+            res
+        }
+    }
+}
+
+fn Db.Repo.repo_root_of(+db: String) -> String {
+    let +d0 = Core.Str.path_dir(db);
+    let +d = if d0 == "" { "./" } else { d0 };
+    if d.len() > 5 && d.slice(d.len().sat_sub(5), d.len()) == ".git/" {
+        d.slice(0, d.len().sat_sub(5))
+    } else {
+        d
+    }
+}
+
+fn Db.Repo.semantic_commit_msg(+db: String, +src_br: String, +tgt_br: String) -> String needs { Sqlite } {
+    let +raw = Core.Sql.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", src_br, tgt_br, "");
+    let +res = if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        (0, 0)
+    } else {
+        let +ns = raw.split("\n");
+        Db.Repo.semantic_count_loop(ns.len().wrap_add(1), db, src_br, tgt_br, ns, 0, 0, 0)
+    };
+    let (cutoffs, shifts) = res;
+    let +total = cutoffs.wrap_add(shifts);
+    let +actor = Db.Repo.meta_or(db, "actor", "");
+    let +model = Db.Repo.meta_or(db, "model", "");
+    let +t1 = f"Dirt-Branch: ${src_br}\nDirt-Defs-Changed: ${total.to_str()}\nDirt-Early-Cutoff: ${cutoffs.to_str()}\nDirt-Contract-Shifted: ${shifts.to_str()}";
+    let +t2 = if actor != "" { f"${t1}\nDirt-Actor: ${actor}" } else { t1 };
+    let +t3 = if model != "" { f"${t2}\nDirt-Model: ${model}" } else { t2 };
+    f"dirt: merge ${src_br} -> ${tgt_br} (defs=${total.to_str()}, early_cutoff=${cutoffs.to_str()}, contract_shifted=${shifts.to_str()})\n\n${t3}"
+}
+
+fn Db.Repo.semantic_count_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64, cutoffs: U64, shifts: U64) -> (U64, U64) needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        (cutoffs, shifts)
+    } else {
+        let +nm = names.get_str(idx);
+        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+        let +s2r = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+        let +ih1 = Db.Store.iface_hash_of(s1);
+        let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { Db.Store.iface_hash_of(s2r) };
+        if ih1 == ih2 {
+            Db.Repo.semantic_count_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
+        } else {
+            Db.Repo.semantic_count_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
+        }
+    }
+}
+
+fn Db.Repo.toml_get(+content: String, +key: String) -> String {
+    if content == "" || key == "" {
+        ""
+    } else {
+        let +ls = content.split("\n");
+        Db.Repo.toml_get_loop(ls.len().wrap_add(1), ls, 0, key)
+    }
+}
+
+fn Db.Repo.toml_get_loop(rem: U64, +lines: Array<String>, idx: U64, +pfx: String) -> String {
+    if rem == 0 || idx >= lines.len() {
+        ""
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        if ln.starts_with(pfx) {
+            let +rest = ln.slice(pfx.len(), ln.len()).trim();
+            if rest.starts_with("=") {
+                let +v = rest.slice(1, rest.len()).trim();
+                if v.len() >= 2 && v.byte_at(0) == 34 && v.byte_at(v.len().sat_sub(1)) == 34 {
+                    Core.Fmt.dirt_unescape(v.slice(1, v.len().sat_sub(1)))
+                } else {
+                    v
+                }
+            } else {
+                Db.Repo.toml_get_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pfx)
+            }
+        } else {
+            Db.Repo.toml_get_loop(rem.sat_sub(1), lines, idx.wrap_add(1), pfx)
+        }
+    }
+}
+
+fn Db.Repo.write_dirt_toml(+db: String, +repo_root: String) -> U64 needs { Fs, Sqlite } {
+    let +path = f"${repo_root}dirt.toml";
+    if Core.Fs.write_ok(path, Db.Repo.dirt_toml_text(db)) { 0 } else { 3 }
 }
 

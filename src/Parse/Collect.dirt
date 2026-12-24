@@ -1,3 +1,104 @@
+fn Parse.Collect.append_err(+syms: SymTables, +new_err: String) -> SymTables {
+    let +prev = syms.struct_fields.get_str("$multi_errs");
+    let +next = if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
+    let +cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(1);
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: syms.struct_fields.insert("$multi_errs", next).insert("$multi_cnt", cnt.to_str()),
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: "",
+    }
+}
+
+fn Parse.Collect.apply_reg_attr(+sf: Map<String, String>, +reg_g: String, +reg_k: String, +fname: String, +prt: String, +prt_pos: String, next_pos: U64) -> Map<String, String> {
+    let +sf_rt = if prt != "" {
+        let +sp_key = "$rt_spans:".concat(prt);
+        let +prev_sp = sf.get_str(sp_key);
+        let +span = f"${prt_pos}:${next_pos.to_str()}";
+        let +next_sp = if prev_sp == "" { span } else { f"${prev_sp},${span}" };
+        sf.insert("$fn_rt:".concat(fname), prt).insert(sp_key, next_sp)
+    } else {
+        sf
+    };
+    if reg_g == "" {
+        sf_rt
+    } else {
+        let +prev_keys = sf_rt.get_str("$reg_keys:".concat(reg_g));
+        let +next_keys = if prev_keys == "" {
+            reg_k
+        } else {
+            let +karr = prev_keys.split("\n");
+            let +ksorted = Core.Str.insert_sorted_str_loop(karr.len().wrap_add(1), karr, 0, reg_k, false, Core.Str.empty_strs());
+            Core.Str.join_strs_loop(ksorted.len().wrap_add(1), ksorted, 0, "\n", "")
+        };
+        sf_rt.insert(f"$reg_fn:${reg_g}:${reg_k}", fname).insert("$reg_keys:".concat(reg_g), next_keys)
+    }
+}
+
+fn Parse.Collect.cli_verb_err(+ts: TokStream, pos: U64, +syms: SymTables, +code: String, +msg: String, +hint: String) -> SymTables {
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: syms.struct_fields.insert("$pending_reg_group", "").insert("$pending_reg_key", ""),
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: Core.Fmt.fmt_diag(code, ts, pos, msg, hint),
+    }
+}
+
+fn Parse.Collect.collect_gen_struct(
+    +ts: TokStream,
+    pos: U64,
+    +txt: String,
+    +seen: Map<String, U64>,
+    +pre: String,
+    +post: String,
+    +sf: Map<String, String>,
+) -> (GenTypesRes, Map<String, U64>) {
+    let +prev_txt = if pos > 0 { ts.texts.get_str(pos.sat_sub(1)) } else { "" };
+    if prev_txt == "struct" {
+        (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
+    } else {
+        let +tr = Parse.Syntax.parse_type_ref(ts, pos);
+        if seen.contains(tr.cty) {
+            (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
+        } else {
+            let +nseen = seen.insert(tr.cty, 1);
+            let +bpos = Core.Str.str_to_u64(sf.get_str("$gstruct_pos:".concat(txt)));
+            let +pcsv = sf.get_str("$gstruct_tparams:".concat(txt));
+            let +acsv = tr.bty.slice(txt.len().wrap_add(1), tr.bty.len().sat_sub(1));
+            let +tmap = Check.Types.build_tparam_map(pcsv.len().wrap_add(2), pcsv, 0, acsv, 0, Core.Str.empty_str_map());
+            let +sr = Parse.Decls.collect_gstruct_fields(ts.kinds.len().wrap_add(1), ts, bpos, tr.bty, tmap, "", sf);
+            let +td = f"typedef struct {\n${sr.c_types}} ${tr.cty};\n";
+            (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sr.struct_fields, err: "" }, nseen)
+        }
+    }
+}
+
 fn Parse.Collect.decl_attr(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
     let +aname = ts.texts.get_str(pos.wrap_add(1));
     let +p1 = pos.wrap_add(2);
@@ -62,32 +163,76 @@ fn Parse.Collect.decl_attr(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables,
     }
 }
 
-fn Parse.Collect.decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
-    let +tname = ts.texts.get_str(pos.wrap_add(1));
-    let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
-    let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
-    let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
-    let +pstart = if ts.texts.get_str(btr.pos) == "where" { btr.pos.wrap_add(1) } else { 0 };
-    let +td = f"typedef ${btr.cty} ${tname};\ntypedef struct { bool is_some; ${tname} val; } Opt__${tname};\n";
-    let +fwd = f"static Opt__${tname} ref_new__${tname}(${btr.cty} self);\n";
-    let +nsf = syms.struct_fields.insert("$ref_base:".concat(tname), btr.bty).insert("$ref_pstart:".concat(tname), pstart.to_str()).insert("$ref_pend:".concat(tname), p_semi.to_str());
+fn Parse.Collect.decl_const(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
+    let +cname = ts.texts.get_str(pos.wrap_add(1));
+    if Lex.is_screaming_snake(cname) == false {
+        SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"const '${cname}' must be SCREAMING_SNAKE_CASE", ""),
+        }
+    } else {
+        let +tr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
+        let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, tr.pos, ts.kinds.len(), 13);
+        let +next_pos = if p_semi == 0 { tr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
+        let +nsyms = SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields.insert("$const:".concat(cname), tr.bty),
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: "",
+        };
+        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    }
+}
+
+fn Parse.Collect.decl_effect(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
+    let +ename = ts.texts.get_str(pos.wrap_add(1));
+    let +res = Parse.Decls.collect_effect_methods(rem, ts, pos.wrap_add(3), ename, syms, "");
+    let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$eff_next"));
     let +nsyms = SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: nsf,
-        enum_set: syms.enum_set,
-        c_types: syms.c_types.concat(td),
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.push(fwd),
+        eff_ret: res.eff_ret,
+        eff_methods: res.eff_methods,
+        layer_eff: res.layer_eff,
+        layer_extern: res.layer_extern,
+        fn_ret: res.fn_ret,
+        fn_needs: res.fn_needs,
+        fn_export: res.fn_export,
+        struct_fields: res.struct_fields,
+        enum_set: res.enum_set,
+        c_types: res.c_types,
+        c_effs: res.c_effs,
+        c_fwd: syms.c_fwd,
         wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
+        smt_sorts: res.smt_sorts,
+        smt_ctors: res.smt_ctors,
+        main_ret: res.main_ret,
         err: "",
     };
     Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
@@ -154,55 +299,6 @@ fn Parse.Collect.decl_enum(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables,
         err: "",
     };
     Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, er.pos, nsyms, 0)
-    }
-}
-
-fn Parse.Collect.decl_const(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
-    let +cname = ts.texts.get_str(pos.wrap_add(1));
-    if Lex.is_screaming_snake(cname) == false {
-        SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"const '${cname}' must be SCREAMING_SNAKE_CASE", ""),
-        }
-    } else {
-        let +tr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
-        let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, tr.pos, ts.kinds.len(), 13);
-        let +next_pos = if p_semi == 0 { tr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
-        let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields.insert("$const:".concat(cname), tr.bty),
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
-        };
-        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     }
 }
 
@@ -278,118 +374,6 @@ fn Parse.Collect.decl_error(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables
     }
 }
 
-fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
-    let +sname = ts.texts.get_str(pos.wrap_add(1));
-    if Lex.is_upper(sname.byte_at(0)) == false {
-        SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"struct '${sname}' must be PascalCase", ""),
-        }
-    } else if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
-        let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
-        let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
-        let +b_start = ar.pos.wrap_add(1);
-        let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
-        let +sr = Parse.Decls.collect_struct_fields(rem, ts, b_start, sname, "", syms.struct_fields);
-        let +nsf = sr.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_str()).insert("$gstruct_tparams:".concat(sname), tparams);
-        let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
-        };
-        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
-    } else {
-        let +sr = Parse.Decls.collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", syms.struct_fields);
-        let +next_pos = Core.Str.str_to_u64(sr.main_ret);
-        let +fl_csv = if sr.struct_fields.contains(f"$fields:${sname}") { sr.struct_fields.get_str(f"$fields:${sname}") } else { "" };
-        let +flds = fl_csv.split(",");
-        let +can_json = fl_csv != "" && Parse.EmitDecls.struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
-        let +opt_td = if can_json { f"typedef struct { bool is_some; ${sname} val; } Opt__${sname};\n" } else { "" };
-        let +fj_fwd = if can_json { f"static Opt__${sname} from_json__${sname}(const char* s);\n" } else { "" };
-        let +eq_body = Parse.EmitDecls.emit_struct_eq_body(fl_csv.len().wrap_add(2), fl_csv, 0, sr.struct_fields, syms.enum_set, "");
-        let +has_eq = eq_body != "$SKIP";
-        let +eq_fn = if has_eq { f"static inline bool struct_eq__${sname}(${sname} _a, ${sname} _b) { return ${eq_body}; }\n" } else { "" };
-        let +nsf0 = if can_json { sr.struct_fields.insert("$has_from_json:".concat(sname), "1") } else { sr.struct_fields };
-        let +nsf = if has_eq { nsf0.insert("$has_eq:".concat(sname), "1") } else { nsf0 };
-        let +td = f"typedef struct {\n${sr.c_types}} ${sname};\n${opt_td}\n";
-        let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types.concat(td),
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd.push(fj_fwd).push(eq_fn),
-            wasm_fwd: syms.wasm_fwd.push(eq_fn),
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
-        };
-        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
-    }
-}
-
-fn Parse.Collect.decl_effect(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
-    let +ename = ts.texts.get_str(pos.wrap_add(1));
-    let +res = Parse.Decls.collect_effect_methods(rem, ts, pos.wrap_add(3), ename, syms, "");
-    let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$eff_next"));
-    let +nsyms = SymTables {
-        eff_ret: res.eff_ret,
-        eff_methods: res.eff_methods,
-        layer_eff: res.layer_eff,
-        layer_extern: res.layer_extern,
-        fn_ret: res.fn_ret,
-        fn_needs: res.fn_needs,
-        fn_export: res.fn_export,
-        struct_fields: res.struct_fields,
-        enum_set: res.enum_set,
-        c_types: res.c_types,
-        c_effs: res.c_effs,
-        c_fwd: syms.c_fwd,
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: res.smt_sorts,
-        smt_ctors: res.smt_ctors,
-        main_ret: res.main_ret,
-        err: "",
-    };
-    Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
-}
-
 fn Parse.Collect.decl_extern_layer(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
     let +kw = ts.texts.get_str(pos);
     let +is_ext = if kw == "extern" { 1 } else { 0 };
@@ -427,65 +411,6 @@ fn Parse.Collect.decl_extern_layer(rem: U64, +ts: TokStream, pos: U64, +syms: Sy
         err: "",
     };
     Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
-}
-
-fn Parse.Collect.decl_law_proof(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
-    let +kw = ts.texts.get_str(pos);
-    let +dname = ts.texts.get_str(pos.wrap_add(1));
-    let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
-    if kw == "law" && pr.c_params == "" {
-        SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: Core.Fmt.fmt_diag("ClosedLaw", ts, pos, "law must quantify at least one parameter", "add (x: T)"),
-        }
-    } else {
-        let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
-        let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
-        let +nsf = if kw == "proof" {
-            let +psrc = Parse.Syntax.join_proof_toks(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos.sat_sub(1), StrBuf::new());
-            syms.struct_fields
-                .insert("$proof_pos:".concat(dname), p_brace.to_str())
-                .insert("$proof_end:".concat(dname), next_pos.to_str())
-                .insert("$proof_src:".concat(dname), psrc)
-        } else {
-            syms.struct_fields
-        };
-        let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
-        };
-        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
-    }
 }
 
 fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
@@ -621,40 +546,161 @@ fn Parse.Collect.decl_generic_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymT
     nsyms
 }
 
-fn Parse.Collect.collect_gen_struct(
-    +ts: TokStream,
-    pos: U64,
-    +txt: String,
-    +seen: Map<String, U64>,
-    +pre: String,
-    +post: String,
-    +sf: Map<String, String>,
-) -> (GenTypesRes, Map<String, U64>) {
-    let +prev_txt = if pos > 0 { ts.texts.get_str(pos.sat_sub(1)) } else { "" };
-    if prev_txt == "struct" {
-        (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
-    } else {
-        let +tr = Parse.Syntax.parse_type_ref(ts, pos);
-        if seen.contains(tr.cty) {
-            (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, seen)
-        } else {
-            let +nseen = seen.insert(tr.cty, 1);
-            let +bpos = Core.Str.str_to_u64(sf.get_str("$gstruct_pos:".concat(txt)));
-            let +pcsv = sf.get_str("$gstruct_tparams:".concat(txt));
-            let +acsv = tr.bty.slice(txt.len().wrap_add(1), tr.bty.len().sat_sub(1));
-            let +tmap = Check.Types.build_tparam_map(pcsv.len().wrap_add(2), pcsv, 0, acsv, 0, Core.Str.empty_str_map());
-            let +sr = Parse.Decls.collect_gstruct_fields(ts.kinds.len().wrap_add(1), ts, bpos, tr.bty, tmap, "", sf);
-            let +td = f"typedef struct {\n${sr.c_types}} ${tr.cty};\n";
-            (GenTypesRes { pre: pre, post: post.concat(td), struct_fields: sr.struct_fields, err: "" }, nseen)
+fn Parse.Collect.decl_law_proof(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
+    let +kw = ts.texts.get_str(pos);
+    let +dname = ts.texts.get_str(pos.wrap_add(1));
+    let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+    if kw == "law" && pr.c_params == "" {
+        SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: Core.Fmt.fmt_diag("ClosedLaw", ts, pos, "law must quantify at least one parameter", "add (x: T)"),
         }
+    } else {
+        let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+        let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
+        let +nsf = if kw == "proof" {
+            let +psrc = Parse.Syntax.join_proof_toks(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos.sat_sub(1), StrBuf::new());
+            syms.struct_fields
+                .insert("$proof_pos:".concat(dname), p_brace.to_str())
+                .insert("$proof_end:".concat(dname), next_pos.to_str())
+                .insert("$proof_src:".concat(dname), psrc)
+        } else {
+            syms.struct_fields
+        };
+        let +nsyms = SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: nsf,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: "",
+        };
+        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     }
 }
 
-fn Parse.Collect.append_err(+syms: SymTables, +new_err: String) -> SymTables {
-    let +prev = syms.struct_fields.get_str("$multi_errs");
-    let +next = if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
-    let +cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(1);
-    SymTables {
+fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
+    let +sname = ts.texts.get_str(pos.wrap_add(1));
+    if Lex.is_upper(sname.byte_at(0)) == false {
+        SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"struct '${sname}' must be PascalCase", ""),
+        }
+    } else if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+        let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
+        let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
+        let +b_start = ar.pos.wrap_add(1);
+        let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
+        let +sr = Parse.Decls.collect_struct_fields(rem, ts, b_start, sname, "", syms.struct_fields);
+        let +nsf = sr.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_str()).insert("$gstruct_tparams:".concat(sname), tparams);
+        let +nsyms = SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: nsf,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: "",
+        };
+        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    } else {
+        let +sr = Parse.Decls.collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", syms.struct_fields);
+        let +next_pos = Core.Str.str_to_u64(sr.main_ret);
+        let +fl_csv = if sr.struct_fields.contains(f"$fields:${sname}") { sr.struct_fields.get_str(f"$fields:${sname}") } else { "" };
+        let +flds = fl_csv.split(",");
+        let +can_json = fl_csv != "" && Parse.EmitDecls.struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
+        let +opt_td = if can_json { f"typedef struct { bool is_some; ${sname} val; } Opt__${sname};\n" } else { "" };
+        let +fj_fwd = if can_json { f"static Opt__${sname} from_json__${sname}(const char* s);\n" } else { "" };
+        let +eq_body = Parse.EmitDecls.emit_struct_eq_body(fl_csv.len().wrap_add(2), fl_csv, 0, sr.struct_fields, syms.enum_set, "");
+        let +has_eq = eq_body != "$SKIP";
+        let +eq_fn = if has_eq { f"static inline bool struct_eq__${sname}(${sname} _a, ${sname} _b) { return ${eq_body}; }\n" } else { "" };
+        let +nsf0 = if can_json { sr.struct_fields.insert("$has_from_json:".concat(sname), "1") } else { sr.struct_fields };
+        let +nsf = if has_eq { nsf0.insert("$has_eq:".concat(sname), "1") } else { nsf0 };
+        let +td = f"typedef struct {\n${sr.c_types}} ${sname};\n${opt_td}\n";
+        let +nsyms = SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: nsf,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types.concat(td),
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd.push(fj_fwd).push(eq_fn),
+            wasm_fwd: syms.wasm_fwd.push(eq_fn),
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: "",
+        };
+        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    }
+}
+
+fn Parse.Collect.decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
+    let +tname = ts.texts.get_str(pos.wrap_add(1));
+    let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
+    let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
+    let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
+    let +pstart = if ts.texts.get_str(btr.pos) == "where" { btr.pos.wrap_add(1) } else { 0 };
+    let +td = f"typedef ${btr.cty} ${tname};\ntypedef struct { bool is_some; ${tname} val; } Opt__${tname};\n";
+    let +fwd = f"static Opt__${tname} ref_new__${tname}(${btr.cty} self);\n";
+    let +nsf = syms.struct_fields.insert("$ref_base:".concat(tname), btr.bty).insert("$ref_pstart:".concat(tname), pstart.to_str()).insert("$ref_pend:".concat(tname), p_semi.to_str());
+    let +nsyms = SymTables {
         eff_ret: syms.eff_ret,
         eff_methods: syms.eff_methods,
         layer_eff: syms.layer_eff,
@@ -662,42 +708,27 @@ fn Parse.Collect.append_err(+syms: SymTables, +new_err: String) -> SymTables {
         fn_ret: syms.fn_ret,
         fn_needs: syms.fn_needs,
         fn_export: syms.fn_export,
-        struct_fields: syms.struct_fields.insert("$multi_errs", next).insert("$multi_cnt", cnt.to_str()),
+        struct_fields: nsf,
         enum_set: syms.enum_set,
-        c_types: syms.c_types,
+        c_types: syms.c_types.concat(td),
         c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd,
+        c_fwd: syms.c_fwd.push(fwd),
         wasm_fwd: syms.wasm_fwd,
         smt_sorts: syms.smt_sorts,
         smt_ctors: syms.smt_ctors,
         main_ret: syms.main_ret,
         err: "",
-    }
+    };
+    Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
 }
 
-fn Parse.Collect.apply_reg_attr(+sf: Map<String, String>, +reg_g: String, +reg_k: String, +fname: String, +prt: String, +prt_pos: String, next_pos: U64) -> Map<String, String> {
-    let +sf_rt = if prt != "" {
-        let +sp_key = "$rt_spans:".concat(prt);
-        let +prev_sp = sf.get_str(sp_key);
-        let +span = f"${prt_pos}:${next_pos.to_str()}";
-        let +next_sp = if prev_sp == "" { span } else { f"${prev_sp},${span}" };
-        sf.insert("$fn_rt:".concat(fname), prt).insert(sp_key, next_sp)
-    } else {
-        sf
-    };
-    if reg_g == "" {
-        sf_rt
-    } else {
-        let +prev_keys = sf_rt.get_str("$reg_keys:".concat(reg_g));
-        let +next_keys = if prev_keys == "" {
-            reg_k
-        } else {
-            let +karr = prev_keys.split("\n");
-            let +ksorted = Core.Str.insert_sorted_str_loop(karr.len().wrap_add(1), karr, 0, reg_k, false, Core.Str.empty_strs());
-            Core.Str.join_strs_loop(ksorted.len().wrap_add(1), ksorted, 0, "\n", "")
-        };
-        sf_rt.insert(f"$reg_fn:${reg_g}:${reg_k}", fname).insert("$reg_keys:".concat(reg_g), next_keys)
-    }
+fn Parse.Collect.needs_has_eff(+csv: String, +eff: String) -> Bool {
+    let +suf = ",".concat(eff);
+    let +slen = suf.len();
+    csv == eff
+        || csv.starts_with(eff.concat(","))
+        || (csv.len() >= slen && csv.slice(csv.len().sat_sub(slen), csv.len()) == suf)
+        || csv.contains(suf.concat(","))
 }
 
 fn Parse.Collect.reg_dup_err(+ts: TokStream, pos: U64, +syms: SymTables, +reg_g: String, +reg_k: String, +fname: String) -> SymTables {
@@ -720,37 +751,6 @@ fn Parse.Collect.reg_dup_err(+ts: TokStream, pos: U64, +syms: SymTables, +reg_g:
         smt_ctors: syms.smt_ctors,
         main_ret: syms.main_ret,
         err: Core.Fmt.fmt_diag("DuplicateRegistryKey", ts, pos, f"duplicate @register(${reg_g}, ${reg_k}) on fn '${fname}' (already registered to '${prev_fn}')", "use a unique key or remove the duplicate registration"),
-    }
-}
-
-fn Parse.Collect.needs_has_eff(+csv: String, +eff: String) -> Bool {
-    let +suf = ",".concat(eff);
-    let +slen = suf.len();
-    csv == eff
-        || csv.starts_with(eff.concat(","))
-        || (csv.len() >= slen && csv.slice(csv.len().sat_sub(slen), csv.len()) == suf)
-        || csv.contains(suf.concat(","))
-}
-
-fn Parse.Collect.cli_verb_err(+ts: TokStream, pos: U64, +syms: SymTables, +code: String, +msg: String, +hint: String) -> SymTables {
-    SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: syms.struct_fields.insert("$pending_reg_group", "").insert("$pending_reg_key", ""),
-        enum_set: syms.enum_set,
-        c_types: syms.c_types,
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd,
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
-        err: Core.Fmt.fmt_diag(code, ts, pos, msg, hint),
     }
 }
 

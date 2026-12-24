@@ -1,20 +1,8 @@
-fn Parse.EmitDecls.struct_fields_json_decodable(rem: U64, +flds: Array<String>, idx: U64) -> Bool {
-    if rem == 0 || idx >= flds.len() {
-        idx > 0
-    } else {
-        let +ent = flds.get_str(idx);
-        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
-        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
-        let +ok = fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" || fty == "F64"
-            || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>"
-            || fty == "Array<String>" || fty == "Array<U64>"
-            || Parse.EmitDecls.is_nested_json_struct(fty);
-        if ok {
-            Parse.EmitDecls.struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
-        } else {
-            false
-        }
-    }
+fn Parse.EmitDecls.emit_err_union_typedef(+bty: String) -> String {
+    let +parts = bty.split("|");
+    let +fields = Check.Types.err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
+    let +cty = Check.Types.c_type_of(bty);
+    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
 }
 
 fn Parse.EmitDecls.emit_struct_eq_body(
@@ -71,13 +59,6 @@ fn Parse.EmitDecls.emit_tuple_typedef(+bty: String) -> String {
     }
 }
 
-fn Parse.EmitDecls.emit_err_union_typedef(+bty: String) -> String {
-    let +parts = bty.split("|");
-    let +fields = Check.Types.err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
-    let +cty = Check.Types.c_type_of(bty);
-    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
-}
-
 fn Parse.EmitDecls.is_nested_json_struct(+fty: String) -> Bool {
     if fty.len() == 0 || fty.contains("<") {
         false
@@ -86,6 +67,25 @@ fn Parse.EmitDecls.is_nested_json_struct(+fty: String) -> Bool {
     } else {
         let +b0 = fty.byte_at(0);
         b0 >= 65 && b0 <= 90
+    }
+}
+
+fn Parse.EmitDecls.struct_fields_json_decodable(rem: U64, +flds: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= flds.len() {
+        idx > 0
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
+        let +ok = fty == "U64" || fty == "I64" || fty == "Bool" || fty == "String" || fty == "F64"
+            || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>"
+            || fty == "Array<String>" || fty == "Array<U64>"
+            || Parse.EmitDecls.is_nested_json_struct(fty);
+        if ok {
+            Parse.EmitDecls.struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
+        } else {
+            false
+        }
     }
 }
 

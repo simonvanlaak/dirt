@@ -1,28 +1,90 @@
-fn Core.Ast.fnv1a_loop(rem: U64, +s: String, idx: U64, h: U64) -> U64 {
-    if rem == 0 {
-        h
+fn Core.Ast.binop_prec(k: U64) -> U64 {
+    if k == 23 {
+        1
+    } else if k == 22 {
+        2
+    } else if k == 18 || k == 19 || k == 8 || k == 9 || k == 20 || k == 21 {
+        3
+    } else if k == 24 {
+        4
     } else {
-        let +b = s.byte_at(idx);
-        if b == 0 {
-            h
+        0
+    }
+}
+
+fn Core.Ast.dt_calls_loop(rem: U64, +lines: Array<String>, i: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || i >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(i);
+        Core.Ast.dt_calls_loop(rem.sat_sub(1), lines, i.wrap_add(1), if ln.starts_with("fn dt_f") { acc.push(ln) } else { acc })
+    }
+}
+
+fn Core.Ast.dt_cases_loop(rem: U64, i: U64, n: U64, s: U64, +fns: StrBuf, +calls: StrBuf, +args: Array<String>) -> String {
+    if rem == 0 || i >= n {
+        fns.push("@@DT@@").push(calls.finish()).push("@@DT@@").push(Core.Text.dt_join_lines(args.len().wrap_add(1), args, 0, StrBuf::new())).finish()
+    } else {
+        let +ty = Core.Util.dt_ty(s);
+        let +g = Core.Util.dt_gen(4, Core.Util.dt_next(s), ty, false);
+        let +a = Core.Util.dt_lit(g.s, ty);
+        let +b = Core.Util.dt_lit(Core.Util.dt_next(g.s), ty);
+        let +fname = "dt_f".concat(i.to_str());
+        let +fdef = "fn ".concat(fname).concat("(x: ").concat(ty).concat(", y: ").concat(ty).concat(") -> ").concat(ty).concat(" { ").concat(g.e).concat(" }\n");
+        let +call = fname.concat("(").concat(a).concat(", ").concat(b).concat(")");
+        let +sep = if i == 0 { "" } else { ".concat(\",\").concat(" };
+        let +close = if i == 0 { "" } else { ")" };
+        let +ncalls = if i == 0 { calls.push(call).push(".to_str()") } else { calls.push(sep).push(call).push(".to_str()").push(close) };
+        Core.Ast.dt_cases_loop(rem.sat_sub(1), i.wrap_add(1), n, Core.Util.dt_next(Core.Util.dt_next(g.s)), fns.push(fdef), ncalls, args.push(call))
+    }
+}
+
+fn Core.Ast.find_arm_body_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if depth == 0 && k == 10 {
+            pos
+        } else if k == 6 || k == 4 {
+            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
+        } else if k == 7 || k == 5 {
+            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
         } else {
-            let +nh = h.bit_xor(b).wrap_mul(1099511628211);
-            Core.Ast.fnv1a_loop(rem.sat_sub(1), s, idx.wrap_add(1), nh)
+            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
         }
     }
 }
 
-fn Core.Ast.scan_ws(rem: U64, +src: String, pos: U64, line: U64, col: U64) -> WsRes {
-    if rem == 0 {
-        WsRes { pos: pos, line: line, col: col }
+fn Core.Ast.find_arm_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
     } else {
-        let +b = src.byte_at(pos);
-        if b == 10 {
-            Core.Ast.scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line.wrap_add(1), 1)
-        } else if b == 32 || b == 13 || b == 9 {
-            Core.Ast.scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1))
+        let +k = ts.kinds.get_u64(pos);
+        if depth == 0 && (k == 10 || k == 7) {
+            pos
+        } else if k == 6 || k == 4 {
+            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
+        } else if k == 7 || k == 5 {
+            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
         } else {
-            WsRes { pos: pos, line: line, col: col }
+            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
+        }
+    }
+}
+
+fn Core.Ast.find_json_val_start(+line: String, +key: String) -> U64 {
+    let +pat = f"\"${key}\"";
+    let +slen = line.len();
+    let +p0 = Core.Str.find_sub_loop(slen.wrap_add(1), line, pat, 0);
+    if p0 > slen {
+        slen.wrap_add(1)
+    } else {
+        let +p1 = Core.Ast.skip_json_ws(slen.wrap_add(1), line, p0.wrap_add(pat.len()));
+        if line.byte_at(p1) != 58 {
+            slen.wrap_add(1)
+        } else {
+            Core.Ast.skip_json_ws(slen.wrap_add(1), line, p1.wrap_add(1))
         }
     }
 }
@@ -44,220 +106,16 @@ fn Core.Ast.find_top_comma(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
     }
 }
 
-fn Core.Ast.opt_inner(+bty: String) -> String {
-    if bty.starts_with("Option<") && bty.len() > 8 {
-        bty.slice(7, bty.len().sat_sub(1))
-    } else {
-        "U64"
-    }
-}
-
-fn Core.Ast.skip_braced(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
-    if rem == 0 || depth == 0 {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if k == 0 {
-            pos
-        } else if k == 6 {
-            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
-        } else if k == 7 {
-            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
-        } else {
-            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
-        }
-    }
-}
-
-fn Core.Ast.binop_prec(k: U64) -> U64 {
-    if k == 23 {
-        1
-    } else if k == 22 {
-        2
-    } else if k == 18 || k == 19 || k == 8 || k == 9 || k == 20 || k == 21 {
-        3
-    } else if k == 24 {
-        4
-    } else {
-        0
-    }
-}
-
-fn Core.Ast.scan_semi_item(rem: U64, +s: String, idx: U64) -> U64 {
+fn Core.Ast.fnv1a_loop(rem: U64, +s: String, idx: U64, h: U64) -> U64 {
     if rem == 0 {
-        idx
+        h
     } else {
         let +b = s.byte_at(idx);
-        if b == 0 || b == 59 {
-            idx
+        if b == 0 {
+            h
         } else {
-            Core.Ast.scan_semi_item(rem.sat_sub(1), s, idx.wrap_add(1))
-        }
-    }
-}
-
-fn Core.Ast.skip_to_top_brace(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, pdepth: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if pdepth == 0 && k == 6 {
-            pos
-        } else if k == 4 {
-            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.wrap_add(1))
-        } else if k == 5 {
-            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.sat_sub(1))
-        } else {
-            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth)
-        }
-    }
-}
-
-fn Core.Ast.skip_to_top_semi(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, bdepth: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if bdepth == 0 && k == 13 {
-            pos
-        } else if k == 6 {
-            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.wrap_add(1))
-        } else if k == 7 {
-            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.sat_sub(1))
-        } else {
-            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth)
-        }
-    }
-}
-
-fn Core.Ast.skip_if_chain(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        pos
-    } else {
-        let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-        let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
-        if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
-            let +p_after_else = t_end.wrap_add(1);
-            if ts.texts.get_str(p_after_else) == "if" {
-                Core.Ast.skip_if_chain(rem.sat_sub(1), ts, p_after_else, end_pos)
-            } else {
-                Core.Ast.skip_braced(end_pos.sat_sub(p_after_else).wrap_add(1), ts, p_after_else.wrap_add(1), 1)
-            }
-        } else {
-            t_end
-        }
-    }
-}
-
-fn Core.Ast.find_arm_body_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if depth == 0 && k == 10 {
-            pos
-        } else if k == 6 || k == 4 {
-            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
-        } else if k == 7 || k == 5 {
-            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
-        } else {
-            Core.Ast.find_arm_body_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
-        }
-    }
-}
-
-fn Core.Ast.rewrite_ident_loop(
-    rem: U64,
-    +src: String,
-    +ts: TokStream,
-    pos: U64,
-    +old_name: String,
-    +new_name: String,
-    last_off: U64,
-    +acc: String,
-) -> String {
-    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
-        acc.concat(src.slice(last_off, src.len()))
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        let +txt = ts.texts.get_str(pos);
-        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
-        if k == 1 && txt == old_name && prev_k != 14 {
-            let +o0 = ts.offsets.get_u64(pos);
-            let +o1 = o0.wrap_add(txt.len());
-            let +nacc = f"${acc}${src.slice(last_off, o0)}${new_name}";
-            Core.Ast.rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, o1, nacc)
-        } else {
-            Core.Ast.rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, last_off, acc)
-        }
-    }
-}
-
-fn Core.Ast.read_stdin_all_loop(rem: U64, +buf: StrBuf, first: Bool) -> String needs { Io } {
-    if rem == 0 {
-        buf.finish()
-    } else {
-        let +line = Io.read_line();
-        if line == "__EOF__" {
-            buf.finish()
-        } else {
-            let +b1 = if first { buf } else { buf.push("\n") };
-            Core.Ast.read_stdin_all_loop(rem.sat_sub(1), b1.push(line), false)
-        }
-    }
-}
-
-fn Core.Ast.store_rationale_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +msg: String) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= names.len() || msg == "" {
-        0
-    } else {
-        let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, names.get_str(idx), msg);
-        Core.Ast.store_rationale_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
-    }
-}
-
-fn Core.Ast.find_arm_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, depth: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        pos
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        if depth == 0 && (k == 10 || k == 7) {
-            pos
-        } else if k == 6 || k == 4 {
-            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.wrap_add(1))
-        } else if k == 7 || k == 5 {
-            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth.sat_sub(1))
-        } else {
-            Core.Ast.find_arm_end(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, depth)
-        }
-    }
-}
-
-fn Core.Ast.skip_json_ws(rem: U64, +s: String, idx: U64) -> U64 {
-    if rem == 0 {
-        idx
-    } else {
-        let +b = s.byte_at(idx);
-        if b == 32 || b == 9 || b == 13 || b == 10 {
-            Core.Ast.skip_json_ws(rem.sat_sub(1), s, idx.wrap_add(1))
-        } else {
-            idx
-        }
-    }
-}
-
-fn Core.Ast.find_json_val_start(+line: String, +key: String) -> U64 {
-    let +pat = f"\"${key}\"";
-    let +slen = line.len();
-    let +p0 = Core.Str.find_sub_loop(slen.wrap_add(1), line, pat, 0);
-    if p0 > slen {
-        slen.wrap_add(1)
-    } else {
-        let +p1 = Core.Ast.skip_json_ws(slen.wrap_add(1), line, p0.wrap_add(pat.len()));
-        if line.byte_at(p1) != 58 {
-            slen.wrap_add(1)
-        } else {
-            Core.Ast.skip_json_ws(slen.wrap_add(1), line, p1.wrap_add(1))
+            let +nh = h.bit_xor(b).wrap_mul(1099511628211);
+            Core.Ast.fnv1a_loop(rem.sat_sub(1), s, idx.wrap_add(1), nh)
         }
     }
 }
@@ -301,33 +159,6 @@ fn Core.Ast.grep_defs_ctx_loop(rem: U64, +db: String, +branch: String, +names: A
     }
 }
 
-fn Core.Ast.dt_cases_loop(rem: U64, i: U64, n: U64, s: U64, +fns: StrBuf, +calls: StrBuf, +args: Array<String>) -> String {
-    if rem == 0 || i >= n {
-        fns.push("@@DT@@").push(calls.finish()).push("@@DT@@").push(Core.Text.dt_join_lines(args.len().wrap_add(1), args, 0, StrBuf::new())).finish()
-    } else {
-        let +ty = Core.Util.dt_ty(s);
-        let +g = Core.Util.dt_gen(4, Core.Util.dt_next(s), ty, false);
-        let +a = Core.Util.dt_lit(g.s, ty);
-        let +b = Core.Util.dt_lit(Core.Util.dt_next(g.s), ty);
-        let +fname = "dt_f".concat(i.to_str());
-        let +fdef = "fn ".concat(fname).concat("(x: ").concat(ty).concat(", y: ").concat(ty).concat(") -> ").concat(ty).concat(" { ").concat(g.e).concat(" }\n");
-        let +call = fname.concat("(").concat(a).concat(", ").concat(b).concat(")");
-        let +sep = if i == 0 { "" } else { ".concat(\",\").concat(" };
-        let +close = if i == 0 { "" } else { ")" };
-        let +ncalls = if i == 0 { calls.push(call).push(".to_str()") } else { calls.push(sep).push(call).push(".to_str()").push(close) };
-        Core.Ast.dt_cases_loop(rem.sat_sub(1), i.wrap_add(1), n, Core.Util.dt_next(Core.Util.dt_next(g.s)), fns.push(fdef), ncalls, args.push(call))
-    }
-}
-
-fn Core.Ast.dt_calls_loop(rem: U64, +lines: Array<String>, i: U64, +acc: Array<String>) -> Array<String> {
-    if rem == 0 || i >= lines.len() {
-        acc
-    } else {
-        let +ln = lines.get_str(i);
-        Core.Ast.dt_calls_loop(rem.sat_sub(1), lines, i.wrap_add(1), if ln.starts_with("fn dt_f") { acc.push(ln) } else { acc })
-    }
-}
-
 fn Core.Ast.is_top_decl_kw(+ts: TokStream, pos: U64) -> Bool {
     let +kw = ts.texts.get_str(pos);
     if kw == "fn" || kw == "host_test" || kw == "law" || kw == "proof" || kw == "struct" || kw == "enum" || kw == "error" || kw == "effect" || kw == "extern" || kw == "const" || kw == "type" || kw == "trait" || kw == "impl" || kw == "topology" || kw == "@" {
@@ -336,6 +167,132 @@ fn Core.Ast.is_top_decl_kw(+ts: TokStream, pos: U64) -> Bool {
         pos == 0 || ts.texts.get_str(pos.sat_sub(1)) != "extern"
     } else {
         false
+    }
+}
+
+fn Core.Ast.opt_inner(+bty: String) -> String {
+    if bty.starts_with("Option<") && bty.len() > 8 {
+        bty.slice(7, bty.len().sat_sub(1))
+    } else {
+        "U64"
+    }
+}
+
+fn Core.Ast.read_stdin_all_loop(rem: U64, +buf: StrBuf, first: Bool) -> String needs { Io } {
+    if rem == 0 {
+        buf.finish()
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            buf.finish()
+        } else {
+            let +b1 = if first { buf } else { buf.push("\n") };
+            Core.Ast.read_stdin_all_loop(rem.sat_sub(1), b1.push(line), false)
+        }
+    }
+}
+
+fn Core.Ast.rewrite_ident_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    +old_name: String,
+    +new_name: String,
+    last_off: U64,
+    +acc: String,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        acc.concat(src.slice(last_off, src.len()))
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        if k == 1 && txt == old_name && prev_k != 14 {
+            let +o0 = ts.offsets.get_u64(pos);
+            let +o1 = o0.wrap_add(txt.len());
+            let +nacc = f"${acc}${src.slice(last_off, o0)}${new_name}";
+            Core.Ast.rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, o1, nacc)
+        } else {
+            Core.Ast.rewrite_ident_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), old_name, new_name, last_off, acc)
+        }
+    }
+}
+
+fn Core.Ast.scan_semi_item(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 || b == 59 {
+            idx
+        } else {
+            Core.Ast.scan_semi_item(rem.sat_sub(1), s, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Core.Ast.scan_ws(rem: U64, +src: String, pos: U64, line: U64, col: U64) -> WsRes {
+    if rem == 0 {
+        WsRes { pos: pos, line: line, col: col }
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 10 {
+            Core.Ast.scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line.wrap_add(1), 1)
+        } else if b == 32 || b == 13 || b == 9 {
+            Core.Ast.scan_ws(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1))
+        } else {
+            WsRes { pos: pos, line: line, col: col }
+        }
+    }
+}
+
+fn Core.Ast.skip_braced(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || depth == 0 {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 0 {
+            pos
+        } else if k == 6 {
+            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
+        } else if k == 7 {
+            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
+        } else {
+            Core.Ast.skip_braced(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
+        }
+    }
+}
+
+fn Core.Ast.skip_if_chain(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+        let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+        if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+            let +p_after_else = t_end.wrap_add(1);
+            if ts.texts.get_str(p_after_else) == "if" {
+                Core.Ast.skip_if_chain(rem.sat_sub(1), ts, p_after_else, end_pos)
+            } else {
+                Core.Ast.skip_braced(end_pos.sat_sub(p_after_else).wrap_add(1), ts, p_after_else.wrap_add(1), 1)
+            }
+        } else {
+            t_end
+        }
+    }
+}
+
+fn Core.Ast.skip_json_ws(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 || b == 9 || b == 13 || b == 10 {
+            Core.Ast.skip_json_ws(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            idx
+        }
     }
 }
 
@@ -348,6 +305,49 @@ fn Core.Ast.skip_to_next_decl(rem: U64, +ts: TokStream, pos: U64, depth: U64) ->
         let +k = ts.kinds.get_u64(pos);
         let +nd = if k == 6 { depth.wrap_add(1) } else if k == 7 { depth.sat_sub(1) } else { depth };
         Core.Ast.skip_to_next_decl(rem.sat_sub(1), ts, pos.wrap_add(1), nd)
+    }
+}
+
+fn Core.Ast.skip_to_top_brace(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, pdepth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if pdepth == 0 && k == 6 {
+            pos
+        } else if k == 4 {
+            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.wrap_add(1))
+        } else if k == 5 {
+            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth.sat_sub(1))
+        } else {
+            Core.Ast.skip_to_top_brace(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, pdepth)
+        }
+    }
+}
+
+fn Core.Ast.skip_to_top_semi(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, bdepth: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if bdepth == 0 && k == 13 {
+            pos
+        } else if k == 6 {
+            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.wrap_add(1))
+        } else if k == 7 {
+            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth.sat_sub(1))
+        } else {
+            Core.Ast.skip_to_top_semi(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, bdepth)
+        }
+    }
+}
+
+fn Core.Ast.store_rationale_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +msg: String) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() || msg == "" {
+        0
+    } else {
+        let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, names.get_str(idx), msg);
+        Core.Ast.store_rationale_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
     }
 }
 

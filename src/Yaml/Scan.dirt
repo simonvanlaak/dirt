@@ -1,72 +1,60 @@
-fn Yaml.Scan.skip_ws_comments_loop(rem: U64, +s: String, pos: U64, line: U64, col: U64, in_flow: Bool) -> (U64, U64, U64) {
-    if rem == 0 || pos >= s.len() {
-        (pos, line, col)
+fn Yaml.Scan.clear_sk_at(+sk: Array<U64>, flow: U64) -> Array<U64> {
+    if sk.len() >= 4 && sk.get_u64(sk.len().sat_sub(1)) == flow {
+        Yaml.take_u64(sk.len(), sk, 0, sk.len().sat_sub(4), Array::new())
     } else {
-        let +c = s.byte_at(pos);
-        if c == 32 || (c == 9 && (in_flow || col > 0)) {
-            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), in_flow)
-        } else if c == 10 {
-            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), line.wrap_add(1), 0, in_flow)
-        } else if c == 35 {
-            let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
-            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, eol, line, col.wrap_add(eol.sat_sub(pos)), in_flow)
+        sk
+    }
+}
+
+fn Yaml.Scan.handle_colon(
+    rem: U64,
+    +s: String,
+    p0: U64,
+    l0: U64,
+    c0: U64,
+    +inds1: Array<U64>,
+    flow: U64,
+    +sk_stack: Array<U64>,
+    +m1: Array<U64>,
+    +t1: Array<String>,
+    +e1: Array<String>,
+) -> (Array<U64>, Array<String>, Array<String>, String) {
+    if Yaml.Scan.has_sk_at(sk_stack, flow) {
+        let +base = sk_stack.len().sat_sub(4);
+        let +sk_tok = sk_stack.get_u64(base).sat_sub(1);
+        let +sk_ln = sk_stack.get_u64(base.wrap_add(1));
+        let +sk_cl = sk_stack.get_u64(base.wrap_add(2));
+        let +sk_next = Yaml.Scan.clear_sk_at(sk_stack, flow);
+        if flow == 0 && sk_ln != l0 {
+            (m1, t1, e1, "multiline simple key is not allowed in block mapping")
         } else {
-            (pos, line, col)
+            let (ma, ta, ea) = Yaml.Scan.insert_tok_at(m1, t1, e1, sk_tok, 13, "", "", 0, sk_ln, sk_cl);
+            let (inds2, mb, tb, eb) = if flow == 0 && sk_cl.wrap_add(1) > Yaml.Scan.top_ind(inds1) {
+                let (mc, tc, ec) = Yaml.Scan.insert_tok_at(ma, ta, ea, sk_tok, 5, "", "", 0, sk_ln, sk_cl);
+                (inds1.push(sk_cl.wrap_add(1)), mc, tc, ec)
+            } else {
+                (inds1, ma, ta, ea)
+            };
+            let (m3, t3, e3) = Yaml.Token.push_tok(mb, tb, eb, 14, "", "", 0, l0, c0);
+            Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(1), l0, c0.wrap_add(1), inds2, flow, flow > 0, sk_next, m3, t3, e3)
         }
+    } else {
+        let (inds2, m2, t2, e2) = if flow == 0 && c0.wrap_add(1) > Yaml.Scan.top_ind(inds1) {
+            let (ma, ta, ea) = Yaml.Token.push_tok(m1, t1, e1, 5, "", "", 0, l0, c0);
+            (inds1.push(c0.wrap_add(1)), ma, ta, ea)
+        } else {
+            (inds1, m1, t1, e1)
+        };
+        let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, 14, "", "", 0, l0, c0);
+        Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(1), l0, c0.wrap_add(1), inds2, flow, flow > 0, sk_stack, m3, t3, e3)
     }
 }
 
-fn Yaml.Scan.top_ind(+inds: Array<U64>) -> U64 {
-    if inds.len() == 0 { 0 } else { inds.get_u64(inds.len().sat_sub(1)) }
-}
-
-fn Yaml.Scan.pop_u64(+arr: Array<U64>) -> Array<U64> {
-    if arr.len() == 0 {
-        arr
+fn Yaml.Scan.has_sk_at(+sk: Array<U64>, flow: U64) -> Bool {
+    if sk.len() < 4 {
+        false
     } else {
-        Yaml.take_u64(arr.len(), arr, 0, arr.len().sat_sub(1), Array::new())
-    }
-}
-
-fn Yaml.Scan.unwind_loop(
-    rem: U64,
-    +inds: Array<U64>,
-    target: U64,
-    +meta: Array<U64>,
-    +texts: Array<String>,
-    +extras: Array<String>,
-    line: U64,
-    col: U64,
-) -> (Array<U64>, Array<U64>, Array<String>, Array<String>) {
-    if rem == 0 || inds.len() == 0 || Yaml.Scan.top_ind(inds) <= target {
-        (inds, meta, texts, extras)
-    } else {
-        let (m2, t2, e2) = Yaml.Token.push_tok(meta, texts, extras, 6, "", "", 0, line, col);
-        Yaml.Scan.unwind_loop(rem.sat_sub(1), Yaml.Scan.pop_u64(inds), target, m2, t2, e2, line, col)
-    }
-}
-
-fn Yaml.Scan.insert_u64_4_loop(
-    rem: U64,
-    +src: Array<U64>,
-    i: U64,
-    at_u64: U64,
-    k: U64,
-    st: U64,
-    ln: U64,
-    cl: U64,
-    inserted: Bool,
-    +dst: Array<U64>,
-) -> Array<U64> {
-    if rem == 0 {
-        dst
-    } else if !inserted && i == at_u64 {
-        let +d1 = dst.push(k).push(st).push(ln).push(cl);
-        Yaml.Scan.insert_u64_4_loop(rem.sat_sub(1), src, i, at_u64, k, st, ln, cl, true, d1)
-    } else if i < src.len() {
-        Yaml.Scan.insert_u64_4_loop(rem.sat_sub(1), src, i.wrap_add(1), at_u64, k, st, ln, cl, inserted, dst.push(src.get_u64(i)))
-    } else {
-        dst
+        sk.get_u64(sk.len().sat_sub(1)) == flow
     }
 }
 
@@ -106,6 +94,115 @@ fn Yaml.Scan.insert_tok_at(
     let +t2 = Yaml.Scan.insert_str_loop(texts.len().wrap_add(2), texts, 0, at_tok, text, false, Core.Str.empty_strs());
     let +e2 = Yaml.Scan.insert_str_loop(extras.len().wrap_add(2), extras, 0, at_tok, extra, false, Core.Str.empty_strs());
     (m2, t2, e2)
+}
+
+fn Yaml.Scan.insert_u64_4_loop(
+    rem: U64,
+    +src: Array<U64>,
+    i: U64,
+    at_u64: U64,
+    k: U64,
+    st: U64,
+    ln: U64,
+    cl: U64,
+    inserted: Bool,
+    +dst: Array<U64>,
+) -> Array<U64> {
+    if rem == 0 {
+        dst
+    } else if !inserted && i == at_u64 {
+        let +d1 = dst.push(k).push(st).push(ln).push(cl);
+        Yaml.Scan.insert_u64_4_loop(rem.sat_sub(1), src, i, at_u64, k, st, ln, cl, true, d1)
+    } else if i < src.len() {
+        Yaml.Scan.insert_u64_4_loop(rem.sat_sub(1), src, i.wrap_add(1), at_u64, k, st, ln, cl, inserted, dst.push(src.get_u64(i)))
+    } else {
+        dst
+    }
+}
+
+fn Yaml.Scan.loop_step(
+    rem: U64,
+    +s: String,
+    pos: U64,
+    line: U64,
+    col: U64,
+    +inds: Array<U64>,
+    flow: U64,
+    sk_ok: Bool,
+    +sk_stack: Array<U64>,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    +extras: Array<String>,
+) -> (Array<U64>, Array<String>, Array<String>, String) {
+    if rem == 0 {
+        (meta, texts, extras, "scanner ran out of steps")
+    } else {
+        let (p0, l0, c0) = Yaml.Scan.skip_ws_comments_loop(s.len().sat_sub(pos).wrap_add(1), s, pos, line, col, flow > 0);
+        let (inds1, m1, t1, e1) = if flow == 0 {
+            Yaml.Scan.unwind_loop(inds.len().wrap_add(1), inds, c0.wrap_add(1), meta, texts, extras, l0, c0)
+        } else {
+            (inds, meta, texts, extras)
+        };
+        let +sk_ok1 = if l0 > line && flow == 0 { true } else { sk_ok };
+        if p0 >= s.len() {
+            let (inds2, m2, t2, e2) = Yaml.Scan.unwind_loop(inds1.len().wrap_add(1), inds1, 0, m1, t1, e1, l0, c0);
+            let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, 1, "", "", 0, l0, c0);
+            (m3, t3, e3, "")
+        } else {
+            let +ch = s.byte_at(p0);
+            if c0 == 0 && flow == 0 && ch == 37 {
+                let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(p0).wrap_add(1), s, p0);
+                let +np = if eol < s.len() { eol.wrap_add(1) } else { eol };
+                Yaml.Scan.loop_step(rem.sat_sub(1), s, np, l0.wrap_add(1), 0, inds1, flow, true, sk_stack, m1, t1, e1)
+            } else if c0 == 0 && flow == 0 && (Yaml.Token.is_marker_at(s, p0, 45) || Yaml.Token.is_marker_at(s, p0, 46)) {
+                let (inds2, m2, t2, e2) = Yaml.Scan.unwind_loop(inds1.len().wrap_add(1), inds1, 0, m1, t1, e1, l0, c0);
+                let +tk = if ch == 45 { 2 } else { 3 };
+                let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, tk, "", "", 0, l0, c0);
+                Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(3), l0, c0.wrap_add(3), inds2, 0, false, Array::new(), m3, t3, e3)
+            } else {
+                Yaml.Scan.step_punct(rem, s, p0, l0, c0, inds1, flow, sk_ok1, sk_stack, m1, t1, e1)
+            }
+        }
+    }
+}
+
+fn Yaml.Scan.pop_u64(+arr: Array<U64>) -> Array<U64> {
+    if arr.len() == 0 {
+        arr
+    } else {
+        Yaml.take_u64(arr.len(), arr, 0, arr.len().sat_sub(1), Array::new())
+    }
+}
+
+fn Yaml.Scan.prev_json_like(+meta: Array<U64>) -> Bool {
+    let +n = Yaml.Token.tok_count(meta);
+    if n == 0 {
+        false
+    } else {
+        let +k = Yaml.Token.tok_kind(meta, n.sat_sub(1));
+        let +st = Yaml.Token.tok_style(meta, n.sat_sub(1));
+        k == 8 || k == 10 || (k == 18 && (st == 1 || st == 2))
+    }
+}
+
+fn Yaml.Scan.prune_sk(+sk: Array<U64>, flow: U64) -> Array<U64> {
+    Yaml.Scan.prune_sk_loop(sk.len().wrap_add(1), sk, flow)
+}
+
+fn Yaml.Scan.prune_sk_loop(rem: U64, +sk: Array<U64>, flow: U64) -> Array<U64> {
+    if rem == 0 || sk.len() < 4 {
+        sk
+    } else if sk.get_u64(sk.len().sat_sub(1)) > flow {
+        Yaml.Scan.prune_sk_loop(rem.sat_sub(1), Yaml.take_u64(sk.len(), sk, 0, sk.len().sat_sub(4), Array::new()), flow)
+    } else {
+        sk
+    }
+}
+
+fn Yaml.Scan.scan(+raw: String) -> (Array<U64>, Array<String>, Array<String>, String) {
+    let +s = Yaml.Token.normalize(raw);
+    let (m0, t0, e0) = Yaml.Token.push_tok(Array::new(), Core.Str.empty_strs(), Core.Str.empty_strs(), 0, "", "", 0, 0, 0);
+    Yaml.Scan.loop_step(s.len().wrap_mul(4).wrap_add(64), s, 0, 0, 0, Array::new(), 0, true, Array::new(), m0, t0, e0)
 }
 
 fn Yaml.Scan.scan_anchor_name_loop(rem: U64, +s: String, pos: U64) -> U64 {
@@ -158,94 +255,25 @@ fn Yaml.Scan.scan_verbatim_tag_loop(rem: U64, +s: String, pos: U64) -> U64 {
     }
 }
 
-fn Yaml.Scan.loop_step(
-    rem: U64,
-    +s: String,
-    pos: U64,
-    line: U64,
-    col: U64,
-    +inds: Array<U64>,
-    flow: U64,
-    sk_ok: Bool,
-    +sk_stack: Array<U64>,
-    +meta: Array<U64>,
-    +texts: Array<String>,
-    +extras: Array<String>,
-) -> (Array<U64>, Array<String>, Array<String>, String) {
-    if rem == 0 {
-        (meta, texts, extras, "scanner ran out of steps")
+fn Yaml.Scan.skip_ws_comments_loop(rem: U64, +s: String, pos: U64, line: U64, col: U64, in_flow: Bool) -> (U64, U64, U64) {
+    if rem == 0 || pos >= s.len() {
+        (pos, line, col)
     } else {
-        let (p0, l0, c0) = Yaml.Scan.skip_ws_comments_loop(s.len().sat_sub(pos).wrap_add(1), s, pos, line, col, flow > 0);
-        let (inds1, m1, t1, e1) = if flow == 0 {
-            Yaml.Scan.unwind_loop(inds.len().wrap_add(1), inds, c0.wrap_add(1), meta, texts, extras, l0, c0)
+        let +c = s.byte_at(pos);
+        if c == 32 || (c == 9 && (in_flow || col > 0)) {
+            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), in_flow)
+        } else if c == 10 {
+            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), line.wrap_add(1), 0, in_flow)
+        } else if c == 35 {
+            let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+            Yaml.Scan.skip_ws_comments_loop(rem.sat_sub(1), s, eol, line, col.wrap_add(eol.sat_sub(pos)), in_flow)
         } else {
-            (inds, meta, texts, extras)
-        };
-        let +sk_ok1 = if l0 > line && flow == 0 { true } else { sk_ok };
-        if p0 >= s.len() {
-            let (inds2, m2, t2, e2) = Yaml.Scan.unwind_loop(inds1.len().wrap_add(1), inds1, 0, m1, t1, e1, l0, c0);
-            let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, 1, "", "", 0, l0, c0);
-            (m3, t3, e3, "")
-        } else {
-            let +ch = s.byte_at(p0);
-            if c0 == 0 && flow == 0 && ch == 37 {
-                let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(p0).wrap_add(1), s, p0);
-                let +np = if eol < s.len() { eol.wrap_add(1) } else { eol };
-                Yaml.Scan.loop_step(rem.sat_sub(1), s, np, l0.wrap_add(1), 0, inds1, flow, true, sk_stack, m1, t1, e1)
-            } else if c0 == 0 && flow == 0 && (Yaml.Token.is_marker_at(s, p0, 45) || Yaml.Token.is_marker_at(s, p0, 46)) {
-                let (inds2, m2, t2, e2) = Yaml.Scan.unwind_loop(inds1.len().wrap_add(1), inds1, 0, m1, t1, e1, l0, c0);
-                let +tk = if ch == 45 { 2 } else { 3 };
-                let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, tk, "", "", 0, l0, c0);
-                Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(3), l0, c0.wrap_add(3), inds2, 0, false, Array::new(), m3, t3, e3)
-            } else {
-                Yaml.Scan.step_punct(rem, s, p0, l0, c0, inds1, flow, sk_ok1, sk_stack, m1, t1, e1)
-            }
+            (pos, line, col)
         }
     }
 }
 
-fn Yaml.Scan.prev_json_like(+meta: Array<U64>) -> Bool {
-    let +n = Yaml.Token.tok_count(meta);
-    if n == 0 {
-        false
-    } else {
-        let +k = Yaml.Token.tok_kind(meta, n.sat_sub(1));
-        let +st = Yaml.Token.tok_style(meta, n.sat_sub(1));
-        k == 8 || k == 10 || (k == 18 && (st == 1 || st == 2))
-    }
-}
-
-fn Yaml.Scan.has_sk_at(+sk: Array<U64>, flow: U64) -> Bool {
-    if sk.len() < 4 {
-        false
-    } else {
-        sk.get_u64(sk.len().sat_sub(1)) == flow
-    }
-}
-
-fn Yaml.Scan.clear_sk_at(+sk: Array<U64>, flow: U64) -> Array<U64> {
-    if sk.len() >= 4 && sk.get_u64(sk.len().sat_sub(1)) == flow {
-        Yaml.take_u64(sk.len(), sk, 0, sk.len().sat_sub(4), Array::new())
-    } else {
-        sk
-    }
-}
-
-fn Yaml.Scan.prune_sk_loop(rem: U64, +sk: Array<U64>, flow: U64) -> Array<U64> {
-    if rem == 0 || sk.len() < 4 {
-        sk
-    } else if sk.get_u64(sk.len().sat_sub(1)) > flow {
-        Yaml.Scan.prune_sk_loop(rem.sat_sub(1), Yaml.take_u64(sk.len(), sk, 0, sk.len().sat_sub(4), Array::new()), flow)
-    } else {
-        sk
-    }
-}
-
-fn Yaml.Scan.prune_sk(+sk: Array<U64>, flow: U64) -> Array<U64> {
-    Yaml.Scan.prune_sk_loop(sk.len().wrap_add(1), sk, flow)
-}
-
-fn Yaml.Scan.handle_colon(
+fn Yaml.Scan.step_atom(
     rem: U64,
     +s: String,
     p0: U64,
@@ -253,46 +281,41 @@ fn Yaml.Scan.handle_colon(
     c0: U64,
     +inds1: Array<U64>,
     flow: U64,
+    sk_ok1: Bool,
     +sk_stack: Array<U64>,
     +m1: Array<U64>,
     +t1: Array<String>,
     +e1: Array<String>,
 ) -> (Array<U64>, Array<String>, Array<String>, String) {
-    if Yaml.Scan.has_sk_at(sk_stack, flow) {
-        let +base = sk_stack.len().sat_sub(4);
-        let +sk_tok = sk_stack.get_u64(base).sat_sub(1);
-        let +sk_ln = sk_stack.get_u64(base.wrap_add(1));
-        let +sk_cl = sk_stack.get_u64(base.wrap_add(2));
-        let +sk_next = Yaml.Scan.clear_sk_at(sk_stack, flow);
-        if flow == 0 && sk_ln != l0 {
-            (m1, t1, e1, "multiline simple key is not allowed in block mapping")
+    let +ch = s.byte_at(p0);
+    let +nxt = Yaml.Token.byte_at_z(s, p0.wrap_add(1));
+    if ch == 58 && (Yaml.Token.is_blankz(nxt) || (flow > 0 && (Yaml.Token.is_flow_ind(nxt) || Yaml.Scan.prev_json_like(m1)))) {
+        Yaml.Scan.handle_colon(rem, s, p0, l0, c0, inds1, flow, sk_stack, m1, t1, e1)
+    } else if ch == 42 || ch == 38 {
+        let +end = Yaml.Scan.scan_anchor_name_loop(s.len().sat_sub(p0).wrap_add(1), s, p0.wrap_add(1));
+        let +name = s.slice(p0.wrap_add(1), end);
+        if name == "" {
+            (m1, t1, e1, "expected anchor or alias name")
         } else {
-            let (ma, ta, ea) = Yaml.Scan.insert_tok_at(m1, t1, e1, sk_tok, 13, "", "", 0, sk_ln, sk_cl);
-            let (inds2, mb, tb, eb) = if flow == 0 && sk_cl.wrap_add(1) > Yaml.Scan.top_ind(inds1) {
-                let (mc, tc, ec) = Yaml.Scan.insert_tok_at(ma, ta, ea, sk_tok, 5, "", "", 0, sk_ln, sk_cl);
-                (inds1.push(sk_cl.wrap_add(1)), mc, tc, ec)
-            } else {
-                (inds1, ma, ta, ea)
-            };
-            let (m3, t3, e3) = Yaml.Token.push_tok(mb, tb, eb, 14, "", "", 0, l0, c0);
-            Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(1), l0, c0.wrap_add(1), inds2, flow, flow > 0, sk_next, m3, t3, e3)
+            let +tok_idx = Yaml.Token.tok_count(m1);
+            let +sk2 = if sk_ok1 && !Yaml.Scan.has_sk_at(sk_stack, flow) { sk_stack.push(tok_idx.wrap_add(1)).push(l0).push(c0).push(flow) } else { sk_stack };
+            let +tk = if ch == 42 { 15 } else { 16 };
+            let (m2, t2, e2) = Yaml.Token.push_tok(m1, t1, e1, tk, name, "", 0, l0, c0);
+            Yaml.Scan.loop_step(rem.sat_sub(1), s, end, l0, c0.wrap_add(end.sat_sub(p0)), inds1, flow, ch == 38, sk2, m2, t2, e2)
+        }
+    } else if ch == 33 {
+        let (tag_str, end, terr) = Yaml.Scan.scan_tag(s, p0);
+        if terr != "" {
+            (m1, t1, e1, terr)
+        } else {
+            let +tok_idx = Yaml.Token.tok_count(m1);
+            let +sk2 = if sk_ok1 && !Yaml.Scan.has_sk_at(sk_stack, flow) { sk_stack.push(tok_idx.wrap_add(1)).push(l0).push(c0).push(flow) } else { sk_stack };
+            let (m2, t2, e2) = Yaml.Token.push_tok(m1, t1, e1, 17, tag_str, "", 0, l0, c0);
+            Yaml.Scan.loop_step(rem.sat_sub(1), s, end, l0, c0.wrap_add(end.sat_sub(p0)), inds1, flow, false, sk2, m2, t2, e2)
         }
     } else {
-        let (inds2, m2, t2, e2) = if flow == 0 && c0.wrap_add(1) > Yaml.Scan.top_ind(inds1) {
-            let (ma, ta, ea) = Yaml.Token.push_tok(m1, t1, e1, 5, "", "", 0, l0, c0);
-            (inds1.push(c0.wrap_add(1)), ma, ta, ea)
-        } else {
-            (inds1, m1, t1, e1)
-        };
-        let (m3, t3, e3) = Yaml.Token.push_tok(m2, t2, e2, 14, "", "", 0, l0, c0);
-        Yaml.Scan.loop_step(rem.sat_sub(1), s, p0.wrap_add(1), l0, c0.wrap_add(1), inds2, flow, flow > 0, sk_stack, m3, t3, e3)
+        Yaml.Scan.step_scalar(rem, s, p0, l0, c0, inds1, flow, sk_ok1, sk_stack, m1, t1, e1)
     }
-}
-
-fn Yaml.Scan.scan(+raw: String) -> (Array<U64>, Array<String>, Array<String>, String) {
-    let +s = Yaml.Token.normalize(raw);
-    let (m0, t0, e0) = Yaml.Token.push_tok(Array::new(), Core.Str.empty_strs(), Core.Str.empty_strs(), 0, "", "", 0, 0, 0);
-    Yaml.Scan.loop_step(s.len().wrap_mul(4).wrap_add(64), s, 0, 0, 0, Array::new(), 0, true, Array::new(), m0, t0, e0)
 }
 
 fn Yaml.Scan.step_punct(
@@ -356,51 +379,6 @@ fn Yaml.Scan.step_punct(
     }
 }
 
-fn Yaml.Scan.step_atom(
-    rem: U64,
-    +s: String,
-    p0: U64,
-    l0: U64,
-    c0: U64,
-    +inds1: Array<U64>,
-    flow: U64,
-    sk_ok1: Bool,
-    +sk_stack: Array<U64>,
-    +m1: Array<U64>,
-    +t1: Array<String>,
-    +e1: Array<String>,
-) -> (Array<U64>, Array<String>, Array<String>, String) {
-    let +ch = s.byte_at(p0);
-    let +nxt = Yaml.Token.byte_at_z(s, p0.wrap_add(1));
-    if ch == 58 && (Yaml.Token.is_blankz(nxt) || (flow > 0 && (Yaml.Token.is_flow_ind(nxt) || Yaml.Scan.prev_json_like(m1)))) {
-        Yaml.Scan.handle_colon(rem, s, p0, l0, c0, inds1, flow, sk_stack, m1, t1, e1)
-    } else if ch == 42 || ch == 38 {
-        let +end = Yaml.Scan.scan_anchor_name_loop(s.len().sat_sub(p0).wrap_add(1), s, p0.wrap_add(1));
-        let +name = s.slice(p0.wrap_add(1), end);
-        if name == "" {
-            (m1, t1, e1, "expected anchor or alias name")
-        } else {
-            let +tok_idx = Yaml.Token.tok_count(m1);
-            let +sk2 = if sk_ok1 && !Yaml.Scan.has_sk_at(sk_stack, flow) { sk_stack.push(tok_idx.wrap_add(1)).push(l0).push(c0).push(flow) } else { sk_stack };
-            let +tk = if ch == 42 { 15 } else { 16 };
-            let (m2, t2, e2) = Yaml.Token.push_tok(m1, t1, e1, tk, name, "", 0, l0, c0);
-            Yaml.Scan.loop_step(rem.sat_sub(1), s, end, l0, c0.wrap_add(end.sat_sub(p0)), inds1, flow, ch == 38, sk2, m2, t2, e2)
-        }
-    } else if ch == 33 {
-        let (tag_str, end, terr) = Yaml.Scan.scan_tag(s, p0);
-        if terr != "" {
-            (m1, t1, e1, terr)
-        } else {
-            let +tok_idx = Yaml.Token.tok_count(m1);
-            let +sk2 = if sk_ok1 && !Yaml.Scan.has_sk_at(sk_stack, flow) { sk_stack.push(tok_idx.wrap_add(1)).push(l0).push(c0).push(flow) } else { sk_stack };
-            let (m2, t2, e2) = Yaml.Token.push_tok(m1, t1, e1, 17, tag_str, "", 0, l0, c0);
-            Yaml.Scan.loop_step(rem.sat_sub(1), s, end, l0, c0.wrap_add(end.sat_sub(p0)), inds1, flow, false, sk2, m2, t2, e2)
-        }
-    } else {
-        Yaml.Scan.step_scalar(rem, s, p0, l0, c0, inds1, flow, sk_ok1, sk_stack, m1, t1, e1)
-    }
-}
-
 fn Yaml.Scan.step_scalar(
     rem: U64,
     +s: String,
@@ -455,6 +433,28 @@ fn Yaml.Scan.step_scalar(
             let (m2, t2, e2) = Yaml.Token.push_tok(m1, t1, e1, 18, txt, "", 0, l0, c0);
             Yaml.Scan.loop_step(rem.sat_sub(1), s, np, Yaml.Token.unpack_line(nlc), Yaml.Token.unpack_col(nlc), inds1, flow, false, sk2, m2, t2, e2)
         }
+    }
+}
+
+fn Yaml.Scan.top_ind(+inds: Array<U64>) -> U64 {
+    if inds.len() == 0 { 0 } else { inds.get_u64(inds.len().sat_sub(1)) }
+}
+
+fn Yaml.Scan.unwind_loop(
+    rem: U64,
+    +inds: Array<U64>,
+    target: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    +extras: Array<String>,
+    line: U64,
+    col: U64,
+) -> (Array<U64>, Array<U64>, Array<String>, Array<String>) {
+    if rem == 0 || inds.len() == 0 || Yaml.Scan.top_ind(inds) <= target {
+        (inds, meta, texts, extras)
+    } else {
+        let (m2, t2, e2) = Yaml.Token.push_tok(meta, texts, extras, 6, "", "", 0, line, col);
+        Yaml.Scan.unwind_loop(rem.sat_sub(1), Yaml.Scan.pop_u64(inds), target, m2, t2, e2, line, col)
     }
 }
 

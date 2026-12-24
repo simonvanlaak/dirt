@@ -1,3 +1,75 @@
+fn Smt.Adt.build_params(+pnames_csv: String, +ptys_semi: String, +syms: SymTables) -> String {
+    if pnames_csv == "" {
+        ""
+    } else {
+        let +names = pnames_csv.split(",");
+        let +tys = ptys_semi.split(";");
+        if names.len() != tys.len() {
+            "SKIP"
+        } else {
+            Smt.Adt.build_params_loop(names.len().wrap_add(1), names, tys, 0, syms, "")
+        }
+    }
+}
+
+fn Smt.Adt.build_params_loop(rem: U64, +names: Array<String>, +tys: Array<String>, idx: U64, +syms: SymTables, +acc: String) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +ty = tys.get_str(idx);
+        let +ssort = Smt.Adt.sort_full(32, ty, syms);
+        if ssort == "" {
+            "SKIP"
+        } else {
+            let +sep = if acc == "" { "" } else { " " };
+            Smt.Adt.build_params_loop(rem.sat_sub(1), names, tys, idx.wrap_add(1), syms, f"${acc}${sep}(v__${nm} ${ssort})")
+        }
+    }
+}
+
+fn Smt.Adt.field_index(+fl: String, +fname: String) -> U64 {
+    if fl == "" {
+        999999
+    } else {
+        let +parts = fl.split(",");
+        Smt.Adt.field_index_loop(parts.len().wrap_add(1), parts, 0, fname)
+    }
+}
+
+fn Smt.Adt.field_index_loop(rem: U64, +parts: Array<String>, idx: U64, +fname: String) -> U64 {
+    if rem == 0 || idx >= parts.len() {
+        999999
+    } else {
+        let +item = parts.get_str(idx);
+        let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+        if item.slice(0, col) == fname {
+            idx
+        } else {
+            Smt.Adt.field_index_loop(rem.sat_sub(1), parts, idx.wrap_add(1), fname)
+        }
+    }
+}
+
+fn Smt.Adt.fields_provable(fuel: U64, +parts: Array<String>, idx: U64, +syms: SymTables) -> Bool {
+    if fuel == 0 || idx >= parts.len() {
+        idx >= parts.len()
+    } else {
+        let +item = parts.get_str(idx);
+        if item == "" {
+            Smt.Adt.fields_provable(fuel.sat_sub(1), parts, idx.wrap_add(1), syms)
+        } else {
+            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+            let +fty = item.slice(col.wrap_add(1), item.len());
+            if Smt.Adt.sort_full(fuel.sat_sub(1), fty, syms) != "" {
+                Smt.Adt.fields_provable(fuel.sat_sub(1), parts, idx.wrap_add(1), syms)
+            } else {
+                false
+            }
+        }
+    }
+}
+
 fn Smt.Adt.range_assert_sym(+sym: String, +bty: String) -> String {
     if bty == "U8" {
         f"(assert (and (>= ${sym} 0) (< ${sym} 256)))\n"
@@ -55,78 +127,6 @@ fn Smt.Adt.sort_full(fuel: U64, +bty: String, +syms: SymTables) -> String {
         } else {
             ""
         }
-    }
-}
-
-fn Smt.Adt.fields_provable(fuel: U64, +parts: Array<String>, idx: U64, +syms: SymTables) -> Bool {
-    if fuel == 0 || idx >= parts.len() {
-        idx >= parts.len()
-    } else {
-        let +item = parts.get_str(idx);
-        if item == "" {
-            Smt.Adt.fields_provable(fuel.sat_sub(1), parts, idx.wrap_add(1), syms)
-        } else {
-            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
-            let +fty = item.slice(col.wrap_add(1), item.len());
-            if Smt.Adt.sort_full(fuel.sat_sub(1), fty, syms) != "" {
-                Smt.Adt.fields_provable(fuel.sat_sub(1), parts, idx.wrap_add(1), syms)
-            } else {
-                false
-            }
-        }
-    }
-}
-
-fn Smt.Adt.build_params_loop(rem: U64, +names: Array<String>, +tys: Array<String>, idx: U64, +syms: SymTables, +acc: String) -> String {
-    if rem == 0 || idx >= names.len() {
-        acc
-    } else {
-        let +nm = names.get_str(idx);
-        let +ty = tys.get_str(idx);
-        let +ssort = Smt.Adt.sort_full(32, ty, syms);
-        if ssort == "" {
-            "SKIP"
-        } else {
-            let +sep = if acc == "" { "" } else { " " };
-            Smt.Adt.build_params_loop(rem.sat_sub(1), names, tys, idx.wrap_add(1), syms, f"${acc}${sep}(v__${nm} ${ssort})")
-        }
-    }
-}
-
-fn Smt.Adt.build_params(+pnames_csv: String, +ptys_semi: String, +syms: SymTables) -> String {
-    if pnames_csv == "" {
-        ""
-    } else {
-        let +names = pnames_csv.split(",");
-        let +tys = ptys_semi.split(";");
-        if names.len() != tys.len() {
-            "SKIP"
-        } else {
-            Smt.Adt.build_params_loop(names.len().wrap_add(1), names, tys, 0, syms, "")
-        }
-    }
-}
-
-fn Smt.Adt.field_index_loop(rem: U64, +parts: Array<String>, idx: U64, +fname: String) -> U64 {
-    if rem == 0 || idx >= parts.len() {
-        999999
-    } else {
-        let +item = parts.get_str(idx);
-        let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
-        if item.slice(0, col) == fname {
-            idx
-        } else {
-            Smt.Adt.field_index_loop(rem.sat_sub(1), parts, idx.wrap_add(1), fname)
-        }
-    }
-}
-
-fn Smt.Adt.field_index(+fl: String, +fname: String) -> U64 {
-    if fl == "" {
-        999999
-    } else {
-        let +parts = fl.split(",");
-        Smt.Adt.field_index_loop(parts.len().wrap_add(1), parts, 0, fname)
     }
 }
 

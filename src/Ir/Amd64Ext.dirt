@@ -1,132 +1,7 @@
-fn Ir.Amd64Ext.ld_off(buf: Array<U64>, off: U64) -> Array<U64> {
-    Ir.Bin.u32_le(Ir.Bin.p3(buf, 72, 139, 128), off)
-}
-
-fn Ir.Amd64Ext.st_rcx_off(buf: Array<U64>, off: U64) -> Array<U64> {
-    Ir.Bin.u32_le(Ir.Bin.p3(buf, 72, 137, 129), off)
-}
-
 fn Ir.Amd64Ext.alloc_words(ctx: DirectCtx, nwords: U64) -> DirectCtx {
     let +nb = if nwords == 0 { 8 } else { nwords.wrap_mul(8) };
     let +b1 = Ir.Bin.u32_le(Ir.Bin.p1(ctx.buf, 191), nb);
     Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), "__dirt_alloc")
-}
-
-fn Ir.Amd64Ext.emit_fields(
-    fuel: U64,
-    +ar: IrArena,
-    lhead: U64,
-    +owner: String,
-    base_off: U64,
-    ptr_slot: U64,
-    +syms: SymTables,
-    ctx: DirectCtx,
-    +epi: String,
-) -> DirectCtx {
-    if fuel == 0 || lhead == 0 || ctx.err != "" {
-        ctx
-    } else {
-        let +fi = ar.list_val.get_u64(lhead);
-        let +nxt = ar.list_nxt.get_u64(lhead);
-        let +fnm = ar.s1.get_str(fi);
-        let +vid = ar.a.get_u64(fi);
-        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, vid, syms, ctx, epi);
-        if c1.err != "" {
-            c1
-        } else {
-            let +fidx = Ir.Layout.field_idx(syms, owner, fnm);
-            let +off = base_off.wrap_add(fidx.wrap_mul(8));
-            let +b1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(c1.buf, ptr_slot), off);
-            Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, nxt, owner, base_off, ptr_slot, syms, Ir.Bin.with_buf(c1, b1), epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.emit_tuple_elems(
-    fuel: U64,
-    +ar: IrArena,
-    lhead: U64,
-    idx: U64,
-    ptr_slot: U64,
-    +syms: SymTables,
-    ctx: DirectCtx,
-    +epi: String,
-) -> DirectCtx {
-    if fuel == 0 || lhead == 0 || ctx.err != "" {
-        ctx
-    } else {
-        let +eid = ar.list_val.get_u64(lhead);
-        let +nxt = ar.list_nxt.get_u64(lhead);
-        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, eid, syms, ctx, epi);
-        if c1.err != "" {
-            c1
-        } else {
-            let +b1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(c1.buf, ptr_slot), idx.wrap_mul(8));
-            Ir.Amd64Ext.emit_tuple_elems(fuel.sat_sub(1), ar, nxt, idx.wrap_add(1), ptr_slot, syms, Ir.Bin.with_buf(c1, b1), epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.f64_op(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +opn = ar.s1.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-        if c1.err != "" {
-            c1
-        } else if opn == "abs" {
-            let +b1 = Ir.Bin.u64_le(Ir.Bin.p2(c1.buf, 72, 185), 9223372036854775807);
-            Ir.Bin.with_buf(c1, Ir.Bin.p3(b1, 72, 33, 200))
-        } else if opn == "sqrt" {
-            let +b1 = Ir.Bin.p4(Ir.Bin.p1(c1.buf, 102), 72, 15, 110, 192);
-            let +b2 = Ir.Bin.p4(b1, 242, 15, 81, 192);
-            let +b3 = Ir.Bin.p4(Ir.Bin.p1(b2, 102), 72, 15, 126, 192);
-            Ir.Bin.with_buf(c1, b3)
-        } else if opn == "floor" || opn == "ceil" {
-            let +imm = if opn == "floor" { 9 } else { 10 };
-            let +b1 = Ir.Bin.p4(Ir.Bin.p1(c1.buf, 102), 72, 15, 110, 192);
-            let +b2 = Ir.Bin.p2(Ir.Bin.p4(b1, 102, 15, 58, 11), 192, imm);
-            let +b3 = Ir.Bin.p4(Ir.Bin.p1(b2, 102), 72, 15, 126, 192);
-            Ir.Bin.with_buf(c1, b3)
-        } else {
-            let (c2, lslot) = Ir.Bin.alloc_slot(c1);
-            let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
-            if c3.err != "" {
-                c3
-            } else {
-                let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
-                if opn == "eq_bits" {
-                    let +b1 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(b0, 72, 57, 193), 15, 148, 192), 15, 182, 192);
-                    Ir.Bin.with_buf(c3, b1)
-                } else {
-                    let +fop = if opn == "add" { 88 } else if opn == "sub" { 92 } else if opn == "mul" { 89 } else { 94 };
-                    let +b1 = Ir.Bin.p4(Ir.Bin.p1(b0, 102), 72, 15, 110, 193);
-                    let +b2 = Ir.Bin.p4(Ir.Bin.p1(b1, 102), 72, 15, 110, 200);
-                    let +b3 = Ir.Bin.p4(b2, 242, 15, fop, 193);
-                    let +b4 = Ir.Bin.p4(Ir.Bin.p1(b3, 102), 72, 15, 126, 192);
-                    Ir.Bin.with_buf(c3, b4)
-                }
-            }
-        }
-    }
-}
-
-fn Ir.Amd64Ext.call_rt1(ctx: DirectCtx, +sym: String) -> DirectCtx {
-    let +b1 = Ir.Bin.p3(ctx.buf, 72, 137, 199);
-    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
-}
-
-fn Ir.Amd64Ext.call_rt2(ctx: DirectCtx, s0: U64, s1: U64, +sym: String) -> DirectCtx {
-    let +b1 = Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(ctx.buf, 139, 0, s0), 139, 1, s1);
-    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
-}
-
-fn Ir.Amd64Ext.call_rt3(ctx: DirectCtx, s0: U64, s1: U64, s2: U64, +sym: String) -> DirectCtx {
-    let +b1 = Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(ctx.buf, 139, 0, s0), 139, 1, s1), 139, 2, s2);
-    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
 }
 
 fn Ir.Amd64Ext.builtin(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
@@ -192,6 +67,76 @@ fn Ir.Amd64Ext.builtin(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx:
     }
 }
 
+fn Ir.Amd64Ext.call_rt1(ctx: DirectCtx, +sym: String) -> DirectCtx {
+    let +b1 = Ir.Bin.p3(ctx.buf, 72, 137, 199);
+    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
+}
+
+fn Ir.Amd64Ext.call_rt2(ctx: DirectCtx, s0: U64, s1: U64, +sym: String) -> DirectCtx {
+    let +b1 = Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(ctx.buf, 139, 0, s0), 139, 1, s1);
+    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
+}
+
+fn Ir.Amd64Ext.call_rt3(ctx: DirectCtx, s0: U64, s1: U64, s2: U64, +sym: String) -> DirectCtx {
+    let +b1 = Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(Ir.Amd64.arg_mem(ctx.buf, 139, 0, s0), 139, 1, s1), 139, 2, s2);
+    Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, b1), sym)
+}
+
+fn Ir.Amd64Ext.emit_fields(
+    fuel: U64,
+    +ar: IrArena,
+    lhead: U64,
+    +owner: String,
+    base_off: U64,
+    ptr_slot: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+    +epi: String,
+) -> DirectCtx {
+    if fuel == 0 || lhead == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +fi = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +fnm = ar.s1.get_str(fi);
+        let +vid = ar.a.get_u64(fi);
+        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, vid, syms, ctx, epi);
+        if c1.err != "" {
+            c1
+        } else {
+            let +fidx = Ir.Layout.field_idx(syms, owner, fnm);
+            let +off = base_off.wrap_add(fidx.wrap_mul(8));
+            let +b1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(c1.buf, ptr_slot), off);
+            Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, nxt, owner, base_off, ptr_slot, syms, Ir.Bin.with_buf(c1, b1), epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.emit_tuple_elems(
+    fuel: U64,
+    +ar: IrArena,
+    lhead: U64,
+    idx: U64,
+    ptr_slot: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+    +epi: String,
+) -> DirectCtx {
+    if fuel == 0 || lhead == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +eid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, eid, syms, ctx, epi);
+        if c1.err != "" {
+            c1
+        } else {
+            let +b1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(c1.buf, ptr_slot), idx.wrap_mul(8));
+            Ir.Amd64Ext.emit_tuple_elems(fuel.sat_sub(1), ar, nxt, idx.wrap_add(1), ptr_slot, syms, Ir.Bin.with_buf(c1, b1), epi)
+        }
+    }
+}
+
 fn Ir.Amd64Ext.expr(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
     if fuel == 0 {
         Ir.Bin.set_err(ctx, "FuelExhausted")
@@ -230,6 +175,351 @@ fn Ir.Amd64Ext.expr(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Di
             }
         } else {
             Ir.Amd64Ext.expr_p1(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p1(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 12 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (c2, ev_s) = Ir.Bin.alloc_slot(c1);
+                let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c2.buf, ev_s), ev_s), 0);
+                let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
+                let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, b1), epi);
+                if c3.err != "" { c3 } else {
+                    let +c4 = if d.bit_and(2) == 0 { Ir.Amd64.emit_return_jmp(c3, epi) } else { c3 };
+                    let +ok_off = c4.buf.len();
+                    let +b2 = Ir.Amd64.patch_rel(c4.buf, p_ok, ok_off);
+                    let (c5, vs) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c4, b2));
+                    let +b3 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c5.buf, ev_s), 8), vs);
+                    let +saved = c5.locals;
+                    let +c6 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.bind_local(Ir.Bin.with_buf(c5, b3), s2, vs), epi);
+                    Ir.Bin.with_locals(c6, saved, c6.n_locals, c6.tco_off)
+                }
+            }
+        } else {
+            Ir.Amd64Ext.expr_p2(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p2(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 20 {
+            let +has_acc = s1 != "";
+            let (c0, acc_s) = Ir.Bin.alloc_slot(ctx);
+            let (c1, arr_s) = Ir.Bin.alloc_slot(c0);
+            let (c2, it_s) = Ir.Bin.alloc_slot(c1);
+            let (c3, en_s) = Ir.Bin.alloc_slot(c2);
+            let +c4 = if has_acc {
+                let +ci = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, c3, epi);
+                Ir.Bin.with_buf(ci, Ir.Amd64.st_rax(ci.buf, acc_s))
+            } else { c3 };
+            let +c5 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, c4, epi);
+            if c5.err != "" { c5 } else {
+                let +c6 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c5, Ir.Amd64.st_rax(c5.buf, arr_s)), "rt__array_len");
+                let +b0 = Ir.Amd64.st_rax(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c6.buf, en_s), 0), it_s);
+                let +loop_top = b0.len();
+                let +b1 = Ir.Bin.p3(Ir.Amd64.ld_rax(Ir.Amd64.ld_rcx(b0, it_s), en_s), 72, 57, 193);
+                let +p_exit = b1.len().wrap_add(2);
+                let +b2 = Ir.Bin.u32_le(Ir.Bin.p2(b1, 15, 131), 0);
+                let +c7 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c6, b2), arr_s, it_s, "rt__array_get_u64");
+                let (c8, ev_s) = Ir.Bin.alloc_slot(c7);
+                let +saved = c8.locals;
+                let +cb0 = Ir.Bin.bind_local(Ir.Bin.with_buf(c8, Ir.Amd64.st_rax(c8.buf, ev_s)), s2, ev_s);
+                let +cb1 = if has_acc { Ir.Bin.bind_local(cb0, s1, acc_s) } else { cb0 };
+                let +cb2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, cb1, epi);
+                if cb2.err != "" { cb2 } else {
+                    let +b3 = if has_acc { Ir.Amd64.st_rax(cb2.buf, acc_s) } else { cb2.buf };
+                    let +b4 = Ir.Amd64.st_rax(Ir.Bin.p3(Ir.Amd64.ld_rax(b3, it_s), 72, 255, 192), it_s);
+                    let (b5, p_back) = Ir.Amd64.jmp_placeholder(b4);
+                    let +ex_off = b5.len();
+                    let +b6 = Ir.Amd64.patch_rel(Ir.Amd64.patch_rel(b5, p_back, loop_top), p_exit, ex_off);
+                    let +b7 = if has_acc { Ir.Amd64.ld_rax(b6, acc_s) } else { Ir.Amd64.mov_imm(b6, 0) };
+                    Ir.Bin.with_locals(Ir.Bin.with_buf(cb2, b7), saved, cb2.n_locals, cb2.tco_off)
+                }
+            }
+        } else if op == 25 {
+            Ir.Amd64Ext.f64_op(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
+        } else if op == 35 {
+            Ir.Amd64Ext.hof(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
+        } else {
+            Ir.Amd64Ext.expr_p3(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p3(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 36 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (c2, sa) = Ir.Bin.alloc_slot(c1);
+                let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, sa)), epi);
+                if c3.err != "" { c3 } else if d == 0 {
+                    let (c4, sl) = Ir.Bin.alloc_slot(c3);
+                    let +b0 = Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c4.buf, sl), sa);
+                    let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
+                    let +c5 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(b1, sl)), "__dirt_print_str");
+                    let +b2 = Ir.Amd64.mov_imm(c5.buf, 1);
+                    let (b3, p_done) = Ir.Amd64.jmp_placeholder(b2);
+                    let +ok_off = b3.len();
+                    let +b4 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b3, p_ok, ok_off), 0);
+                    Ir.Bin.with_buf(c5, Ir.Amd64.patch_here(b4, p_done))
+                } else {
+                    let (c4, sb) = Ir.Bin.alloc_slot(c3);
+                    let +c5 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, sb)), epi);
+                    if c5.err != "" { c5 } else {
+                        let (c6, sl) = Ir.Bin.alloc_slot(c5);
+                        let +c7 = Ir.Bin.with_buf(c6, Ir.Amd64.st_rax(c6.buf, sl));
+                        let +c8 = if s1 == "String" {
+                            Ir.Amd64Ext.call_rt2(c7, sa, sb, "rt__str_eq")
+                        } else {
+                            let +bc = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Amd64.ld_rax(Ir.Amd64.ld_rcx(c7.buf, sa), sb), 72, 57, 193), 15, 148, 192), 15, 182, 192);
+                            Ir.Bin.with_buf(c7, bc)
+                        };
+                        let (b1, p_ok) = Ir.Amd64.jnz_placeholder(c8.buf);
+                        let +c9 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c8, Ir.Amd64.ld_rax(b1, sl)), "__dirt_print_str");
+                        let +b2 = Ir.Amd64.mov_imm(c9.buf, 1);
+                        let (b3, p_done) = Ir.Amd64.jmp_placeholder(b2);
+                        let +ok_off = b3.len();
+                        let +b4 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b3, p_ok, ok_off), 0);
+                        Ir.Bin.with_buf(c9, Ir.Amd64.patch_here(b4, p_done))
+                    }
+                }
+            }
+        } else {
+            Ir.Amd64Ext.expr_p4(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p4(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 40 {
+            let +nf = Ir.Layout.field_count(syms, s1);
+            let +c1 = Ir.Amd64Ext.alloc_words(ctx, nf);
+            let (c2, ps) = Ir.Bin.alloc_slot(c1);
+            let +c3 = Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, a, s1, 0, ps, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, ps)), epi);
+            if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
+        } else if op == 42 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let +fidx = Ir.Layout.field_idx(syms, s2, s1);
+                Ir.Bin.with_buf(c1, Ir.Amd64Ext.ld_off(c1.buf, fidx.wrap_mul(8)))
+            }
+        } else if op == 43 {
+            let +tag = Ir.Bin.enum_tag(syms, s1, s3);
+            if d == 1 {
+                let +owner = f"${s1}::${s3}";
+                let +nf = Ir.Layout.field_count(syms, owner);
+                let +c1 = Ir.Amd64Ext.alloc_words(ctx, nf.wrap_add(1));
+                let (c2, ps) = Ir.Bin.alloc_slot(c1);
+                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c2.buf, ps), tag), ps), 0);
+                let +c3 = Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, a, owner, 8, ps, syms, Ir.Bin.with_buf(c2, b0), epi);
+                if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
+            } else if Ir.Layout.enum_has_payload(syms, s1) {
+                let +c1 = Ir.Amd64Ext.alloc_words(ctx, 1);
+                let (c2, ps) = Ir.Bin.alloc_slot(c1);
+                let +b0 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c2.buf, ps), tag), ps), 0), ps);
+                Ir.Bin.with_buf(c2, b0)
+            } else {
+                Ir.Bin.with_buf(ctx, Ir.Amd64.mov_imm(ctx.buf, tag))
+            }
+        } else if op == 44 {
+            let +nw = Ir.Bin.list_len(ar.list_val.len().wrap_add(1), ar, a, 0);
+            let +c1 = Ir.Amd64Ext.alloc_words(ctx, nw);
+            let (c2, ps) = Ir.Bin.alloc_slot(c1);
+            let +c3 = Ir.Amd64Ext.emit_tuple_elems(fuel.sat_sub(1), ar, a, 0, ps, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, ps)), epi);
+            if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
+        } else {
+            Ir.Amd64Ext.expr_p5(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p5(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 45 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else { Ir.Bin.with_buf(c1, Ir.Amd64Ext.ld_off(c1.buf, c.wrap_mul(8))) }
+        } else if op == 46 || op == 48 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (c2, vs) = Ir.Bin.alloc_slot(c1);
+                let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, vs)), if op == 46 { 2 } else { 3 });
+                let (c4, ps) = Ir.Bin.alloc_slot(c3);
+                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c4.buf, ps), 1), ps), 0);
+                let +b1 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(b0, vs), ps), 8), ps);
+                Ir.Bin.with_buf(c4, b1)
+            }
+        } else if op == 47 {
+            Ir.Amd64Ext.alloc_words(ctx, 2)
+        } else if op == 49 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (c2, vs) = Ir.Bin.alloc_slot(c1);
+                let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, vs)), 3);
+                let (c4, ps) = Ir.Bin.alloc_slot(c3);
+                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c4.buf, ps), vs), ps), 8);
+                let +b1 = if c < 999999 { Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(b0, c), ps), 16) } else { b0 };
+                Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(b1, ps))
+            }
+        } else {
+            Ir.Amd64Ext.expr_p6(fuel, ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Amd64Ext.expr_p6(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 50 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else {
+                let (c2, ts) = Ir.Bin.alloc_slot(c1);
+                let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c2.buf, ts), ts), 0);
+                let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
+                let +c3 = if d == 1 {
+                    Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, b1), 2)
+                } else {
+                    let (ct0, ep_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c2, b1));
+                    let (ct1, dn_s) = Ir.Bin.alloc_slot(ct0);
+                    let (ct2, ln_s) = Ir.Bin.alloc_slot(ct1);
+                    let (ct3, ms_s) = Ir.Bin.alloc_slot(ct2);
+                    let +bt0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(ct3.buf, ts), 8), ep_s);
+                    let +ct4 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(ct3, bt0), s1);
+                    let +bt1 = Ir.Amd64.st_rax(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(ct4.buf, dn_s), c), ln_s);
+                    let +ct5 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(ct4, bt1), "");
+                    let +ct6 = Ir.Amd64.call_with_args(Ir.Bin.with_buf(ct5, Ir.Amd64.st_rax(ct5.buf, ms_s)), Core.Util.empty_u64s().push(ep_s).push(dn_s).push(ln_s).push(ms_s), "rt__trace_push_for", false, 0);
+                    let +ce = Ir.Amd64Ext.alloc_words(ct6, 3);
+                    let (ce1, ps) = Ir.Bin.alloc_slot(ce);
+                    let +eb0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(ce1.buf, ps), ep_s), ps), 8);
+                    let +eb1 = if b < 999999 { Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(eb0, b), ps), 16) } else { eb0 };
+                    Ir.Bin.with_buf(ce1, Ir.Amd64.ld_rax(eb1, ps))
+                };
+                let +c4 = Ir.Amd64.emit_return_jmp(c3, epi);
+                let +ok_off = c4.buf.len();
+                let +b2 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.patch_rel(c4.buf, p_ok, ok_off), ts), 8);
+                Ir.Bin.with_buf(c4, b2)
+            }
+        } else if op == 51 {
+            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            if c1.err != "" { c1 } else { Ir.Amd64Ext.call_rt1(c1, "ref_new__".concat(s1)) }
+        } else if op == 55 {
+            Ir.Amd64Meth.method(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
+        } else if op == 56 {
+            Ir.Amd64Ext.builtin(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
+        } else {
+            Ir.Bin.set_err(ctx, f"DirectX64Unsupported: ir op ${op.to_str()}")
+        }
+    }
+}
+
+fn Ir.Amd64Ext.f64_op(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +opn = ar.s1.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+        if c1.err != "" {
+            c1
+        } else if opn == "abs" {
+            let +b1 = Ir.Bin.u64_le(Ir.Bin.p2(c1.buf, 72, 185), 9223372036854775807);
+            Ir.Bin.with_buf(c1, Ir.Bin.p3(b1, 72, 33, 200))
+        } else if opn == "sqrt" {
+            let +b1 = Ir.Bin.p4(Ir.Bin.p1(c1.buf, 102), 72, 15, 110, 192);
+            let +b2 = Ir.Bin.p4(b1, 242, 15, 81, 192);
+            let +b3 = Ir.Bin.p4(Ir.Bin.p1(b2, 102), 72, 15, 126, 192);
+            Ir.Bin.with_buf(c1, b3)
+        } else if opn == "floor" || opn == "ceil" {
+            let +imm = if opn == "floor" { 9 } else { 10 };
+            let +b1 = Ir.Bin.p4(Ir.Bin.p1(c1.buf, 102), 72, 15, 110, 192);
+            let +b2 = Ir.Bin.p2(Ir.Bin.p4(b1, 102, 15, 58, 11), 192, imm);
+            let +b3 = Ir.Bin.p4(Ir.Bin.p1(b2, 102), 72, 15, 126, 192);
+            Ir.Bin.with_buf(c1, b3)
+        } else {
+            let (c2, lslot) = Ir.Bin.alloc_slot(c1);
+            let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
+            if c3.err != "" {
+                c3
+            } else {
+                let +b0 = Ir.Amd64.ld_rcx(c3.buf, lslot);
+                if opn == "eq_bits" {
+                    let +b1 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(b0, 72, 57, 193), 15, 148, 192), 15, 182, 192);
+                    Ir.Bin.with_buf(c3, b1)
+                } else {
+                    let +fop = if opn == "add" { 88 } else if opn == "sub" { 92 } else if opn == "mul" { 89 } else { 94 };
+                    let +b1 = Ir.Bin.p4(Ir.Bin.p1(b0, 102), 72, 15, 110, 193);
+                    let +b2 = Ir.Bin.p4(Ir.Bin.p1(b1, 102), 72, 15, 110, 200);
+                    let +b3 = Ir.Bin.p4(b2, 242, 15, fop, 193);
+                    let +b4 = Ir.Bin.p4(Ir.Bin.p1(b3, 102), 72, 15, 126, 192);
+                    Ir.Bin.with_buf(c3, b4)
+                }
+            }
         }
     }
 }
@@ -306,301 +596,11 @@ fn Ir.Amd64Ext.hof(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Dir
     }
 }
 
-fn Ir.Amd64Ext.expr_p6(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 50 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let (c2, ts) = Ir.Bin.alloc_slot(c1);
-                let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c2.buf, ts), ts), 0);
-                let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
-                let +c3 = if d == 1 {
-                    Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, b1), 2)
-                } else {
-                    let (ct0, ep_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c2, b1));
-                    let (ct1, dn_s) = Ir.Bin.alloc_slot(ct0);
-                    let (ct2, ln_s) = Ir.Bin.alloc_slot(ct1);
-                    let (ct3, ms_s) = Ir.Bin.alloc_slot(ct2);
-                    let +bt0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(ct3.buf, ts), 8), ep_s);
-                    let +ct4 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(ct3, bt0), s1);
-                    let +bt1 = Ir.Amd64.st_rax(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(ct4.buf, dn_s), c), ln_s);
-                    let +ct5 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(ct4, bt1), "");
-                    let +ct6 = Ir.Amd64.call_with_args(Ir.Bin.with_buf(ct5, Ir.Amd64.st_rax(ct5.buf, ms_s)), Core.Util.empty_u64s().push(ep_s).push(dn_s).push(ln_s).push(ms_s), "rt__trace_push_for", false, 0);
-                    let +ce = Ir.Amd64Ext.alloc_words(ct6, 3);
-                    let (ce1, ps) = Ir.Bin.alloc_slot(ce);
-                    let +eb0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(ce1.buf, ps), ep_s), ps), 8);
-                    let +eb1 = if b < 999999 { Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(eb0, b), ps), 16) } else { eb0 };
-                    Ir.Bin.with_buf(ce1, Ir.Amd64.ld_rax(eb1, ps))
-                };
-                let +c4 = Ir.Amd64.emit_return_jmp(c3, epi);
-                let +ok_off = c4.buf.len();
-                let +b2 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.patch_rel(c4.buf, p_ok, ok_off), ts), 8);
-                Ir.Bin.with_buf(c4, b2)
-            }
-        } else if op == 51 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else { Ir.Amd64Ext.call_rt1(c1, "ref_new__".concat(s1)) }
-        } else if op == 55 {
-            Ir.Amd64Meth.method(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
-        } else if op == 56 {
-            Ir.Amd64Ext.builtin(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
-        } else {
-            Ir.Bin.set_err(ctx, f"DirectX64Unsupported: ir op ${op.to_str()}")
-        }
-    }
+fn Ir.Amd64Ext.ld_off(buf: Array<U64>, off: U64) -> Array<U64> {
+    Ir.Bin.u32_le(Ir.Bin.p3(buf, 72, 139, 128), off)
 }
 
-fn Ir.Amd64Ext.expr_p5(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 45 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else { Ir.Bin.with_buf(c1, Ir.Amd64Ext.ld_off(c1.buf, c.wrap_mul(8))) }
-        } else if op == 46 || op == 48 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let (c2, vs) = Ir.Bin.alloc_slot(c1);
-                let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, vs)), if op == 46 { 2 } else { 3 });
-                let (c4, ps) = Ir.Bin.alloc_slot(c3);
-                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c4.buf, ps), 1), ps), 0);
-                let +b1 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(b0, vs), ps), 8), ps);
-                Ir.Bin.with_buf(c4, b1)
-            }
-        } else if op == 47 {
-            Ir.Amd64Ext.alloc_words(ctx, 2)
-        } else if op == 49 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let (c2, vs) = Ir.Bin.alloc_slot(c1);
-                let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, vs)), 3);
-                let (c4, ps) = Ir.Bin.alloc_slot(c3);
-                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c4.buf, ps), vs), ps), 8);
-                let +b1 = if c < 999999 { Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(b0, c), ps), 16) } else { b0 };
-                Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(b1, ps))
-            }
-        } else {
-            Ir.Amd64Ext.expr_p6(fuel, ar, nid, syms, ctx, epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.expr_p4(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 40 {
-            let +nf = Ir.Layout.field_count(syms, s1);
-            let +c1 = Ir.Amd64Ext.alloc_words(ctx, nf);
-            let (c2, ps) = Ir.Bin.alloc_slot(c1);
-            let +c3 = Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, a, s1, 0, ps, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, ps)), epi);
-            if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
-        } else if op == 42 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let +fidx = Ir.Layout.field_idx(syms, s2, s1);
-                Ir.Bin.with_buf(c1, Ir.Amd64Ext.ld_off(c1.buf, fidx.wrap_mul(8)))
-            }
-        } else if op == 43 {
-            let +tag = Ir.Bin.enum_tag(syms, s1, s3);
-            if d == 1 {
-                let +owner = f"${s1}::${s3}";
-                let +nf = Ir.Layout.field_count(syms, owner);
-                let +c1 = Ir.Amd64Ext.alloc_words(ctx, nf.wrap_add(1));
-                let (c2, ps) = Ir.Bin.alloc_slot(c1);
-                let +b0 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c2.buf, ps), tag), ps), 0);
-                let +c3 = Ir.Amd64Ext.emit_fields(fuel.sat_sub(1), ar, a, owner, 8, ps, syms, Ir.Bin.with_buf(c2, b0), epi);
-                if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
-            } else if Ir.Layout.enum_has_payload(syms, s1) {
-                let +c1 = Ir.Amd64Ext.alloc_words(ctx, 1);
-                let (c2, ps) = Ir.Bin.alloc_slot(c1);
-                let +b0 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c2.buf, ps), tag), ps), 0), ps);
-                Ir.Bin.with_buf(c2, b0)
-            } else {
-                Ir.Bin.with_buf(ctx, Ir.Amd64.mov_imm(ctx.buf, tag))
-            }
-        } else if op == 44 {
-            let +nw = Ir.Bin.list_len(ar.list_val.len().wrap_add(1), ar, a, 0);
-            let +c1 = Ir.Amd64Ext.alloc_words(ctx, nw);
-            let (c2, ps) = Ir.Bin.alloc_slot(c1);
-            let +c3 = Ir.Amd64Ext.emit_tuple_elems(fuel.sat_sub(1), ar, a, 0, ps, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, ps)), epi);
-            if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(c3.buf, ps)) }
-        } else {
-            Ir.Amd64Ext.expr_p5(fuel, ar, nid, syms, ctx, epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.expr_p3(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 36 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let (c2, sa) = Ir.Bin.alloc_slot(c1);
-                let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, sa)), epi);
-                if c3.err != "" { c3 } else if d == 0 {
-                    let (c4, sl) = Ir.Bin.alloc_slot(c3);
-                    let +b0 = Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c4.buf, sl), sa);
-                    let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
-                    let +c5 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(b1, sl)), "__dirt_print_str");
-                    let +b2 = Ir.Amd64.mov_imm(c5.buf, 1);
-                    let (b3, p_done) = Ir.Amd64.jmp_placeholder(b2);
-                    let +ok_off = b3.len();
-                    let +b4 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b3, p_ok, ok_off), 0);
-                    Ir.Bin.with_buf(c5, Ir.Amd64.patch_here(b4, p_done))
-                } else {
-                    let (c4, sb) = Ir.Bin.alloc_slot(c3);
-                    let +c5 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, sb)), epi);
-                    if c5.err != "" { c5 } else {
-                        let (c6, sl) = Ir.Bin.alloc_slot(c5);
-                        let +c7 = Ir.Bin.with_buf(c6, Ir.Amd64.st_rax(c6.buf, sl));
-                        let +c8 = if s1 == "String" {
-                            Ir.Amd64Ext.call_rt2(c7, sa, sb, "rt__str_eq")
-                        } else {
-                            let +bc = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Amd64.ld_rax(Ir.Amd64.ld_rcx(c7.buf, sa), sb), 72, 57, 193), 15, 148, 192), 15, 182, 192);
-                            Ir.Bin.with_buf(c7, bc)
-                        };
-                        let (b1, p_ok) = Ir.Amd64.jnz_placeholder(c8.buf);
-                        let +c9 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c8, Ir.Amd64.ld_rax(b1, sl)), "__dirt_print_str");
-                        let +b2 = Ir.Amd64.mov_imm(c9.buf, 1);
-                        let (b3, p_done) = Ir.Amd64.jmp_placeholder(b2);
-                        let +ok_off = b3.len();
-                        let +b4 = Ir.Amd64.mov_imm(Ir.Amd64.patch_rel(b3, p_ok, ok_off), 0);
-                        Ir.Bin.with_buf(c9, Ir.Amd64.patch_here(b4, p_done))
-                    }
-                }
-            }
-        } else {
-            Ir.Amd64Ext.expr_p4(fuel, ar, nid, syms, ctx, epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.expr_p2(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 20 {
-            let +has_acc = s1 != "";
-            let (c0, acc_s) = Ir.Bin.alloc_slot(ctx);
-            let (c1, arr_s) = Ir.Bin.alloc_slot(c0);
-            let (c2, it_s) = Ir.Bin.alloc_slot(c1);
-            let (c3, en_s) = Ir.Bin.alloc_slot(c2);
-            let +c4 = if has_acc {
-                let +ci = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, c3, epi);
-                Ir.Bin.with_buf(ci, Ir.Amd64.st_rax(ci.buf, acc_s))
-            } else { c3 };
-            let +c5 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, c4, epi);
-            if c5.err != "" { c5 } else {
-                let +c6 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c5, Ir.Amd64.st_rax(c5.buf, arr_s)), "rt__array_len");
-                let +b0 = Ir.Amd64.st_rax(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c6.buf, en_s), 0), it_s);
-                let +loop_top = b0.len();
-                let +b1 = Ir.Bin.p3(Ir.Amd64.ld_rax(Ir.Amd64.ld_rcx(b0, it_s), en_s), 72, 57, 193);
-                let +p_exit = b1.len().wrap_add(2);
-                let +b2 = Ir.Bin.u32_le(Ir.Bin.p2(b1, 15, 131), 0);
-                let +c7 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c6, b2), arr_s, it_s, "rt__array_get_u64");
-                let (c8, ev_s) = Ir.Bin.alloc_slot(c7);
-                let +saved = c8.locals;
-                let +cb0 = Ir.Bin.bind_local(Ir.Bin.with_buf(c8, Ir.Amd64.st_rax(c8.buf, ev_s)), s2, ev_s);
-                let +cb1 = if has_acc { Ir.Bin.bind_local(cb0, s1, acc_s) } else { cb0 };
-                let +cb2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, cb1, epi);
-                if cb2.err != "" { cb2 } else {
-                    let +b3 = if has_acc { Ir.Amd64.st_rax(cb2.buf, acc_s) } else { cb2.buf };
-                    let +b4 = Ir.Amd64.st_rax(Ir.Bin.p3(Ir.Amd64.ld_rax(b3, it_s), 72, 255, 192), it_s);
-                    let (b5, p_back) = Ir.Amd64.jmp_placeholder(b4);
-                    let +ex_off = b5.len();
-                    let +b6 = Ir.Amd64.patch_rel(Ir.Amd64.patch_rel(b5, p_back, loop_top), p_exit, ex_off);
-                    let +b7 = if has_acc { Ir.Amd64.ld_rax(b6, acc_s) } else { Ir.Amd64.mov_imm(b6, 0) };
-                    Ir.Bin.with_locals(Ir.Bin.with_buf(cb2, b7), saved, cb2.n_locals, cb2.tco_off)
-                }
-            }
-        } else if op == 25 {
-            Ir.Amd64Ext.f64_op(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
-        } else if op == 35 {
-            Ir.Amd64Ext.hof(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
-        } else {
-            Ir.Amd64Ext.expr_p3(fuel, ar, nid, syms, ctx, epi)
-        }
-    }
-}
-
-fn Ir.Amd64Ext.expr_p1(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
-    if fuel == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +op = ar.op.get_u64(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +s2 = ar.s2.get_str(nid);
-        let +s3 = ar.s3.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 12 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-            if c1.err != "" { c1 } else {
-                let (c2, ev_s) = Ir.Bin.alloc_slot(c1);
-                let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c2.buf, ev_s), ev_s), 0);
-                let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
-                let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c2, b1), epi);
-                if c3.err != "" { c3 } else {
-                    let +c4 = if d.bit_and(2) == 0 { Ir.Amd64.emit_return_jmp(c3, epi) } else { c3 };
-                    let +ok_off = c4.buf.len();
-                    let +b2 = Ir.Amd64.patch_rel(c4.buf, p_ok, ok_off);
-                    let (c5, vs) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c4, b2));
-                    let +b3 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c5.buf, ev_s), 8), vs);
-                    let +saved = c5.locals;
-                    let +c6 = Ir.Amd64.expr(fuel.sat_sub(1), ar, c, syms, Ir.Bin.bind_local(Ir.Bin.with_buf(c5, b3), s2, vs), epi);
-                    Ir.Bin.with_locals(c6, saved, c6.n_locals, c6.tco_off)
-                }
-            }
-        } else {
-            Ir.Amd64Ext.expr_p2(fuel, ar, nid, syms, ctx, epi)
-        }
-    }
+fn Ir.Amd64Ext.st_rcx_off(buf: Array<U64>, off: U64) -> Array<U64> {
+    Ir.Bin.u32_le(Ir.Bin.p3(buf, 72, 137, 129), off)
 }
 

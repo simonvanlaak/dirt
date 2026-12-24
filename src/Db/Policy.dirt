@@ -1,17 +1,11 @@
-fn Db.Policy.budget_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS budgets (namespace TEXT PRIMARY KEY, max_defs INTEGER NOT NULL DEFAULT -1, max_depth INTEGER NOT NULL DEFAULT -1, max_tokens INTEGER NOT NULL DEFAULT -1, max_cone INTEGER NOT NULL DEFAULT -1, max_effect_ratio INTEGER NOT NULL DEFAULT -1, mode TEXT NOT NULL DEFAULT 'warn')", "", "", "")
-}
-
-fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
-    if sub == "" || sub == "list" {
-        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  mode=block");
-        0
-    } else if sub == "set" || sub == "rm" {
-        let _e = Io.println("error: BudgetsImmutable (structural & dependency budgets are hardcoded at the language level per Axiom 5 and cannot be modified via CLI)");
-        7
+fn Db.Policy.budget_cfg_mode(+cfg: Map<String, String>, +ns: String) -> String {
+    let +k1 = f"${ns}|mode";
+    if cfg.contains(k1) && cfg.get_str(k1) != "" {
+        cfg.get_str(k1)
+    } else if cfg.contains("*|mode") && cfg.get_str("*|mode") != "" {
+        cfg.get_str("*|mode")
     } else {
-        let _e = Io.println("usage: dirt budget list");
-        1
+        "warn"
     }
 }
 
@@ -26,14 +20,25 @@ fn Db.Policy.budget_cfg_val(+cfg: Map<String, String>, +ns: String, +metric: Str
     }
 }
 
-fn Db.Policy.budget_cfg_mode(+cfg: Map<String, String>, +ns: String) -> String {
-    let +k1 = f"${ns}|mode";
-    if cfg.contains(k1) && cfg.get_str(k1) != "" {
-        cfg.get_str(k1)
-    } else if cfg.contains("*|mode") && cfg.get_str("*|mode") != "" {
-        cfg.get_str("*|mode")
+fn Db.Policy.budget_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS budgets (namespace TEXT PRIMARY KEY, max_defs INTEGER NOT NULL DEFAULT -1, max_depth INTEGER NOT NULL DEFAULT -1, max_tokens INTEGER NOT NULL DEFAULT -1, max_cone INTEGER NOT NULL DEFAULT -1, max_effect_ratio INTEGER NOT NULL DEFAULT -1, mode TEXT NOT NULL DEFAULT 'warn')", "", "", "")
+}
+
+fn Db.Policy.budget_fmt_viol(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64) -> String {
+    if as_json {
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()}}"
     } else {
-        "warn"
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()})"
+    }
+}
+
+fn Db.Policy.budget_fmt_viol_hint(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64, dispatch_hint: Bool) -> String {
+    if dispatch_hint == false {
+        Db.Policy.budget_fmt_viol(as_json, mode, metric, target, actual, limit)
+    } else if as_json {
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()},\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"}"
+    } else {
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()}) | hint: consider @register(Group, \"key\") + dispatch"
     }
 }
 
@@ -65,14 +70,6 @@ fn Db.Policy.budget_load_cone_loop(rem: U64, +rows: Array<String>, idx: U64, +ac
         let +ps = rows.get_str(idx).split("\t");
         let +next = if ps.len() >= 2 { acc.insert(ps.get_str(0), ps.get_str(1)) } else { acc };
         Db.Policy.budget_load_cone_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
-    }
-}
-
-fn Db.Policy.budget_fmt_viol(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64) -> String {
-    if as_json {
-        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()}}"
-    } else {
-        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()})"
     }
 }
 
@@ -148,6 +145,19 @@ fn Db.Policy.budget_scan_ns_loop(
     }
 }
 
+fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
+    if sub == "" || sub == "list" {
+        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  mode=block");
+        0
+    } else if sub == "set" || sub == "rm" {
+        let _e = Io.println("error: BudgetsImmutable (structural & dependency budgets are hardcoded at the language level per Axiom 5 and cannot be modified via CLI)");
+        7
+    } else {
+        let _e = Io.println("usage: dirt budget list");
+        1
+    }
+}
+
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
     let +cfg_raw = "lang_v2:40:8000:1000:8:40";
     let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
@@ -164,7 +174,12 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
         } else {
             Map::new()
         };
-        let +names_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        let +has_pkgs = Core.Sql.exec(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'packages' LIMIT 1", "", "", "") == "1";
+        let +names_raw = if has_pkgs {
+            Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND NOT EXISTS (SELECT 1 FROM packages p WHERE defs.name = p.namespace || '.bundle') ORDER BY ord, name", branch, "", "")
+        } else {
+            Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "")
+        };
         let +names = if names_raw == "OK" || names_raw == "" { Array::new() } else { names_raw.split("\n") };
         let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
         let (viols, has_block) = res;
@@ -184,8 +199,15 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
     }
 }
 
-fn Db.Policy.vis_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS visibility (target TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'public', allowlist TEXT NOT NULL DEFAULT '')", "", "", "")
+fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    let _t = Db.Policy.vis_ensure_table(db);
+    let +raw = Core.Sql.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        0
+    } else {
+        let +rs = raw.split("\n");
+        Db.Policy.vis_check_rules_loop(rs.len().wrap_add(1), db, branch, rs, 0, 0)
+    }
 }
 
 fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: String, +allowlist: String) -> U64 needs { Sqlite, Io } {
@@ -218,100 +240,54 @@ fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: Str
     }
 }
 
-fn Db.Policy.vis_in_allowlist_loop(rem: U64, +caller: String, +items: Array<String>, idx: U64) -> Bool {
-    if rem == 0 || idx >= items.len() {
+fn Db.Policy.dispatch_hub_scan_loop(
+    rem: U64,
+    +ts: TokStream,
+    idx: U64,
+    arms: U64,
+    +callees: Map<String, U64>,
+    callee_cnt: U64,
+) -> Bool {
+    let +n = ts.kinds.len();
+    if arms >= 4 && callee_cnt >= 4 {
+        true
+    } else if rem == 0 || idx >= n {
         false
     } else {
-        let +it = items.get_str(idx).trim();
-        if it != "" && (caller == it || (it.len() > 0 && it.slice(it.len().sat_sub(1), it.len()) == "." && caller.starts_with(it))) {
-            true
-        } else {
-            Db.Policy.vis_in_allowlist_loop(rem.sat_sub(1), caller, items, idx.wrap_add(1))
-        }
-    }
-}
-
-fn Db.Policy.vis_check_rules_loop(rem: U64, +db: String, +branch: String, +rules: Array<String>, idx: U64, fails: U64) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || idx >= rules.len() {
-        if fails > 0 { 7 } else { 0 }
-    } else {
-        let +ps = rules.get_str(idx).split("\t");
-        if ps.len() < 2 {
-            Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
-        } else {
-            let +tgt = ps.get_str(0);
-            let +pol = ps.get_str(1);
-            let +alw = if ps.len() >= 3 { ps.get_str(2) } else { "" };
-            if pol == "public" {
-                Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
+        let +k = ts.kinds.get_u64(idx);
+        let +k1 = if idx.wrap_add(1) < n { ts.kinds.get_u64(idx.wrap_add(1)) } else { 0 };
+        let +k2 = if idx.wrap_add(2) < n { ts.kinds.get_u64(idx.wrap_add(2)) } else { 0 };
+        let +is_arm = (k == 1 && k1 == 18 && k2 == 3) || (k == 3 && k1 == 18 && k2 == 1) || (k == 3 && k1 == 16);
+        let +arms2 = if is_arm { arms.wrap_add(1) } else { arms };
+        let +prev_k = if idx > 0 { ts.kinds.get_u64(idx.sat_sub(1)) } else { 0 };
+        let +prev_t = if idx > 0 { ts.texts.get_str(idx.sat_sub(1)) } else { "" };
+        let +is_decl = prev_k == 1 && (prev_t == "fn" || prev_t == "law" || prev_t == "host_test");
+        if k == 1 && k1 == 4 && prev_k != 14 && prev_k != 12 && is_decl == false {
+            let +t = ts.texts.get_str(idx);
+            let +is_kw = t == "if" || t == "while" || t == "match" || t == "let" || t == "provide";
+            if is_kw == false && callees.contains(t) == false {
+                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees.insert(t, 1), callee_cnt.wrap_add(1))
             } else {
-                let +is_pfx = tgt.len() > 0 && tgt.slice(tgt.len().sat_sub(1), tgt.len()) == ".";
-                let +edges_raw = if is_pfx {
-                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND substr(dep_name, 1, length(?2)) = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
-                } else {
-                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
-                };
-                let +nf = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") {
-                    fails
-                } else {
-                    Db.Policy.vis_check_edges_loop(edges_raw.split("\n").len().wrap_add(1), edges_raw.split("\n"), 0, pol, alw, fails)
-                };
-                Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), nf)
+                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
             }
-        }
-    }
-}
-
-fn Db.Policy.vis_check_edges_loop(rem: U64, +edges: Array<String>, idx: U64, +pol: String, +alw: String, fails: U64) -> U64 needs { Io } {
-    if rem == 0 || idx >= edges.len() {
-        fails
-    } else {
-        let +ep = edges.get_str(idx).split("\t");
-        if ep.len() < 2 {
-            Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
         } else {
-            let +caller = ep.get_str(0);
-            let +dep = ep.get_str(1);
-            let +same_ns = Db.Vcs.ns_of(caller) == Db.Vcs.ns_of(dep);
-            let +allowed = same_ns || (pol == "allowlist" && Db.Policy.vis_in_allowlist_loop(alw.split(",").len().wrap_add(1), caller, alw.split(","), 0));
-            if allowed {
-                Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
-            } else {
-                let _e = Io.println(f"error: VisibilityViolation (${caller} -> ${dep}; policy=${pol})");
-                Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails.wrap_add(1))
-            }
+            Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
         }
     }
 }
 
-fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
-    let _t = Db.Policy.vis_ensure_table(db);
-    let +raw = Core.Sql.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        0
+fn Db.Policy.has_attr_like_scrape(+nm: String, +dsrc: String) -> Bool {
+    if nm.starts_with("Test.") {
+        false
     } else {
-        let +rs = raw.split("\n");
-        Db.Policy.vis_check_rules_loop(rs.len().wrap_add(1), db, branch, rs, 0, 0)
+        let +p1 = "LIKE '".concat("@");
+        let +p2 = "like '".concat("@");
+        dsrc.contains(p1) || dsrc.contains(p2)
     }
 }
 
-fn Db.Policy.src_defined_map_loop(rem: U64, +names: Array<String>, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
-    if rem == 0 || idx >= names.len() { acc } else { Db.Policy.src_defined_map_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.insert(names.get_str(idx), 1)) }
-}
-
-fn Db.Policy.src_cone_count_loop(rem: U64, +ts: TokStream, idx: U64, +self_nm: String, +defined: Map<String, U64>, +seen: Map<String, U64>, cnt: U64) -> U64 {
-    if rem == 0 || idx >= ts.kinds.len() {
-        cnt
-    } else if ts.kinds.get_u64(idx) == 1 {
-        let +t = ts.texts.get_str(idx);
-        if t != self_nm && defined.contains(t) && seen.contains(t) == false {
-            Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen.insert(t, 1), cnt.wrap_add(1))
-        } else {
-            Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen, cnt)
-        }
-    } else {
-        Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen, cnt)
-    }
+fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
+    Db.Policy.dispatch_hub_scan_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
 }
 
 fn Db.Policy.src_budget_scan_loop(
@@ -380,63 +356,92 @@ fn Db.Policy.src_check_budgets(+src: String, as_json: Bool) -> U64 needs { Io } 
     }
 }
 
-fn Db.Policy.budget_fmt_viol_hint(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64, dispatch_hint: Bool) -> String {
-    if dispatch_hint == false {
-        Db.Policy.budget_fmt_viol(as_json, mode, metric, target, actual, limit)
-    } else if as_json {
-        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()},\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"}"
+fn Db.Policy.src_cone_count_loop(rem: U64, +ts: TokStream, idx: U64, +self_nm: String, +defined: Map<String, U64>, +seen: Map<String, U64>, cnt: U64) -> U64 {
+    if rem == 0 || idx >= ts.kinds.len() {
+        cnt
+    } else if ts.kinds.get_u64(idx) == 1 {
+        let +t = ts.texts.get_str(idx);
+        if t != self_nm && defined.contains(t) && seen.contains(t) == false {
+            Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen.insert(t, 1), cnt.wrap_add(1))
+        } else {
+            Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen, cnt)
+        }
     } else {
-        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()}) | hint: consider @register(Group, \"key\") + dispatch"
+        Db.Policy.src_cone_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), self_nm, defined, seen, cnt)
     }
 }
 
-fn Db.Policy.dispatch_hub_scan_loop(
-    rem: U64,
-    +ts: TokStream,
-    idx: U64,
-    arms: U64,
-    +callees: Map<String, U64>,
-    callee_cnt: U64,
-) -> Bool {
-    let +n = ts.kinds.len();
-    if arms >= 4 && callee_cnt >= 4 {
-        true
-    } else if rem == 0 || idx >= n {
-        false
+fn Db.Policy.src_defined_map_loop(rem: U64, +names: Array<String>, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= names.len() { acc } else { Db.Policy.src_defined_map_loop(rem.sat_sub(1), names, idx.wrap_add(1), acc.insert(names.get_str(idx), 1)) }
+}
+
+fn Db.Policy.vis_check_edges_loop(rem: U64, +edges: Array<String>, idx: U64, +pol: String, +alw: String, fails: U64) -> U64 needs { Io } {
+    if rem == 0 || idx >= edges.len() {
+        fails
     } else {
-        let +k = ts.kinds.get_u64(idx);
-        let +k1 = if idx.wrap_add(1) < n { ts.kinds.get_u64(idx.wrap_add(1)) } else { 0 };
-        let +k2 = if idx.wrap_add(2) < n { ts.kinds.get_u64(idx.wrap_add(2)) } else { 0 };
-        let +is_arm = (k == 1 && k1 == 18 && k2 == 3) || (k == 3 && k1 == 18 && k2 == 1) || (k == 3 && k1 == 16);
-        let +arms2 = if is_arm { arms.wrap_add(1) } else { arms };
-        let +prev_k = if idx > 0 { ts.kinds.get_u64(idx.sat_sub(1)) } else { 0 };
-        let +prev_t = if idx > 0 { ts.texts.get_str(idx.sat_sub(1)) } else { "" };
-        let +is_decl = prev_k == 1 && (prev_t == "fn" || prev_t == "law" || prev_t == "host_test");
-        if k == 1 && k1 == 4 && prev_k != 14 && prev_k != 12 && is_decl == false {
-            let +t = ts.texts.get_str(idx);
-            let +is_kw = t == "if" || t == "while" || t == "match" || t == "let" || t == "provide";
-            if is_kw == false && callees.contains(t) == false {
-                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees.insert(t, 1), callee_cnt.wrap_add(1))
-            } else {
-                Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
-            }
+        let +ep = edges.get_str(idx).split("\t");
+        if ep.len() < 2 {
+            Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
         } else {
-            Db.Policy.dispatch_hub_scan_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
+            let +caller = ep.get_str(0);
+            let +dep = ep.get_str(1);
+            let +same_ns = Db.Vcs.ns_of(caller) == Db.Vcs.ns_of(dep);
+            let +allowed = same_ns || (pol == "allowlist" && Db.Policy.vis_in_allowlist_loop(alw.split(",").len().wrap_add(1), caller, alw.split(","), 0));
+            if allowed {
+                Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
+            } else {
+                let _e = Io.println(f"error: VisibilityViolation (${caller} -> ${dep}; policy=${pol})");
+                Db.Policy.vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails.wrap_add(1))
+            }
         }
     }
 }
 
-fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
-    Db.Policy.dispatch_hub_scan_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
+fn Db.Policy.vis_check_rules_loop(rem: U64, +db: String, +branch: String, +rules: Array<String>, idx: U64, fails: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= rules.len() {
+        if fails > 0 { 7 } else { 0 }
+    } else {
+        let +ps = rules.get_str(idx).split("\t");
+        if ps.len() < 2 {
+            Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
+        } else {
+            let +tgt = ps.get_str(0);
+            let +pol = ps.get_str(1);
+            let +alw = if ps.len() >= 3 { ps.get_str(2) } else { "" };
+            if pol == "public" {
+                Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
+            } else {
+                let +is_pfx = tgt.len() > 0 && tgt.slice(tgt.len().sat_sub(1), tgt.len()) == ".";
+                let +edges_raw = if is_pfx {
+                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND substr(dep_name, 1, length(?2)) = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                } else {
+                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                };
+                let +nf = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") {
+                    fails
+                } else {
+                    Db.Policy.vis_check_edges_loop(edges_raw.split("\n").len().wrap_add(1), edges_raw.split("\n"), 0, pol, alw, fails)
+                };
+                Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), nf)
+            }
+        }
+    }
 }
 
-fn Db.Policy.has_attr_like_scrape(+nm: String, +dsrc: String) -> Bool {
-    if nm.starts_with("Test.") {
+fn Db.Policy.vis_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS visibility (target TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'public', allowlist TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn Db.Policy.vis_in_allowlist_loop(rem: U64, +caller: String, +items: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= items.len() {
         false
     } else {
-        let +p1 = "LIKE '".concat("@");
-        let +p2 = "like '".concat("@");
-        dsrc.contains(p1) || dsrc.contains(p2)
+        let +it = items.get_str(idx).trim();
+        if it != "" && (caller == it || (it.len() > 0 && it.slice(it.len().sat_sub(1), it.len()) == "." && caller.starts_with(it))) {
+            true
+        } else {
+            Db.Policy.vis_in_allowlist_loop(rem.sat_sub(1), caller, items, idx.wrap_add(1))
+        }
     }
 }
 

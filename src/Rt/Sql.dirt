@@ -1,16 +1,46 @@
-@runtime(ext) fn Rt.Sql.rt_pool_slot(pid: U64) -> U64 {
-    let +arr = __dirt_gget(653);
-    if arr == 0 || pid == 0 || pid > Rt.Core.rt__array_len(arr) { 0 } else { Rt.Core.rt__array_get_u64(arr, pid.sat_sub(1)) }
+@runtime(ext) fn Rt.Sql.ext__MemQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
+    Rt.Async.ext__MemQueue__claim(db_url, queue)
 }
 
-@runtime(ext) fn Rt.Sql.rt_pool_path(pid: U64) -> U64 {
-    let +sl = Rt.Sql.rt_pool_slot(pid);
-    if sl == 0 { Rt.Coll.rt_empty_str() } else { __dirt_ld64(sl, 0) }
+@runtime(ext) fn Rt.Sql.ext__MemQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
+    Rt.Sql.ext__RealQueue__cron_matches(expr, epoch_s)
 }
 
-@runtime(ext) fn Rt.Sql.rt_pool_sq(pid: U64) -> U64 {
+@runtime(ext) fn Rt.Sql.ext__MemQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 { Rt.Test.rt__res_ok(0) }
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__active(pid: U64) -> U64 { 0 }
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__close(pid: U64) -> U64 {
     let +sl = Rt.Sql.rt_pool_slot(pid);
-    if sl == 0 { 0 } else { __dirt_ld64(sl, 8) }
+    if sl == 0 { Rt.Test.rt__res_ok(1) } else {
+        let +sq = __dirt_ld64(sl, 8);
+        let _c = if sq != 0 {
+            let +f_cl = __dirt_dlsym(Rt.Sys.rt_sq_lib(), __dirt_str_ptr("sqlite3_close"));
+            __dirt_ccall(f_cl, sq, 0, 0, 0, 0, 0)
+        } else { 0 };
+        let _z = __dirt_st64(sl, 8, 0);
+        Rt.Test.rt__res_ok(1)
+    }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__migrate(pid: U64, version: U64, ddl: U64) -> U64 {
+    if Rt.Sql.rt_pool_sq(pid) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.migrate"))
+    } else {
+        let _1 = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY)"), 0, 0, 0);
+        let +ex = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("SELECT version FROM _dirt_migrations WHERE version = ?1"), version, 0, 0);
+        if Rt.Core.rt__str_len(ex) > 0 && Rt.Core.rt__str_starts_with(ex, __dirt_str_ptr("ERROR:")) == 0 {
+            Rt.Test.rt__res_ok(1)
+        } else {
+            let +ok = Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), ddl);
+            if ok == 0 {
+                Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbMigrateFailed"), __dirt_str_ptr("DbPool.migrate"))
+            } else {
+                let _3 = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)"), version, 0, 0);
+                Rt.Test.rt__res_ok(1)
+            }
+        }
+    }
 }
 
 @runtime(ext) fn Rt.Sql.ext__RealDbPool__open(url: U64, max_conns: U64) -> U64 {
@@ -38,13 +68,190 @@
     }
 }
 
-@runtime(ext) fn Rt.Sql.rt_sq_exec_simple(sq: U64, sql: U64) -> U64 {
-    if sq == 0 { 0 } else {
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__query(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +r = Rt.Sql.rt_pool_query_raw(pid, sql, p1, p2, p3);
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 { Rt.Test.rt__res_err1(r, __dirt_str_ptr("DbPool.query")) } else { Rt.Test.rt__res_ok(r) }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__query_params(pid: U64, sql: U64, params_arr: U64) -> U64 {
+    let +sq = Rt.Sql.rt_pool_sq(pid);
+    if sq == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.query_params"))
+    } else {
         let +lib = Rt.Sys.rt_sq_lib();
-        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec"));
-        let +rc = __dirt_ccall(f_exec, sq, sql, 0, 0, 0, 0).bit_and(4294967295);
-        if rc == 0 { 1 } else { 0 }
+        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+        let +f_cname = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_name"));
+        let +f_ctype = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_type"));
+        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+        let +st_p = __dirt_alloc(8);
+        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(st_p, 0);
+        if rc != 0 || stmt == 0 {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: SqlPrepare"), __dirt_str_ptr("DbPool.query_params"))
+        } else {
+            let +pn = Rt.Core.rt__array_len(params_arr);
+            let _b = Rt.Sql.rt_sq_bind_arr(pn.wrap_add(1), f_bind, stmt, params_arr, 0, pn);
+            let +sb0 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_new(), __dirt_str_ptr("["));
+            let +sb1 = Rt.Sql.rt_sq_json_rows(65536, f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb0, 0);
+            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+            Rt.Test.rt__res_ok(Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("]"))))
+        }
     }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_begin(pid: U64) -> U64 {
+    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("BEGIN")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxBeginFailed"), __dirt_str_ptr("DbPool.tx_begin")) }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_commit(pid: U64) -> U64 {
+    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("COMMIT")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxCommitFailed"), __dirt_str_ptr("DbPool.tx_commit")) }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_rollback(pid: U64) -> U64 {
+    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("ROLLBACK")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxRollbackFailed"), __dirt_str_ptr("DbPool.tx_rollback")) }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
+    let +until = Rt.Sys.ext__RealClock__now().wrap_add(lease_secs);
+    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("TX:UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = (SELECT id FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1) AND status = 'pending' RETURNING id, handler, payload;"), queue, __dirt_u64_to_str(until), 0);
+    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR")) == 1 {
+        Rt.Test.rt__res_err1(row, __dirt_str_ptr("Queue.claim_lease"))
+    } else {
+        Rt.Test.rt__res_ok(row)
+    }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
+    let +ps = Rt.Coll.rt__str_split(Rt.Core.rt__str_trim(expr), __dirt_str_ptr(" "));
+    if Rt.Core.rt__array_len(ps) < 5 {
+        0
+    } else {
+        let +days = epoch_s.wrap_div(86400);
+        let +rem_s = epoch_s.wrap_rem(86400);
+        let +hour = rem_s.wrap_div(3600);
+        let +min = rem_s.wrap_rem(3600).wrap_div(60);
+        let +dow = days.wrap_add(4).wrap_rem(7);
+        let +z = days.wrap_add(719468);
+        let +era = z.wrap_div(146097);
+        let +doe = z.sat_sub(era.wrap_mul(146097));
+        let +yoe = doe.sat_sub(doe.wrap_div(1460)).wrap_add(doe.wrap_div(36524)).sat_sub(doe.wrap_div(146096)).wrap_div(365);
+        let +doy = doe.sat_sub(yoe.wrap_mul(365).wrap_add(yoe.wrap_div(4)).sat_sub(yoe.wrap_div(100)));
+        let +mp = doy.wrap_mul(5).wrap_add(2).wrap_div(153);
+        let +dom = doy.sat_sub(mp.wrap_mul(153).wrap_add(2).wrap_div(5)).wrap_add(1);
+        let +mon = if mp < 10 { mp.wrap_add(3) } else { mp.sat_sub(9) };
+        if Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 0), min) == 1
+            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 1), hour) == 1
+            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 2), dom) == 1
+            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 3), mon) == 1
+            && (Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 4), dow) == 1 || (dow == 0 && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 4), 7) == 1))
+        { 1 } else { 0 }
+    }
+}
+
+@runtime(ext) fn Rt.Sql.ext__RealQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 {
+    let +now = __dirt_u64_to_str(Rt.Sys.ext__RealClock__now());
+    let +r = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'pending', lease_until = 0 WHERE queue = ?1 AND status = 'running' AND lease_until > 0 AND lease_until <= CAST(?2 AS INTEGER); SELECT changes();"), queue, now, 0);
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 {
+        Rt.Test.rt__res_err1(r, __dirt_str_ptr("Queue.reclaim_expired"))
+    } else {
+        let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
+        Rt.Test.rt__res_ok(if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 })
+    }
+}
+
+@runtime(ext) fn Rt.Sql.rt_cron_field(f: U64, val: U64) -> U64 {
+    let +arr = Rt.Coll.rt__str_split(f, __dirt_str_ptr(","));
+    Rt.Sql.rt_cron_match_list(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, val)
+}
+
+@runtime(ext) fn Rt.Sql.rt_cron_match_list(rem: U64, arr: U64, i: U64, val: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        0
+    } else if Rt.Sql.rt_cron_match_part(Rt.Coll.rt__array_get_str(arr, i), val) == 1 {
+        1
+    } else {
+        Rt.Sql.rt_cron_match_list(rem.sat_sub(1), arr, i.wrap_add(1), val)
+    }
+}
+
+@runtime(ext) fn Rt.Sql.rt_cron_match_part(part: U64, val: U64) -> U64 {
+    let +pl = Rt.Core.rt__str_len(part);
+    let +sl = Rt.Net.rt_find_sub(pl.wrap_add(1), part, __dirt_str_ptr("/"), 0);
+    let +base = if sl < pl { Rt.Core.rt__str_slice(part, 0, sl) } else { part };
+    let +step = if sl < pl { Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(part, sl.wrap_add(1), pl)) } else { 1 };
+    let +st = if step == 0 { 1 } else { step };
+    if Rt.Core.rt__str_eq(base, __dirt_str_ptr("*")) == 1 {
+        if val.wrap_rem(st) == 0 { 1 } else { 0 }
+    } else {
+        let +bl = Rt.Core.rt__str_len(base);
+        let +dash = Rt.Net.rt_find_sub(bl.wrap_add(1), base, __dirt_str_ptr("-"), 0);
+        if dash < bl {
+            let +lo = Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(base, 0, dash));
+            let +hi = Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(base, dash.wrap_add(1), bl));
+            if val >= lo && val <= hi && val.sat_sub(lo).wrap_rem(st) == 0 { 1 } else { 0 }
+        } else {
+            if val == Rt.Sql.rt_cron_parse_num(base) { 1 } else { 0 }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sql.rt_cron_parse_num(s: U64) -> U64 {
+    let +op = Rt.Text.rt__str_parse_u64(s);
+    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 999999 }
+}
+
+@runtime(ext) fn Rt.Sql.rt_pool_path(pid: U64) -> U64 {
+    let +sl = Rt.Sql.rt_pool_slot(pid);
+    if sl == 0 { Rt.Coll.rt_empty_str() } else { __dirt_ld64(sl, 0) }
+}
+
+@runtime(ext) fn Rt.Sql.rt_pool_query_raw(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +sq = Rt.Sql.rt_pool_sq(pid);
+    if sq == 0 {
+        __dirt_str_ptr("ERROR: DbPoolClosed")
+    } else if Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
+        Rt.SysDb.rt_sqlite_exec_raw(Rt.Sql.rt_pool_path(pid), sql, p1, p2, p3)
+    } else {
+        let +lib = Rt.Sys.rt_sq_lib();
+        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+        let +st_p = __dirt_alloc(8);
+        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(st_p, 0);
+        if rc != 0 || stmt == 0 {
+            __dirt_str_ptr("ERROR: SqlPrepare")
+        } else {
+            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
+            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
+            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
+            let +sb = Rt.Coll.rt__strbuf_new();
+            let _sr = Rt.Sys.rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
+            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+            Rt.Coll.rt__strbuf_finish(sb)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sql.rt_pool_slot(pid: U64) -> U64 {
+    let +arr = __dirt_gget(653);
+    if arr == 0 || pid == 0 || pid > Rt.Core.rt__array_len(arr) { 0 } else { Rt.Core.rt__array_get_u64(arr, pid.sat_sub(1)) }
+}
+
+@runtime(ext) fn Rt.Sql.rt_pool_sq(pid: U64) -> U64 {
+    let +sl = Rt.Sql.rt_pool_slot(pid);
+    if sl == 0 { 0 } else { __dirt_ld64(sl, 8) }
 }
 
 @runtime(ext) fn Rt.Sql.rt_sq_bind_arr(rem: U64, f_bind: U64, stmt: U64, arr: U64, i: U64, n: U64) -> U64 {
@@ -54,6 +261,15 @@
         let +v = Rt.Coll.rt__array_get_str(arr, i);
         let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), v, 18446744073709551615, 0, 0);
         Rt.Sql.rt_sq_bind_arr(rem.sat_sub(1), f_bind, stmt, arr, i.wrap_add(1), n)
+    }
+}
+
+@runtime(ext) fn Rt.Sql.rt_sq_exec_simple(sq: U64, sql: U64) -> U64 {
+    if sq == 0 { 0 } else {
+        let +lib = Rt.Sys.rt_sq_lib();
+        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec"));
+        let +rc = __dirt_ccall(f_exec, sq, sql, 0, 0, 0, 0).bit_and(4294967295);
+        if rc == 0 { 1 } else { 0 }
     }
 }
 
@@ -92,222 +308,6 @@
             Rt.Sql.rt_sq_json_rows(rem.sat_sub(1), f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb3, rows.wrap_add(1))
         } else {
             sb
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__query_params(pid: U64, sql: U64, params_arr: U64) -> U64 {
-    let +sq = Rt.Sql.rt_pool_sq(pid);
-    if sq == 0 {
-        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.query_params"))
-    } else {
-        let +lib = Rt.Sys.rt_sq_lib();
-        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
-        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
-        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
-        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
-        let +f_cname = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_name"));
-        let +f_ctype = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_type"));
-        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
-        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
-        let +st_p = __dirt_alloc(8);
-        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
-        let +stmt = __dirt_ld64(st_p, 0);
-        if rc != 0 || stmt == 0 {
-            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: SqlPrepare"), __dirt_str_ptr("DbPool.query_params"))
-        } else {
-            let +pn = Rt.Core.rt__array_len(params_arr);
-            let _b = Rt.Sql.rt_sq_bind_arr(pn.wrap_add(1), f_bind, stmt, params_arr, 0, pn);
-            let +sb0 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_new(), __dirt_str_ptr("["));
-            let +sb1 = Rt.Sql.rt_sq_json_rows(65536, f_step, f_ccount, f_cname, f_ctype, f_ctext, stmt, sb0, 0);
-            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
-            Rt.Test.rt__res_ok(Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("]"))))
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__query(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
-    let +r = Rt.Sql.rt_pool_query_raw(pid, sql, p1, p2, p3);
-    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 { Rt.Test.rt__res_err1(r, __dirt_str_ptr("DbPool.query")) } else { Rt.Test.rt__res_ok(r) }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__migrate(pid: U64, version: U64, ddl: U64) -> U64 {
-    if Rt.Sql.rt_pool_sq(pid) == 0 {
-        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.migrate"))
-    } else {
-        let _1 = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY)"), 0, 0, 0);
-        let +ex = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("SELECT version FROM _dirt_migrations WHERE version = ?1"), version, 0, 0);
-        if Rt.Core.rt__str_len(ex) > 0 && Rt.Core.rt__str_starts_with(ex, __dirt_str_ptr("ERROR:")) == 0 {
-            Rt.Test.rt__res_ok(1)
-        } else {
-            let +ok = Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), ddl);
-            if ok == 0 {
-                Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbMigrateFailed"), __dirt_str_ptr("DbPool.migrate"))
-            } else {
-                let _3 = Rt.Sql.rt_pool_query_raw(pid, __dirt_str_ptr("INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)"), version, 0, 0);
-                Rt.Test.rt__res_ok(1)
-            }
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_begin(pid: U64) -> U64 {
-    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("BEGIN")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxBeginFailed"), __dirt_str_ptr("DbPool.tx_begin")) }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_commit(pid: U64) -> U64 {
-    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("COMMIT")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxCommitFailed"), __dirt_str_ptr("DbPool.tx_commit")) }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__tx_rollback(pid: U64) -> U64 {
-    if Rt.Sql.rt_sq_exec_simple(Rt.Sql.rt_pool_sq(pid), __dirt_str_ptr("ROLLBACK")) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbTxRollbackFailed"), __dirt_str_ptr("DbPool.tx_rollback")) }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__active(pid: U64) -> U64 { 0 }
-
-@runtime(ext) fn Rt.Sql.ext__RealDbPool__close(pid: U64) -> U64 {
-    let +sl = Rt.Sql.rt_pool_slot(pid);
-    if sl == 0 { Rt.Test.rt__res_ok(1) } else {
-        let +sq = __dirt_ld64(sl, 8);
-        let _c = if sq != 0 {
-            let +f_cl = __dirt_dlsym(Rt.Sys.rt_sq_lib(), __dirt_str_ptr("sqlite3_close"));
-            __dirt_ccall(f_cl, sq, 0, 0, 0, 0, 0)
-        } else { 0 };
-        let _z = __dirt_st64(sl, 8, 0);
-        Rt.Test.rt__res_ok(1)
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
-    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
-    let +until = Rt.Sys.ext__RealClock__now().wrap_add(lease_secs);
-    let +row = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("TX:UPDATE dirt_jobs SET status = 'running', lease_until = CAST(?2 AS INTEGER) WHERE id = (SELECT id FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1) AND status = 'pending' RETURNING id, handler, payload;"), queue, __dirt_u64_to_str(until), 0);
-    if Rt.Core.rt__str_starts_with(row, __dirt_str_ptr("ERROR")) == 1 {
-        Rt.Test.rt__res_err1(row, __dirt_str_ptr("Queue.claim_lease"))
-    } else {
-        Rt.Test.rt__res_ok(row)
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 {
-    let +now = __dirt_u64_to_str(Rt.Sys.ext__RealClock__now());
-    let +r = Rt.SysDb.rt_sqlite_exec_raw(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'pending', lease_until = 0 WHERE queue = ?1 AND status = 'running' AND lease_until > 0 AND lease_until <= CAST(?2 AS INTEGER); SELECT changes();"), queue, now, 0);
-    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR:")) == 1 {
-        Rt.Test.rt__res_err1(r, __dirt_str_ptr("Queue.reclaim_expired"))
-    } else {
-        let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
-        Rt.Test.rt__res_ok(if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 })
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__MemQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {
-    Rt.Async.ext__MemQueue__claim(db_url, queue)
-}
-
-@runtime(ext) fn Rt.Sql.ext__MemQueue__reclaim_expired(db_url: U64, queue: U64) -> U64 { Rt.Test.rt__res_ok(0) }
-
-@runtime(ext) fn Rt.Sql.rt_cron_parse_num(s: U64) -> U64 {
-    let +op = Rt.Text.rt__str_parse_u64(s);
-    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 999999 }
-}
-
-@runtime(ext) fn Rt.Sql.rt_cron_match_part(part: U64, val: U64) -> U64 {
-    let +pl = Rt.Core.rt__str_len(part);
-    let +sl = Rt.Net.rt_find_sub(pl.wrap_add(1), part, __dirt_str_ptr("/"), 0);
-    let +base = if sl < pl { Rt.Core.rt__str_slice(part, 0, sl) } else { part };
-    let +step = if sl < pl { Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(part, sl.wrap_add(1), pl)) } else { 1 };
-    let +st = if step == 0 { 1 } else { step };
-    if Rt.Core.rt__str_eq(base, __dirt_str_ptr("*")) == 1 {
-        if val.wrap_rem(st) == 0 { 1 } else { 0 }
-    } else {
-        let +bl = Rt.Core.rt__str_len(base);
-        let +dash = Rt.Net.rt_find_sub(bl.wrap_add(1), base, __dirt_str_ptr("-"), 0);
-        if dash < bl {
-            let +lo = Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(base, 0, dash));
-            let +hi = Rt.Sql.rt_cron_parse_num(Rt.Core.rt__str_slice(base, dash.wrap_add(1), bl));
-            if val >= lo && val <= hi && val.sat_sub(lo).wrap_rem(st) == 0 { 1 } else { 0 }
-        } else {
-            if val == Rt.Sql.rt_cron_parse_num(base) { 1 } else { 0 }
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Sql.rt_cron_match_list(rem: U64, arr: U64, i: U64, val: U64) -> U64 {
-    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
-        0
-    } else if Rt.Sql.rt_cron_match_part(Rt.Coll.rt__array_get_str(arr, i), val) == 1 {
-        1
-    } else {
-        Rt.Sql.rt_cron_match_list(rem.sat_sub(1), arr, i.wrap_add(1), val)
-    }
-}
-
-@runtime(ext) fn Rt.Sql.rt_cron_field(f: U64, val: U64) -> U64 {
-    let +arr = Rt.Coll.rt__str_split(f, __dirt_str_ptr(","));
-    Rt.Sql.rt_cron_match_list(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, val)
-}
-
-@runtime(ext) fn Rt.Sql.ext__RealQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
-    let +ps = Rt.Coll.rt__str_split(Rt.Core.rt__str_trim(expr), __dirt_str_ptr(" "));
-    if Rt.Core.rt__array_len(ps) < 5 {
-        0
-    } else {
-        let +days = epoch_s.wrap_div(86400);
-        let +rem_s = epoch_s.wrap_rem(86400);
-        let +hour = rem_s.wrap_div(3600);
-        let +min = rem_s.wrap_rem(3600).wrap_div(60);
-        let +dow = days.wrap_add(4).wrap_rem(7);
-        let +z = days.wrap_add(719468);
-        let +era = z.wrap_div(146097);
-        let +doe = z.sat_sub(era.wrap_mul(146097));
-        let +yoe = doe.sat_sub(doe.wrap_div(1460)).wrap_add(doe.wrap_div(36524)).sat_sub(doe.wrap_div(146096)).wrap_div(365);
-        let +doy = doe.sat_sub(yoe.wrap_mul(365).wrap_add(yoe.wrap_div(4)).sat_sub(yoe.wrap_div(100)));
-        let +mp = doy.wrap_mul(5).wrap_add(2).wrap_div(153);
-        let +dom = doy.sat_sub(mp.wrap_mul(153).wrap_add(2).wrap_div(5)).wrap_add(1);
-        let +mon = if mp < 10 { mp.wrap_add(3) } else { mp.sat_sub(9) };
-        if Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 0), min) == 1
-            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 1), hour) == 1
-            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 2), dom) == 1
-            && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 3), mon) == 1
-            && (Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 4), dow) == 1 || (dow == 0 && Rt.Sql.rt_cron_field(Rt.Coll.rt__array_get_str(ps, 4), 7) == 1))
-        { 1 } else { 0 }
-    }
-}
-
-@runtime(ext) fn Rt.Sql.ext__MemQueue__cron_matches(expr: U64, epoch_s: U64) -> U64 {
-    Rt.Sql.ext__RealQueue__cron_matches(expr, epoch_s)
-}
-
-@runtime(ext) fn Rt.Sql.rt_pool_query_raw(pid: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
-    let +sq = Rt.Sql.rt_pool_sq(pid);
-    if sq == 0 {
-        __dirt_str_ptr("ERROR: DbPoolClosed")
-    } else if Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
-        Rt.SysDb.rt_sqlite_exec_raw(Rt.Sql.rt_pool_path(pid), sql, p1, p2, p3)
-    } else {
-        let +lib = Rt.Sys.rt_sq_lib();
-        let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
-        let +f_bind = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
-        let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
-        let +f_ccount = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
-        let +f_ctext = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
-        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
-        let +st_p = __dirt_alloc(8);
-        let +rc = __dirt_ccall(f_prep, sq, sql, 18446744073709551615, st_p, 0, 0).bit_and(4294967295);
-        let +stmt = __dirt_ld64(st_p, 0);
-        if rc != 0 || stmt == 0 {
-            __dirt_str_ptr("ERROR: SqlPrepare")
-        } else {
-            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
-            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
-            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
-            let +sb = Rt.Coll.rt__strbuf_new();
-            let _sr = Rt.Sys.rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
-            let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
-            Rt.Coll.rt__strbuf_finish(sb)
         }
     }
 }

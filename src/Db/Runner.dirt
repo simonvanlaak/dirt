@@ -1,3 +1,12 @@
+fn Db.Runner.compiler_id() -> String needs { Process } {
+    let +r = Core.Proc.run_out("sha256sum", "/proc/self/exe", "", "", "", "");
+    if r.starts_with("0\n") && r.len() >= 18 {
+        r.slice(2, 18)
+    } else {
+        "v0"
+    }
+}
+
 fn Db.Runner.dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Array<String>, +vals: Array<String>, agree: U64, skipped: U64, +report: StrBuf) -> String needs { Fs, Process, Sqlite } {
     if rem == 0 || i >= calls.len() || i >= vals.len() || i >= fdefs.len() {
         f"${agree}|${skipped}|${report.finish()}"
@@ -16,8 +25,45 @@ fn Db.Runner.dt_check_cases(rem: U64, i: U64, +fdefs: Array<String>, +calls: Arr
     }
 }
 
-fn Db.Runner.run_test_src(+src: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if Db.Canon.split_has_host_tests(src) { Db.Runner.run_test_src_env(src, "DIRT_HOST_TESTS", "1") } else { Db.Runner.run_test_src_env(src, "", "") }
+fn Db.Runner.eval_collect_seeds_loop(rem: U64, +ts: TokStream, idx: U64, acc: StrBuf) -> String {
+    if rem == 0 || idx >= ts.kinds.len() {
+        acc.push(",").finish()
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +a1 = if k == 1 { acc.push(",").push(ts.texts.get_str(idx)) } else { acc };
+        Db.Runner.eval_collect_seeds_loop(rem.sat_sub(1), ts, idx.wrap_add(1), a1)
+    }
+}
+
+fn Db.Runner.eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
+    let +res = Core.Proc.run_out(out_bin, "", "", "", "", "");
+    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let _p = Io.println(body);
+    0
+}
+
+fn Db.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool) -> U64 needs { Process, Io } {
+    let +res = if fs_root == "" {
+        Core.Proc.run_out(out_bin, "", "", "", "", "")
+    } else {
+        let +ro_v = if fs_ro { "1" } else { "0" };
+        Core.Proc.run_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
+    };
+    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+    let +rc_s = if nl < res.len() { res.slice(0, nl) } else { "1" };
+    let +body0 = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+    let +body = if body0.len() > 0 && body0.byte_at(body0.len().sat_sub(1)) == 10 { body0.slice(0, body0.len().sat_sub(1)) } else { body0 };
+    let _p = Io.println(body);
+    if rc_s == "0" { 0 } else { 1 }
+}
+
+fn Db.Runner.eval_slice_src(+db: String, +branch: String, +expr_str: String) -> String needs { Sqlite } {
+    let +ts = Lex.lex_source(expr_str);
+    let +seeds = Db.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'host_test' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+    let +res = Core.Sql.exec(db, sql, branch, seeds, "");
+    if res == "OK" { "" } else { res }
 }
 
 fn Db.Runner.find_first_law_for_falsify(rem: U64, +ts: TokStream, pos: U64) -> U64 {
@@ -27,6 +73,33 @@ fn Db.Runner.find_first_law_for_falsify(rem: U64, +ts: TokStream, pos: U64) -> U
         pos
     } else {
         Db.Runner.find_first_law_for_falsify(rem.sat_sub(1), ts, pos.wrap_add(1))
+    }
+}
+
+fn Db.Runner.run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +packed = Core.Ast.dt_cases_loop(n.wrap_add(1), 0, n, Core.Util.dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), Core.Str.empty_strs());
+    let +parts = packed.split("@@DT@@");
+    let +fns = parts.get_str(0);
+    let +calls_expr = parts.get_str(1);
+    let +calls = parts.get_str(2).split("\n");
+    let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
+    let +bin = f"/tmp/dirt_dt_${Core.Hash.content_hash(cprog)}";
+    if Emit.Build.compile_direct_bin(cprog, bin) != 0 {
+        let _e = Io.println("error: DiffTestCompileFailed");
+        4
+    } else {
+        let +out = Core.Proc.run_out(bin, "", "", "", "", "");
+        let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+        let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
+        let +fdefs = Core.Util.dt_calls_from(fns, n);
+        let +rp = Db.Runner.dt_check_cases(n.wrap_add(1), 0, fdefs, calls, vals, 0, 0, StrBuf::new()).split("|");
+        let +agree = Core.Str.str_to_u64(rp.get_str(0));
+        let +skipped = Core.Str.str_to_u64(rp.get_str(1));
+        let +report = rp.get_str(2);
+        let +div = n.sat_sub(agree).sat_sub(skipped);
+        let _r = if report != "" { Io.println(report.trim()) } else { true };
+        let _p = Io.println(f"diff_test: seed ${seed} | cases ${n} | agree ${agree} | diverge ${div} | smt_unsupported ${skipped}");
+        if div == 0 { 0 } else { 6 }
     }
 }
 
@@ -81,9 +154,30 @@ fn Db.Runner.run_falsifier_src(+src: String, +seed_s: String) -> U64 needs { Fs,
     }
 }
 
-fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
-    let +crc = Db.Build.compile_file(src, out_bin);
+fn Db.Runner.run_negative_case(+dirt: String, +label: String, +path: String, +src: String, +exp_code: String, +exp_err: String) -> U64 needs { Fs, Process, Io } {
+    let _w = Core.Fs.write_ok(path, src);
+    let +res = Core.Proc.run_out(dirt, path, path.concat(".bin"), "", "", "");
+    Check.Types.check_out(label, res, exp_code, exp_err)
+}
+
+fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> U64 needs { Process, Io } {
+    let +exe = Db.Runner.self_exe_path();
+    if exe == "" || exe.contains("/tmp/dirt_ht_") {
+        999
+    } else {
+        let +res = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, a1, a2, a3);
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +raw = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let +body = raw.strip_suffix("\n");
+        let _p = if body != "" { Io.println(body) } else { true };
+        code
+    }
+}
+
+fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
+    let +crc = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
     if crc != 0 {
         crc
     } else {
@@ -99,39 +193,6 @@ fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 nee
         let _p = if body != "" { Io.println(body) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
         code
-    }
-}
-
-fn Db.Runner.run_negative_case(+dirt: String, +label: String, +path: String, +src: String, +exp_code: String, +exp_err: String) -> U64 needs { Fs, Process, Io } {
-    let _w = Core.Fs.write_ok(path, src);
-    let +res = Core.Proc.run_out(dirt, path, path.concat(".bin"), "", "", "");
-    Check.Types.check_out(label, res, exp_code, exp_err)
-}
-
-fn Db.Runner.run_diff_test(n: U64, seed: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +packed = Core.Ast.dt_cases_loop(n.wrap_add(1), 0, n, Core.Util.dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), Core.Str.empty_strs());
-    let +parts = packed.split("@@DT@@");
-    let +fns = parts.get_str(0);
-    let +calls_expr = parts.get_str(1);
-    let +calls = parts.get_str(2).split("\n");
-    let +cprog = f"${fns}fn main() -> String { ${calls_expr} }\n";
-    let +bin = f"/tmp/dirt_dt_${Core.Hash.content_hash(cprog)}";
-    if Emit.Build.compile_direct_bin(cprog, bin) != 0 {
-        let _e = Io.println("error: DiffTestCompileFailed");
-        4
-    } else {
-        let +out = Core.Proc.run_out(bin, "", "", "", "", "");
-        let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
-        let +vals = out.slice(nl.wrap_add(1), out.len()).trim().split(",");
-        let +fdefs = Core.Util.dt_calls_from(fns, n);
-        let +rp = Db.Runner.dt_check_cases(n.wrap_add(1), 0, fdefs, calls, vals, 0, 0, StrBuf::new()).split("|");
-        let +agree = Core.Str.str_to_u64(rp.get_str(0));
-        let +skipped = Core.Str.str_to_u64(rp.get_str(1));
-        let +report = rp.get_str(2);
-        let +div = n.sat_sub(agree).sat_sub(skipped);
-        let _r = if report != "" { Io.println(report.trim()) } else { true };
-        let _p = Io.println(f"diff_test: seed ${seed} | cases ${n} | agree ${agree} | diverge ${div} | smt_unsupported ${skipped}");
-        if div == 0 { 0 } else { 6 }
     }
 }
 
@@ -174,48 +235,6 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, 
     }
 }
 
-fn Db.Runner.eval_collect_seeds_loop(rem: U64, +ts: TokStream, idx: U64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= ts.kinds.len() {
-        acc.push(",").finish()
-    } else {
-        let +k = ts.kinds.get_u64(idx);
-        let +a1 = if k == 1 { acc.push(",").push(ts.texts.get_str(idx)) } else { acc };
-        Db.Runner.eval_collect_seeds_loop(rem.sat_sub(1), ts, idx.wrap_add(1), a1)
-    }
-}
-
-fn Db.Runner.eval_slice_src(+db: String, +branch: String, +expr_str: String) -> String needs { Sqlite } {
-    let +ts = Lex.lex_source(expr_str);
-    let +seeds = Db.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
-    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'host_test' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
-    let +res = Core.Sql.exec(db, sql, branch, seeds, "");
-    if res == "OK" { "" } else { res }
-}
-
-fn Db.Runner.eval_run_bin(+out_bin: String) -> U64 needs { Process, Io } {
-    let +res = Core.Proc.run_out(out_bin, "", "", "", "", "");
-    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-    let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-    let _p = Io.println(body);
-    0
-}
-
-fn Db.Runner.test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
-    if only == "" {
-        ""
-    } else {
-        let +seeds = f",${only},";
-        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0", branch, seeds, "");
-        if cnt == "0" || cnt == "" || cnt == "OK" || cnt.starts_with("ERROR") {
-            ""
-        } else {
-            let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
-            let +res = Core.Sql.exec(db, sql, branch, seeds, "");
-            if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-        }
-    }
-}
-
 fn Db.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io } {
     let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(slice)));
     let +ready = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
@@ -241,24 +260,13 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Pr
     }
 }
 
-fn Db.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: Bool) -> U64 needs { Process, Io } {
-    let +res = if fs_root == "" {
-        Core.Proc.run_out(out_bin, "", "", "", "", "")
-    } else {
-        let +ro_v = if fs_ro { "1" } else { "0" };
-        Core.Proc.run_out("env", f"DIRT_FS_ROOT=${fs_root}", f"DIRT_FS_READONLY=${ro_v}", out_bin, "", "")
-    };
-    let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-    let +rc_s = if nl < res.len() { res.slice(0, nl) } else { "1" };
-    let +body0 = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-    let +body = if body0.len() > 0 && body0.byte_at(body0.len().sat_sub(1)) == 10 { body0.slice(0, body0.len().sat_sub(1)) } else { body0 };
-    let _p = Io.println(body);
-    if rc_s == "0" { 0 } else { 1 }
+fn Db.Runner.run_test_src(+src: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if Db.Canon.split_has_host_tests(src) { Db.Runner.run_test_src_env(src, "DIRT_HOST_TESTS", "1") } else { Db.Runner.run_test_src_env(src, "", "") }
 }
 
-fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
-    let +crc = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
+fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
+    let +crc = Db.Build.compile_file(src, out_bin);
     if crc != 0 {
         crc
     } else {
@@ -286,27 +294,19 @@ fn Db.Runner.self_exe_path() -> String needs { Process } {
     }
 }
 
-fn Db.Runner.compiler_id() -> String needs { Process } {
-    let +r = Core.Proc.run_out("sha256sum", "/proc/self/exe", "", "", "", "");
-    if r.starts_with("0\n") && r.len() >= 18 {
-        r.slice(2, 18)
+fn Db.Runner.test_slice_src(+db: String, +branch: String, +only: String) -> String needs { Sqlite } {
+    if only == "" {
+        ""
     } else {
-        "v0"
-    }
-}
-
-fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> U64 needs { Process, Io } {
-    let +exe = Db.Runner.self_exe_path();
-    if exe == "" || exe.contains("/tmp/dirt_ht_") {
-        999
-    } else {
-        let +res = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, a1, a2, a3);
-        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-        let +code = Core.Str.str_to_u64(res.slice(0, nl));
-        let +raw = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let +body = raw.strip_suffix("\n");
-        let _p = if body != "" { Io.println(body) } else { true };
-        code
+        let +seeds = f",${only},";
+        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0", branch, seeds, "");
+        if cnt == "0" || cnt == "" || cnt == "OK" || cnt.starts_with("ERROR") {
+            ""
+        } else {
+            let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'host_test' AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+            let +res = Core.Sql.exec(db, sql, branch, seeds, "");
+            if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+        }
     }
 }
 

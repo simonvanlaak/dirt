@@ -1,46 +1,45 @@
-fn Db.Inspect.db_context_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || idx >= names.len() {
-        0
+fn Db.Inspect.bench_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +acc: String) -> String {
+    if rem == 0 || pos >= csv.len() {
+        acc
     } else {
-        let +nm = names.get_str(idx);
-        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let _p = if contracts_only {
-            Io.println(Db.Canon.extract_contract_sig(src))
+        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
+        let +end = if comma < csv.len() { comma } else { csv.len() };
+        let +pname = csv.slice(pos, end).trim();
+        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
+        if pname == "" {
+            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, acc)
         } else {
-            Io.println(src)
-        };
-        Db.Inspect.db_context_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), contracts_only)
-    }
-}
-
-fn Db.Inspect.db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
-    let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
-    let +raw = Core.Sql.exec(db, sql, branch, def_name, "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
-        1
-    } else {
-        let +ns = raw.split("\n");
-        let +rc = Db.Inspect.db_context_loop(ns.len().wrap_add(1), db, branch, ns, 0, contracts_only);
-        let _hn = if contracts_only == false { Db.History.print_context_notes(db, branch, def_name) } else { 0 };
-        let _tn = if contracts_only == false { Db.Topology.print_context_topology(db, branch, def_name) } else { 0 };
-        rc
-    }
-}
-
-fn Db.Inspect.db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 needs { Sqlite, Io } {
-    let +sl = Core.Scan.precheck_slice_src(db, branch, names_csv);
-    if sl == "" {
-        0
-    } else {
-        let +err = Emit.Build.typecheck_dirt_source(sl);
-        if err != "" {
-            let +errs = err.split("\n@@ERR@@\n");
-            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false);
-            1
-        } else {
-            0
+            let +ty = vtypes.get_str(pname);
+            let +v = Db.Inspect.bench_default_val(ty);
+            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
+            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, nacc)
         }
+    }
+}
+
+fn Db.Inspect.bench_build_call(+fn_src: String, +target: String) -> String {
+    if target.contains("(") {
+        target
+    } else {
+        let +ts = Lex.lex_source(fn_src);
+        let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
+        if lp == 0 && ts.kinds.get_u64(0) != 4 {
+            f"${target}()"
+        } else {
+            let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
+            let +args = Db.Inspect.bench_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, "");
+            f"${target}(${args})"
+        }
+    }
+}
+
+fn Db.Inspect.bench_default_val(+ty: String) -> String {
+    if ty == "String" {
+        "\"bench\""
+    } else if ty == "Bool" {
+        "false"
+    } else {
+        "0"
     }
 }
 
@@ -94,6 +93,293 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
                     }
                 }
             }
+        }
+    }
+}
+
+fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
+        if werr != "" {
+            let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
+            4
+        } else if Emit.Build.write_hex_bin(whex, out_path, false) {
+            let _ok = Io.println(f"built_coro_wasm: ${out_path} (zero clang)");
+            0
+        } else {
+            let _e = Io.println("error: IoFailed");
+            3
+        }
+    }
+}
+
+fn Db.Inspect.db_build_target(+db: String, +branch: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +mode = Core.Fmt.resolve_build_target(target);
+    if mode == "unsupported" {
+        let _e = Io.println(f"error: UnsupportedTarget (${target}) | hint: supported targets are x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
+        2
+    } else if mode == "wasm" {
+        Db.Query.db_build_wasm(db, branch, out_path)
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            if im.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
+                5
+            } else {
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                if sr.err != "" {
+                    let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                    5
+                } else {
+                    let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                    if vrc != 0 {
+                        vrc
+                    } else {
+                        let +is_arm = target.starts_with("aarch64") || target == "arm64";
+                        let (hex, err) = if is_arm { Ir.Arm64Mod.compile(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
+                        if err != "" {
+                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${err}");
+                            4
+                        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                            let _ok = Io.println(f"compiled_target: ${target} -> ${out_path}");
+                            0
+                        } else {
+                            let _e = Io.println("error: IoFailed");
+                            3
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        if im.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
+            5
+        } else {
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch) != 0 {
+                5
+            } else {
+                let (whex, werr) = Ir.WasmMod.compile(im, syms);
+                if werr != "" {
+                    let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
+                    4
+                } else {
+                    let +b64 = Core.Text.hex_to_base64(whex);
+                    let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
+                    if Core.Fs.write_ok(out_path, html) {
+                        let _ok = Io.println(f"built_web_bundle: ${out_path} (zero clang, zero base64)");
+                        0
+                    } else {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
+    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _t2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +has_br = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
+    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
+    let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
+    if snap_br == "" {
+        ""
+    } else {
+        let +del_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
+        let +decl_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+        let +if_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND (s.name IS NULL OR i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
+        if del_c != "0" || decl_c != "0" || if_c != "0" {
+            ""
+        } else {
+            let +changed = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+            if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
+                ""
+            } else {
+                let +sql = "WITH RECURSIVE ch(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0), rev_laws(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN rev_laws r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN ch c ON d.dep_name = c.name WHERE d.branch = ?1 UNION SELECT r.name FROM rev_laws r JOIN defs x ON x.branch = ?1 AND x.name = r.name WHERE x.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
+                let +res = Core.Sql.exec(db, sql, branch, f",${changed},", "");
+                if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+            }
+        }
+    }
+}
+
+fn Db.Inspect.db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
+    let +raw = Core.Sql.exec(db, sql, branch, def_name, "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
+        1
+    } else {
+        let +ns = raw.split("\n");
+        let +rc = Db.Inspect.db_context_loop(ns.len().wrap_add(1), db, branch, ns, 0, contracts_only);
+        let _hn = if contracts_only == false { Db.History.print_context_notes(db, branch, def_name) } else { 0 };
+        let _tn = if contracts_only == false { Db.Topology.print_context_topology(db, branch, def_name) } else { 0 };
+        rc
+    }
+}
+
+fn Db.Inspect.db_context_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let _p = if contracts_only {
+            Io.println(Db.Canon.extract_contract_sig(src))
+        } else {
+            Io.println(src)
+        };
+        Db.Inspect.db_context_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), contracts_only)
+    }
+}
+
+fn Db.Inspect.db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if av.len() < 5 {
+        let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+        1
+    } else {
+        Db.Inspect.db_eval_cli_loop(av.len().wrap_add(1), av, 4, "", true, false, false, false, "")
+    }
+}
+
+fn Db.Inspect.db_eval_cli_loop(rem: U64, +av: Array<String>, idx: U64, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool, repl: Bool, +expr: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= av.len() {
+        let +db = av.get_str(2);
+        let +branch = av.get_str(3);
+        if repl {
+            Db.Inspect.db_eval_repl_loop(10000, db, branch, fs_root, fs_ro, allow_sql, allow_env)
+        } else if expr == "" {
+            let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
+            1
+        } else {
+            Db.Inspect.db_eval_opts(db, branch, expr, fs_root, fs_ro, allow_sql, allow_env)
+        }
+    } else {
+        let +a = av.get_str(idx);
+        if a == "--allow-read" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", true, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-read=") {
+            let +dir = a.slice(13, a.len());
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, true, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-write" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", false, allow_sql, allow_env, repl, expr)
+        } else if a.starts_with("--allow-write=") {
+            let +dir = a.slice(14, a.len());
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, false, allow_sql, allow_env, repl, expr)
+        } else if a == "--allow-sqlite" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, true, allow_env, repl, expr)
+        } else if a == "--allow-env" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, true, repl, expr)
+        } else if a == "--repl" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, true, expr)
+        } else if a == "-e" {
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, expr)
+        } else {
+            let +ne = if expr == "" { a } else { f"${expr} ${a}" };
+            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, ne)
+        }
+    }
+}
+
+fn Db.Inspect.db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Runner.eval_slice_src(db, branch, expr_str);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +b0 = f"({ ${expr_str} }).to_dbg()";
+
+        let +b1 = if fs_root != "" { f"provide { ScopedFs } { ${b0} }" } else { b0 };
+        let +b2 = if allow_sql { f"provide { RealSqlite } { ${b1} }" } else { b1 };
+        let +b3 = if allow_env { f"provide { RealEnv } { ${b2} }" } else { b2 };
+        let +b4 = if src.contains("layer RealIo") { f"provide { RealIo } { ${b3} }" } else { b3 };
+        let +wrap = f"${src}\nfn main() -> String { ${b4} }\n";
+        let +out_bin = "/tmp/dirt_eval_".concat(Core.Hash.content_hash(wrap));
+        if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+            Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
+        } else {
+            let +cr = Emit.Build.compile_dirt_source(wrap);
+            if cr.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
+                5
+            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 {
+                Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
+            } else {
+                let _e = Io.println("error: CompileError");
+                4
+            }
+        }
+    }
+}
+
+fn Db.Inspect.db_eval_repl_loop(rem: U64, +db: String, +branch: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else {
+            let +tr = line.trim();
+            if tr == "" || tr.starts_with("//") {
+                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr == ":q" || tr == ":quit" {
+                0
+            } else if tr.starts_with(":branch ") {
+                let +nb = tr.slice(8, tr.len()).trim();
+                let _p = Io.println(f"branch: ${nb}");
+                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, nb, fs_root, fs_ro, allow_sql, allow_env)
+            } else if tr.starts_with(":deps ") {
+                let +ex = tr.slice(6, tr.len()).trim();
+                let +ts = Lex.lex_source(ex);
+                let +seeds = Db.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
+                let _p = Io.println(f"seeds: ${seeds}");
+                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            } else {
+                let _rc = Db.Inspect.db_eval_opts(db, branch, tr, fs_root, fs_ro, allow_sql, allow_env);
+                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
+            }
+        }
+    }
+}
+
+fn Db.Inspect.db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> U64 needs { Sqlite, Io } {
+    let +sl = Core.Scan.precheck_slice_src(db, branch, names_csv);
+    if sl == "" {
+        0
+    } else {
+        let +err = Emit.Build.typecheck_dirt_source(sl);
+        if err != "" {
+            let +errs = err.split("\n@@ERR@@\n");
+            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false);
+            1
+        } else {
+            0
         }
     }
 }
@@ -177,303 +463,6 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
     }
 }
 
-fn Db.Inspect.db_build_target(+db: String, +branch: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +mode = Core.Fmt.resolve_build_target(target);
-    if mode == "unsupported" {
-        let _e = Io.println(f"error: UnsupportedTarget (${target}) | hint: supported targets are x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
-        2
-    } else if mode == "wasm" {
-        Db.Query.db_build_wasm(db, branch, out_path)
-    } else {
-        let +src = Db.Store.db_load_branch_src(db, branch);
-        if src.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else {
-            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-            if im.err != "" {
-                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
-                5
-            } else {
-                let +sr = Ir.EmitSmt.mod(im, syms);
-                if sr.err != "" {
-                    let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
-                    5
-                } else {
-                    let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
-                    if vrc != 0 {
-                        vrc
-                    } else {
-                        let +is_arm = target.starts_with("aarch64") || target == "arm64";
-                        let (hex, err) = if is_arm { Ir.Arm64Mod.compile(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
-                        if err != "" {
-                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${err}");
-                            4
-                        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                            let _ok = Io.println(f"compiled_target: ${target} -> ${out_path}");
-                            0
-                        } else {
-                            let _e = Io.println("error: IoFailed");
-                            3
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn Db.Inspect.db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Runner.eval_slice_src(db, branch, expr_str);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +b0 = f"({ ${expr_str} }).to_dbg()";
-
-        let +b1 = if fs_root != "" { f"provide { ScopedFs } { ${b0} }" } else { b0 };
-        let +b2 = if allow_sql { f"provide { RealSqlite } { ${b1} }" } else { b1 };
-        let +b3 = if allow_env { f"provide { RealEnv } { ${b2} }" } else { b2 };
-        let +b4 = if src.contains("layer RealIo") { f"provide { RealIo } { ${b3} }" } else { b3 };
-        let +wrap = f"${src}\nfn main() -> String { ${b4} }\n";
-        let +out_bin = "/tmp/dirt_eval_".concat(Core.Hash.content_hash(wrap));
-        if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
-            Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
-        } else {
-            let +cr = Emit.Build.compile_dirt_source(wrap);
-            if cr.err != "" {
-                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
-                5
-            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 {
-                Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
-            } else {
-                let _e = Io.println("error: CompileError");
-                4
-            }
-        }
-    }
-}
-
-fn Db.Inspect.db_eval_repl_loop(rem: U64, +db: String, +branch: String, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if rem == 0 {
-        0
-    } else {
-        let +line = Io.read_line();
-        if line == "__EOF__" {
-            0
-        } else {
-            let +tr = line.trim();
-            if tr == "" || tr.starts_with("//") {
-                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
-            } else if tr == ":q" || tr == ":quit" {
-                0
-            } else if tr.starts_with(":branch ") {
-                let +nb = tr.slice(8, tr.len()).trim();
-                let _p = Io.println(f"branch: ${nb}");
-                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, nb, fs_root, fs_ro, allow_sql, allow_env)
-            } else if tr.starts_with(":deps ") {
-                let +ex = tr.slice(6, tr.len()).trim();
-                let +ts = Lex.lex_source(ex);
-                let +seeds = Db.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
-                let _p = Io.println(f"seeds: ${seeds}");
-                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
-            } else {
-                let _rc = Db.Inspect.db_eval_opts(db, branch, tr, fs_root, fs_ro, allow_sql, allow_env);
-                Db.Inspect.db_eval_repl_loop(rem.sat_sub(1), db, branch, fs_root, fs_ro, allow_sql, allow_env)
-            }
-        }
-    }
-}
-
-fn Db.Inspect.db_eval_cli_loop(rem: U64, +av: Array<String>, idx: U64, +fs_root: String, fs_ro: Bool, allow_sql: Bool, allow_env: Bool, repl: Bool, +expr: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if rem == 0 || idx >= av.len() {
-        let +db = av.get_str(2);
-        let +branch = av.get_str(3);
-        if repl {
-            Db.Inspect.db_eval_repl_loop(10000, db, branch, fs_root, fs_ro, allow_sql, allow_env)
-        } else if expr == "" {
-            let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
-            1
-        } else {
-            Db.Inspect.db_eval_opts(db, branch, expr, fs_root, fs_ro, allow_sql, allow_env)
-        }
-    } else {
-        let +a = av.get_str(idx);
-        if a == "--allow-read" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", true, allow_sql, allow_env, repl, expr)
-        } else if a.starts_with("--allow-read=") {
-            let +dir = a.slice(13, a.len());
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, true, allow_sql, allow_env, repl, expr)
-        } else if a == "--allow-write" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), ".", false, allow_sql, allow_env, repl, expr)
-        } else if a.starts_with("--allow-write=") {
-            let +dir = a.slice(14, a.len());
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), if dir == "" { "." } else { dir }, false, allow_sql, allow_env, repl, expr)
-        } else if a == "--allow-sqlite" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, true, allow_env, repl, expr)
-        } else if a == "--allow-env" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, true, repl, expr)
-        } else if a == "--repl" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, true, expr)
-        } else if a == "-e" {
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, expr)
-        } else {
-            let +ne = if expr == "" { a } else { f"${expr} ${a}" };
-            Db.Inspect.db_eval_cli_loop(rem.sat_sub(1), av, idx.wrap_add(1), fs_root, fs_ro, allow_sql, allow_env, repl, ne)
-        }
-    }
-}
-
-fn Db.Inspect.db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if av.len() < 5 {
-        let _p = Io.println("usage: dirt eval [db] [branch] [--allow-read[=DIR]] [--allow-write[=DIR]] [--allow-sqlite] [--allow-env] [--repl | <expr>]");
-        1
-    } else {
-        Db.Inspect.db_eval_cli_loop(av.len().wrap_add(1), av, 4, "", true, false, false, false, "")
-    }
-}
-
-fn Db.Inspect.bench_default_val(+ty: String) -> String {
-    if ty == "String" {
-        "\"bench\""
-    } else if ty == "Bool" {
-        "false"
-    } else {
-        "0"
-    }
-}
-
-fn Db.Inspect.bench_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +acc: String) -> String {
-    if rem == 0 || pos >= csv.len() {
-        acc
-    } else {
-        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
-        let +end = if comma < csv.len() { comma } else { csv.len() };
-        let +pname = csv.slice(pos, end).trim();
-        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
-        if pname == "" {
-            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, acc)
-        } else {
-            let +ty = vtypes.get_str(pname);
-            let +v = Db.Inspect.bench_default_val(ty);
-            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
-            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, nacc)
-        }
-    }
-}
-
-fn Db.Inspect.bench_build_call(+fn_src: String, +target: String) -> String {
-    if target.contains("(") {
-        target
-    } else {
-        let +ts = Lex.lex_source(fn_src);
-        let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
-        if lp == 0 && ts.kinds.get_u64(0) != 4 {
-            f"${target}()"
-        } else {
-            let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
-            let +args = Db.Inspect.bench_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, "");
-            f"${target}(${args})"
-        }
-    }
-}
-
-fn Db.Inspect.fuzz_fn_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +first_arg: String, is_first: Bool, +acc: String) -> String {
-    if rem == 0 || pos >= csv.len() {
-        acc
-    } else {
-        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
-        let +end = if comma < csv.len() { comma } else { csv.len() };
-        let +pname = csv.slice(pos, end).trim();
-        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
-        if pname == "" {
-            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, is_first, acc)
-        } else {
-            let +ty = vtypes.get_str(pname);
-            let +v = if is_first { first_arg } else { Db.Inspect.bench_default_val(ty) };
-            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
-            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, false, nacc)
-        }
-    }
-}
-
-fn Db.Inspect.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
-    if ty == "U8" {
-        f"${var_name}.to_u8()"
-    } else if ty == "U32" {
-        f"${var_name}.to_u32()"
-    } else if ty == "I64" {
-        f"${var_name}.to_i64()"
-    } else if ty == "Bool" {
-        f"(${var_name} != 0)"
-    } else {
-        var_name
-    }
-}
-
-fn Db.Inspect.fuzz_harness_for_u64(+pname: String, +pty: String, +body_s: String, iters: U64, +seed: String) -> String {
-    let +n_s = iters.to_str();
-    let +conv = Db.Inspect.fuzz_u64_cast(pty, "_raw");
-    let +h1 = f"fn _fuzz_pred(_raw: U64) -> Bool { let +${pname} = ${conv}; ${body_s} }\n";
-    let +h2 = "fn _fuzz_boundary(idx: U64) -> U64 { if idx == 0 { 0 } else if idx == 1 { 1 } else if idx == 2 { 2 } else if idx == 3 { 7 } else if idx == 4 { 15 } else if idx == 5 { 16 } else if idx == 6 { 127 } else if idx == 7 { 128 } else if idx == 8 { 255 } else if idx == 9 { 256 } else if idx == 10 { 65535 } else if idx == 11 { 65536 } else if idx == 12 { 2147483647 } else if idx == 13 { 4294967295 } else { 18446744073709551615 } }\n";
-    let +h3 = "fn _fuzz_bitflip(v: U64, +t: Tape) -> U64 { let +one = 0.wrap_add(1); let +bit = t.next_u8().to_u64().wrap_rem(64); v.bit_xor(one.shl(bit)) }\n";
-    let +h4 = "fn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _fuzz_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _fuzz_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\n";
-    let +h5 = "fn _fuzz_loop(rem: U64, idx: U64, prev: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 15 { _fuzz_boundary(idx) } else if idx.wrap_rem(3) == 0 { _fuzz_bitflip(prev, t) } else if idx.wrap_rem(3) == 1 { prev.wrap_add(1) } else { t.next_u64() }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
-    let +h6 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, 0, t) }\n";
-    f"${h1}${h2}${h3}${h4}${h5}${h6}"
-}
-
-fn Db.Inspect.fuzz_harness_for_str(+pname: String, +body_s: String, iters: U64, +seed: String) -> String {
-    let +n_s = iters.to_str();
-    let +h1 = f"fn _fuzz_pred(+${pname}: String) -> Bool { ${body_s} }\n";
-    let +h2 = "fn _fuzz_str_boundary(idx: U64) -> String { if idx == 0 { \"\" } else if idx == 1 { \"a\" } else if idx == 2 { \"0\" } else if idx == 3 { \" \" } else if idx == 4 { \"\\n\" } else if idx == 5 { \"ab\" } else if idx == 6 { \"aaaa\" } else if idx == 7 { \"!@#$%\" } else { \"aaaaaaaaaaaaaaaa\" } }\n";
-    let +h3 = "fn _fuzz_ch(b: U64) -> String { let +m = b.wrap_rem(8); if m == 0 { \"a\" } else if m == 1 { \"b\" } else if m == 2 { \"0\" } else if m == 3 { \"9\" } else if m == 4 { \"_\" } else if m == 5 { \"-\" } else if m == 6 { \"/\" } else { \".\" } }\n";
-    let +h4 = "fn _fuzz_rand_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { _fuzz_rand_str(rem.sat_sub(1), t, acc.concat(_fuzz_ch(t.next_u8().to_u64()))) } }\n";
-    let +h5 = "fn _fuzz_mutate_str(+s: String, +t: Tape) -> String { let +ch = _fuzz_ch(t.next_u8().to_u64()); if s.len() == 0 { ch } else { let +pos = t.next_u8().to_u64().wrap_rem(s.len()); let +pre = s.slice(0, pos); let +suf = s.slice(pos.wrap_add(1), s.len()); pre.concat(ch).concat(suf) } }\n";
-    let +h6 = "fn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _fuzz_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { let +sub2 = s.slice(1, s.len()); if _fuzz_pred(sub2) == false { _shrink_str(rem.sat_sub(1), sub2) } else { s } } } }\n";
-    let +h7 = "fn _fuzz_loop(rem: U64, idx: U64, +prev: String, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 9 { _fuzz_str_boundary(idx) } else if idx.wrap_rem(2) == 0 { _fuzz_mutate_str(prev, t) } else { _fuzz_rand_str(t.next_u8().to_u64().wrap_rem(24), t, \"\") }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_str(32, cand)) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
-    let +h8 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, \"\", t) }\n";
-    f"${h1}${h2}${h3}${h4}${h5}${h6}${h7}${h8}"
-}
-
-fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-        if im.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
-            5
-        } else {
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
-            } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch) != 0 {
-                5
-            } else {
-                let (whex, werr) = Ir.WasmMod.compile(im, syms);
-                if werr != "" {
-                    let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
-                    4
-                } else {
-                    let +b64 = Core.Text.hex_to_base64(whex);
-                    let +html = Emit.Build.emit_web_html("Dirt Web App", b64);
-                    if Core.Fs.write_ok(out_path, html) {
-                        let _ok = Io.println(f"built_web_bundle: ${out_path} (zero clang, zero base64)");
-                        0
-                    } else {
-                        let _e = Io.println("error: IoFailed");
-                        3
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn Db.Inspect.db_run(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src == "" || src.starts_with("ERROR") {
@@ -496,24 +485,9 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> U64 needs { Fs, Process, S
     }
 }
 
-fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
-        if werr != "" {
-            let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
-            4
-        } else if Emit.Build.write_hex_bin(whex, out_path, false) {
-            let _ok = Io.println(f"built_coro_wasm: ${out_path} (zero clang)");
-            0
-        } else {
-            let _e = Io.println("error: IoFailed");
-            3
-        }
-    }
+fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +tx = "TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; INSERT INTO check_snap(branch, name, kind, hash, iface_hash) SELECT d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '') FROM defs d LEFT JOIN def_iface i ON i.branch = d.branch AND i.name = d.name WHERE d.branch = ?1;";
+    Core.Sql.exec(db, tx, branch, "", "")
 }
 
 fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
@@ -555,14 +529,61 @@ fn Db.Inspect.fmt_errs_json_loop(rem: U64, +db: String, +branch: String, +errs: 
     }
 }
 
-fn Db.Inspect.print_errs_loop(rem: U64, +db: String, +branch: String, +errs: Array<String>, i: U64, +prefix: String, explain: Bool) -> U64 needs { Sqlite, Io } {
-    if rem == 0 || i >= errs.len() {
-        i
+fn Db.Inspect.fuzz_fn_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +first_arg: String, is_first: Bool, +acc: String) -> String {
+    if rem == 0 || pos >= csv.len() {
+        acc
     } else {
-        let +e = errs.get_str(i);
-        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { e };
-        let _p = Io.println(prefix.concat(txt));
-        Db.Inspect.print_errs_loop(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain)
+        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
+        let +end = if comma < csv.len() { comma } else { csv.len() };
+        let +pname = csv.slice(pos, end).trim();
+        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
+        if pname == "" {
+            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, is_first, acc)
+        } else {
+            let +ty = vtypes.get_str(pname);
+            let +v = if is_first { first_arg } else { Db.Inspect.bench_default_val(ty) };
+            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
+            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, false, nacc)
+        }
+    }
+}
+
+fn Db.Inspect.fuzz_harness_for_str(+pname: String, +body_s: String, iters: U64, +seed: String) -> String {
+    let +n_s = iters.to_str();
+    let +h1 = f"fn _fuzz_pred(+${pname}: String) -> Bool { ${body_s} }\n";
+    let +h2 = "fn _fuzz_str_boundary(idx: U64) -> String { if idx == 0 { \"\" } else if idx == 1 { \"a\" } else if idx == 2 { \"0\" } else if idx == 3 { \" \" } else if idx == 4 { \"\\n\" } else if idx == 5 { \"ab\" } else if idx == 6 { \"aaaa\" } else if idx == 7 { \"!@#$%\" } else { \"aaaaaaaaaaaaaaaa\" } }\n";
+    let +h3 = "fn _fuzz_ch(b: U64) -> String { let +m = b.wrap_rem(8); if m == 0 { \"a\" } else if m == 1 { \"b\" } else if m == 2 { \"0\" } else if m == 3 { \"9\" } else if m == 4 { \"_\" } else if m == 5 { \"-\" } else if m == 6 { \"/\" } else { \".\" } }\n";
+    let +h4 = "fn _fuzz_rand_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { _fuzz_rand_str(rem.sat_sub(1), t, acc.concat(_fuzz_ch(t.next_u8().to_u64()))) } }\n";
+    let +h5 = "fn _fuzz_mutate_str(+s: String, +t: Tape) -> String { let +ch = _fuzz_ch(t.next_u8().to_u64()); if s.len() == 0 { ch } else { let +pos = t.next_u8().to_u64().wrap_rem(s.len()); let +pre = s.slice(0, pos); let +suf = s.slice(pos.wrap_add(1), s.len()); pre.concat(ch).concat(suf) } }\n";
+    let +h6 = "fn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _fuzz_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { let +sub2 = s.slice(1, s.len()); if _fuzz_pred(sub2) == false { _shrink_str(rem.sat_sub(1), sub2) } else { s } } } }\n";
+    let +h7 = "fn _fuzz_loop(rem: U64, idx: U64, +prev: String, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 9 { _fuzz_str_boundary(idx) } else if idx.wrap_rem(2) == 0 { _fuzz_mutate_str(prev, t) } else { _fuzz_rand_str(t.next_u8().to_u64().wrap_rem(24), t, \"\") }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_str(32, cand)) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
+    let +h8 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, \"\", t) }\n";
+    f"${h1}${h2}${h3}${h4}${h5}${h6}${h7}${h8}"
+}
+
+fn Db.Inspect.fuzz_harness_for_u64(+pname: String, +pty: String, +body_s: String, iters: U64, +seed: String) -> String {
+    let +n_s = iters.to_str();
+    let +conv = Db.Inspect.fuzz_u64_cast(pty, "_raw");
+    let +h1 = f"fn _fuzz_pred(_raw: U64) -> Bool { let +${pname} = ${conv}; ${body_s} }\n";
+    let +h2 = "fn _fuzz_boundary(idx: U64) -> U64 { if idx == 0 { 0 } else if idx == 1 { 1 } else if idx == 2 { 2 } else if idx == 3 { 7 } else if idx == 4 { 15 } else if idx == 5 { 16 } else if idx == 6 { 127 } else if idx == 7 { 128 } else if idx == 8 { 255 } else if idx == 9 { 256 } else if idx == 10 { 65535 } else if idx == 11 { 65536 } else if idx == 12 { 2147483647 } else if idx == 13 { 4294967295 } else { 18446744073709551615 } }\n";
+    let +h3 = "fn _fuzz_bitflip(v: U64, +t: Tape) -> U64 { let +one = 0.wrap_add(1); let +bit = t.next_u8().to_u64().wrap_rem(64); v.bit_xor(one.shl(bit)) }\n";
+    let +h4 = "fn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _fuzz_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _fuzz_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\n";
+    let +h5 = "fn _fuzz_loop(rem: U64, idx: U64, prev: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 15 { _fuzz_boundary(idx) } else if idx.wrap_rem(3) == 0 { _fuzz_bitflip(prev, t) } else if idx.wrap_rem(3) == 1 { prev.wrap_add(1) } else { t.next_u64() }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
+    let +h6 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, 0, t) }\n";
+    f"${h1}${h2}${h3}${h4}${h5}${h6}"
+}
+
+fn Db.Inspect.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
+    if ty == "U8" {
+        f"${var_name}.to_u8()"
+    } else if ty == "U32" {
+        f"${var_name}.to_u32()"
+    } else if ty == "I64" {
+        f"${var_name}.to_i64()"
+    } else if ty == "Bool" {
+        f"(${var_name} != 0)"
+    } else {
+        var_name
     }
 }
 
@@ -576,35 +597,14 @@ fn Db.Inspect.print_cached_laws_loop(rem: U64, +laws: Array<String>, i: U64) -> 
     }
 }
 
-fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
-    let +tx = "TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; INSERT INTO check_snap(branch, name, kind, hash, iface_hash) SELECT d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '') FROM defs d LEFT JOIN def_iface i ON i.branch = d.branch AND i.name = d.name WHERE d.branch = ?1;";
-    Core.Sql.exec(db, tx, branch, "", "")
-}
-
-fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
-    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _t2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +has_br = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
-    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
-    let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
-    if snap_br == "" {
-        ""
+fn Db.Inspect.print_errs_loop(rem: U64, +db: String, +branch: String, +errs: Array<String>, i: U64, +prefix: String, explain: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || i >= errs.len() {
+        i
     } else {
-        let +del_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
-        let +decl_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
-        let +if_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND (s.name IS NULL OR i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
-        if del_c != "0" || decl_c != "0" || if_c != "0" {
-            ""
-        } else {
-            let +changed = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
-            if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
-                ""
-            } else {
-                let +sql = "WITH RECURSIVE ch(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0), rev_laws(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN rev_laws r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN ch c ON d.dep_name = c.name WHERE d.branch = ?1 UNION SELECT r.name FROM rev_laws r JOIN defs x ON x.branch = ?1 AND x.name = r.name WHERE x.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-                let +res = Core.Sql.exec(db, sql, branch, f",${changed},", "");
-                if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-            }
-        }
+        let +e = errs.get_str(i);
+        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { e };
+        let _p = Io.println(prefix.concat(txt));
+        Db.Inspect.print_errs_loop(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain)
     }
 }
 

@@ -1,117 +1,5 @@
-fn Core.Util.empty_u64s() -> Array<U64> {
-    Array::new()
-}
-
-fn Core.Util.empty_u64_map() -> Map<String, U64> {
-    Map::new()
-}
-
-fn Core.Util.res_ok_ty(+bty: String) -> String {
-    if bty.starts_with("Result<") && bty.len() > 8 {
-        let +inner = bty.slice(7, bty.len().sat_sub(1));
-        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        inner.slice(0, ci)
-    } else {
-        "U64"
-    }
-}
-
-fn Core.Util.res_err_ty(+bty: String) -> String {
-    if bty.starts_with("Result<") && bty.len() > 8 {
-        let +inner = bty.slice(7, bty.len().sat_sub(1));
-        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        if ci < inner.len() {
-            inner.slice(ci.wrap_add(1), inner.len())
-        } else {
-            "U64"
-        }
-    } else {
-        "U64"
-    }
-}
-
-fn Core.Util.max_u64(a: U64, b: U64) -> U64 {
-    if a > b { a } else { b }
-}
-
-fn Core.Util.pat_binds_var(rem: U64, +ts: TokStream, pos: U64, arrow_pos: U64, +vname: String) -> Bool {
-    if rem == 0 || pos >= arrow_pos {
-        false
-    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
-        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
-        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
-        if prev_k != 12 && next_k != 12 && next_k != 11 {
-            true
-        } else {
-            Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
-        }
-    } else {
-        Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
-    }
-}
-
-fn Core.Util.read_stdin_all() -> String needs { Io } {
-    Core.Ast.read_stdin_all_loop(200000, StrBuf::new(), true)
-}
-
-fn Core.Util.print_sql_rows(+rows: String) -> U64 needs { Io } {
-    if rows.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if rows == "OK" {
-        0
-    } else {
-        let _p = Io.println(rows);
-        0
-    }
-}
-
-fn Core.Util.guide_example_syntax() -> String {
-    "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
-}
-
-fn Core.Util.guide_example_laws() -> String {
-    "fn inc_sat(x: U8) -> U8 { x.sat_add(1) }\nlaw inc_sat_monotone(x: U8) -> { inc_sat(x) >= x }\nfn main() -> U64 { inc_sat(41).to_u64() }\n"
-}
-
-fn Core.Util.guide_example_effects() -> String {
-    "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
-}
-
-fn Core.Util.grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U64, end: U64, +buf: StrBuf) -> StrBuf {
-    if rem == 0 || i >= end || i >= lines.len() {
-        buf
-    } else {
-        Core.Util.grep_emit_ctx(rem.sat_sub(1), dname, lines, i.wrap_add(1), end, buf.push(dname).push("-").push(i.wrap_add(1).to_str()).push("- ").push(lines.get_str(i)).push("\n"))
-    }
-}
-
-fn Core.Util.resolve_rel_to_db(+db: String, +p: String) -> String {
-    if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") { p } else { Core.Str.path_dir(db).concat(p) }
-}
-
-fn Core.Util.dt_next(s: U64) -> U64 {
-    s.wrap_add(11400714819323198485)
-}
-
-fn Core.Util.dt_mix(s: U64) -> U64 {
-    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
-    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
-    z2.bit_xor(z2.shr(31))
-}
-
-fn Core.Util.dt_max(+ty: String) -> String {
-    if ty == "U8" { "255" } else if ty == "U32" { "4294967295" } else { "18446744073709551615" }
-}
-
-fn Core.Util.dt_lit(s: U64, +ty: String) -> String {
-    let +r = Core.Util.dt_mix(s);
-    let +k = r.wrap_rem(5);
-    if k == 0 { "0" } else if k == 1 { "1" } else if k == 2 { Core.Util.dt_max(ty) } else if ty == "U8" { r.shr(8).wrap_rem(256).to_str() } else if ty == "U32" { r.shr(8).wrap_rem(4294967296).to_str() } else { r.shr(3).to_str() }
-}
-
-fn Core.Util.dt_method(k: U64) -> String {
-    if k == 0 { "wrap_add" } else if k == 1 { "wrap_sub" } else if k == 2 { "wrap_mul" } else if k == 3 { "sat_add" } else if k == 4 { "sat_sub" } else if k == 5 { "wrap_div" } else { "wrap_rem" }
+fn Core.Util.dt_calls_from(+fns: String, n: U64) -> Array<String> {
+    Core.Ast.dt_calls_loop(n.wrap_add(1), fns.split("\n"), 0, Core.Str.empty_strs())
 }
 
 fn Core.Util.dt_gen(depth: U64, s: U64, +ty: String, recv: Bool) -> DtGen {
@@ -134,25 +22,41 @@ fn Core.Util.dt_gen(depth: U64, s: U64, +ty: String, recv: Bool) -> DtGen {
     }
 }
 
+fn Core.Util.dt_lit(s: U64, +ty: String) -> String {
+    let +r = Core.Util.dt_mix(s);
+    let +k = r.wrap_rem(5);
+    if k == 0 { "0" } else if k == 1 { "1" } else if k == 2 { Core.Util.dt_max(ty) } else if ty == "U8" { r.shr(8).wrap_rem(256).to_str() } else if ty == "U32" { r.shr(8).wrap_rem(4294967296).to_str() } else { r.shr(3).to_str() }
+}
+
+fn Core.Util.dt_max(+ty: String) -> String {
+    if ty == "U8" { "255" } else if ty == "U32" { "4294967295" } else { "18446744073709551615" }
+}
+
+fn Core.Util.dt_method(k: U64) -> String {
+    if k == 0 { "wrap_add" } else if k == 1 { "wrap_sub" } else if k == 2 { "wrap_mul" } else if k == 3 { "sat_add" } else if k == 4 { "sat_sub" } else if k == 5 { "wrap_div" } else { "wrap_rem" }
+}
+
+fn Core.Util.dt_mix(s: U64) -> U64 {
+    let +z1 = s.bit_xor(s.shr(30)).wrap_mul(13787848793156543929);
+    let +z2 = z1.bit_xor(z1.shr(27)).wrap_mul(10723151780598845931);
+    z2.bit_xor(z2.shr(31))
+}
+
+fn Core.Util.dt_next(s: U64) -> U64 {
+    s.wrap_add(11400714819323198485)
+}
+
 fn Core.Util.dt_ty(s: U64) -> String {
     let +k = Core.Util.dt_mix(s).wrap_rem(3);
     if k == 0 { "U8" } else if k == 1 { "U32" } else { "U64" }
 }
 
-fn Core.Util.dt_calls_from(+fns: String, n: U64) -> Array<String> {
-    Core.Ast.dt_calls_loop(n.wrap_add(1), fns.split("\n"), 0, Core.Str.empty_strs())
+fn Core.Util.empty_u64_map() -> Map<String, U64> {
+    Map::new()
 }
 
-fn Core.Util.fsr_tok_end(+ts: TokStream, j: U64) -> U64 {
-    ts.offsets.get_u64(j).wrap_add(ts.texts.get_str(j).len())
-}
-
-fn Core.Util.fsr_is_concat_at(+ts: TokStream, p: U64) -> Bool {
-    ts.kinds.get_u64(p) == 14 && ts.texts.get_str(p.wrap_add(1)) == "concat" && ts.kinds.get_u64(p.wrap_add(2)) == 4
-}
-
-fn Core.Util.fsr_lit_inner(+t: String) -> String {
-    t.slice(1, t.len().sat_sub(1))
+fn Core.Util.empty_u64s() -> Array<U64> {
+    Array::new()
 }
 
 fn Core.Util.fsr_chain(rem: U64, +src: String, +ts: TokStream, p: U64, +acc: String, pieces: U64, end_off: U64) -> FsChain {
@@ -178,6 +82,72 @@ fn Core.Util.fsr_chain(rem: U64, +src: String, +ts: TokStream, p: U64, +acc: Str
     }
 }
 
+fn Core.Util.fsr_is_concat_at(+ts: TokStream, p: U64) -> Bool {
+    ts.kinds.get_u64(p) == 14 && ts.texts.get_str(p.wrap_add(1)) == "concat" && ts.kinds.get_u64(p.wrap_add(2)) == 4
+}
+
+fn Core.Util.fsr_lit_inner(+t: String) -> String {
+    t.slice(1, t.len().sat_sub(1))
+}
+
+fn Core.Util.fsr_tok_end(+ts: TokStream, j: U64) -> U64 {
+    ts.offsets.get_u64(j).wrap_add(ts.texts.get_str(j).len())
+}
+
+fn Core.Util.grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U64, end: U64, +buf: StrBuf) -> StrBuf {
+    if rem == 0 || i >= end || i >= lines.len() {
+        buf
+    } else {
+        Core.Util.grep_emit_ctx(rem.sat_sub(1), dname, lines, i.wrap_add(1), end, buf.push(dname).push("-").push(i.wrap_add(1).to_str()).push("- ").push(lines.get_str(i)).push("\n"))
+    }
+}
+
+fn Core.Util.guide_example_effects() -> String {
+    "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
+}
+
+fn Core.Util.guide_example_laws() -> String {
+    "fn inc_sat(x: U8) -> U8 { x.sat_add(1) }\nlaw inc_sat_monotone(x: U8) -> { inc_sat(x) >= x }\nfn main() -> U64 { inc_sat(41).to_u64() }\n"
+}
+
+fn Core.Util.guide_example_syntax() -> String {
+    "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
+}
+
+fn Core.Util.has_git_loop(rem: U64, +prefix: String) -> Bool needs { Fs } {
+    if rem == 0 {
+        false
+    } else if Fs.exists(prefix.concat(".git")) {
+        true
+    } else {
+        Core.Util.has_git_loop(rem.sat_sub(1), prefix.concat("../"))
+    }
+}
+
+fn Core.Util.has_git_marker() -> Bool needs { Env, Fs } {
+    Env.get("GIT_DIR") != "" || Core.Util.has_git_loop(16, "")
+}
+
+fn Core.Util.max_u64(a: U64, b: U64) -> U64 {
+    if a > b { a } else { b }
+}
+
+fn Core.Util.pat_binds_var(rem: U64, +ts: TokStream, pos: U64, arrow_pos: U64, +vname: String) -> Bool {
+    if rem == 0 || pos >= arrow_pos {
+        false
+    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+        if prev_k != 12 && next_k != 12 && next_k != 11 {
+            true
+        } else {
+            Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+        }
+    } else {
+        Core.Util.pat_binds_var(rem.sat_sub(1), ts, pos.wrap_add(1), arrow_pos, vname)
+    }
+}
+
 fn Core.Util.patch_miss_hint(+db: String, +branch: String, +name: String, +cur: String, +old_s: String) -> String needs { Sqlite } {
     let +target = Core.Text.first_nonempty_line(old_s.split("\n").len().wrap_add(1), old_s.split("\n"), 0);
     let +ls = cur.split("\n");
@@ -188,8 +158,48 @@ fn Core.Util.patch_miss_hint(+db: String, +branch: String, +name: String, +cur: 
     f"closest: ${name} line ${bi.wrap_add(1)}: ${ls.get_str(bi).trim()}${ws}${on_main}"
 }
 
-fn Core.Util.src_has_host_effect(+src: String) -> Bool {
-    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Archive.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("Sync.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net") || src.contains("Sync"))
+fn Core.Util.print_sql_rows(+rows: String) -> U64 needs { Io } {
+    if rows.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if rows == "OK" {
+        0
+    } else {
+        let _p = Io.println(rows);
+        0
+    }
+}
+
+fn Core.Util.read_stdin_all() -> String needs { Io } {
+    Core.Ast.read_stdin_all_loop(200000, StrBuf::new(), true)
+}
+
+fn Core.Util.res_err_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+
+fn Core.Util.res_ok_ty(+bty: String) -> String {
+    if bty.starts_with("Result<") && bty.len() > 8 {
+        let +inner = bty.slice(7, bty.len().sat_sub(1));
+        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        inner.slice(0, ci)
+    } else {
+        "U64"
+    }
+}
+
+fn Core.Util.resolve_rel_to_db(+db: String, +p: String) -> String {
+    if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") { p } else { Core.Str.path_dir(db).concat(p) }
 }
 
 fn Core.Util.sexp_args(+s: String) -> Array<String> {
@@ -198,6 +208,37 @@ fn Core.Util.sexp_args(+s: String) -> Array<String> {
         Core.Text.sexp_split_loop(tr.len().wrap_add(1), tr, 1, tr.len().sat_sub(1), 0, 1, false, Array::new())
     } else {
         Array::new()
+    }
+}
+
+fn Core.Util.src_has_host_effect(+src: String) -> Bool {
+    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Archive.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("Sync.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net") || src.contains("Sync"))
+}
+
+fn Core.Util.validate_wasm_hex(+hex: String) -> Bool {
+    hex.len() >= 16 && hex.len().wrap_rem(2) == 0 && hex.starts_with("0061736d01000000") && Core.Util.validate_wasm_secs(32, hex, 16)
+}
+
+fn Core.Util.validate_wasm_secs(rem: U64, +hex: String, pos: U64) -> Bool {
+    if pos == hex.len() {
+        true
+    } else if rem == 0 || pos.wrap_add(4) > hex.len() {
+        false
+    } else {
+        let +sec_id = Core.Text.hex_byte_at(hex, pos);
+        if sec_id > 12 {
+            false
+        } else {
+            let +len_pos = pos.wrap_add(2);
+            let +body_pos = Core.Util.wasm_read_uleb_end(5, hex, len_pos);
+            let +sec_len = Core.Util.wasm_read_uleb_val(5, hex, len_pos, 1, 0);
+            let +next_pos = body_pos.wrap_add(sec_len.wrap_mul(2));
+            if body_pos > hex.len() || next_pos > hex.len() {
+                false
+            } else {
+                Core.Util.validate_wasm_secs(rem.sat_sub(1), hex, next_pos)
+            }
+        }
     }
 }
 
@@ -227,47 +268,6 @@ fn Core.Util.wasm_read_uleb_val(rem: U64, +hex: String, pos: U64, shift: U64, ac
             Core.Util.wasm_read_uleb_val(rem.sat_sub(1), hex, pos.wrap_add(2), shift.wrap_mul(128), nacc)
         }
     }
-}
-
-fn Core.Util.validate_wasm_secs(rem: U64, +hex: String, pos: U64) -> Bool {
-    if pos == hex.len() {
-        true
-    } else if rem == 0 || pos.wrap_add(4) > hex.len() {
-        false
-    } else {
-        let +sec_id = Core.Text.hex_byte_at(hex, pos);
-        if sec_id > 12 {
-            false
-        } else {
-            let +len_pos = pos.wrap_add(2);
-            let +body_pos = Core.Util.wasm_read_uleb_end(5, hex, len_pos);
-            let +sec_len = Core.Util.wasm_read_uleb_val(5, hex, len_pos, 1, 0);
-            let +next_pos = body_pos.wrap_add(sec_len.wrap_mul(2));
-            if body_pos > hex.len() || next_pos > hex.len() {
-                false
-            } else {
-                Core.Util.validate_wasm_secs(rem.sat_sub(1), hex, next_pos)
-            }
-        }
-    }
-}
-
-fn Core.Util.validate_wasm_hex(+hex: String) -> Bool {
-    hex.len() >= 16 && hex.len().wrap_rem(2) == 0 && hex.starts_with("0061736d01000000") && Core.Util.validate_wasm_secs(32, hex, 16)
-}
-
-fn Core.Util.has_git_loop(rem: U64, +prefix: String) -> Bool needs { Fs } {
-    if rem == 0 {
-        false
-    } else if Fs.exists(prefix.concat(".git")) {
-        true
-    } else {
-        Core.Util.has_git_loop(rem.sat_sub(1), prefix.concat("../"))
-    }
-}
-
-fn Core.Util.has_git_marker() -> Bool needs { Env, Fs } {
-    Env.get("GIT_DIR") != "" || Core.Util.has_git_loop(16, "")
 }
 
 law Core.Util.dt_next_advances(s: U64) -> {

@@ -1,3 +1,44 @@
+fn Db.Ops.artifact_cache_key(+c_src: String, +clang_h: String, +lld_h: String) -> String {
+    Core.Hash.content_hash(f"art-v2|clang=${clang_h}|lld=${lld_h}\n${c_src}")
+}
+
+fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> Bool needs { Sqlite } {
+    Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check' AND hash = ?1 AND status = 'pass' LIMIT 1", ck_hash, "", "") == "pass"
+}
+
+fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
+        if Db.Ops.branch_check_is_cached(db, ck_h) {
+            let _pc = Io.println(f"check_cached: ${label} (pass)");
+            0
+        } else {
+            let +r = Db.Query.db_check(db, branch);
+            let _rc = if r == 0 { Db.Ops.branch_check_record(db, branch, ck_h) } else { "OK" };
+            r
+        }
+    }
+}
+
+fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check', ?2, 'pass')", branch, ck_hash, "")
+}
+
+fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
+    let +z3v = Core.Hash.probe_z3_version();
+    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
+    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    Core.Hash.content_hash(f"dirt-check-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${src}")
+}
+
+fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS action_cache (action_key TEXT PRIMARY KEY, kind TEXT NOT NULL, toolchain_fp TEXT NOT NULL, result TEXT NOT NULL, output_hash TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "")
+}
+
 fn Db.Ops.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +from_db = db_arg != "";
     let +env_br = Env.get("DIRT_BRANCH");
@@ -50,156 +91,118 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, 
     }
 }
 
-fn Db.Ops.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +h = Core.Hash.content_hash(src);
-    let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
-    let +r3 = Core.Proc.run_out(s2, src_path, s3, "", "", "");
-    if r3.starts_with("0\n") == false {
-        let _e = Io.println(f"error: Stage3Failed => ${r3}");
-        4
-    } else {
-        let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
-        let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
-        if cmp_r.starts_with("0\n") == false {
-            let _e = Io.println("error: FixpointDiverged");
-            4
-        } else {
-            let _seedh = if from_db { Core.Sql.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(src), "", "") } else { "OK" };
-            let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
-            let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");
-            let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
-            if mv_r.starts_with("0\n") {
-                let +tag = if reused { " (reused merge stage-2)" } else { "" };
-                let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
-                let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };
-                let _ws = if skill_p != "" && Fs.exists(skill_p) {
-                    let +fresh = Core.Docs.dirt_skill_md().concat("\n");
-                    if Core.Fs.read_or(skill_p, "") != fresh { Core.Fs.write_ok(skill_p, fresh) } else { true }
-                } else {
-                    true
-                };
-                let _ok = Io.println(f"${base}${tag}");
-                0
-            } else {
-                let _e = Io.println("error: IoFailed");
-                3
-            }
-        }
-    }
-}
-
-fn Db.Ops.db_propose(+db: String, +src_branch: String, +target: String, is_refactor: Bool, +msg: String) -> U64 needs { Sqlite, Io } {
-    let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-    let +rf = if is_refactor { "1" } else { "0" };
-    let +r = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, ?2, CAST(?3 AS INTEGER), 'open', '')", src_branch, target, rf);
-    if r.starts_with("ERROR") {
-        let _e = Io.println("error: DbWriteFailed");
-        3
-    } else {
-        let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals", "", "", "");
-        let _um = if msg != "" { Core.Sql.exec(db, "UPDATE proposals SET msg = ?1 WHERE id = CAST(?2 AS INTEGER)", msg, pid, "") } else { "OK" };
-        let _sn = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'propose', ?2)", src_branch, f"p${pid} -> ${target}", "");
-        let _p = Io.println(f"proposal: p${pid} (${src_branch} -> ${target})");
+fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _t = Db.Ops.cache_ensure_table(db);
+    if sub == "stats" || sub == "" {
+        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM action_cache", "", "", "");
+        let +vcnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM verdicts WHERE status = 'pass'", "", "", "");
+        let _p = Io.println(f"cache_stats: action_cache=${cnt} verdicts_pass=${vcnt}");
         0
-    }
-}
-
-fn Db.Ops.probe_clang_version() -> String needs { Process } {
-    "dirt-native-x86_64"
-}
-
-fn Db.Ops.probe_target_triple() -> String needs { Process } {
-    let +m = Core.Text.first_out_line(Core.Proc.run_out("uname", "-m", "", "", "", "")).trim();
-    if m == "aarch64" || m == "arm64" { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
-}
-
-fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String) -> String {
-    Core.Hash.content_hash(f"host-fp-v3\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}")
-}
-
-fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
-    let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
-    let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
-    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
-    Db.Ops.host_fp_of(triple, clang_v, lsq, lpq, ch)
-}
-
-fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL)", "", "", "")
-}
-
-fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
-    let +z3v = Core.Hash.probe_z3_version();
-    let +clv = Db.Ops.probe_clang_version();
-    let +tri = Db.Ops.probe_target_triple();
-    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
-    let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
-    0
-}
-
-fn Db.Ops.db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
-    let +row = Core.Sql.exec(db, "SELECT z3_version || char(9) || host_fp FROM toolchain WHERE id = 1", "", "", "");
-    let +z3v = Core.Hash.probe_z3_version();
-    let +clv = Db.Ops.probe_clang_version();
-    let +tri = Db.Ops.probe_target_triple();
-    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    if row == "" || row == "OK" || row.starts_with("ERROR") {
-        let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
-        0
-    } else {
-        let +parts = row.trim().split("\t");
-        let +pin_z3 = if parts.len() > 0 { parts.get_str(0) } else { "" };
-        let +pin_fp = if parts.len() > 1 { parts.get_str(1) } else { "" };
-        let +z3_diff = z3v != "unknown" && pin_z3 != "unknown" && pin_z3 != z3v;
-        let +fp_diff = pin_fp != "" && pin_fp != "OK" && pin_fp != hfp;
-        if z3_diff || fp_diff {
-            if strict == false && pin_z3.starts_with("Z3 version ") && z3v.starts_with("dirt-native-") {
-                let _tx = Core.Sql.exec(db, f"TX:INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
-                let _m = Io.println(f"toolchain_migrated: legacy '${pin_z3}' -> '${z3v}' (fp=${hfp.slice(0, 12)})");
-                0
-            } else {
-                let +msg = f"toolchain_mismatch: pinned(prover='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(prover='${z3v}', fp=${hfp.slice(0, 12)})";
-                if strict {
-                    let _e = Io.println(f"error: ToolchainMismatch (${msg}) | hint: run 'dirt toolchain pin'");
-                    7
-                } else {
-                    let _w = Io.println(f"warn: ${msg} (cache isolated)");
-                    0
-                }
-            }
+    } else if sub == "sync" {
+        if a1 == "" {
+            let _e = Io.println("usage: dirt cache sync [db] <remote.db>");
+            1
         } else {
-            0
+            let +fp = Db.Ops.probe_host_fp(Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+            Db.Ops.db_cache_sync(db, a1, fp)
         }
-    }
-}
-
-fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sqlite, Io } {
-    let _t = Db.Ops.toolchain_ensure_table(db);
-    if sub == "pin" {
-        Db.Ops.db_toolchain_pin(db)
-    } else if sub == "status" || sub == "" {
-        let +row = Core.Sql.exec(db, "SELECT 'prover=' || z3_version || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12) FROM toolchain WHERE id = 1", "", "", "");
-        let _p = if row == "OK" || row == "" {
-            Io.println("toolchain: (not pinned; run `dirt toolchain pin`)")
+    } else if sub == "export" {
+        if a1 == "" {
+            let _e = Io.println("usage: dirt cache export [db] <out.tsv.gz>");
+            1
         } else {
-            Io.println(f"toolchain: ${row}")
-        };
-        Db.Ops.db_toolchain_check(db, false)
+            Db.Repo.cache_export_file(db, a1)
+        }
+    } else if sub == "import" {
+        if a1 == "" {
+            let _e = Io.println("usage: dirt cache import [db] <in.tsv.gz>");
+            1
+        } else {
+            Db.Repo.cache_import_file(db, a1, false)
+        }
+    } else if sub == "pull" {
+        Db.Repo.cache_pull_release(db, Db.Repo.repo_root_of(db), false)
+    } else if sub == "push" {
+        Db.Repo.cache_push_release(db, Db.Repo.repo_root_of(db))
     } else {
-        let _e = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+        let _e = Io.println("usage: dirt cache stats|sync|export|import|pull|push [db] [arg]");
         1
     }
 }
 
-fn Db.Ops.pr_ensure_tables(+db: String) -> String needs { Sqlite } {
-    let _p1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-    let _p2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS pr_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, pr_id INTEGER NOT NULL, def_name TEXT NOT NULL, def_hash TEXT NOT NULL, author TEXT NOT NULL DEFAULT 'human', body TEXT NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS pr_approvals (pr_id INTEGER PRIMARY KEY, branch_hash TEXT NOT NULL)", "", "", "")
+fn Db.Ops.db_cache_get(+db: String, +akey: String, +tc_fp: String) -> String needs { Sqlite } {
+    let _t = Db.Ops.cache_ensure_table(db);
+    let +r = Core.Sql.exec(db, "SELECT result FROM action_cache WHERE action_key = ?1 AND toolchain_fp = ?2 LIMIT 1", akey, tc_fp, "");
+    if r == "OK" || r.starts_with("ERROR") { "" } else { r }
 }
 
-fn Db.Ops.pr_id_num(+raw: String) -> String {
-    if raw.starts_with("p") && raw.len() > 1 { raw.slice(1, raw.len()) } else { raw }
+fn Db.Ops.db_cache_put(+db: String, +akey: String, +kind: String, +tc_fp: String, +res: String, +out_h: String) -> U64 needs { Sqlite } {
+    let _t = Db.Ops.cache_ensure_table(db);
+    let _i1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO action_cache(action_key, kind, toolchain_fp, result, output_hash) VALUES (?1, ?2, ?3, '', '')", akey, kind, tc_fp);
+    let +r = Core.Sql.exec(db, "UPDATE action_cache SET result = ?1, output_hash = ?2 WHERE action_key = ?3", res, out_h, akey);
+    if r.starts_with("ERROR") { 3 } else { 0 }
+}
+
+fn Db.Ops.db_cache_sync(+local_db: String, +remote_db: String, +tc_fp: String) -> U64 needs { Sqlite, Io } {
+    let _t1 = Db.Ops.cache_ensure_table(local_db);
+    let _t2 = Db.Ops.cache_ensure_table(remote_db);
+    let +raw = Core.Sql.exec(remote_db, "SELECT action_key || '\t' || kind || '\t' || toolchain_fp || '\t' || result || '\t' || output_hash FROM action_cache WHERE toolchain_fp = ?1", tc_fp, "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _p = Io.println("cache_sync: 0 matching entries");
+        0
+    } else {
+        let +rs = raw.split("\n");
+        let +n = Db.Ops.db_cache_sync_loop(rs.len().wrap_add(1), local_db, rs, 0, 0);
+        let _p = Io.println(f"cache_sync: synced ${n.to_str()} action_cache entries (tc=${tc_fp.slice(0, 12)})");
+        0
+    }
+}
+
+fn Db.Ops.db_cache_sync_loop(rem: U64, +dst_db: String, +rows: Array<String>, idx: U64, copied: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rows.len() {
+        copied
+    } else {
+        let +ps = rows.get_str(idx).split("\t");
+        if ps.len() >= 5 {
+            let _p = Db.Ops.db_cache_put(dst_db, ps.get_str(0), ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4));
+            Db.Ops.db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied.wrap_add(1))
+        } else {
+            Db.Ops.db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied)
+        }
+    }
+}
+
+fn Db.Ops.db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _pt = Db.Ops.pr_ensure_tables(db);
+    let +row = Core.Sql.exec(db, "SELECT id || '\t' || src_branch FROM proposals WHERE status = 'open' ORDER BY id LIMIT 1", "", "", "");
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
+        let _p = Io.println("ci-worker: 0 open proposals");
+        0
+    } else {
+        let +ps = row.split("\t");
+        let +pid = ps.get_str(0);
+        let +br = if ps.len() > 1 { ps.get_str(1) } else { "" };
+        let +crc = Db.Query.db_check(db, br);
+        if crc != 0 {
+            let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> failed");
+            crc
+        } else if Db.Mirror.branch_has_contract_shift(db, br) {
+            let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'verified' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> verified (contract shift; awaiting human approval)");
+            0
+        } else {
+            let +mrc = Db.Vcs.db_merge(db, br, false, false);
+            if mrc == 0 {
+                let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'merged' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+                let _p = Io.println(f"ci-worker: p${pid} (${br}) -> merged to main");
+                0
+            } else {
+                let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
+                mrc
+            }
+        }
+    }
 }
 
 fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
@@ -275,19 +278,20 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
     }
 }
 
-fn Db.Ops.trunk_ensure_tables(+db: String) -> String needs { Sqlite } {
-    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS trunk_history (id INTEGER PRIMARY KEY AUTOINCREMENT, snap_hash TEXT NOT NULL, msg TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS trunk_defs (snap_id INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, ord INTEGER NOT NULL, src TEXT NOT NULL, PRIMARY KEY (snap_id, name))", "", "", "")
-}
-
-fn Db.Ops.db_snapshot_main(+db: String, +msg: String) -> String needs { Sqlite } {
-    let _t = Db.Ops.trunk_ensure_tables(db);
-    let +hraw = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = 'main' ORDER BY name)", "", "", "");
-    let +sh = Core.Hash.content_hash(hraw).slice(0, 16);
-    let _i1 = Core.Sql.exec(db, "INSERT INTO trunk_history(snap_hash, msg) VALUES (?1, ?2)", sh, msg, "");
-    let +sid = Core.Sql.exec(db, "SELECT MAX(id) FROM trunk_history", "", "", "");
-    let _cp = Core.Sql.exec(db, "TX:INSERT INTO trunk_defs(snap_id, name, kind, hash, ord, src) SELECT CAST(?1 AS INTEGER), name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM trunk_defs WHERE snap_id NOT IN (SELECT id FROM trunk_history ORDER BY id DESC LIMIT 30);", sid, "", "");
-    sid
+fn Db.Ops.db_propose(+db: String, +src_branch: String, +target: String, is_refactor: Bool, +msg: String) -> U64 needs { Sqlite, Io } {
+    let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+    let +rf = if is_refactor { "1" } else { "0" };
+    let +r = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, ?2, CAST(?3 AS INTEGER), 'open', '')", src_branch, target, rf);
+    if r.starts_with("ERROR") {
+        let _e = Io.println("error: DbWriteFailed");
+        3
+    } else {
+        let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals", "", "", "");
+        let _um = if msg != "" { Core.Sql.exec(db, "UPDATE proposals SET msg = ?1 WHERE id = CAST(?2 AS INTEGER)", msg, pid, "") } else { "OK" };
+        let _sn = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'propose', ?2)", src_branch, f"p${pid} -> ${target}", "");
+        let _p = Io.println(f"proposal: p${pid} (${src_branch} -> ${target})");
+        0
+    }
 }
 
 fn Db.Ops.db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } {
@@ -322,19 +326,32 @@ fn Db.Ops.db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } 
     }
 }
 
-fn Db.Ops.sync_stream_loop(rem: U64, +src_db: String, +dst_db: String, +branch: String, +names: Array<String>, idx: U64, sent: U64, skipped: U64) -> (U64, U64) needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        (sent, skipped)
+fn Db.Ops.db_snapshot_main(+db: String, +msg: String) -> String needs { Sqlite } {
+    let _t = Db.Ops.trunk_ensure_tables(db);
+    let +hraw = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = 'main' ORDER BY name)", "", "", "");
+    let +sh = Core.Hash.content_hash(hraw).slice(0, 16);
+    let _i1 = Core.Sql.exec(db, "INSERT INTO trunk_history(snap_hash, msg) VALUES (?1, ?2)", sh, msg, "");
+    let +sid = Core.Sql.exec(db, "SELECT MAX(id) FROM trunk_history", "", "", "");
+    let _cp = Core.Sql.exec(db, "TX:INSERT INTO trunk_defs(snap_id, name, kind, hash, ord, src) SELECT CAST(?1 AS INTEGER), name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM trunk_defs WHERE snap_id NOT IN (SELECT id FROM trunk_history ORDER BY id DESC LIMIT 30);", sid, "", "");
+    sid
+}
+
+fn Db.Ops.db_sync_pull(+local_db: String, +branch: String, +hub_db: String) -> U64 needs { Sqlite, Io } {
+    if branch == "" || hub_db == "" {
+        let _e = Io.println("usage: dirt sync pull [db] <branch> <hub.db>");
+        1
     } else {
-        let +nm = names.get_str(idx);
-        let +sh = Core.Sql.exec(src_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let +dh = Core.Sql.exec(dst_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        if sh == dh && dh != "" && dh != "OK" {
-            Db.Ops.sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent, skipped.wrap_add(1))
+        let +dst_br = if branch == "main" { "origin_main" } else { branch };
+        let +raw = Core.Sql.exec(hub_db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            let _e = Io.println(f"error: BranchEmpty (${hub_db}/${branch})");
+            3
         } else {
-            let +src = Core.Sql.exec(src_db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-            let _w = Db.Store.db_tee_src_core(dst_db, branch, nm, src, "hash-sync");
-            Db.Ops.sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent.wrap_add(1), skipped)
+            let +ns = raw.split("\n");
+            let +res = Db.Ops.sync_stream_loop(ns.len().wrap_add(1), hub_db, local_db, dst_br, ns, 0, 0, 0);
+            let (got, skipped) = res;
+            let _p = Io.println(f"synced_pull: ${hub_db}/${branch} -> ${dst_br} (pulled=${got.to_str()}, cached=${skipped.to_str()})");
+            0
         }
     }
 }
@@ -367,155 +384,72 @@ fn Db.Ops.db_sync_push(+local_db: String, +branch: String, +hub_db: String) -> U
     }
 }
 
-fn Db.Ops.db_sync_pull(+local_db: String, +branch: String, +hub_db: String) -> U64 needs { Sqlite, Io } {
-    if branch == "" || hub_db == "" {
-        let _e = Io.println("usage: dirt sync pull [db] <branch> <hub.db>");
-        1
-    } else {
-        let +dst_br = if branch == "main" { "origin_main" } else { branch };
-        let +raw = Core.Sql.exec(hub_db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-            let _e = Io.println(f"error: BranchEmpty (${hub_db}/${branch})");
-            3
-        } else {
-            let +ns = raw.split("\n");
-            let +res = Db.Ops.sync_stream_loop(ns.len().wrap_add(1), hub_db, local_db, dst_br, ns, 0, 0, 0);
-            let (got, skipped) = res;
-            let _p = Io.println(f"synced_pull: ${hub_db}/${branch} -> ${dst_br} (pulled=${got.to_str()}, cached=${skipped.to_str()})");
-            0
-        }
-    }
-}
-
-fn Db.Ops.db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let _pt = Db.Ops.pr_ensure_tables(db);
-    let +row = Core.Sql.exec(db, "SELECT id || '\t' || src_branch FROM proposals WHERE status = 'open' ORDER BY id LIMIT 1", "", "", "");
+fn Db.Ops.db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite, Io } {
+    let +row = Core.Sql.exec(db, "SELECT z3_version || char(9) || host_fp FROM toolchain WHERE id = 1", "", "", "");
+    let +z3v = Core.Hash.probe_z3_version();
+    let +clv = Db.Ops.probe_clang_version();
+    let +tri = Db.Ops.probe_target_triple();
+    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
     if row == "" || row == "OK" || row.starts_with("ERROR") {
-        let _p = Io.println("ci-worker: 0 open proposals");
+        let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
         0
     } else {
-        let +ps = row.split("\t");
-        let +pid = ps.get_str(0);
-        let +br = if ps.len() > 1 { ps.get_str(1) } else { "" };
-        let +crc = Db.Query.db_check(db, br);
-        if crc != 0 {
-            let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
-            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> failed");
-            crc
-        } else if Db.Mirror.branch_has_contract_shift(db, br) {
-            let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'verified' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
-            let _p = Io.println(f"ci-worker: p${pid} (${br}) -> verified (contract shift; awaiting human approval)");
-            0
-        } else {
-            let +mrc = Db.Vcs.db_merge(db, br, false, false);
-            if mrc == 0 {
-                let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'merged' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
-                let _p = Io.println(f"ci-worker: p${pid} (${br}) -> merged to main");
+        let +parts = row.trim().split("\t");
+        let +pin_z3 = if parts.len() > 0 { parts.get_str(0) } else { "" };
+        let +pin_fp = if parts.len() > 1 { parts.get_str(1) } else { "" };
+        let +z3_diff = z3v != "unknown" && pin_z3 != "unknown" && pin_z3 != z3v;
+        let +fp_diff = pin_fp != "" && pin_fp != "OK" && pin_fp != hfp;
+        if z3_diff || fp_diff {
+            if strict == false && pin_z3.starts_with("Z3 version ") && z3v.starts_with("dirt-native-") {
+                let _tx = Core.Sql.exec(db, f"TX:INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
+                let _m = Io.println(f"toolchain_migrated: legacy '${pin_z3}' -> '${z3v}' (fp=${hfp.slice(0, 12)})");
                 0
             } else {
-                let _u = Core.Sql.exec(db, "UPDATE proposals SET status = 'failed' WHERE id = CAST(?1 AS INTEGER)", pid, "", "");
-                mrc
+                let +msg = f"toolchain_mismatch: pinned(prover='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(prover='${z3v}', fp=${hfp.slice(0, 12)})";
+                if strict {
+                    let _e = Io.println(f"error: ToolchainMismatch (${msg}) | hint: run 'dirt toolchain pin'");
+                    7
+                } else {
+                    let _w = Io.println(f"warn: ${msg} (cache isolated)");
+                    0
+                }
             }
+        } else {
+            0
         }
     }
 }
 
-fn Db.Ops.probe_bin_hash(+bin_name: String) -> String needs { Process } {
-    let +out = Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
-    if out == "" { "none" } else { out.slice(0, 16) }
-}
-
-fn Db.Ops.artifact_cache_key(+c_src: String, +clang_h: String, +lld_h: String) -> String {
-    Core.Hash.content_hash(f"art-v2|clang=${clang_h}|lld=${lld_h}\n${c_src}")
-}
-
-fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS action_cache (action_key TEXT PRIMARY KEY, kind TEXT NOT NULL, toolchain_fp TEXT NOT NULL, result TEXT NOT NULL, output_hash TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "")
-}
-
-fn Db.Ops.reapi_action_key(+kind: String, +contract_h: String, +impl_h: String, +tc_fp: String, +rlimit: String) -> String {
-    Core.Hash.content_hash(f"reapi-v1|${kind}|${contract_h}|${impl_h}|${tc_fp}|${rlimit}")
-}
-
-fn Db.Ops.db_cache_put(+db: String, +akey: String, +kind: String, +tc_fp: String, +res: String, +out_h: String) -> U64 needs { Sqlite } {
-    let _t = Db.Ops.cache_ensure_table(db);
-    let _i1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO action_cache(action_key, kind, toolchain_fp, result, output_hash) VALUES (?1, ?2, ?3, '', '')", akey, kind, tc_fp);
-    let +r = Core.Sql.exec(db, "UPDATE action_cache SET result = ?1, output_hash = ?2 WHERE action_key = ?3", res, out_h, akey);
-    if r.starts_with("ERROR") { 3 } else { 0 }
-}
-
-fn Db.Ops.db_cache_get(+db: String, +akey: String, +tc_fp: String) -> String needs { Sqlite } {
-    let _t = Db.Ops.cache_ensure_table(db);
-    let +r = Core.Sql.exec(db, "SELECT result FROM action_cache WHERE action_key = ?1 AND toolchain_fp = ?2 LIMIT 1", akey, tc_fp, "");
-    if r == "OK" || r.starts_with("ERROR") { "" } else { r }
-}
-
-fn Db.Ops.db_cache_sync_loop(rem: U64, +dst_db: String, +rows: Array<String>, idx: U64, copied: U64) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= rows.len() {
-        copied
+fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> U64 needs { Process, Sqlite, Io } {
+    let _t = Db.Ops.toolchain_ensure_table(db);
+    if sub == "pin" {
+        Db.Ops.db_toolchain_pin(db)
+    } else if sub == "status" || sub == "" {
+        let +row = Core.Sql.exec(db, "SELECT 'prover=' || z3_version || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12) FROM toolchain WHERE id = 1", "", "", "");
+        let _p = if row == "OK" || row == "" {
+            Io.println("toolchain: (not pinned; run `dirt toolchain pin`)")
+        } else {
+            Io.println(f"toolchain: ${row}")
+        };
+        Db.Ops.db_toolchain_check(db, false)
     } else {
-        let +ps = rows.get_str(idx).split("\t");
-        if ps.len() >= 5 {
-            let _p = Db.Ops.db_cache_put(dst_db, ps.get_str(0), ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4));
-            Db.Ops.db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied.wrap_add(1))
-        } else {
-            Db.Ops.db_cache_sync_loop(rem.sat_sub(1), dst_db, rows, idx.wrap_add(1), copied)
-        }
-    }
-}
-
-fn Db.Ops.db_cache_sync(+local_db: String, +remote_db: String, +tc_fp: String) -> U64 needs { Sqlite, Io } {
-    let _t1 = Db.Ops.cache_ensure_table(local_db);
-    let _t2 = Db.Ops.cache_ensure_table(remote_db);
-    let +raw = Core.Sql.exec(remote_db, "SELECT action_key || '\t' || kind || '\t' || toolchain_fp || '\t' || result || '\t' || output_hash FROM action_cache WHERE toolchain_fp = ?1", tc_fp, "", "");
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        let _p = Io.println("cache_sync: 0 matching entries");
-        0
-    } else {
-        let +rs = raw.split("\n");
-        let +n = Db.Ops.db_cache_sync_loop(rs.len().wrap_add(1), local_db, rs, 0, 0);
-        let _p = Io.println(f"cache_sync: synced ${n.to_str()} action_cache entries (tc=${tc_fp.slice(0, 12)})");
-        0
-    }
-}
-
-fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _t = Db.Ops.cache_ensure_table(db);
-    if sub == "stats" || sub == "" {
-        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM action_cache", "", "", "");
-        let +vcnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM verdicts WHERE status = 'pass'", "", "", "");
-        let _p = Io.println(f"cache_stats: action_cache=${cnt} verdicts_pass=${vcnt}");
-        0
-    } else if sub == "sync" {
-        if a1 == "" {
-            let _e = Io.println("usage: dirt cache sync [db] <remote.db>");
-            1
-        } else {
-            let +fp = Db.Ops.probe_host_fp(Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-            Db.Ops.db_cache_sync(db, a1, fp)
-        }
-    } else if sub == "export" {
-        if a1 == "" {
-            let _e = Io.println("usage: dirt cache export [db] <out.tsv.gz>");
-            1
-        } else {
-            Db.Repo.cache_export_file(db, a1)
-        }
-    } else if sub == "import" {
-        if a1 == "" {
-            let _e = Io.println("usage: dirt cache import [db] <in.tsv.gz>");
-            1
-        } else {
-            Db.Repo.cache_import_file(db, a1, false)
-        }
-    } else if sub == "pull" {
-        Db.Repo.cache_pull_release(db, Db.Repo.repo_root_of(db), false)
-    } else if sub == "push" {
-        Db.Repo.cache_push_release(db, Db.Repo.repo_root_of(db))
-    } else {
-        let _e = Io.println("usage: dirt cache stats|sync|export|import|pull|push [db] [arg]");
+        let _e = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
         1
     }
+}
+
+fn Db.Ops.db_toolchain_pin(+db: String) -> U64 needs { Process, Sqlite, Io } {
+    let +z3v = Core.Hash.probe_z3_version();
+    let +clv = Db.Ops.probe_clang_version();
+    let +tri = Db.Ops.probe_target_triple();
+    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
+    let _tx = Core.Sql.exec(db, f"TX:CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL);INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '${hfp}')", z3v, clv, tri);
+    let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
+    0
+}
+
+fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String) -> String {
+    Core.Hash.content_hash(f"host-fp-v3\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}")
 }
 
 fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String, +native_digest: String) -> String {
@@ -524,6 +458,32 @@ fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String,
     } else {
         Core.Hash.content_hash(f"host-fp-v4\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}\n${native_digest}")
     }
+}
+
+fn Db.Ops.pr_ensure_tables(+db: String) -> String needs { Sqlite } {
+    let _p1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+    let _p2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS pr_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, pr_id INTEGER NOT NULL, def_name TEXT NOT NULL, def_hash TEXT NOT NULL, author TEXT NOT NULL DEFAULT 'human', body TEXT NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS pr_approvals (pr_id INTEGER PRIMARY KEY, branch_hash TEXT NOT NULL)", "", "", "")
+}
+
+fn Db.Ops.pr_id_num(+raw: String) -> String {
+    if raw.starts_with("p") && raw.len() > 1 { raw.slice(1, raw.len()) } else { raw }
+}
+
+fn Db.Ops.probe_bin_hash(+bin_name: String) -> String needs { Process } {
+    let +out = Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
+    if out == "" { "none" } else { out.slice(0, 16) }
+}
+
+fn Db.Ops.probe_clang_version() -> String needs { Process } {
+    "dirt-native-x86_64"
+}
+
+fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
+    let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+    let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
+    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
+    Db.Ops.host_fp_of(triple, clang_v, lsq, lpq, ch)
 }
 
 fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> String needs { Process, Sqlite } {
@@ -536,41 +496,81 @@ fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> St
     Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, ch, nd)
 }
 
-fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
-    let +z3v = Core.Hash.probe_z3_version();
-    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
-    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-    Core.Hash.content_hash(f"dirt-check-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${src}")
+fn Db.Ops.probe_lib_hash(+so_path: String) -> String needs { Process } {
+    let +rp = Core.Text.first_out_line(Core.Proc.run_out("readlink", "-f", so_path, "", "", ""));
+    Core.Hash.probe_file_hash(rp)
 }
 
-fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> Bool needs { Sqlite } {
-    Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check' AND hash = ?1 AND status = 'pass' LIMIT 1", ck_hash, "", "") == "pass"
+fn Db.Ops.probe_target_triple() -> String needs { Process } {
+    let +m = Core.Text.first_out_line(Core.Proc.run_out("uname", "-m", "", "", "", "")).trim();
+    if m == "aarch64" || m == "arm64" { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
 }
 
-fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check', ?2, 'pass')", branch, ck_hash, "")
-}
-
-fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
+fn Db.Ops.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = Core.Hash.content_hash(src);
+    let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
+    let +r3 = Core.Proc.run_out(s2, src_path, s3, "", "", "");
+    if r3.starts_with("0\n") == false {
+        let _e = Io.println(f"error: Stage3Failed => ${r3}");
+        4
     } else {
-        let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
-        if Db.Ops.branch_check_is_cached(db, ck_h) {
-            let _pc = Io.println(f"check_cached: ${label} (pass)");
-            0
+        let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
+        let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
+        if cmp_r.starts_with("0\n") == false {
+            let _e = Io.println("error: FixpointDiverged");
+            4
         } else {
-            let +r = Db.Query.db_check(db, branch);
-            let _rc = if r == 0 { Db.Ops.branch_check_record(db, branch, ck_h) } else { "OK" };
-            r
+            let _seedh = if from_db { Core.Sql.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(src), "", "") } else { "OK" };
+            let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
+            let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");
+            let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
+            if mv_r.starts_with("0\n") {
+                let +tag = if reused { " (reused merge stage-2)" } else { "" };
+                let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
+                let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };
+                let _ws = if skill_p != "" && Fs.exists(skill_p) {
+                    let +fresh = Core.Docs.dirt_skill_md().concat("\n");
+                    if Core.Fs.read_or(skill_p, "") != fresh { Core.Fs.write_ok(skill_p, fresh) } else { true }
+                } else {
+                    true
+                };
+                let _ok = Io.println(f"${base}${tag}");
+                0
+            } else {
+                let _e = Io.println("error: IoFailed");
+                3
+            }
         }
     }
 }
 
-fn Db.Ops.probe_lib_hash(+so_path: String) -> String needs { Process } {
-    let +rp = Core.Text.first_out_line(Core.Proc.run_out("readlink", "-f", so_path, "", "", ""));
-    Core.Hash.probe_file_hash(rp)
+fn Db.Ops.reapi_action_key(+kind: String, +contract_h: String, +impl_h: String, +tc_fp: String, +rlimit: String) -> String {
+    Core.Hash.content_hash(f"reapi-v1|${kind}|${contract_h}|${impl_h}|${tc_fp}|${rlimit}")
+}
+
+fn Db.Ops.sync_stream_loop(rem: U64, +src_db: String, +dst_db: String, +branch: String, +names: Array<String>, idx: U64, sent: U64, skipped: U64) -> (U64, U64) needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        (sent, skipped)
+    } else {
+        let +nm = names.get_str(idx);
+        let +sh = Core.Sql.exec(src_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +dh = Core.Sql.exec(dst_db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        if sh == dh && dh != "" && dh != "OK" {
+            Db.Ops.sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent, skipped.wrap_add(1))
+        } else {
+            let +src = Core.Sql.exec(src_db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+            let _w = Db.Store.db_tee_src_core(dst_db, branch, nm, src, "hash-sync");
+            Db.Ops.sync_stream_loop(rem.sat_sub(1), src_db, dst_db, branch, names, idx.wrap_add(1), sent.wrap_add(1), skipped)
+        }
+    }
+}
+
+fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS toolchain (id INTEGER PRIMARY KEY CHECK (id = 1), z3_version TEXT NOT NULL, z3_rlimit TEXT NOT NULL DEFAULT '500000', clang_version TEXT NOT NULL, target_triple TEXT NOT NULL, host_fp TEXT NOT NULL)", "", "", "")
+}
+
+fn Db.Ops.trunk_ensure_tables(+db: String) -> String needs { Sqlite } {
+    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS trunk_history (id INTEGER PRIMARY KEY AUTOINCREMENT, snap_hash TEXT NOT NULL, msg TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS trunk_defs (snap_id INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, ord INTEGER NOT NULL, src TEXT NOT NULL, PRIMARY KEY (snap_id, name))", "", "", "")
 }
 

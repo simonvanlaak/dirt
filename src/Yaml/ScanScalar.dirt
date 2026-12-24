@@ -1,48 +1,106 @@
-fn Yaml.ScanScalar.skip_spaces_loop(rem: U64, +s: String, i: U64) -> U64 {
-    if rem == 0 || i >= s.len() {
-        i
-    } else if s.byte_at(i) == 32 {
-        Yaml.ScanScalar.skip_spaces_loop(rem.sat_sub(1), s, i.wrap_add(1))
+fn Yaml.ScanScalar.block_find_indent_loop(rem: U64, +s: String, pos: U64, min_ind: U64, max_blank: U64) -> (U64, U64) {
+    if rem == 0 || pos >= s.len() {
+        (if min_ind > max_blank { min_ind } else { max_blank }, 0)
     } else {
-        i
+        let +sp_end = Yaml.ScanScalar.skip_spaces_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+        let +sp = sp_end.sat_sub(pos);
+        let +c = Yaml.Token.byte_at_z(s, sp_end);
+        if c == 10 {
+            let +mb2 = if sp > max_blank { sp } else { max_blank };
+            Yaml.ScanScalar.block_find_indent_loop(rem.sat_sub(1), s, sp_end.wrap_add(1), min_ind, mb2)
+        } else if c == 0 {
+            (if min_ind > max_blank { min_ind } else { max_blank }, 0)
+        } else if sp < min_ind {
+            (min_ind, 0)
+        } else if sp < max_blank {
+            (sp, 1)
+        } else {
+            (sp, 0)
+        }
     }
 }
 
-fn Yaml.ScanScalar.skip_blanks_loop(rem: U64, +s: String, i: U64) -> U64 {
-    if rem == 0 || i >= s.len() {
-        i
-    } else if Yaml.Token.is_blank(s.byte_at(i)) {
-        Yaml.ScanScalar.skip_blanks_loop(rem.sat_sub(1), s, i.wrap_add(1))
+fn Yaml.ScanScalar.block_header(+s: String, pos: U64, line: U64) -> (U64, U64, U64, String) {
+    let +p1 = pos.wrap_add(1);
+    let +c1 = Yaml.Token.byte_at_z(s, p1);
+    let +c2 = Yaml.Token.byte_at_z(s, p1.wrap_add(1));
+    let (chomp, ind_d, p2) = if c1 == 45 {
+        if c2 >= 49 && c2 <= 57 { (1, c2.sat_sub(48), p1.wrap_add(2)) } else { (1, 0, p1.wrap_add(1)) }
+    } else if c1 == 43 {
+        if c2 >= 49 && c2 <= 57 { (2, c2.sat_sub(48), p1.wrap_add(2)) } else { (2, 0, p1.wrap_add(1)) }
+    } else if c1 >= 49 && c1 <= 57 {
+        if c2 == 45 { (1, c1.sat_sub(48), p1.wrap_add(2)) } else if c2 == 43 { (2, c1.sat_sub(48), p1.wrap_add(2)) } else { (0, c1.sat_sub(48), p1.wrap_add(1)) }
     } else {
-        i
+        (0, 0, p1)
+    };
+    let +p3 = Yaml.ScanScalar.skip_blanks_loop(s.len().sat_sub(p2).wrap_add(1), s, p2);
+    let +c3 = Yaml.Token.byte_at_z(s, p3);
+    if c3 == 35 {
+        let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(p3).wrap_add(1), s, p3);
+        let +nxt = if eol < s.len() { eol.wrap_add(1) } else { eol };
+        (chomp, ind_d, nxt, "")
+    } else if c3 == 10 {
+        (chomp, ind_d, p3.wrap_add(1), "")
+    } else if c3 == 0 {
+        (chomp, ind_d, p3, "")
+    } else {
+        (0, 0, p3, "unexpected character in block scalar header")
     }
 }
 
-fn Yaml.ScanScalar.skip_to_eol_loop(rem: U64, +s: String, i: U64) -> U64 {
-    if rem == 0 || i >= s.len() || s.byte_at(i) == 10 {
-        i
+fn Yaml.ScanScalar.block_lines_loop(
+    rem: U64,
+    +s: String,
+    pos: U64,
+    line: U64,
+    indent: U64,
+    is_folded: Bool,
+    +buf: StrBuf,
+    has_content: Bool,
+    prev_more: Bool,
+    trailing_blanks: U64,
+) -> (String, U64, U64, U64) {
+    if rem == 0 || pos >= s.len() {
+        (buf.finish(), pos, line, trailing_blanks)
     } else {
-        Yaml.ScanScalar.skip_to_eol_loop(rem.sat_sub(1), s, i.wrap_add(1))
-    }
-}
-
-fn Yaml.ScanScalar.parse_hex_n_loop(rem: U64, +s: String, i: U64, acc: U64) -> (U64, Bool) {
-    if rem == 0 {
-        (acc, true)
-    } else if i >= s.len() || !Yaml.Token.is_hex(s.byte_at(i)) {
-        (0, false)
-    } else {
-        Yaml.ScanScalar.parse_hex_n_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.wrap_mul(16).wrap_add(Yaml.Token.hex_val(s.byte_at(i))))
-    }
-}
-
-fn Yaml.ScanScalar.fold_breaks(+buf: StrBuf, nbreaks: U64) -> StrBuf {
-    if nbreaks == 0 {
-        buf
-    } else if nbreaks == 1 {
-        buf.push(" ")
-    } else {
-        buf.push(Yaml.Token.repeat_str("\n", nbreaks.sat_sub(1)))
+        let +sp_end = Yaml.ScanScalar.skip_spaces_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+        let +sp = sp_end.sat_sub(pos);
+        let +c = Yaml.Token.byte_at_z(s, sp_end);
+        if c == 10 {
+            let +nxt = sp_end.wrap_add(1);
+            if sp > indent {
+                let +extra = s.slice(pos.wrap_add(indent), sp_end);
+                let +b1 = if has_content { buf.push("\n") } else { buf };
+                let +b2 = b1.push(Yaml.Token.repeat_str("\n", trailing_blanks)).push(extra);
+                Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, line.wrap_add(1), indent, is_folded, b2, true, true, 0)
+            } else {
+                Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, line.wrap_add(1), indent, is_folded, buf, has_content, prev_more, trailing_blanks.wrap_add(1))
+            }
+        } else if c == 0 {
+            (buf.finish(), sp_end, line, trailing_blanks)
+        } else if sp < indent {
+            (buf.finish(), pos, line, trailing_blanks)
+        } else if sp == 0 && (Yaml.Token.is_marker_at(s, pos, 45) || Yaml.Token.is_marker_at(s, pos, 46)) {
+            (buf.finish(), pos, line, trailing_blanks)
+        } else {
+            let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+            let +content = s.slice(pos.wrap_add(indent), eol);
+            let +cur_more = content.len() > 0 && Yaml.Token.is_blank(content.byte_at(0));
+            let +sep = if !has_content {
+                Yaml.Token.repeat_str("\n", trailing_blanks)
+            } else if !is_folded {
+                Yaml.Token.repeat_str("\n", trailing_blanks.wrap_add(1))
+            } else if prev_more || cur_more {
+                Yaml.Token.repeat_str("\n", trailing_blanks.wrap_add(1))
+            } else if trailing_blanks == 0 {
+                " "
+            } else {
+                Yaml.Token.repeat_str("\n", trailing_blanks)
+            };
+            let +nxt = if eol < s.len() { eol.wrap_add(1) } else { eol };
+            let +nline = if eol < s.len() { line.wrap_add(1) } else { line };
+            Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, nline, indent, is_folded, buf.push(sep).push(content), true, cur_more, 0)
+        }
     }
 }
 
@@ -57,41 +115,6 @@ fn Yaml.ScanScalar.count_blank_lines_loop(rem: U64, +s: String, pos: U64, line: 
             (ws_end, line, ws_end.sat_sub(pos), breaks)
         }
     }
-}
-
-fn Yaml.ScanScalar.single_loop(
-    rem: U64,
-    +s: String,
-    pos: U64,
-    line: U64,
-    col: U64,
-    +buf: StrBuf,
-    +pending_ws: String,
-) -> (String, U64, U64, String) {
-    if rem == 0 || pos >= s.len() {
-        ("", pos, Yaml.Token.pack_lc(line, col), "unterminated single-quoted scalar")
-    } else {
-        let +c = s.byte_at(pos);
-        if c == 39 {
-            if Yaml.Token.byte_at_z(s, pos.wrap_add(1)) == 39 {
-                Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(2), line, col.wrap_add(2), buf.push(pending_ws).push("'"), "")
-            } else {
-                (buf.push(pending_ws).finish(), pos.wrap_add(1), Yaml.Token.pack_lc(line, col.wrap_add(1)), "")
-            }
-        } else if c == 10 {
-            let (npos, nline, ncol, nbreaks) = Yaml.ScanScalar.count_blank_lines_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line.wrap_add(1), 1);
-            let +b2 = Yaml.ScanScalar.fold_breaks(buf, nbreaks);
-            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, npos, nline, ncol, b2, "")
-        } else if Yaml.Token.is_blank(c) {
-            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), buf, pending_ws.concat(s.slice(pos, pos.wrap_add(1))))
-        } else {
-            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), buf.push(pending_ws).push(s.slice(pos, pos.wrap_add(1))), "")
-        }
-    }
-}
-
-fn Yaml.ScanScalar.scan_single(+s: String, pos: U64, line: U64, col: U64) -> (String, U64, U64, String) {
-    Yaml.ScanScalar.single_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line, col.wrap_add(1), StrBuf::new(), "")
 }
 
 fn Yaml.ScanScalar.decode_escape(+s: String, pos: U64) -> (String, U64, String) {
@@ -165,113 +188,80 @@ fn Yaml.ScanScalar.double_loop(
     }
 }
 
-fn Yaml.ScanScalar.scan_double(+s: String, pos: U64, line: U64, col: U64) -> (String, U64, U64, String) {
-    Yaml.ScanScalar.double_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line, col.wrap_add(1), StrBuf::new(), "")
-}
-
-fn Yaml.ScanScalar.block_header(+s: String, pos: U64, line: U64) -> (U64, U64, U64, String) {
-    let +p1 = pos.wrap_add(1);
-    let +c1 = Yaml.Token.byte_at_z(s, p1);
-    let +c2 = Yaml.Token.byte_at_z(s, p1.wrap_add(1));
-    let (chomp, ind_d, p2) = if c1 == 45 {
-        if c2 >= 49 && c2 <= 57 { (1, c2.sat_sub(48), p1.wrap_add(2)) } else { (1, 0, p1.wrap_add(1)) }
-    } else if c1 == 43 {
-        if c2 >= 49 && c2 <= 57 { (2, c2.sat_sub(48), p1.wrap_add(2)) } else { (2, 0, p1.wrap_add(1)) }
-    } else if c1 >= 49 && c1 <= 57 {
-        if c2 == 45 { (1, c1.sat_sub(48), p1.wrap_add(2)) } else if c2 == 43 { (2, c1.sat_sub(48), p1.wrap_add(2)) } else { (0, c1.sat_sub(48), p1.wrap_add(1)) }
+fn Yaml.ScanScalar.fold_breaks(+buf: StrBuf, nbreaks: U64) -> StrBuf {
+    if nbreaks == 0 {
+        buf
+    } else if nbreaks == 1 {
+        buf.push(" ")
     } else {
-        (0, 0, p1)
-    };
-    let +p3 = Yaml.ScanScalar.skip_blanks_loop(s.len().sat_sub(p2).wrap_add(1), s, p2);
-    let +c3 = Yaml.Token.byte_at_z(s, p3);
-    if c3 == 35 {
-        let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(p3).wrap_add(1), s, p3);
-        let +nxt = if eol < s.len() { eol.wrap_add(1) } else { eol };
-        (chomp, ind_d, nxt, "")
-    } else if c3 == 10 {
-        (chomp, ind_d, p3.wrap_add(1), "")
-    } else if c3 == 0 {
-        (chomp, ind_d, p3, "")
-    } else {
-        (0, 0, p3, "unexpected character in block scalar header")
+        buf.push(Yaml.Token.repeat_str("\n", nbreaks.sat_sub(1)))
     }
 }
 
-fn Yaml.ScanScalar.block_find_indent_loop(rem: U64, +s: String, pos: U64, min_ind: U64, max_blank: U64) -> (U64, U64) {
-    if rem == 0 || pos >= s.len() {
-        (if min_ind > max_blank { min_ind } else { max_blank }, 0)
+fn Yaml.ScanScalar.parse_hex_n_loop(rem: U64, +s: String, i: U64, acc: U64) -> (U64, Bool) {
+    if rem == 0 {
+        (acc, true)
+    } else if i >= s.len() || !Yaml.Token.is_hex(s.byte_at(i)) {
+        (0, false)
     } else {
-        let +sp_end = Yaml.ScanScalar.skip_spaces_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
-        let +sp = sp_end.sat_sub(pos);
-        let +c = Yaml.Token.byte_at_z(s, sp_end);
-        if c == 10 {
-            let +mb2 = if sp > max_blank { sp } else { max_blank };
-            Yaml.ScanScalar.block_find_indent_loop(rem.sat_sub(1), s, sp_end.wrap_add(1), min_ind, mb2)
-        } else if c == 0 {
-            (if min_ind > max_blank { min_ind } else { max_blank }, 0)
-        } else if sp < min_ind {
-            (min_ind, 0)
-        } else if sp < max_blank {
-            (sp, 1)
-        } else {
-            (sp, 0)
-        }
+        Yaml.ScanScalar.parse_hex_n_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.wrap_mul(16).wrap_add(Yaml.Token.hex_val(s.byte_at(i))))
     }
 }
 
-fn Yaml.ScanScalar.block_lines_loop(
+fn Yaml.ScanScalar.plain_loop(
     rem: U64,
     +s: String,
     pos: U64,
     line: U64,
-    indent: U64,
-    is_folded: Bool,
+    col: U64,
+    min_ind: U64,
+    in_flow: Bool,
     +buf: StrBuf,
-    has_content: Bool,
-    prev_more: Bool,
-    trailing_blanks: U64,
-) -> (String, U64, U64, U64) {
+    +pending_ws: String,
+    prev_blank: Bool,
+) -> (String, U64, U64, String) {
     if rem == 0 || pos >= s.len() {
-        (buf.finish(), pos, line, trailing_blanks)
+        (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
     } else {
-        let +sp_end = Yaml.ScanScalar.skip_spaces_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
-        let +sp = sp_end.sat_sub(pos);
-        let +c = Yaml.Token.byte_at_z(s, sp_end);
+        let +c = s.byte_at(pos);
         if c == 10 {
-            let +nxt = sp_end.wrap_add(1);
-            if sp > indent {
-                let +extra = s.slice(pos.wrap_add(indent), sp_end);
-                let +b1 = if has_content { buf.push("\n") } else { buf };
-                let +b2 = b1.push(Yaml.Token.repeat_str("\n", trailing_blanks)).push(extra);
-                Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, line.wrap_add(1), indent, is_folded, b2, true, true, 0)
+            let (npos, nline, ncol, nbreaks) = Yaml.ScanScalar.count_blank_lines_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line.wrap_add(1), 1);
+            let +nc = Yaml.Token.byte_at_z(s, npos);
+            let +stop_line = nc == 0
+                || (!in_flow && ncol < min_ind)
+                || (ncol == 0 && (Yaml.Token.is_marker_at(s, npos, 45) || Yaml.Token.is_marker_at(s, npos, 46)))
+                || nc == 35
+                || (in_flow && Yaml.Token.is_flow_ind(nc))
+                || (nc == 58 && (Yaml.Token.is_blankz(Yaml.Token.byte_at_z(s, npos.wrap_add(1))) || (in_flow && Yaml.Token.is_flow_ind(Yaml.Token.byte_at_z(s, npos.wrap_add(1))))));
+            if stop_line {
+                (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
             } else {
-                Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, line.wrap_add(1), indent, is_folded, buf, has_content, prev_more, trailing_blanks.wrap_add(1))
+                let +b2 = Yaml.ScanScalar.fold_breaks(buf, nbreaks);
+                Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, npos, nline, ncol, min_ind, in_flow, b2, "", true)
             }
-        } else if c == 0 {
-            (buf.finish(), sp_end, line, trailing_blanks)
-        } else if sp < indent {
-            (buf.finish(), pos, line, trailing_blanks)
-        } else if sp == 0 && (Yaml.Token.is_marker_at(s, pos, 45) || Yaml.Token.is_marker_at(s, pos, 46)) {
-            (buf.finish(), pos, line, trailing_blanks)
+        } else if Yaml.ScanScalar.plain_stops(s, pos, in_flow, prev_blank) {
+            (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
+        } else if Yaml.Token.is_blank(c) {
+            Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), min_ind, in_flow, buf, pending_ws.concat(s.slice(pos, pos.wrap_add(1))), true)
         } else {
-            let +eol = Yaml.ScanScalar.skip_to_eol_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
-            let +content = s.slice(pos.wrap_add(indent), eol);
-            let +cur_more = content.len() > 0 && Yaml.Token.is_blank(content.byte_at(0));
-            let +sep = if !has_content {
-                Yaml.Token.repeat_str("\n", trailing_blanks)
-            } else if !is_folded {
-                Yaml.Token.repeat_str("\n", trailing_blanks.wrap_add(1))
-            } else if prev_more || cur_more {
-                Yaml.Token.repeat_str("\n", trailing_blanks.wrap_add(1))
-            } else if trailing_blanks == 0 {
-                " "
-            } else {
-                Yaml.Token.repeat_str("\n", trailing_blanks)
-            };
-            let +nxt = if eol < s.len() { eol.wrap_add(1) } else { eol };
-            let +nline = if eol < s.len() { line.wrap_add(1) } else { line };
-            Yaml.ScanScalar.block_lines_loop(rem.sat_sub(1), s, nxt, nline, indent, is_folded, buf.push(sep).push(content), true, cur_more, 0)
+            Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), min_ind, in_flow, buf.push(pending_ws).push(s.slice(pos, pos.wrap_add(1))), "", false)
         }
+    }
+}
+
+fn Yaml.ScanScalar.plain_stops(+s: String, pos: U64, in_flow: Bool, prev_blank: Bool) -> Bool {
+    let +c = Yaml.Token.byte_at_z(s, pos);
+    if c == 0 {
+        true
+    } else if c == 35 && prev_blank {
+        true
+    } else if in_flow && Yaml.Token.is_flow_ind(c) {
+        true
+    } else if c == 58 {
+        let +nxt = Yaml.Token.byte_at_z(s, pos.wrap_add(1));
+        Yaml.Token.is_blankz(nxt) || (in_flow && Yaml.Token.is_flow_ind(nxt))
+    } else {
+        false
     }
 }
 
@@ -318,64 +308,74 @@ fn Yaml.ScanScalar.scan_block(+s: String, pos: U64, line: U64, min_ind: U64, is_
     }
 }
 
-fn Yaml.ScanScalar.plain_stops(+s: String, pos: U64, in_flow: Bool, prev_blank: Bool) -> Bool {
-    let +c = Yaml.Token.byte_at_z(s, pos);
-    if c == 0 {
-        true
-    } else if c == 35 && prev_blank {
-        true
-    } else if in_flow && Yaml.Token.is_flow_ind(c) {
-        true
-    } else if c == 58 {
-        let +nxt = Yaml.Token.byte_at_z(s, pos.wrap_add(1));
-        Yaml.Token.is_blankz(nxt) || (in_flow && Yaml.Token.is_flow_ind(nxt))
-    } else {
-        false
-    }
+fn Yaml.ScanScalar.scan_double(+s: String, pos: U64, line: U64, col: U64) -> (String, U64, U64, String) {
+    Yaml.ScanScalar.double_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line, col.wrap_add(1), StrBuf::new(), "")
 }
 
-fn Yaml.ScanScalar.plain_loop(
+fn Yaml.ScanScalar.scan_plain(+s: String, pos: U64, line: U64, col: U64, min_ind: U64, in_flow: Bool) -> (String, U64, U64, String) {
+    Yaml.ScanScalar.plain_loop(s.len().sat_sub(pos).wrap_add(1), s, pos, line, col, min_ind, in_flow, StrBuf::new(), "", false)
+}
+
+fn Yaml.ScanScalar.scan_single(+s: String, pos: U64, line: U64, col: U64) -> (String, U64, U64, String) {
+    Yaml.ScanScalar.single_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line, col.wrap_add(1), StrBuf::new(), "")
+}
+
+fn Yaml.ScanScalar.single_loop(
     rem: U64,
     +s: String,
     pos: U64,
     line: U64,
     col: U64,
-    min_ind: U64,
-    in_flow: Bool,
     +buf: StrBuf,
     +pending_ws: String,
-    prev_blank: Bool,
 ) -> (String, U64, U64, String) {
     if rem == 0 || pos >= s.len() {
-        (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
+        ("", pos, Yaml.Token.pack_lc(line, col), "unterminated single-quoted scalar")
     } else {
         let +c = s.byte_at(pos);
-        if c == 10 {
-            let (npos, nline, ncol, nbreaks) = Yaml.ScanScalar.count_blank_lines_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line.wrap_add(1), 1);
-            let +nc = Yaml.Token.byte_at_z(s, npos);
-            let +stop_line = nc == 0
-                || (!in_flow && ncol < min_ind)
-                || (ncol == 0 && (Yaml.Token.is_marker_at(s, npos, 45) || Yaml.Token.is_marker_at(s, npos, 46)))
-                || nc == 35
-                || (in_flow && Yaml.Token.is_flow_ind(nc))
-                || (nc == 58 && (Yaml.Token.is_blankz(Yaml.Token.byte_at_z(s, npos.wrap_add(1))) || (in_flow && Yaml.Token.is_flow_ind(Yaml.Token.byte_at_z(s, npos.wrap_add(1))))));
-            if stop_line {
-                (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
+        if c == 39 {
+            if Yaml.Token.byte_at_z(s, pos.wrap_add(1)) == 39 {
+                Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(2), line, col.wrap_add(2), buf.push(pending_ws).push("'"), "")
             } else {
-                let +b2 = Yaml.ScanScalar.fold_breaks(buf, nbreaks);
-                Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, npos, nline, ncol, min_ind, in_flow, b2, "", true)
+                (buf.push(pending_ws).finish(), pos.wrap_add(1), Yaml.Token.pack_lc(line, col.wrap_add(1)), "")
             }
-        } else if Yaml.ScanScalar.plain_stops(s, pos, in_flow, prev_blank) {
-            (buf.finish(), pos, Yaml.Token.pack_lc(line, col), "")
+        } else if c == 10 {
+            let (npos, nline, ncol, nbreaks) = Yaml.ScanScalar.count_blank_lines_loop(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), line.wrap_add(1), 1);
+            let +b2 = Yaml.ScanScalar.fold_breaks(buf, nbreaks);
+            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, npos, nline, ncol, b2, "")
         } else if Yaml.Token.is_blank(c) {
-            Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), min_ind, in_flow, buf, pending_ws.concat(s.slice(pos, pos.wrap_add(1))), true)
+            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), buf, pending_ws.concat(s.slice(pos, pos.wrap_add(1))))
         } else {
-            Yaml.ScanScalar.plain_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), min_ind, in_flow, buf.push(pending_ws).push(s.slice(pos, pos.wrap_add(1))), "", false)
+            Yaml.ScanScalar.single_loop(rem.sat_sub(1), s, pos.wrap_add(1), line, col.wrap_add(1), buf.push(pending_ws).push(s.slice(pos, pos.wrap_add(1))), "")
         }
     }
 }
 
-fn Yaml.ScanScalar.scan_plain(+s: String, pos: U64, line: U64, col: U64, min_ind: U64, in_flow: Bool) -> (String, U64, U64, String) {
-    Yaml.ScanScalar.plain_loop(s.len().sat_sub(pos).wrap_add(1), s, pos, line, col, min_ind, in_flow, StrBuf::new(), "", false)
+fn Yaml.ScanScalar.skip_blanks_loop(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        i
+    } else if Yaml.Token.is_blank(s.byte_at(i)) {
+        Yaml.ScanScalar.skip_blanks_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    } else {
+        i
+    }
+}
+
+fn Yaml.ScanScalar.skip_spaces_loop(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        i
+    } else if s.byte_at(i) == 32 {
+        Yaml.ScanScalar.skip_spaces_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    } else {
+        i
+    }
+}
+
+fn Yaml.ScanScalar.skip_to_eol_loop(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() || s.byte_at(i) == 10 {
+        i
+    } else {
+        Yaml.ScanScalar.skip_to_eol_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
 }
 

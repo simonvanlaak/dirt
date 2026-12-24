@@ -1,51 +1,58 @@
-fn Ir.LowReg.emit_provide_setup(
+fn Ir.LowReg.build_chain(
     rem: U64,
-    +mlist: String,
-    idx: U64,
-    +ename: String,
-    +lname: String,
-    is_ext: U64,
-    counter: U64,
-    +setup_acc: String,
-    +restore_acc: String,
-) -> ExprRes {
-    let +mlen = mlist.len();
-    if rem == 0 || idx >= mlen {
-        ExprRes {
-            pos: 0,
-            stmts: setup_acc,
-            expr: restore_acc,
-            ty: "",
-            counter: counter,
-            err: "",
-        }
+    +gname: String,
+    +keys: Array<String>,
+    +syms: SymTables,
+    ar: IrArena,
+    +kvar: String,
+    +apfx: String,
+    +arg_tys: Array<String>,
+    +disp_ty: String,
+    else_nid: U64,
+) -> (IrArena, U64) {
+    if rem == 0 {
+        (ar, else_nid)
     } else {
-        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
-        let +mname = mlist.slice(idx, end);
-        let +ptr = f"eff__${ename}__${mname}";
-        let +sav = "_sav".concat(counter.to_str());
-        let +hfn = if is_ext == 2 {
-            f"ffi__${lname}__${mname}"
-        } else if is_ext == 1 {
-            Core.HostFn.for_name(lname, mname)
-        } else {
-            f"layer__${lname}__${mname}"
-        };
-        if hfn == "NULL" {
-            ExprRes {
-                pos: 0,
-                stmts: "",
-                expr: "",
-                ty: "",
-                counter: counter,
-                err: f"UnknownExternOp (${lname}.${mname}) | hint: extern layers map to built-in host ops; bind custom C symbols with @ffi(\"lib.so\") extern layer",
-            }
-        } else {
-            let +s1 = f"  __auto_type ${sav} = ${ptr};\n  ${ptr} = ${hfn};\n";
-            let +r1 = f"  ${ptr} = ${sav};\n";
-            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
-            Ir.LowReg.emit_provide_setup(rem.sat_sub(1), mlist, next_i, ename, lname, is_ext, counter.wrap_add(1), setup_acc.concat(s1), restore_acc.concat(r1))
-        }
+        let +j = rem.sat_sub(1);
+        let +k_j = keys.get_str(j);
+        let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
+        let +rty = syms.fn_ret.get_str(fn_j);
+        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
+        let (ar1, kv_nid) = Ir.Arena.push(ar, 6, "String", kvar, kvar, "", 0, 0, 0, 0);
+        let (ar2, kl_nid) = Ir.Arena.push(ar1, 4, "String", k_j, "", "", 0, 0, 0, 0);
+        let (ar3, cmp_nid) = Ir.Arena.push(ar2, 21, "Bool", "String", "String", "", kv_nid, kl_nid, 18, 1);
+        let (ar4, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar3, apfx, arg_tys, 0);
+        let (ar5, call_nid) = Ir.Arena.push(ar4, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
+        let (ar6, if_nid) = Ir.Arena.push(ar5, 14, disp_ty, "", "", "", cmp_nid, call_nid, else_nid, 0);
+        Ir.LowReg.build_chain(rem.sat_sub(1), gname, keys, syms, ar6, kvar, apfx, arg_tys, disp_ty, if_nid)
+    }
+}
+
+fn Ir.LowReg.build_collect_chain(
+    rem: U64,
+    +gname: String,
+    +keys: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    ar: IrArena,
+    +apfx: String,
+    +arg_tys: Array<String>,
+    +elem_ty: String,
+    +arr_ty: String,
+    +prev_ty: String,
+    prev_nid: U64,
+) -> (IrArena, U64) {
+    if rem == 0 || idx >= keys.len() {
+        (ar, prev_nid)
+    } else {
+        let +k_j = keys.get_str(idx);
+        let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
+        let +rty = syms.fn_ret.get_str(fn_j);
+        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
+        let (ar1, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar, apfx, arg_tys, 0);
+        let (ar2, call_nid) = Ir.Arena.push(ar1, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
+        let (ar3, push_nid) = Ir.Arena.push(ar2, 55, arr_ty, "push", prev_ty, elem_ty, prev_nid, call_nid, 0, 0);
+        Ir.LowReg.build_collect_chain(rem.sat_sub(1), gname, keys, idx.wrap_add(1), syms, ar3, apfx, arg_tys, elem_ty, arr_ty, arr_ty, push_nid)
     }
 }
 
@@ -137,71 +144,66 @@ fn Ir.LowReg.collect_arg_tys(rem: U64, +ar: IrArena, lhead: U64, +exp_ptys: Stri
     }
 }
 
-fn Ir.LowReg.make_arg_vars(rem: U64, ar: IrArena, +apfx: String, +arg_tys: Array<String>, lhead: U64) -> (IrArena, U64) {
-    if rem == 0 {
-        (ar, lhead)
-    } else {
-        let +j = rem.sat_sub(1);
-        let +aname = f"${apfx}_${j.to_str()}";
-        let +aty = arg_tys.get_str(j);
-        let (ar1, vnid) = Ir.Arena.push(ar, 6, aty, aname, aname, "", 0, 0, 0, 0);
-        let (ar2, l1) = Ir.Arena.cons(ar1, vnid, lhead);
-        Ir.LowReg.make_arg_vars(rem.sat_sub(1), ar2, apfx, arg_tys, l1)
-    }
-}
-
-fn Ir.LowReg.build_chain(
-    rem: U64,
-    +gname: String,
-    +keys: Array<String>,
+fn Ir.LowReg.collect_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
     +syms: SymTables,
+    +vtypes: Map<String, String>,
     ar: IrArena,
-    +kvar: String,
-    +apfx: String,
-    +arg_tys: Array<String>,
-    +disp_ty: String,
-    else_nid: U64,
-) -> (IrArena, U64) {
-    if rem == 0 {
-        (ar, else_nid)
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
-        let +j = rem.sat_sub(1);
-        let +k_j = keys.get_str(j);
-        let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
-        let +rty = syms.fn_ret.get_str(fn_j);
-        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
-        let (ar1, kv_nid) = Ir.Arena.push(ar, 6, "String", kvar, kvar, "", 0, 0, 0, 0);
-        let (ar2, kl_nid) = Ir.Arena.push(ar1, 4, "String", k_j, "", "", 0, 0, 0, 0);
-        let (ar3, cmp_nid) = Ir.Arena.push(ar2, 21, "Bool", "String", "String", "", kv_nid, kl_nid, 18, 1);
-        let (ar4, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar3, apfx, arg_tys, 0);
-        let (ar5, call_nid) = Ir.Arena.push(ar4, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
-        let (ar6, if_nid) = Ir.Arena.push(ar5, 14, disp_ty, "", "", "", cmp_nid, call_nid, else_nid, 0);
-        Ir.LowReg.build_chain(rem.sat_sub(1), gname, keys, syms, ar6, kvar, apfx, arg_tys, disp_ty, if_nid)
-    }
-}
-
-fn Ir.LowReg.wrap_arg_lets(
-    rem: U64,
-    ar: IrArena,
-    +arg_nids: Array<U64>,
-    +arg_tys: Array<String>,
-    +apfx: String,
-    +disp_ty: String,
-    body_nid: U64,
-) -> (IrArena, U64) {
-    if rem == 0 {
-        (ar, body_nid)
-    } else {
-        let +j = rem.sat_sub(1);
-        let +anid = arg_nids.get_u64(j);
-        let +aty = arg_tys.get_str(j);
-        let +aname = f"${apfx}_${j.to_str()}";
-        let +is_rc = Ir.Arena.is_rc_ty(aty);
-        let +is_fresh = Ir.Arena.is_fresh_node(ar, anid);
-        let +f0 = if is_rc { 3 } else { 1 };
-        let +flags = if is_fresh { f0.bit_or(4) } else { f0 };
-        let (ar1, lnid) = Ir.Arena.push(ar, 10, disp_ty, aname, aname, aty, anid, body_nid, 0, flags);
-        Ir.LowReg.wrap_arg_lets(rem.sat_sub(1), ar1, arg_nids, arg_tys, apfx, disp_ty, lnid)
+        let +gname = ts.texts.get_str(pos.wrap_add(1));
+        let +p_args = pos.wrap_add(3);
+        let +keys_s = syms.struct_fields.get_str("$reg_keys:".concat(gname));
+        if keys_s == "" {
+            let +ar_r = if ts.kinds.get_u64(p_args) == 5 {
+                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
+            } else {
+                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, "$ANY")
+            };
+            if ar_r.err != "" {
+                ar_r
+            } else {
+                let (ar1, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
+                Ir.Arena.low_ok(ar1, ar_r.decls, init_nid, ar_r.pos, "Array", ar_r.counter)
+            }
+        } else {
+            let +keys = keys_s.split("\n");
+            let +fn0 = syms.struct_fields.get_str(f"$reg_fn:${gname}:${keys.get_str(0)}");
+            let +exp_ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fn0));
+            let +rty0 = syms.fn_ret.get_str(fn0);
+            let +ar_r = if ts.kinds.get_u64(p_args) == 5 && exp_ptys == "" {
+                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
+            } else if ts.kinds.get_u64(p_args) == 5 {
+                Ir.Arena.low_err(ar, ds, p_args, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, p_args, f"collect '${gname}' expects arguments (${exp_ptys})", ""))
+            } else {
+                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, exp_ptys)
+            };
+            if ar_r.err != "" {
+                ar_r
+            } else {
+                let +chk = Ir.LowReg.check_handlers(keys.len().wrap_add(1), ts, pos, gname, keys, 0, syms, vtypes, ar_r.arena, ar_r.node, rty0, rty0);
+                if chk.err != "" {
+                    Ir.Arena.low_err(ar_r.arena, ar_r.decls, pos, ar_r.counter, chk.err)
+                } else {
+                    let +elem_ty = Check.Types.resolve_concrete_ty(chk.ty);
+                    let +arr_ty = f"Array<${elem_ty}>";
+                    let +apfx = "__col_a".concat(ar_r.counter.to_str());
+                    let +c_next = ar_r.counter.wrap_add(1);
+                    let +arg_nids = Ir.LowReg.collect_arg_nids(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, Core.Util.empty_u64s());
+                    let +arg_tys = Ir.LowReg.collect_arg_tys(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, exp_ptys, Core.Str.empty_strs());
+                    let (ar0, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
+                    let (ar1, col_nid) = Ir.LowReg.build_collect_chain(keys.len().wrap_add(1), gname, keys, 0, syms, ar0, apfx, arg_tys, elem_ty, arr_ty, "Array", init_nid);
+                    let (ar2, root_nid) = Ir.LowReg.wrap_arg_lets(arg_nids.len(), ar1, arg_nids, arg_tys, apfx, arr_ty, col_nid);
+                    Ir.Arena.low_ok(ar2, ar_r.decls, root_nid, ar_r.pos, arr_ty, c_next)
+                }
+            }
+        }
     }
 }
 
@@ -308,6 +310,70 @@ fn Ir.LowReg.dispatch_nonempty(
     }
 }
 
+fn Ir.LowReg.emit_provide_setup(
+    rem: U64,
+    +mlist: String,
+    idx: U64,
+    +ename: String,
+    +lname: String,
+    is_ext: U64,
+    counter: U64,
+    +setup_acc: String,
+    +restore_acc: String,
+) -> ExprRes {
+    let +mlen = mlist.len();
+    if rem == 0 || idx >= mlen {
+        ExprRes {
+            pos: 0,
+            stmts: setup_acc,
+            expr: restore_acc,
+            ty: "",
+            counter: counter,
+            err: "",
+        }
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
+        let +mname = mlist.slice(idx, end);
+        let +ptr = f"eff__${ename}__${mname}";
+        let +sav = "_sav".concat(counter.to_str());
+        let +hfn = if is_ext == 2 {
+            f"ffi__${lname}__${mname}"
+        } else if is_ext == 1 {
+            Core.HostFn.for_name(lname, mname)
+        } else {
+            f"layer__${lname}__${mname}"
+        };
+        if hfn == "NULL" {
+            ExprRes {
+                pos: 0,
+                stmts: "",
+                expr: "",
+                ty: "",
+                counter: counter,
+                err: f"UnknownExternOp (${lname}.${mname}) | hint: extern layers map to built-in host ops; bind custom C symbols with @ffi(\"lib.so\") extern layer",
+            }
+        } else {
+            let +s1 = f"  __auto_type ${sav} = ${ptr};\n  ${ptr} = ${hfn};\n";
+            let +r1 = f"  ${ptr} = ${sav};\n";
+            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
+            Ir.LowReg.emit_provide_setup(rem.sat_sub(1), mlist, next_i, ename, lname, is_ext, counter.wrap_add(1), setup_acc.concat(s1), restore_acc.concat(r1))
+        }
+    }
+}
+
+fn Ir.LowReg.make_arg_vars(rem: U64, ar: IrArena, +apfx: String, +arg_tys: Array<String>, lhead: U64) -> (IrArena, U64) {
+    if rem == 0 {
+        (ar, lhead)
+    } else {
+        let +j = rem.sat_sub(1);
+        let +aname = f"${apfx}_${j.to_str()}";
+        let +aty = arg_tys.get_str(j);
+        let (ar1, vnid) = Ir.Arena.push(ar, 6, aty, aname, aname, "", 0, 0, 0, 0);
+        let (ar2, l1) = Ir.Arena.cons(ar1, vnid, lhead);
+        Ir.LowReg.make_arg_vars(rem.sat_sub(1), ar2, apfx, arg_tys, l1)
+    }
+}
+
 fn Ir.LowReg.provide_layers(
     fuel: U64,
     +ts: TokStream,
@@ -365,94 +431,28 @@ fn Ir.LowReg.provide_layers(
     }
 }
 
-fn Ir.LowReg.build_collect_chain(
+fn Ir.LowReg.wrap_arg_lets(
     rem: U64,
-    +gname: String,
-    +keys: Array<String>,
-    idx: U64,
-    +syms: SymTables,
     ar: IrArena,
-    +apfx: String,
+    +arg_nids: Array<U64>,
     +arg_tys: Array<String>,
-    +elem_ty: String,
-    +arr_ty: String,
-    +prev_ty: String,
-    prev_nid: U64,
+    +apfx: String,
+    +disp_ty: String,
+    body_nid: U64,
 ) -> (IrArena, U64) {
-    if rem == 0 || idx >= keys.len() {
-        (ar, prev_nid)
+    if rem == 0 {
+        (ar, body_nid)
     } else {
-        let +k_j = keys.get_str(idx);
-        let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
-        let +rty = syms.fn_ret.get_str(fn_j);
-        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
-        let (ar1, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar, apfx, arg_tys, 0);
-        let (ar2, call_nid) = Ir.Arena.push(ar1, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
-        let (ar3, push_nid) = Ir.Arena.push(ar2, 55, arr_ty, "push", prev_ty, elem_ty, prev_nid, call_nid, 0, 0);
-        Ir.LowReg.build_collect_chain(rem.sat_sub(1), gname, keys, idx.wrap_add(1), syms, ar3, apfx, arg_tys, elem_ty, arr_ty, arr_ty, push_nid)
-    }
-}
-
-fn Ir.LowReg.collect_expr(
-    fuel: U64,
-    +ts: TokStream,
-    pos: U64,
-    +syms: SymTables,
-    +vtypes: Map<String, String>,
-    ar: IrArena,
-    ds: IrDecls,
-    counter: U64,
-) -> IrLowRes {
-    if fuel == 0 {
-        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else {
-        let +gname = ts.texts.get_str(pos.wrap_add(1));
-        let +p_args = pos.wrap_add(3);
-        let +keys_s = syms.struct_fields.get_str("$reg_keys:".concat(gname));
-        if keys_s == "" {
-            let +ar_r = if ts.kinds.get_u64(p_args) == 5 {
-                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
-            } else {
-                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, "$ANY")
-            };
-            if ar_r.err != "" {
-                ar_r
-            } else {
-                let (ar1, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
-                Ir.Arena.low_ok(ar1, ar_r.decls, init_nid, ar_r.pos, "Array", ar_r.counter)
-            }
-        } else {
-            let +keys = keys_s.split("\n");
-            let +fn0 = syms.struct_fields.get_str(f"$reg_fn:${gname}:${keys.get_str(0)}");
-            let +exp_ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fn0));
-            let +rty0 = syms.fn_ret.get_str(fn0);
-            let +ar_r = if ts.kinds.get_u64(p_args) == 5 && exp_ptys == "" {
-                Ir.Arena.low_ok(ar, ds, 0, p_args.wrap_add(1), "", counter)
-            } else if ts.kinds.get_u64(p_args) == 5 {
-                Ir.Arena.low_err(ar, ds, p_args, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, p_args, f"collect '${gname}' expects arguments (${exp_ptys})", ""))
-            } else {
-                Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, exp_ptys)
-            };
-            if ar_r.err != "" {
-                ar_r
-            } else {
-                let +chk = Ir.LowReg.check_handlers(keys.len().wrap_add(1), ts, pos, gname, keys, 0, syms, vtypes, ar_r.arena, ar_r.node, rty0, rty0);
-                if chk.err != "" {
-                    Ir.Arena.low_err(ar_r.arena, ar_r.decls, pos, ar_r.counter, chk.err)
-                } else {
-                    let +elem_ty = Check.Types.resolve_concrete_ty(chk.ty);
-                    let +arr_ty = f"Array<${elem_ty}>";
-                    let +apfx = "__col_a".concat(ar_r.counter.to_str());
-                    let +c_next = ar_r.counter.wrap_add(1);
-                    let +arg_nids = Ir.LowReg.collect_arg_nids(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, Core.Util.empty_u64s());
-                    let +arg_tys = Ir.LowReg.collect_arg_tys(ar_r.arena.list_val.len().wrap_add(1), ar_r.arena, ar_r.node, exp_ptys, Core.Str.empty_strs());
-                    let (ar0, init_nid) = Ir.Arena.push(ar_r.arena, 56, "Array", "Array", "new", "", 0, 0, 0, 0);
-                    let (ar1, col_nid) = Ir.LowReg.build_collect_chain(keys.len().wrap_add(1), gname, keys, 0, syms, ar0, apfx, arg_tys, elem_ty, arr_ty, "Array", init_nid);
-                    let (ar2, root_nid) = Ir.LowReg.wrap_arg_lets(arg_nids.len(), ar1, arg_nids, arg_tys, apfx, arr_ty, col_nid);
-                    Ir.Arena.low_ok(ar2, ar_r.decls, root_nid, ar_r.pos, arr_ty, c_next)
-                }
-            }
-        }
+        let +j = rem.sat_sub(1);
+        let +anid = arg_nids.get_u64(j);
+        let +aty = arg_tys.get_str(j);
+        let +aname = f"${apfx}_${j.to_str()}";
+        let +is_rc = Ir.Arena.is_rc_ty(aty);
+        let +is_fresh = Ir.Arena.is_fresh_node(ar, anid);
+        let +f0 = if is_rc { 3 } else { 1 };
+        let +flags = if is_fresh { f0.bit_or(4) } else { f0 };
+        let (ar1, lnid) = Ir.Arena.push(ar, 10, disp_ty, aname, aname, aty, anid, body_nid, 0, flags);
+        Ir.LowReg.wrap_arg_lets(rem.sat_sub(1), ar1, arg_nids, arg_tys, apfx, disp_ty, lnid)
     }
 }
 

@@ -1,7 +1,3 @@
-fn Db.LawReq.is_scalar_ty(+ty: String) -> Bool {
-    ty == "U8" || ty == "U32" || ty == "U64" || ty == "I64" || ty == "Nat" || ty == "Bool"
-}
-
 fn Db.LawReq.all_scalar_tys(rem: U64, +tys: Array<String>, idx: U64) -> Bool {
     if rem == 0 || idx >= tys.len() {
         true
@@ -15,80 +11,17 @@ fn Db.LawReq.all_scalar_tys(rem: U64, +tys: Array<String>, idx: U64) -> Bool {
     }
 }
 
-fn Db.LawReq.eff_methods_ok(rem: U64, +eff: String, +methods: Array<String>, idx: U64, +syms: SymTables) -> Bool {
-    if rem == 0 || idx >= methods.len() {
-        true
-    } else {
-        let +mname = methods.get_str(idx);
-        if mname == "" {
-            Db.LawReq.eff_methods_ok(rem.sat_sub(1), eff, methods, idx.wrap_add(1), syms)
-        } else {
-            let +key = f"${eff}.${mname}";
-            let +mret = syms.eff_ret.get_str(key);
-            if Db.LawReq.is_scalar_ty(mret) == false {
-                false
-            } else {
-                let +mptys_s = syms.struct_fields.get_str("$eff_ptys:".concat(key));
-                let +ptys_ok = if mptys_s == "" {
-                    true
-                } else {
-                    let +mptys = mptys_s.split(";");
-                    Db.LawReq.all_scalar_tys(mptys.len().wrap_add(1), mptys, 0)
-                };
-                if ptys_ok == false {
-                    false
-                } else {
-                    Db.LawReq.eff_methods_ok(rem.sat_sub(1), eff, methods, idx.wrap_add(1), syms)
-                }
-            }
-        }
-    }
-}
-
-fn Db.LawReq.needs_lmap(
-    rem: U64,
-    +effs: Array<String>,
-    idx: U64,
-    +syms: SymTables,
-    +lmap: Map<String, String>,
-) -> (Bool, Map<String, String>) {
-    if rem == 0 || idx >= effs.len() {
-        (true, lmap)
-    } else {
-        let +eff = effs.get_str(idx);
-        if eff == "" {
-            Db.LawReq.needs_lmap(rem.sat_sub(1), effs, idx.wrap_add(1), syms, lmap)
-        } else if eff == "Diverge" {
-            (false, lmap)
-        } else {
-            let +mlist = syms.eff_methods.get_str(eff);
-            if mlist == "" {
-                (false, lmap)
-            } else {
-                let +marr = mlist.split(",");
-                if Db.LawReq.eff_methods_ok(marr.len().wrap_add(1), eff, marr, 0, syms) == false {
-                    (false, lmap)
-                } else {
-                    Db.LawReq.needs_lmap(rem.sat_sub(1), effs, idx.wrap_add(1), syms, lmap.insert(eff, "_mock"))
-                }
-            }
-        }
-    }
-}
-
-fn Db.LawReq.list_scalar(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables, +cur_fn: String) -> Bool {
-    if fuel == 0 {
+fn Db.LawReq.arms_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables) -> Bool {
+    if fuel == 0 || lhead == 0 {
         false
-    } else if lhead == 0 {
-        true
     } else {
-        let +nid = m.arena.list_val.get_u64(lhead);
+        let +aid = m.arena.list_val.get_u64(lhead);
         let +nxt = m.arena.list_nxt.get_u64(lhead);
-        if Db.LawReq.node_scalar(fuel.sat_sub(1), m, nid, syms, cur_fn) == false {
-            false
-        } else {
-            Db.LawReq.list_scalar(fuel.sat_sub(1), m, nxt, syms, cur_fn)
-        }
+        let +gid = m.arena.a.get_u64(aid);
+        let +bid = m.arena.b.get_u64(aid);
+        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms))
+            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms)
+            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms)
     }
 }
 
@@ -133,39 +66,80 @@ fn Db.LawReq.callee_ok(fuel: U64, +m: IrMod, +cname: String, +syms: SymTables, +
     }
 }
 
-fn Db.LawReq.node_scalar(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +cur_fn: String) -> Bool {
-    if fuel == 0 || nid == 0 {
-        false
+fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
+    let _ea = Db.Store.ensure_def_attrs(db, st);
+    let +cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
+    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
+        ""
     } else {
-        let +ar = m.arena;
-        let +op = ar.op.get_u64(nid);
-        let +ty = ar.ty.get_str(nid);
-        let +s1 = ar.s1.get_str(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        if op == 1 || op == 3 || op == 6 || op == 43 {
-            true
-        } else if op == 7 {
-            Db.LawReq.is_scalar_ty(ty)
-        } else if op == 10 || op == 21 || op == 23 {
-            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
-        } else if op == 14 {
-            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, c, syms, cur_fn)
-        } else if op == 15 {
-            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.arms_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
-        } else if op == 22 || op == 24 || op == 52 {
-            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
-        } else if op == 30 {
-            Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.callee_ok(fuel.sat_sub(1), m, s1, syms, cur_fn)
-        } else if op == 31 {
-            Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
-        } else if op == 32 {
-            d == 0 && Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+        let +src = Db.Store.db_load_branch_src(db, st);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        if im.err != "" {
+            ""
         } else {
-            false
+            let +names = cands.split("\n");
+            Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
         }
+    }
+}
+
+fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
+    let +cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
+    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
+        ""
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, st);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        if im.err != "" {
+            ""
+        } else {
+            let +names = cands.split("\n");
+            Db.LawReq.ht_filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
+        }
+    }
+}
+
+fn Db.LawReq.eff_methods_ok(rem: U64, +eff: String, +methods: Array<String>, idx: U64, +syms: SymTables) -> Bool {
+    if rem == 0 || idx >= methods.len() {
+        true
+    } else {
+        let +mname = methods.get_str(idx);
+        if mname == "" {
+            Db.LawReq.eff_methods_ok(rem.sat_sub(1), eff, methods, idx.wrap_add(1), syms)
+        } else {
+            let +key = f"${eff}.${mname}";
+            let +mret = syms.eff_ret.get_str(key);
+            if Db.LawReq.is_scalar_ty(mret) == false {
+                false
+            } else {
+                let +mptys_s = syms.struct_fields.get_str("$eff_ptys:".concat(key));
+                let +ptys_ok = if mptys_s == "" {
+                    true
+                } else {
+                    let +mptys = mptys_s.split(";");
+                    Db.LawReq.all_scalar_tys(mptys.len().wrap_add(1), mptys, 0)
+                };
+                if ptys_ok == false {
+                    false
+                } else {
+                    Db.LawReq.eff_methods_ok(rem.sat_sub(1), eff, methods, idx.wrap_add(1), syms)
+                }
+            }
+        }
+    }
+}
+
+fn Db.LawReq.filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +next_acc = if nm != "" && nm != "OK" && Db.LawReq.fn_is_provable(m, syms, nm) {
+            if acc == "" { nm } else { f"${acc}, ${nm}" }
+        } else {
+            acc
+        };
+        Db.LawReq.filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
     }
 }
 
@@ -194,35 +168,30 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> Bool
     }
 }
 
-fn Db.LawReq.filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
+fn Db.LawReq.ht_filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
     if rem == 0 || idx >= names.len() {
         acc
     } else {
         let +nm = names.get_str(idx);
-        let +next_acc = if nm != "" && nm != "OK" && Db.LawReq.fn_is_provable(m, syms, nm) {
+        let +didx = if nm != "" && nm != "OK" { Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "host_test", nm) } else { m.decls.names.len() };
+        let +is_pure = if didx < m.decls.names.len() {
+            let +root = m.decls.roots.get_u64(didx);
+            let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
+            Db.LawReq.node_has_extern(fuel, m, root, syms) == false
+        } else {
+            false
+        };
+        let +next_acc = if is_pure {
             if acc == "" { nm } else { f"${acc}, ${nm}" }
         } else {
             acc
         };
-        Db.LawReq.filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
+        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
     }
 }
 
-fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
-    let _ea = Db.Store.ensure_def_attrs(db, st);
-    let +cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
-    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
-        ""
-    } else {
-        let +src = Db.Store.db_load_branch_src(db, st);
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
-        if im.err != "" {
-            ""
-        } else {
-            let +names = cands.split("\n");
-            Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
-        }
-    }
+fn Db.LawReq.is_scalar_ty(+ty: String) -> Bool {
+    ty == "U8" || ty == "U32" || ty == "U64" || ty == "I64" || ty == "Nat" || ty == "Bool"
 }
 
 fn Db.LawReq.list_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables) -> Bool {
@@ -235,17 +204,50 @@ fn Db.LawReq.list_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables)
     }
 }
 
-fn Db.LawReq.arms_has_extern(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables) -> Bool {
-    if fuel == 0 || lhead == 0 {
+fn Db.LawReq.list_scalar(fuel: U64, +m: IrMod, lhead: U64, +syms: SymTables, +cur_fn: String) -> Bool {
+    if fuel == 0 {
         false
+    } else if lhead == 0 {
+        true
     } else {
-        let +aid = m.arena.list_val.get_u64(lhead);
+        let +nid = m.arena.list_val.get_u64(lhead);
         let +nxt = m.arena.list_nxt.get_u64(lhead);
-        let +gid = m.arena.a.get_u64(aid);
-        let +bid = m.arena.b.get_u64(aid);
-        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms))
-            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms)
-            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms)
+        if Db.LawReq.node_scalar(fuel.sat_sub(1), m, nid, syms, cur_fn) == false {
+            false
+        } else {
+            Db.LawReq.list_scalar(fuel.sat_sub(1), m, nxt, syms, cur_fn)
+        }
+    }
+}
+
+fn Db.LawReq.needs_lmap(
+    rem: U64,
+    +effs: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    +lmap: Map<String, String>,
+) -> (Bool, Map<String, String>) {
+    if rem == 0 || idx >= effs.len() {
+        (true, lmap)
+    } else {
+        let +eff = effs.get_str(idx);
+        if eff == "" {
+            Db.LawReq.needs_lmap(rem.sat_sub(1), effs, idx.wrap_add(1), syms, lmap)
+        } else if eff == "Diverge" {
+            (false, lmap)
+        } else {
+            let +mlist = syms.eff_methods.get_str(eff);
+            if mlist == "" {
+                (false, lmap)
+            } else {
+                let +marr = mlist.split(",");
+                if Db.LawReq.eff_methods_ok(marr.len().wrap_add(1), eff, marr, 0, syms) == false {
+                    (false, lmap)
+                } else {
+                    Db.LawReq.needs_lmap(rem.sat_sub(1), effs, idx.wrap_add(1), syms, lmap.insert(eff, "_mock"))
+                }
+            }
+        }
     }
 }
 
@@ -281,40 +283,38 @@ fn Db.LawReq.node_has_extern(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables) -
     }
 }
 
-fn Db.LawReq.ht_filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= names.len() {
-        acc
+fn Db.LawReq.node_scalar(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +cur_fn: String) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
     } else {
-        let +nm = names.get_str(idx);
-        let +didx = if nm != "" && nm != "OK" { Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "host_test", nm) } else { m.decls.names.len() };
-        let +is_pure = if didx < m.decls.names.len() {
-            let +root = m.decls.roots.get_u64(didx);
-            let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
-            Db.LawReq.node_has_extern(fuel, m, root, syms) == false
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +ty = ar.ty.get_str(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 1 || op == 3 || op == 6 || op == 43 {
+            true
+        } else if op == 7 {
+            Db.LawReq.is_scalar_ty(ty)
+        } else if op == 10 || op == 21 || op == 23 {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
+        } else if op == 14 {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, b, syms, cur_fn) && Db.LawReq.node_scalar(fuel.sat_sub(1), m, c, syms, cur_fn)
+        } else if op == 15 {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.arms_scalar(fuel.sat_sub(1), m, b, syms, cur_fn)
+        } else if op == 22 || op == 24 || op == 52 {
+            Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+        } else if op == 30 {
+            Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn) && Db.LawReq.callee_ok(fuel.sat_sub(1), m, s1, syms, cur_fn)
+        } else if op == 31 {
+            Db.LawReq.list_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
+        } else if op == 32 {
+            d == 0 && Db.LawReq.node_scalar(fuel.sat_sub(1), m, a, syms, cur_fn)
         } else {
             false
-        };
-        let +next_acc = if is_pure {
-            if acc == "" { nm } else { f"${acc}, ${nm}" }
-        } else {
-            acc
-        };
-        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
-    }
-}
-
-fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
-    let +cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
-    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
-        ""
-    } else {
-        let +src = Db.Store.db_load_branch_src(db, st);
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
-        if im.err != "" {
-            ""
-        } else {
-            let +names = cands.split("\n");
-            Db.LawReq.ht_filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
         }
     }
 }

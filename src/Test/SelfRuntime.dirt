@@ -1,11 +1,22 @@
-fn Test.SelfRuntime.repeat_str_loop(rem: U64, +s: String, acc: StrBuf) -> String {
-    if rem == 0 { acc.finish() } else { Test.SelfRuntime.repeat_str_loop(rem.sat_sub(1), s, acc.push(s)) }
+fn Test.SelfRuntime.crc32_bits(rem: U64, c: U64) -> U64 {
+    if rem == 0 {
+        c
+    } else {
+        let +low = c.wrap_rem(2);
+        let +s = c.wrap_div(2);
+        let +nc = if low == 1 { s.bit_xor(3988292384) } else { s };
+        Test.SelfRuntime.crc32_bits(rem.sat_sub(1), nc)
+    }
 }
 
-fn Test.SelfRuntime.hex_pad_zeros(+hex: String, target_bytes: U64) -> String {
-    let +cur_bytes = hex.len().wrap_div(2);
-    let +need = target_bytes.sat_sub(cur_bytes);
-    hex.concat(Test.SelfRuntime.repeat_str_loop(need, "00", StrBuf::new()))
+fn Test.SelfRuntime.crc32_loop(rem: U64, +s: String, pos: U64, c: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        c.bit_xor(4294967295)
+    } else {
+        let +b = s.byte_at(pos);
+        let +nc = Test.SelfRuntime.crc32_bits(8, c.bit_xor(b));
+        Test.SelfRuntime.crc32_loop(rem.sat_sub(1), s, pos.wrap_add(1), nc)
+    }
 }
 
 fn Test.SelfRuntime.hex_byte_sum_loop(rem: U64, +hex: String, pos: U64, acc: U64) -> U64 {
@@ -16,13 +27,10 @@ fn Test.SelfRuntime.hex_byte_sum_loop(rem: U64, +hex: String, pos: U64, acc: U64
     }
 }
 
-fn Test.SelfRuntime.octal_pad_loop(rem: U64, n: U64, acc: String) -> String {
-    if rem == 0 {
-        acc
-    } else {
-        let +d = n.wrap_rem(8).to_str();
-        Test.SelfRuntime.octal_pad_loop(rem.sat_sub(1), n.wrap_div(8), d.concat(acc))
-    }
+fn Test.SelfRuntime.hex_pad_zeros(+hex: String, target_bytes: U64) -> String {
+    let +cur_bytes = hex.len().wrap_div(2);
+    let +need = target_bytes.sat_sub(cur_bytes);
+    hex.concat(Test.SelfRuntime.repeat_str_loop(need, "00", StrBuf::new()))
 }
 
 fn Test.SelfRuntime.make_tar_hex(+name: String, +data: String) -> String {
@@ -60,24 +68,12 @@ fn Test.SelfRuntime.make_zip_hex(+name: String, +data: String) -> String {
     lfh.concat(cd).concat(eocd)
 }
 
-fn Test.SelfRuntime.crc32_bits(rem: U64, c: U64) -> U64 {
+fn Test.SelfRuntime.octal_pad_loop(rem: U64, n: U64, acc: String) -> String {
     if rem == 0 {
-        c
+        acc
     } else {
-        let +low = c.wrap_rem(2);
-        let +s = c.wrap_div(2);
-        let +nc = if low == 1 { s.bit_xor(3988292384) } else { s };
-        Test.SelfRuntime.crc32_bits(rem.sat_sub(1), nc)
-    }
-}
-
-fn Test.SelfRuntime.crc32_loop(rem: U64, +s: String, pos: U64, c: U64) -> U64 {
-    if rem == 0 || pos >= s.len() {
-        c.bit_xor(4294967295)
-    } else {
-        let +b = s.byte_at(pos);
-        let +nc = Test.SelfRuntime.crc32_bits(8, c.bit_xor(b));
-        Test.SelfRuntime.crc32_loop(rem.sat_sub(1), s, pos.wrap_add(1), nc)
+        let +d = n.wrap_rem(8).to_str();
+        Test.SelfRuntime.octal_pad_loop(rem.sat_sub(1), n.wrap_div(8), d.concat(acc))
     }
 }
 
@@ -96,164 +92,8 @@ fn Test.SelfRuntime.read_vm_rss_kb() -> U64 needs { Fs } {
     }
 }
 
-host_test Test.SelfRuntime.selftest_net_https_ws_router() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
-    if method == "GET" && path == "/health" { "ok:https" } else { "not_found" }
-}
-fn serve_https() -> Result<String, HttpErr> needs { Http } {
-    let +sh = Http.listen_tls(18977, "/tmp/dt_tls.crt", "/tmp/dt_tls.key")?;
-    let +ch = Http.accept_tls(sh)?;
-    let +m = Http.req_method(ch);
-    let +p = Http.req_path(ch);
-    let +body = route_req(m, p);
-    let _r = Http.respond_hdr(ch, 200, "Content-Type: text/plain\r\n", body)?;
-    let _cl = Http.close(sh)?;
-    Result::Ok(body)
-}
-fn main() -> String {
-    match provide { RealHttp } { serve_https() } {
-        Result::Ok(b) => b,
-        Result::Err(_e) => "NO_TLS",
-    }
-}
-"#;
-        let +cli = r#"fn retry_https(rem: U64) -> String needs { Http, Clock } {
-    if rem == 0 { "FAIL" } else {
-        match Http.get_tls_insecure("https://127.0.0.1:18977/health") {
-            Result::Ok(r) => r,
-            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_https(rem.sat_sub(1)) },
-        }
-    }
-}
-fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } {
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_https_srv.bin", "", "");
-        let +resp = retry_https(300);
-        let +srv = Tasks.chan_recv(ch);
-        f"${resp}|${srv.trim()}"
-    } } }
-}
-"#;
-        let +cs = Emit.Build.compile_dirt_source(src);
-        let +cc = Emit.Build.compile_dirt_source(cli);
-        let +ok_build = cs.err == "" && cc.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_https_srv.bin") == 0 && Emit.Build.compile_direct_bin(cli, "/tmp/dt_https_cli.bin") == 0;
-        let +genc = Core.Proc.run_out("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/dt_tls.key -out /tmp/dt_tls.crt -days 1 -subj /CN=localhost 2>/dev/null", "", "", "");
-        let +out = if ok_build && genc.starts_with("0\n") { Core.Proc.run_out("/tmp/dt_https_cli.bin", "", "", "", "", "") } else { "SKIP_OPENSSL" };
-        assert_eq(cs.err, "", "https server compiles")
-            .wrap_add(assert_eq(cc.err, "", "https client compiles"))
-            .wrap_add(assert(out.contains("ok:https|0\nok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_codec_json_and_emit_ts() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"struct User { name: String, age: U64, active: Bool }
-error BadUser { code: U64 }
-type Adult = U64 where self >= 18;
-fn create_user(u: User) -> Result<User, BadUser> { Result::Ok(u) }
-fn main() -> String {
-    let +u = User { name: "Ada", age: 30, active: true };
-    u.to_json()
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_json_codec.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_json_codec.bin", "", "", "", "", "") } else { cr.err };
-        let +ts_code = Emit.Core.emit_ts_source(src);
-        assert_eq(cr.err, "", "struct.to_json compiles")
-            .wrap_add(assert(out.contains("{\"name\":\"Ada\",\"age\":30,\"active\":true}"), f"to_json output: ${out}"))
-            .wrap_add(assert(ts_code.contains("export interface User"), "ts emits User interface"))
-            .wrap_add(assert(ts_code.contains("name: string;"), "ts emits string field"))
-            .wrap_add(assert(ts_code.contains("export type Adult = number;"), "ts emits refinement type"))
-            .wrap_add(assert(ts_code.contains("async create_user(u: User): Promise<({ ok: true; value: User } | { ok: false; error: BadUser })>"), "ts emits typed RPC client"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_ops_logging_otel_shutdown() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn handle_req() -> String needs { Ops } {
-    let _sh = Ops.install_shutdown();
-    let +before = Ops.is_shutting_down();
-    let +tp = Ops.span_start("http.request", "");
-    let _lg = Ops.log_json("info", "request_served", "{\"status\":200}");
-    let +m1 = Ops.metric_inc("http_requests_total", 1, "method=GET");
-    let +m2 = Ops.metric_inc("http_requests_total", 1, "method=GET");
-    let _se = Ops.span_end(tp, "ok");
-    let _tr = Ops.trigger_shutdown();
-    let +after = Ops.is_shutting_down();
-    f"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}"
-}
-fn main() -> String {
-    provide { RealOps } { handle_req() }
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_ops_test.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_ops_test.bin", "", "", "", "", "") } else { cr.err };
-        assert_eq(cr.err, "", "ops compiles")
-            .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
-            .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
-            .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn main() -> String {
-    provide { RealCrypto } { provide { RealClock } {
-        let +u = Crypto.uuid_v4();
-        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
-        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
-        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
-        let +ph = Crypto.pw_hash("hunter2", "salt1");
-        let +pok = Crypto.pw_verify("hunter2", ph);
-        let +pbad = Crypto.pw_verify("wrong", ph);
-        let +dt = Clock.format_rfc3339(1700000000);
-        let +ue = Crypto.url_encode("a b+c");
-        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
-        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
-        f"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}"
-    } }
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_std_ext.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
-        assert_eq(cr.err, "", "stdlib ext compiles")
-            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_queue_and_cron() {
-    provide { RealFs } { provide { RealProcess } {
-        let _rm = Core.Proc.run_out("rm", "-f", "/tmp/dt_jobs_test.db", "", "", "");
-        let +src = r#"fn run_jobs(+db: String) -> Result<String, QueueErr> needs { Queue } {
-    let _in = Queue.init(db)?;
-    let +j1 = Queue.enqueue(db, "mail", "send_welcome", "{\"user\":1}")?;
-    let +p1 = Queue.pending_count(db, "mail");
-    let +cl = Queue.claim(db, "mail")?;
-    let _fl = Queue.fail(db, j1, "temp_err")?;
-    let +p2 = Queue.pending_count(db, "mail");
-    let +cl2 = Queue.claim(db, "mail")?;
-    let _ak = Queue.ack(db, j1)?;
-    let +p3 = Queue.pending_count(db, "mail");
-    let +cr = Queue.cron_register(db, "nightly_cleanup", "0 2 * * *", "cleanup_old")?;
-    Result::Ok(f"${p1.to_str()}|${p2.to_str()}|${p3.to_str()}|${cr.to_str()}|${cl2}")
-}
-fn main() -> String {
-    let +real_o = match provide { RealQueue } { run_jobs("/tmp/dt_jobs_test.db") } { Result::Ok(s) => s, Result::Err(e) => e.msg };
-    let +mem_o = match provide { MemQueue } { run_jobs("mem") } { Result::Ok(s) => s, Result::Err(e) => e.msg };
-    f"${real_o}##${mem_o}"
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_jobs_test.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_jobs_test.bin", "", "", "", "", "") } else { cr.err };
-        assert_eq(cr.err, "", "queue+cron compiles")
-            .wrap_add(assert(out.contains("1|1|0|1|1\tsend_welcome\t{\"user\":1}##1|1|0|1|1\tsend_welcome\t{\"user\":1}"), f"queue+cron output: ${out}"))
-    } }
+fn Test.SelfRuntime.repeat_str_loop(rem: U64, +s: String, acc: StrBuf) -> String {
+    if rem == 0 { acc.finish() } else { Test.SelfRuntime.repeat_str_loop(rem.sat_sub(1), s, acc.push(s)) }
 }
 
 host_test Test.SelfRuntime.selftest_archive_gzip_and_stream_process() {
@@ -294,460 +134,27 @@ fn main() -> String {
     } }
 }
 
-host_test Test.SelfRuntime.selftest_http_client_and_rs256_hmac() {
+host_test Test.SelfRuntime.selftest_codec_json_and_emit_ts() {
     provide { RealFs } { provide { RealProcess } {
-        let +srv_py = r#"import socket
-s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',18981));s.listen(16)
-for _ in range(3):
- c,_=s.accept();d=b''
- while b'\r\n\r\n' not in d: d+=c.recv(4096)
- h,r=d.split(b'\r\n\r\n',1);hs=h.decode();m=hs.split()[0];cl=0
- for l in hs.splitlines():
-  if l.lower().startswith('content-length:'): cl=int(l.split(':',1)[1])
- while len(r)<cl: r+=c.recv(65536)
- body=r[:cl]
- if m=='POST':
-  a=int('Authorization: Bearer ghp_test123' in hs);v=int('X-GitHub-Api-Version: 2022-11-28' in hs)
-  rb=(body.decode()+'|auth=%d|ver=%d'%(a,v)).encode()
-  c.sendall(('HTTP/1.1 201 Created\r\nX-Echo-Method: POST\r\nX-Custom-Resp: demo-ok\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(rb)).encode()+rb)
- elif m=='PATCH':
-  c.sendall(b'HTTP/1.1 200 OK\r\nX-Echo-Method: PATCH\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n'+b'%x\r\n'%len(body)+body+b'\r\n6\r\n|patch\r\n0\r\n\r\n')
- else:
-  c.sendall(('HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(body)).encode()+body)
- c.close()
-s.close()
-"#;
-        let +cli_src = r#"fn retry_post(rem: U64) -> String needs { Http, Clock } {
-    if rem == 0 { "ERROR:Timeout" } else {
-        match Http.request("POST", "http://127.0.0.1:18981/v1/issues", "Authorization: Bearer ghp_test123\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28", "{\"title\":\"demo\"}") {
-            Result::Ok(r) => r,
-            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_post(rem.sat_sub(1)) },
-        }
-    }
-}
+        let +src = r#"struct User { name: String, age: U64, active: Bool }
+error BadUser { code: U64 }
+type Adult = U64 where self >= 18;
+fn create_user(u: User) -> Result<User, BadUser> { Result::Ok(u) }
 fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } {
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "python3", "/tmp/dt_hc_srv.py", "");
-        let +r1 = retry_post(200);
-        let +r2 = match Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed") { Result::Ok(v) => v, Result::Err(e) => e.msg };
-        let +st3 = match Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
-        let +ok_rerr = match Http.request("GET", "http://127.0.0.1:1/nope", "", "") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request") };
-        let +ok_serr = match Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat") { Result::Ok(_c) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request_stream") };
-        let _srv = Tasks.chan_recv(ch);
-        let +in_s = match Fs.read_file("/tmp/dt_hc_in.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        let +out_s = match Fs.read_file("/tmp/dt_hc_out.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        let +stream_eq = in_s == out_s && out_s.len() > 40000;
-        let +hm = Crypto.hmac_sha256_hex("Jefe", "what do ya want for nothing?");
-        let +hv1 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"sha256=${hm}");
-        let +hv2 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", hm);
-        let +hv3 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", "sha256=0000000000000000000000000000000000000000000000000000000000000000");
-        let +priv = match Fs.read_file("/tmp/dt_rs256_priv.pem") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        let +pubk = match Fs.read_file("/tmp/dt_rs256_pub.pem") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        let +payload = "{\"iss\":\"12345\",\"iat\":1700000000}";
-        let +tok = Crypto.jwt_sign_rs256(priv, payload);
-        let +vok = Crypto.jwt_verify_rs256(pubk, tok);
-        let +vbad_sig = Crypto.jwt_verify_rs256(pubk, f"${tok}X");
-        let +vbad_pay = Crypto.jwt_verify_rs256(pubk, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5OTk5OSJ9.AAAA");
-        let +ok_r1 = r1.starts_with("201\n") && r1.contains("X-Echo-Method: POST") && r1.contains("X-Custom-Resp: demo-ok") && r1.contains("\n\n{\"title\":\"demo\"}|auth=1|ver=1");
-        let +ok_r2 = r2.starts_with("200\n") && r2.contains("X-Echo-Method: PATCH") && r2.contains("\n\nstate=closed|patch");
-        let +ok_hm = hm == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" && hv1 && hv2 && hv3 == false;
-        let +ok_jwt = tok.starts_with("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") && vok == payload && vbad_sig == "" && vbad_pay == "";
-        let +ok_err = ok_rerr && ok_serr;
-        f"r1=${ok_r1.to_str()}|r2=${ok_r2.to_str()}|st3=${st3.to_str()}|seq=${stream_eq.to_str()}|err=${ok_err.to_str()}|hm=${ok_hm.to_str()}|jwt=${ok_jwt.to_str()}"
-    } } } } }
-}
-"#;
-        let +mem_src = r#"fn main() -> String {
-    provide { MemTestCtl } { provide { MemHttp } { provide { RealFs } {
-        let _s = TestCtl.stub_http("http://mock/demo", "hello-mem");
-        let +r = match HttpClient.request("GET", "http://mock/demo", "", "") { Result::Ok(v) => v, Result::Err(e) => e.msg };
-        let +st = match HttpClient.request_stream("GET", "http://mock/demo", "", "", "/tmp/dt_hc_mem.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
-        let +rd = match Fs.read_file("/tmp/dt_hc_mem.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        f"${r}|${st.to_str()}|${rd}"
-    } } }
-}
-"#;
-        let +cc = Emit.Build.compile_dirt_source(cli_src);
-        let +cm = Emit.Build.compile_dirt_source(mem_src);
-        let +prep = Core.Proc.run_out("sh", "-c", "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/dt_rs256_priv.pem 2>/dev/null && openssl pkey -in /tmp/dt_rs256_priv.pem -pubout -out /tmp/dt_rs256_pub.pem 2>/dev/null && head -c 49152 /dev/zero | tr '\\0' 'Z' > /tmp/dt_hc_in.dat", "", "", "");
-        let +ok_b = cc.err == "" && cm.err == "" && prep.starts_with("0\n") && Core.Fs.write_ok("/tmp/dt_hc_srv.py", srv_py) && Emit.Build.compile_direct_bin(cli_src, "/tmp/dt_hc_cli.bin") == 0 && Emit.Build.compile_direct_bin(mem_src, "/tmp/dt_hc_mem.bin") == 0;
-        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_hc_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cc.err}|${cm.err}|${prep}" };
-        let +mout = if ok_b { Core.Proc.run_out("/tmp/dt_hc_mem.bin", "", "", "", "", "") } else { "MEM_FAIL" };
-        assert_eq(cc.err, "", "http client + rs256 compiles")
-            .wrap_add(assert_eq(cm.err, "", "memhttp request compiles"))
-            .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
-            .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_prover_exhaustiveness_and_collections() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +bad_enum_fn = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> U64 { match c { Color::Red => 1 } }\nfn main() -> U64 { f(Color::Red) }\n");
-        let +bad_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
-        let +ok_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
-        let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
-        let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
-        let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
-        let +arr_ok = arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 && Smt.fast_prove_smt(arr_law_cr.law_smts.get_str(0));
-        let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
-        let +arr_bad_ce = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
-            Smt.Eval.find_counterexample(arr_bad_cr.law_smts.get_str(0))
-        } else {
-            "ERR:".concat(arr_bad_cr.err)
-        };
-        let +bad_hof_cb = Emit.Build.compile_dirt_source("fn not_bool(x: U64) -> U64 { x }\nfn main() -> U64 { let +a = Array::new().push(1); a.filter(not_bool).len() }\n");
-        let +hof_src = "fn dbl(x: U64) -> U64 { x.wrap_mul(2) }\nfn gt4(x: U64) -> Bool { x > 4 }\nfn sum_u(acc: U64, x: U64) -> U64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> Bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Array::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Array::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_str()}|${joined}\"\n}\n";
-        let +hof_cr = Emit.Build.compile_dirt_source(hof_src);
-        let +hof_built = hof_cr.err == "" && Emit.Build.compile_direct_bin(hof_src, "/tmp/dt_hof_test.bin") == 0;
-        let +hof_out = if hof_built { Core.Proc.run_out("/tmp/dt_hof_test.bin", "", "", "", "", "") } else { hof_cr.err };
-        let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin", "", "");
-        assert(bad_enum_fn.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in fn rejected")
-            .wrap_add(assert(bad_enum_law.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in law rejected"))
-            .wrap_add(assert(ok_enum_law.err == "", "exhaustive enum match in law accepted"))
-            .wrap_add(assert(bad_gen_ref.err.contains("TypeMismatch"), "id<Port>(0) rejected with TypeMismatch"))
-            .wrap_add(assert(ok_gen_ref.err == "", "id<Port>(valid_port) accepted"))
-            .wrap_add(assert(arr_ok, "native prover proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
-            .wrap_add(assert(arr_bad_ce.starts_with("sat"), f"native evaluator falsifies false array length law: ${arr_bad_ce}"))
-            .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
-            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
-    } } } }
-}
-
-host_test Test.SelfRuntime.selftest_rust_fs_str_num() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn main() -> String {
-    provide { RealFs } {
-        let +root = "/tmp/dt_rust_fs_test_dir";
-        let +nested = Path.join(root, "sub/deep");
-        let +mk = match Fs.mkdir_all(nested) { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +fa = Path.join(nested, "b.txt");
-        let +fb = Path.join(nested, "a.txt");
-        let +fc = Path.join(nested, "c.txt");
-        let +w1 = match Fs.write_file(fa, "hello") { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +w2 = match Fs.write_file(fb, "world!") { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ex1 = Fs.exists(fa);
-        let +sz = match Fs.file_size(fb) { Result::Ok(n) => n, Result::Err(_e) => 0 };
-        let +ent = match Fs.read_dir(nested) { Result::Ok(a) => a, Result::Err(_e) => Array::new() };
-        let +d0 = if ent.len() == 2 { f"${ent.get_str(0)},${ent.get_str(1)}" } else { "BAD_DIR" };
-        let +rn = match Fs.rename(fa, fc) { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ex_old = Fs.exists(fa);
-        let +ex_new = Fs.exists(fc);
-        let +rm1 = match Fs.remove_file(fc) { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +rm2 = match Fs.remove_file(fb) { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ex_after = Fs.exists(fc);
-
-        let +pj = Path.join("/a/b", "c.txt");
-        let +pd = Path.dirname("/a/b/c.txt");
-        let +pb = Path.basename("/a/b/c.txt");
-
-        let +neg_s = (-42).to_str();
-        let +neg1_s = (-1).to_str();
-        let +pi_ok = match "-123".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +pi_bad = match "abc".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +pf_ok = match "-3.5".parse_f64() { Option::Some(v) => v.abs().to_str(), Option::None => "NONE" };
-        let +pf_bad = match "nope".parse_f64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +fabs = (-3.5).abs().to_str();
-        let +ffloor = (3.7).floor().to_str();
-        let +fceil = (3.2).ceil().to_str();
-        let +fsqrt = (9.0).sqrt().to_str();
-
-        let +ls = "one\ntwo\r\nthree\n".lines();
-        let +ls_s = if ls.len() == 3 { f"${ls.get_str(0)}/${ls.get_str(1)}/${ls.get_str(2)}" } else { "BAD_LINES" };
-        let +so_ok = match "k=v=2".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
-        let +so_bad = match "noval".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
-        let +sp = "prefix_hi".strip_prefix("prefix_");
-        let +ss = "file.dirt".strip_suffix(".dirt");
-        let +cafe = "café";
-        let +clen = cafe.chars_len().to_str();
-        let +blen = cafe.len().to_str();
-        let +hx = 255.to_hex();
-
-        f"${mk.to_str()}|${w1.to_str()}|${w2.to_str()}|${ex1.to_str()}|${sz.to_str()}|${d0}|${rn.to_str()}|${ex_old.to_str()}|${ex_new.to_str()}|${rm1.to_str()}|${rm2.to_str()}|${ex_after.to_str()}|${pj}|${pd}|${pb}|${neg_s}|${neg1_s}|${pi_ok}|${pi_bad}|${pf_ok}|${pf_bad}|${fabs}|${ffloor}|${fceil}|${fsqrt}|${ls_s}|${so_ok}|${so_bad}|${sp}|${ss}|${clen}/${blen}|${hx}"
-    }
+    let +u = User { name: "Ada", age: 30, active: true };
+    u.to_json()
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_fs_str_num.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_fs_str_num.bin", "", "", "", "", "") } else { cr.err };
-
-        let +sc_src = r#"fn main() -> String {
-    provide { ScopedFs } {
-        let +mk = match Fs.mkdir_all("dt_sc_dir/inner") { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +w = match Fs.write_file("dt_sc_dir/inner/x.txt", "1234") { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ex = Fs.exists("dt_sc_dir/inner/x.txt");
-        let +sz = match Fs.file_size("dt_sc_dir/inner/x.txt") { Result::Ok(n) => n, Result::Err(_e) => 0 };
-        let +esc = Fs.exists("../etc/passwd");
-        let +rm = match Fs.remove_file("dt_sc_dir/inner/x.txt") { Result::Ok(b) => b, Result::Err(_e) => false };
-        f"${mk.to_str()}|${w.to_str()}|${ex.to_str()}|${sz.to_str()}|${esc.to_str()}|${rm.to_str()}"
-    }
-}
-"#;
-        let +cr2 = Emit.Build.compile_dirt_source(sc_src);
-        let +ok_c2 = cr2.err == "" && Emit.Build.compile_direct_bin(sc_src, "/tmp/dt_rust_scoped_fs.bin") == 0;
-        let +out2 = if ok_c2 { Core.Proc.run_env("/tmp/dt_rust_scoped_fs.bin", "DIRT_FS_ROOT", "/tmp", "", "") } else { cr2.err };
-
-        assert_eq(cr.err, "", "rust_fs_str_num compiles")
-            .wrap_add(assert(out.contains("1|1|1|1|6|a.txt,b.txt|1|0|1|1|1|0|/a/b/c.txt|/a/b|c.txt|-42|-1|-123|NONE|3.5|NONE|3.5|3|4|3|one/two/three|k:v=2|NONE|hi|file|4/5|ff"), f"rust_fs_str_num output: ${out}"))
-            .wrap_add(assert_eq(cr2.err, "", "scoped_fs compiles"))
-            .wrap_add(assert(out2.contains("1|1|1|4|0|1"), f"scoped_fs output: ${out2}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_from_json_yaml_and_arena() {
-    provide { RealFs } { provide { RealProcess } {
-        let +src = r#"struct JobPayload { name: String, count: U64, delta: I64, active: Bool }
-fn main() -> String {
-    provide { RealArena } {
-        let +neg42 = 0.to_i64().wrap_sub(42.to_i64());
-        let +p = JobPayload { name: "demo-ci", count: 99, delta: neg42, active: true };
-        let +j = p.to_json();
-        let +ok_rt = match JobPayload::from_json(j) {
-            Result::Ok(v) => f"${v.name}|${v.count.to_str()}|${v.active.to_str()}|${(v.delta == neg42).to_str()}",
-            Result::Err(_) => "ERR_RT"
-        };
-        let +bad1 = match JobPayload::from_json("not json") {
-            Result::Ok(_) => "BAD1_SOME",
-            Result::Err(_) => "NONE1"
-        };
-        let +bad2 = match JobPayload::from_json("{\"name\":\"x\",\"count\":1}") {
-            Result::Ok(_) => "BAD2_SOME",
-            Result::Err(_) => "NONE2"
-        };
-        let +bad3 = match JobPayload::from_json("{\"name\":\"x\",\"count\":\"oops\",\"delta\":1,\"active\":true}") {
-            Result::Ok(_) => "BAD3_SOME",
-            Result::Err(_) => "NONE3"
-        };
-        let +c0 = MemStats::str_count();
-        let +ok_loops = for acc = 0; i in 0..5000 {
-            let +mk = Arena.mark();
-            let +scratch = f"req_${i.to_str()}_payload_data";
-            let +l = scratch.len();
-            let +res = Arena.reset(mk);
-            if res && l > 0 { acc.wrap_add(1) } else { acc }
-        };
-        let +c1 = MemStats::str_count();
-        f"${ok_rt}|${bad1}|${bad2}|${bad3}|${ok_loops.to_str()}|${(c1 == c0).to_str()}"
-    }
-}
-"#;
-        let +cr = Emit.Build.compile_dirt_source(src);
-        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_codec_arena.bin") == 0;
-        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_codec_arena.bin", "", "", "", "", "") } else { cr.err };
-        let +wf = "# GitHub Actions CI\nname: CI\n\non:\n  push:\n    branches:\n      - main\n      - release\n\njobs:\n  build:\n    runs-on: ubuntu-latest # runner\n    env:\n      RUST_LOG: \"info\"\n      MODE: 'strict'\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n      - name: Build and test\n        run: cargo test --all\n";
-        assert_eq(cr.err, "", "from_json and arena program compiles")
-            .wrap_add(assert(out.contains("demo-ci|99|1|1|NONE1|NONE2|NONE3|5000|1"), f"from_json+arena output: ${out}"))
-            .wrap_add(assert_eq(Yaml.get(wf, "name"), "CI", "yaml top-level scalar"))
-            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.0"), "main", "yaml list item 0"))
-            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.1"), "release", "yaml list item 1"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.runs-on"), "ubuntu-latest", "yaml inline comment stripped"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.RUST_LOG"), "info", "yaml double-quoted scalar"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.MODE"), "strict", "yaml single-quoted scalar"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.name"), "Checkout", "yaml step 0 name"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.uses"), "actions/checkout@v4", "yaml step 0 uses"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.name"), "Build and test", "yaml step 1 name"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
-            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_wasm32_freestanding_runtime() {
-    let +src = "@export fn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nfn main() -> U64 { add_u64(20, 22) }\n";
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    let (hex, err) = Ir.WasmMod.compile(im, syms);
-    if im.err == "" && err == "" && hex.starts_with("0061736d01000000") { 0 } else { 1 }
-}
-
-host_test Test.SelfRuntime.selftest_web_target_and_browser_dom() {
-    let +src = "fn mount_one(root: U64) -> U64 needs { Dom } { let +id = Dom.create(\"div\"); let _a = Dom.set_text(id, \"hi\"); let _p = Dom.append(root, id); id }\n@export fn app_mount(root: U64) -> U64 { provide { BrowserDom } { mount_one(root) } }\nfn main() -> U64 { provide { MemDom } { mount_one(0) } }\n";
-    let +cr = Emit.Build.compile_dirt_source(src);
-    let +html = Emit.Build.emit_web_html("Test", "AA==");
-    let +ok = cr.err == ""
-        && cr.c_code.contains("(EffCall:U64 Dom.create")
-        && cr.c_code.contains("(Provide:")
-        && cr.c_code.contains("(IrDecl fn app_mount")
-        && html.contains("mountDirtWeb")
-        && html.contains("dirt_dom_create");
-    if ok { 0 } else { 1 }
-}
-
-host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
-    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" { 0 } else { 1 } } }\n";
-    let +wcr = Emit.Build.compile_dirt_source(wsrc);
-    let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
-    let +gcr = Emit.Build.compile_dirt_source(gsrc);
-    let +ok = wcr.err == ""
-        && wcr.c_code.contains("(EffCall:Bool Web.fetch")
-        && wcr.c_code.contains("(EffCall:Bool Web.push_route")
-        && gcr.err == ""
-        && gcr.c_code.contains("(EffCall:U64 GpuUi.window_open");
-    if ok { 0 } else { 1 }
-}
-
-host_test Test.SelfRuntime.selftest_ext_http_crypto_process_db_queue() {
-    provide { RealFs } { provide { RealProcess } {
-        let +prog = r#"fn retry_req(rem: U64, +url: String) -> String needs { Http, Clock } {
-    if rem == 0 { "ERROR:Timeout" } else {
-        match Http.request_ex("GET", url, "Authorization: Bearer tok_abc\nX-Custom: Hello", "", 5000, 3) {
-            Result::Ok(r) => r,
-            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_req(rem.sat_sub(1), url) },
-        }
-    }
-}
-fn run_tar() -> Result<Bool, ArchiveErr> needs { Fs, Archive } {
-    let _mk1 = match Fs.mkdir_all("/tmp/dt_ext_tar_src") { Result::Ok(b) => b, Result::Err(_e) => false };
-    let _w1 = match Fs.write_file("/tmp/dt_ext_tar_src/a.txt", "ext-bundle") { Result::Ok(b) => b, Result::Err(_e) => false };
-    let +c = Archive.tar_create_gz("/tmp/dt_ext_tar_src", "/tmp/dt_ext_src.tgz")?;
-    let +x = Archive.tar_extract_gz("/tmp/dt_ext_src.tgz", "/tmp/dt_ext_tar_dst")?;
-    let +txt = match Fs.read_file("/tmp/dt_ext_tar_dst/a.txt") { Result::Ok(s) => s, Result::Err(_e) => "" };
-    Result::Ok(c && x && txt == "ext-bundle")
-}
-fn run_db() -> Result<Bool, DbErr> needs { Fs, DbPool } {
-    let _rm = match Fs.remove_file("/tmp/dt_ext_pool.db") { Result::Ok(b) => b, Result::Err(_e) => false };
-    let +pid = DbPool.open("sqlite:/tmp/dt_ext_pool.db", 4)?;
-    let _c = DbPool.query(pid, "CREATE TABLE items (id INTEGER, a TEXT, b TEXT, c TEXT, d TEXT, e TEXT)", "", "", "")?;
-    let _tb1 = DbPool.tx_begin(pid)?;
-    let +ps = Array::new().push("1").push("v1").push("v2").push("v3").push("v4");
-    let _i1 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps)?;
-    let _rb = DbPool.tx_rollback(pid)?;
-    let +j_after_rb = DbPool.query_params(pid, "SELECT id, a, e FROM items", Array::new())?;
-    let _tb2 = DbPool.tx_begin(pid)?;
-    let _i2 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps)?;
-    let _cm = DbPool.tx_commit(pid)?;
-    let +j_after_cm = DbPool.query_params(pid, "SELECT id, a, d, e FROM items WHERE id = CAST(?1 AS INTEGER)", Array::new().push("1"))?;
-    let _cl = DbPool.close(pid)?;
-    Result::Ok(j_after_rb == "[]" && j_after_cm == "[{\"id\":1,\"a\":\"v1\",\"d\":\"v4\",\"e\":null}]")
-}
-fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue, Clock } {
-    let _rmq = match Fs.remove_file("/tmp/dt_ext_q.db") { Result::Ok(b) => b, Result::Err(_e) => false };
-    let _qi = Queue.init("/tmp/dt_ext_q.db")?;
-    let +jid = Queue.enqueue("/tmp/dt_ext_q.db", "ci", "run", "{}")?;
-    let +clm = Queue.claim_lease("/tmp/dt_ext_q.db", "ci", 1)?;
-    let _slp = Clock.sleep_ms(1100);
-    let +rec = Queue.reclaim_expired("/tmp/dt_ext_q.db", "ci")?;
-    let +cm_mon = Queue.cron_matches("0 9 * * 1-5", 1735549200);
-    let +cm_sun = Queue.cron_matches("0 9 * * 1-5", 1735462800);
-    Result::Ok(jid > 0 && clm.contains("\trun\t{}") && rec == 1 && cm_mon && cm_sun == false)
-}
-fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } { provide { RealProcess } { provide { RealArchive } { provide { RealDbPool } { provide { RealQueue } {
-        let +sigv4 = Crypto.aws_sigv4_headers("PUT", "https://r2.example.com/bucket/key.tgz?part=1", "auto", "s3", "AKIA", "SECRET", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20261224T120000Z");
-        let +hk = Crypto.hmac_sha256_hex_key("4a656665", "what do ya want for nothing?");
-        let +ok_crypto = sigv4.contains("Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261224/auto/s3/aws4_request") && hk == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
-        let +ok_tar = match run_tar() { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +argv1 = Array::new().push("/bin/sh").push("-c").push("printf '%s|%s' \"$ONLY_ME\" \"$HOME\"");
-        let +env1 = Array::new().push("ONLY_ME=clean42");
-        let +rc1 = match Process.exec(argv1, env1, true, "/tmp", 5000, "/tmp/dt_ext_exec.out", "/tmp/dt_ext_exec.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
-        let +argv_tmo = Array::new().push("/bin/sleep").push("5");
-        let +rc_tmo = match Process.exec(argv_tmo, Array::new(), false, "/tmp", 80, "/tmp/dt_ext_tmo.out", "/tmp/dt_ext_tmo.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
-        let +pout = match Fs.read_file("/tmp/dt_ext_exec.out") { Result::Ok(s) => s, Result::Err(_e) => "" };
-        let +ok_proc = rc1 == 0 && pout == "clean42|" && rc_tmo == 124;
-        let +ok_db = match run_db() { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ok_q = match run_q() { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_ext_srv.bin", "", "");
-        let +r_http = retry_req(200, "http://127.0.0.1:18987/old");
-        let _sw = Tasks.chan_recv(ch);
-        let +ok_http = r_http.starts_with("200\n") && r_http.contains("X-Stream: sse") && r_http.contains("data: tok_abc|Hello\n\ndata: done\n\n");
-        f"crypto=${ok_crypto.to_str()}|tar=${ok_tar.to_str()}|proc=${ok_proc.to_str()}|db=${ok_db.to_str()}|q=${ok_q.to_str()}|http=${ok_http.to_str()}"
-    } } } } } } } } }
-}
-"#;
-        let +srv_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
-    let +sh = Http.listen(18987)?;
-    let +c1 = Http.accept(sh)?;
-    let _r1 = Http.respond_hdr(c1, 302, "Location: /stream\r\n", "")?;
-    let +c2 = Http.accept(sh)?;
-    let +auth = Http.req_header(c2, "authorization");
-    let +cust = Http.req_header(c2, "x-custom");
-    let _b = Http.respond_stream_begin(c2, 200, "Content-Type: text/event-stream\r\nX-Stream: sse\r\n")?;
-    let +tok = auth.replace("Bearer ", "");
-    let _k1 = Http.respond_stream_chunk(c2, f"data: ${tok}|${cust}\n\n")?;
-    let _k2 = Http.respond_stream_chunk(c2, "data: done\n\n")?;
-    let _e = Http.respond_stream_end(c2)?;
-    let _cl = Http.close(sh)?;
-    Result::Ok(0)
-}
-fn main() -> U64 {
-    match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
-}
-"#;
-        let +cp = Emit.Build.compile_dirt_source(prog);
-        let +cs = Emit.Build.compile_dirt_source(srv_src);
-        let +ok_b = cp.err == "" && cs.err == ""
-            && Emit.Build.compile_direct_bin(srv_src, "/tmp/dt_ext_srv.bin") == 0
-            && Emit.Build.compile_direct_bin(prog, "/tmp/dt_ext_cli.bin") == 0;
-        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_ext_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cp.err}|${cs.err}" };
-        assert_eq(cp.err, "", "ext basics prog compiles")
-            .wrap_add(assert_eq(cs.err, "", "ext basics srv compiles"))
-            .wrap_add(assert(out.contains("crypto=1|tar=1|proc=1|db=1|q=1|http=1"), f"ext basics output: ${out}"))
-    } }
-}
-
-host_test Test.SelfRuntime.selftest_nested_json_and_web_host() {
-    provide { RealFs } { provide { RealProcess } {
-        let +jsrc = r#"struct Inner { name: String, count: U64 }
-struct Outer {
-    id: U64,
-    score: F64,
-    note: Option<String>,
-    missing: Option<U64>,
-    tags: Array<String>,
-    nums: Array<U64>,
-    inner: Inner,
-}
-fn none_u64() -> Option<U64> { Option::None }
-fn main() -> String {
-    let +o = Outer {
-        id: 7,
-        score: 3.5,
-        note: Option::Some("ok"),
-        missing: none_u64(),
-        tags: Array::new().push("ci").push("demo"),
-        nums: Array::new().push(10).push(20),
-        inner: Inner { name: "repo", count: 42 },
-    };
-    let +j = o.to_json();
-    match Outer::from_json(j) {
-        Result::Ok(d) => {
-            let +n_ok = match d.note { Option::Some(s) => s == "ok", Option::None => false };
-            let +m_ok = match d.missing { Option::Some(_) => false, Option::None => true };
-            let +ok = d.id == 7 && n_ok && m_ok && d.tags.len() == 2 && d.tags.get_str(1) == "demo" && d.nums.len() == 2 && d.nums.get_u64(1) == 20 && d.inner.name == "repo" && d.inner.count == 42;
-            f"ok=${ok.to_str()}|json=${j}"
-        },
-        Result::Err(e) => f"FAIL:${e.field}:${e.reason}:${j}",
-    }
-}
-"#;
-        let +wsrc = r#"fn run_web() -> Bool needs { Web } {
-    let _f = Web.fetch_with("POST", "/api/mcp", "Authorization: Bearer x", "{}", "mcp:resp");
-    let _p = Web.post_message("https://trydemo.com", "demo.embed.ready");
-    let +t1 = Web.set_timeout(100, "tick");
-    let +t2 = Web.set_interval(1000, "poll");
-    let _c1 = Web.clear_timer(t1);
-    let _c2 = Web.clear_timer(t2);
-    let +qs = Web.current_search();
-    qs == ""
-}
-@export fn app_boot() -> Bool { provide { BrowserWeb } { run_web() } }
-fn main() -> U64 { if provide { MemWeb } { run_web() } { 0 } else { 1 } }
-"#;
-        let +cj = Emit.Build.compile_dirt_source(jsrc);
-        let +cw = Emit.Build.compile_dirt_source(wsrc);
-        let +html = Emit.Build.emit_web_html("Demo", "AA==");
-        let +ok_b = cj.err == "" && cw.err == ""
-            && Emit.Build.compile_direct_bin(jsrc, "/tmp/dt_demo_json.bin") == 0;
-        let +jout = if ok_b { Core.Proc.run_out("/tmp/dt_demo_json.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cj.err}" };
-        let +ok_web = cw.c_code.contains("(EffCall:Bool Web.fetch_with")
-            && cw.c_code.contains("(EffCall:Bool Web.post_message")
-            && cw.c_code.contains("(EffCall:U64 Web.set_timeout")
-            && html.contains("createElementNS")
-            && html.contains("window:message")
-            && html.contains("preventDefault");
-        assert_eq(cj.err, "", "nested json compiles")
-            .wrap_add(assert_eq(cw.err, "", "extended web compiles"))
-            .wrap_add(assert(jout.contains("ok=1|"), f"nested json output: ${jout}"))
-            .wrap_add(assert(ok_web, "web host html+wasm ok"))
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_json_codec.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_json_codec.bin", "", "", "", "", "") } else { cr.err };
+        let +ts_code = Emit.Core.emit_ts_source(src);
+        assert_eq(cr.err, "", "struct.to_json compiles")
+            .wrap_add(assert(out.contains("{\"name\":\"Ada\",\"age\":30,\"active\":true}"), f"to_json output: ${out}"))
+            .wrap_add(assert(ts_code.contains("export interface User"), "ts emits User interface"))
+            .wrap_add(assert(ts_code.contains("name: string;"), "ts emits string field"))
+            .wrap_add(assert(ts_code.contains("export type Adult = number;"), "ts emits refinement type"))
+            .wrap_add(assert(ts_code.contains("async create_user(u: User): Promise<({ ok: true; value: User } | { ok: false; error: BadUser })>"), "ts emits typed RPC client"))
     } }
 }
 
@@ -868,33 +275,355 @@ for (let i = 0; i < 10; i++) {
     } } }
 }
 
-host_test Test.SelfRuntime.selftest_parallel_ht_runner() {
+host_test Test.SelfRuntime.selftest_direct_elf_large_munmap() {
+    provide { RealFs, RealSqlite } { provide { RealProcess } { provide { RealIo } {
+        let +arr = for acc = Array::new(); i in 0..10000 { acc.push(i) };
+        let +exe = Db.Runner.self_exe_path();
+        let +r1 = Db.Build.build_direct_elf("fn main() -> U64 { 0 }\n", "/tmp/dt_direct_large_mmap.elf");
+        let +e1 = Core.Proc.run_out("/tmp/dt_direct_large_mmap.elf", "", "", "", "", "");
+        assert_eq(arr.len(), 10000, "large >=64KB array grows to 10000")
+            .wrap_add(assert_eq(arr.get_u64(9999), 9999, "large >=64KB array preserves last element"))
+            .wrap_add(assert(exe != "" && exe.contains("readlink") == false, f"self_exe_path resolves current binary, not readlink: ${exe}"))
+            .wrap_add(assert_eq(r1, 0, "direct elf builds with updated allocator"))
+            .wrap_add(assert_eq(e1.trim(), "0", "direct elf exits 0"))
+    } } }
+}
+
+host_test Test.SelfRuntime.selftest_ext_http_crypto_process_db_queue() {
+    provide { RealFs } { provide { RealProcess } {
+        let +prog = r#"fn retry_req(rem: U64, +url: String) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        match Http.request_ex("GET", url, "Authorization: Bearer tok_abc\nX-Custom: Hello", "", 5000, 3) {
+            Result::Ok(r) => r,
+            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_req(rem.sat_sub(1), url) },
+        }
+    }
+}
+fn run_tar() -> Result<Bool, ArchiveErr> needs { Fs, Archive } {
+    let _mk1 = match Fs.mkdir_all("/tmp/dt_ext_tar_src") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let _w1 = match Fs.write_file("/tmp/dt_ext_tar_src/a.txt", "ext-bundle") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +c = Archive.tar_create_gz("/tmp/dt_ext_tar_src", "/tmp/dt_ext_src.tgz")?;
+    let +x = Archive.tar_extract_gz("/tmp/dt_ext_src.tgz", "/tmp/dt_ext_tar_dst")?;
+    let +txt = match Fs.read_file("/tmp/dt_ext_tar_dst/a.txt") { Result::Ok(s) => s, Result::Err(_e) => "" };
+    Result::Ok(c && x && txt == "ext-bundle")
+}
+fn run_db() -> Result<Bool, DbErr> needs { Fs, DbPool } {
+    let _rm = match Fs.remove_file("/tmp/dt_ext_pool.db") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +pid = DbPool.open("sqlite:/tmp/dt_ext_pool.db", 4)?;
+    let _c = DbPool.query(pid, "CREATE TABLE items (id INTEGER, a TEXT, b TEXT, c TEXT, d TEXT, e TEXT)", "", "", "")?;
+    let _tb1 = DbPool.tx_begin(pid)?;
+    let +ps = Array::new().push("1").push("v1").push("v2").push("v3").push("v4");
+    let _i1 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps)?;
+    let _rb = DbPool.tx_rollback(pid)?;
+    let +j_after_rb = DbPool.query_params(pid, "SELECT id, a, e FROM items", Array::new())?;
+    let _tb2 = DbPool.tx_begin(pid)?;
+    let _i2 = DbPool.query_params(pid, "INSERT INTO items(id,a,b,c,d,e) VALUES (CAST(?1 AS INTEGER), ?2, ?3, ?4, ?5, NULL)", ps)?;
+    let _cm = DbPool.tx_commit(pid)?;
+    let +j_after_cm = DbPool.query_params(pid, "SELECT id, a, d, e FROM items WHERE id = CAST(?1 AS INTEGER)", Array::new().push("1"))?;
+    let _cl = DbPool.close(pid)?;
+    Result::Ok(j_after_rb == "[]" && j_after_cm == "[{\"id\":1,\"a\":\"v1\",\"d\":\"v4\",\"e\":null}]")
+}
+fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue, Clock } {
+    let _rmq = match Fs.remove_file("/tmp/dt_ext_q.db") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let _qi = Queue.init("/tmp/dt_ext_q.db")?;
+    let +jid = Queue.enqueue("/tmp/dt_ext_q.db", "ci", "run", "{}")?;
+    let +clm = Queue.claim_lease("/tmp/dt_ext_q.db", "ci", 1)?;
+    let _slp = Clock.sleep_ms(1100);
+    let +rec = Queue.reclaim_expired("/tmp/dt_ext_q.db", "ci")?;
+    let +cm_mon = Queue.cron_matches("0 9 * * 1-5", 1735549200);
+    let +cm_sun = Queue.cron_matches("0 9 * * 1-5", 1735462800);
+    Result::Ok(jid > 0 && clm.contains("\trun\t{}") && rec == 1 && cm_mon && cm_sun == false)
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } { provide { RealProcess } { provide { RealArchive } { provide { RealDbPool } { provide { RealQueue } {
+        let +sigv4 = Crypto.aws_sigv4_headers("PUT", "https://r2.example.com/bucket/key.tgz?part=1", "auto", "s3", "AKIA", "SECRET", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20261224T120000Z");
+        let +hk = Crypto.hmac_sha256_hex_key("4a656665", "what do ya want for nothing?");
+        let +ok_crypto = sigv4.contains("Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261224/auto/s3/aws4_request") && hk == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        let +ok_tar = match run_tar() { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +argv1 = Array::new().push("/bin/sh").push("-c").push("printf '%s|%s' \"$ONLY_ME\" \"$HOME\"");
+        let +env1 = Array::new().push("ONLY_ME=clean42");
+        let +rc1 = match Process.exec(argv1, env1, true, "/tmp", 5000, "/tmp/dt_ext_exec.out", "/tmp/dt_ext_exec.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
+        let +argv_tmo = Array::new().push("/bin/sleep").push("5");
+        let +rc_tmo = match Process.exec(argv_tmo, Array::new(), false, "/tmp", 80, "/tmp/dt_ext_tmo.out", "/tmp/dt_ext_tmo.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
+        let +pout = match Fs.read_file("/tmp/dt_ext_exec.out") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +ok_proc = rc1 == 0 && pout == "clean42|" && rc_tmo == 124;
+        let +ok_db = match run_db() { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ok_q = match run_q() { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_ext_srv.bin", "", "");
+        let +r_http = retry_req(200, "http://127.0.0.1:18987/old");
+        let _sw = Tasks.chan_recv(ch);
+        let +ok_http = r_http.starts_with("200\n") && r_http.contains("X-Stream: sse") && r_http.contains("data: tok_abc|Hello\n\ndata: done\n\n");
+        f"crypto=${ok_crypto.to_str()}|tar=${ok_tar.to_str()}|proc=${ok_proc.to_str()}|db=${ok_db.to_str()}|q=${ok_q.to_str()}|http=${ok_http.to_str()}"
+    } } } } } } } } }
+}
+"#;
+        let +srv_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
+    let +sh = Http.listen(18987)?;
+    let +c1 = Http.accept(sh)?;
+    let _r1 = Http.respond_hdr(c1, 302, "Location: /stream\r\n", "")?;
+    let +c2 = Http.accept(sh)?;
+    let +auth = Http.req_header(c2, "authorization");
+    let +cust = Http.req_header(c2, "x-custom");
+    let _b = Http.respond_stream_begin(c2, 200, "Content-Type: text/event-stream\r\nX-Stream: sse\r\n")?;
+    let +tok = auth.replace("Bearer ", "");
+    let _k1 = Http.respond_stream_chunk(c2, f"data: ${tok}|${cust}\n\n")?;
+    let _k2 = Http.respond_stream_chunk(c2, "data: done\n\n")?;
+    let _e = Http.respond_stream_end(c2)?;
+    let _cl = Http.close(sh)?;
+    Result::Ok(0)
+}
+fn main() -> U64 {
+    match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
+}
+"#;
+        let +cp = Emit.Build.compile_dirt_source(prog);
+        let +cs = Emit.Build.compile_dirt_source(srv_src);
+        let +ok_b = cp.err == "" && cs.err == ""
+            && Emit.Build.compile_direct_bin(srv_src, "/tmp/dt_ext_srv.bin") == 0
+            && Emit.Build.compile_direct_bin(prog, "/tmp/dt_ext_cli.bin") == 0;
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_ext_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cp.err}|${cs.err}" };
+        assert_eq(cp.err, "", "ext basics prog compiles")
+            .wrap_add(assert_eq(cs.err, "", "ext basics srv compiles"))
+            .wrap_add(assert(out.contains("crypto=1|tar=1|proc=1|db=1|q=1|http=1"), f"ext basics output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_first_class_runtime() {
+    let +bad_src = "fn main() -> U64 { __dirt_ld64(0, 0) }";
+    let (im_bad, _sb) = Emit.Build.lower_dirt_ir_with_syms(bad_src);
+    let _c1 = assert(im_bad.err.contains("ForbiddenIntrinsic"), "non-@runtime __dirt_ld64 rejected");
+    let +ok_src = "@runtime(core) fn Rt.Demo.probe(p: U64) -> U64 { __dirt_ld64(p, 0) }\nfn Ir.RtBundle.tier_src(tier: U64) -> String { if tier == 0 { \"\" } else { \"\" } }\nfn main() -> String { Ir.RtBundle.tier_src(1) }";
+    let (im_ok, syms_ok) = Emit.Build.lower_dirt_ir_with_syms(ok_src);
+    let _c2 = assert_eq(im_ok.err, "", "valid @runtime lowers cleanly");
+    let _c3 = assert(syms_ok.struct_fields.get_str("$rt_bundle:core").contains("Rt.Demo.probe"), "bundle collected");
+    let (hex, err) = Ir.Amd64Mod.compile(im_ok, syms_ok);
+    let _c4 = assert_eq(err, "", "bundled binary compiles");
+    let +outp = "/tmp/dirt_rt_bundle_test";
+    let _w = provide { RealFs } { provide { RealProcess } { Emit.Build.write_hex_bin(hex, outp, true) } };
+    let +run = provide { RealProcess } { Core.Proc.run_out(outp, "", "", "", "", "") };
+    let _c5 = assert(run.starts_with("0\n"), "bundled binary exits 0");
+    let _c6 = assert(run.contains("@runtime(core) fn Rt.Demo.probe"), "bundled binary returns embedded @runtime source");
+    let _c7 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.rt__str_len"), "rt__str_len", "rt_cname rt__");
+    let _c8 = assert_eq(Ir.RtBundle.rt_cname("Rt.Sys.ext__RealFs__read_file"), "ext__RealFs__read_file", "rt_cname ext__");
+    let _c9 = assert_eq(Ir.RtBundle.rt_cname("Rt.Wasm.dirt_wasm_alloc"), "dirt_wasm_alloc", "rt_cname dirt_wasm_");
+    let _c10 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.memcpy"), "fn_u__Rt__Core__memcpy", "rt_cname helper");
+    assert_eq(Ir.RtBundle.tier_src(99), "", "tier_src unknown returns empty")
+}
+
+host_test Test.SelfRuntime.selftest_from_json_yaml_and_arena() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct JobPayload { name: String, count: U64, delta: I64, active: Bool }
+fn main() -> String {
+    provide { RealArena } {
+        let +neg42 = 0.to_i64().wrap_sub(42.to_i64());
+        let +p = JobPayload { name: "demo-ci", count: 99, delta: neg42, active: true };
+        let +j = p.to_json();
+        let +ok_rt = match JobPayload::from_json(j) {
+            Result::Ok(v) => f"${v.name}|${v.count.to_str()}|${v.active.to_str()}|${(v.delta == neg42).to_str()}",
+            Result::Err(_) => "ERR_RT"
+        };
+        let +bad1 = match JobPayload::from_json("not json") {
+            Result::Ok(_) => "BAD1_SOME",
+            Result::Err(_) => "NONE1"
+        };
+        let +bad2 = match JobPayload::from_json("{\"name\":\"x\",\"count\":1}") {
+            Result::Ok(_) => "BAD2_SOME",
+            Result::Err(_) => "NONE2"
+        };
+        let +bad3 = match JobPayload::from_json("{\"name\":\"x\",\"count\":\"oops\",\"delta\":1,\"active\":true}") {
+            Result::Ok(_) => "BAD3_SOME",
+            Result::Err(_) => "NONE3"
+        };
+        let +c0 = MemStats::str_count();
+        let +ok_loops = for acc = 0; i in 0..5000 {
+            let +mk = Arena.mark();
+            let +scratch = f"req_${i.to_str()}_payload_data";
+            let +l = scratch.len();
+            let +res = Arena.reset(mk);
+            if res && l > 0 { acc.wrap_add(1) } else { acc }
+        };
+        let +c1 = MemStats::str_count();
+        f"${ok_rt}|${bad1}|${bad2}|${bad3}|${ok_loops.to_str()}|${(c1 == c0).to_str()}"
+    }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_codec_arena.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_codec_arena.bin", "", "", "", "", "") } else { cr.err };
+        let +wf = "# GitHub Actions CI\nname: CI\n\non:\n  push:\n    branches:\n      - main\n      - release\n\njobs:\n  build:\n    runs-on: ubuntu-latest # runner\n    env:\n      RUST_LOG: \"info\"\n      MODE: 'strict'\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n      - name: Build and test\n        run: cargo test --all\n";
+        assert_eq(cr.err, "", "from_json and arena program compiles")
+            .wrap_add(assert(out.contains("demo-ci|99|1|1|NONE1|NONE2|NONE3|5000|1"), f"from_json+arena output: ${out}"))
+            .wrap_add(assert_eq(Yaml.get(wf, "name"), "CI", "yaml top-level scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.0"), "main", "yaml list item 0"))
+            .wrap_add(assert_eq(Yaml.get(wf, "on.push.branches.1"), "release", "yaml list item 1"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.runs-on"), "ubuntu-latest", "yaml inline comment stripped"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.RUST_LOG"), "info", "yaml double-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.env.MODE"), "strict", "yaml single-quoted scalar"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.name"), "Checkout", "yaml step 0 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.0.uses"), "actions/checkout@v4", "yaml step 0 uses"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.name"), "Build and test", "yaml step 1 name"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
+            .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_guide_ci_topic() {
     provide { RealFs } {
         provide { RealProcess } {
             provide { RealSqlite } {
                 provide { RealIo } {
-                    let +src = "host_test ht_ok1() { 0 }\nhost_test ht_ok2() { 0 }\nhost_test ht_fail() { 1 }\nfn main() -> U64 { 0 }\n";
-                    let +bin = "/tmp/dt_par_ht_runner_bin";
-                    let +cov1 = "/tmp/dt_par_ht_cov1.txt";
-                    let +cov2 = "/tmp/dt_par_ht_cov2.txt";
-                    let _rm1 = Core.Fs.rm_quiet(cov1);
-                    let _rm2 = Core.Fs.rm_quiet(cov2);
-                    let +crc = Db.Build.compile_file(src, bin);
-                    if crc != 0 {
-                        1
-                    } else {
-                        let +r1 = Core.Proc.run_env(bin, "DIRT_HOST_TESTS", f"${cov1}|", "DIRT_TEST_JOBS", "4");
-                        let +c1 = Core.Fs.read_or(cov1, "");
-                        let +r2 = Core.Proc.run_env(bin, "DIRT_HOST_TESTS", f"${cov2}|ht_ok1,ht_ok2", "DIRT_TEST_JOBS", "4");
-                        let +c2 = Core.Fs.read_or(cov2, "");
-                        let +ok1 = r1.starts_with("1\n") && r1.contains("host_tests: 2/3 passed") && c1.contains("ht_ok1") && c1.contains("ht_ok2") && c1.contains("ht_fail") == false;
-                        let +ok2 = r2.starts_with("0\n") && r2.contains("host_tests: 2/2 passed") && c2.contains("ht_ok1") && c2.contains("ht_ok2");
-                        if ok1 && ok2 { 0 } else { 1 }
-                    }
+                    let +r1 = Cli.Tools.print_quickstart();
+                    let +r2 = Cli.Tools.print_guide_topic("ci");
+                    if r1 == 0 && r2 == 0 { 0 } else { 1 }
                 }
             }
         }
     }
+}
+
+host_test Test.SelfRuntime.selftest_http_client_and_rs256_hmac() {
+    provide { RealFs } { provide { RealProcess } {
+        let +srv_py = r#"import socket
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',18981));s.listen(16)
+for _ in range(3):
+ c,_=s.accept();d=b''
+ while b'\r\n\r\n' not in d: d+=c.recv(4096)
+ h,r=d.split(b'\r\n\r\n',1);hs=h.decode();m=hs.split()[0];cl=0
+ for l in hs.splitlines():
+  if l.lower().startswith('content-length:'): cl=int(l.split(':',1)[1])
+ while len(r)<cl: r+=c.recv(65536)
+ body=r[:cl]
+ if m=='POST':
+  a=int('Authorization: Bearer ghp_test123' in hs);v=int('X-GitHub-Api-Version: 2022-11-28' in hs)
+  rb=(body.decode()+'|auth=%d|ver=%d'%(a,v)).encode()
+  c.sendall(('HTTP/1.1 201 Created\r\nX-Echo-Method: POST\r\nX-Custom-Resp: demo-ok\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(rb)).encode()+rb)
+ elif m=='PATCH':
+  c.sendall(b'HTTP/1.1 200 OK\r\nX-Echo-Method: PATCH\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n'+b'%x\r\n'%len(body)+body+b'\r\n6\r\n|patch\r\n0\r\n\r\n')
+ else:
+  c.sendall(('HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(body)).encode()+body)
+ c.close()
+s.close()
+"#;
+        let +cli_src = r#"fn retry_post(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "ERROR:Timeout" } else {
+        match Http.request("POST", "http://127.0.0.1:18981/v1/issues", "Authorization: Bearer ghp_test123\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28", "{\"title\":\"demo\"}") {
+            Result::Ok(r) => r,
+            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_post(rem.sat_sub(1)) },
+        }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "python3", "/tmp/dt_hc_srv.py", "");
+        let +r1 = retry_post(200);
+        let +r2 = match Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed") { Result::Ok(v) => v, Result::Err(e) => e.msg };
+        let +st3 = match Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
+        let +ok_rerr = match Http.request("GET", "http://127.0.0.1:1/nope", "", "") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request") };
+        let +ok_serr = match Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat") { Result::Ok(_c) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request_stream") };
+        let _srv = Tasks.chan_recv(ch);
+        let +in_s = match Fs.read_file("/tmp/dt_hc_in.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +out_s = match Fs.read_file("/tmp/dt_hc_out.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +stream_eq = in_s == out_s && out_s.len() > 40000;
+        let +hm = Crypto.hmac_sha256_hex("Jefe", "what do ya want for nothing?");
+        let +hv1 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"sha256=${hm}");
+        let +hv2 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", hm);
+        let +hv3 = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", "sha256=0000000000000000000000000000000000000000000000000000000000000000");
+        let +priv = match Fs.read_file("/tmp/dt_rs256_priv.pem") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +pubk = match Fs.read_file("/tmp/dt_rs256_pub.pem") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +payload = "{\"iss\":\"12345\",\"iat\":1700000000}";
+        let +tok = Crypto.jwt_sign_rs256(priv, payload);
+        let +vok = Crypto.jwt_verify_rs256(pubk, tok);
+        let +vbad_sig = Crypto.jwt_verify_rs256(pubk, f"${tok}X");
+        let +vbad_pay = Crypto.jwt_verify_rs256(pubk, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5OTk5OSJ9.AAAA");
+        let +ok_r1 = r1.starts_with("201\n") && r1.contains("X-Echo-Method: POST") && r1.contains("X-Custom-Resp: demo-ok") && r1.contains("\n\n{\"title\":\"demo\"}|auth=1|ver=1");
+        let +ok_r2 = r2.starts_with("200\n") && r2.contains("X-Echo-Method: PATCH") && r2.contains("\n\nstate=closed|patch");
+        let +ok_hm = hm == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" && hv1 && hv2 && hv3 == false;
+        let +ok_jwt = tok.starts_with("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") && vok == payload && vbad_sig == "" && vbad_pay == "";
+        let +ok_err = ok_rerr && ok_serr;
+        f"r1=${ok_r1.to_str()}|r2=${ok_r2.to_str()}|st3=${st3.to_str()}|seq=${stream_eq.to_str()}|err=${ok_err.to_str()}|hm=${ok_hm.to_str()}|jwt=${ok_jwt.to_str()}"
+    } } } } }
+}
+"#;
+        let +mem_src = r#"fn main() -> String {
+    provide { MemTestCtl } { provide { MemHttp } { provide { RealFs } {
+        let _s = TestCtl.stub_http("http://mock/demo", "hello-mem");
+        let +r = match HttpClient.request("GET", "http://mock/demo", "", "") { Result::Ok(v) => v, Result::Err(e) => e.msg };
+        let +st = match HttpClient.request_stream("GET", "http://mock/demo", "", "", "/tmp/dt_hc_mem.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
+        let +rd = match Fs.read_file("/tmp/dt_hc_mem.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        f"${r}|${st.to_str()}|${rd}"
+    } } }
+}
+"#;
+        let +cc = Emit.Build.compile_dirt_source(cli_src);
+        let +cm = Emit.Build.compile_dirt_source(mem_src);
+        let +prep = Core.Proc.run_out("sh", "-c", "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/dt_rs256_priv.pem 2>/dev/null && openssl pkey -in /tmp/dt_rs256_priv.pem -pubout -out /tmp/dt_rs256_pub.pem 2>/dev/null && head -c 49152 /dev/zero | tr '\\0' 'Z' > /tmp/dt_hc_in.dat", "", "", "");
+        let +ok_b = cc.err == "" && cm.err == "" && prep.starts_with("0\n") && Core.Fs.write_ok("/tmp/dt_hc_srv.py", srv_py) && Emit.Build.compile_direct_bin(cli_src, "/tmp/dt_hc_cli.bin") == 0 && Emit.Build.compile_direct_bin(mem_src, "/tmp/dt_hc_mem.bin") == 0;
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_hc_cli.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cc.err}|${cm.err}|${prep}" };
+        let +mout = if ok_b { Core.Proc.run_out("/tmp/dt_hc_mem.bin", "", "", "", "", "") } else { "MEM_FAIL" };
+        assert_eq(cc.err, "", "http client + rs256 compiles")
+            .wrap_add(assert_eq(cm.err, "", "memhttp request compiles"))
+            .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
+            .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_memory_leak_and_rss_ratchet() {
+    provide { RealFs } { provide { RealArena } {
+        let +pad = for sb = StrBuf::new(); i in 0..256 { sb.push("0123456789abcdef") };
+        let +chunk4k = pad.finish();
+        let +rss_warm = for acc = 0; i in 0..2000 {
+            let +mk = Arena.mark();
+            let +s = f"req_${i.to_str()}_${chunk4k}";
+            let +n = s.len();
+            let _r = Arena.reset(mk);
+            acc.wrap_add(n)
+        };
+        let +rss_a0 = Test.SelfRuntime.read_vm_rss_kb();
+        let +rss_work = for acc = 0; i in 0..8000 {
+            let +mk = Arena.mark();
+            let +s = f"req_${i.to_str()}_${chunk4k}";
+            let +n = s.len();
+            let _r = Arena.reset(mk);
+            acc.wrap_add(n)
+        };
+        let +rss_a1 = Test.SelfRuntime.read_vm_rss_kb();
+        let +arena_growth_kb = rss_a1.sat_sub(rss_a0);
+
+        let +f0 = MemStats::free_count();
+        let +big_arr = for a = Array::new(); i in 0..20000 { a.push(i) };
+        let +big_sb = for sb = StrBuf::new(); i in 0..80 { sb.push(chunk4k) };
+        let +f1 = MemStats::free_count();
+        let +frees = f1.sat_sub(f0);
+
+        let +hay = big_sb.finish();
+        let +s0 = MemStats::str_count();
+        let +hit = Core.Str.find_sub_loop(hay.len().wrap_add(1), hay, "@coro", 0);
+        let +s1 = MemStats::str_count();
+        let +find_strs = s1.sat_sub(s0);
+
+        let +syn = for sb = StrBuf::new(); i in 0..40 {
+            let +is = i.to_str();
+            sb.push(f"fn f_${is}(x: U64) -> U64 { let +m = Map::new().insert(\"k\", x); let +s = f\"v=${is}\"; if m.contains(\"k\") && s.len() > 0 { x.wrap_add(1) } else { 0 } }\n")
+        };
+        let +syn_src = syn.finish();
+        let +a0 = MemStats::alloc_count();
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(syn_src, true, false);
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        let +a1 = MemStats::alloc_count();
+        let +comp_allocs = a1.sat_sub(a0);
+
+        assert(rss_warm > 0 && rss_work > 0, "arena steady-state loop executed")
+            .wrap_add(assert(arena_growth_kb <= 4096, f"Arena steady-state RSS growth <= 4MB (got ${arena_growth_kb.to_str()} kB)"))
+            .wrap_add(assert_eq(big_arr.len(), 20000, "large >=64KB array built"))
+            .wrap_add(assert(frees >= 10, f"large Array/StrBuf resizes trigger rc_release frees (got ${frees.to_str()})"))
+            .wrap_add(assert(hit > hay.len(), "find_sub_loop miss returns > len"))
+            .wrap_add(assert(find_strs <= 64, f"find_sub_loop 320KB miss allocates <=64 strings (got ${find_strs.to_str()})"))
+            .wrap_add(assert_eq(im.err, "", "synthetic program lowers cleanly"))
+            .wrap_add(assert_eq(sr.err, "", "synthetic program emits SMT cleanly"))
+            .wrap_add(assert(comp_allocs <= 250000, f"40-fn compile alloc ratchet <=250k (got ${comp_allocs.to_str()})"))
+    } }
 }
 
 host_test Test.SelfRuntime.selftest_native_test_cov_cache() {
@@ -931,123 +660,242 @@ host_test Test.SelfRuntime.selftest_native_test_cov_cache() {
     }
 }
 
-host_test Test.SelfRuntime.selftest_wasm_coro_direct_cf_worker() {
-    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
-        let +src = r#"@coro
-fn echo_flow(+input: String) -> String needs { Coro } {
-    let +v1 = Coro.yield_op("kv.get", input);
-    let +tag = if v1 == "ok" { "PASS" } else { "OTHER" };
-    f"wasm|${tag}|${v1}|${input}"
+host_test Test.SelfRuntime.selftest_nested_json_and_web_host() {
+    provide { RealFs } { provide { RealProcess } {
+        let +jsrc = r#"struct Inner { name: String, count: U64 }
+struct Outer {
+    id: U64,
+    score: F64,
+    note: Option<String>,
+    missing: Option<U64>,
+    tags: Array<String>,
+    nums: Array<U64>,
+    inner: Inner,
 }
-fn main() -> String { provide { MemCoro } { echo_flow("k1") } }
+fn none_u64() -> Option<U64> { Option::None }
+fn main() -> String {
+    let +o = Outer {
+        id: 7,
+        score: 3.5,
+        note: Option::Some("ok"),
+        missing: none_u64(),
+        tags: Array::new().push("ci").push("demo"),
+        nums: Array::new().push(10).push(20),
+        inner: Inner { name: "repo", count: 42 },
+    };
+    let +j = o.to_json();
+    match Outer::from_json(j) {
+        Result::Ok(d) => {
+            let +n_ok = match d.note { Option::Some(s) => s == "ok", Option::None => false };
+            let +m_ok = match d.missing { Option::Some(_) => false, Option::None => true };
+            let +ok = d.id == 7 && n_ok && m_ok && d.tags.len() == 2 && d.tags.get_str(1) == "demo" && d.nums.len() == 2 && d.nums.get_u64(1) == 20 && d.inner.name == "repo" && d.inner.count == 42;
+            f"ok=${ok.to_str()}|json=${j}"
+        },
+        Result::Err(e) => f"FAIL:${e.field}:${e.reason}:${j}",
+    }
+}
 "#;
-        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
-        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_coro_wasm_gen.wasm", false);
-        let +node_js = r#"
-import fs from 'node:fs';
-const { instance } = await WebAssembly.instantiate(fs.readFileSync('/tmp/dt_coro_wasm_gen.wasm'), { env: {} });
-const ex = instance.exports;
-const enc = new TextEncoder(), dec = new TextDecoder();
-const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
-const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
-for (let i = 0; i < 60; i++) { const p = ex.dirt_wasm_alloc(128n); ex.dirt_wasm_free_ptr(p); }
-const reused = Number(ex.dirt_wasm_reuse_count());
-const f0 = rs(ex.coro_start__echo_flow(ws('hello')));
-const s0 = JSON.parse(rs(ex.coro_step__echo_flow(ws(f0), ws(''))));
-const s1 = JSON.parse(rs(ex.coro_step__echo_flow(ws(s0.frame), ws('ok'))));
-console.log(`REUSED=${reused}|OP=${s0.op}:${s0.payload}|RES=${s1.result}`);
+        let +wsrc = r#"fn run_web() -> Bool needs { Web } {
+    let _f = Web.fetch_with("POST", "/api/mcp", "Authorization: Bearer x", "{}", "mcp:resp");
+    let _p = Web.post_message("https://trydemo.com", "demo.embed.ready");
+    let +t1 = Web.set_timeout(100, "tick");
+    let +t2 = Web.set_interval(1000, "poll");
+    let _c1 = Web.clear_timer(t1);
+    let _c2 = Web.clear_timer(t2);
+    let +qs = Web.current_search();
+    qs == ""
+}
+@export fn app_boot() -> Bool { provide { BrowserWeb } { run_web() } }
+fn main() -> U64 { if provide { MemWeb } { run_web() } { 0 } else { 1 } }
 "#;
-        let _wn = Core.Fs.write_ok("/tmp/dt_coro_wasm_gen.mjs", node_js);
-        let +out = if ok_w { Core.Proc.run_out("node", "/tmp/dt_coro_wasm_gen.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
-        assert_eq(werr, "", "compile_coro_wasm succeeds with zero clang")
-            .wrap_add(assert(out.contains("REUSED=59|OP=kv.get:hello|RES=wasm|PASS|ok|hello"), f"generic coro wasm output: ${out}"))
-    } } }
+        let +cj = Emit.Build.compile_dirt_source(jsrc);
+        let +cw = Emit.Build.compile_dirt_source(wsrc);
+        let +html = Emit.Build.emit_web_html("Demo", "AA==");
+        let +ok_b = cj.err == "" && cw.err == ""
+            && Emit.Build.compile_direct_bin(jsrc, "/tmp/dt_demo_json.bin") == 0;
+        let +jout = if ok_b { Core.Proc.run_out("/tmp/dt_demo_json.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cj.err}" };
+        let +ok_web = cw.c_code.contains("(EffCall:Bool Web.fetch_with")
+            && cw.c_code.contains("(EffCall:Bool Web.post_message")
+            && cw.c_code.contains("(EffCall:U64 Web.set_timeout")
+            && html.contains("createElementNS")
+            && html.contains("window:message")
+            && html.contains("preventDefault");
+        assert_eq(cj.err, "", "nested json compiles")
+            .wrap_add(assert_eq(cw.err, "", "extended web compiles"))
+            .wrap_add(assert(jout.contains("ok=1|"), f"nested json output: ${jout}"))
+            .wrap_add(assert(ok_web, "web host html+wasm ok"))
+    } }
 }
 
-host_test Test.SelfRuntime.selftest_guide_ci_topic() {
+host_test Test.SelfRuntime.selftest_net_https_ws_router() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
+    if method == "GET" && path == "/health" { "ok:https" } else { "not_found" }
+}
+fn serve_https() -> Result<String, HttpErr> needs { Http } {
+    let +sh = Http.listen_tls(18977, "/tmp/dt_tls.crt", "/tmp/dt_tls.key")?;
+    let +ch = Http.accept_tls(sh)?;
+    let +m = Http.req_method(ch);
+    let +p = Http.req_path(ch);
+    let +body = route_req(m, p);
+    let _r = Http.respond_hdr(ch, 200, "Content-Type: text/plain\r\n", body)?;
+    let _cl = Http.close(sh)?;
+    Result::Ok(body)
+}
+fn main() -> String {
+    match provide { RealHttp } { serve_https() } {
+        Result::Ok(b) => b,
+        Result::Err(_e) => "NO_TLS",
+    }
+}
+"#;
+        let +cli = r#"fn retry_https(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "FAIL" } else {
+        match Http.get_tls_insecure("https://127.0.0.1:18977/health") {
+            Result::Ok(r) => r,
+            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_https(rem.sat_sub(1)) },
+        }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_https_srv.bin", "", "");
+        let +resp = retry_https(300);
+        let +srv = Tasks.chan_recv(ch);
+        f"${resp}|${srv.trim()}"
+    } } }
+}
+"#;
+        let +cs = Emit.Build.compile_dirt_source(src);
+        let +cc = Emit.Build.compile_dirt_source(cli);
+        let +ok_build = cs.err == "" && cc.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_https_srv.bin") == 0 && Emit.Build.compile_direct_bin(cli, "/tmp/dt_https_cli.bin") == 0;
+        let +genc = Core.Proc.run_out("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/dt_tls.key -out /tmp/dt_tls.crt -days 1 -subj /CN=localhost 2>/dev/null", "", "", "");
+        let +out = if ok_build && genc.starts_with("0\n") { Core.Proc.run_out("/tmp/dt_https_cli.bin", "", "", "", "", "") } else { "SKIP_OPENSSL" };
+        assert_eq(cs.err, "", "https server compiles")
+            .wrap_add(assert_eq(cc.err, "", "https client compiles"))
+            .wrap_add(assert(out.contains("ok:https|0\nok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_ops_logging_otel_shutdown() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn handle_req() -> String needs { Ops } {
+    let _sh = Ops.install_shutdown();
+    let +before = Ops.is_shutting_down();
+    let +tp = Ops.span_start("http.request", "");
+    let _lg = Ops.log_json("info", "request_served", "{\"status\":200}");
+    let +m1 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let +m2 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let _se = Ops.span_end(tp, "ok");
+    let _tr = Ops.trigger_shutdown();
+    let +after = Ops.is_shutting_down();
+    f"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}"
+}
+fn main() -> String {
+    provide { RealOps } { handle_req() }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_ops_test.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_ops_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "ops compiles")
+            .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
+            .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
+            .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_parallel_ht_runner() {
     provide { RealFs } {
         provide { RealProcess } {
             provide { RealSqlite } {
                 provide { RealIo } {
-                    let +r1 = Cli.Tools.print_quickstart();
-                    let +r2 = Cli.Tools.print_guide_topic("ci");
-                    if r1 == 0 && r2 == 0 { 0 } else { 1 }
+                    let +src = "host_test ht_ok1() { 0 }\nhost_test ht_ok2() { 0 }\nhost_test ht_fail() { 1 }\nfn main() -> U64 { 0 }\n";
+                    let +bin = "/tmp/dt_par_ht_runner_bin";
+                    let +cov1 = "/tmp/dt_par_ht_cov1.txt";
+                    let +cov2 = "/tmp/dt_par_ht_cov2.txt";
+                    let _rm1 = Core.Fs.rm_quiet(cov1);
+                    let _rm2 = Core.Fs.rm_quiet(cov2);
+                    let +crc = Db.Build.compile_file(src, bin);
+                    if crc != 0 {
+                        1
+                    } else {
+                        let +r1 = Core.Proc.run_env(bin, "DIRT_HOST_TESTS", f"${cov1}|", "DIRT_TEST_JOBS", "4");
+                        let +c1 = Core.Fs.read_or(cov1, "");
+                        let +r2 = Core.Proc.run_env(bin, "DIRT_HOST_TESTS", f"${cov2}|ht_ok1,ht_ok2", "DIRT_TEST_JOBS", "4");
+                        let +c2 = Core.Fs.read_or(cov2, "");
+                        let +ok1 = r1.starts_with("1\n") && r1.contains("host_tests: 2/3 passed") && c1.contains("ht_ok1") && c1.contains("ht_ok2") && c1.contains("ht_fail") == false;
+                        let +ok2 = r2.starts_with("0\n") && r2.contains("host_tests: 2/2 passed") && c2.contains("ht_ok1") && c2.contains("ht_ok2");
+                        if ok1 && ok2 { 0 } else { 1 }
+                    }
                 }
             }
         }
     }
 }
 
-host_test Test.SelfRuntime.selftest_first_class_runtime() {
-    let +bad_src = "fn main() -> U64 { __dirt_ld64(0, 0) }";
-    let (im_bad, _sb) = Emit.Build.lower_dirt_ir_with_syms(bad_src);
-    let _c1 = assert(im_bad.err.contains("ForbiddenIntrinsic"), "non-@runtime __dirt_ld64 rejected");
-    let +ok_src = "@runtime(core) fn Rt.Demo.probe(p: U64) -> U64 { __dirt_ld64(p, 0) }\nfn Ir.RtBundle.tier_src(tier: U64) -> String { if tier == 0 { \"\" } else { \"\" } }\nfn main() -> String { Ir.RtBundle.tier_src(1) }";
-    let (im_ok, syms_ok) = Emit.Build.lower_dirt_ir_with_syms(ok_src);
-    let _c2 = assert_eq(im_ok.err, "", "valid @runtime lowers cleanly");
-    let _c3 = assert(syms_ok.struct_fields.get_str("$rt_bundle:core").contains("Rt.Demo.probe"), "bundle collected");
-    let (hex, err) = Ir.Amd64Mod.compile(im_ok, syms_ok);
-    let _c4 = assert_eq(err, "", "bundled binary compiles");
-    let +outp = "/tmp/dirt_rt_bundle_test";
-    let _w = provide { RealFs } { provide { RealProcess } { Emit.Build.write_hex_bin(hex, outp, true) } };
-    let +run = provide { RealProcess } { Core.Proc.run_out(outp, "", "", "", "", "") };
-    let _c5 = assert(run.starts_with("0\n"), "bundled binary exits 0");
-    let _c6 = assert(run.contains("@runtime(core) fn Rt.Demo.probe"), "bundled binary returns embedded @runtime source");
-    let _c7 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.rt__str_len"), "rt__str_len", "rt_cname rt__");
-    let _c8 = assert_eq(Ir.RtBundle.rt_cname("Rt.Sys.ext__RealFs__read_file"), "ext__RealFs__read_file", "rt_cname ext__");
-    let _c9 = assert_eq(Ir.RtBundle.rt_cname("Rt.Wasm.dirt_wasm_alloc"), "dirt_wasm_alloc", "rt_cname dirt_wasm_");
-    let _c10 = assert_eq(Ir.RtBundle.rt_cname("Rt.Core.memcpy"), "fn_u__Rt__Core__memcpy", "rt_cname helper");
-    assert_eq(Ir.RtBundle.tier_src(99), "", "tier_src unknown returns empty")
+host_test Test.SelfRuntime.selftest_prover_exhaustiveness_and_collections() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_enum_fn = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> U64 { match c { Color::Red => 1 } }\nfn main() -> U64 { f(Color::Red) }\n");
+        let +bad_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +ok_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
+        let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
+        let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
+        let +arr_ok = arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 && Smt.fast_prove_smt(arr_law_cr.law_smts.get_str(0));
+        let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
+        let +arr_bad_ce = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
+            Smt.Eval.find_counterexample(arr_bad_cr.law_smts.get_str(0))
+        } else {
+            "ERR:".concat(arr_bad_cr.err)
+        };
+        let +bad_hof_cb = Emit.Build.compile_dirt_source("fn not_bool(x: U64) -> U64 { x }\nfn main() -> U64 { let +a = Array::new().push(1); a.filter(not_bool).len() }\n");
+        let +hof_src = "fn dbl(x: U64) -> U64 { x.wrap_mul(2) }\nfn gt4(x: U64) -> Bool { x > 4 }\nfn sum_u(acc: U64, x: U64) -> U64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> Bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Array::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Array::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_str()}|${joined}\"\n}\n";
+        let +hof_cr = Emit.Build.compile_dirt_source(hof_src);
+        let +hof_built = hof_cr.err == "" && Emit.Build.compile_direct_bin(hof_src, "/tmp/dt_hof_test.bin") == 0;
+        let +hof_out = if hof_built { Core.Proc.run_out("/tmp/dt_hof_test.bin", "", "", "", "", "") } else { hof_cr.err };
+        let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin", "", "");
+        assert(bad_enum_fn.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in fn rejected")
+            .wrap_add(assert(bad_enum_law.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in law rejected"))
+            .wrap_add(assert(ok_enum_law.err == "", "exhaustive enum match in law accepted"))
+            .wrap_add(assert(bad_gen_ref.err.contains("TypeMismatch"), "id<Port>(0) rejected with TypeMismatch"))
+            .wrap_add(assert(ok_gen_ref.err == "", "id<Port>(valid_port) accepted"))
+            .wrap_add(assert(arr_ok, "native prover proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
+            .wrap_add(assert(arr_bad_ce.starts_with("sat"), f"native evaluator falsifies false array length law: ${arr_bad_ce}"))
+            .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
+            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
+    } } } }
 }
 
-host_test Test.SelfRuntime.selftest_sqlite_conn_cache_and_persist_wal() {
-    provide { RealFs } { provide { RealSqlite } {
-        let +db = "/tmp/dt_sq_cache_test.db";
-        let _rm0 = Core.Fs.rm_quiet(db);
-        let +j = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
-        let +syn = Core.Sql.exec(db, "PRAGMA synchronous", "", "", "");
-        let +c1 = Core.Sql.exec(db, "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('v1')", "", "", "");
-        let +ro_v = Core.Sql.exec(db, "RO:SELECT x FROM t", "", "", "");
-        let +ro_err = Core.Sql.exec(db, "RO:INSERT INTO t VALUES ('bad')", "", "", "");
-        let +cl = Core.Sql.exec("", "__CLOSE_ALL__", "", "", "");
-        let +wal_kept = Fs.exists(f"${db}-wal");
-        let +shm_kept = Fs.exists(f"${db}-shm");
-        let +v_again = Core.Sql.exec(db, "SELECT x FROM t", "", "", "");
-        let _rm1 = Core.Fs.rm_quiet(db);
-        let +wal_gone = Fs.exists(f"${db}-wal") == false;
-        let +shm_gone = Fs.exists(f"${db}-shm") == false;
-        let +c2 = Core.Sql.exec(db, "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('v2')", "", "", "");
-        let +v_new = Core.Sql.exec(db, "SELECT x FROM t", "", "", "");
-        let _cl2 = Core.Sql.exec("", "__CLOSE_ALL__", "", "", "");
-        let _rm2 = Core.Fs.rm_quiet(db);
-        assert_eq(j, "wal", "wal mode")
-            .wrap_add(assert_eq(syn, "1", "synchronous normal"))
-            .wrap_add(assert_eq(c1, "", "create and insert v1"))
-            .wrap_add(assert_eq(ro_v, "v1", "ro query reads v1"))
-            .wrap_add(assert_eq(ro_err, "ERROR", "ro write rejected"))
-            .wrap_add(assert_eq(cl, "OK", "close all ok"))
-            .wrap_add(assert(wal_kept, "wal persisted across close"))
-            .wrap_add(assert(shm_kept, "shm persisted across close"))
-            .wrap_add(assert_eq(v_again, "v1", "reopen reads v1"))
-            .wrap_add(assert(wal_gone, "remove_file cleans wal"))
-            .wrap_add(assert(shm_gone, "remove_file cleans shm"))
-            .wrap_add(assert_eq(c2, "", "recreate db after remove"))
-            .wrap_add(assert_eq(v_new, "v2", "fresh db reads v2"))
+host_test Test.SelfRuntime.selftest_queue_and_cron() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Core.Proc.run_out("rm", "-f", "/tmp/dt_jobs_test.db", "", "", "");
+        let +src = r#"fn run_jobs(+db: String) -> Result<String, QueueErr> needs { Queue } {
+    let _in = Queue.init(db)?;
+    let +j1 = Queue.enqueue(db, "mail", "send_welcome", "{\"user\":1}")?;
+    let +p1 = Queue.pending_count(db, "mail");
+    let +cl = Queue.claim(db, "mail")?;
+    let _fl = Queue.fail(db, j1, "temp_err")?;
+    let +p2 = Queue.pending_count(db, "mail");
+    let +cl2 = Queue.claim(db, "mail")?;
+    let _ak = Queue.ack(db, j1)?;
+    let +p3 = Queue.pending_count(db, "mail");
+    let +cr = Queue.cron_register(db, "nightly_cleanup", "0 2 * * *", "cleanup_old")?;
+    Result::Ok(f"${p1.to_str()}|${p2.to_str()}|${p3.to_str()}|${cr.to_str()}|${cl2}")
+}
+fn main() -> String {
+    let +real_o = match provide { RealQueue } { run_jobs("/tmp/dt_jobs_test.db") } { Result::Ok(s) => s, Result::Err(e) => e.msg };
+    let +mem_o = match provide { MemQueue } { run_jobs("mem") } { Result::Ok(s) => s, Result::Err(e) => e.msg };
+    f"${real_o}##${mem_o}"
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_jobs_test.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_jobs_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "queue+cron compiles")
+            .wrap_add(assert(out.contains("1|1|0|1|1\tsend_welcome\t{\"user\":1}##1|1|0|1|1\tsend_welcome\t{\"user\":1}"), f"queue+cron output: ${out}"))
     } }
-}
-
-host_test Test.SelfRuntime.selftest_direct_elf_large_munmap() {
-    provide { RealFs, RealSqlite } { provide { RealProcess } { provide { RealIo } {
-        let +arr = for acc = Array::new(); i in 0..10000 { acc.push(i) };
-        let +exe = Db.Runner.self_exe_path();
-        let +r1 = Db.Build.build_direct_elf("fn main() -> U64 { 0 }\n", "/tmp/dt_direct_large_mmap.elf");
-        let +e1 = Core.Proc.run_out("/tmp/dt_direct_large_mmap.elf", "", "", "", "", "");
-        assert_eq(arr.len(), 10000, "large >=64KB array grows to 10000")
-            .wrap_add(assert_eq(arr.get_u64(9999), 9999, "large >=64KB array preserves last element"))
-            .wrap_add(assert(exe != "" && exe.contains("readlink") == false, f"self_exe_path resolves current binary, not readlink: ${exe}"))
-            .wrap_add(assert_eq(r1, 0, "direct elf builds with updated allocator"))
-            .wrap_add(assert_eq(e1.trim(), "0", "direct elf exits 0"))
-    } } }
 }
 
 host_test Test.SelfRuntime.selftest_runtime_hardening() {
@@ -1143,60 +991,212 @@ fn main() -> String {
     } }
 }
 
-host_test Test.SelfRuntime.selftest_memory_leak_and_rss_ratchet() {
-    provide { RealFs } { provide { RealArena } {
-        let +pad = for sb = StrBuf::new(); i in 0..256 { sb.push("0123456789abcdef") };
-        let +chunk4k = pad.finish();
-        let +rss_warm = for acc = 0; i in 0..2000 {
-            let +mk = Arena.mark();
-            let +s = f"req_${i.to_str()}_${chunk4k}";
-            let +n = s.len();
-            let _r = Arena.reset(mk);
-            acc.wrap_add(n)
-        };
-        let +rss_a0 = Test.SelfRuntime.read_vm_rss_kb();
-        let +rss_work = for acc = 0; i in 0..8000 {
-            let +mk = Arena.mark();
-            let +s = f"req_${i.to_str()}_${chunk4k}";
-            let +n = s.len();
-            let _r = Arena.reset(mk);
-            acc.wrap_add(n)
-        };
-        let +rss_a1 = Test.SelfRuntime.read_vm_rss_kb();
-        let +arena_growth_kb = rss_a1.sat_sub(rss_a0);
+host_test Test.SelfRuntime.selftest_rust_fs_str_num() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealFs } {
+        let +root = "/tmp/dt_rust_fs_test_dir";
+        let +nested = Path.join(root, "sub/deep");
+        let +mk = match Fs.mkdir_all(nested) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +fa = Path.join(nested, "b.txt");
+        let +fb = Path.join(nested, "a.txt");
+        let +fc = Path.join(nested, "c.txt");
+        let +w1 = match Fs.write_file(fa, "hello") { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +w2 = match Fs.write_file(fb, "world!") { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ex1 = Fs.exists(fa);
+        let +sz = match Fs.file_size(fb) { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let +ent = match Fs.read_dir(nested) { Result::Ok(a) => a, Result::Err(_e) => Array::new() };
+        let +d0 = if ent.len() == 2 { f"${ent.get_str(0)},${ent.get_str(1)}" } else { "BAD_DIR" };
+        let +rn = match Fs.rename(fa, fc) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ex_old = Fs.exists(fa);
+        let +ex_new = Fs.exists(fc);
+        let +rm1 = match Fs.remove_file(fc) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +rm2 = match Fs.remove_file(fb) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ex_after = Fs.exists(fc);
 
-        let +f0 = MemStats::free_count();
-        let +big_arr = for a = Array::new(); i in 0..20000 { a.push(i) };
-        let +big_sb = for sb = StrBuf::new(); i in 0..80 { sb.push(chunk4k) };
-        let +f1 = MemStats::free_count();
-        let +frees = f1.sat_sub(f0);
+        let +pj = Path.join("/a/b", "c.txt");
+        let +pd = Path.dirname("/a/b/c.txt");
+        let +pb = Path.basename("/a/b/c.txt");
 
-        let +hay = big_sb.finish();
-        let +s0 = MemStats::str_count();
-        let +hit = Core.Str.find_sub_loop(hay.len().wrap_add(1), hay, "@coro", 0);
-        let +s1 = MemStats::str_count();
-        let +find_strs = s1.sat_sub(s0);
+        let +neg_s = (-42).to_str();
+        let +neg1_s = (-1).to_str();
+        let +pi_ok = match "-123".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +pi_bad = match "abc".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +pf_ok = match "-3.5".parse_f64() { Option::Some(v) => v.abs().to_str(), Option::None => "NONE" };
+        let +pf_bad = match "nope".parse_f64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
+        let +fabs = (-3.5).abs().to_str();
+        let +ffloor = (3.7).floor().to_str();
+        let +fceil = (3.2).ceil().to_str();
+        let +fsqrt = (9.0).sqrt().to_str();
 
-        let +syn = for sb = StrBuf::new(); i in 0..40 {
-            let +is = i.to_str();
-            sb.push(f"fn f_${is}(x: U64) -> U64 { let +m = Map::new().insert(\"k\", x); let +s = f\"v=${is}\"; if m.contains(\"k\") && s.len() > 0 { x.wrap_add(1) } else { 0 } }\n")
-        };
-        let +syn_src = syn.finish();
-        let +a0 = MemStats::alloc_count();
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(syn_src, true, false);
-        let +sr = Ir.EmitSmt.mod(im, syms);
-        let +a1 = MemStats::alloc_count();
-        let +comp_allocs = a1.sat_sub(a0);
+        let +ls = "one\ntwo\r\nthree\n".lines();
+        let +ls_s = if ls.len() == 3 { f"${ls.get_str(0)}/${ls.get_str(1)}/${ls.get_str(2)}" } else { "BAD_LINES" };
+        let +so_ok = match "k=v=2".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
+        let +so_bad = match "noval".split_once("=") { Option::Some(p) => f"${p.0}:${p.1}", Option::None => "NONE" };
+        let +sp = "prefix_hi".strip_prefix("prefix_");
+        let +ss = "file.dirt".strip_suffix(".dirt");
+        let +cafe = "café";
+        let +clen = cafe.chars_len().to_str();
+        let +blen = cafe.len().to_str();
+        let +hx = 255.to_hex();
 
-        assert(rss_warm > 0 && rss_work > 0, "arena steady-state loop executed")
-            .wrap_add(assert(arena_growth_kb <= 4096, f"Arena steady-state RSS growth <= 4MB (got ${arena_growth_kb.to_str()} kB)"))
-            .wrap_add(assert_eq(big_arr.len(), 20000, "large >=64KB array built"))
-            .wrap_add(assert(frees >= 10, f"large Array/StrBuf resizes trigger rc_release frees (got ${frees.to_str()})"))
-            .wrap_add(assert(hit > hay.len(), "find_sub_loop miss returns > len"))
-            .wrap_add(assert(find_strs <= 64, f"find_sub_loop 320KB miss allocates <=64 strings (got ${find_strs.to_str()})"))
-            .wrap_add(assert_eq(im.err, "", "synthetic program lowers cleanly"))
-            .wrap_add(assert_eq(sr.err, "", "synthetic program emits SMT cleanly"))
-            .wrap_add(assert(comp_allocs <= 250000, f"40-fn compile alloc ratchet <=250k (got ${comp_allocs.to_str()})"))
+        f"${mk.to_str()}|${w1.to_str()}|${w2.to_str()}|${ex1.to_str()}|${sz.to_str()}|${d0}|${rn.to_str()}|${ex_old.to_str()}|${ex_new.to_str()}|${rm1.to_str()}|${rm2.to_str()}|${ex_after.to_str()}|${pj}|${pd}|${pb}|${neg_s}|${neg1_s}|${pi_ok}|${pi_bad}|${pf_ok}|${pf_bad}|${fabs}|${ffloor}|${fceil}|${fsqrt}|${ls_s}|${so_ok}|${so_bad}|${sp}|${ss}|${clen}/${blen}|${hx}"
+    }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rust_fs_str_num.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rust_fs_str_num.bin", "", "", "", "", "") } else { cr.err };
+
+        let +sc_src = r#"fn main() -> String {
+    provide { ScopedFs } {
+        let +mk = match Fs.mkdir_all("dt_sc_dir/inner") { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +w = match Fs.write_file("dt_sc_dir/inner/x.txt", "1234") { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +ex = Fs.exists("dt_sc_dir/inner/x.txt");
+        let +sz = match Fs.file_size("dt_sc_dir/inner/x.txt") { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let +esc = Fs.exists("../etc/passwd");
+        let +rm = match Fs.remove_file("dt_sc_dir/inner/x.txt") { Result::Ok(b) => b, Result::Err(_e) => false };
+        f"${mk.to_str()}|${w.to_str()}|${ex.to_str()}|${sz.to_str()}|${esc.to_str()}|${rm.to_str()}"
+    }
+}
+"#;
+        let +cr2 = Emit.Build.compile_dirt_source(sc_src);
+        let +ok_c2 = cr2.err == "" && Emit.Build.compile_direct_bin(sc_src, "/tmp/dt_rust_scoped_fs.bin") == 0;
+        let +out2 = if ok_c2 { Core.Proc.run_env("/tmp/dt_rust_scoped_fs.bin", "DIRT_FS_ROOT", "/tmp", "", "") } else { cr2.err };
+
+        assert_eq(cr.err, "", "rust_fs_str_num compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|6|a.txt,b.txt|1|0|1|1|1|0|/a/b/c.txt|/a/b|c.txt|-42|-1|-123|NONE|3.5|NONE|3.5|3|4|3|one/two/three|k:v=2|NONE|hi|file|4/5|ff"), f"rust_fs_str_num output: ${out}"))
+            .wrap_add(assert_eq(cr2.err, "", "scoped_fs compiles"))
+            .wrap_add(assert(out2.contains("1|1|1|4|0|1"), f"scoped_fs output: ${out2}"))
     } }
+}
+
+host_test Test.SelfRuntime.selftest_sqlite_conn_cache_and_persist_wal() {
+    provide { RealFs } { provide { RealSqlite } {
+        let +db = "/tmp/dt_sq_cache_test.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +j = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
+        let +syn = Core.Sql.exec(db, "PRAGMA synchronous", "", "", "");
+        let +c1 = Core.Sql.exec(db, "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('v1')", "", "", "");
+        let +ro_v = Core.Sql.exec(db, "RO:SELECT x FROM t", "", "", "");
+        let +ro_err = Core.Sql.exec(db, "RO:INSERT INTO t VALUES ('bad')", "", "", "");
+        let +cl = Core.Sql.exec("", "__CLOSE_ALL__", "", "", "");
+        let +wal_kept = Fs.exists(f"${db}-wal");
+        let +shm_kept = Fs.exists(f"${db}-shm");
+        let +v_again = Core.Sql.exec(db, "SELECT x FROM t", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let +wal_gone = Fs.exists(f"${db}-wal") == false;
+        let +shm_gone = Fs.exists(f"${db}-shm") == false;
+        let +c2 = Core.Sql.exec(db, "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('v2')", "", "", "");
+        let +v_new = Core.Sql.exec(db, "SELECT x FROM t", "", "", "");
+        let _cl2 = Core.Sql.exec("", "__CLOSE_ALL__", "", "", "");
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(j, "wal", "wal mode")
+            .wrap_add(assert_eq(syn, "1", "synchronous normal"))
+            .wrap_add(assert_eq(c1, "", "create and insert v1"))
+            .wrap_add(assert_eq(ro_v, "v1", "ro query reads v1"))
+            .wrap_add(assert_eq(ro_err, "ERROR", "ro write rejected"))
+            .wrap_add(assert_eq(cl, "OK", "close all ok"))
+            .wrap_add(assert(wal_kept, "wal persisted across close"))
+            .wrap_add(assert(shm_kept, "shm persisted across close"))
+            .wrap_add(assert_eq(v_again, "v1", "reopen reads v1"))
+            .wrap_add(assert(wal_gone, "remove_file cleans wal"))
+            .wrap_add(assert(shm_gone, "remove_file cleans shm"))
+            .wrap_add(assert_eq(c2, "", "recreate db after remove"))
+            .wrap_add(assert_eq(v_new, "v2", "fresh db reads v2"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealCrypto } { provide { RealClock } {
+        let +u = Crypto.uuid_v4();
+        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
+        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
+        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
+        let +ph = Crypto.pw_hash("hunter2", "salt1");
+        let +pok = Crypto.pw_verify("hunter2", ph);
+        let +pbad = Crypto.pw_verify("wrong", ph);
+        let +dt = Clock.format_rfc3339(1700000000);
+        let +ue = Crypto.url_encode("a b+c");
+        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
+        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
+        f"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}"
+    } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_std_ext.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "stdlib ext compiles")
+            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_wasm32_freestanding_runtime() {
+    let +src = "@export fn add_u64(a: U64, b: U64) -> U64 { a.wrap_add(b) }\nfn main() -> U64 { add_u64(20, 22) }\n";
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    let (hex, err) = Ir.WasmMod.compile(im, syms);
+    if im.err == "" && err == "" && hex.starts_with("0061736d01000000") { 0 } else { 1 }
+}
+
+host_test Test.SelfRuntime.selftest_wasm_coro_direct_cf_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn echo_flow(+input: String) -> String needs { Coro } {
+    let +v1 = Coro.yield_op("kv.get", input);
+    let +tag = if v1 == "ok" { "PASS" } else { "OTHER" };
+    f"wasm|${tag}|${v1}|${input}"
+}
+fn main() -> String { provide { MemCoro } { echo_flow("k1") } }
+"#;
+        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_coro_wasm_gen.wasm", false);
+        let +node_js = r#"
+import fs from 'node:fs';
+const { instance } = await WebAssembly.instantiate(fs.readFileSync('/tmp/dt_coro_wasm_gen.wasm'), { env: {} });
+const ex = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
+const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
+for (let i = 0; i < 60; i++) { const p = ex.dirt_wasm_alloc(128n); ex.dirt_wasm_free_ptr(p); }
+const reused = Number(ex.dirt_wasm_reuse_count());
+const f0 = rs(ex.coro_start__echo_flow(ws('hello')));
+const s0 = JSON.parse(rs(ex.coro_step__echo_flow(ws(f0), ws(''))));
+const s1 = JSON.parse(rs(ex.coro_step__echo_flow(ws(s0.frame), ws('ok'))));
+console.log(`REUSED=${reused}|OP=${s0.op}:${s0.payload}|RES=${s1.result}`);
+"#;
+        let _wn = Core.Fs.write_ok("/tmp/dt_coro_wasm_gen.mjs", node_js);
+        let +out = if ok_w { Core.Proc.run_out("node", "/tmp/dt_coro_wasm_gen.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
+        assert_eq(werr, "", "compile_coro_wasm succeeds with zero clang")
+            .wrap_add(assert(out.contains("REUSED=59|OP=kv.get:hello|RES=wasm|PASS|ok|hello"), f"generic coro wasm output: ${out}"))
+    } } }
+}
+
+host_test Test.SelfRuntime.selftest_web_http_router_and_gpu_ui() {
+    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" { 0 } else { 1 } } }\n";
+    let +wcr = Emit.Build.compile_dirt_source(wsrc);
+    let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
+    let +gcr = Emit.Build.compile_dirt_source(gsrc);
+    let +ok = wcr.err == ""
+        && wcr.c_code.contains("(EffCall:Bool Web.fetch")
+        && wcr.c_code.contains("(EffCall:Bool Web.push_route")
+        && gcr.err == ""
+        && gcr.c_code.contains("(EffCall:U64 GpuUi.window_open");
+    if ok { 0 } else { 1 }
+}
+
+host_test Test.SelfRuntime.selftest_web_target_and_browser_dom() {
+    let +src = "fn mount_one(root: U64) -> U64 needs { Dom } { let +id = Dom.create(\"div\"); let _a = Dom.set_text(id, \"hi\"); let _p = Dom.append(root, id); id }\n@export fn app_mount(root: U64) -> U64 { provide { BrowserDom } { mount_one(root) } }\nfn main() -> U64 { provide { MemDom } { mount_one(0) } }\n";
+    let +cr = Emit.Build.compile_dirt_source(src);
+    let +html = Emit.Build.emit_web_html("Test", "AA==");
+    let +ok = cr.err == ""
+        && cr.c_code.contains("(EffCall:U64 Dom.create")
+        && cr.c_code.contains("(Provide:")
+        && cr.c_code.contains("(IrDecl fn app_mount")
+        && html.contains("mountDirtWeb")
+        && html.contains("dirt_dom_create");
+    if ok { 0 } else { 1 }
 }
 

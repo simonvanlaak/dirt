@@ -1,133 +1,14 @@
-fn Core.Str.empty_strs() -> Array<String> {
-    Array::new()
-}
-
-fn Core.Str.empty_str_map() -> Map<String, String> {
-    Map::new()
-}
-
-fn Core.Str.hex_nibble(n: U64) -> String {
-    let +v = n.bit_and(15);
-    if v == 0 { "0" }
-    else if v == 1 { "1" }
-    else if v == 2 { "2" }
-    else if v == 3 { "3" }
-    else if v == 4 { "4" }
-    else if v == 5 { "5" }
-    else if v == 6 { "6" }
-    else if v == 7 { "7" }
-    else if v == 8 { "8" }
-    else if v == 9 { "9" }
-    else if v == 10 { "a" }
-    else if v == 11 { "b" }
-    else if v == 12 { "c" }
-    else if v == 13 { "d" }
-    else if v == 14 { "e" }
-    else { "f" }
-}
-
-fn Core.Str.repeat_char(rem: U64, +ch: String, +acc: String) -> String {
-    if rem == 0 {
-        acc
+fn Core.Str.cat_lines_loop(rem: U64, +lines: Array<String>, idx: U64, start_l: U64, end_l: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
     } else {
-        Core.Str.repeat_char(rem.sat_sub(1), ch, acc.concat(ch))
-    }
-}
-
-fn Core.Str.scan_str(rem: U64, +src: String, pos: U64, escaped: Bool) -> U64 {
-    if rem == 0 {
-        0
-    } else {
-        let +b = src.byte_at(pos);
-        if b == 0 {
-            0
-        } else if escaped {
-            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
-        } else if b == 92 {
-            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), true)
-        } else if b == 34 {
-            pos.wrap_add(1)
+        let +lnum = idx.wrap_add(1);
+        let +nb = if lnum >= start_l && lnum <= end_l {
+            buf.push(lnum.to_str()).push(": ").push(lines.get_str(idx)).push("\n")
         } else {
-            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
-        }
-    }
-}
-
-fn Core.Str.scan_csv_item(rem: U64, +s: String, idx: U64) -> U64 {
-    if rem == 0 {
-        idx
-    } else {
-        let +b = s.byte_at(idx);
-        if b == 0 || b == 44 {
-            idx
-        } else {
-            Core.Str.scan_csv_item(rem.sat_sub(1), s, idx.wrap_add(1))
-        }
-    }
-}
-
-fn Core.Str.insert_effs_csv(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Map<String, String> {
-    let +clen = csv.len();
-    if rem == 0 || idx >= clen {
-        vt
-    } else {
-        let +end = Core.Str.scan_csv_item(rem, csv, idx);
-        let +en = csv.slice(idx, end);
-        let +nvt = vt.insert("$eff:".concat(en), "1");
-        let +ni = if end < clen { end.wrap_add(1) } else { clen };
-        Core.Str.insert_effs_csv(rem.sat_sub(1), csv, ni, nvt)
-    }
-}
-
-fn Core.Str.str_to_u64(+s: String) -> U64 {
-    Core.Str.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
-}
-
-fn Core.Str.str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
-    if rem == 0 || idx >= a.len() || idx >= b.len() {
-        a.len() < b.len()
-    } else {
-        let +ca = a.byte_at(idx);
-        let +cb = b.byte_at(idx);
-        if ca != cb { ca < cb } else { Core.Str.str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1)) }
-    }
-}
-
-fn Core.Str.str_lt(+a: String, +b: String) -> Bool {
-    Core.Str.str_lt_loop(a.len().wrap_add(1), a, b, 0)
-}
-
-fn Core.Str.insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= arr.len() {
-        if placed { out } else { out.push(item) }
-    } else {
-        let +cur = arr.get_str(idx);
-        if placed == false && Core.Str.str_lt(item, cur) {
-            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, true, out.push(item).push(cur))
-        } else {
-            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, placed, out.push(cur))
-        }
-    }
-}
-
-fn Core.Str.sort_csv_loop(rem: U64, +csv: String, idx: U64, +acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= csv.len() {
-        acc
-    } else {
-        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
-        let +item = csv.slice(idx, end);
-        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
-        let +nacc = Core.Str.insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, item, false, Core.Str.empty_strs());
-        Core.Str.sort_csv_loop(rem.sat_sub(1), csv, ni, nacc)
-    }
-}
-
-fn Core.Str.join_strs_loop(rem: U64, +arr: Array<String>, idx: U64, +sep: String, +acc: String) -> String {
-    if rem == 0 || idx >= arr.len() {
-        acc
-    } else {
-        let +s = if idx == 0 { "" } else { sep };
-        Core.Str.join_strs_loop(rem.sat_sub(1), arr, idx.wrap_add(1), sep, f"${acc}${s}${arr.get_str(idx)}")
+            buf
+        };
+        Core.Str.cat_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, nb)
     }
 }
 
@@ -144,31 +25,22 @@ fn Core.Str.count_sub_loop(rem: U64, +s: String, +pat: String, idx: U64, acc: U6
     }
 }
 
-fn Core.Str.grep_lines_loop(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String {
-    if rem == 0 || idx >= lines.len() {
-        buf.finish()
-    } else {
-        let +ln = lines.get_str(idx);
-        let +nb = if ln.contains(pat) {
-            buf.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(ln.trim()).push("\n")
-        } else {
-            buf
-        };
-        Core.Str.grep_lines_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, nb)
-    }
+fn Core.Str.empty_str_map() -> Map<String, String> {
+    Map::new()
 }
 
-fn Core.Str.strip_laws_loop(rem: U64, +src: String, +sr: SplitRes, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= sr.names.len() {
-        acc
+fn Core.Str.empty_strs() -> Array<String> {
+    Array::new()
+}
+
+fn Core.Str.extract_json_str(+line: String, +key: String) -> String {
+    let +slen = line.len();
+    let +v0 = Core.Ast.find_json_val_start(line, key);
+    if v0 >= slen || line.byte_at(v0) != 34 {
+        ""
     } else {
-        let +dk = sr.kinds.get_str(idx);
-        let +dn = sr.names.get_str(idx);
-        if dk == "law" || dk == "proof" || dn == "main" {
-            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), acc)
-        } else {
-            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), f"${acc}${sr.srcs.get_str(idx)}\n\n")
-        }
+        let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
+        if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
     }
 }
 
@@ -186,19 +58,12 @@ fn Core.Str.find_sub_loop(rem: U64, +s: String, +pat: String, idx: U64) -> U64 {
     }
 }
 
-fn Core.Str.extract_json_str(+line: String, +key: String) -> String {
-    let +slen = line.len();
-    let +v0 = Core.Ast.find_json_val_start(line, key);
-    if v0 >= slen || line.byte_at(v0) != 34 {
-        ""
-    } else {
-        let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
-        if end < v0.wrap_add(2) { "" } else { line.slice(v0.wrap_add(1), end.sat_sub(1)) }
-    }
-}
-
 fn Core.Str.fmt_indent(n: U64) -> String {
     Core.Str.repeat_char(n, "    ", "")
+}
+
+fn Core.Str.fmt_tok_text(k: U64, +txt: String) -> String {
+    if k == 36 { f"r#\"${txt}\"#" } else if k == 35 && txt.starts_with("R") { f"fr#\"${txt.slice(1, txt.len())}\"#" } else if k == 35 { f"f\"${txt.slice(1, txt.len())}\"" } else { txt }
 }
 
 fn Core.Str.fmt_tokens_loop(
@@ -241,27 +106,8 @@ fn Core.Str.fmt_tokens_loop(
     }
 }
 
-fn Core.Str.cat_lines_loop(rem: U64, +lines: Array<String>, idx: U64, start_l: U64, end_l: U64, +buf: StrBuf) -> String {
-    if rem == 0 || idx >= lines.len() {
-        buf.finish()
-    } else {
-        let +lnum = idx.wrap_add(1);
-        let +nb = if lnum >= start_l && lnum <= end_l {
-            buf.push(lnum.to_str()).push(": ").push(lines.get_str(idx)).push("\n")
-        } else {
-            buf
-        };
-        Core.Str.cat_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), start_l, end_l, nb)
-    }
-}
-
-fn Core.Str.split_has_kind_loop(rem: U64, +kinds: Array<String>, idx: U64, +k: String) -> Bool {
-    if rem == 0 || idx >= kinds.len() { false } else if kinds.get_str(idx) == k { true } else { Core.Str.split_has_kind_loop(rem.sat_sub(1), kinds, idx.wrap_add(1), k) }
-}
-
-fn Core.Str.path_dir(+p: String) -> String {
-    let +parts = p.split("/");
-    if parts.len() <= 1 { "" } else { p.slice(0, p.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len())) }
+fn Core.Str.fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool {
+    if rem == 0 || a >= b { false } else if ts.kinds.get_u64(a) == 3 { true } else { Core.Str.fsr_range_has_str(rem.sat_sub(1), ts, a.wrap_add(1), b) }
 }
 
 fn Core.Str.fstr_find_close(rem: U64, +s: String, i: U64, depth: U64, in_str: Bool) -> U64 {
@@ -297,12 +143,73 @@ fn Core.Str.fstr_parts_loop(rem: U64, +s: String, i: U64, +acc: Array<String>) -
     }
 }
 
-fn Core.Str.fmt_tok_text(k: U64, +txt: String) -> String {
-    if k == 36 { f"r#\"${txt}\"#" } else if k == 35 && txt.starts_with("R") { f"fr#\"${txt.slice(1, txt.len())}\"#" } else if k == 35 { f"f\"${txt.slice(1, txt.len())}\"" } else { txt }
+fn Core.Str.grep_lines_loop(rem: U64, +dname: String, +lines: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        buf.finish()
+    } else {
+        let +ln = lines.get_str(idx);
+        let +nb = if ln.contains(pat) {
+            buf.push(dname).push(":").push(idx.wrap_add(1).to_str()).push(": ").push(ln.trim()).push("\n")
+        } else {
+            buf
+        };
+        Core.Str.grep_lines_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, nb)
+    }
 }
 
-fn Core.Str.fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool {
-    if rem == 0 || a >= b { false } else if ts.kinds.get_u64(a) == 3 { true } else { Core.Str.fsr_range_has_str(rem.sat_sub(1), ts, a.wrap_add(1), b) }
+fn Core.Str.hex_nibble(n: U64) -> String {
+    let +v = n.bit_and(15);
+    if v == 0 { "0" }
+    else if v == 1 { "1" }
+    else if v == 2 { "2" }
+    else if v == 3 { "3" }
+    else if v == 4 { "4" }
+    else if v == 5 { "5" }
+    else if v == 6 { "6" }
+    else if v == 7 { "7" }
+    else if v == 8 { "8" }
+    else if v == 9 { "9" }
+    else if v == 10 { "a" }
+    else if v == 11 { "b" }
+    else if v == 12 { "c" }
+    else if v == 13 { "d" }
+    else if v == 14 { "e" }
+    else { "f" }
+}
+
+fn Core.Str.insert_effs_csv(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Map<String, String> {
+    let +clen = csv.len();
+    if rem == 0 || idx >= clen {
+        vt
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, csv, idx);
+        let +en = csv.slice(idx, end);
+        let +nvt = vt.insert("$eff:".concat(en), "1");
+        let +ni = if end < clen { end.wrap_add(1) } else { clen };
+        Core.Str.insert_effs_csv(rem.sat_sub(1), csv, ni, nvt)
+    }
+}
+
+fn Core.Str.insert_sorted_str_loop(rem: U64, +arr: Array<String>, idx: U64, +item: String, placed: Bool, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= arr.len() {
+        if placed { out } else { out.push(item) }
+    } else {
+        let +cur = arr.get_str(idx);
+        if placed == false && Core.Str.str_lt(item, cur) {
+            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, true, out.push(item).push(cur))
+        } else {
+            Core.Str.insert_sorted_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), item, placed, out.push(cur))
+        }
+    }
+}
+
+fn Core.Str.join_strs_loop(rem: U64, +arr: Array<String>, idx: U64, +sep: String, +acc: String) -> String {
+    if rem == 0 || idx >= arr.len() {
+        acc
+    } else {
+        let +s = if idx == 0 { "" } else { sep };
+        Core.Str.join_strs_loop(rem.sat_sub(1), arr, idx.wrap_add(1), sep, f"${acc}${s}${arr.get_str(idx)}")
+    }
 }
 
 fn Core.Str.parse_u64_str(rem: U64, +s: String, idx: U64, acc: U64) -> U64 {
@@ -314,6 +221,32 @@ fn Core.Str.parse_u64_str(rem: U64, +s: String, idx: U64, acc: U64) -> U64 {
             Core.Str.parse_u64_str(rem.sat_sub(1), s, idx.wrap_add(1), acc.wrap_mul(10).wrap_add(b.sat_sub(48)))
         } else {
             acc
+        }
+    }
+}
+
+fn Core.Str.path_dir(+p: String) -> String {
+    let +parts = p.split("/");
+    if parts.len() <= 1 { "" } else { p.slice(0, p.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len())) }
+}
+
+fn Core.Str.repeat_char(rem: U64, +ch: String, +acc: String) -> String {
+    if rem == 0 {
+        acc
+    } else {
+        Core.Str.repeat_char(rem.sat_sub(1), ch, acc.concat(ch))
+    }
+}
+
+fn Core.Str.scan_csv_item(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 {
+        idx
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 0 || b == 44 {
+            idx
+        } else {
+            Core.Str.scan_csv_item(rem.sat_sub(1), s, idx.wrap_add(1))
         }
     }
 }
@@ -355,6 +288,73 @@ fn Core.Str.scan_fstr(rem: U64, +src: String, i: U64, esc: Bool, depth: U64, in_
             Core.Str.scan_fstr(rem.sat_sub(1), src, i.wrap_add(1), false, depth.sat_sub(1), false)
         } else {
             Core.Str.scan_fstr(rem.sat_sub(1), src, i.wrap_add(1), false, depth, false)
+        }
+    }
+}
+
+fn Core.Str.scan_str(rem: U64, +src: String, pos: U64, escaped: Bool) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +b = src.byte_at(pos);
+        if b == 0 {
+            0
+        } else if escaped {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        } else if b == 92 {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), true)
+        } else if b == 34 {
+            pos.wrap_add(1)
+        } else {
+            Core.Str.scan_str(rem.sat_sub(1), src, pos.wrap_add(1), false)
+        }
+    }
+}
+
+fn Core.Str.sort_csv_loop(rem: U64, +csv: String, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= csv.len() {
+        acc
+    } else {
+        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +item = csv.slice(idx, end);
+        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +nacc = Core.Str.insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, item, false, Core.Str.empty_strs());
+        Core.Str.sort_csv_loop(rem.sat_sub(1), csv, ni, nacc)
+    }
+}
+
+fn Core.Str.split_has_kind_loop(rem: U64, +kinds: Array<String>, idx: U64, +k: String) -> Bool {
+    if rem == 0 || idx >= kinds.len() { false } else if kinds.get_str(idx) == k { true } else { Core.Str.split_has_kind_loop(rem.sat_sub(1), kinds, idx.wrap_add(1), k) }
+}
+
+fn Core.Str.str_lt(+a: String, +b: String) -> Bool {
+    Core.Str.str_lt_loop(a.len().wrap_add(1), a, b, 0)
+}
+
+fn Core.Str.str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= a.len() || idx >= b.len() {
+        a.len() < b.len()
+    } else {
+        let +ca = a.byte_at(idx);
+        let +cb = b.byte_at(idx);
+        if ca != cb { ca < cb } else { Core.Str.str_lt_loop(rem.sat_sub(1), a, b, idx.wrap_add(1)) }
+    }
+}
+
+fn Core.Str.str_to_u64(+s: String) -> U64 {
+    Core.Str.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
+}
+
+fn Core.Str.strip_laws_loop(rem: U64, +src: String, +sr: SplitRes, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dk = sr.kinds.get_str(idx);
+        let +dn = sr.names.get_str(idx);
+        if dk == "law" || dk == "proof" || dn == "main" {
+            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), acc)
+        } else {
+            Core.Str.strip_laws_loop(rem.sat_sub(1), src, sr, idx.wrap_add(1), f"${acc}${sr.srcs.get_str(idx)}\n\n")
         }
     }
 }

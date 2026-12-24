@@ -1,61 +1,3 @@
-fn Check.Types.count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, count: U64, depth: U64) -> U64 {
-    count.wrap_add(Check.Types.count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
-}
-
-fn Check.Types.resolve_concrete_ty(+t: String) -> String {
-    if t == "IntLit" { "U64" } else { t }
-}
-
-fn Check.Types.unify_types(+a: String, +b: String) -> String {
-    if a == "IntLit" { b } else if b == "IntLit" { a } else { a }
-}
-
-fn Check.Types.types_compat(+a: String, +b: String) -> Bool {
-    if a == b {
-        true
-    } else if (a == "IntLit" && Lex.is_int_type(b)) || (b == "IntLit" && Lex.is_int_type(a)) {
-        true
-    } else if (a == "Array" && b.starts_with("Array<")) || (b == "Array" && a.starts_with("Array<")) {
-        true
-    } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
-        true
-    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
-        true
-    } else {
-        false
-    }
-}
-
-fn Check.Types.map_val_ty(+bty: String) -> String {
-    if bty.starts_with("Map<") && bty.len() > 5 {
-        let +inner = bty.slice(4, bty.len().sat_sub(1));
-        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        if ci < inner.len() {
-            inner.slice(ci.wrap_add(1), inner.len())
-        } else {
-            "U64"
-        }
-    } else {
-        "U64"
-    }
-}
-
-fn Check.Types.tup_first(+bty: String) -> String {
-    Check.Types.tup_elem_at(bty, 0)
-}
-
-fn Check.Types.tup_second(+bty: String) -> String {
-    Check.Types.tup_elem_at(bty, 1)
-}
-
-fn Check.Types.box_inner(+bty: String) -> String {
-    if bty.starts_with("Box<") && bty.len() > 5 {
-        bty.slice(4, bty.len().sat_sub(1))
-    } else {
-        "U64"
-    }
-}
-
 fn Check.Types.arr_inner(+bty: String) -> String {
     if bty.starts_with("Array<") && bty.len() > 7 {
         bty.slice(6, bty.len().sat_sub(1))
@@ -64,19 +6,11 @@ fn Check.Types.arr_inner(+bty: String) -> String {
     }
 }
 
-fn Check.Types.check_effs_allowed(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Bool {
-    let +clen = csv.len();
-    if rem == 0 || idx >= clen {
-        true
+fn Check.Types.box_inner(+bty: String) -> String {
+    if bty.starts_with("Box<") && bty.len() > 5 {
+        bty.slice(4, bty.len().sat_sub(1))
     } else {
-        let +end = Core.Str.scan_csv_item(rem, csv, idx);
-        let +en = csv.slice(idx, end);
-        if vt.contains("$eff:".concat(en)) {
-            let +ni = if end < clen { end.wrap_add(1) } else { clen };
-            Check.Types.check_effs_allowed(rem.sat_sub(1), csv, ni, vt)
-        } else {
-            false
-        }
+        "U64"
     }
 }
 
@@ -98,263 +32,6 @@ fn Check.Types.build_tparam_map(
         let +npi = if pe < pcsv.len() { pe.wrap_add(1) } else { pcsv.len() };
         let +nai = if ae < acsv.len() { ae.wrap_add(1) } else { acsv.len() };
         Check.Types.build_tparam_map(rem.sat_sub(1), pcsv, npi, acsv, nai, acc.insert(pn, an))
-    }
-}
-
-fn Check.Types.subst_type_name(rem: U64, +bty: String, +tmap: Map<String, String>) -> String {
-    if rem == 0 {
-        bty
-    } else if tmap.contains(bty) {
-        tmap.get_str(bty)
-    } else if bty.starts_with("Option<") {
-        f"Option<${Check.Types.subst_type_name(rem.sat_sub(1), Core.Ast.opt_inner(bty), tmap)}>"
-    } else if bty.starts_with("Box<") {
-        f"Box<${Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.box_inner(bty), tmap)}>"
-    } else if bty.starts_with("Array<") {
-        f"Array<${Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.arr_inner(bty), tmap)}>"
-    } else if bty.starts_with("Set<") && bty.len() > 5 {
-        f"Set<${Check.Types.subst_type_name(rem.sat_sub(1), bty.slice(4, bty.len().sat_sub(1)), tmap)}>"
-    } else if bty.starts_with("Result<") {
-        f"Result<${Check.Types.subst_type_name(rem.sat_sub(1), Core.Util.res_ok_ty(bty), tmap)},${Check.Types.subst_type_name(rem.sat_sub(1), Core.Util.res_err_ty(bty), tmap)}>"
-    } else if bty.starts_with("Tuple<") {
-        let +n = Check.Types.tup_arity(bty);
-        let +s0 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 0), tmap);
-        let +s1 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 1), tmap);
-        if n == 4 {
-            let +s2 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 2), tmap);
-            let +s3 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 3), tmap);
-            f"Tuple<${s0},${s1},${s2},${s3}>"
-        } else if n == 3 {
-            let +s2 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 2), tmap);
-            f"Tuple<${s0},${s1},${s2}>"
-        } else {
-            f"Tuple<${s0},${s1}>"
-        }
-    } else {
-        bty
-    }
-}
-
-fn Check.Types.check_binop_ok(k: U64, +lty: String, +rty: String) -> Bool {
-    if k == 22 || k == 23 {
-        lty == "Bool" && rty == "Bool"
-    } else if k == 24 {
-        (lty == "Nat" && (rty == "Nat" || rty == "IntLit")) || (rty == "Nat" && lty == "IntLit")
-    } else if k == 8 || k == 9 || k == 20 || k == 21 {
-        Lex.is_int_type(lty) && Lex.is_int_type(rty) && Check.Types.types_compat(lty, rty)
-    } else {
-        Check.Types.types_compat(lty, rty)
-    }
-}
-
-fn Check.Types.count_uses_cf(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
-    if fuel == 0 || pos >= end_pos {
-        acc
-    } else if mode == 1 || mode == 3 {
-        let +arrow = Lex.find_tok_kind(end_pos.sat_sub(pos).wrap_add(1), ts, pos, end_pos, 16);
-        if arrow == 0 || arrow >= end_pos {
-            acc
-        } else {
-            let +b_start = arrow.wrap_add(1);
-            let +b_end = Core.Ast.find_arm_body_end(end_pos.sat_sub(b_start).wrap_add(1), ts, b_start, end_pos, 0);
-            let +body_mode = if mode == 3 { 2 } else { 0 };
-            let +arm_u = if Core.Util.pat_binds_var(arrow.sat_sub(pos).wrap_add(1), ts, pos, arrow, vname) {
-                0
-            } else {
-                Check.Types.count_uses_cf(fuel.sat_sub(1), body_mode, ts, b_start, b_end, vname, 0)
-            };
-            let +next_p = if b_end < end_pos && ts.kinds.get_u64(b_end) == 10 { b_end.wrap_add(1) } else { b_end };
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, next_p, end_pos, vname, Core.Util.max_u64(acc, arm_u))
-        }
-    } else {
-        let +k = ts.kinds.get_u64(pos);
-        let +txt = ts.texts.get_str(pos);
-        if txt == "let" {
-            Check.Types.count_uses_let(fuel, mode, ts, pos, end_pos, vname, acc)
-        } else if txt == "if" {
-            Check.Types.count_uses_if(fuel, mode, ts, pos, end_pos, vname, acc)
-        } else if txt == "match" {
-            let +mb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-            let +s_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), mb, vname, 0);
-            let +m_end = Core.Ast.skip_braced(end_pos.sat_sub(mb).wrap_add(1), ts, mb.wrap_add(1), 1);
-            let +arm_mode = if mode == 2 { 3 } else { 1 };
-            let +arms_u = Check.Types.count_uses_cf(fuel.sat_sub(1), arm_mode, ts, mb.wrap_add(1), m_end.sat_sub(1), vname, 0);
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, m_end, end_pos, vname, acc.wrap_add(s_u).wrap_add(arms_u))
-        } else if txt == "while" || txt == "for" {
-            Check.Types.count_uses_loop(fuel.sat_sub(1), mode, txt == "for", ts, pos, end_pos, vname, acc)
-        } else if k == 6 {
-            let +b_end = Core.Ast.skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
-            let +b_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), b_end.sat_sub(1), vname, 0);
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, b_end, end_pos, vname, acc.wrap_add(b_u))
-        } else if k == 1 && txt == vname {
-            let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
-            let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
-            if prev_k == 14 || next_k == 11 {
-                Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc)
-            } else {
-                Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc.wrap_add(1))
-            }
-        } else {
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc)
-        }
-    }
-}
-
-fn Check.Types.check_out(+label: String, +res: String, +expect_prefix: String, +expect_sub: String) -> U64 needs { Io } {
-    if res.starts_with(expect_prefix) && res.contains(expect_sub) {
-        let _ok = Io.println("PASS: ".concat(label));
-        0
-    } else {
-        let _f = Io.println(f"FAIL: ${label} => ${res}");
-        1
-    }
-}
-
-fn Check.Types.check_ffi_libs_loop(rem: U64, +libs: Array<String>, idx: U64) -> String needs { Process } {
-    if rem == 0 || idx >= libs.len() {
-        ""
-    } else {
-        let +lib = libs.get_str(idx).trim();
-        if lib == "" {
-            Check.Types.check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
-        } else {
-            let +chk = Core.Proc.run_out("sh", "-c", f"(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -Fq '${lib}' || [ -f '/usr/lib/x86_64-linux-gnu/${lib}' ] || [ -f '/lib/x86_64-linux-gnu/${lib}' ] || [ -f '${lib}' ]", "", "", "");
-            if chk.starts_with("0\n") {
-                Check.Types.check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
-            } else {
-                lib
-            }
-        }
-    }
-}
-
-fn Check.Types.check_enum_variants_covered(
-    rem: U64,
-    +vlist: String,
-    idx: U64,
-    +haystack: String,
-    +prefix: String,
-    +suffix: String,
-) -> String {
-    if rem == 0 || idx >= vlist.len() {
-        ""
-    } else {
-        let +ve = Core.Str.scan_csv_item(vlist.len().wrap_add(2), vlist, idx);
-        let +vn = vlist.slice(idx, ve);
-        let +needle = f"${prefix}${vn}${suffix}";
-        if haystack.contains(needle) == false {
-            vn
-        } else {
-            let +next_i = if ve < vlist.len() { ve.wrap_add(1) } else { vlist.len() };
-            Check.Types.check_enum_variants_covered(rem.sat_sub(1), vlist, next_i, haystack, prefix, suffix)
-        }
-    }
-}
-
-fn Check.Types.gfn_arg_ok(+syms: SymTables, +param_ty: String, +arg_ty: String) -> Bool {
-    if syms.struct_fields.contains("$ref_base:".concat(param_ty)) {
-        arg_ty == param_ty
-    } else {
-        Check.Types.types_compat(param_ty, arg_ty)
-    }
-}
-
-fn Check.Types.tup_elem_loop(rem: U64, +inner: String, start: U64, cur: U64, target: U64) -> String {
-    if rem == 0 || start >= inner.len() {
-        "U64"
-    } else {
-        let +ci = Core.Ast.find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
-        if cur == target {
-            inner.slice(start, ci)
-        } else if ci >= inner.len() {
-            "U64"
-        } else {
-            Check.Types.tup_elem_loop(rem.sat_sub(1), inner, ci.wrap_add(1), cur.wrap_add(1), target)
-        }
-    }
-}
-
-fn Check.Types.tup_elem_at(+bty: String, idx: U64) -> String {
-    if bty.starts_with("Tuple<") && bty.len() > 7 {
-        let +inner = bty.slice(6, bty.len().sat_sub(1));
-        Check.Types.tup_elem_loop(inner.len().wrap_add(1), inner, 0, 0, idx)
-    } else {
-        "U64"
-    }
-}
-
-fn Check.Types.tup_arity_loop(rem: U64, +inner: String, start: U64, acc: U64) -> U64 {
-    if rem == 0 || start >= inner.len() {
-        acc
-    } else {
-        let +ci = Core.Ast.find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
-        if ci >= inner.len() {
-            acc.wrap_add(1)
-        } else {
-            Check.Types.tup_arity_loop(rem.sat_sub(1), inner, ci.wrap_add(1), acc.wrap_add(1))
-        }
-    }
-}
-
-fn Check.Types.tup_arity(+bty: String) -> U64 {
-    if bty.starts_with("Tuple<") && bty.len() > 7 {
-        let +inner = bty.slice(6, bty.len().sat_sub(1));
-        Check.Types.tup_arity_loop(inner.len().wrap_add(1), inner, 0, 0)
-    } else {
-        0
-    }
-}
-
-fn Check.Types.tup_all_builtin(+bty: String) -> Bool {
-    let +n = Check.Types.tup_arity(bty);
-    let +b01 = Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 0)) && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 1));
-    if n == 4 {
-        b01 && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 2)) && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 3))
-    } else if n == 3 {
-        b01 && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 2))
-    } else {
-        b01
-    }
-}
-
-fn Check.Types.tup_all_upper(+bty: String) -> Bool {
-    let +n = Check.Types.tup_arity(bty);
-    let +u01 = Lex.is_upper(Check.Types.tup_elem_at(bty, 0).byte_at(0)) && Lex.is_upper(Check.Types.tup_elem_at(bty, 1).byte_at(0));
-    if n == 4 {
-        u01 && Lex.is_upper(Check.Types.tup_elem_at(bty, 2).byte_at(0)) && Lex.is_upper(Check.Types.tup_elem_at(bty, 3).byte_at(0))
-    } else if n == 3 {
-        u01 && Lex.is_upper(Check.Types.tup_elem_at(bty, 2).byte_at(0))
-    } else {
-        u01
-    }
-}
-
-fn Check.Types.err_union_index_loop(rem: U64, +parts: Array<String>, idx: U64, +member: String) -> U64 {
-    if rem == 0 || idx >= parts.len() {
-        999999
-    } else if parts.get_str(idx) == member {
-        idx
-    } else {
-        Check.Types.err_union_index_loop(rem.sat_sub(1), parts, idx.wrap_add(1), member)
-    }
-}
-
-fn Check.Types.err_union_index(+union_ty: String, +member: String) -> U64 {
-    if union_ty.contains("|") == false {
-        999999
-    } else {
-        let +parts = union_ty.split("|");
-        Check.Types.err_union_index_loop(parts.len().wrap_add(1), parts, 0, member)
-    }
-}
-
-fn Check.Types.err_union_fields_loop(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= parts.len() {
-        acc
-    } else {
-        let +mt = parts.get_str(idx);
-        let +line = f"    ${Check.Types.c_type_of(mt)} _v${idx.to_str()};\n";
-        Check.Types.err_union_fields_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc.concat(line))
     }
 }
 
@@ -413,111 +90,53 @@ fn Check.Types.c_type_of(+bty: String) -> String {
     }
 }
 
-fn Check.Types.count_uses_let(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
-    let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
-    let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
-    let +is_reuse = ts.kinds.get_u64(p_r) == 24;
-    let +p_s1 = if is_reuse { p_r.wrap_add(1) } else { p_r };
-    let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
-    let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
-    let +bname = ts.texts.get_str(p_n);
-    let +rhs_start = p_n.wrap_add(2);
-    let +semi_p = Core.Ast.skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
-    let +rhs_u = if mode == 2 && acc == 0 {
-        Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, rhs_start, semi_p, vname, 0)
+fn Check.Types.check_binop_ok(k: U64, +lty: String, +rty: String) -> Bool {
+    if k == 22 || k == 23 {
+        lty == "Bool" && rty == "Bool"
+    } else if k == 24 {
+        (lty == "Nat" && (rty == "Nat" || rty == "IntLit")) || (rty == "Nat" && lty == "IntLit")
+    } else if k == 8 || k == 9 || k == 20 || k == 21 {
+        Lex.is_int_type(lty) && Lex.is_int_type(rty) && Check.Types.types_compat(lty, rty)
     } else {
-        Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, rhs_start, semi_p, vname, 0)
-    };
-    if bname == vname {
-        acc.wrap_add(rhs_u)
-    } else {
-        let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
-        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, next_p, end_pos, vname, acc.wrap_add(rhs_u))
+        Check.Types.types_compat(lty, rty)
     }
 }
 
-fn Check.Types.count_uses_if(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
-    let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-    let +c_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), tb, vname, 0);
-    let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
-    let +t_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, tb.wrap_add(1), t_end.sat_sub(1), vname, 0);
-    if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
-        let +p_ae = t_end.wrap_add(1);
-        if ts.texts.get_str(p_ae) == "if" {
-            let +e_end = Core.Ast.skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
-            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, p_ae, e_end, vname, 0);
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+fn Check.Types.check_effs_allowed(rem: U64, +csv: String, idx: U64, +vt: Map<String, String>) -> Bool {
+    let +clen = csv.len();
+    if rem == 0 || idx >= clen {
+        true
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, csv, idx);
+        let +en = csv.slice(idx, end);
+        if vt.contains("$eff:".concat(en)) {
+            let +ni = if end < clen { end.wrap_add(1) } else { clen };
+            Check.Types.check_effs_allowed(rem.sat_sub(1), csv, ni, vt)
         } else {
-            let +e_end = Core.Ast.skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
-            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, p_ae.wrap_add(1), e_end.sat_sub(1), vname, 0);
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+            false
         }
-    } else {
-        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, t_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(t_u))
     }
 }
 
-fn Check.Types.is_rc_ro_method(+m: String) -> Bool {
-    m == "len" || m == "get" || m == "get_u64" || m == "get_str" || m == "get_opt_u64" || m == "get_opt_str" || m == "contains" || m == "byte_at" || m == "finish"
-}
-
-fn Check.Types.count_non_len_uses(fuel: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
-    if fuel == 0 || pos >= end_pos {
-        acc
-    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
-        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
-        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
-        let +is_ro = next_k == 14 && Check.Types.is_rc_ro_method(ts.texts.get_str(pos.wrap_add(2))) && ts.kinds.get_u64(pos.wrap_add(3)) == 4;
-        if prev_k == 14 || next_k == 11 || is_ro {
-            Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc)
-        } else {
-            Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc.wrap_add(1))
-        }
-    } else {
-        Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc)
-    }
-}
-
-fn Check.Types.count_uses_loop(fuel: U64, mode: U64, is_for: Bool, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
-    if fuel == 0 || pos >= end_pos {
-        acc
-    } else {
-        let +lb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
-        let +l_end = Core.Ast.skip_braced(end_pos.sat_sub(lb).wrap_add(1), ts, lb.wrap_add(1), 1);
-        let +mult = if mode == 2 { 2 } else { 1 };
-        let +hdr_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), lb, vname, 0);
-        let +acc_name = if is_for { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
-        let +b_u = if is_for && acc_name == vname {
-            0
-        } else {
-            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, lb.wrap_add(1), l_end.sat_sub(1), vname, 0).wrap_mul(mult)
-        };
-        let +tot = if is_for { hdr_u.wrap_add(b_u) } else { hdr_u.wrap_mul(mult).wrap_add(b_u) };
-        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, l_end, end_pos, vname, acc.wrap_add(tot))
-    }
-}
-
-fn Check.Types.check_extern_effect_methods(
+fn Check.Types.check_enum_variants_covered(
     rem: U64,
-    +ename: String,
-    +mlist: String,
+    +vlist: String,
     idx: U64,
-    +syms: SymTables,
+    +haystack: String,
+    +prefix: String,
+    +suffix: String,
 ) -> String {
-    let +mlen = mlist.len();
-    if rem == 0 || idx >= mlen {
+    if rem == 0 || idx >= vlist.len() {
         ""
     } else {
-        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
-        let +mname = mlist.slice(idx, end);
-        let +key = f"${ename}.${mname}";
-        let +rty = syms.eff_ret.get_str(key);
-        let +is_inf = syms.struct_fields.get_str("$eff_infallible:".concat(key)) == "1";
-        if is_inf == false && rty.starts_with("Result<") == false {
-            f"FallibleEffectMustReturnResult: extern effect method '${key}' returns '${rty}' | hint: return Result<T, SomeErr> (for '?' and '.trace()') or mark method '@infallible'"
+        let +ve = Core.Str.scan_csv_item(vlist.len().wrap_add(2), vlist, idx);
+        let +vn = vlist.slice(idx, ve);
+        let +needle = f"${prefix}${vn}${suffix}";
+        if haystack.contains(needle) == false {
+            vn
         } else {
-            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
-            Check.Types.check_extern_effect_methods(rem.sat_sub(1), ename, mlist, next_i, syms)
+            let +next_i = if ve < vlist.len() { ve.wrap_add(1) } else { vlist.len() };
+            Check.Types.check_enum_variants_covered(rem.sat_sub(1), vlist, next_i, haystack, prefix, suffix)
         }
     }
 }
@@ -555,6 +174,31 @@ fn Check.Types.check_extern_effect_layers(
     }
 }
 
+fn Check.Types.check_extern_effect_methods(
+    rem: U64,
+    +ename: String,
+    +mlist: String,
+    idx: U64,
+    +syms: SymTables,
+) -> String {
+    let +mlen = mlist.len();
+    if rem == 0 || idx >= mlen {
+        ""
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
+        let +mname = mlist.slice(idx, end);
+        let +key = f"${ename}.${mname}";
+        let +rty = syms.eff_ret.get_str(key);
+        let +is_inf = syms.struct_fields.get_str("$eff_infallible:".concat(key)) == "1";
+        if is_inf == false && rty.starts_with("Result<") == false {
+            f"FallibleEffectMustReturnResult: extern effect method '${key}' returns '${rty}' | hint: return Result<T, SomeErr> (for '?' and '.trace()') or mark method '@infallible'"
+        } else {
+            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
+            Check.Types.check_extern_effect_methods(rem.sat_sub(1), ename, mlist, next_i, syms)
+        }
+    }
+}
+
 fn Check.Types.check_extern_effect_results(+syms: SymTables) -> String {
     let +layers = syms.struct_fields.get_str("$extern_layers");
     if layers == "" {
@@ -562,5 +206,361 @@ fn Check.Types.check_extern_effect_results(+syms: SymTables) -> String {
     } else {
         Check.Types.check_extern_effect_layers(layers.len().wrap_add(2), layers, 0, syms)
     }
+}
+
+fn Check.Types.check_ffi_libs_loop(rem: U64, +libs: Array<String>, idx: U64) -> String needs { Process } {
+    if rem == 0 || idx >= libs.len() {
+        ""
+    } else {
+        let +lib = libs.get_str(idx).trim();
+        if lib == "" {
+            Check.Types.check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
+        } else {
+            let +chk = Core.Proc.run_out("sh", "-c", f"(/sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null) | grep -Fq '${lib}' || [ -f '/usr/lib/x86_64-linux-gnu/${lib}' ] || [ -f '/lib/x86_64-linux-gnu/${lib}' ] || [ -f '${lib}' ]", "", "", "");
+            if chk.starts_with("0\n") {
+                Check.Types.check_ffi_libs_loop(rem.sat_sub(1), libs, idx.wrap_add(1))
+            } else {
+                lib
+            }
+        }
+    }
+}
+
+fn Check.Types.check_out(+label: String, +res: String, +expect_prefix: String, +expect_sub: String) -> U64 needs { Io } {
+    if res.starts_with(expect_prefix) && res.contains(expect_sub) {
+        let _ok = Io.println("PASS: ".concat(label));
+        0
+    } else {
+        let _f = Io.println(f"FAIL: ${label} => ${res}");
+        1
+    }
+}
+
+fn Check.Types.count_non_len_uses(fuel: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else if ts.kinds.get_u64(pos) == 1 && ts.texts.get_str(pos) == vname {
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+        let +is_ro = next_k == 14 && Check.Types.is_rc_ro_method(ts.texts.get_str(pos.wrap_add(2))) && ts.kinds.get_u64(pos.wrap_add(3)) == 4;
+        if prev_k == 14 || next_k == 11 || is_ro {
+            Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc)
+        } else {
+            Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc.wrap_add(1))
+        }
+    } else {
+        Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc)
+    }
+}
+
+fn Check.Types.count_uses_cf(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else if mode == 1 || mode == 3 {
+        let +arrow = Lex.find_tok_kind(end_pos.sat_sub(pos).wrap_add(1), ts, pos, end_pos, 16);
+        if arrow == 0 || arrow >= end_pos {
+            acc
+        } else {
+            let +b_start = arrow.wrap_add(1);
+            let +b_end = Core.Ast.find_arm_body_end(end_pos.sat_sub(b_start).wrap_add(1), ts, b_start, end_pos, 0);
+            let +body_mode = if mode == 3 { 2 } else { 0 };
+            let +arm_u = if Core.Util.pat_binds_var(arrow.sat_sub(pos).wrap_add(1), ts, pos, arrow, vname) {
+                0
+            } else {
+                Check.Types.count_uses_cf(fuel.sat_sub(1), body_mode, ts, b_start, b_end, vname, 0)
+            };
+            let +next_p = if b_end < end_pos && ts.kinds.get_u64(b_end) == 10 { b_end.wrap_add(1) } else { b_end };
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, next_p, end_pos, vname, Core.Util.max_u64(acc, arm_u))
+        }
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +txt = ts.texts.get_str(pos);
+        if txt == "let" {
+            Check.Types.count_uses_let(fuel, mode, ts, pos, end_pos, vname, acc)
+        } else if txt == "if" {
+            Check.Types.count_uses_if(fuel, mode, ts, pos, end_pos, vname, acc)
+        } else if txt == "match" {
+            let +mb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+            let +s_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), mb, vname, 0);
+            let +m_end = Core.Ast.skip_braced(end_pos.sat_sub(mb).wrap_add(1), ts, mb.wrap_add(1), 1);
+            let +arm_mode = if mode == 2 { 3 } else { 1 };
+            let +arms_u = Check.Types.count_uses_cf(fuel.sat_sub(1), arm_mode, ts, mb.wrap_add(1), m_end.sat_sub(1), vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, m_end, end_pos, vname, acc.wrap_add(s_u).wrap_add(arms_u))
+        } else if txt == "while" || txt == "for" {
+            Check.Types.count_uses_loop(fuel.sat_sub(1), mode, txt == "for", ts, pos, end_pos, vname, acc)
+        } else if k == 6 {
+            let +b_end = Core.Ast.skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
+            let +b_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), b_end.sat_sub(1), vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, b_end, end_pos, vname, acc.wrap_add(b_u))
+        } else if k == 1 && txt == vname {
+            let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+            let +next_k = ts.kinds.get_u64(pos.wrap_add(1));
+            if prev_k == 14 || next_k == 11 {
+                Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc)
+            } else {
+                Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc.wrap_add(1))
+            }
+        } else {
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), end_pos, vname, acc)
+        }
+    }
+}
+
+fn Check.Types.count_uses_if(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    let +tb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+    let +c_u = Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, pos.wrap_add(1), tb, vname, 0);
+    let +t_end = Core.Ast.skip_braced(end_pos.sat_sub(tb).wrap_add(1), ts, tb.wrap_add(1), 1);
+    let +t_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, tb.wrap_add(1), t_end.sat_sub(1), vname, 0);
+    if t_end < end_pos && ts.texts.get_str(t_end) == "else" {
+        let +p_ae = t_end.wrap_add(1);
+        if ts.texts.get_str(p_ae) == "if" {
+            let +e_end = Core.Ast.skip_if_chain(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae, end_pos);
+            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, p_ae, e_end, vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+        } else {
+            let +e_end = Core.Ast.skip_braced(end_pos.sat_sub(p_ae).wrap_add(1), ts, p_ae.wrap_add(1), 1);
+            let +e_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, p_ae.wrap_add(1), e_end.sat_sub(1), vname, 0);
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, e_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(Core.Util.max_u64(t_u, e_u)))
+        }
+    } else {
+        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, t_end, end_pos, vname, acc.wrap_add(c_u).wrap_add(t_u))
+    }
+}
+
+fn Check.Types.count_uses_let(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    let +is_s0 = ts.kinds.get_u64(pos.wrap_add(1)) == 26 && ts.texts.get_str(pos.wrap_add(2)) == "secret";
+    let +p_r = if is_s0 { pos.wrap_add(3) } else { pos.wrap_add(1) };
+    let +is_reuse = ts.kinds.get_u64(p_r) == 24;
+    let +p_s1 = if is_reuse { p_r.wrap_add(1) } else { p_r };
+    let +is_s1 = ts.kinds.get_u64(p_s1) == 26 && ts.texts.get_str(p_s1.wrap_add(1)) == "secret";
+    let +p_n = if is_s1 { p_s1.wrap_add(2) } else { p_s1 };
+    let +bname = ts.texts.get_str(p_n);
+    let +rhs_start = p_n.wrap_add(2);
+    let +semi_p = Core.Ast.skip_to_top_semi(end_pos.sat_sub(rhs_start).wrap_add(1), ts, rhs_start, end_pos, 0);
+    let +rhs_u = if mode == 2 && acc == 0 {
+        Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, rhs_start, semi_p, vname, 0)
+    } else {
+        Check.Types.count_uses_cf(fuel.sat_sub(1), 0, ts, rhs_start, semi_p, vname, 0)
+    };
+    if bname == vname {
+        acc.wrap_add(rhs_u)
+    } else {
+        let +next_p = if semi_p < end_pos && ts.kinds.get_u64(semi_p) == 13 { semi_p.wrap_add(1) } else { semi_p };
+        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, next_p, end_pos, vname, acc.wrap_add(rhs_u))
+    }
+}
+
+fn Check.Types.count_uses_loop(fuel: U64, mode: U64, is_for: Bool, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else {
+        let +lb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+        let +l_end = Core.Ast.skip_braced(end_pos.sat_sub(lb).wrap_add(1), ts, lb.wrap_add(1), 1);
+        let +mult = if mode == 2 { 2 } else { 1 };
+        let +hdr_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), lb, vname, 0);
+        let +acc_name = if is_for { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +b_u = if is_for && acc_name == vname {
+            0
+        } else {
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, lb.wrap_add(1), l_end.sat_sub(1), vname, 0).wrap_mul(mult)
+        };
+        let +tot = if is_for { hdr_u.wrap_add(b_u) } else { hdr_u.wrap_mul(mult).wrap_add(b_u) };
+        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, l_end, end_pos, vname, acc.wrap_add(tot))
+    }
+}
+
+fn Check.Types.count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, count: U64, depth: U64) -> U64 {
+    count.wrap_add(Check.Types.count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
+}
+
+fn Check.Types.err_union_fields_loop(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +mt = parts.get_str(idx);
+        let +line = f"    ${Check.Types.c_type_of(mt)} _v${idx.to_str()};\n";
+        Check.Types.err_union_fields_loop(rem.sat_sub(1), parts, idx.wrap_add(1), acc.concat(line))
+    }
+}
+
+fn Check.Types.err_union_index(+union_ty: String, +member: String) -> U64 {
+    if union_ty.contains("|") == false {
+        999999
+    } else {
+        let +parts = union_ty.split("|");
+        Check.Types.err_union_index_loop(parts.len().wrap_add(1), parts, 0, member)
+    }
+}
+
+fn Check.Types.err_union_index_loop(rem: U64, +parts: Array<String>, idx: U64, +member: String) -> U64 {
+    if rem == 0 || idx >= parts.len() {
+        999999
+    } else if parts.get_str(idx) == member {
+        idx
+    } else {
+        Check.Types.err_union_index_loop(rem.sat_sub(1), parts, idx.wrap_add(1), member)
+    }
+}
+
+fn Check.Types.gfn_arg_ok(+syms: SymTables, +param_ty: String, +arg_ty: String) -> Bool {
+    if syms.struct_fields.contains("$ref_base:".concat(param_ty)) {
+        arg_ty == param_ty
+    } else {
+        Check.Types.types_compat(param_ty, arg_ty)
+    }
+}
+
+fn Check.Types.is_rc_ro_method(+m: String) -> Bool {
+    m == "len" || m == "get" || m == "get_u64" || m == "get_str" || m == "get_opt_u64" || m == "get_opt_str" || m == "contains" || m == "byte_at" || m == "finish"
+}
+
+fn Check.Types.map_val_ty(+bty: String) -> String {
+    if bty.starts_with("Map<") && bty.len() > 5 {
+        let +inner = bty.slice(4, bty.len().sat_sub(1));
+        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
+        if ci < inner.len() {
+            inner.slice(ci.wrap_add(1), inner.len())
+        } else {
+            "U64"
+        }
+    } else {
+        "U64"
+    }
+}
+
+fn Check.Types.resolve_concrete_ty(+t: String) -> String {
+    if t == "IntLit" { "U64" } else { t }
+}
+
+fn Check.Types.subst_type_name(rem: U64, +bty: String, +tmap: Map<String, String>) -> String {
+    if rem == 0 {
+        bty
+    } else if tmap.contains(bty) {
+        tmap.get_str(bty)
+    } else if bty.starts_with("Option<") {
+        f"Option<${Check.Types.subst_type_name(rem.sat_sub(1), Core.Ast.opt_inner(bty), tmap)}>"
+    } else if bty.starts_with("Box<") {
+        f"Box<${Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.box_inner(bty), tmap)}>"
+    } else if bty.starts_with("Array<") {
+        f"Array<${Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.arr_inner(bty), tmap)}>"
+    } else if bty.starts_with("Set<") && bty.len() > 5 {
+        f"Set<${Check.Types.subst_type_name(rem.sat_sub(1), bty.slice(4, bty.len().sat_sub(1)), tmap)}>"
+    } else if bty.starts_with("Result<") {
+        f"Result<${Check.Types.subst_type_name(rem.sat_sub(1), Core.Util.res_ok_ty(bty), tmap)},${Check.Types.subst_type_name(rem.sat_sub(1), Core.Util.res_err_ty(bty), tmap)}>"
+    } else if bty.starts_with("Tuple<") {
+        let +n = Check.Types.tup_arity(bty);
+        let +s0 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 0), tmap);
+        let +s1 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 1), tmap);
+        if n == 4 {
+            let +s2 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 2), tmap);
+            let +s3 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 3), tmap);
+            f"Tuple<${s0},${s1},${s2},${s3}>"
+        } else if n == 3 {
+            let +s2 = Check.Types.subst_type_name(rem.sat_sub(1), Check.Types.tup_elem_at(bty, 2), tmap);
+            f"Tuple<${s0},${s1},${s2}>"
+        } else {
+            f"Tuple<${s0},${s1}>"
+        }
+    } else {
+        bty
+    }
+}
+
+fn Check.Types.tup_all_builtin(+bty: String) -> Bool {
+    let +n = Check.Types.tup_arity(bty);
+    let +b01 = Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 0)) && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 1));
+    if n == 4 {
+        b01 && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 2)) && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 3))
+    } else if n == 3 {
+        b01 && Lex.is_builtin_c_type(Check.Types.tup_elem_at(bty, 2))
+    } else {
+        b01
+    }
+}
+
+fn Check.Types.tup_all_upper(+bty: String) -> Bool {
+    let +n = Check.Types.tup_arity(bty);
+    let +u01 = Lex.is_upper(Check.Types.tup_elem_at(bty, 0).byte_at(0)) && Lex.is_upper(Check.Types.tup_elem_at(bty, 1).byte_at(0));
+    if n == 4 {
+        u01 && Lex.is_upper(Check.Types.tup_elem_at(bty, 2).byte_at(0)) && Lex.is_upper(Check.Types.tup_elem_at(bty, 3).byte_at(0))
+    } else if n == 3 {
+        u01 && Lex.is_upper(Check.Types.tup_elem_at(bty, 2).byte_at(0))
+    } else {
+        u01
+    }
+}
+
+fn Check.Types.tup_arity(+bty: String) -> U64 {
+    if bty.starts_with("Tuple<") && bty.len() > 7 {
+        let +inner = bty.slice(6, bty.len().sat_sub(1));
+        Check.Types.tup_arity_loop(inner.len().wrap_add(1), inner, 0, 0)
+    } else {
+        0
+    }
+}
+
+fn Check.Types.tup_arity_loop(rem: U64, +inner: String, start: U64, acc: U64) -> U64 {
+    if rem == 0 || start >= inner.len() {
+        acc
+    } else {
+        let +ci = Core.Ast.find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
+        if ci >= inner.len() {
+            acc.wrap_add(1)
+        } else {
+            Check.Types.tup_arity_loop(rem.sat_sub(1), inner, ci.wrap_add(1), acc.wrap_add(1))
+        }
+    }
+}
+
+fn Check.Types.tup_elem_at(+bty: String, idx: U64) -> String {
+    if bty.starts_with("Tuple<") && bty.len() > 7 {
+        let +inner = bty.slice(6, bty.len().sat_sub(1));
+        Check.Types.tup_elem_loop(inner.len().wrap_add(1), inner, 0, 0, idx)
+    } else {
+        "U64"
+    }
+}
+
+fn Check.Types.tup_elem_loop(rem: U64, +inner: String, start: U64, cur: U64, target: U64) -> String {
+    if rem == 0 || start >= inner.len() {
+        "U64"
+    } else {
+        let +ci = Core.Ast.find_top_comma(inner.len().sat_sub(start).wrap_add(1), inner, start, 0);
+        if cur == target {
+            inner.slice(start, ci)
+        } else if ci >= inner.len() {
+            "U64"
+        } else {
+            Check.Types.tup_elem_loop(rem.sat_sub(1), inner, ci.wrap_add(1), cur.wrap_add(1), target)
+        }
+    }
+}
+
+fn Check.Types.tup_first(+bty: String) -> String {
+    Check.Types.tup_elem_at(bty, 0)
+}
+
+fn Check.Types.tup_second(+bty: String) -> String {
+    Check.Types.tup_elem_at(bty, 1)
+}
+
+fn Check.Types.types_compat(+a: String, +b: String) -> Bool {
+    if a == b {
+        true
+    } else if (a == "IntLit" && Lex.is_int_type(b)) || (b == "IntLit" && Lex.is_int_type(a)) {
+        true
+    } else if (a == "Array" && b.starts_with("Array<")) || (b == "Array" && a.starts_with("Array<")) {
+        true
+    } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
+        true
+    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
+        true
+    } else {
+        false
+    }
+}
+
+fn Check.Types.unify_types(+a: String, +b: String) -> String {
+    if a == "IntLit" { b } else if b == "IntLit" { a } else { a }
 }
 

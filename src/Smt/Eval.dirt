@@ -1,13 +1,57 @@
-fn Smt.Eval.is_int_str(+s: String) -> Bool {
-    if s.starts_with("-") && s.len() > 1 { Lex.is_uint_str(s.slice(1, s.len())) } else { Lex.is_uint_str(s) }
+fn Smt.Eval.build_env(rem: U64, idx: U64, +ivars: Array<String>, +bvars: Array<String>, seed: U64, +bounds: Map<String, String>, +env: Map<String, String>) -> Map<String, String> {
+    if rem == 0 {
+        env
+    } else if idx < ivars.len() {
+        let +v = ivars.get_str(idx);
+        let +val = Smt.Eval.sample_int(seed.wrap_add(idx.wrap_mul(3)), v, bounds);
+        Smt.Eval.build_env(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, seed.wrap_mul(7).wrap_add(1), bounds, env.insert(v, val))
+    } else {
+        let +bi = idx.sat_sub(ivars.len());
+        if bi >= bvars.len() {
+            env
+        } else {
+            let +bv = bvars.get_str(bi);
+            let +bval = if seed.wrap_rem(2) == 0 { "false" } else { "true" };
+            Smt.Eval.build_env(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, seed.wrap_div(2).wrap_add(1), bounds, env.insert(bv, bval))
+        }
+    }
 }
 
-fn Smt.Eval.smt_mod(a: I64, m: I64) -> I64 {
-    if m <= 0 {
-        0
+fn Smt.Eval.check_asserts(rem: U64, +asserts: Array<String>, idx: U64, +env: Map<String, String>) -> Bool {
+    if rem == 0 || idx >= asserts.len() {
+        true
     } else {
-        let +r = a.wrap_rem(m);
-        if r < 0 { r.wrap_add(m) } else { r }
+        let +v = Smt.Eval.eval_expr(32, asserts.get_str(idx), env);
+        v == "true" && Smt.Eval.check_asserts(rem.sat_sub(1), asserts, idx.wrap_add(1), env)
+    }
+}
+
+fn Smt.Eval.eval_adt_unary(+op: String, +v: String) -> String {
+    if v == "" {
+        ""
+    } else if op == "str.len" {
+        if Smt.Str.is_lit(v) { Smt.Str.unquote(v).len().to_str() } else { "" }
+    } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
+        f"(${op} ${v})"
+    } else if op == "opt__is_some" {
+        if v == "opt__none" { "false" } else if v.starts_with("(opt__some ") { "true" } else { "" }
+    } else if op == "opt__val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "opt__some" { vp.get_str(1).trim() } else { "" }
+    } else if op == "res__is_ok" {
+        if v.starts_with("(res__ok ") { "true" } else if v.starts_with("(res__err ") { "false" } else { "" }
+    } else if op == "res__ok_val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "res__ok" { vp.get_str(1).trim() } else { "" }
+    } else if op == "res__err_val" {
+        let +vp = Core.Util.sexp_args(v);
+        if vp.len() == 2 && vp.get_str(0) == "res__err" { vp.get_str(1).trim() } else { "" }
+    } else if op.starts_with("fld__") {
+        let +vp = Core.Util.sexp_args(v);
+        let +k = Core.Str.str_to_u64(op.slice(5, op.len()));
+        if vp.len() > k.wrap_add(1) && vp.get_str(0).starts_with("mk__") { vp.get_str(k.wrap_add(1)).trim() } else { "" }
+    } else {
+        ""
     }
 }
 
@@ -57,6 +101,21 @@ fn Smt.Eval.eval_binop(+op: String, +va: String, +vb: String) -> String {
         else { "" }
     } else {
         ""
+    }
+}
+
+fn Smt.Eval.eval_ctor_args(fuel: U64, +ps: Array<String>, idx: U64, +env: Map<String, String>, +acc: String) -> String {
+    if fuel == 0 {
+        ""
+    } else if idx >= ps.len() {
+        acc
+    } else {
+        let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(idx), env);
+        if v == "" {
+            ""
+        } else {
+            Smt.Eval.eval_ctor_args(fuel.sat_sub(1), ps, idx.wrap_add(1), env, f"${acc} ${v}")
+        }
     }
 }
 
@@ -122,6 +181,21 @@ fn Smt.Eval.eval_expr(fuel: U64, +e: String, +env: Map<String, String>) -> Strin
     }
 }
 
+fn Smt.Eval.extract_asserts(rem: U64, +lines: Array<String>, idx: U64, +fdefs: Map<String, String>, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +next = if ln.len() > 10 && ln.starts_with("(assert ") && ln.slice(ln.len().sat_sub(1), ln.len()) == ")" {
+            let +body = ln.slice(8, ln.len().sat_sub(1)).trim();
+            acc.push(Smt.fast_inline_one(24, body, fdefs))
+        } else {
+            acc
+        };
+        Smt.Eval.extract_asserts(rem.sat_sub(1), lines, idx.wrap_add(1), fdefs, next)
+    }
+}
+
 fn Smt.Eval.extract_int_vars(rem: U64, +lines: Array<String>, idx: U64, +acc: Array<String>) -> Array<String> {
     if rem == 0 || idx >= lines.len() {
         acc
@@ -137,82 +211,20 @@ fn Smt.Eval.extract_int_vars(rem: U64, +lines: Array<String>, idx: U64, +acc: Ar
     }
 }
 
-fn Smt.Eval.sample_int(k: U64, +v: String, +bounds: Map<String, String>) -> String {
-    if bounds.contains(f"str:${v}") {
-        let +sc = k.wrap_rem(5);
-        if sc == 0 { "\"\"" }
-        else if sc == 1 { "\"a\"" }
-        else if sc == 2 { "\"b\"" }
-        else if sc == 3 { "\"ab\"" }
-        else { "\"aa\"" }
+fn Smt.Eval.extract_str_vars_loop(rem: U64, +lines: Array<String>, idx: U64, +ivars: Array<String>, +bounds: Map<String, String>) -> (Array<String>, Map<String, String>) {
+    if rem == 0 || idx >= lines.len() {
+        (ivars, bounds)
     } else {
-        let +is_u = bounds.contains(v);
-        let +ub = if bounds.contains(f"ub:${v}") { bounds.get_str(f"ub:${v}") } else { "100" };
-        let +ub_num = Core.Str.str_to_u64(ub);
-        let +ub_safe = if ub_num > 1000000 { "1000" } else { ub };
-        let +c = k.wrap_rem(10);
-        if c == 0 { "0" }
-        else if c == 1 { "1" }
-        else if c == 2 { if is_u { "2" } else { "-1" } }
-        else if c == 3 { ub_safe }
-        else if c == 4 { if is_u { "7" } else { "-2" } }
-        else if c == 5 { if Core.Str.str_to_u64(ub_safe) > 0 { Core.Str.str_to_u64(ub_safe).sat_sub(1).to_str() } else { "0" } }
-        else if c == 6 { "13" }
-        else if c == 7 { if is_u { "42" } else { "-42" } }
-        else if c == 8 { if is_u && ub_num >= 65535 { "65535" } else { "100" } }
-        else { if is_u && ub_num >= 65536 { "65536" } else { "255" } }
-    }
-}
-
-fn Smt.Eval.build_env(rem: U64, idx: U64, +ivars: Array<String>, +bvars: Array<String>, seed: U64, +bounds: Map<String, String>, +env: Map<String, String>) -> Map<String, String> {
-    if rem == 0 {
-        env
-    } else if idx < ivars.len() {
-        let +v = ivars.get_str(idx);
-        let +val = Smt.Eval.sample_int(seed.wrap_add(idx.wrap_mul(3)), v, bounds);
-        Smt.Eval.build_env(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, seed.wrap_mul(7).wrap_add(1), bounds, env.insert(v, val))
-    } else {
-        let +bi = idx.sat_sub(ivars.len());
-        if bi >= bvars.len() {
-            env
+        let +ln = lines.get_str(idx).trim();
+        if ln.len() > 23 && ln.starts_with("(declare-const ") && Smt.Str.ends_with(ln, " String)") {
+            let +v = ln.slice(15, ln.len().sat_sub(8)).trim();
+            if v != "" && v.contains(" ") == false {
+                Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars.push(v), bounds.insert(f"str:${v}", "1"))
+            } else {
+                Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars, bounds)
+            }
         } else {
-            let +bv = bvars.get_str(bi);
-            let +bval = if seed.wrap_rem(2) == 0 { "false" } else { "true" };
-            Smt.Eval.build_env(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, seed.wrap_div(2).wrap_add(1), bounds, env.insert(bv, bval))
-        }
-    }
-}
-
-fn Smt.Eval.fmt_model(rem: U64, idx: U64, +ivars: Array<String>, +bvars: Array<String>, +env: Map<String, String>, acc: StrBuf) -> String {
-    if rem == 0 {
-        acc.finish()
-    } else if idx < ivars.len() {
-        let +v = ivars.get_str(idx);
-        let +val = env.get_str(v);
-        let +sort = if Smt.Str.is_lit(val) { "String" } else { "Int" };
-        Smt.Eval.fmt_model(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, env, acc.push(f"(define-fun ${v} () ${sort} ${val}) "))
-    } else {
-        let +bi = idx.sat_sub(ivars.len());
-        if bi >= bvars.len() {
-            acc.finish()
-        } else {
-            let +v = bvars.get_str(bi);
-            Smt.Eval.fmt_model(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, env, acc.push(f"(define-fun ${v} () Bool ${env.get_str(v)}) "))
-        }
-    }
-}
-
-fn Smt.Eval.search_loop(rem: U64, trial: U64, +goal: String, +asserts: Array<String>, +ivars: Array<String>, +bvars: Array<String>, +bounds: Map<String, String>) -> String {
-    if rem == 0 {
-        ""
-    } else {
-        let +env = Smt.Eval.build_env(ivars.len().wrap_add(bvars.len()).wrap_add(1), 0, ivars, bvars, trial, bounds, Map::new());
-        let +ok_pre = Smt.Eval.check_asserts(asserts.len().wrap_add(1), asserts, 0, env);
-        let +res = if ok_pre { Smt.Eval.eval_expr(48, goal, env) } else { "" };
-        if res == "false" {
-            "sat: ".concat(Smt.Eval.fmt_model(ivars.len().wrap_add(bvars.len()).wrap_add(1), 0, ivars, bvars, env, StrBuf::new()))
-        } else {
-            Smt.Eval.search_loop(rem.sat_sub(1), trial.wrap_add(1), goal, asserts, ivars, bvars, bounds)
+            Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars, bounds)
         }
     }
 }
@@ -246,28 +258,27 @@ fn Smt.Eval.find_counterexample(+smt: String) -> String {
     }
 }
 
-fn Smt.Eval.extract_asserts(rem: U64, +lines: Array<String>, idx: U64, +fdefs: Map<String, String>, +acc: Array<String>) -> Array<String> {
-    if rem == 0 || idx >= lines.len() {
-        acc
+fn Smt.Eval.fmt_model(rem: U64, idx: U64, +ivars: Array<String>, +bvars: Array<String>, +env: Map<String, String>, acc: StrBuf) -> String {
+    if rem == 0 {
+        acc.finish()
+    } else if idx < ivars.len() {
+        let +v = ivars.get_str(idx);
+        let +val = env.get_str(v);
+        let +sort = if Smt.Str.is_lit(val) { "String" } else { "Int" };
+        Smt.Eval.fmt_model(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, env, acc.push(f"(define-fun ${v} () ${sort} ${val}) "))
     } else {
-        let +ln = lines.get_str(idx).trim();
-        let +next = if ln.len() > 10 && ln.starts_with("(assert ") && ln.slice(ln.len().sat_sub(1), ln.len()) == ")" {
-            let +body = ln.slice(8, ln.len().sat_sub(1)).trim();
-            acc.push(Smt.fast_inline_one(24, body, fdefs))
+        let +bi = idx.sat_sub(ivars.len());
+        if bi >= bvars.len() {
+            acc.finish()
         } else {
-            acc
-        };
-        Smt.Eval.extract_asserts(rem.sat_sub(1), lines, idx.wrap_add(1), fdefs, next)
+            let +v = bvars.get_str(bi);
+            Smt.Eval.fmt_model(rem.sat_sub(1), idx.wrap_add(1), ivars, bvars, env, acc.push(f"(define-fun ${v} () Bool ${env.get_str(v)}) "))
+        }
     }
 }
 
-fn Smt.Eval.check_asserts(rem: U64, +asserts: Array<String>, idx: U64, +env: Map<String, String>) -> Bool {
-    if rem == 0 || idx >= asserts.len() {
-        true
-    } else {
-        let +v = Smt.Eval.eval_expr(32, asserts.get_str(idx), env);
-        v == "true" && Smt.Eval.check_asserts(rem.sat_sub(1), asserts, idx.wrap_add(1), env)
-    }
+fn Smt.Eval.is_int_str(+s: String) -> Bool {
+    if s.starts_with("-") && s.len() > 1 { Lex.is_uint_str(s.slice(1, s.len())) } else { Lex.is_uint_str(s) }
 }
 
 fn Smt.Eval.is_safe_i64(+s: String) -> Bool {
@@ -275,65 +286,54 @@ fn Smt.Eval.is_safe_i64(+s: String) -> Bool {
     else { s.len() > 0 && s.len() <= 15 && Lex.is_uint_str(s) }
 }
 
-fn Smt.Eval.eval_adt_unary(+op: String, +v: String) -> String {
-    if v == "" {
-        ""
-    } else if op == "str.len" {
-        if Smt.Str.is_lit(v) { Smt.Str.unquote(v).len().to_str() } else { "" }
-    } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
-        f"(${op} ${v})"
-    } else if op == "opt__is_some" {
-        if v == "opt__none" { "false" } else if v.starts_with("(opt__some ") { "true" } else { "" }
-    } else if op == "opt__val" {
-        let +vp = Core.Util.sexp_args(v);
-        if vp.len() == 2 && vp.get_str(0) == "opt__some" { vp.get_str(1).trim() } else { "" }
-    } else if op == "res__is_ok" {
-        if v.starts_with("(res__ok ") { "true" } else if v.starts_with("(res__err ") { "false" } else { "" }
-    } else if op == "res__ok_val" {
-        let +vp = Core.Util.sexp_args(v);
-        if vp.len() == 2 && vp.get_str(0) == "res__ok" { vp.get_str(1).trim() } else { "" }
-    } else if op == "res__err_val" {
-        let +vp = Core.Util.sexp_args(v);
-        if vp.len() == 2 && vp.get_str(0) == "res__err" { vp.get_str(1).trim() } else { "" }
-    } else if op.starts_with("fld__") {
-        let +vp = Core.Util.sexp_args(v);
-        let +k = Core.Str.str_to_u64(op.slice(5, op.len()));
-        if vp.len() > k.wrap_add(1) && vp.get_str(0).starts_with("mk__") { vp.get_str(k.wrap_add(1)).trim() } else { "" }
+fn Smt.Eval.sample_int(k: U64, +v: String, +bounds: Map<String, String>) -> String {
+    if bounds.contains(f"str:${v}") {
+        let +sc = k.wrap_rem(5);
+        if sc == 0 { "\"\"" }
+        else if sc == 1 { "\"a\"" }
+        else if sc == 2 { "\"b\"" }
+        else if sc == 3 { "\"ab\"" }
+        else { "\"aa\"" }
     } else {
-        ""
+        let +is_u = bounds.contains(v);
+        let +ub = if bounds.contains(f"ub:${v}") { bounds.get_str(f"ub:${v}") } else { "100" };
+        let +ub_num = Core.Str.str_to_u64(ub);
+        let +ub_safe = if ub_num > 1000000 { "1000" } else { ub };
+        let +c = k.wrap_rem(10);
+        if c == 0 { "0" }
+        else if c == 1 { "1" }
+        else if c == 2 { if is_u { "2" } else { "-1" } }
+        else if c == 3 { ub_safe }
+        else if c == 4 { if is_u { "7" } else { "-2" } }
+        else if c == 5 { if Core.Str.str_to_u64(ub_safe) > 0 { Core.Str.str_to_u64(ub_safe).sat_sub(1).to_str() } else { "0" } }
+        else if c == 6 { "13" }
+        else if c == 7 { if is_u { "42" } else { "-42" } }
+        else if c == 8 { if is_u && ub_num >= 65535 { "65535" } else { "100" } }
+        else { if is_u && ub_num >= 65536 { "65536" } else { "255" } }
     }
 }
 
-fn Smt.Eval.eval_ctor_args(fuel: U64, +ps: Array<String>, idx: U64, +env: Map<String, String>, +acc: String) -> String {
-    if fuel == 0 {
+fn Smt.Eval.search_loop(rem: U64, trial: U64, +goal: String, +asserts: Array<String>, +ivars: Array<String>, +bvars: Array<String>, +bounds: Map<String, String>) -> String {
+    if rem == 0 {
         ""
-    } else if idx >= ps.len() {
-        acc
     } else {
-        let +v = Smt.Eval.eval_expr(fuel.sat_sub(1), ps.get_str(idx), env);
-        if v == "" {
-            ""
+        let +env = Smt.Eval.build_env(ivars.len().wrap_add(bvars.len()).wrap_add(1), 0, ivars, bvars, trial, bounds, Map::new());
+        let +ok_pre = Smt.Eval.check_asserts(asserts.len().wrap_add(1), asserts, 0, env);
+        let +res = if ok_pre { Smt.Eval.eval_expr(48, goal, env) } else { "" };
+        if res == "false" {
+            "sat: ".concat(Smt.Eval.fmt_model(ivars.len().wrap_add(bvars.len()).wrap_add(1), 0, ivars, bvars, env, StrBuf::new()))
         } else {
-            Smt.Eval.eval_ctor_args(fuel.sat_sub(1), ps, idx.wrap_add(1), env, f"${acc} ${v}")
+            Smt.Eval.search_loop(rem.sat_sub(1), trial.wrap_add(1), goal, asserts, ivars, bvars, bounds)
         }
     }
 }
 
-fn Smt.Eval.extract_str_vars_loop(rem: U64, +lines: Array<String>, idx: U64, +ivars: Array<String>, +bounds: Map<String, String>) -> (Array<String>, Map<String, String>) {
-    if rem == 0 || idx >= lines.len() {
-        (ivars, bounds)
+fn Smt.Eval.smt_mod(a: I64, m: I64) -> I64 {
+    if m <= 0 {
+        0
     } else {
-        let +ln = lines.get_str(idx).trim();
-        if ln.len() > 23 && ln.starts_with("(declare-const ") && Smt.Str.ends_with(ln, " String)") {
-            let +v = ln.slice(15, ln.len().sat_sub(8)).trim();
-            if v != "" && v.contains(" ") == false {
-                Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars.push(v), bounds.insert(f"str:${v}", "1"))
-            } else {
-                Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars, bounds)
-            }
-        } else {
-            Smt.Eval.extract_str_vars_loop(rem.sat_sub(1), lines, idx.wrap_add(1), ivars, bounds)
-        }
+        let +r = a.wrap_rem(m);
+        if r < 0 { r.wrap_add(m) } else { r }
     }
 }
 

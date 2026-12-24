@@ -1,35 +1,207 @@
-fn Cli.Main.cmd_pkg_audit(+in_path: String) -> U64 needs { Fs, Io } {
-    let +raw = Core.Fs.read_or(in_path, "");
-    let +mpos = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "BUNDLE_BLAKE3 ", 0);
-    if raw.starts_with("DIRT_BUNDLE_V1\n") == false || mpos >= raw.len() {
-        let _e = Io.println("error: BundleIntegrityError (invalid header or missing signature)");
-        8
+fn Cli.Main.cli_cmd_class(+cmd: String) -> U64 {
+    dispatch CliCmdClass(cmd) else if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "context" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bench" || cmd == "fuzz" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "run" || cmd == "build" || cmd == "build-wasm" || cmd == "build-web" || cmd == "build-coro-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "batch-patch" || cmd == "history" || cmd == "blame" {
+        2
+    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "release" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
+        1
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" || cmd == "sync" || cmd == "cache" {
+        3
+    } else if cmd == "test" || cmd == "falsify" || cmd == "check" {
+        4
     } else {
-        let +body = raw.slice(0, mpos);
-        let +sig_start = mpos.wrap_add(14);
-        let +sig_end = Core.Str.find_sub_loop(raw.len().sat_sub(sig_start).wrap_add(1), raw, "\n", sig_start);
-        let +exp_sig = if sig_end <= raw.len() { raw.slice(sig_start, sig_end) } else { raw.slice(sig_start, raw.len()) };
-        let +act_sig = Core.Hash.content_hash(body);
-        let +has_trailing = sig_end < raw.len() && sig_end.wrap_add(1) != raw.len();
-        if act_sig != exp_sig || has_trailing {
-            let _e = Io.println("error: BundleIntegrityError (manifest BLAKE3 mismatch)");
-            8
+        0
+    }
+}
+
+fn Cli.Main.cli_collect_args(rem: U64, idx: U64, n: U64, +acc: Array<String>) -> Array<String> needs { Args } {
+    if rem == 0 || idx >= n { acc } else { Cli.Main.cli_collect_args(rem.sat_sub(1), idx.wrap_add(1), n, acc.push(Args.arg(idx))) }
+}
+
+fn Cli.Main.cli_current_branch(+db: String) -> String needs { Fs, Sqlite, Env, Process } {
+    let +e = Env.get("DIRT_BRANCH");
+    if e != "" {
+        e
+    } else {
+        let +gd = if Env.get("DIRT_DB") != "" { "" } else { Db.Vcs.worktree_git_dir() };
+        let +use_wt = gd != "" && (db.starts_with("/tmp/") == false || gd.starts_with("/tmp/"));
+        let +wb = if use_wt { Cli.Main.cli_worktree_branch() } else { "" };
+        if wb != "" && Db.Store.branch_exists(db, wb) {
+            wb
         } else {
-            let +combined = Db.Canon.pull_parse_loop(body.len().wrap_add(1), body, 15, mpos, "");
-            if combined.starts_with("ERR:") {
-                let _e = Io.println(f"error: BundleIntegrityError (${combined})");
-                8
+            let +h = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
+            if h == "" || h == "OK" || h.starts_with("ERROR") || Db.Store.branch_exists(db, h) == false { "main" } else { h }
+        }
+    }
+}
+
+fn Cli.Main.cli_default_db() -> String needs { Env, Process, Fs } {
+    let +f = Cli.Main.cli_find_db();
+    if f != "" {
+        f
+    } else {
+        let +gd = Cli.Main.cli_git_common_dir();
+        if gd != "" { f"${gd}/dirt.db" } else { "dirt.db" }
+    }
+}
+
+fn Cli.Main.cli_find_db() -> String needs { Env, Process, Fs } {
+    let +e = Env.get("DIRT_DB");
+    if e != "" {
+        e
+    } else {
+        let +gdb = Cli.Main.cli_git_common_db();
+        if gdb != "" {
+            gdb
+        } else {
+            let +top = Cli.Main.cli_git_toplevel();
+            let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
+            let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
+            if cwd != "" { Cli.Main.cli_find_db_bounded(12, cwd, top) } else { Cli.Main.cli_find_db_loop(12, "") }
+        }
+    }
+}
+
+fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> String needs { Process } {
+    if rem == 0 || dir == "" {
+        ""
+    } else {
+        let +pfx = if dir == "/" { "/" } else { f"${dir}/" };
+        let +cand = f"${pfx}dirt.db";
+        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}src/_manifest.txt", "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}dirt.toml", "", "", "").starts_with("0\n") {
+            cand
+        } else if dir == "/" || (stop_at != "" && dir == stop_at) {
+            ""
+        } else {
+            let +pr = Core.Proc.run_out("dirname", dir, "", "", "", "");
+            if pr.starts_with("0\n") == false {
+                ""
             } else {
-                let +ts = Lex.lex_source(combined);
-                let +ar = Db.Pkg.audit_bundle_caps_loop(ts.kinds.len().wrap_add(1), ts, 0, "", "", 0, 0);
-                let +exts = if ar.stmts == "" { "none" } else { Db.Canon.canon_sort_csv(ar.stmts) };
-                let +caps = if ar.expr == "" { "pure" } else { Db.Canon.canon_sort_csv(ar.expr) };
-                let _1 = Io.println("pkg_blake3: ".concat(act_sig));
-                let _2 = Io.println("defs: ".concat(ar.pos.to_str()));
-                let _3 = Io.println("laws: ".concat(ar.ty));
-                let _4 = Io.println("extern_layers: ".concat(exts));
-                let _5 = Io.println("capabilities: ".concat(caps));
-                0
+                let +parent = Core.Text.first_out_line(pr).trim();
+                if parent == "" || parent == dir { "" } else { Cli.Main.cli_find_db_bounded(rem.sat_sub(1), parent, stop_at) }
+            }
+        }
+    }
+}
+
+fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Process } {
+    if rem == 0 {
+        ""
+    } else if Core.Proc.run_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("src/_manifest.txt"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("dirt.toml"), "", "", "").starts_with("0\n") {
+        prefix.concat("dirt.db")
+    } else {
+        Cli.Main.cli_find_db_loop(rem.sat_sub(1), prefix.concat("../"))
+    }
+}
+
+fn Cli.Main.cli_git_common_db() -> String needs { Process, Fs, Env } {
+    let +gd = Cli.Main.cli_git_common_dir();
+    if gd == "" {
+        ""
+    } else {
+        let +has_git_sfx = gd.len() > 5 && gd.slice(gd.len().sat_sub(5), gd.len()) == "/.git";
+        let +common_root = if has_git_sfx { gd.slice(0, gd.len().sat_sub(5)) } else { f"${gd}/.." };
+        let +sub_db = Cli.Main.cli_subdir_common_db(common_root);
+        if sub_db != "" {
+            sub_db
+        } else {
+            let +c1 = f"${gd}/dirt.db";
+            if Core.Proc.run_out("test", "-f", c1, "", "", "").starts_with("0\n") {
+                c1
+            } else {
+                let +c2 = f"${common_root}/dirt.db";
+                if Core.Proc.run_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
+            }
+        }
+    }
+}
+
+fn Cli.Main.cli_git_common_dir() -> String needs { Process, Fs, Env } {
+    if Core.Util.has_git_marker() == false {
+        ""
+    } else {
+        let +r = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", "", "");
+        if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
+    }
+}
+
+fn Cli.Main.cli_git_toplevel() -> String needs { Process, Fs, Env } {
+    if Core.Util.has_git_marker() == false {
+        ""
+    } else {
+        let +r = Core.Proc.run_out("git", "rev-parse", "--show-toplevel", "", "", "");
+        if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
+    }
+}
+
+fn Cli.Main.cli_insert(+av: Array<String>, at: U64, +val: String) -> Array<String> {
+    Cli.Main.cli_insert_loop(av.len().wrap_add(2), av, 0, at, val, Core.Str.empty_strs())
+}
+
+fn Cli.Main.cli_insert_loop(rem: U64, +av: Array<String>, i: U64, at: U64, +val: String, +acc: Array<String>) -> Array<String> {
+    if rem == 0 {
+        acc
+    } else if i == at {
+        Cli.Main.cli_insert_loop(rem.sat_sub(1), av, i.wrap_add(1), at, val, acc.push(val))
+    } else {
+        let +src_i = if i > at { i.sat_sub(1) } else { i };
+        if src_i >= av.len() { acc } else { Cli.Main.cli_insert_loop(rem.sat_sub(1), av, i.wrap_add(1), at, val, acc.push(av.get_str(src_i))) }
+    }
+}
+
+fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process, Fs, Env } {
+    if Core.Util.has_git_marker() == false {
+        false
+    } else {
+        let +r1 = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
+        let +d2 = Cli.Main.cli_git_common_dir();
+        if r1.starts_with("0\n") == false || d2 == "" {
+            false
+        } else {
+            let +d1 = Core.Text.first_out_line(r1).trim();
+            d1 != "" && d1 != d2
+        }
+    }
+}
+
+fn Cli.Main.cli_looks_like_db(+s: String) -> Bool {
+    let +l = s.len();
+    (l > 3 && s.slice(l.sat_sub(3), l) == ".db") || s.starts_with("postgres://") || s.starts_with("postgresql://")
+}
+
+fn Cli.Main.cli_sanitize_branch(+s: String) -> String {
+    s.trim().replace("/", "_").replace("-", "_").replace(".", "_")
+}
+
+fn Cli.Main.cli_subdir_common_db(+common_root: String) -> String needs { Process, Fs, Env } {
+    let +top = Cli.Main.cli_git_toplevel();
+    let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
+    let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
+    if top == "" || cwd == "" || cwd == top || cwd.starts_with(f"${top}/") == false {
+        ""
+    } else {
+        let +rel = cwd.slice(top.len().wrap_add(1), cwd.len());
+        let +slash = Core.Str.find_sub_loop(rel.len().wrap_add(1), rel, "/", 0);
+        let +sub = if slash < rel.len() { rel.slice(0, slash) } else { rel };
+        let +cand = f"${common_root}/${sub}/dirt.db";
+        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") { cand } else { "" }
+    }
+}
+
+fn Cli.Main.cli_worktree_branch() -> String needs { Process, Fs, Env } {
+    let +d1 = Db.Vcs.worktree_git_dir();
+    if d1 == "" {
+        ""
+    } else {
+        let +saved = Core.Fs.read_or(d1.concat("/dirt_branch"), "").trim();
+        if saved != "" {
+            saved
+        } else {
+            let +r = Core.Proc.run_out("git", "symbolic-ref", "--short", "HEAD", "", "");
+            if r.starts_with("0\n") == false {
+                ""
+            } else {
+                let +ls = r.split("\n");
+                let +b = if ls.len() < 2 { "" } else { ls.get_str(1).trim() };
+                if b == "" || b == "HEAD" || b == "main" { "" } else { Cli.Main.cli_sanitize_branch(b) }
             }
         }
     }
@@ -69,82 +241,40 @@ fn Cli.Main.cmd_fmt(+path: String, check_only: Bool) -> U64 needs { Fs, Io } {
     }
 }
 
-fn Cli.Main.run_cli(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap } {
-    let +argc = av.len();
-    if argc < 2 {
-        Cli.Verb.run_legacy_cli(av, "")
+fn Cli.Main.cmd_pkg_audit(+in_path: String) -> U64 needs { Fs, Io } {
+    let +raw = Core.Fs.read_or(in_path, "");
+    let +mpos = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "BUNDLE_BLAKE3 ", 0);
+    if raw.starts_with("DIRT_BUNDLE_V1\n") == false || mpos >= raw.len() {
+        let _e = Io.println("error: BundleIntegrityError (invalid header or missing signature)");
+        8
     } else {
-        let +cmd = av.get_str(1);
-        if Core.Args.has_flag(av, "--help") || Core.Args.has_flag(av, "-h") {
-            Cli.Verb.run_legacy_cli(av, cmd)
+        let +body = raw.slice(0, mpos);
+        let +sig_start = mpos.wrap_add(14);
+        let +sig_end = Core.Str.find_sub_loop(raw.len().sat_sub(sig_start).wrap_add(1), raw, "\n", sig_start);
+        let +exp_sig = if sig_end <= raw.len() { raw.slice(sig_start, sig_end) } else { raw.slice(sig_start, raw.len()) };
+        let +act_sig = Core.Hash.content_hash(body);
+        let +has_trailing = sig_end < raw.len() && sig_end.wrap_add(1) != raw.len();
+        if act_sig != exp_sig || has_trailing {
+            let _e = Io.println("error: BundleIntegrityError (manifest BLAKE3 mismatch)");
+            8
         } else {
-            dispatch CliVerb(cmd, av) else Cli.Verb.run_legacy_cli(av, cmd)
+            let +combined = Db.Canon.pull_parse_loop(body.len().wrap_add(1), body, 15, mpos, "");
+            if combined.starts_with("ERR:") {
+                let _e = Io.println(f"error: BundleIntegrityError (${combined})");
+                8
+            } else {
+                let +ts = Lex.lex_source(combined);
+                let +ar = Db.Pkg.audit_bundle_caps_loop(ts.kinds.len().wrap_add(1), ts, 0, "", "", 0, 0);
+                let +exts = if ar.stmts == "" { "none" } else { Db.Canon.canon_sort_csv(ar.stmts) };
+                let +caps = if ar.expr == "" { "pure" } else { Db.Canon.canon_sort_csv(ar.expr) };
+                let _1 = Io.println("pkg_blake3: ".concat(act_sig));
+                let _2 = Io.println("defs: ".concat(ar.pos.to_str()));
+                let _3 = Io.println("laws: ".concat(ar.ty));
+                let _4 = Io.println("extern_layers: ".concat(exts));
+                let _5 = Io.println("capabilities: ".concat(caps));
+                0
+            }
         }
-    }
-}
-
-fn Cli.Main.cli_collect_args(rem: U64, idx: U64, n: U64, +acc: Array<String>) -> Array<String> needs { Args } {
-    if rem == 0 || idx >= n { acc } else { Cli.Main.cli_collect_args(rem.sat_sub(1), idx.wrap_add(1), n, acc.push(Args.arg(idx))) }
-}
-
-fn Cli.Main.cli_insert_loop(rem: U64, +av: Array<String>, i: U64, at: U64, +val: String, +acc: Array<String>) -> Array<String> {
-    if rem == 0 {
-        acc
-    } else if i == at {
-        Cli.Main.cli_insert_loop(rem.sat_sub(1), av, i.wrap_add(1), at, val, acc.push(val))
-    } else {
-        let +src_i = if i > at { i.sat_sub(1) } else { i };
-        if src_i >= av.len() { acc } else { Cli.Main.cli_insert_loop(rem.sat_sub(1), av, i.wrap_add(1), at, val, acc.push(av.get_str(src_i))) }
-    }
-}
-
-fn Cli.Main.cli_insert(+av: Array<String>, at: U64, +val: String) -> Array<String> {
-    Cli.Main.cli_insert_loop(av.len().wrap_add(2), av, 0, at, val, Core.Str.empty_strs())
-}
-
-fn Cli.Main.cli_looks_like_db(+s: String) -> Bool {
-    let +l = s.len();
-    (l > 3 && s.slice(l.sat_sub(3), l) == ".db") || s.starts_with("postgres://") || s.starts_with("postgresql://")
-}
-
-fn Cli.Main.cli_default_db() -> String needs { Env, Process, Fs } {
-    let +f = Cli.Main.cli_find_db();
-    if f != "" {
-        f
-    } else {
-        let +gd = Cli.Main.cli_git_common_dir();
-        if gd != "" { f"${gd}/dirt.db" } else { "dirt.db" }
-    }
-}
-
-fn Cli.Main.cli_current_branch(+db: String) -> String needs { Fs, Sqlite, Env, Process } {
-    let +e = Env.get("DIRT_BRANCH");
-    if e != "" {
-        e
-    } else {
-        let +gd = if Env.get("DIRT_DB") != "" { "" } else { Db.Vcs.worktree_git_dir() };
-        let +use_wt = gd != "" && (db.starts_with("/tmp/") == false || gd.starts_with("/tmp/"));
-        let +wb = if use_wt { Cli.Main.cli_worktree_branch() } else { "" };
-        if wb != "" && Db.Store.branch_exists(db, wb) {
-            wb
-        } else {
-            let +h = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
-            if h == "" || h == "OK" || h.starts_with("ERROR") || Db.Store.branch_exists(db, h) == false { "main" } else { h }
-        }
-    }
-}
-
-fn Cli.Main.cli_cmd_class(+cmd: String) -> U64 {
-    dispatch CliCmdClass(cmd) else if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "upgrade" || cmd == "context" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bench" || cmd == "fuzz" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "run" || cmd == "build" || cmd == "build-wasm" || cmd == "build-web" || cmd == "build-coro-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "batch-patch" || cmd == "history" || cmd == "blame" {
-        2
-    } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "release" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
-        1
-    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" || cmd == "pr" || cmd == "sync" || cmd == "cache" {
-        3
-    } else if cmd == "test" || cmd == "falsify" || cmd == "check" {
-        4
-    } else {
-        0
     }
 }
 
@@ -193,29 +323,16 @@ fn Cli.Main.normalize_cli_args(+av: Array<String>) -> Array<String> needs { Sqli
     }
 }
 
-fn Cli.Main.cli_find_db_loop(rem: U64, +prefix: String) -> String needs { Process } {
-    if rem == 0 {
-        ""
-    } else if Core.Proc.run_out("test", "-f", prefix.concat("dirt.db"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("src/_manifest.txt"), "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", prefix.concat("dirt.toml"), "", "", "").starts_with("0\n") {
-        prefix.concat("dirt.db")
+fn Cli.Main.run_cli(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap } {
+    let +argc = av.len();
+    if argc < 2 {
+        Cli.Verb.run_legacy_cli(av, "")
     } else {
-        Cli.Main.cli_find_db_loop(rem.sat_sub(1), prefix.concat("../"))
-    }
-}
-
-fn Cli.Main.cli_find_db() -> String needs { Env, Process, Fs } {
-    let +e = Env.get("DIRT_DB");
-    if e != "" {
-        e
-    } else {
-        let +gdb = Cli.Main.cli_git_common_db();
-        if gdb != "" {
-            gdb
+        let +cmd = av.get_str(1);
+        if Core.Args.has_flag(av, "--help") || Core.Args.has_flag(av, "-h") {
+            Cli.Verb.run_legacy_cli(av, cmd)
         } else {
-            let +top = Cli.Main.cli_git_toplevel();
-            let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
-            let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
-            if cwd != "" { Cli.Main.cli_find_db_bounded(12, cwd, top) } else { Cli.Main.cli_find_db_loop(12, "") }
+            dispatch CliVerb(cmd, av) else Cli.Verb.run_legacy_cli(av, cmd)
         }
     }
 }
@@ -245,123 +362,6 @@ fn Cli.Main.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Http, 
         let +res = Cli.Main.run_cli(av);
         let _p = if res.1 != "" { Io.println(res.1) } else { true };
         res.0
-    }
-}
-
-fn Cli.Main.cli_sanitize_branch(+s: String) -> String {
-    s.trim().replace("/", "_").replace("-", "_").replace(".", "_")
-}
-
-fn Cli.Main.cli_git_common_dir() -> String needs { Process, Fs, Env } {
-    if Core.Util.has_git_marker() == false {
-        ""
-    } else {
-        let +r = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", "", "");
-        if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
-    }
-}
-
-fn Cli.Main.cli_git_toplevel() -> String needs { Process, Fs, Env } {
-    if Core.Util.has_git_marker() == false {
-        ""
-    } else {
-        let +r = Core.Proc.run_out("git", "rev-parse", "--show-toplevel", "", "", "");
-        if r.starts_with("0\n") == false { "" } else { Core.Text.first_out_line(r).trim() }
-    }
-}
-
-fn Cli.Main.cli_git_common_db() -> String needs { Process, Fs, Env } {
-    let +gd = Cli.Main.cli_git_common_dir();
-    if gd == "" {
-        ""
-    } else {
-        let +has_git_sfx = gd.len() > 5 && gd.slice(gd.len().sat_sub(5), gd.len()) == "/.git";
-        let +common_root = if has_git_sfx { gd.slice(0, gd.len().sat_sub(5)) } else { f"${gd}/.." };
-        let +sub_db = Cli.Main.cli_subdir_common_db(common_root);
-        if sub_db != "" {
-            sub_db
-        } else {
-            let +c1 = f"${gd}/dirt.db";
-            if Core.Proc.run_out("test", "-f", c1, "", "", "").starts_with("0\n") {
-                c1
-            } else {
-                let +c2 = f"${common_root}/dirt.db";
-                if Core.Proc.run_out("test", "-f", c2, "", "", "").starts_with("0\n") { c2 } else { "" }
-            }
-        }
-    }
-}
-
-fn Cli.Main.cli_is_linked_worktree() -> Bool needs { Process, Fs, Env } {
-    if Core.Util.has_git_marker() == false {
-        false
-    } else {
-        let +r1 = Core.Proc.run_out("git", "rev-parse", "--path-format=absolute", "--git-dir", "", "");
-        let +d2 = Cli.Main.cli_git_common_dir();
-        if r1.starts_with("0\n") == false || d2 == "" {
-            false
-        } else {
-            let +d1 = Core.Text.first_out_line(r1).trim();
-            d1 != "" && d1 != d2
-        }
-    }
-}
-
-fn Cli.Main.cli_worktree_branch() -> String needs { Process, Fs, Env } {
-    let +d1 = Db.Vcs.worktree_git_dir();
-    if d1 == "" {
-        ""
-    } else {
-        let +saved = Core.Fs.read_or(d1.concat("/dirt_branch"), "").trim();
-        if saved != "" {
-            saved
-        } else {
-            let +r = Core.Proc.run_out("git", "symbolic-ref", "--short", "HEAD", "", "");
-            if r.starts_with("0\n") == false {
-                ""
-            } else {
-                let +ls = r.split("\n");
-                let +b = if ls.len() < 2 { "" } else { ls.get_str(1).trim() };
-                if b == "" || b == "HEAD" || b == "main" { "" } else { Cli.Main.cli_sanitize_branch(b) }
-            }
-        }
-    }
-}
-
-fn Cli.Main.cli_find_db_bounded(rem: U64, +dir: String, +stop_at: String) -> String needs { Process } {
-    if rem == 0 || dir == "" {
-        ""
-    } else {
-        let +pfx = if dir == "/" { "/" } else { f"${dir}/" };
-        let +cand = f"${pfx}dirt.db";
-        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}src/_manifest.txt", "", "", "").starts_with("0\n") || Core.Proc.run_out("test", "-f", f"${pfx}dirt.toml", "", "", "").starts_with("0\n") {
-            cand
-        } else if dir == "/" || (stop_at != "" && dir == stop_at) {
-            ""
-        } else {
-            let +pr = Core.Proc.run_out("dirname", dir, "", "", "", "");
-            if pr.starts_with("0\n") == false {
-                ""
-            } else {
-                let +parent = Core.Text.first_out_line(pr).trim();
-                if parent == "" || parent == dir { "" } else { Cli.Main.cli_find_db_bounded(rem.sat_sub(1), parent, stop_at) }
-            }
-        }
-    }
-}
-
-fn Cli.Main.cli_subdir_common_db(+common_root: String) -> String needs { Process, Fs, Env } {
-    let +top = Cli.Main.cli_git_toplevel();
-    let +pwd_r = Core.Proc.run_out("pwd", "", "", "", "", "");
-    let +cwd = if pwd_r.starts_with("0\n") { Core.Text.first_out_line(pwd_r).trim() } else { "" };
-    if top == "" || cwd == "" || cwd == top || cwd.starts_with(f"${top}/") == false {
-        ""
-    } else {
-        let +rel = cwd.slice(top.len().wrap_add(1), cwd.len());
-        let +slash = Core.Str.find_sub_loop(rel.len().wrap_add(1), rel, "/", 0);
-        let +sub = if slash < rel.len() { rel.slice(0, slash) } else { rel };
-        let +cand = f"${common_root}/${sub}/dirt.db";
-        if Core.Proc.run_out("test", "-f", cand, "", "", "").starts_with("0\n") { cand } else { "" }
     }
 }
 

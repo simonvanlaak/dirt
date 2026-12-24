@@ -1,37 +1,80 @@
-fn Lex.is_ws(b: U64) -> Bool {
-    b == 32 || b == 10 || b == 13 || b == 9
+topology Lex = platform;
+
+fn Lex.bad_escape_loop(rem: U64, +s: String, i: U64) -> String {
+    if rem == 0 || i.wrap_add(1) >= s.len() {
+        ""
+    } else if s.byte_at(i) == 92 {
+        let +c = s.byte_at(i.wrap_add(1));
+        if c == 110 || c == 116 || c == 114 || c == 92 || c == 34 || c == 39 || c == 48 {
+            Lex.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(2))
+        } else {
+            s.slice(i, i.wrap_add(2))
+        }
+    } else {
+        Lex.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
+}
+
+fn Lex.digits_end(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() || Lex.is_digit(s.byte_at(i)) == false { i } else { Lex.digits_end(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+fn Lex.find_tok_kind(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, target_k: U64) -> U64 {
+    if rem == 0 || pos >= end_pos {
+        0
+    } else if ts.kinds.get_u64(pos) == target_k {
+        pos
+    } else {
+        Lex.find_tok_kind(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, target_k)
+    }
+}
+
+fn Lex.is_boxed_elem_ty(+ety: String) -> Bool {
+    Lex.is_copy_type(ety) == false && ety != "String" && ety != "Array" && ety.starts_with("Array<") == false && ety != "Map" && ety.starts_with("Map<") == false && ety != "Set" && ety.starts_with("Set<") == false && ety != "Bytes" && ety != "StrBuf" && ety != "Tape" && ety != "Box" && ety.starts_with("Box<") == false
+}
+
+fn Lex.is_builtin_c_type(+bty: String) -> Bool {
+    Lex.is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Set" || bty.starts_with("Set<") || bty == "Bytes" || bty == "Tape" || bty == "StrBuf" || bty == "Box" || bty.starts_with("Box<")
+}
+
+fn Lex.is_copy_type(+t: String) -> Bool {
+    t == "Bool" || t == "Unit" || t == "F64" || Lex.is_int_type(t)
 }
 
 fn Lex.is_digit(b: U64) -> Bool {
     b >= 48 && b <= 57
 }
 
-fn Lex.is_upper(b: U64) -> Bool {
-    b >= 65 && b <= 90
-}
-
-fn Lex.is_lower(b: U64) -> Bool {
-    b >= 97 && b <= 122
+fn Lex.is_ident_cont(b: U64) -> Bool {
+    Lex.is_ident_start(b) || Lex.is_digit(b)
 }
 
 fn Lex.is_ident_start(b: U64) -> Bool {
     Lex.is_upper(b) || Lex.is_lower(b) || b == 95
 }
 
-fn Lex.is_ident_cont(b: U64) -> Bool {
-    Lex.is_ident_start(b) || Lex.is_digit(b)
-}
-
 fn Lex.is_int_type(+t: String) -> Bool {
     t == "U8" || t == "U32" || t == "U64" || t == "I64" || t == "Nat" || t == "IntLit"
 }
 
-fn Lex.is_unsigned_int_type(+t: String) -> Bool {
-    t == "U8" || t == "U32" || t == "U64" || t == "Nat" || t == "IntLit"
+fn Lex.is_lower(b: U64) -> Bool {
+    b >= 97 && b <= 122
 }
 
-fn Lex.is_copy_type(+t: String) -> Bool {
-    t == "Bool" || t == "Unit" || t == "F64" || Lex.is_int_type(t)
+fn Lex.is_reflexive_law_body(+ts: TokStream, p_brace: U64, next_pos: U64) -> Bool {
+    let +b_end = next_pos.sat_sub(1);
+    let +span = b_end.sat_sub(p_brace).wrap_add(1);
+    let +has_and = Lex.find_tok_kind(span, ts, p_brace, b_end, 22) > 0;
+    let +has_or = Lex.find_tok_kind(span, ts, p_brace, b_end, 23) > 0;
+    let +has_semi = Lex.find_tok_kind(span, ts, p_brace, b_end, 13) > 0;
+    let +eq_p = Lex.find_tok_kind(span, ts, p_brace, b_end, 18);
+    if has_and || has_or || has_semi || eq_p == 0 || eq_p <= p_brace || eq_p.wrap_add(1) >= b_end {
+        false
+    } else {
+        let +llen = eq_p.sat_sub(p_brace);
+        let +rlen = b_end.sat_sub(eq_p.wrap_add(1));
+        llen == rlen && Lex.tok_seq_eq(llen.wrap_add(1), ts, p_brace, eq_p.wrap_add(1), llen)
+    }
 }
 
 fn Lex.is_screaming_loop(rem: U64, +s: String, idx: U64) -> Bool {
@@ -51,10 +94,39 @@ fn Lex.is_screaming_snake(+s: String) -> Bool {
     s.len() > 0 && Lex.is_upper(s.byte_at(0)) && Lex.is_screaming_loop(s.len().wrap_add(1), s, 0)
 }
 
+fn Lex.is_uint_str(+s: String) -> Bool {
+    Lex.is_uint_str_loop(s.len().wrap_add(1), s, 0)
+}
+
+fn Lex.is_uint_str_loop(rem: U64, +s: String, idx: U64) -> Bool {
+    if rem == 0 || idx >= s.len() {
+        s.len() > 0
+    } else {
+        let +c = s.byte_at(idx);
+        if c >= 48 && c <= 57 {
+            Lex.is_uint_str_loop(rem.sat_sub(1), s, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
+fn Lex.is_unsigned_int_type(+t: String) -> Bool {
+    t == "U8" || t == "U32" || t == "U64" || t == "Nat" || t == "IntLit"
+}
+
+fn Lex.is_upper(b: U64) -> Bool {
+    b >= 65 && b <= 90
+}
+
 fn Lex.is_valid_error_root(+r: String) -> Bool {
     r == "NotFound" || r == "AlreadyExists" || r == "InvalidInput" || r == "PermissionDenied"
         || r == "Unauthenticated" || r == "Conflict" || r == "Exhausted" || r == "Timeout"
         || r == "Unavailable" || r == "IoFailed" || r == "Corrupted" || r == "Root"
+}
+
+fn Lex.is_ws(b: U64) -> Bool {
+    b == 32 || b == 10 || b == 13 || b == 9
 }
 
 fn Lex.lex_loop(
@@ -92,107 +164,72 @@ fn Lex.lex_loop(
     }
 }
 
+fn Lex.lex_loop_exp(
+    rem: U64,
+    +src: String,
+    pos: U64,
+    line: U64,
+    col: U64,
+    +kinds: Array<U64>,
+    +texts: Array<String>,
+    +lines: Array<U64>,
+    +cols: Array<U64>,
+    +offsets: Array<U64>,
+) -> TokStream {
+    if rem == 0 || pos >= src.len() {
+        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
+    } else {
+        let +b = src.byte_at(pos);
+        if Lex.is_ws(b) {
+            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
+            Lex.lex_loop_exp(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
+        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
+            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
+        } else {
+            let +st = Lex.step_token(src, pos, line, col);
+            if st.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+            } else {
+                let +kd = st.counter.bit_and(255);
+                let +nl = st.counter.shr(8).bit_and(1048575);
+                let +nc = st.counter.shr(28);
+                if kd == 36 {
+                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(pos))
+                } else if kd == 35 {
+                    let +t = st.expr;
+                    let +raw = t.starts_with("R");
+                    let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
+                    let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
+                    let +acc = TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: "" };
+                    let +a = Lex.Util.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, line, col, pos);
+                    if a.err != "" { a } else { Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
+                } else {
+                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+                }
+            }
+        }
+    }
+}
+
+fn Lex.lex_num(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
+    let +end = Lex.Util.scan_int(rem, src, pos);
+    if src.byte_at(end) == 46 && Lex.is_digit(src.byte_at(end.wrap_add(1))) {
+        let +fend = Lex.Util.scan_int(rem, src, end.wrap_add(1));
+        let +flit = src.slice(pos, fend);
+        Lex.lex_loop(rem.sat_sub(1), src, fend, line, col.wrap_add(fend.sat_sub(pos)), kinds.push(34), texts.push(flit), lines.push(line), cols.push(col), offsets.push(pos))
+    } else {
+        let +lit = src.slice(pos, end);
+        Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col), offsets.push(pos))
+    }
+}
+
 fn Lex.lex_source(+src: String) -> TokStream {
     let +lim = src.len().wrap_add(4);
     Lex.Ns.merge_ns_tokens(Lex.lex_loop_exp(lim, src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()))
 }
 
-fn Lex.is_boxed_elem_ty(+ety: String) -> Bool {
-    Lex.is_copy_type(ety) == false && ety != "String" && ety != "Array" && ety.starts_with("Array<") == false && ety != "Map" && ety.starts_with("Map<") == false && ety != "Set" && ety.starts_with("Set<") == false && ety != "Bytes" && ety != "StrBuf" && ety != "Tape" && ety != "Box" && ety.starts_with("Box<") == false
-}
-
-fn Lex.is_builtin_c_type(+bty: String) -> Bool {
-    Lex.is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Set" || bty.starts_with("Set<") || bty == "Bytes" || bty == "Tape" || bty == "StrBuf" || bty == "Box" || bty.starts_with("Box<")
-}
-
-fn Lex.tok_seq_eq(rem: U64, +ts: TokStream, a: U64, b: U64, len: U64) -> Bool {
-    if rem == 0 || len == 0 {
-        true
-    } else if ts.kinds.get_u64(a) != ts.kinds.get_u64(b) || ts.texts.get_str(a) != ts.texts.get_str(b) {
-        false
-    } else {
-        Lex.tok_seq_eq(rem.sat_sub(1), ts, a.wrap_add(1), b.wrap_add(1), len.sat_sub(1))
-    }
-}
-
-fn Lex.is_reflexive_law_body(+ts: TokStream, p_brace: U64, next_pos: U64) -> Bool {
-    let +b_end = next_pos.sat_sub(1);
-    let +span = b_end.sat_sub(p_brace).wrap_add(1);
-    let +has_and = Lex.find_tok_kind(span, ts, p_brace, b_end, 22) > 0;
-    let +has_or = Lex.find_tok_kind(span, ts, p_brace, b_end, 23) > 0;
-    let +has_semi = Lex.find_tok_kind(span, ts, p_brace, b_end, 13) > 0;
-    let +eq_p = Lex.find_tok_kind(span, ts, p_brace, b_end, 18);
-    if has_and || has_or || has_semi || eq_p == 0 || eq_p <= p_brace || eq_p.wrap_add(1) >= b_end {
-        false
-    } else {
-        let +llen = eq_p.sat_sub(p_brace);
-        let +rlen = b_end.sat_sub(eq_p.wrap_add(1));
-        llen == rlen && Lex.tok_seq_eq(llen.wrap_add(1), ts, p_brace, eq_p.wrap_add(1), llen)
-    }
-}
-
-fn Lex.find_tok_kind(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, target_k: U64) -> U64 {
-    if rem == 0 || pos >= end_pos {
-        0
-    } else if ts.kinds.get_u64(pos) == target_k {
-        pos
-    } else {
-        Lex.find_tok_kind(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, target_k)
-    }
-}
-
-fn Lex.bad_escape_loop(rem: U64, +s: String, i: U64) -> String {
-    if rem == 0 || i.wrap_add(1) >= s.len() {
-        ""
-    } else if s.byte_at(i) == 92 {
-        let +c = s.byte_at(i.wrap_add(1));
-        if c == 110 || c == 116 || c == 114 || c == 92 || c == 34 || c == 39 || c == 48 {
-            Lex.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(2))
-        } else {
-            s.slice(i, i.wrap_add(2))
-        }
-    } else {
-        Lex.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(1))
-    }
-}
-
 fn Lex.lex_source_unexpanded(+src: String) -> TokStream {
     Lex.Ns.merge_ns_tokens(Lex.lex_loop(src.len().wrap_add(4), src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()))
-}
-
-fn Lex.digits_end(rem: U64, +s: String, i: U64) -> U64 {
-    if rem == 0 || i >= s.len() || Lex.is_digit(s.byte_at(i)) == false { i } else { Lex.digits_end(rem.sat_sub(1), s, i.wrap_add(1)) }
-}
-
-fn Lex.is_uint_str_loop(rem: U64, +s: String, idx: U64) -> Bool {
-    if rem == 0 || idx >= s.len() {
-        s.len() > 0
-    } else {
-        let +c = s.byte_at(idx);
-        if c >= 48 && c <= 57 {
-            Lex.is_uint_str_loop(rem.sat_sub(1), s, idx.wrap_add(1))
-        } else {
-            false
-        }
-    }
-}
-
-fn Lex.is_uint_str(+s: String) -> Bool {
-    Lex.is_uint_str_loop(s.len().wrap_add(1), s, 0)
-}
-
-fn Lex.two_char_kind(b: U64, b2: U64) -> U64 {
-    if b == 58 && b2 == 58 { 12 }
-    else if b == 46 && b2 == 46 { 33 }
-    else if b == 45 && b2 == 62 { 15 }
-    else if b == 61 && b2 == 62 { 16 }
-    else if b == 61 && b2 == 61 { 18 }
-    else if b == 33 && b2 == 61 { 19 }
-    else if b == 60 && b2 == 61 { 20 }
-    else if b == 62 && b2 == 61 { 21 }
-    else if b == 38 && b2 == 38 { 22 }
-    else if b == 124 && b2 == 124 { 23 }
-    else { 0 }
 }
 
 fn Lex.one_char_kind(b: U64) -> U64 {
@@ -218,16 +255,13 @@ fn Lex.one_char_kind(b: U64) -> U64 {
     else { 99 }
 }
 
-fn Lex.lex_num(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offsets: Array<U64>) -> TokStream {
-    let +end = Lex.Util.scan_int(rem, src, pos);
-    if src.byte_at(end) == 46 && Lex.is_digit(src.byte_at(end.wrap_add(1))) {
-        let +fend = Lex.Util.scan_int(rem, src, end.wrap_add(1));
-        let +flit = src.slice(pos, fend);
-        Lex.lex_loop(rem.sat_sub(1), src, fend, line, col.wrap_add(fend.sat_sub(pos)), kinds.push(34), texts.push(flit), lines.push(line), cols.push(col), offsets.push(pos))
-    } else {
-        let +lit = src.slice(pos, end);
-        Lex.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(2), texts.push(lit), lines.push(line), cols.push(col), offsets.push(pos))
-    }
+fn Lex.one_char_text(b: U64) -> String {
+    if b == 40 { "(" } else if b == 41 { ")" } else if b == 123 { "{" } else if b == 125 { "}" }
+    else if b == 44 { "," } else if b == 59 { ";" } else if b == 46 { "." } else if b == 58 { ":" }
+    else if b == 61 { "=" } else if b == 43 { "+" } else if b == 45 { "-" } else if b == 60 { "<" }
+    else if b == 62 { ">" } else if b == 64 { "@" } else if b == 63 { "?" } else if b == 91 { "[" }
+    else if b == 93 { "]" } else if b == 124 { "|" } else if b == 33 { "!" } else if b == 42 { "*" }
+    else if b == 47 { "/" } else if b == 37 { "%" } else { "" }
 }
 
 fn Lex.step_raw_str(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> ExprRes {
@@ -325,66 +359,32 @@ fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
     }
 }
 
-topology Lex = platform;
-
-fn Lex.lex_loop_exp(
-    rem: U64,
-    +src: String,
-    pos: U64,
-    line: U64,
-    col: U64,
-    +kinds: Array<U64>,
-    +texts: Array<String>,
-    +lines: Array<U64>,
-    +cols: Array<U64>,
-    +offsets: Array<U64>,
-) -> TokStream {
-    if rem == 0 || pos >= src.len() {
-        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
+fn Lex.tok_seq_eq(rem: U64, +ts: TokStream, a: U64, b: U64, len: U64) -> Bool {
+    if rem == 0 || len == 0 {
+        true
+    } else if ts.kinds.get_u64(a) != ts.kinds.get_u64(b) || ts.texts.get_str(a) != ts.texts.get_str(b) {
+        false
     } else {
-        let +b = src.byte_at(pos);
-        if Lex.is_ws(b) {
-            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
-            Lex.lex_loop_exp(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
-        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
-            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
-        } else {
-            let +st = Lex.step_token(src, pos, line, col);
-            if st.err != "" {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
-            } else {
-                let +kd = st.counter.bit_and(255);
-                let +nl = st.counter.shr(8).bit_and(1048575);
-                let +nc = st.counter.shr(28);
-                if kd == 36 {
-                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(pos))
-                } else if kd == 35 {
-                    let +t = st.expr;
-                    let +raw = t.starts_with("R");
-                    let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
-                    let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
-                    let +acc = TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: "" };
-                    let +a = Lex.Util.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, line, col, pos);
-                    if a.err != "" { a } else { Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
-                } else {
-                    Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
-                }
-            }
-        }
+        Lex.tok_seq_eq(rem.sat_sub(1), ts, a.wrap_add(1), b.wrap_add(1), len.sat_sub(1))
     }
 }
 
-fn Lex.one_char_text(b: U64) -> String {
-    if b == 40 { "(" } else if b == 41 { ")" } else if b == 123 { "{" } else if b == 125 { "}" }
-    else if b == 44 { "," } else if b == 59 { ";" } else if b == 46 { "." } else if b == 58 { ":" }
-    else if b == 61 { "=" } else if b == 43 { "+" } else if b == 45 { "-" } else if b == 60 { "<" }
-    else if b == 62 { ">" } else if b == 64 { "@" } else if b == 63 { "?" } else if b == 91 { "[" }
-    else if b == 93 { "]" } else if b == 124 { "|" } else if b == 33 { "!" } else if b == 42 { "*" }
-    else if b == 47 { "/" } else if b == 37 { "%" } else { "" }
+fn Lex.two_char_kind(b: U64, b2: U64) -> U64 {
+    if b == 58 && b2 == 58 { 12 }
+    else if b == 46 && b2 == 46 { 33 }
+    else if b == 45 && b2 == 62 { 15 }
+    else if b == 61 && b2 == 62 { 16 }
+    else if b == 61 && b2 == 61 { 18 }
+    else if b == 33 && b2 == 61 { 19 }
+    else if b == 60 && b2 == 61 { 20 }
+    else if b == 62 && b2 == 61 { 21 }
+    else if b == 38 && b2 == 38 { 22 }
+    else if b == 124 && b2 == 124 { 23 }
+    else { 0 }
 }
 
-law Lex.upper_lower_disjoint(b: U64) -> {
-    (Lex.is_upper(b) && Lex.is_lower(b)) == false
+law Lex.digit_is_ident_cont(b: U64) -> {
+    if Lex.is_digit(b) { Lex.is_ident_cont(b) == true && Lex.is_ident_start(b) == false } else { true }
 }
 
 law Lex.digit_not_ws(b: U64) -> {
@@ -395,15 +395,15 @@ law Lex.ident_start_is_cont(b: U64) -> {
     if Lex.is_ident_start(b) { Lex.is_ident_cont(b) == true } else { true }
 }
 
-law Lex.digit_is_ident_cont(b: U64) -> {
-    if Lex.is_digit(b) { Lex.is_ident_cont(b) == true && Lex.is_ident_start(b) == false } else { true }
-}
-
 law Lex.one_char_kind_range(b: U64) -> {
     if b == 40 { Lex.one_char_kind(b) == 4 } else { true }
 }
 
 law Lex.two_char_kind_bound(b: U64, b2: U64) -> {
     if b == 58 && b2 == 58 { Lex.two_char_kind(b, b2) == 12 } else { true }
+}
+
+law Lex.upper_lower_disjoint(b: U64) -> {
+    (Lex.is_upper(b) && Lex.is_lower(b)) == false
 }
 

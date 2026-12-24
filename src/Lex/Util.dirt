@@ -1,3 +1,29 @@
+fn Lex.Util.expand_fstrings(+ts: TokStream) -> TokStream {
+    if ts.err != "" || (Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 35) == false && Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 36) == false) {
+        ts
+    } else {
+        let +out = Lex.Util.expand_fstrings_loop(ts.kinds.len().wrap_add(1), ts, 0, TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" });
+        TokStream { kinds: out.kinds, texts: out.texts, lines: out.lines, cols: out.cols, offsets: out.offsets, err: out.err }
+    }
+}
+
+fn Lex.Util.expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        acc
+    } else if ts.kinds.get_u64(i) == 36 {
+        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, 3, Core.Fmt.dirt_quote(ts.texts.get_str(i)), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    } else if ts.kinds.get_u64(i) == 35 {
+        let +t = ts.texts.get_str(i);
+        let +raw = t.starts_with("R");
+        let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
+        let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
+        let +a = Lex.Util.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
+        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
+    } else {
+        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
+    }
+}
+
 fn Lex.Util.extract_json_id(+line: String) -> String {
     let +slen = line.len();
     let +v0 = Core.Ast.find_json_val_start(line, "id");
@@ -15,16 +41,6 @@ fn Lex.Util.extract_json_id(+line: String) -> String {
         } else {
             ""
         }
-    }
-}
-
-fn Lex.Util.trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
-    if rem == 0 || end == 0 {
-        end
-    } else if Lex.is_ws(s.byte_at(end.sat_sub(1))) {
-        Lex.Util.trim_ws_end(rem.sat_sub(1), s, end.sat_sub(1))
-    } else {
-        end
     }
 }
 
@@ -48,35 +64,28 @@ fn Lex.Util.fstr_emit(rem: U64, +acc: TokStream, +parts: Array<String>, idx: U64
     }
 }
 
-fn Lex.Util.expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
-    if rem == 0 || i >= ts.kinds.len() {
-        acc
-    } else if ts.kinds.get_u64(i) == 36 {
-        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, 3, Core.Fmt.dirt_quote(ts.texts.get_str(i)), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
-    } else if ts.kinds.get_u64(i) == 35 {
-        let +t = ts.texts.get_str(i);
-        let +raw = t.starts_with("R");
-        let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
-        let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
-        let +a = Lex.Util.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
-        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
-    } else {
-        Lex.Util.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
-    }
-}
-
-fn Lex.Util.expand_fstrings(+ts: TokStream) -> TokStream {
-    if ts.err != "" || (Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 35) == false && Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 36) == false) {
-        ts
-    } else {
-        let +out = Lex.Util.expand_fstrings_loop(ts.kinds.len().wrap_add(1), ts, 0, TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" });
-        TokStream { kinds: out.kinds, texts: out.texts, lines: out.lines, cols: out.cols, offsets: out.offsets, err: out.err }
-    }
-}
-
 fn Lex.Util.fstring_rewrite(+src: String) -> String {
     let +ts = Lex.lex_source_unexpanded(src);
     if ts.err != "" { src } else { Core.Scan.fsr_rewrite_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, StrBuf::new(), 0) }
+}
+
+fn Lex.Util.mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= s.len() {
+        acc
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 32 {
+            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc)
+        } else if Lex.is_ident_cont(b) {
+            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat(s.slice(idx, idx.wrap_add(1))))
+        } else {
+            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat("_"))
+        }
+    }
+}
+
+fn Lex.Util.mangle_type_name(+bty: String) -> String {
+    Lex.Util.mangle_type_loop(bty.len().wrap_add(1), bty, 0, "")
 }
 
 fn Lex.Util.scan_ident(rem: U64, +src: String, pos: U64) -> U64 {
@@ -105,22 +114,13 @@ fn Lex.Util.scan_int(rem: U64, +src: String, pos: U64) -> U64 {
     }
 }
 
-fn Lex.Util.mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= s.len() {
-        acc
+fn Lex.Util.trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
+    if rem == 0 || end == 0 {
+        end
+    } else if Lex.is_ws(s.byte_at(end.sat_sub(1))) {
+        Lex.Util.trim_ws_end(rem.sat_sub(1), s, end.sat_sub(1))
     } else {
-        let +b = s.byte_at(idx);
-        if b == 32 {
-            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc)
-        } else if Lex.is_ident_cont(b) {
-            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat(s.slice(idx, idx.wrap_add(1))))
-        } else {
-            Lex.Util.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat("_"))
-        }
+        end
     }
-}
-
-fn Lex.Util.mangle_type_name(+bty: String) -> String {
-    Lex.Util.mangle_type_loop(bty.len().wrap_add(1), bty, 0, "")
 }
 

@@ -1,60 +1,140 @@
-fn Parse.Syntax.parse_type_ref_go(rem: U64, +ts: TokStream, pos: U64) -> TypeRes {
-    if rem == 0 {
-        TypeRes { pos: pos, bty: "U64", cty: "uint64_t" }
-    } else if ts.kinds.get_u64(pos) == 4 {
-        if ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
-            TypeRes { pos: pos.wrap_add(2), bty: "Unit", cty: "uint8_t" }
-        } else {
-            let +t1 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, pos.wrap_add(1));
-            if ts.kinds.get_u64(t1.pos) == 5 {
-                TypeRes { pos: t1.pos.wrap_add(1), bty: t1.bty, cty: t1.cty }
-            } else {
-                let +p2 = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
-                let +t2 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, p2);
-                if ts.kinds.get_u64(t2.pos) == 10 {
-                    let +t3 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t2.pos.wrap_add(1));
-                    if ts.kinds.get_u64(t3.pos) == 10 {
-                        let +t4 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t3.pos.wrap_add(1));
-                        let +p_end = if ts.kinds.get_u64(t4.pos) == 5 { t4.pos.wrap_add(1) } else { t4.pos };
-                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>";
-                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
-                    } else {
-                        let +p_end = if ts.kinds.get_u64(t3.pos) == 5 { t3.pos.wrap_add(1) } else { t3.pos };
-                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty}>";
-                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
-                    }
-                } else {
-                    let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
-                    let +full = f"Tuple<${t1.bty},${t2.bty}>";
-                    TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
-                }
-            }
+fn Parse.Syntax.decl_topology(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables) -> SymTables {
+    let +eq = Parse.Syntax.topology_eq_pos(rem, ts, pos.wrap_add(1));
+    let +next_pos = Parse.Syntax.topology_end(rem, ts, pos);
+    let +role = if eq > 0 && eq.wrap_add(1) < ts.kinds.len() { ts.texts.get_str(eq.wrap_add(1)) } else { "" };
+    let +ok_role = role == "stream" || role == "platform" || role == "subsystem" || role == "enabling";
+    if next_pos == 0 || ok_role == false {
+        SymTables {
+            eff_ret: syms.eff_ret,
+            eff_methods: syms.eff_methods,
+            layer_eff: syms.layer_eff,
+            layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret,
+            fn_needs: syms.fn_needs,
+            fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields,
+            enum_set: syms.enum_set,
+            c_types: syms.c_types,
+            c_effs: syms.c_effs,
+            c_fwd: syms.c_fwd,
+            wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts,
+            smt_ctors: syms.smt_ctors,
+            main_ret: syms.main_ret,
+            err: Core.Fmt.fmt_diag("SyntaxError", ts, pos, "invalid topology declaration", "expected: topology <Ns> = stream | platform | subsystem | enabling"),
         }
     } else {
-        let +name = ts.texts.get_str(pos);
-        let +next = pos.wrap_add(1);
-        if ts.kinds.get_u64(next) == 8 {
-            let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, next.wrap_add(1), 1, "<");
-            let +full = name.concat(ar.expr);
-            TypeRes {
-                pos: ar.pos,
-                bty: full,
-                cty: Check.Types.c_type_of(full),
-            }
-        } else if ts.kinds.get_u64(next) == 27 {
-            Parse.Syntax.parse_type_union_tail(16, ts, next, name)
-        } else {
-            TypeRes {
-                pos: next,
-                bty: name,
-                cty: Check.Types.c_type_of(name),
-            }
-        }
+        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, syms, 0)
     }
 }
 
-fn Parse.Syntax.parse_type_ref(+ts: TokStream, pos: U64) -> TypeRes {
-    Parse.Syntax.parse_type_ref_go(16, ts, pos)
+fn Parse.Syntax.join_proof_toks(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +buf: StrBuf) -> String {
+    if rem == 0 || pos >= end_pos {
+        buf.finish().trim()
+    } else {
+        let +t = ts.texts.get_str(pos);
+        let +nb = if buf.len() == 0 { buf.push(t) } else { buf.push(" ").push(t) };
+        Parse.Syntax.join_proof_toks(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, nb)
+    }
+}
+
+fn Parse.Syntax.parse_impl_params(+ts: TokStream, pos: U64, +self_ty: String, +enum_set: Map<String, U64>) -> ParamsRes {
+    let +p0 = pos.wrap_add(1);
+    let +has_p = ts.kinds.get_u64(p0) == 24 || ts.kinds.get_u64(p0) == 25;
+    let +p1 = if has_p { p0.wrap_add(1) } else { p0 };
+    if ts.texts.get_str(p1) == "self" && ts.kinds.get_u64(p1.wrap_add(1)) != 11 {
+        let +cty = Check.Types.c_type_of(self_ty);
+        let +c_p0 = f"${cty} self";
+        let +vt0 = Core.Str.empty_str_map().insert("self", self_ty).insert("$reuse:self", "1").insert("$ptys", self_ty);
+        let +p_after = p1.wrap_add(1);
+        if ts.kinds.get_u64(p_after) == 10 {
+            Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, p_after.wrap_add(1), c_p0, cty, "SKIP", "SKIP", "self", "self", vt0, enum_set, false)
+        } else {
+            ParamsRes {
+                pos: p_after.wrap_add(1),
+                c_params: c_p0,
+                c_types: cty,
+                smt_params: "SKIP",
+                smt_decls: "SKIP",
+                first_param: "self",
+                param_names_csv: "self",
+                vtypes: vt0,
+            }
+        }
+    } else {
+        Parse.Syntax.parse_params(ts, pos, enum_set)
+    }
+}
+
+fn Parse.Syntax.parse_law_params_loop(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +smt_decls: String,
+    +vtypes: Map<String, String>,
+) -> ParamsRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        ParamsRes { pos: pos.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: smt_decls, first_param: "", param_names_csv: "", vtypes: vtypes }
+    } else {
+        let +pa = if ts.kinds.get_u64(pos) == 24 || ts.kinds.get_u64(pos) == 25 { pos.wrap_add(1) } else { pos };
+        let +pname = ts.texts.get_str(pa);
+        let +tr = Parse.Syntax.parse_type_ref(ts, pa.wrap_add(2));
+        let +bty = tr.bty;
+        let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
+        let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
+        let +ssort = Smt.smt_sort_of(base_bty, syms.enum_set);
+        let +ref_assert = if is_ref {
+            let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(bty)));
+            if pstart > 0 {
+                let +pr = Smt.emit_smt_expr(ts.kinds.len().wrap_mul(4).wrap_add(32), 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", base_bty), 0, "", "", "");
+                if pr.err == "" {
+                    f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n"
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        let +nsd = if ssort == "" || smt_decls == "SKIP" {
+            "SKIP"
+        } else {
+            f"${smt_decls}(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}"
+        };
+        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        Parse.Syntax.parse_law_params_loop(rem.sat_sub(1), ts, p_after, syms, nsd, vtypes.insert(pname, bty))
+    }
+}
+
+fn Parse.Syntax.parse_names_set_loop(rem: U64, +rows: String, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +nl = Core.Str.find_sub_loop(rows.len().sat_sub(idx).wrap_add(1), rows, "\n", idx);
+        let +nm = if nl <= rows.len() { rows.slice(idx, nl) } else { rows.slice(idx, rows.len()) };
+        let +ni = if nl < rows.len() { nl.wrap_add(1) } else { rows.len() };
+        let +nacc = if nm != "" && nm != "OK" { acc.insert(nm, 1) } else { acc };
+        Parse.Syntax.parse_names_set_loop(rem.sat_sub(1), rows, ni, nacc)
+    }
+}
+
+fn Parse.Syntax.parse_needs_csv(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> ExprRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: acc, ty: "", counter: 0, err: "" }
+    } else {
+        let +ename = ts.texts.get_str(pos);
+        let +sep = if acc == "" { "" } else { "," };
+        let +p1 = pos.wrap_add(1);
+        let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
+        Parse.Syntax.parse_needs_csv(rem.sat_sub(1), ts, p2, f"${acc}${sep}${ename}")
+    }
+}
+
+fn Parse.Syntax.parse_params(+ts: TokStream, pos: U64, +enum_set: Map<String, U64>) -> ParamsRes {
+    Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), "", "", "", "", "", "", Core.Str.empty_str_map(), enum_set, true)
 }
 
 fn Parse.Syntax.parse_params_loop(
@@ -133,22 +213,6 @@ fn Parse.Syntax.parse_params_loop(
     }
 }
 
-fn Parse.Syntax.parse_params(+ts: TokStream, pos: U64, +enum_set: Map<String, U64>) -> ParamsRes {
-    Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), "", "", "", "", "", "", Core.Str.empty_str_map(), enum_set, true)
-}
-
-fn Parse.Syntax.parse_needs_csv(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> ExprRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
-        ExprRes { pos: pos.wrap_add(1), stmts: "", expr: acc, ty: "", counter: 0, err: "" }
-    } else {
-        let +ename = ts.texts.get_str(pos);
-        let +sep = if acc == "" { "" } else { "," };
-        let +p1 = pos.wrap_add(1);
-        let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
-        Parse.Syntax.parse_needs_csv(rem.sat_sub(1), ts, p2, f"${acc}${sep}${ename}")
-    }
-}
-
 fn Parse.Syntax.parse_pat_fields(
     rem: U64,
     +ts: TokStream,
@@ -177,46 +241,150 @@ fn Parse.Syntax.parse_pat_fields(
     }
 }
 
-fn Parse.Syntax.parse_law_params_loop(
-    rem: U64,
-    +ts: TokStream,
-    pos: U64,
-    +syms: SymTables,
-    +smt_decls: String,
-    +vtypes: Map<String, String>,
-) -> ParamsRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
-        ParamsRes { pos: pos.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: smt_decls, first_param: "", param_names_csv: "", vtypes: vtypes }
+fn Parse.Syntax.parse_patch_block(+raw: String) -> (String, String) {
+    let +sep = "\n===NEW\n";
+    let +sp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, sep, 0);
+    if sp >= raw.len() {
+        ("", "")
     } else {
-        let +pa = if ts.kinds.get_u64(pos) == 24 || ts.kinds.get_u64(pos) == 25 { pos.wrap_add(1) } else { pos };
-        let +pname = ts.texts.get_str(pa);
-        let +tr = Parse.Syntax.parse_type_ref(ts, pa.wrap_add(2));
-        let +bty = tr.bty;
-        let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
-        let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
-        let +ssort = Smt.smt_sort_of(base_bty, syms.enum_set);
-        let +ref_assert = if is_ref {
-            let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(bty)));
-            if pstart > 0 {
-                let +pr = Smt.emit_smt_expr(ts.kinds.len().wrap_mul(4).wrap_add(32), 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", base_bty), 0, "", "", "");
-                if pr.err == "" {
-                    f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n"
-                } else {
-                    ""
-                }
+        let +p0 = if raw.starts_with("<<<OLD\n") { 7 } else { 0 };
+        let +after = sp.wrap_add(sep.len());
+        let +ep = if raw.slice(after, raw.len()).starts_with(">>>END") {
+            after
+        } else {
+            Core.Str.find_sub_loop(raw.len().sat_sub(after).wrap_add(1), raw, "\n>>>END", after)
+        };
+        let +end_i = if ep < raw.len() { ep } else { raw.len() };
+        (raw.slice(p0, sp), raw.slice(after, end_i))
+    }
+}
+
+fn Parse.Syntax.parse_type_ref(+ts: TokStream, pos: U64) -> TypeRes {
+    Parse.Syntax.parse_type_ref_go(16, ts, pos)
+}
+
+fn Parse.Syntax.parse_type_ref_go(rem: U64, +ts: TokStream, pos: U64) -> TypeRes {
+    if rem == 0 {
+        TypeRes { pos: pos, bty: "U64", cty: "uint64_t" }
+    } else if ts.kinds.get_u64(pos) == 4 {
+        if ts.kinds.get_u64(pos.wrap_add(1)) == 5 {
+            TypeRes { pos: pos.wrap_add(2), bty: "Unit", cty: "uint8_t" }
+        } else {
+            let +t1 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, pos.wrap_add(1));
+            if ts.kinds.get_u64(t1.pos) == 5 {
+                TypeRes { pos: t1.pos.wrap_add(1), bty: t1.bty, cty: t1.cty }
             } else {
-                ""
+                let +p2 = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
+                let +t2 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, p2);
+                if ts.kinds.get_u64(t2.pos) == 10 {
+                    let +t3 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t2.pos.wrap_add(1));
+                    if ts.kinds.get_u64(t3.pos) == 10 {
+                        let +t4 = Parse.Syntax.parse_type_ref_go(rem.sat_sub(1), ts, t3.pos.wrap_add(1));
+                        let +p_end = if ts.kinds.get_u64(t4.pos) == 5 { t4.pos.wrap_add(1) } else { t4.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                    } else {
+                        let +p_end = if ts.kinds.get_u64(t3.pos) == 5 { t3.pos.wrap_add(1) } else { t3.pos };
+                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty}>";
+                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                    }
+                } else {
+                    let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
+                    let +full = f"Tuple<${t1.bty},${t2.bty}>";
+                    TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                }
             }
+        }
+    } else {
+        let +name = ts.texts.get_str(pos);
+        let +next = pos.wrap_add(1);
+        if ts.kinds.get_u64(next) == 8 {
+            let +ar = Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, next.wrap_add(1), 1, "<");
+            let +full = name.concat(ar.expr);
+            TypeRes {
+                pos: ar.pos,
+                bty: full,
+                cty: Check.Types.c_type_of(full),
+            }
+        } else if ts.kinds.get_u64(next) == 27 {
+            Parse.Syntax.parse_type_union_tail(16, ts, next, name)
         } else {
-            ""
-        };
-        let +nsd = if ssort == "" || smt_decls == "SKIP" {
-            "SKIP"
+            TypeRes {
+                pos: next,
+                bty: name,
+                cty: Check.Types.c_type_of(name),
+            }
+        }
+    }
+}
+
+fn Parse.Syntax.parse_type_union_tail(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> TypeRes {
+    if rem == 0 || ts.kinds.get_u64(pos) != 27 {
+        TypeRes { pos: pos, bty: acc, cty: Check.Types.c_type_of(acc) }
+    } else {
+        let +next_name = ts.texts.get_str(pos.wrap_add(1));
+        Parse.Syntax.parse_type_union_tail(rem.sat_sub(1), ts, pos.wrap_add(2), f"${acc}|${next_name}")
+    }
+}
+
+fn Parse.Syntax.skip_attr(+ts: TokStream, pos: U64) -> U64 {
+    let +p1 = pos.wrap_add(2);
+    if ts.kinds.get_u64(p1) == 4 {
+        let +cp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, p1.wrap_add(1), ts.kinds.len(), 5);
+        if cp == 0 { p1.wrap_add(1) } else { cp.wrap_add(1) }
+    } else {
+        p1
+    }
+}
+
+fn Parse.Syntax.split_decl_end(rem: U64, +ts: TokStream, pos: U64, +kw: String) -> U64 {
+    if kw == "effect" || kw == "trait" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1)
+    } else if kw == "impl" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+    } else if kw == "enum" || kw == "struct" {
+        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
         } else {
-            f"${smt_decls}(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}"
+            pos.wrap_add(3)
         };
-        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
-        Parse.Syntax.parse_law_params_loop(rem.sat_sub(1), ts, p_after, syms, nsd, vtypes.insert(pname, bty))
+        Core.Ast.skip_braced(rem, ts, pb, 1)
+    } else if kw == "const" || kw == "type" {
+        let +ps = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), ts.kinds.len(), 13);
+        if ps == 0 { 0 } else { ps.wrap_add(1) }
+    } else if kw == "topology" {
+        Parse.Syntax.topology_end(rem, ts, pos)
+    } else if kw == "error" {
+        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
+        Core.Ast.skip_braced(rem, ts, pb.wrap_add(1), 1)
+    } else if kw == "extern" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1)
+    } else if kw == "layer" {
+        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
+    } else if kw == "law" || kw == "proof" {
+        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
+        let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+        Core.Ast.skip_braced(rem, ts, pb, 1)
+    } else if kw == "fn" || kw == "host_test" {
+        let +p_p = if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
+        } else {
+            pos.wrap_add(2)
+        };
+        let +pr = Parse.Syntax.parse_params(ts, p_p, Core.Util.empty_u64_map());
+        let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
+            Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
+        } else {
+            TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
+        };
+        let +nr = if ts.texts.get_str(tr.pos) == "needs" {
+            Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
+        } else {
+            ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
+        };
+        Core.Ast.skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
+    } else {
+        0
     }
 }
 
@@ -280,159 +448,6 @@ fn Parse.Syntax.split_decls_loop(
     }
 }
 
-fn Parse.Syntax.parse_names_set_loop(rem: U64, +rows: String, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
-    if rem == 0 || idx >= rows.len() {
-        acc
-    } else {
-        let +nl = Core.Str.find_sub_loop(rows.len().sat_sub(idx).wrap_add(1), rows, "\n", idx);
-        let +nm = if nl <= rows.len() { rows.slice(idx, nl) } else { rows.slice(idx, rows.len()) };
-        let +ni = if nl < rows.len() { nl.wrap_add(1) } else { rows.len() };
-        let +nacc = if nm != "" && nm != "OK" { acc.insert(nm, 1) } else { acc };
-        Parse.Syntax.parse_names_set_loop(rem.sat_sub(1), rows, ni, nacc)
-    }
-}
-
-fn Parse.Syntax.parse_patch_block(+raw: String) -> (String, String) {
-    let +sep = "\n===NEW\n";
-    let +sp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, sep, 0);
-    if sp >= raw.len() {
-        ("", "")
-    } else {
-        let +p0 = if raw.starts_with("<<<OLD\n") { 7 } else { 0 };
-        let +after = sp.wrap_add(sep.len());
-        let +ep = if raw.slice(after, raw.len()).starts_with(">>>END") {
-            after
-        } else {
-            Core.Str.find_sub_loop(raw.len().sat_sub(after).wrap_add(1), raw, "\n>>>END", after)
-        };
-        let +end_i = if ep < raw.len() { ep } else { raw.len() };
-        (raw.slice(p0, sp), raw.slice(after, end_i))
-    }
-}
-
-fn Parse.Syntax.parse_impl_params(+ts: TokStream, pos: U64, +self_ty: String, +enum_set: Map<String, U64>) -> ParamsRes {
-    let +p0 = pos.wrap_add(1);
-    let +has_p = ts.kinds.get_u64(p0) == 24 || ts.kinds.get_u64(p0) == 25;
-    let +p1 = if has_p { p0.wrap_add(1) } else { p0 };
-    if ts.texts.get_str(p1) == "self" && ts.kinds.get_u64(p1.wrap_add(1)) != 11 {
-        let +cty = Check.Types.c_type_of(self_ty);
-        let +c_p0 = f"${cty} self";
-        let +vt0 = Core.Str.empty_str_map().insert("self", self_ty).insert("$reuse:self", "1").insert("$ptys", self_ty);
-        let +p_after = p1.wrap_add(1);
-        if ts.kinds.get_u64(p_after) == 10 {
-            Parse.Syntax.parse_params_loop(ts.kinds.len().wrap_add(1), ts, p_after.wrap_add(1), c_p0, cty, "SKIP", "SKIP", "self", "self", vt0, enum_set, false)
-        } else {
-            ParamsRes {
-                pos: p_after.wrap_add(1),
-                c_params: c_p0,
-                c_types: cty,
-                smt_params: "SKIP",
-                smt_decls: "SKIP",
-                first_param: "self",
-                param_names_csv: "self",
-                vtypes: vt0,
-            }
-        }
-    } else {
-        Parse.Syntax.parse_params(ts, pos, enum_set)
-    }
-}
-
-fn Parse.Syntax.parse_type_union_tail(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> TypeRes {
-    if rem == 0 || ts.kinds.get_u64(pos) != 27 {
-        TypeRes { pos: pos, bty: acc, cty: Check.Types.c_type_of(acc) }
-    } else {
-        let +next_name = ts.texts.get_str(pos.wrap_add(1));
-        Parse.Syntax.parse_type_union_tail(rem.sat_sub(1), ts, pos.wrap_add(2), f"${acc}|${next_name}")
-    }
-}
-
-fn Parse.Syntax.split_decl_end(rem: U64, +ts: TokStream, pos: U64, +kw: String) -> U64 {
-    if kw == "effect" || kw == "trait" {
-        Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1)
-    } else if kw == "impl" {
-        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
-    } else if kw == "enum" || kw == "struct" {
-        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
-            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1)
-        } else {
-            pos.wrap_add(3)
-        };
-        Core.Ast.skip_braced(rem, ts, pb, 1)
-    } else if kw == "const" || kw == "type" {
-        let +ps = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), ts.kinds.len(), 13);
-        if ps == 0 { 0 } else { ps.wrap_add(1) }
-    } else if kw == "topology" {
-        Parse.Syntax.topology_end(rem, ts, pos)
-    } else if kw == "error" {
-        let +pb = if ts.kinds.get_u64(pos.wrap_add(2)) == 11 { pos.wrap_add(4) } else { pos.wrap_add(2) };
-        Core.Ast.skip_braced(rem, ts, pb.wrap_add(1), 1)
-    } else if kw == "extern" {
-        Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1)
-    } else if kw == "layer" {
-        Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1)
-    } else if kw == "law" || kw == "proof" {
-        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
-        let +pb = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
-        Core.Ast.skip_braced(rem, ts, pb, 1)
-    } else if kw == "fn" || kw == "host_test" {
-        let +p_p = if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
-            Parse.Decls.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
-        } else {
-            pos.wrap_add(2)
-        };
-        let +pr = Parse.Syntax.parse_params(ts, p_p, Core.Util.empty_u64_map());
-        let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
-            Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1))
-        } else {
-            TypeRes { pos: pr.pos, bty: "U64", cty: "uint64_t" }
-        };
-        let +nr = if ts.texts.get_str(tr.pos) == "needs" {
-            Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
-        } else {
-            ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
-        };
-        Core.Ast.skip_braced(rem, ts, nr.pos.wrap_add(1), 1)
-    } else {
-        0
-    }
-}
-
-fn Parse.Syntax.skip_attr(+ts: TokStream, pos: U64) -> U64 {
-    let +p1 = pos.wrap_add(2);
-    if ts.kinds.get_u64(p1) == 4 {
-        let +cp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, p1.wrap_add(1), ts.kinds.len(), 5);
-        if cp == 0 { p1.wrap_add(1) } else { cp.wrap_add(1) }
-    } else {
-        p1
-    }
-}
-
-fn Parse.Syntax.topology_ns(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> String {
-    if rem == 0 || pos >= ts.kinds.len() {
-        acc
-    } else {
-        let +t = ts.texts.get_str(pos);
-        if t == "=" || t == "" || ts.kinds.get_u64(pos) == 0 {
-            acc
-        } else {
-            Parse.Syntax.topology_ns(rem.sat_sub(1), ts, pos.wrap_add(1), acc.concat(t))
-        }
-    }
-}
-
-fn Parse.Syntax.topology_eq_pos(rem: U64, +ts: TokStream, pos: U64) -> U64 {
-    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 {
-        0
-    } else if ts.texts.get_str(pos) == "=" {
-        pos
-    } else if ts.kinds.get_u64(pos) == 1 || ts.texts.get_str(pos) == "." {
-        Parse.Syntax.topology_eq_pos(rem.sat_sub(1), ts, pos.wrap_add(1))
-    } else {
-        0
-    }
-}
-
 fn Parse.Syntax.topology_end(rem: U64, +ts: TokStream, pos: U64) -> U64 {
     let +eq = Parse.Syntax.topology_eq_pos(rem, ts, pos.wrap_add(1));
     if eq == 0 || eq == pos.wrap_add(1) {
@@ -452,43 +467,28 @@ fn Parse.Syntax.topology_end(rem: U64, +ts: TokStream, pos: U64) -> U64 {
     }
 }
 
-fn Parse.Syntax.decl_topology(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables) -> SymTables {
-    let +eq = Parse.Syntax.topology_eq_pos(rem, ts, pos.wrap_add(1));
-    let +next_pos = Parse.Syntax.topology_end(rem, ts, pos);
-    let +role = if eq > 0 && eq.wrap_add(1) < ts.kinds.len() { ts.texts.get_str(eq.wrap_add(1)) } else { "" };
-    let +ok_role = role == "stream" || role == "platform" || role == "subsystem" || role == "enabling";
-    if next_pos == 0 || ok_role == false {
-        SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: Core.Fmt.fmt_diag("SyntaxError", ts, pos, "invalid topology declaration", "expected: topology <Ns> = stream | platform | subsystem | enabling"),
-        }
+fn Parse.Syntax.topology_eq_pos(rem: U64, +ts: TokStream, pos: U64) -> U64 {
+    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 {
+        0
+    } else if ts.texts.get_str(pos) == "=" {
+        pos
+    } else if ts.kinds.get_u64(pos) == 1 || ts.texts.get_str(pos) == "." {
+        Parse.Syntax.topology_eq_pos(rem.sat_sub(1), ts, pos.wrap_add(1))
     } else {
-        Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, syms, 0)
+        0
     }
 }
 
-fn Parse.Syntax.join_proof_toks(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +buf: StrBuf) -> String {
-    if rem == 0 || pos >= end_pos {
-        buf.finish().trim()
+fn Parse.Syntax.topology_ns(rem: U64, +ts: TokStream, pos: U64, +acc: String) -> String {
+    if rem == 0 || pos >= ts.kinds.len() {
+        acc
     } else {
         let +t = ts.texts.get_str(pos);
-        let +nb = if buf.len() == 0 { buf.push(t) } else { buf.push(" ").push(t) };
-        Parse.Syntax.join_proof_toks(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, nb)
+        if t == "=" || t == "" || ts.kinds.get_u64(pos) == 0 {
+            acc
+        } else {
+            Parse.Syntax.topology_ns(rem.sat_sub(1), ts, pos.wrap_add(1), acc.concat(t))
+        }
     }
 }
 

@@ -8,114 +8,8 @@ fn Yaml.Emit.all_plain_loop(rem: U64, +s: String, i: U64) -> Bool {
     }
 }
 
-fn Yaml.Emit.is_lead_indicator(c: U64) -> Bool {
-    if c < 32 || c > 125 {
-        false
-    } else {
-        c == 32 || c == 45 || c == 63 || c == 58 || c == 44 || c == 91 || c == 93 || c == 123 || c == 125 || c == 35 || c == 38 || c == 42 || c == 33 || c == 124 || c == 62 || c == 39 || c == 34 || c == 37 || c == 64 || c == 96
-    }
-}
-
-fn Yaml.Emit.is_safe_plain(+s: String) -> Bool {
-    if s.len() == 0 {
-        false
-    } else if !Yaml.Emit.all_plain_loop(s.len().wrap_add(1), s, 0) {
-        false
-    } else if Yaml.Emit.is_lead_indicator(s.byte_at(0)) {
-        false
-    } else if s.byte_at(s.len().sat_sub(1)) == 32 || s.byte_at(s.len().sat_sub(1)) == 58 {
-        false
-    } else if s.contains(": ") || s.contains(" #") {
-        false
-    } else {
-        let (k, _v) = Yaml.Schema.resolve_plain(s);
-        k == 4
-    }
-}
-
-fn Yaml.Emit.escape_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
-    if rem == 0 || i >= s.len() {
-        buf.finish()
-    } else {
-        let +c = s.byte_at(i);
-        let +rep = if c == 34 {
-            "\\\""
-        } else if c == 92 {
-            "\\\\"
-        } else if c == 10 {
-            "\\n"
-        } else if c == 9 {
-            "\\t"
-        } else if c == 13 {
-            "\\r"
-        } else if Yaml.Token.is_plain_ascii(c) {
-            s.slice(i, i.wrap_add(1))
-        } else {
-            "\\x".concat(Yaml.Token.hex_digit_upper(c.wrap_div(16))).concat(Yaml.Token.hex_digit_upper(c.wrap_rem(16)))
-        };
-        Yaml.Emit.escape_loop(rem.sat_sub(1), s, i.wrap_add(1), buf.push(rep))
-    }
-}
-
-fn Yaml.Emit.quote(+s: String) -> String {
-    "\"".concat(Yaml.Emit.escape_loop(s.len().wrap_add(1), s, 0, StrBuf::new())).concat("\"")
-}
-
-fn Yaml.Emit.str_text(+s: String) -> String {
-    if Yaml.Emit.is_safe_plain(s) { s } else { Yaml.Emit.quote(s) }
-}
-
-fn Yaml.Emit.tag_text(+tag: String) -> String {
-    let +core = "tag:yaml.org,2002:";
-    if tag.starts_with(core) {
-        "!!".concat(tag.slice(core.len(), tag.len()))
-    } else if tag.starts_with("!") && !tag.contains(" ") {
-        tag
-    } else {
-        "!<".concat(tag).concat(">")
-    }
-}
-
-fn Yaml.Emit.is_nonempty_coll(+doc: YamlDoc, id: U64) -> Bool {
-    let +k = Yaml.Value.kind(doc, id);
-    (k == 5 || k == 6) && Yaml.Value.len(doc, id) > 0
-}
-
-fn Yaml.Emit.scalar_text(+doc: YamlDoc, id: U64) -> String {
-    let +k = Yaml.Value.kind(doc, id);
-    if k == 0 {
-        "null"
-    } else if k == 1 || k == 2 || k == 3 {
-        Yaml.Value.text(doc, id)
-    } else if k == 4 {
-        Yaml.Emit.str_text(Yaml.Value.text(doc, id))
-    } else if k == 5 {
-        "[]"
-    } else if k == 6 {
-        "{}"
-    } else {
-        ""
-    }
-}
-
-fn Yaml.Emit.lead(pos_kind: U64, ind: U64) -> String {
-    if pos_kind == 1 {
-        ""
-    } else if pos_kind == 2 {
-        "\n".concat(Yaml.Token.repeat_str(" ", ind))
-    } else {
-        Yaml.Token.repeat_str(" ", ind)
-    }
-}
-
-fn Yaml.Emit.scalar_lead(pos_kind: U64, ind: U64) -> String {
-    if pos_kind == 1 {
-        ""
-    } else if pos_kind == 2 {
-        " "
-    } else {
-        Yaml.Token.repeat_str(" ", ind)
-    }
+fn Yaml.Emit.dump(+doc: YamlDoc) -> String {
+    Yaml.Emit.emit_node(512, doc, doc.root, 0, 0, StrBuf::new()).finish()
 }
 
 fn Yaml.Emit.emit_node(rem: U64, +doc: YamlDoc, id: U64, ind: U64, pos_kind: U64, +buf: StrBuf) -> StrBuf {
@@ -164,8 +58,114 @@ fn Yaml.Emit.emit_node(rem: U64, +doc: YamlDoc, id: U64, ind: U64, pos_kind: U64
     }
 }
 
-fn Yaml.Emit.dump(+doc: YamlDoc) -> String {
-    Yaml.Emit.emit_node(512, doc, doc.root, 0, 0, StrBuf::new()).finish()
+fn Yaml.Emit.escape_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() {
+        buf.finish()
+    } else {
+        let +c = s.byte_at(i);
+        let +rep = if c == 34 {
+            "\\\""
+        } else if c == 92 {
+            "\\\\"
+        } else if c == 10 {
+            "\\n"
+        } else if c == 9 {
+            "\\t"
+        } else if c == 13 {
+            "\\r"
+        } else if Yaml.Token.is_plain_ascii(c) {
+            s.slice(i, i.wrap_add(1))
+        } else {
+            "\\x".concat(Yaml.Token.hex_digit_upper(c.wrap_div(16))).concat(Yaml.Token.hex_digit_upper(c.wrap_rem(16)))
+        };
+        Yaml.Emit.escape_loop(rem.sat_sub(1), s, i.wrap_add(1), buf.push(rep))
+    }
+}
+
+fn Yaml.Emit.is_lead_indicator(c: U64) -> Bool {
+    if c < 32 || c > 125 {
+        false
+    } else {
+        c == 32 || c == 45 || c == 63 || c == 58 || c == 44 || c == 91 || c == 93 || c == 123 || c == 125 || c == 35 || c == 38 || c == 42 || c == 33 || c == 124 || c == 62 || c == 39 || c == 34 || c == 37 || c == 64 || c == 96
+    }
+}
+
+fn Yaml.Emit.is_nonempty_coll(+doc: YamlDoc, id: U64) -> Bool {
+    let +k = Yaml.Value.kind(doc, id);
+    (k == 5 || k == 6) && Yaml.Value.len(doc, id) > 0
+}
+
+fn Yaml.Emit.is_safe_plain(+s: String) -> Bool {
+    if s.len() == 0 {
+        false
+    } else if !Yaml.Emit.all_plain_loop(s.len().wrap_add(1), s, 0) {
+        false
+    } else if Yaml.Emit.is_lead_indicator(s.byte_at(0)) {
+        false
+    } else if s.byte_at(s.len().sat_sub(1)) == 32 || s.byte_at(s.len().sat_sub(1)) == 58 {
+        false
+    } else if s.contains(": ") || s.contains(" #") {
+        false
+    } else {
+        let (k, _v) = Yaml.Schema.resolve_plain(s);
+        k == 4
+    }
+}
+
+fn Yaml.Emit.lead(pos_kind: U64, ind: U64) -> String {
+    if pos_kind == 1 {
+        ""
+    } else if pos_kind == 2 {
+        "\n".concat(Yaml.Token.repeat_str(" ", ind))
+    } else {
+        Yaml.Token.repeat_str(" ", ind)
+    }
+}
+
+fn Yaml.Emit.quote(+s: String) -> String {
+    "\"".concat(Yaml.Emit.escape_loop(s.len().wrap_add(1), s, 0, StrBuf::new())).concat("\"")
+}
+
+fn Yaml.Emit.scalar_lead(pos_kind: U64, ind: U64) -> String {
+    if pos_kind == 1 {
+        ""
+    } else if pos_kind == 2 {
+        " "
+    } else {
+        Yaml.Token.repeat_str(" ", ind)
+    }
+}
+
+fn Yaml.Emit.scalar_text(+doc: YamlDoc, id: U64) -> String {
+    let +k = Yaml.Value.kind(doc, id);
+    if k == 0 {
+        "null"
+    } else if k == 1 || k == 2 || k == 3 {
+        Yaml.Value.text(doc, id)
+    } else if k == 4 {
+        Yaml.Emit.str_text(Yaml.Value.text(doc, id))
+    } else if k == 5 {
+        "[]"
+    } else if k == 6 {
+        "{}"
+    } else {
+        ""
+    }
+}
+
+fn Yaml.Emit.str_text(+s: String) -> String {
+    if Yaml.Emit.is_safe_plain(s) { s } else { Yaml.Emit.quote(s) }
+}
+
+fn Yaml.Emit.tag_text(+tag: String) -> String {
+    let +core = "tag:yaml.org,2002:";
+    if tag.starts_with(core) {
+        "!!".concat(tag.slice(core.len(), tag.len()))
+    } else if tag.starts_with("!") && !tag.contains(" ") {
+        tag
+    } else {
+        "!<".concat(tag).concat(">")
+    }
 }
 
 law Yaml.Emit.lead_indicator_bounds(c: U64) -> {
