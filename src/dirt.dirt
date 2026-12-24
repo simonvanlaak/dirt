@@ -2172,6 +2172,24 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_dbpool_active"
     } else if lname == "RealDbPool" && mname == "close" {
         "dirt_dbpool_close"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "log_json" {
+        "dirt_ops_log_json"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_start" {
+        "dirt_ops_span_start"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "span_end" {
+        "dirt_ops_span_end"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "metric_inc" {
+        "dirt_ops_metric_inc"
+    } else if lname == "RealOps" && mname == "install_shutdown" {
+        "dirt_ops_install_shutdown"
+    } else if lname == "MemOps" && mname == "install_shutdown" {
+        "dirt_memops_install_shutdown"
+    } else if (lname == "RealOps" || lname == "MemOps") && mname == "is_shutting_down" {
+        "dirt_ops_is_shutting_down"
+    } else if lname == "RealOps" && mname == "trigger_shutdown" {
+        "dirt_ops_trigger_shutdown"
+    } else if lname == "MemOps" && mname == "trigger_shutdown" {
+        "dirt_memops_trigger_shutdown"
     } else {
         "NULL"
     }
@@ -3568,7 +3586,8 @@ fn emit_c_runtime() -> String {
     let +pa = rt_async();
     let +pn = rt_net_tls_ws();
     let +pp = rt_db_pool();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${p22}${p21}"
+    let +po = rt_ops();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${po}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6270,6 +6289,7 @@ fn std_prelude_for(+src: String) -> String {
     let +e_tasks = "effect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }";
     let +e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
     let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
+    let +e_ops = "effect Ops { fn log_json(level: String, msg: String, fields_json: String) -> Bool; fn span_start(name: String, parent_trace: String) -> String; fn span_end(traceparent: String, status: String) -> Bool; fn metric_inc(name: String, delta: U64, labels: String) -> U64; fn install_shutdown() -> Bool; fn is_shutting_down() -> Bool; fn trigger_shutdown() -> Bool; }";
     let +a1 = prelude_entry(src, "", "RealClock", "Clock", e_clock);
     let +a2 = prelude_entry(src, a1, "RealEnv", "Env", e_env);
     let +a3 = prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
@@ -6287,7 +6307,9 @@ fn std_prelude_for(+src: String) -> String {
     let +a15 = prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
     let +a16 = prelude_entry(src, a15, "RealAsync", "Async", e_async);
     let +a17 = prelude_entry(src, a16, "MemAsync", "Async", e_async);
-    prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool)
+    let +a18 = prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
+    let +a19 = prelude_entry(src, a18, "RealOps", "Ops", e_ops);
+    prelude_entry(src, a19, "MemOps", "Ops", e_ops)
 }
 
 fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
@@ -7865,7 +7887,7 @@ fn ns_is_pascal(+s: String) -> Bool {
 }
 
 fn ns_std_effect(+s: String) -> Bool {
-    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
+    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
 }
 
 fn ns_collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
@@ -12095,6 +12117,84 @@ fn sql_validate_query(+schema_ddl: String, +query: String) -> String {
     }
 }
 
+fn rt_ops() -> String {
+    r#"
+#include <signal.h>
+static volatile sig_atomic_t g_dirt_shutdown = 0;
+static char g_dirt_trace_id[40] = "00000000000000000000000000000000";
+static char g_dirt_span_id[24] = "0000000000000000";
+static uint64_t g_dirt_span_seq = 1;
+static uint64_t g_dirt_span_t0 = 0;
+typedef struct { char name[128]; uint64_t val; } DirtMetric;
+static DirtMetric g_dirt_metrics[128];
+static int g_dirt_metrics_n = 0;
+static void dirt_sig_shutdown(int sig) { (void)sig; g_dirt_shutdown = 1; }
+static bool dirt_ops_install_shutdown(void) {
+    g_dirt_shutdown = 0;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = dirt_sig_shutdown;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    return true;
+}
+static bool dirt_ops_is_shutting_down(void) { return g_dirt_shutdown != 0; }
+static bool dirt_ops_trigger_shutdown(void) { raise(SIGTERM); return true; }
+static const char* dirt_ops_span_start(const char* name, const char* parent_tp) {
+    (void)name;
+    uint64_t seq = g_dirt_span_seq++;
+    if (parent_tp && strlen(parent_tp) >= 35 && strncmp(parent_tp, "00-", 3) == 0) {
+        memcpy(g_dirt_trace_id, parent_tp + 3, 32);
+        g_dirt_trace_id[32] = '\0';
+    } else {
+        snprintf(g_dirt_trace_id, sizeof(g_dirt_trace_id), "%016llx%016llx", (unsigned long long)dirt_async_now_ms(), (unsigned long long)(seq * 0x9e3779b97f4a7c15ULL));
+    }
+    snprintf(g_dirt_span_id, sizeof(g_dirt_span_id), "%016llx", (unsigned long long)(seq ^ 0xa5a5a5a5ULL));
+    g_dirt_span_t0 = dirt_async_now_ms();
+    char* tp = dirt_str_alloc(64);
+    snprintf(tp, 64, "00-%s-%s-01", g_dirt_trace_id, g_dirt_span_id);
+    return tp;
+}
+static bool dirt_ops_log_json(const char* level, const char* msg, const char* fields_json) {
+    const char* lv = level && level[0] ? level : "info";
+    const char* em = dirt_str_json_escape(msg ? msg : "");
+    const char* fj = fields_json && fields_json[0] ? fields_json : "{}";
+    printf("{\"ts\":%llu,\"level\":\"%s\",\"trace_id\":\"%s\",\"span_id\":\"%s\",\"msg\":\"%s\",\"fields\":%s}\n",
+        (unsigned long long)dirt_async_now_ms(), lv, g_dirt_trace_id, g_dirt_span_id, em, fj);
+    fflush(stdout);
+    return true;
+}
+static bool dirt_ops_span_end(const char* tp, const char* status) {
+    uint64_t dur = dirt_async_now_ms() - g_dirt_span_t0;
+    const char* st = status && status[0] ? status : "ok";
+    printf("{\"otel\":\"span\",\"traceparent\":\"%s\",\"duration_ms\":%llu,\"status\":\"%s\"}\n",
+        tp ? tp : "", (unsigned long long)dur, dirt_str_json_escape(st));
+    fflush(stdout);
+    return true;
+}
+static uint64_t dirt_ops_metric_inc(const char* name, uint64_t delta, const char* labels) {
+    (void)labels;
+    if (!name || !name[0]) return 0;
+    for (int i = 0; i < g_dirt_metrics_n; i++) {
+        if (strcmp(g_dirt_metrics[i].name, name) == 0) {
+            g_dirt_metrics[i].val += delta;
+            return g_dirt_metrics[i].val;
+        }
+    }
+    if (g_dirt_metrics_n < 128) {
+        strncpy(g_dirt_metrics[g_dirt_metrics_n].name, name, 127);
+        g_dirt_metrics[g_dirt_metrics_n].name[127] = '\0';
+        g_dirt_metrics[g_dirt_metrics_n].val = delta;
+        g_dirt_metrics_n++;
+        return delta;
+    }
+    return 0;
+}
+static bool dirt_memops_install_shutdown(void) { g_dirt_shutdown = 0; return true; }
+static bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return true; }
+"#
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -12931,6 +13031,34 @@ host_test selftest_db_pool_migrations_and_sql_check() {
             .wrap_add(assert_eq(ok_sql, "", "valid sql passes schema check"))
             .wrap_add(assert(bad_tbl.contains("unknown table 'ghost'"), "unknown table caught"))
             .wrap_add(assert(bad_col.contains("unknown column 'bogus'"), "unknown column caught"))
+    } }
+}
+
+host_test selftest_ops_logging_otel_shutdown() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn handle_req() -> String needs { Ops } {
+    let _sh = Ops.install_shutdown();
+    let +before = Ops.is_shutting_down();
+    let +tp = Ops.span_start("http.request", "");
+    let _lg = Ops.log_json("info", "request_served", "{\"status\":200}");
+    let +m1 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let +m2 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let _se = Ops.span_end(tp, "ok");
+    let _tr = Ops.trigger_shutdown();
+    let +after = Ops.is_shutting_down();
+    f"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}"
+}
+fn main() -> String {
+    provide { RealOps } { handle_req() }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_ops_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_ops_test.c", "/tmp/dt_ops_test.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_ops_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "ops compiles")
+            .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
+            .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
+            .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
     } }
 }
 

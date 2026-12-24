@@ -732,6 +732,80 @@ static bool dirt_dbpool_close(uint64_t pid) {
     return true;
 }
 
+#include <signal.h>
+static volatile sig_atomic_t g_dirt_shutdown = 0;
+static char g_dirt_trace_id[40] = "00000000000000000000000000000000";
+static char g_dirt_span_id[24] = "0000000000000000";
+static uint64_t g_dirt_span_seq = 1;
+static uint64_t g_dirt_span_t0 = 0;
+typedef struct { char name[128]; uint64_t val; } DirtMetric;
+static DirtMetric g_dirt_metrics[128];
+static int g_dirt_metrics_n = 0;
+static void dirt_sig_shutdown(int sig) { (void)sig; g_dirt_shutdown = 1; }
+static bool dirt_ops_install_shutdown(void) {
+    g_dirt_shutdown = 0;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = dirt_sig_shutdown;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    return true;
+}
+static bool dirt_ops_is_shutting_down(void) { return g_dirt_shutdown != 0; }
+static bool dirt_ops_trigger_shutdown(void) { raise(SIGTERM); return true; }
+static const char* dirt_ops_span_start(const char* name, const char* parent_tp) {
+    (void)name;
+    uint64_t seq = g_dirt_span_seq++;
+    if (parent_tp && strlen(parent_tp) >= 35 && strncmp(parent_tp, "00-", 3) == 0) {
+        memcpy(g_dirt_trace_id, parent_tp + 3, 32);
+        g_dirt_trace_id[32] = '\0';
+    } else {
+        snprintf(g_dirt_trace_id, sizeof(g_dirt_trace_id), "%016llx%016llx", (unsigned long long)dirt_async_now_ms(), (unsigned long long)(seq * 0x9e3779b97f4a7c15ULL));
+    }
+    snprintf(g_dirt_span_id, sizeof(g_dirt_span_id), "%016llx", (unsigned long long)(seq ^ 0xa5a5a5a5ULL));
+    g_dirt_span_t0 = dirt_async_now_ms();
+    char* tp = dirt_str_alloc(64);
+    snprintf(tp, 64, "00-%s-%s-01", g_dirt_trace_id, g_dirt_span_id);
+    return tp;
+}
+static bool dirt_ops_log_json(const char* level, const char* msg, const char* fields_json) {
+    const char* lv = level && level[0] ? level : "info";
+    const char* em = dirt_str_json_escape(msg ? msg : "");
+    const char* fj = fields_json && fields_json[0] ? fields_json : "{}";
+    printf("{\"ts\":%llu,\"level\":\"%s\",\"trace_id\":\"%s\",\"span_id\":\"%s\",\"msg\":\"%s\",\"fields\":%s}\n",
+        (unsigned long long)dirt_async_now_ms(), lv, g_dirt_trace_id, g_dirt_span_id, em, fj);
+    fflush(stdout);
+    return true;
+}
+static bool dirt_ops_span_end(const char* tp, const char* status) {
+    uint64_t dur = dirt_async_now_ms() - g_dirt_span_t0;
+    const char* st = status && status[0] ? status : "ok";
+    printf("{\"otel\":\"span\",\"traceparent\":\"%s\",\"duration_ms\":%llu,\"status\":\"%s\"}\n",
+        tp ? tp : "", (unsigned long long)dur, dirt_str_json_escape(st));
+    fflush(stdout);
+    return true;
+}
+static uint64_t dirt_ops_metric_inc(const char* name, uint64_t delta, const char* labels) {
+    (void)labels;
+    if (!name || !name[0]) return 0;
+    for (int i = 0; i < g_dirt_metrics_n; i++) {
+        if (strcmp(g_dirt_metrics[i].name, name) == 0) {
+            g_dirt_metrics[i].val += delta;
+            return g_dirt_metrics[i].val;
+        }
+    }
+    if (g_dirt_metrics_n < 128) {
+        strncpy(g_dirt_metrics[g_dirt_metrics_n].name, name, 127);
+        g_dirt_metrics[g_dirt_metrics_n].name[127] = '\0';
+        g_dirt_metrics[g_dirt_metrics_n].val = delta;
+        g_dirt_metrics_n++;
+        return delta;
+    }
+    return 0;
+}
+static bool dirt_memops_install_shutdown(void) { g_dirt_shutdown = 0; return true; }
+static bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return true; }
+
 #include <dirent.h>
 #include <sys/stat.h>
 static int g_dirt_cov_on = 0;
@@ -1419,6 +1493,7 @@ static const char* fn_u__sql_parse_cols_loop(uint64_t rem, DirtArray* parts, uin
 static DirtMap* fn_u__sql_parse_schema_loop(uint64_t rem, DirtArray* stmts, uint64_t idx, DirtMap* acc);
 static const char* fn_u__sql_check_col_list_loop(uint64_t rem, DirtArray* cols, uint64_t idx, const char* tbl, const char* known);
 static const char* fn_u__sql_validate_query(const char* schema_ddl, const char* query);
+static const char* fn_u__rt_ops();
 static uint64_t fn_u__selftest_quote();
 static uint64_t fn_u__selftest_compile_tier1b();
 static uint64_t fn_u__selftest_cli_guide();
@@ -1536,6 +1611,7 @@ static uint64_t fn_u__selftest_async_structured_concurrency();
 static uint64_t fn_u__selftest_net_https_ws_router();
 static uint64_t fn_u__selftest_codec_json_and_emit_ts();
 static uint64_t fn_u__selftest_db_pool_migrations_and_sql_check();
+static uint64_t fn_u__selftest_ops_logging_otel_shutdown();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -6103,321 +6179,357 @@ _tco:;
 
 static const char* fn_u__host_fn_for(const char* lname, const char* mname) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("host_fn_for"); } }
-  const char* _if79 = {0};
+  const char* _if88 = {0};
   if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "read_file"))) {
-    _if79 = "dirt_host_fs_read";
+    _if88 = "dirt_host_fs_read";
+  } else {
+  const char* _if87 = {0};
+  if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "write_file"))) {
+    _if87 = "dirt_host_fs_write";
+  } else {
+  const char* _if86 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c"))) {
+    _if86 = "dirt_host_compile_c";
+  } else {
+  const char* _if85 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c_fast"))) {
+    _if85 = "dirt_host_compile_c_fast";
+  } else {
+  const char* _if84 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_wasm"))) {
+    _if84 = "dirt_host_compile_wasm";
+  } else {
+  const char* _if83 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_z3"))) {
+    _if83 = "dirt_host_run_z3";
+  } else {
+  const char* _if82 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_out"))) {
+    _if82 = "dirt_host_run_bin_out";
+  } else {
+  const char* _if81 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_env"))) {
+    _if81 = "dirt_host_run_bin_env";
+  } else {
+  const char* _if80 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_stdin"))) {
+    _if80 = "dirt_host_run_bin_stdin";
+  } else {
+  const char* _if79 = {0};
+  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "git_mirror"))) {
+    _if79 = "dirt_host_git_mirror";
   } else {
   const char* _if78 = {0};
-  if ((dirt_str_eq(lname, "RealFs") && dirt_str_eq(mname, "write_file"))) {
-    _if78 = "dirt_host_fs_write";
+  if ((dirt_str_eq(lname, "RealSqlite") && dirt_str_eq(mname, "exec"))) {
+    _if78 = "dirt_host_sqlite_exec";
   } else {
   const char* _if77 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c"))) {
-    _if77 = "dirt_host_compile_c";
+  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg"))) {
+    _if77 = "dirt_host_arg";
   } else {
   const char* _if76 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_c_fast"))) {
-    _if76 = "dirt_host_compile_c_fast";
+  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg_count"))) {
+    _if76 = "dirt_host_arg_count";
   } else {
   const char* _if75 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "compile_wasm"))) {
-    _if75 = "dirt_host_compile_wasm";
+  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "println"))) {
+    _if75 = "dirt_host_println";
   } else {
   const char* _if74 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_z3"))) {
-    _if74 = "dirt_host_run_z3";
+  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "read_line"))) {
+    _if74 = "dirt_host_read_line";
   } else {
   const char* _if73 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_out"))) {
-    _if73 = "dirt_host_run_bin_out";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "sleep_ms"))) {
+    _if73 = "dirt_host_sleep_ms";
   } else {
   const char* _if72 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_env"))) {
-    _if72 = "dirt_host_run_bin_env";
+  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "now"))) {
+    _if72 = "dirt_host_clock_now";
   } else {
   const char* _if71 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "run_bin_stdin"))) {
-    _if71 = "dirt_host_run_bin_stdin";
+  if ((dirt_str_eq(lname, "RealEnv") && dirt_str_eq(mname, "get"))) {
+    _if71 = "dirt_host_env_get";
   } else {
   const char* _if70 = {0};
-  if ((dirt_str_eq(lname, "RealProcess") && dirt_str_eq(mname, "git_mirror"))) {
-    _if70 = "dirt_host_git_mirror";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "blake3"))) {
+    _if70 = "dirt_blake3_hex";
   } else {
   const char* _if69 = {0};
-  if ((dirt_str_eq(lname, "RealSqlite") && dirt_str_eq(mname, "exec"))) {
-    _if69 = "dirt_host_sqlite_exec";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "sha256"))) {
+    _if69 = "dirt_sha256_hex";
   } else {
   const char* _if68 = {0};
-  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg"))) {
-    _if68 = "dirt_host_arg";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "hmac_sha256"))) {
+    _if68 = "dirt_hmac_sha256_hex";
   } else {
   const char* _if67 = {0};
-  if ((dirt_str_eq(lname, "RealArgs") && dirt_str_eq(mname, "arg_count"))) {
-    _if67 = "dirt_host_arg_count";
+  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "random_u64"))) {
+    _if67 = "dirt_host_random_u64";
   } else {
   const char* _if66 = {0};
-  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "println"))) {
-    _if66 = "dirt_host_println";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get"))) {
+    _if66 = "dirt_host_http_get";
   } else {
   const char* _if65 = {0};
-  if ((dirt_str_eq(lname, "RealIo") && dirt_str_eq(mname, "read_line"))) {
-    _if65 = "dirt_host_read_line";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "serve_once"))) {
+    _if65 = "dirt_host_http_serve_once";
   } else {
   const char* _if64 = {0};
-  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "sleep_ms"))) {
-    _if64 = "dirt_host_sleep_ms";
+  if ((dirt_str_eq(lname, "RealPg") && dirt_str_eq(mname, "exec"))) {
+    _if64 = "dirt_host_pg_exec";
   } else {
   const char* _if63 = {0};
-  if ((dirt_str_eq(lname, "RealClock") && dirt_str_eq(mname, "now"))) {
-    _if63 = "dirt_host_clock_now";
+  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_new"))) {
+    _if63 = "dirt_host_chan_new";
   } else {
   const char* _if62 = {0};
-  if ((dirt_str_eq(lname, "RealEnv") && dirt_str_eq(mname, "get"))) {
-    _if62 = "dirt_host_env_get";
+  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_send"))) {
+    _if62 = "dirt_host_chan_send";
   } else {
   const char* _if61 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "blake3"))) {
-    _if61 = "dirt_blake3_hex";
+  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_recv"))) {
+    _if61 = "dirt_host_chan_recv";
   } else {
   const char* _if60 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "sha256"))) {
-    _if60 = "dirt_sha256_hex";
+  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "spawn_exec"))) {
+    _if60 = "dirt_host_tasks_spawn_exec";
   } else {
   const char* _if59 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "hmac_sha256"))) {
-    _if59 = "dirt_hmac_sha256_hex";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get_tls"))) {
+    _if59 = "dirt_host_https_get";
   } else {
   const char* _if58 = {0};
-  if ((dirt_str_eq(lname, "RealCrypto") && dirt_str_eq(mname, "random_u64"))) {
-    _if58 = "dirt_host_random_u64";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get_tls_insecure"))) {
+    _if58 = "dirt_host_https_get_insecure";
   } else {
   const char* _if57 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get"))) {
-    _if57 = "dirt_host_http_get";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "listen_tls"))) {
+    _if57 = "dirt_host_http_listen_tls";
   } else {
   const char* _if56 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "serve_once"))) {
-    _if56 = "dirt_host_http_serve_once";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "accept_tls"))) {
+    _if56 = "dirt_host_http_accept_tls";
   } else {
   const char* _if55 = {0};
-  if ((dirt_str_eq(lname, "RealPg") && dirt_str_eq(mname, "exec"))) {
-    _if55 = "dirt_host_pg_exec";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "respond_hdr"))) {
+    _if55 = "dirt_host_http_respond_hdr";
   } else {
   const char* _if54 = {0};
-  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_new"))) {
-    _if54 = "dirt_host_chan_new";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_upgrade"))) {
+    _if54 = "dirt_host_ws_upgrade";
   } else {
   const char* _if53 = {0};
-  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_send"))) {
-    _if53 = "dirt_host_chan_send";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_send"))) {
+    _if53 = "dirt_host_ws_send";
   } else {
   const char* _if52 = {0};
-  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "chan_recv"))) {
-    _if52 = "dirt_host_chan_recv";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_recv"))) {
+    _if52 = "dirt_host_ws_recv";
   } else {
   const char* _if51 = {0};
-  if ((dirt_str_eq(lname, "RealTasks") && dirt_str_eq(mname, "spawn_exec"))) {
-    _if51 = "dirt_host_tasks_spawn_exec";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "listen"))) {
+    _if51 = "dirt_host_http_listen";
   } else {
   const char* _if50 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get_tls"))) {
-    _if50 = "dirt_host_https_get";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "accept"))) {
+    _if50 = "dirt_host_http_accept";
   } else {
   const char* _if49 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "get_tls_insecure"))) {
-    _if49 = "dirt_host_https_get_insecure";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_method"))) {
+    _if49 = "dirt_host_http_req_method";
   } else {
   const char* _if48 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "listen_tls"))) {
-    _if48 = "dirt_host_http_listen_tls";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_path"))) {
+    _if48 = "dirt_host_http_req_path";
   } else {
   const char* _if47 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "accept_tls"))) {
-    _if47 = "dirt_host_http_accept_tls";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_body"))) {
+    _if47 = "dirt_host_http_req_body";
   } else {
   const char* _if46 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "respond_hdr"))) {
-    _if46 = "dirt_host_http_respond_hdr";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "respond"))) {
+    _if46 = "dirt_host_http_respond";
   } else {
   const char* _if45 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_upgrade"))) {
-    _if45 = "dirt_host_ws_upgrade";
+  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "close"))) {
+    _if45 = "dirt_host_http_close";
   } else {
   const char* _if44 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_send"))) {
-    _if44 = "dirt_host_ws_send";
+  if ((dirt_str_eq(lname, "RealHttpClient") && dirt_str_eq(mname, "get"))) {
+    _if44 = "dirt_host_http_get";
   } else {
   const char* _if43 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "ws_recv"))) {
-    _if43 = "dirt_host_ws_recv";
+  if ((dirt_str_eq(lname, "RealHttpClient") && dirt_str_eq(mname, "get_tls"))) {
+    _if43 = "dirt_host_https_get";
   } else {
   const char* _if42 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "listen"))) {
-    _if42 = "dirt_host_http_listen";
+  if ((dirt_str_eq(lname, "MemHttp") && ((dirt_str_eq(mname, "get") || dirt_str_eq(mname, "get_tls"))))) {
+    _if42 = "dirt_memhttp_get";
   } else {
   const char* _if41 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "accept"))) {
-    _if41 = "dirt_host_http_accept";
+  if ((dirt_str_eq(lname, "RealFsRead") && dirt_str_eq(mname, "read_file"))) {
+    _if41 = "dirt_host_fs_read";
   } else {
   const char* _if40 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_method"))) {
-    _if40 = "dirt_host_http_req_method";
+  if ((dirt_str_eq(lname, "RealFsWrite") && dirt_str_eq(mname, "write_file"))) {
+    _if40 = "dirt_host_fs_write";
   } else {
   const char* _if39 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_path"))) {
-    _if39 = "dirt_host_http_req_path";
+  if ((dirt_str_eq(lname, "ScopedFs") && dirt_str_eq(mname, "read_file"))) {
+    _if39 = "dirt_scoped_fs_read";
   } else {
   const char* _if38 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "req_body"))) {
-    _if38 = "dirt_host_http_req_body";
+  if ((dirt_str_eq(lname, "ScopedFs") && dirt_str_eq(mname, "write_file"))) {
+    _if38 = "dirt_scoped_fs_write";
   } else {
   const char* _if37 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "respond"))) {
-    _if37 = "dirt_host_http_respond";
+  if ((dirt_str_eq(lname, "MemFs") && dirt_str_eq(mname, "read_file"))) {
+    _if37 = "dirt_memfs_read";
   } else {
   const char* _if36 = {0};
-  if ((dirt_str_eq(lname, "RealHttp") && dirt_str_eq(mname, "close"))) {
-    _if36 = "dirt_host_http_close";
+  if ((dirt_str_eq(lname, "MemFs") && dirt_str_eq(mname, "write_file"))) {
+    _if36 = "dirt_memfs_write";
   } else {
   const char* _if35 = {0};
-  if ((dirt_str_eq(lname, "RealHttpClient") && dirt_str_eq(mname, "get"))) {
-    _if35 = "dirt_host_http_get";
+  if ((dirt_str_eq(lname, "MemKv") && dirt_str_eq(mname, "get"))) {
+    _if35 = "dirt_memkv_get";
   } else {
   const char* _if34 = {0};
-  if ((dirt_str_eq(lname, "RealHttpClient") && dirt_str_eq(mname, "get_tls"))) {
-    _if34 = "dirt_host_https_get";
+  if ((dirt_str_eq(lname, "MemKv") && dirt_str_eq(mname, "put"))) {
+    _if34 = "dirt_memkv_put";
   } else {
   const char* _if33 = {0};
-  if ((dirt_str_eq(lname, "MemHttp") && ((dirt_str_eq(mname, "get") || dirt_str_eq(mname, "get_tls"))))) {
-    _if33 = "dirt_memhttp_get";
+  if ((dirt_str_eq(lname, "MemTestCtl") && dirt_str_eq(mname, "stub_http"))) {
+    _if33 = "dirt_memctl_stub_http";
   } else {
   const char* _if32 = {0};
-  if ((dirt_str_eq(lname, "RealFsRead") && dirt_str_eq(mname, "read_file"))) {
-    _if32 = "dirt_host_fs_read";
+  if ((dirt_str_eq(lname, "MemTestCtl") && dirt_str_eq(mname, "fail_next"))) {
+    _if32 = "dirt_memctl_fail_next";
   } else {
   const char* _if31 = {0};
-  if ((dirt_str_eq(lname, "RealFsWrite") && dirt_str_eq(mname, "write_file"))) {
-    _if31 = "dirt_host_fs_write";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_new"))) {
+    _if31 = "dirt_async_scope_new";
   } else {
   const char* _if30 = {0};
-  if ((dirt_str_eq(lname, "ScopedFs") && dirt_str_eq(mname, "read_file"))) {
-    _if30 = "dirt_scoped_fs_read";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_spawn"))) {
+    _if30 = "dirt_async_scope_spawn";
   } else {
   const char* _if29 = {0};
-  if ((dirt_str_eq(lname, "ScopedFs") && dirt_str_eq(mname, "write_file"))) {
-    _if29 = "dirt_scoped_fs_write";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_await"))) {
+    _if29 = "dirt_async_scope_await";
   } else {
   const char* _if28 = {0};
-  if ((dirt_str_eq(lname, "MemFs") && dirt_str_eq(mname, "read_file"))) {
-    _if28 = "dirt_memfs_read";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_cancel"))) {
+    _if28 = "dirt_async_scope_cancel";
   } else {
   const char* _if27 = {0};
-  if ((dirt_str_eq(lname, "MemFs") && dirt_str_eq(mname, "write_file"))) {
-    _if27 = "dirt_memfs_write";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_close"))) {
+    _if27 = "dirt_async_scope_close";
   } else {
   const char* _if26 = {0};
-  if ((dirt_str_eq(lname, "MemKv") && dirt_str_eq(mname, "get"))) {
-    _if26 = "dirt_memkv_get";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "poll_read"))) {
+    _if26 = "dirt_async_poll_read";
   } else {
   const char* _if25 = {0};
-  if ((dirt_str_eq(lname, "MemKv") && dirt_str_eq(mname, "put"))) {
-    _if25 = "dirt_memkv_put";
+  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_active"))) {
+    _if25 = "dirt_async_scope_active";
   } else {
   const char* _if24 = {0};
-  if ((dirt_str_eq(lname, "MemTestCtl") && dirt_str_eq(mname, "stub_http"))) {
-    _if24 = "dirt_memctl_stub_http";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_new"))) {
+    _if24 = "dirt_memasync_scope_new";
   } else {
   const char* _if23 = {0};
-  if ((dirt_str_eq(lname, "MemTestCtl") && dirt_str_eq(mname, "fail_next"))) {
-    _if23 = "dirt_memctl_fail_next";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_spawn"))) {
+    _if23 = "dirt_memasync_scope_spawn";
   } else {
   const char* _if22 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_new"))) {
-    _if22 = "dirt_async_scope_new";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_await"))) {
+    _if22 = "dirt_memasync_scope_await";
   } else {
   const char* _if21 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_spawn"))) {
-    _if21 = "dirt_async_scope_spawn";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_cancel"))) {
+    _if21 = "dirt_memasync_scope_cancel";
   } else {
   const char* _if20 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_await"))) {
-    _if20 = "dirt_async_scope_await";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_close"))) {
+    _if20 = "dirt_memasync_scope_close";
   } else {
   const char* _if19 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_cancel"))) {
-    _if19 = "dirt_async_scope_cancel";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "poll_read"))) {
+    _if19 = "dirt_memasync_poll_read";
   } else {
   const char* _if18 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_close"))) {
-    _if18 = "dirt_async_scope_close";
+  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_active"))) {
+    _if18 = "dirt_memasync_scope_active";
   } else {
   const char* _if17 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "poll_read"))) {
-    _if17 = "dirt_async_poll_read";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "open"))) {
+    _if17 = "dirt_dbpool_open";
   } else {
   const char* _if16 = {0};
-  if ((dirt_str_eq(lname, "RealAsync") && dirt_str_eq(mname, "scope_active"))) {
-    _if16 = "dirt_async_scope_active";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "query"))) {
+    _if16 = "dirt_dbpool_query";
   } else {
   const char* _if15 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_new"))) {
-    _if15 = "dirt_memasync_scope_new";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_begin"))) {
+    _if15 = "dirt_dbpool_tx_begin";
   } else {
   const char* _if14 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_spawn"))) {
-    _if14 = "dirt_memasync_scope_spawn";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_commit"))) {
+    _if14 = "dirt_dbpool_tx_commit";
   } else {
   const char* _if13 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_await"))) {
-    _if13 = "dirt_memasync_scope_await";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_rollback"))) {
+    _if13 = "dirt_dbpool_tx_rollback";
   } else {
   const char* _if12 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_cancel"))) {
-    _if12 = "dirt_memasync_scope_cancel";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "migrate"))) {
+    _if12 = "dirt_dbpool_migrate";
   } else {
   const char* _if11 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_close"))) {
-    _if11 = "dirt_memasync_scope_close";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "active"))) {
+    _if11 = "dirt_dbpool_active";
   } else {
   const char* _if10 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "poll_read"))) {
-    _if10 = "dirt_memasync_poll_read";
+  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "close"))) {
+    _if10 = "dirt_dbpool_close";
   } else {
   const char* _if9 = {0};
-  if ((dirt_str_eq(lname, "MemAsync") && dirt_str_eq(mname, "scope_active"))) {
-    _if9 = "dirt_memasync_scope_active";
+  if ((((dirt_str_eq(lname, "RealOps") || dirt_str_eq(lname, "MemOps"))) && dirt_str_eq(mname, "log_json"))) {
+    _if9 = "dirt_ops_log_json";
   } else {
   const char* _if8 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "open"))) {
-    _if8 = "dirt_dbpool_open";
+  if ((((dirt_str_eq(lname, "RealOps") || dirt_str_eq(lname, "MemOps"))) && dirt_str_eq(mname, "span_start"))) {
+    _if8 = "dirt_ops_span_start";
   } else {
   const char* _if7 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "query"))) {
-    _if7 = "dirt_dbpool_query";
+  if ((((dirt_str_eq(lname, "RealOps") || dirt_str_eq(lname, "MemOps"))) && dirt_str_eq(mname, "span_end"))) {
+    _if7 = "dirt_ops_span_end";
   } else {
   const char* _if6 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_begin"))) {
-    _if6 = "dirt_dbpool_tx_begin";
+  if ((((dirt_str_eq(lname, "RealOps") || dirt_str_eq(lname, "MemOps"))) && dirt_str_eq(mname, "metric_inc"))) {
+    _if6 = "dirt_ops_metric_inc";
   } else {
   const char* _if5 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_commit"))) {
-    _if5 = "dirt_dbpool_tx_commit";
+  if ((dirt_str_eq(lname, "RealOps") && dirt_str_eq(mname, "install_shutdown"))) {
+    _if5 = "dirt_ops_install_shutdown";
   } else {
   const char* _if4 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "tx_rollback"))) {
-    _if4 = "dirt_dbpool_tx_rollback";
+  if ((dirt_str_eq(lname, "MemOps") && dirt_str_eq(mname, "install_shutdown"))) {
+    _if4 = "dirt_memops_install_shutdown";
   } else {
   const char* _if3 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "migrate"))) {
-    _if3 = "dirt_dbpool_migrate";
+  if ((((dirt_str_eq(lname, "RealOps") || dirt_str_eq(lname, "MemOps"))) && dirt_str_eq(mname, "is_shutting_down"))) {
+    _if3 = "dirt_ops_is_shutting_down";
   } else {
   const char* _if2 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "active"))) {
-    _if2 = "dirt_dbpool_active";
+  if ((dirt_str_eq(lname, "RealOps") && dirt_str_eq(mname, "trigger_shutdown"))) {
+    _if2 = "dirt_ops_trigger_shutdown";
   } else {
   const char* _if1 = {0};
-  if ((dirt_str_eq(lname, "RealDbPool") && dirt_str_eq(mname, "close"))) {
-    _if1 = "dirt_dbpool_close";
+  if ((dirt_str_eq(lname, "MemOps") && dirt_str_eq(mname, "trigger_shutdown"))) {
+    _if1 = "dirt_memops_trigger_shutdown";
   } else {
     _if1 = "NULL";
   }
@@ -6577,7 +6689,25 @@ static const char* fn_u__host_fn_for(const char* lname, const char* mname) {
   }
     _if79 = _if78;
   }
-  return _if79;
+    _if80 = _if79;
+  }
+    _if81 = _if80;
+  }
+    _if82 = _if81;
+  }
+    _if83 = _if82;
+  }
+    _if84 = _if83;
+  }
+    _if85 = _if84;
+  }
+    _if86 = _if85;
+  }
+    _if87 = _if86;
+  }
+    _if88 = _if87;
+  }
+  return _if88;
 }
 
 static ExprRes fn_u__emit_provide_setup(uint64_t rem, const char* mlist, uint64_t idx, const char* ename, const char* lname, uint64_t is_ext, uint64_t counter, const char* setup_acc, const char* restore_acc) {
@@ -11278,7 +11408,8 @@ static const char* fn_u__emit_c_runtime() {
   __auto_type pa = fn_u__rt_async();
   __auto_type pn = fn_u__rt_net_tls_ws();
   __auto_type pp = fn_u__rt_db_pool();
-  return (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (p1)), ""), (p2)), ""), (p3)), ""), (p4)), ""), (p5)), ""), (p6)), ""), (p7)), ""), (p8)), ""), (p9)), ""), (p10)), ""), (p11)), ""), (p11b)), ""), (p12)), ""), (p11c)), ""), (p13)), ""), (p14)), ""), (p15)), ""), (p16)), ""), (p16b)), ""), (p17)), ""), (p18)), ""), (p19)), ""), (p20)), ""), (pn)), ""), (pa)), ""), (pp)), ""), (p22)), ""), (p21)), ""));
+  __auto_type po = fn_u__rt_ops();
+  return (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (p1)), ""), (p2)), ""), (p3)), ""), (p4)), ""), (p5)), ""), (p6)), ""), (p7)), ""), (p8)), ""), (p9)), ""), (p10)), ""), (p11)), ""), (p11b)), ""), (p12)), ""), (p11c)), ""), (p13)), ""), (p14)), ""), (p15)), ""), (p16)), ""), (p16b)), ""), (p17)), ""), (p18)), ""), (p19)), ""), (p20)), ""), (pn)), ""), (pa)), ""), (pp)), ""), (po)), ""), (p22)), ""), (p21)), ""));
 }
 
 static const char* fn_u__emit_host_test_calls(uint64_t rem, const char* csv, uint64_t idx, const char* acc) {
@@ -17274,6 +17405,7 @@ static const char* fn_u__std_prelude_for(const char* src) {
   __auto_type e_tasks = "effect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }";
   __auto_type e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
   __auto_type e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
+  __auto_type e_ops = "effect Ops { fn log_json(level: String, msg: String, fields_json: String) -> Bool; fn span_start(name: String, parent_trace: String) -> String; fn span_end(traceparent: String, status: String) -> Bool; fn metric_inc(name: String, delta: U64, labels: String) -> U64; fn install_shutdown() -> Bool; fn is_shutting_down() -> Bool; fn trigger_shutdown() -> Bool; }";
   __auto_type a1 = fn_u__prelude_entry(src, "", "RealClock", "Clock", e_clock);
   __auto_type a2 = fn_u__prelude_entry(src, a1, "RealEnv", "Env", e_env);
   __auto_type a3 = fn_u__prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
@@ -17291,7 +17423,9 @@ static const char* fn_u__std_prelude_for(const char* src) {
   __auto_type a15 = fn_u__prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
   __auto_type a16 = fn_u__prelude_entry(src, a15, "RealAsync", "Async", e_async);
   __auto_type a17 = fn_u__prelude_entry(src, a16, "MemAsync", "Async", e_async);
-  return fn_u__prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
+  __auto_type a18 = fn_u__prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool);
+  __auto_type a19 = fn_u__prelude_entry(src, a18, "RealOps", "Ops", e_ops);
+  return fn_u__prelude_entry(src, a19, "MemOps", "Ops", e_ops);
 }
 
 static uint64_t fn_u__reindex_def(const char* db, const char* branch, const char* dname, DirtMap* nset) {
@@ -20827,7 +20961,7 @@ static bool fn_u__ns_is_pascal(const char* s) {
 
 static bool fn_u__ns_std_effect(const char* s) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("ns_std_effect"); } }
-  return ((((((((((((((((((dirt_str_eq(s, "Clock") || dirt_str_eq(s, "Env")) || dirt_str_eq(s, "Crypto")) || dirt_str_eq(s, "Http")) || dirt_str_eq(s, "HttpClient")) || dirt_str_eq(s, "Fs")) || dirt_str_eq(s, "FsRead")) || dirt_str_eq(s, "FsWrite")) || dirt_str_eq(s, "Kv")) || dirt_str_eq(s, "TestCtl")) || dirt_str_eq(s, "Pg")) || dirt_str_eq(s, "DbPool")) || dirt_str_eq(s, "Tasks")) || dirt_str_eq(s, "Async")) || dirt_str_eq(s, "Io")) || dirt_str_eq(s, "Args")) || dirt_str_eq(s, "Process")) || dirt_str_eq(s, "Sqlite")) || dirt_str_eq(s, "Diverge"));
+  return (((((((((((((((((((dirt_str_eq(s, "Clock") || dirt_str_eq(s, "Env")) || dirt_str_eq(s, "Crypto")) || dirt_str_eq(s, "Http")) || dirt_str_eq(s, "HttpClient")) || dirt_str_eq(s, "Fs")) || dirt_str_eq(s, "FsRead")) || dirt_str_eq(s, "FsWrite")) || dirt_str_eq(s, "Kv")) || dirt_str_eq(s, "TestCtl")) || dirt_str_eq(s, "Pg")) || dirt_str_eq(s, "DbPool")) || dirt_str_eq(s, "Ops")) || dirt_str_eq(s, "Tasks")) || dirt_str_eq(s, "Async")) || dirt_str_eq(s, "Io")) || dirt_str_eq(s, "Args")) || dirt_str_eq(s, "Process")) || dirt_str_eq(s, "Sqlite")) || dirt_str_eq(s, "Diverge"));
 }
 
 static DirtMap* fn_u__ns_collect_effects(uint64_t rem, TokStream ts, uint64_t i, DirtMap* acc) {
@@ -31374,6 +31508,11 @@ static const char* fn_u__sql_validate_query(const char* schema_ddl, const char* 
   return _if3;
 }
 
+static const char* fn_u__rt_ops() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("rt_ops"); } }
+  return "\n#include <signal.h>\nstatic volatile sig_atomic_t g_dirt_shutdown = 0;\nstatic char g_dirt_trace_id[40] = \"00000000000000000000000000000000\";\nstatic char g_dirt_span_id[24] = \"0000000000000000\";\nstatic uint64_t g_dirt_span_seq = 1;\nstatic uint64_t g_dirt_span_t0 = 0;\ntypedef struct { char name[128]; uint64_t val; } DirtMetric;\nstatic DirtMetric g_dirt_metrics[128];\nstatic int g_dirt_metrics_n = 0;\nstatic void dirt_sig_shutdown(int sig) { (void)sig; g_dirt_shutdown = 1; }\nstatic bool dirt_ops_install_shutdown(void) {\n    g_dirt_shutdown = 0;\n    struct sigaction sa;\n    memset(&sa, 0, sizeof(sa));\n    sa.sa_handler = dirt_sig_shutdown;\n    sigaction(SIGTERM, &sa, NULL);\n    sigaction(SIGINT, &sa, NULL);\n    return true;\n}\nstatic bool dirt_ops_is_shutting_down(void) { return g_dirt_shutdown != 0; }\nstatic bool dirt_ops_trigger_shutdown(void) { raise(SIGTERM); return true; }\nstatic const char* dirt_ops_span_start(const char* name, const char* parent_tp) {\n    (void)name;\n    uint64_t seq = g_dirt_span_seq++;\n    if (parent_tp && strlen(parent_tp) >= 35 && strncmp(parent_tp, \"00-\", 3) == 0) {\n        memcpy(g_dirt_trace_id, parent_tp + 3, 32);\n        g_dirt_trace_id[32] = '\\0';\n    } else {\n        snprintf(g_dirt_trace_id, sizeof(g_dirt_trace_id), \"%016llx%016llx\", (unsigned long long)dirt_async_now_ms(), (unsigned long long)(seq * 0x9e3779b97f4a7c15ULL));\n    }\n    snprintf(g_dirt_span_id, sizeof(g_dirt_span_id), \"%016llx\", (unsigned long long)(seq ^ 0xa5a5a5a5ULL));\n    g_dirt_span_t0 = dirt_async_now_ms();\n    char* tp = dirt_str_alloc(64);\n    snprintf(tp, 64, \"00-%s-%s-01\", g_dirt_trace_id, g_dirt_span_id);\n    return tp;\n}\nstatic bool dirt_ops_log_json(const char* level, const char* msg, const char* fields_json) {\n    const char* lv = level && level[0] ? level : \"info\";\n    const char* em = dirt_str_json_escape(msg ? msg : \"\");\n    const char* fj = fields_json && fields_json[0] ? fields_json : \"{}\";\n    printf(\"{\\\"ts\\\":%llu,\\\"level\\\":\\\"%s\\\",\\\"trace_id\\\":\\\"%s\\\",\\\"span_id\\\":\\\"%s\\\",\\\"msg\\\":\\\"%s\\\",\\\"fields\\\":%s}\\n\",\n        (unsigned long long)dirt_async_now_ms(), lv, g_dirt_trace_id, g_dirt_span_id, em, fj);\n    fflush(stdout);\n    return true;\n}\nstatic bool dirt_ops_span_end(const char* tp, const char* status) {\n    uint64_t dur = dirt_async_now_ms() - g_dirt_span_t0;\n    const char* st = status && status[0] ? status : \"ok\";\n    printf(\"{\\\"otel\\\":\\\"span\\\",\\\"traceparent\\\":\\\"%s\\\",\\\"duration_ms\\\":%llu,\\\"status\\\":\\\"%s\\\"}\\n\",\n        tp ? tp : \"\", (unsigned long long)dur, dirt_str_json_escape(st));\n    fflush(stdout);\n    return true;\n}\nstatic uint64_t dirt_ops_metric_inc(const char* name, uint64_t delta, const char* labels) {\n    (void)labels;\n    if (!name || !name[0]) return 0;\n    for (int i = 0; i < g_dirt_metrics_n; i++) {\n        if (strcmp(g_dirt_metrics[i].name, name) == 0) {\n            g_dirt_metrics[i].val += delta;\n            return g_dirt_metrics[i].val;\n        }\n    }\n    if (g_dirt_metrics_n < 128) {\n        strncpy(g_dirt_metrics[g_dirt_metrics_n].name, name, 127);\n        g_dirt_metrics[g_dirt_metrics_n].name[127] = '\\0';\n        g_dirt_metrics[g_dirt_metrics_n].val = delta;\n        g_dirt_metrics_n++;\n        return delta;\n    }\n    return 0;\n}\nstatic bool dirt_memops_install_shutdown(void) { g_dirt_shutdown = 0; return true; }\nstatic bool dirt_memops_trigger_shutdown(void) { g_dirt_shutdown = 1; return true; }\n";
+}
+
 static uint64_t fn_u__selftest_quote() {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_quote"); } }
   uint64_t _if1 = {0};
@@ -36276,11 +36415,65 @@ static uint64_t fn_u__selftest_db_pool_migrations_and_sql_check() {
   return _prov18;
 }
 
+static uint64_t fn_u__selftest_ops_logging_otel_shutdown() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_ops_logging_otel_shutdown"); } }
+  __auto_type _sav1 = eff__Fs__read_file;
+  eff__Fs__read_file = dirt_host_fs_read;
+  __auto_type _sav2 = eff__Fs__write_file;
+  eff__Fs__write_file = dirt_host_fs_write;
+  __auto_type _sav3 = eff__Process__compile_c;
+  eff__Process__compile_c = dirt_host_compile_c;
+  __auto_type _sav4 = eff__Process__compile_c_fast;
+  eff__Process__compile_c_fast = dirt_host_compile_c_fast;
+  __auto_type _sav5 = eff__Process__compile_wasm;
+  eff__Process__compile_wasm = dirt_host_compile_wasm;
+  __auto_type _sav6 = eff__Process__run_z3;
+  eff__Process__run_z3 = dirt_host_run_z3;
+  __auto_type _sav7 = eff__Process__run_bin_out;
+  eff__Process__run_bin_out = dirt_host_run_bin_out;
+  __auto_type _sav8 = eff__Process__run_bin_env;
+  eff__Process__run_bin_env = dirt_host_run_bin_env;
+  __auto_type _sav9 = eff__Process__run_bin_stdin;
+  eff__Process__run_bin_stdin = dirt_host_run_bin_stdin;
+  __auto_type _sav10 = eff__Process__git_mirror;
+  eff__Process__git_mirror = dirt_host_git_mirror;
+  __auto_type src = "fn handle_req() -> String needs { Ops } {\n    let _sh = Ops.install_shutdown();\n    let +before = Ops.is_shutting_down();\n    let +tp = Ops.span_start(\"http.request\", \"\");\n    let _lg = Ops.log_json(\"info\", \"request_served\", \"{\\\"status\\\":200}\");\n    let +m1 = Ops.metric_inc(\"http_requests_total\", 1, \"method=GET\");\n    let +m2 = Ops.metric_inc(\"http_requests_total\", 1, \"method=GET\");\n    let _se = Ops.span_end(tp, \"ok\");\n    let _tr = Ops.trigger_shutdown();\n    let +after = Ops.is_shutting_down();\n    f\"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}\"\n}\nfn main() -> String {\n    provide { RealOps } { handle_req() }\n}\n";
+  __auto_type cr = fn_u__compile_dirt_source(src);
+  if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  if (!eff__Process__compile_c_fast) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type ok_c = ((dirt_str_eq((cr).err, "") && eff__Fs__write_file("/tmp/dt_ops_test.c", (cr).c_code)) && (eff__Process__compile_c_fast("/tmp/dt_ops_test.c", "/tmp/dt_ops_test.bin") == 0ULL));
+  const char* _if11 = {0};
+  if (ok_c) {
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if11 = eff__Process__run_bin_out("/tmp/dt_ops_test.bin", "", "", "", "", "");
+  } else {
+    _if11 = (cr).err;
+  }
+  __auto_type out = _if11;
+  const char* _aa12 = (cr).err; const char* _ab12 = ""; uint64_t _ae12 = 0; if (!dirt_str_eq(_aa12, _ab12)) { _ae12 = 1; printf("assert_eq failed: %s\n  left:  \"%s\"\n  right: \"%s\"\n", "ops compiles", _aa12, _ab12); }
+  uint64_t _as13 = 0; if (!(dirt_str_contains(out, "\"level\":\"info\""))) { _as13 = 1; printf("assert failed: %s\n", "emits structured JSON log"); }
+  uint64_t _as14 = 0; if (!(dirt_str_contains(out, "\"otel\":\"span\""))) { _as14 = 1; printf("assert failed: %s\n", "emits OTel span"); }
+  uint64_t _as15 = 0; if (!(dirt_str_contains(out, "RES:0|1|1|2|00-"))) { _as15 = 1; printf("assert failed: %s\n", (dirt_str_concat(dirt_str_concat("shutdown + metrics + W3C traceparent: ", (out)), ""))); }
+  __auto_type _prov16 = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_ae12) + (uint64_t)(_as13)))) + (uint64_t)(_as14)))) + (uint64_t)(_as15)));
+  eff__Process__compile_c = _sav3;
+  eff__Process__compile_c_fast = _sav4;
+  eff__Process__compile_wasm = _sav5;
+  eff__Process__run_z3 = _sav6;
+  eff__Process__run_bin_out = _sav7;
+  eff__Process__run_bin_env = _sav8;
+  eff__Process__run_bin_stdin = _sav9;
+  eff__Process__git_mirror = _sav10;
+  __auto_type _prov17 = _prov16;
+  eff__Fs__read_file = _sav1;
+  eff__Fs__write_file = _sav2;
+  return _prov17;
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check" };
-  _fails = dirt_ht_run(_htf, _htn, 117);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown" };
+  _fails = dirt_ht_run(_htf, _htn, 118);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }
