@@ -81,6 +81,21 @@ fn Test.SelfRuntime.crc32_loop(rem: U64, +s: String, pos: U64, c: U64) -> U64 {
     }
 }
 
+fn Test.SelfRuntime.read_vm_rss_kb() -> U64 needs { Fs } {
+    let +st = Core.Fs.read_or("/proc/self/status", "");
+    let +lines = st.split("\n");
+    for acc = 0; i in 0..lines.len() {
+        let +l = lines.get_str(i);
+        if l.starts_with("VmRSS:") {
+            let +rest = l.slice(6, l.len()).trim();
+            let +sp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, " ", 0);
+            Core.Str.str_to_u64(if sp < rest.len() { rest.slice(0, sp) } else { rest })
+        } else {
+            acc
+        }
+    }
+}
+
 host_test Test.SelfRuntime.selftest_net_https_ws_router() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
@@ -1156,6 +1171,63 @@ fn main() -> String {
             .wrap_add(assert_eq(c2.err, "", "hardening srv2 compiles"))
             .wrap_add(assert_eq(c3.err, "", "hardening cli compiles"))
             .wrap_add(assert(out.contains("redir=1|big=1|wal=1|q=1"), f"hardening output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_memory_leak_and_rss_ratchet() {
+    provide { RealFs } { provide { RealArena } {
+        let +pad = for sb = StrBuf::new(); i in 0..256 { sb.push("0123456789abcdef") };
+        let +chunk4k = pad.finish();
+        let +rss_warm = for acc = 0; i in 0..2000 {
+            let +mk = Arena.mark();
+            let +s = f"req_${i.to_str()}_${chunk4k}";
+            let +n = s.len();
+            let _r = Arena.reset(mk);
+            acc.wrap_add(n)
+        };
+        let +rss_a0 = Test.SelfRuntime.read_vm_rss_kb();
+        let +rss_work = for acc = 0; i in 0..8000 {
+            let +mk = Arena.mark();
+            let +s = f"req_${i.to_str()}_${chunk4k}";
+            let +n = s.len();
+            let _r = Arena.reset(mk);
+            acc.wrap_add(n)
+        };
+        let +rss_a1 = Test.SelfRuntime.read_vm_rss_kb();
+        let +arena_growth_kb = rss_a1.sat_sub(rss_a0);
+
+        let +f0 = MemStats::free_count();
+        let +big_arr = for a = Array::new(); i in 0..20000 { a.push(i) };
+        let +big_sb = for sb = StrBuf::new(); i in 0..80 { sb.push(chunk4k) };
+        let +f1 = MemStats::free_count();
+        let +frees = f1.sat_sub(f0);
+
+        let +hay = big_sb.finish();
+        let +s0 = MemStats::str_count();
+        let +hit = Core.Str.find_sub_loop(hay.len().wrap_add(1), hay, "@coro", 0);
+        let +s1 = MemStats::str_count();
+        let +find_strs = s1.sat_sub(s0);
+
+        let +syn = for sb = StrBuf::new(); i in 0..40 {
+            let +is = i.to_str();
+            sb.push(f"fn f_${is}(x: U64) -> U64 { let +m = Map::new().insert(\"k\", x); let +s = f\"v=${is}\"; if m.contains(\"k\") && s.len() > 0 { x.wrap_add(1) } else { 0 } }\n")
+        };
+        let +syn_src = syn.finish();
+        let +a0 = MemStats::alloc_count();
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(syn_src, true, false);
+        let +sr = Ir.EmitSmt.mod(im, syms);
+        let +a1 = MemStats::alloc_count();
+        let +comp_allocs = a1.sat_sub(a0);
+
+        assert(rss_warm > 0 && rss_work > 0, "arena steady-state loop executed")
+            .wrap_add(assert(arena_growth_kb <= 4096, f"Arena steady-state RSS growth <= 4MB (got ${arena_growth_kb.to_str()} kB)"))
+            .wrap_add(assert_eq(big_arr.len(), 20000, "large >=64KB array built"))
+            .wrap_add(assert(frees >= 10, f"large Array/StrBuf resizes trigger rc_release frees (got ${frees.to_str()})"))
+            .wrap_add(assert(hit > hay.len(), "find_sub_loop miss returns > len"))
+            .wrap_add(assert(find_strs <= 64, f"find_sub_loop 320KB miss allocates <=64 strings (got ${find_strs.to_str()})"))
+            .wrap_add(assert_eq(im.err, "", "synthetic program lowers cleanly"))
+            .wrap_add(assert_eq(sr.err, "", "synthetic program emits SMT cleanly"))
+            .wrap_add(assert(comp_allocs <= 250000, f"40-fn compile alloc ratchet <=250k (got ${comp_allocs.to_str()})"))
     } }
 }
 
