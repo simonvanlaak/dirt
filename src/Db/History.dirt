@@ -3,6 +3,133 @@ fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
     Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS conflict_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, kind TEXT NOT NULL)", "", "", "")
 }
 
+fn Db.History.mv_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
+    let +argc = av.len();
+    if argc < 5 {
+        let _p = Io.println("usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.> | <def1> [def2...] <TargetNs.> [--to <TargetNs.>] [--msg <why>]");
+        1
+    } else {
+        let +bad = Db.History.mv_find_bad_flag(argc.wrap_add(1), av, 4);
+        if bad != "" {
+            let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.> | <def1> [def2...] <TargetNs.> [--to <TargetNs.>] [--msg <why>]");
+            1
+        } else {
+            let +db = av.get_str(2);
+            let +branch = av.get_str(3);
+            let +to_raw = Core.Args.flag_value(av, "--to");
+            let +msg = Core.Args.flag_value(av, "--msg");
+            let +pos = Db.History.mv_collect_args(argc.wrap_add(1), av, 4, Core.Str.empty_strs());
+            let +plen = pos.len();
+            if to_raw != "" {
+                if plen < 1 {
+                    let _e = Io.println("usage: dirt mv [db] [branch] <def...> --to <TargetNs.> [--msg <why>]");
+                    1
+                } else {
+                    let +ns_p = if to_raw.slice(to_raw.len().sat_sub(1), to_raw.len()) == "." { to_raw } else { to_raw.concat(".") };
+                    Db.History.mv_many_loop(plen.wrap_add(1), db, branch, pos, 0, plen, ns_p, msg)
+                }
+            } else if plen < 2 {
+                let _p = Io.println("usage: dirt mv [db] [branch] <old> <new> | <OldNs.> <NewNs.> | <def1> [def2...] <TargetNs.> [--to <TargetNs.>] [--msg <why>]");
+                1
+            } else {
+                let +first = pos.get_str(0);
+                let +last = pos.get_str(plen.sat_sub(1));
+                let +first_dot = first.len() > 0 && first.slice(first.len().sat_sub(1), first.len()) == ".";
+                let +last_dot = last.len() > 0 && last.slice(last.len().sat_sub(1), last.len()) == ".";
+                if plen == 2 && first_dot && last_dot {
+                    Db.Vcs.db_mv_prefix(db, branch, first, last)
+                } else if last_dot {
+                    Db.History.mv_many_loop(plen, db, branch, pos, 0, plen.sat_sub(1), last, msg)
+                } else if plen == 2 {
+                    let +rc = Db.Vcs.db_mv(db, branch, first, last);
+                    let _rm = if rc == 0 && msg != "" {
+                        Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, last, msg)
+                    } else {
+                        "OK"
+                    };
+                    rc
+                } else {
+                    let _e = Io.println("error: InvalidTarget (moving multiple defs requires a trailing-dot target namespace like TargetNs. or --to TargetNs.)");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn Db.History.mv_collect_args(rem: U64, +av: Array<String>, idx: U64, +pos: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= av.len() {
+        pos
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--msg" || tok == "--to" {
+            Db.History.mv_collect_args(rem.sat_sub(1), av, idx.wrap_add(2), pos)
+        } else {
+            Db.History.mv_collect_args(rem.sat_sub(1), av, idx.wrap_add(1), pos.push(tok))
+        }
+    }
+}
+
+fn Db.History.mv_find_bad_flag(rem: U64, +av: Array<String>, idx: U64) -> String {
+    if rem == 0 || idx >= av.len() {
+        ""
+    } else {
+        let +tok = av.get_str(idx);
+        if tok == "--msg" || tok == "--to" {
+            Db.History.mv_find_bad_flag(rem.sat_sub(1), av, idx.wrap_add(2))
+        } else if tok.starts_with("-") {
+            tok
+        } else {
+            Db.History.mv_find_bad_flag(rem.sat_sub(1), av, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Db.History.mv_many_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +defs: Array<String>,
+    idx: U64,
+    count: U64,
+    +target_ns: String,
+    +msg: String,
+) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= count {
+        0
+    } else {
+        let +old_name = defs.get_str(idx);
+        let +parts = old_name.split(".");
+        let +leaf = parts.get_str(parts.len().sat_sub(1));
+        let +new_name = target_ns.concat(leaf);
+        let +rc = Db.Vcs.db_mv(db, branch, old_name, new_name);
+        if rc != 0 {
+            rc
+        } else {
+            let _rm = if msg != "" {
+                Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, new_name, msg)
+            } else {
+                "OK"
+            };
+            Db.History.mv_many_loop(rem.sat_sub(1), db, branch, defs, idx.wrap_add(1), count, target_ns, msg)
+        }
+    }
+}
+
+fn Db.History.mv_sync_meta(+db: String, +branch: String, +old_name: String, +new_name: String, +nsrc: String, +msg: String) -> U64 needs { Sqlite } {
+    let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(nsrc));
+    let _wh = Core.Sql.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, new_name);
+    let _wr = Core.Sql.exec(db, "UPDATE rationale SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
+    let _wi = Core.Sql.exec(db, "UPDATE def_iface SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
+    let _wa = Core.Sql.exec(db, "UPDATE def_attrs SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
+    let _wm = if msg != "" {
+        Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, new_name, msg)
+    } else {
+        "OK"
+    };
+    0
+}
+
 fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
     let +rat = Core.Sql.exec(db, "SELECT intent FROM (SELECT intent, MAX(id) AS mid FROM provenance WHERE def_name = ?1 AND intent != '' GROUP BY intent ORDER BY mid DESC LIMIT 2)", def_name, "", "");

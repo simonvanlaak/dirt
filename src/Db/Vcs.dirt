@@ -261,32 +261,32 @@ fn Db.Vcs.db_mv(+db: String, +branch: String, +old_name: String, +new_name: Stri
         7
     } else {
         let +osrc = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, old_name, "");
-        let +nsrc = if osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false {
-            Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name)
-        } else {
-            osrc
-        };
-        let +callers = Core.Sql.exec(db, "SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2", branch, old_name, "");
-        let +r = Core.Sql.exec(db, "UPDATE defs SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
-        let _rs = if nsrc != "" && nsrc != "OK" && nsrc.starts_with("ERROR") == false {
-            Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", nsrc, branch, new_name)
-        } else {
-            "OK"
-        };
-        let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false {
-            Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
-        } else {
-            0
-        };
-        let _d1 = Core.Sql.exec(db, "UPDATE def_deps SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
-        let _d2 = Core.Sql.exec(db, "UPDATE def_deps SET dep_name = ?1 WHERE branch = ?2 AND dep_name = ?3", new_name, branch, old_name);
-        let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'mv', ?2)", branch, f"${old_name}->${new_name}", "");
-        if r.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
+        let +has_src = osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false;
+        let +br_has_defs = has_src || Core.Sql.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 LIMIT 1", branch, "", "") == "1";
+        if has_src == false && br_has_defs {
+            let _e = Io.println(f"error: DefNotFound (${old_name})");
             3
         } else {
-            let _p = Io.println(f"renamed: ${old_name} -> ${new_name}");
-            0
+            let +nsrc = if has_src { Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name) } else { osrc };
+            let +callers = Core.Sql.exec(db, "SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2", branch, old_name, "");
+            let +r = Core.Sql.exec(db, "UPDATE defs SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
+            let _rs = if has_src { Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", nsrc, branch, new_name) } else { "OK" };
+            let _sm = if has_src { Db.History.mv_sync_meta(db, branch, old_name, new_name, nsrc, "") } else { 0 };
+            let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false {
+                Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
+            } else {
+                0
+            };
+            let _d1 = Core.Sql.exec(db, "UPDATE def_deps SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
+            let _d2 = Core.Sql.exec(db, "UPDATE def_deps SET dep_name = ?1 WHERE branch = ?2 AND dep_name = ?3", new_name, branch, old_name);
+            let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'mv', ?2)", branch, f"${old_name}->${new_name}", "");
+            if r.starts_with("ERROR") {
+                let _e = Io.println("error: DbWriteFailed");
+                3
+            } else {
+                let _p = Io.println(f"renamed: ${old_name} -> ${new_name}");
+                0
+            }
         }
     }
 }
