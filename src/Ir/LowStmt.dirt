@@ -378,21 +378,54 @@ fn Ir.LowStmt.while_expr(
 ) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else if vtypes.contains("$eff:Diverge") == false {
-        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }' (forbidden in pure fns and laws)"))
     } else {
-        let +cr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
-        if cr.err != "" {
-            cr
-        } else if cr.ty != "Bool" {
-            Ir.Arena.low_err(cr.arena, cr.decls, cr.pos, cr.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"while condition must be Bool, got '${cr.ty}'", ""))
+        let +has_acc = ts.kinds.get_u64(pos.wrap_add(2)) == 17;
+        let +acc_name = if has_acc { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +init_r = if has_acc {
+            Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(3), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1)
         } else {
-            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, cr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), cr.arena, cr.decls, cr.counter, 0, "", 1);
-            if br.err != "" {
-                br
+            Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "Unit", counter)
+        };
+        if init_r.err != "" {
+            init_r
+        } else {
+            let +p_cond = if has_acc && ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
+            let +acc_ty = if has_acc { Check.Types.resolve_concrete_ty(init_r.ty) } else { "Unit" };
+            let +wvt0 = vtypes.insert("$tail", "0");
+            let +wvt = if has_acc { wvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { wvt0 };
+            let +cr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_cond, syms, wvt, init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
+            if cr.err != "" {
+                cr
+            } else if cr.ty != "Bool" {
+                Ir.Arena.low_err(cr.arena, cr.decls, cr.pos, cr.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"while condition must be Bool, got '${cr.ty}'", ""))
             } else {
-                let (ar1, nid) = Ir.Arena.push(br.arena, 18, "Unit", "", "", "", cr.node, br.node, 0, 0);
-                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), "Unit", br.counter)
+                let +has_inv = ts.texts.get_str(cr.pos) == "invariant";
+                if has_inv == false && vtypes.contains("$eff:Diverge") == false {
+                    Ir.Arena.low_err(cr.arena, cr.decls, pos, cr.counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }' or an 'invariant <expr>' clause"))
+                } else {
+                    let +ir = if has_inv {
+                        Ir.Low.expr(fuel.sat_sub(1), 1, ts, cr.pos.wrap_add(1), syms, wvt, cr.arena, cr.decls, cr.counter, 0, "", 1)
+                    } else {
+                        Ir.Arena.low_ok(cr.arena, cr.decls, 0, cr.pos, "Bool", cr.counter)
+                    };
+                    if ir.err != "" {
+                        ir
+                    } else if has_inv && ir.ty != "Bool" {
+                        Ir.Arena.low_err(ir.arena, ir.decls, ir.pos, ir.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, cr.pos, f"while invariant must be Bool, got '${ir.ty}'", ""))
+                    } else {
+                        let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, ir.pos.wrap_add(1), syms, wvt, ir.arena, ir.decls, ir.counter, 0, "", 1);
+                        if br.err != "" {
+                            br
+                        } else if has_acc && Check.Types.types_compat(br.ty, acc_ty) == false {
+                            Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"while body returns '${br.ty}', expected accumulator type '${acc_ty}'", ""))
+                        } else {
+                            let +inv_n = if has_inv { ir.node } else { 0 };
+                            let +init_n = if has_acc { init_r.node } else { 0 };
+                            let (ar1, nid) = Ir.Arena.push(br.arena, 18, acc_ty, acc_name, acc_ty, "", cr.node, br.node, inv_n, init_n);
+                            Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), acc_ty, br.counter)
+                        }
+                    }
+                }
             }
         }
     }

@@ -12,3 +12,20 @@ host_test Rt.TestProof.selftest_bend_proof_kernel() {
     } } } }
 }
 
+host_test Rt.TestProof.selftest_while_loop_invariants() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "./bin/dirt" };
+        let +p_ok = "fn count_to(n: U64) -> U64 { while i = 0; i < n invariant i <= n { i.sat_add(1) } }\nlaw count_to_exact(n: U64) -> { count_to(n) == n } proof { use count_to__post(n); { == } }\nfn main() -> U64 { count_to(42) }\n";
+        let _w1 = Core.Fs.write_ok("/tmp/dt_while_ok.dirt", p_ok);
+        let +f1 = Check.Types.check_out("while_inv_compile_and_prove", Core.Proc.run_out(dirt, "/tmp/dt_while_ok.dirt", "/tmp/dt_while_ok.bin", "", "", ""), "0\n", "laws: 3/3 passed");
+        let +f2 = Check.Types.check_out("while_inv_runtime_exec", Core.Proc.run_out("/tmp/dt_while_ok.bin", "", "", "", "", ""), "42\n", "");
+        let +p_bad_ent = "fn count_bad1(n: U64) -> U64 { while i = 0; i < n invariant i < n { i.sat_add(1) } }\nfn main() -> U64 { count_bad1(5) }\n";
+        let +f3 = Db.Runner.run_negative_case(dirt, "while_inv_bad_entry_rejected", "/tmp/dt_while_b1.dirt", p_bad_ent, "6\n", "count_bad1$while_entry");
+        let +p_bad_stp = "fn count_bad2(n: U64) -> U64 { while i = 0; i < n invariant i == 0 { i.sat_add(1) } }\nfn main() -> U64 { count_bad2(5) }\n";
+        let +f4 = Db.Runner.run_negative_case(dirt, "while_inv_bad_step_rejected", "/tmp/dt_while_b2.dirt", p_bad_stp, "6\n", "count_bad2$while_step");
+        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4)
+    } } } }
+}
+

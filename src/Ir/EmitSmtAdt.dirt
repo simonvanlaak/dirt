@@ -94,6 +94,51 @@ fn Ir.EmitSmtAdt.decl_struct_fields(fuel: U64, +sym: String, +parts: Array<Strin
     }
 }
 
+fn Ir.EmitSmtAdt.fmt_while_post(+nm: String, +acc_nm: String, +sd: String, +asyms: String, +inv_e: String, +cond_e: String) -> String {
+    if acc_nm == "" {
+        ""
+    } else {
+        let +lp = Smt.ProofAst.LP;
+        let +rp = Smt.ProofAst.RP;
+        let +ce = if asyms == "" { "fn__".concat(nm) } else { lp.concat("fn__").concat(nm).concat(" ").concat(asyms).concat(rp) };
+        let +pinv = Smt.ProofAst.subst_term(64, inv_e, "v__".concat(acc_nm), ce);
+        let +pcnd = Smt.ProofAst.subst_term(64, cond_e, "v__".concat(acc_nm), ce);
+        ";LEMMA:".concat(nm).concat("__post|").concat(sd).concat("|").concat(lp).concat("and ").concat(pinv).concat(" ").concat(lp).concat("not ").concat(pcnd).concat(rp).concat(rp).concat(Smt.ProofAst.NL)
+    }
+}
+
+fn Ir.EmitSmtAdt.fmt_while_scripts(
+    +nm: String,
+    +acc_nm: String,
+    +sd: String,
+    +pdecls: String,
+    +adecls: String,
+    +dt_hdr: String,
+    +sf_txt: String,
+    +inv_e: String,
+    +cond_e: String,
+    +body_e: String,
+    +init_e: String,
+    +pinv: String,
+    +pcnd: String,
+) -> Array<String> {
+    let +lp = Smt.ProofAst.LP;
+    let +rp = Smt.ProofAst.RP;
+    let +nl = Smt.ProofAst.NL;
+    let +ent_g = if acc_nm != "" { lp.concat("let ").concat(lp).concat(lp).concat("v__").concat(acc_nm).concat(" ").concat(init_e).concat(rp).concat(rp).concat(" ").concat(inv_e).concat(rp) } else { inv_e };
+    let +stp_rhs = if acc_nm != "" { lp.concat("let ").concat(lp).concat(lp).concat("v__").concat(acc_nm).concat(" ").concat(body_e).concat(rp).concat(rp).concat(" ").concat(inv_e).concat(rp) } else { inv_e };
+    let +stp_g = lp.concat("=> ").concat(lp).concat("and ").concat(inv_e).concat(" ").concat(cond_e).concat(rp).concat(" ").concat(stp_rhs).concat(rp);
+    let +hdr = lp.concat("set-logic ALL").concat(rp).concat(nl).concat(dt_hdr).concat(sf_txt).concat(pdecls);
+    let +tail = rp.concat(rp).concat(nl).concat(lp).concat("check-sat").concat(rp).concat(nl);
+    let +ent_s = hdr.concat(lp).concat("assert ").concat(lp).concat("not ").concat(ent_g).concat(tail);
+    let +stp_s = hdr.concat(adecls).concat(lp).concat("assert ").concat(lp).concat("not ").concat(stp_g).concat(tail);
+    if acc_nm == "" {
+        Array::new().push(ent_s).push(stp_s)
+    } else {
+        Array::new().push(ent_s).push(stp_s).push(nm)
+    }
+}
+
 fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
     let +ar = m.arena;
     let +s1 = ar.s1.get_str(nid);
@@ -154,6 +199,21 @@ fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +l
         }
     } else {
         ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    }
+}
+
+fn Ir.EmitSmtAdt.param_arg_syms(rem: U64, +pnames: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= pnames.len() {
+        acc
+    } else {
+        let +pn = pnames.get_str(idx).trim();
+        let +nacc = if pn != "" {
+            let +sep = if acc == "" { "" } else { " " };
+            acc.concat(sep).concat("v__").concat(pn)
+        } else {
+            acc
+        };
+        Ir.EmitSmtAdt.param_arg_syms(rem.sat_sub(1), pnames, idx.wrap_add(1), nacc)
     }
 }
 
@@ -221,6 +281,22 @@ fn Ir.EmitSmtAdt.struct_fields_order(rem: U64, +parts: Array<String>, idx: U64, 
                 Ir.EmitSmtAdt.struct_fields_order(rem.sat_sub(1), parts, idx.wrap_add(1), fmap, f"${acc}${sep}${fe}")
             }
         }
+    }
+}
+
+fn Ir.EmitSmtAdt.zip_param_sd(rem: U64, +pnames: Array<String>, +ptys: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= pnames.len() || idx >= ptys.len() {
+        acc
+    } else {
+        let +pn = pnames.get_str(idx).trim();
+        let +pt = ptys.get_str(idx).trim();
+        let +nacc = if pn != "" && pt != "" {
+            let +sep = if acc == "" { "" } else { ";" };
+            acc.concat(sep).concat(pn).concat(":").concat(pt)
+        } else {
+            acc
+        };
+        Ir.EmitSmtAdt.zip_param_sd(rem.sat_sub(1), pnames, ptys, idx.wrap_add(1), nacc)
     }
 }
 
