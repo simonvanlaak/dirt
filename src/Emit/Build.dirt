@@ -329,8 +329,25 @@ fn Emit.Build.emit_web_host_js() -> String {
     if (!ex.app_update) return;
     stateJson = readStr(ex.app_update(writeStr(stateJson), writeStr(ev), writeStr(val))); resetHeap(); render();
   }
+  async function runDirtCoro(entry, arg0) {
+    const startFn = ex["coro_start__" + entry], stepFn = ex["coro_step__" + entry];
+    if (!startFn || !stepFn) return "";
+    let frame = readStr(startFn(writeStr(arg0))), resume = "";
+    for (let i = 0; i < 256; i++) {
+      const step = JSON.parse(readStr(stepFn(writeStr(frame), writeStr(resume))));
+      if (step.kind === 0) return step.result;
+      frame = step.frame;
+      if (step.op === "CfFetch.request" || step.op === "Web.fetch_with") {
+        const [m, u, h, b] = JSON.parse(step.payload);
+        const r = await fetch(u, m === "GET" ? { method: m } : { method: m, body: b });
+        resume = `${r.status}\n\n${await r.text()}`;
+      } else { resume = ""; }
+    }
+    return "";
+  }
   if (ex.app_mount) { ex.app_mount(0n); }
   else if (ex.app_init_state) { stateJson = readStr(ex.app_init_state()); resetHeap(); render(); }
+  return { runDirtCoro };
 }"#
 }
 
@@ -380,7 +397,8 @@ fn Emit.Build.lower_dirt_ir(+src0: String) -> IrMod {
 }
 
 fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
-    let +src = src0.concat(Emit.Core.std_prelude_for(src0));
+    let +src1 = Ir.Coro.expand_source(src0);
+    let +src = src1.concat(Emit.Core.std_prelude_for(src1));
     let +init_syms = SymTables {
         eff_ret: Core.Str.empty_str_map(),
         eff_methods: Core.Str.empty_str_map(),

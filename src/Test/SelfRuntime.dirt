@@ -754,3 +754,95 @@ fn main() -> U64 { if provide { MemWeb } { run_web() } { 0 } else { 1 } }
     } }
 }
 
+host_test Test.SelfRuntime.selftest_coro_phase1_lowering() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"@coro
+fn profile_flow(+uid: String) -> String needs { Coro } {
+    let +role = Coro.yield_op("db.role", uid);
+    let +prefix = if role == "admin" { "ADM" } else { "USR" };
+    let +bio = Coro.yield_op("r2.bio", f"${prefix}:${uid}");
+    f"${prefix}|${role}|${bio}"
+}
+fn main() -> String {
+    let +sync_r = provide { MemCoro } { profile_flow("u42") };
+    let +f0 = coro_start__profile_flow("u42");
+    let +j0 = coro_step__profile_flow(f0, "");
+    let +s0 = match CoroStep::from_json(j0) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    let +j1 = coro_step__profile_flow(s0.frame, "admin");
+    let +s1 = match CoroStep::from_json(j1) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    let +j2 = coro_step__profile_flow(s1.frame, "builds-ci");
+    let +s2 = match CoroStep::from_json(j2) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    f"sync=${sync_r}|s0=${s0.kind.to_str()}:${s0.op}:${s0.payload}|s1=${s1.kind.to_str()}:${s1.op}:${s1.payload}|s2=${s2.kind.to_str()}:${s2.result}"
+}
+"#;
+        let +cp = Emit.Build.compile_dirt_source(src);
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (hex, aerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+        let +ok_b = cp.err == "" && aerr == "" && Emit.Build.write_hex_bin(hex, "/tmp/dt_coro_p1.bin", true);
+        let +out = if ok_b { Process.run_bin_out("/tmp/dt_coro_p1.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cp.err}|${aerr}" };
+        assert_eq(cp.err, "", "coro phase1 compiles")
+            .wrap_add(assert(out.contains("s0=1:db.role:u42|s1=1:r2.bio:ADM:u42|s2=0:ADM|admin|builds-ci"), f"coro phase1 output: ${out}"))
+    } }
+}
+
+host_test Test.SelfRuntime.selftest_coro_phase2_cf_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn cf_fetch(+req_json: String) -> String needs { CfEnv, CfD1, CfR2 } {
+    let +env_tag = CfEnv.get("PLOW_ENV");
+    let +rows = CfD1.query("DB", "SELECT role FROM users WHERE id = ?1", "[\"u1\"]");
+    let +art = CfR2.get("BUCKET", f"v1/${env_tag}/report.txt");
+    f"env=${env_tag}|rows=${rows}|art=${art}|req=${req_json}"
+}
+fn main() -> String {
+    provide { RealEnv } {
+        let +cmd = Env.get("CORO_CMD");
+        if cmd == "start" {
+            coro_start__cf_fetch(Env.get("CORO_A1"))
+        } else if cmd == "step" {
+            coro_step__cf_fetch(Env.get("CORO_A1"), Env.get("CORO_A2"))
+        } else {
+            provide { MemKv } { provide { MemCfEnv } { provide { MemCfD1 } { provide { MemCfR2 } {
+                let _k1 = Kv.put("PLOW_ENV", "test");
+                let _k2 = Kv.put("DB", "[{\"role\":\"owner\"}]");
+                let _k3 = Kv.put("v1/test/report.txt", "saved-60m");
+                cf_fetch("{\"path\":\"/api/status\"}")
+            } } } }
+        }
+    }
+}
+"#;
+        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_p2");
+        let (im2, syms2) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (hex2, aerr2) = if im2.err == "" { Ir.Amd64Mod.compile(im2, syms2) } else { ("", im2.err) };
+        let +rc_bin = if aerr2 == "" && Emit.Build.write_hex_bin(hex2, "/tmp/dt_cf_p2/app.bin", true) { 0 } else { 4 };
+        let +sync_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_cf_p2/app.bin", "", "", "", "", "") } else { f"BIN_FAIL:${aerr2}" };
+        let +wr = Fs.read_file("/tmp/dt_cf_p2/wrangler.jsonc");
+        let +node_test = r#"
+import { execFileSync } from 'node:child_process';
+import { createDirtWorker } from '/tmp/dt_cf_p2/worker.mjs';
+const driver = {
+  async start(_entry, arg0) { return execFileSync('/tmp/dt_cf_p2/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'start', CORO_A1: arg0 } }).trim(); },
+  async step(_entry, frame, resume) { return execFileSync('/tmp/dt_cf_p2/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'step', CORO_A1: frame, CORO_A2: resume } }).trim(); },
+};
+const worker = createDirtWorker(driver);
+const env = {
+  PLOW_ENV: 'prod',
+  DB: { prepare: (sql) => ({ bind: (...p) => ({ all: async () => ({ results: [{ role: 'engineer', sql_ok: sql.includes('SELECT'), p0: p[0] }] }) }) }) },
+  BUCKET: { get: async (k) => ({ text: async () => `r2:${k}` }) },
+};
+const resp = await worker.fetch(new Request('https://tryplow.com/api/status'), env, {});
+console.log(await resp.text());
+"#;
+        let _wn = Fs.write_file("/tmp/dt_cf_p2/run_test.mjs", node_test);
+        let +cf_out = if rc_b == 0 && rc_bin == 0 { Process.run_bin_out("node", "/tmp/dt_cf_p2/run_test.mjs", "", "", "", "") } else { "CF_FAIL" };
+        let +wh = Emit.Build.emit_web_host_js();
+        assert_eq(rc_b, 0, "build_cf_bundle succeeds")
+            .wrap_add(assert_eq(rc_bin, 0, "cf handler compiles directly"))
+            .wrap_add(assert(sync_out.contains("env=test|rows=[{\"role\":\"owner\"}]|art=saved-60m"), f"MemCf sync output: ${sync_out}"))
+            .wrap_add(assert(wr.contains("d1_databases") && wr.contains("r2_buckets"), f"wrangler.jsonc auto-derived: ${wr}"))
+            .wrap_add(assert(cf_out.contains("env=prod|rows=[{\"role\":\"engineer\",\"sql_ok\":true,\"p0\":\"u1\"}]|art=r2:v1/prod/report.txt"), f"live worker.mjs output: ${cf_out}"))
+            .wrap_add(assert(wh.contains("runDirtCoro"), "browser web host has runDirtCoro"))
+    } } }
+}
+
