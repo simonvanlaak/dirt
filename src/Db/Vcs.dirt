@@ -474,14 +474,13 @@ fn Db.Vcs.db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
     let _vt = Db.Policy.vis_ensure_table(db);
     let +changed = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs a LEFT JOIN defs m ON m.branch = 'main' AND m.name = a.name WHERE a.branch = ?1 AND a.hash != COALESCE(m.hash, '')", b, "", "");
     let +props = Core.Sql.exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", b, "", "");
-    let +sh = Db.Repo.meta_or(db, "self_hosting", "off");
-    let +cg = Db.Repo.meta_or(db, "contract_gate", "off");
+    let +sh_s = if Db.Policy.is_self_hosting(db) { "true" } else { "false" };
     let +auto_s = if Db.Policy.is_automated_actor(db) { "true" } else { "false" };
     let +vc0 = Core.Sql.exec(db, "SELECT COUNT(*) FROM visibility", "", "", "");
     let +vc = if vc0 == "" || vc0 == "OK" || vc0.starts_with("ERROR") { "0" } else { vc0 };
     let +tc0 = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'topology'", b, "", "");
     let +tc = if tc0 == "" || tc0 == "OK" || tc0.starts_with("ERROR") { "0" } else { tc0 };
-    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] contract_gate=${cg} self_hosting=${sh}\nguards: automated_actor=${auto_s} visibility=${vc} topology=${tc}");
+    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] contract_gate=on[locked]\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
     let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
     let _mg = Db.Query.db_check_mirror_guard(db, false);
     if b == "main" { 0 } else { Db.Vcs.db_diff(db, b, "main") }
@@ -584,7 +583,7 @@ fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool needs { Process,
 }
 
 fn Db.Vcs.seed_is_stale(+db: String) -> Bool needs { Sqlite } {
-    let +sh = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    let +sh = Db.Policy.is_self_hosting(db);
     sh && Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'seed_hash'", "", "", "") != Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))
 }
 

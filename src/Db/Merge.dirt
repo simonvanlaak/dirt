@@ -40,9 +40,7 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
 
 fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let _tb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +cgate_val = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'contract_gate'", "", "", "");
-    let +cgate = cgate_val == "on";
-    let +gate_block = if cgate && src_branch != "main" {
+    let +gate_block = if src_branch != "main" {
         let _pt0 = Db.Ops.pr_ensure_tables(db);
         let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
         let +appr = Core.Sql.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
@@ -58,12 +56,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
         let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
         7
     } else {
-        let _warn = if cgate_val == "warn" && src_branch != "main" && Db.Mirror.branch_has_contract_shift(db, src_branch) {
-            let _wm = Io.println(f"boundary_shift: ${src_branch} -> main (contract_gate=warn; proceeding)");
-            Db.Mirror.db_diff_contracts(db, src_branch, "main")
-        } else {
-            0
-        };
+        let _warn = 0;
         let +conflict_sql = "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash UNION SELECT b.name FROM base_defs b JOIN defs s ON s.branch = ?1 AND s.name = b.name LEFT JOIN defs m ON m.branch = 'main' AND m.name = b.name WHERE b.branch = ?1 AND m.name IS NULL AND s.hash != b.hash) ORDER BY name";
         let +conflicts = Core.Sql.exec(db, conflict_sql, src_branch, "", "");
         if conflicts.starts_with("ERROR") {
