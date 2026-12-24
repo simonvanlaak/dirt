@@ -238,6 +238,35 @@ host_test Test.SelfVcs.selftest_fast_eval_probe() {
     } } } }
 }
 
+host_test Test.SelfVcs.selftest_promote_stage2_reuse() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pdir = "/tmp/dt_prom_reuse_s2";
+        let +db = f"${pdir}/dirt.db";
+        let _rm = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", pdir, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "p1");
+        let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
+        let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
+        let +psrc = Db.Store.db_load_branch_src(db, "main");
+        let +ph = Core.Hash.content_hash(psrc);
+        let +ps2 = f"/tmp/dirt_sh2_${ph}";
+        let +psp = f"/tmp/dirt_sh_${ph}.dirt";
+        let _wsp = Core.Fs.write_ok(psp, psrc);
+        let _ws2 = Core.Fs.write_ok(ps2, "#!/bin/sh\ncp \"$0\" \"$2\"\nchmod +x \"$2\"\n");
+        let _chm = Core.Proc.run_out("chmod", "+x", ps2, "", "", "");
+        let _rmc = Core.Proc.run_out("rm", "-f", f"${ps2}.c", "", "", "");
+        let +rc_prom = Db.Ops.cmd_promote(db);
+        let +has_bin = Core.Proc.run_out("test", "-x", f"${pdir}/bin/dirt", "", "", "").starts_with("0\n");
+        let +exe = Db.Runner.self_exe_path();
+        let _cl = Core.Proc.run_out("rm", "-rf", pdir, ps2, psp, "");
+        assert(rc_m == 0, "temp merge succeeded")
+            .wrap_add(assert(rc_prom == 0 && has_bin, "cmd_promote reuses DirectX64 stage-2 binary without .c file"))
+            .wrap_add(assert(exe.contains(" (deleted)") == false, "self_exe_path strips Linux deleted suffix"))
+    } } } }
+}
+
 host_test Test.SelfVcs.selftest_tee_stdin_default_and_flag_guard() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +dir = "/tmp/dt_tee_flag_test";
