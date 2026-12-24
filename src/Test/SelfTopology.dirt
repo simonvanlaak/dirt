@@ -85,3 +85,28 @@ host_test Test.SelfTopology.selftest_collect_register() {
     }
 }
 
+host_test Test.SelfTopology.selftest_topology_ratchet() {
+    provide { RealSqlite } {
+        provide { RealFs } {
+            provide { RealIo } {
+                let +db = "/tmp/dirt_selftest_ratchet.db";
+                let _rm = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let _init = Db.Store.db_init(db);
+                let _br = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('dev')", "", "", "");
+                let _s0 = Db.Store.db_tee_src_core(db, "dev", "Db.Topology.check_ratchet", "fn Db.Topology.check_ratchet(x: U64) -> U64 { x }", "marker");
+                let _s1 = Db.Store.db_tee_src_core(db, "dev", "Core.id", "fn Core.id(x: U64) -> U64 { x }", "legacy ns ok");
+                let +r_ok = Db.Topology.db_check_topology(db, "dev");
+                let _s2 = Db.Store.db_tee_src_core(db, "dev", "Billing.charge", "fn Billing.charge(x: U64) -> U64 { x }", "new ns without topology");
+                let +r_missing = Db.Topology.db_check_topology(db, "dev");
+                let _s3 = Db.Topology.db_topology_cli(db, "set", "dev", "Billing", "stream");
+                let +r_fixed = Db.Topology.db_check_topology(db, "dev");
+                let _cl = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let +f0 = Test.SelfTopology.assert_rc(r_ok, 0, "ratchet_legacy_ok");
+                let +f1 = Test.SelfTopology.assert_rc(r_missing, 7, "ratchet_blocks_new_ns_without_topology");
+                let +f2 = Test.SelfTopology.assert_rc(r_fixed, 0, "ratchet_passes_after_declaring_topology");
+                f0.wrap_add(f1).wrap_add(f2)
+            }
+        }
+    }
+}
+
