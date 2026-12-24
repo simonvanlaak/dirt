@@ -729,6 +729,8 @@ fn Ir.RtPlow.plow_src() -> String {
         .concat(Ir.RtPlow.coro_src())
         .concat("\n")
         .concat(Ir.RtPlow.cf_src())
+        .concat("\n")
+        .concat(Ir.RtPlow.durable_src())
 }
 
 fn Ir.RtPlow.coro_src() -> String {
@@ -790,6 +792,41 @@ fn Ir.RtPlow.cf_src() -> String {
 @export fn ext__MemCfWorkflow__create(b: U64, id: U64, p: U64) -> U64 { let _b = b; let _p = p; id }
 @export fn ext__RealCfWorkflow__status(b: U64, id: U64) -> U64 { let _b = b; let _i = id; rt_cf_2(111, 107) }
 @export fn ext__MemCfWorkflow__status(b: U64, id: U64) -> U64 { let _b = b; let _i = id; rt_cf_2(111, 107) }
+"#
+}
+
+fn Ir.RtPlow.durable_src() -> String {
+    r#"fn rt_dur_init(db: U64) -> U64 {
+    ext__RealSqlite__exec(db, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_durable_runs (run_id TEXT PRIMARY KEY, frame_json TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL)"), 0, 0, 0)
+}
+@export fn ext__RealDurable__checkpoint(db: U64, run_id: U64, frame_json: U64) -> U64 {
+    let _i = rt_dur_init(db);
+    let +r = ext__RealSqlite__exec(db, __dirt_str_ptr("INSERT OR REPLACE INTO _dirt_durable_runs(run_id, frame_json, status, result) VALUES (?1, ?2, 'running', '')"), run_id, frame_json, 0);
+    if rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { 0 } else { 1 }
+}
+@export fn ext__RealDurable__load(db: U64, run_id: U64) -> U64 {
+    let _i = rt_dur_init(db);
+    let +r = ext__RealSqlite__exec(db, __dirt_str_ptr("SELECT frame_json FROM _dirt_durable_runs WHERE run_id = ?1 LIMIT 1"), run_id, 0, 0);
+    if rt__str_eq(r, __dirt_str_ptr("OK")) != 0 || rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { rt_empty_str() } else { r }
+}
+@export fn ext__RealDurable__complete(db: U64, run_id: U64, result: U64) -> U64 {
+    let _i = rt_dur_init(db);
+    let +r = ext__RealSqlite__exec(db, __dirt_str_ptr("UPDATE _dirt_durable_runs SET status = 'done', result = ?2 WHERE run_id = ?1"), run_id, result, 0);
+    if rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { 0 } else { 1 }
+}
+@export fn ext__RealDurable__status(db: U64, run_id: U64) -> U64 {
+    let _i = rt_dur_init(db);
+    let +r = ext__RealSqlite__exec(db, __dirt_str_ptr("SELECT status FROM _dirt_durable_runs WHERE run_id = ?1 LIMIT 1"), run_id, 0, 0);
+    if rt__str_eq(r, __dirt_str_ptr("OK")) != 0 || rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { rt_empty_str() } else { r }
+}
+@export fn ext__MemDurable__checkpoint(db: U64, run_id: U64, frame_json: U64) -> U64 { let _d = db; ext__MemKv__put(run_id, frame_json) }
+@export fn ext__MemDurable__load(db: U64, run_id: U64) -> U64 { let _d = db; ext__MemKv__get(run_id) }
+@export fn ext__MemDurable__complete(db: U64, run_id: U64, result: U64) -> U64 { let _d = db; ext__MemKv__put(run_id, result) }
+@export fn ext__MemDurable__status(db: U64, run_id: U64) -> U64 { let _d = db; let +v = ext__MemKv__get(run_id); if rt__str_len(v) > 0 { rt_cf_2(111, 107) } else { rt_empty_str() } }
+@export fn ext__RealTask__join_all(ops: U64) -> U64 { ops }
+@export fn ext__MemTask__join_all(ops: U64) -> U64 { ops }
+@export fn ext__RealTask__race(ops: U64) -> U64 { ops }
+@export fn ext__MemTask__race(ops: U64) -> U64 { ops }
 "#
 }
 

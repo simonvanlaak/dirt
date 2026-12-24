@@ -846,3 +846,137 @@ console.log(await resp.text());
     } } }
 }
 
+host_test Test.SelfRuntime.selftest_coro_phase3_durable_and_join_race() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn deploy_wf(+repo: String) -> String needs { Coro, Task } {
+    let +sha = Coro.yield_op("git.sha", repo);
+    let +checks = Task.join_all("[{\"op\":\"ci.lint\",\"payload\":\"ok\"},{\"op\":\"ci.test\",\"payload\":\"ok\"}]");
+    let +winner = Task.race("[{\"op\":\"mirror.fast\",\"payload\":\"eu\"},{\"op\":\"mirror.slow\",\"payload\":\"us\"}]");
+    f"repo=${repo}|sha=${sha}|checks=${checks}|win=${winner}"
+}
+fn main() -> String {
+    provide { RealEnv } { provide { RealFs } { provide { RealDurable } {
+        let +cmd = Env.get("CORO_CMD");
+        if cmd == "start" {
+            coro_start__deploy_wf(Env.get("CORO_A1"))
+        } else if cmd == "step" {
+            coro_step__deploy_wf(Env.get("CORO_A1"), Env.get("CORO_A2"))
+        } else {
+            let _sync = provide { MemCoro } { provide { MemTask } { deploy_wf("sync") } };
+            let +db = "/tmp/dt_durable_p3.db";
+            let _rm = Fs.remove_file(db);
+            let +f0 = coro_start__deploy_wf("tryapparent/plow");
+            let +j0 = coro_step__deploy_wf(f0, "");
+            let +s0 = match CoroStep::from_json(j0) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+            let +ck = Durable.checkpoint(db, "run-7", s0.frame);
+            let +st1 = Durable.status(db, "run-7");
+            let +reloaded = Durable.load(db, "run-7");
+            let +j1 = coro_step__deploy_wf(reloaded, "abc123");
+            let +s1 = match CoroStep::from_json(j1) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+            let +j2 = coro_step__deploy_wf(s1.frame, "[\"lint-ok\",\"test-ok\"]");
+            let +s2 = match CoroStep::from_json(j2) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+            let +j3 = coro_step__deploy_wf(s2.frame, "eu-fast");
+            let +s3 = match CoroStep::from_json(j3) { Option::Some(v) => v, Option::None => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+            let +cm = Durable.complete(db, "run-7", s3.result);
+            let +st2 = Durable.status(db, "run-7");
+            f"ck=${ck.to_str()}|st1=${st1}|k1=${s1.kind.to_str()}|k2=${s2.kind.to_str()}|cm=${cm.to_str()}|st2=${st2}|res=${s3.result}"
+        }
+    } } }
+}
+"#;
+        let +rc_b = Emit.Cf.build_cf_bundle(src, "/tmp/dt_cf_p3");
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_cf_p3/app.bin");
+        let +dur_out = if rc_bin == 0 { Process.run_bin_out("/tmp/dt_cf_p3/app.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +node_test = r#"
+import { execFileSync } from 'node:child_process';
+import { driveDirtCoro } from '/tmp/dt_cf_p3/worker.mjs';
+const driver = {
+  async start(_entry, arg0) { return execFileSync('/tmp/dt_cf_p3/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'start', CORO_A1: arg0 } }).trim(); },
+  async step(_entry, frame, resume) { return execFileSync('/tmp/dt_cf_p3/app.bin', [], { encoding: 'utf8', env: { ...process.env, CORO_CMD: 'step', CORO_A1: frame, CORO_A2: resume } }).trim(); },
+};
+const env = {
+  async __dirtOp(op, payload) {
+    if (op === 'git.sha') return 'deadbeef';
+    if (op === 'ci.lint') return 'lint-pass';
+    if (op === 'ci.test') return 'test-pass';
+    if (op === 'mirror.fast') return 'eu-winner';
+    if (op === 'mirror.slow') { await new Promise((r) => setTimeout(r, 80)); return 'us-late'; }
+    return payload;
+  }
+};
+const res = await driveDirtCoro(driver, 'deploy_wf', 'tryapparent/plow', env);
+console.log(res);
+"#;
+        let _wn = Fs.write_file("/tmp/dt_cf_p3/run_p3.mjs", node_test);
+        let +js_out = if rc_b == 0 && rc_bin == 0 { Process.run_bin_out("node", "/tmp/dt_cf_p3/run_p3.mjs", "", "", "", "") } else { "JS_FAIL" };
+        assert_eq(rc_b, 0, "phase3 build_cf_bundle ok")
+            .wrap_add(assert_eq(rc_bin, 0, "phase3 compile_direct_bin ok"))
+            .wrap_add(assert(dur_out.contains("ck=1|st1=running|k1=2|k2=3|cm=1|st2=done|res=repo=tryapparent/plow|sha=abc123|checks=[\"lint-ok\",\"test-ok\"]|win=eu-fast"), f"durable output: ${dur_out}"))
+            .wrap_add(assert(js_out.contains("repo=tryapparent/plow|sha=deadbeef|checks=[\"lint-pass\",\"test-pass\"]|win=eu-winner"), f"join_all/race node output: ${js_out}"))
+    } } }
+}
+
+host_test Test.SelfRuntime.selftest_parallel_ht_runner() {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { RealIo } {
+                    let +src = "host_test ht_ok1() { 0 }\nhost_test ht_ok2() { 0 }\nhost_test ht_fail() { 1 }\nfn main() -> U64 { 0 }\n";
+                    let +bin = "/tmp/dt_par_ht_runner_bin";
+                    let +cov1 = "/tmp/dt_par_ht_cov1.txt";
+                    let +cov2 = "/tmp/dt_par_ht_cov2.txt";
+                    let _rm1 = Fs.remove_file(cov1);
+                    let _rm2 = Fs.remove_file(cov2);
+                    let +crc = Emit.Build.compile_file(src, bin);
+                    if crc != 0 {
+                        1
+                    } else {
+                        let +r1 = Process.run_bin_env(bin, "DIRT_HOST_TESTS", f"${cov1}|", "DIRT_TEST_JOBS", "4");
+                        let +c1 = Fs.read_file(cov1);
+                        let +r2 = Process.run_bin_env(bin, "DIRT_HOST_TESTS", f"${cov2}|ht_ok1,ht_ok2", "DIRT_TEST_JOBS", "4");
+                        let +c2 = Fs.read_file(cov2);
+                        let +ok1 = r1.starts_with("1\n") && r1.contains("host_tests: 2/3 passed") && c1.contains("ht_ok1") && c1.contains("ht_ok2") && c1.contains("ht_fail") == false;
+                        let +ok2 = r2.starts_with("0\n") && r2.contains("host_tests: 2/2 passed") && c2.contains("ht_ok1") && c2.contains("ht_ok2");
+                        if ok1 && ok2 { 0 } else { 1 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+host_test Test.SelfRuntime.selftest_native_test_cov_cache() {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { RealIo } {
+                    let +db = "/tmp/dt_native_cov_cache.db";
+                    let _rm = Fs.remove_file(db);
+                    let _i = Db.Store.db_init(db);
+                    let _b = Db.Vcs.db_branch_create(db, "dev");
+                    let _t1 = Db.Store.db_tee_src_core(db, "dev", "h1", "fn h1() -> U64 { 0 }", "init");
+                    let _t2 = Db.Store.db_tee_src_core(db, "dev", "h2", "fn h2() -> U64 { 1 }", "init");
+                    let _t3 = Db.Store.db_tee_src_core(db, "dev", "ht_a", "host_test ht_a() { h1() }", "init");
+                    let _t4 = Db.Store.db_tee_src_core(db, "dev", "ht_b", "host_test ht_b() { h2() }", "init");
+                    let +rc1 = Db.Query.db_test_cached(db, "dev");
+                    let +c_a = Sqlite.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'dev' AND test = 'ht_a' AND def = 'h1'", "", "", "");
+                    let +c_b = Sqlite.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'dev' AND test = 'ht_b'", "", "", "");
+                    let _fix = Db.Store.db_tee_src_core(db, "dev", "h2", "fn h2() -> U64 { 0 }", "fix h2");
+                    let +rc2 = Db.Query.db_test_cached(db, "dev");
+                    let +c_b2 = Sqlite.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'dev' AND test = 'ht_b' AND def = 'h2'", "", "", "");
+                    let +c_sh = Sqlite.exec(db, "SELECT COUNT(*) FROM test_cov WHERE test = 'ht_b' AND def = 'h2'", "", "", "");
+                    let +rc3 = Db.Query.db_test_cached(db, "dev");
+                    let +n_rec = Db.Query.record_cov_loop(2, db, "dev", Array::new().push("ht_a"), 0, 0);
+                    let _rm2 = Fs.remove_file(db);
+                    if rc1 != 0 && c_a == "1" && c_b == "0" && rc2 == 0 && c_b2 == "1" && c_sh == "1" && rc3 == 0 && n_rec == 1 {
+                        0
+                    } else {
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+

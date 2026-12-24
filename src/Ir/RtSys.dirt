@@ -841,14 +841,105 @@ fn rt_ht_match_loop(rem: U64, parts: U64, idx: U64, nm: U64) -> U64 {
     }
 }
 
-fn rt_ht_loop(rem: U64, names: U64, fns: U64, idx: U64, only: U64, passed: U64, failed: U64, verb: U64) -> U64 {
-    let +k = rt__array_len(names);
-    if rem == 0 || idx >= k {
+fn rt_ht_parse_u64(rem: U64, s: U64, i: U64, acc: U64) -> U64 {
+    if rem == 0 || s == 0 {
+        acc
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c >= 48 && c <= 57 {
+            rt_ht_parse_u64(rem.sat_sub(1), s, i.wrap_add(1), acc.wrap_mul(10).wrap_add(c.sat_sub(48)))
+        } else {
+            acc
+        }
+    }
+}
+
+fn rt_ht_zero_slots(rem: U64, pids: U64, jobs: U64, i: U64) -> U64 {
+    if rem == 0 || i >= jobs {
+        0
+    } else {
+        let _z = __dirt_st64(pids, i.wrap_mul(8), 0);
+        rt_ht_zero_slots(rem.sat_sub(1), pids, jobs, i.wrap_add(1))
+    }
+}
+
+fn rt_ht_find_slot(rem: U64, pids: U64, jobs: U64, target: U64, i: U64) -> U64 {
+    if rem == 0 || i >= jobs {
+        jobs
+    } else if __dirt_ld64(pids, i.wrap_mul(8)) == target {
+        i
+    } else {
+        rt_ht_find_slot(rem.sat_sub(1), pids, jobs, target, i.wrap_add(1))
+    }
+}
+
+fn rt_ht_reap_one(st_buf: U64) -> U64 {
+    let +names = __dirt_ld64(st_buf, 0);
+    let +jobs = __dirt_ld64(st_buf, 24);
+    let +pids = __dirt_ld64(st_buf, 32);
+    let +idxs = __dirt_ld64(st_buf, 40);
+    let +wstat = __dirt_ld64(st_buf, 48);
+    let +verb = __dirt_ld64(st_buf, 56);
+    let +covout = __dirt_ld64(st_buf, 64);
+    let +pass_buf = __dirt_ld64(st_buf, 72);
+    let +k = __dirt_ld64(st_buf, 80);
+    let +active = __dirt_ld64(st_buf, 96);
+    let +passed = __dirt_ld64(st_buf, 104);
+    let +failed = __dirt_ld64(st_buf, 112);
+    let +wpid = __dirt_sys6(61, 0.wrap_sub(1), wstat, 0, 0, 0, 0);
+    if wpid == 0 || wpid >= 18446744073709547520 {
+        0
+    } else {
+        let +sl = rt_ht_find_slot(jobs.wrap_add(1), pids, jobs, wpid, 0);
+        if sl >= jobs {
+            0
+        } else {
+            let _z = __dirt_st64(pids, sl.wrap_mul(8), 0);
+            let +tidx = __dirt_ld64(idxs, sl.wrap_mul(8));
+            let +nm = rt__array_get_str(names, tidx);
+            let +wcode = __dirt_ld64(wstat, 0).bit_and(65535);
+            let +ok = if wcode == 0 { 1 } else { 0 };
+            let _pr = if ok == 0 || k <= 1 || verb == 1 {
+                let +pfx = if ok == 1 { __dirt_str_ptr("host_test_pass: ") } else { __dirt_str_ptr("host_test_fail: ") };
+                __dirt_print_str(rt__str_concat(pfx, nm))
+            } else { 0 };
+            let _rec = if ok == 1 && covout != 0 && rt__str_len(covout) > 0 {
+                let _p1 = rt__strbuf_push(pass_buf, nm);
+                let _p2 = rt__strbuf_push(pass_buf, __dirt_str_ptr("\n"));
+                1
+            } else { 0 };
+            let _sa = __dirt_st64(st_buf, 96, active.sat_sub(1));
+            let _sp = __dirt_st64(st_buf, 104, passed.wrap_add(ok));
+            let _sf = __dirt_st64(st_buf, 112, failed.wrap_add(1.sat_sub(ok)));
+            1
+        }
+    }
+}
+
+fn rt_ht_pool(rem: U64, st_buf: U64) -> U64 {
+    let +k = __dirt_ld64(st_buf, 80);
+    let +idx = __dirt_ld64(st_buf, 88);
+    let +active = __dirt_ld64(st_buf, 96);
+    let +jobs = __dirt_ld64(st_buf, 24);
+    if rem == 0 || (idx >= k && active == 0) {
+        let +passed = __dirt_ld64(st_buf, 104);
+        let +failed = __dirt_ld64(st_buf, 112);
+        let +covout = __dirt_ld64(st_buf, 64);
+        let +pass_buf = __dirt_ld64(st_buf, 72);
+        let _wc = if covout != 0 && rt__str_len(covout) > 0 {
+            ext__RealFs__write_file(covout, rt__strbuf_finish(pass_buf))
+        } else { 0 };
         let +tot = passed.wrap_add(failed);
         let +msg = rt__str_concat(rt__str_concat(rt__str_concat(rt__str_concat(__dirt_str_ptr("host_tests: "), __dirt_u64_to_str(passed)), __dirt_str_ptr("/")), __dirt_u64_to_str(tot)), __dirt_str_ptr(" passed"));
         let _p = __dirt_print_str(msg);
         if failed == 0 { 0 } else { 1 }
-    } else {
+    } else if idx < k && active < jobs {
+        let +names = __dirt_ld64(st_buf, 0);
+        let +fns = __dirt_ld64(st_buf, 8);
+        let +only = __dirt_ld64(st_buf, 16);
+        let +pids = __dirt_ld64(st_buf, 32);
+        let +idxs = __dirt_ld64(st_buf, 40);
+        let _ni = __dirt_st64(st_buf, 88, idx.wrap_add(1));
         let +nm = rt__array_get_str(names, idx);
         let +run_it = if only == 0 || rt__str_len(only) == 0 {
             1
@@ -857,26 +948,28 @@ fn rt_ht_loop(rem: U64, names: U64, fns: U64, idx: U64, only: U64, passed: U64, 
             rt_ht_match_loop(rt__array_len(ps).wrap_add(1), ps, 0, nm)
         };
         if run_it == 0 {
-            rt_ht_loop(rem.sat_sub(1), names, fns, idx.wrap_add(1), only, passed, failed, verb)
+            rt_ht_pool(rem.sat_sub(1), st_buf)
         } else {
+            let +sl = rt_ht_find_slot(jobs.wrap_add(1), pids, jobs, 0, 0);
             let +fp = rt__array_get_u64(fns, idx);
             let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
             if pid == 0 {
                 let +r = __dirt_ccall(fp, 0, 0, 0, 0, 0, 0);
                 let _ex = __dirt_sys6(60, if r == 0 { 0 } else { 1 }, 0, 0, 0, 0, 0);
                 0
+            } else if pid >= 18446744073709547520 {
+                let _sf = __dirt_st64(st_buf, 112, __dirt_ld64(st_buf, 112).wrap_add(1));
+                rt_ht_pool(rem.sat_sub(1), st_buf)
             } else {
-                let +st = __dirt_alloc(8);
-                let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
-                let +wcode = __dirt_ld64(st, 0).bit_and(65535);
-                let +ok = if wcode == 0 { 1 } else { 0 };
-                let _pr = if ok == 0 || k <= 1 || verb == 1 {
-                    let +pfx = if ok == 1 { __dirt_str_ptr("host_test_pass: ") } else { __dirt_str_ptr("host_test_fail: ") };
-                    __dirt_print_str(rt__str_concat(pfx, nm))
-                } else { 0 };
-                rt_ht_loop(rem.sat_sub(1), names, fns, idx.wrap_add(1), only, passed.wrap_add(ok), failed.wrap_add(1.sat_sub(ok)), verb)
+                let _sp = __dirt_st64(pids, sl.wrap_mul(8), pid);
+                let _si = __dirt_st64(idxs, sl.wrap_mul(8), idx);
+                let _sa = __dirt_st64(st_buf, 96, active.wrap_add(1));
+                rt_ht_pool(rem.sat_sub(1), st_buf)
             }
         }
+    } else {
+        let _rp = rt_ht_reap_one(st_buf);
+        rt_ht_pool(rem.sat_sub(1), st_buf)
     }
 }
 
@@ -901,7 +994,15 @@ fn rt_clear_ht_env(rem: U64, envp: U64, i: U64) -> U64 {
     let _cl = rt_clear_ht_env(4096, __dirt_gget(4), 0);
     let +v_env = ext__RealEnv__get(__dirt_str_ptr("DIRT_TEST_VERBOSE"));
     let +verb = if rt__str_len(v_env) > 0 { 1 } else { 0 };
-    let +only = if rt__str_contains(spec, __dirt_str_ptr("|")) == 1 {
+    let +j_env = ext__RealEnv__get(__dirt_str_ptr("DIRT_TEST_JOBS"));
+    let +j_raw = if rt__str_len(j_env) > 0 { rt_ht_parse_u64(16, j_env, 0, 0) } else { 8 };
+    let +jobs = if j_raw == 0 { 1 } else if j_raw > 32 { 32 } else { j_raw };
+    let +has_bar = rt__str_contains(spec, __dirt_str_ptr("|"));
+    let +covout = if has_bar == 1 {
+        let +ps = rt__str_split(spec, __dirt_str_ptr("|"));
+        if rt__array_len(ps) >= 1 { rt__array_get_str(ps, 0) } else { 0 }
+    } else { 0 };
+    let +only = if has_bar == 1 {
         let +ps = rt__str_split(spec, __dirt_str_ptr("|"));
         if rt__array_len(ps) >= 2 { rt__array_get_str(ps, 1) } else { 0 }
     } else if rt__str_len(spec) > 0 && rt__str_eq(spec, __dirt_str_ptr("1")) == 0 {
@@ -909,7 +1010,28 @@ fn rt_clear_ht_env(rem: U64, envp: U64, i: U64) -> U64 {
     } else {
         0
     };
-    rt_ht_loop(rt__array_len(names).wrap_add(1), names, fns, 0, only, 0, 0, verb)
+    let +k = rt__array_len(names);
+    let +pids = __dirt_alloc(jobs.wrap_mul(8));
+    let +idxs = __dirt_alloc(jobs.wrap_mul(8));
+    let +wstat = __dirt_alloc(8);
+    let _zs = rt_ht_zero_slots(jobs.wrap_add(1), pids, jobs, 0);
+    let +st_buf = __dirt_alloc(128);
+    let _0 = __dirt_st64(st_buf, 0, names);
+    let _1 = __dirt_st64(st_buf, 8, fns);
+    let _2 = __dirt_st64(st_buf, 16, only);
+    let _3 = __dirt_st64(st_buf, 24, jobs);
+    let _4 = __dirt_st64(st_buf, 32, pids);
+    let _5 = __dirt_st64(st_buf, 40, idxs);
+    let _6 = __dirt_st64(st_buf, 48, wstat);
+    let _7 = __dirt_st64(st_buf, 56, verb);
+    let _8 = __dirt_st64(st_buf, 64, covout);
+    let _9 = __dirt_st64(st_buf, 72, rt__strbuf_new());
+    let _10 = __dirt_st64(st_buf, 80, k);
+    let _11 = __dirt_st64(st_buf, 88, 0);
+    let _12 = __dirt_st64(st_buf, 96, 0);
+    let _13 = __dirt_st64(st_buf, 104, 0);
+    let _14 = __dirt_st64(st_buf, 112, 0);
+    rt_ht_pool(k.wrap_mul(3).wrap_add(64), st_buf)
 }
 "#
 }

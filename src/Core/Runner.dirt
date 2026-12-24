@@ -123,25 +123,37 @@ fn Core.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs
     let +sp = f"/tmp/dirt_sh_${h}.dirt";
     let +s1 = f"/tmp/dirt_sh1_${h}";
     let +s2 = f"/tmp/dirt_sh2_${h}";
-    let _w = Fs.write_file(sp, full);
-    let +c1 = Emit.Build.compile_file(Cli.Main.blank_host_tests(full), s1);
-    if c1 != 0 {
-        let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
-        c1
+    let +have_s2 = Process.run_bin_out("test", "-x", s2, "", "", "").starts_with("0\n");
+    let +build_rc = if have_s2 {
+        0
     } else {
-        let +r2 = Process.run_bin_out(s1, sp, s2, "", "", "");
-        if r2.starts_with("0\n") == false {
-            let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
-            4
+        let +s2_tmp = f"/tmp/dirt_sh2_${h}.${Core.Hash.content_hash(spec)}.tmp";
+        let _w = Fs.write_file(sp, full);
+        let +c1 = Emit.Build.compile_file(Cli.Main.blank_host_tests(full), s1);
+        if c1 != 0 {
+            let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+            c1
         } else {
-            let +res = Process.run_bin_env(s2, "DIRT_HOST_TESTS", spec, "", "");
-            let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-            let +code = Core.Str.str_to_u64(res.slice(0, nl));
-            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-            let _p = if body != "" { Io.println(body) } else { true };
-            let _x = Io.println(f"test_exit: ${code}");
-            code
+            let +r2 = Process.run_bin_out(s1, sp, s2_tmp, "", "", "");
+            if r2.starts_with("0\n") == false {
+                let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
+                4
+            } else {
+                let _mv = Fs.rename(s2_tmp, s2);
+                0
+            }
         }
+    };
+    if build_rc != 0 {
+        build_rc
+    } else {
+        let +res = Process.run_bin_out("env", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2, "", "");
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println(f"test_exit: ${code}");
+        code
     }
 }
 
