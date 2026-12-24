@@ -4313,7 +4313,9 @@ fn db_mv_callers_loop(
             let +csrc = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, cname, "");
             if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
                 let +rew = rewrite_ident_in_src(csrc, old_name, new_name);
+                let +nh = content_hash(canon_decl_norm(rew));
                 let _w = Sqlite.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", rew, branch, cname);
+                let _wh = Sqlite.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, cname);
                 0
             } else {
                 0
@@ -4440,7 +4442,7 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
         } else {
             let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
-            let +h = if clean_src.len() > 65536 { content_hash(clean_src) } else { content_hash(canon_decl_norm(clean_src)) };
+            let +h = if clean_src.len() > 65536 || dkind == "module" { content_hash(clean_src) } else { content_hash(canon_decl_norm(clean_src)) };
             let +ord_s = db_next_or_keep_ord(db, branch, name);
             let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
             let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
@@ -4751,8 +4753,11 @@ fn db_branch_create(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     if b == "main" {
         let _e = Io.println("error: ProtectedBranch");
         7
+    } else if Sqlite.exec(db, "SELECT 1 FROM branches WHERE name = ?1 LIMIT 1", b, "", "") == "1" {
+        let _e = Io.println(f"error: BranchAlreadyExists (${b}) | hint: use 'dirt switch ${b}' or 'dirt branch rm ${b}'");
+        7
     } else {
-        let +tx = "TX:CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name)); INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main';";
+        let +tx = "TX:CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); INSERT INTO branches(name) VALUES (?1); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = 'main';";
         let +r = Sqlite.exec(db, tx, b, "", "");
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
@@ -4981,7 +4986,9 @@ fn db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, 
 fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
     let +cgate = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'contract_gate'", "", "", "") == "on";
-    let +appr = Sqlite.exec(db, "SELECT id FROM proposals WHERE src_branch = ?1 AND status = 'approved' LIMIT 1", src_branch, "", "");
+    let _pt0 = pr_ensure_tables(db);
+    let +src_h = if cgate && src_branch != "main" { content_hash(db_load_branch_src(db, src_branch)) } else { "" };
+    let +appr = Sqlite.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
     let +gate_block = cgate && src_branch != "main" && (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && branch_has_contract_shift(db, src_branch);
     if gate_block {
         let _pt = pr_ensure_tables(db);
@@ -5000,6 +5007,7 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 
         let _e = Io.println(f"error: MergeConflict (${conflicts}) | hint: both main and ${src_branch} modified the same definition | run `dirt rebase` (and `dirt reset <def>` for conflicts)");
         9
     } else {
+        let +main_h0 = content_hash(db_load_branch_src(db, "main"));
         let +st = "_m_".concat(src_branch);
         let +stage_tx = "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM defs WHERE branch = ?1 AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT ?1, d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, '');";
         let +sr = Sqlite.exec(db, stage_tx, st, src_branch, "");
@@ -5013,6 +5021,10 @@ fn db_merge(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 
                 let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
                 let _e = Io.println("error: UnverifiedMerge");
                 grc
+            } else if content_hash(db_load_branch_src(db, "main")) != main_h0 {
+                let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;", st, "", "");
+                let _e = Io.println("error: ConcurrentMergeConflict (main changed during merge verification; retry dirt merge)");
+                9
             } else {
                 let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1;";
                 let _rt0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
@@ -5466,8 +5478,8 @@ fn db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqli
             let +covout = "/tmp/dirt_covout_".concat(content_hash(full.concat(sel)));
             let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
             let +rc = if selfhost { run_test_selfhost(full, f"${covout}|${sel}") } else { run_test_src_env(full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
-            let +cov = Fs.read_file(covout);
-            let _rec = if cov != "" { record_cov_loop(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0) } else { 0 };
+            let +cov = if rc == 0 { Fs.read_file(covout) } else { "" };
+            let _rec = if rc == 0 && cov != "" { record_cov_loop(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0) } else { 0 };
             let _uf = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
             rc
         }
@@ -11050,7 +11062,7 @@ fn db_toolchain_check(+db: String, strict: Bool) -> U64 needs { Process, Sqlite,
     let +z3v = probe_z3_version();
     let +clv = probe_clang_version();
     let +tri = probe_target_triple();
-    let +hfp = probe_host_fp(tri, clv);
+    let +hfp = probe_host_fp_db(db, tri, clv);
     if pin_z3 == "" || pin_z3 == "OK" || pin_z3.starts_with("ERROR") {
         let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO toolchain(id, z3_version, z3_rlimit, clang_version, target_triple, host_fp) VALUES (1, ?1, '500000', ?2, ?3, '')", z3v, clv, tri);
         let _i2 = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
@@ -11615,7 +11627,7 @@ fn db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, Sqlite, I
         0
     } else {
         let +disk = Fs.read_file(exp_path);
-        if disk == "" || content_hash(disk) == mh {
+        if disk != "" && content_hash(disk) == mh {
             0
         } else {
             let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt push' to restore mirror)";
@@ -13378,7 +13390,7 @@ fn db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } {
             1
         } else {
             let _save = db_snapshot_main(db, f"before rollback to s${sid}");
-            let +tx = "TX:DELETE FROM defs WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM trunk_defs WHERE snap_id = CAST(?1 AS INTEGER); INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'rollback', 's' || ?1);";
+            let +tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM trunk_defs WHERE snap_id = CAST(?1 AS INTEGER); INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'rollback', 's' || ?1);";
             let +r = Sqlite.exec(db, tx, sid, "", "");
             if r.starts_with("ERROR") {
                 let _e = Io.println("error: RollbackFailed");
@@ -13681,6 +13693,7 @@ fn db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: Stri
         } else {
             let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns_pfx);
             let _u1 = Sqlite.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
+            let _uv = Sqlite.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh);
             let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
             0
         }
@@ -13741,7 +13754,9 @@ fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: Str
                 let _rn = if all_nat != "" { native_libs_record_loop(all_nat.split(",").len().wrap_add(1), db, pkg_name, all_nat.split(","), 0) } else { 0 };
                 let _i1 = Sqlite.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns);
                 let _u1 = Sqlite.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
+                let +ver = bag_header_val(bag, "VER");
                 let _u2 = Sqlite.exec(db, "UPDATE packages SET ffi_libs = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", all_nat, pkg_name, rh);
+                let _uv = if ver != "" { Sqlite.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh) } else { "OK" };
                 let +hfp = probe_host_fp_db(db, probe_target_triple(), probe_clang_version());
                 let _ut = Sqlite.exec(db, "UPDATE toolchain SET host_fp = ?1 WHERE id = 1", hfp, "", "");
                 let _p = Io.println(f"imported_bag: ${pkg_name} -> ${branch}/${ns} (root=${rh.slice(0, 12)}, needs=[${ncsv}], host_fp=${hfp.slice(0, 12)})");
@@ -15501,6 +15516,45 @@ host_test selftest_astra_a_soundness() {
             .wrap_add(assert(bad_tail_arity.err.contains("ArityMismatch"), "tail call missing arg rejected"))
             .wrap_add(assert(bad_eff_law.err.contains("MissingCapability"), "unprovided effectful fn in law rejected"))
             .wrap_add(assert(out_sat.contains("OK_NEG1"), f"I64(0).sat_sub(1) == -1 in C99: ${out_sat}"))
+    } } } }
+}
+
+host_test selftest_astra_b_vcs_safety() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_astra_b.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        let _i = db_init(db);
+        let +b1 = db_branch_create(db, "feat");
+        let _t1 = db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 1 }", "init");
+        let +b_dup = db_branch_create(db, "feat");
+        let +still = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = 'feat' AND name = 'keep_me'", "", "", "");
+        let _m1 = db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 2 }\n", "v1");
+        let +h1 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let _m2 = db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 99 }\n", "v2");
+        let +h2 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let _mv_a = db_tee_src_core(db, "feat", "callee", "fn callee() -> U64 { 1 }", "init");
+        let _mv_b = db_tee_src_core(db, "feat", "caller", "fn caller() -> U64 { callee() }", "init");
+        let +ch1 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let _mv = db_mv(db, "feat", "callee", "callee2");
+        let +ch2 = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let _tp = db_toolchain_pin(db);
+        let +tc_ok = db_toolchain_check(db, true);
+        let _p1 = db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg1.bag");
+        let _t2 = db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 2 }", "bump");
+        let _p2 = db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg2.bag");
+        let +v_latest = Sqlite.exec(db, "SELECT version FROM packages WHERE pkg_name = '@acme/ver' ORDER BY rowid DESC LIMIT 1", "", "", "");
+        let _rm_rem = db_remote_set(db, "main", "origin", "/tmp/dt_b_mir.dirt");
+        let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', 'abc123')", "", "", "");
+        let +mg_miss = db_check_mirror_guard(db, true);
+        let _cl = Process.run_bin_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        assert(b1 == 0, "first branch create ok")
+            .wrap_add(assert(b_dup == 7, "duplicate branch create rejected"))
+            .wrap_add(assert_eq(still, "keep_me", "existing branch defs preserved"))
+            .wrap_add(assert(h1 != h2, "multi-def module hash changes on second decl edit"))
+            .wrap_add(assert(ch1 != ch2, "db_mv updates caller hash"))
+            .wrap_add(assert(tc_ok == 0, "toolchain pin and check agree"))
+            .wrap_add(assert_eq(v_latest, "0.1.1", "published version persisted and bumped"))
+            .wrap_add(assert(mg_miss == 7, "missing mirror file flagged as drift in strict mode"))
     } } } }
 }
 
