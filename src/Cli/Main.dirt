@@ -12,6 +12,12 @@ fn Cli.Main.fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +
 
 fn Cli.Main.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +from_db = db_arg != "";
+    let +env_br = provide { RealEnv } { Env.get("DIRT_BRANCH") };
+    let _w = if from_db && env_br != "" && env_br != "main" {
+        Io.println(f"warn: promoting 'main' (ignoring DIRT_BRANCH='${env_br}'; merge your branch to main first)")
+    } else {
+        true
+    };
     let +src = if from_db {
         Db.Store.db_load_branch_src(db_arg, "main")
     } else {
@@ -587,10 +593,17 @@ fn Cli.Main.cli_worktree_branch() -> String needs { Process } {
                 let +d1 = ls.get_str(1).trim();
                 let +d2 = ls.get_str(2).trim();
                 let +b = ls.get_str(3).trim();
-                if d1 == "" || d2 == "" || d1 == d2 || b == "" || b == "HEAD" || b == "main" {
+                if d1 == "" || d2 == "" || d1 == d2 {
                     ""
                 } else {
-                    Cli.Main.cli_sanitize_branch(b)
+                    let +saved = provide { RealFs } { Fs.read_file(d1.concat("/dirt_branch")) }.trim();
+                    if saved != "" {
+                        saved
+                    } else if b == "" || b == "HEAD" || b == "main" {
+                        ""
+                    } else {
+                        Cli.Main.cli_sanitize_branch(b)
+                    }
                 }
             }
         }

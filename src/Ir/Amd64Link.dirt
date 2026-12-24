@@ -175,3 +175,41 @@ fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
     }
 }
 
+fn Ir.Amd64Link.find_enclosing_fn(rem: U64, +lines: Array<String>, idx: U64) -> String {
+    if rem == 0 {
+        "<unknown>"
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +p_fn = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "fn ", 0);
+        if p_fn < ln.len() && (p_fn == 0 || ln.starts_with("@export fn ")) {
+            let +rest = ln.slice(p_fn.wrap_add(3), ln.len());
+            let +p_lp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "(", 0);
+            rest.slice(0, p_lp)
+        } else if idx == 0 {
+            "<top-level>"
+        } else {
+            Ir.Amd64Link.find_enclosing_fn(rem.sat_sub(1), lines, idx.sat_sub(1))
+        }
+    }
+}
+
+fn Ir.Amd64Link.fmt_rt_err(+rsrc: String, +tag: String, +err: String) -> String {
+    let +ap = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
+    if ap >= err.len() {
+        f"${tag}: ${err}"
+    } else {
+        let +num_start = ap.wrap_add(4);
+        let +col_p = Core.Str.find_sub_loop(err.len().sat_sub(num_start).wrap_add(1), err, ":", num_start);
+        let +lno = if col_p < err.len() { Core.Str.str_to_u64(err.slice(num_start, col_p)) } else { 0 };
+        let +lines = rsrc.split("\n");
+        if lno == 0 || lno > lines.len() {
+            f"${tag}: ${err}"
+        } else {
+            let +idx = lno.sat_sub(1);
+            let +fnm = Ir.Amd64Link.find_enclosing_fn(80, lines, idx);
+            let +snip = lines.get_str(idx).trim();
+            f"${tag}: ${err} [in ${fnm}: ${snip}]"
+        }
+    }
+}
+

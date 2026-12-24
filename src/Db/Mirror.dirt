@@ -1,30 +1,5 @@
 fn Db.Mirror.db_rebase(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
-    if branch == "main" {
-        let _e = Io.println("error: ProtectedBranch");
-        7
-    } else {
-        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
-        if conflicts.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else if conflicts != "" && conflicts != "OK" {
-            let _e = Io.println(fr#"error: RebaseConflict (${conflicts.replace("\n", ", ")}) | hint: main and ${branch} both changed these; dirt reset <def> to take main's version, then rebase and re-apply your change"#);
-            9
-        } else {
-            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
-            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
-            let +r = Sqlite.exec(db, tx, branch, "", "");
-            if r.starts_with("ERROR") {
-                let _e = Io.println("error: DbWriteFailed");
-                3
-            } else {
-                let +ks = if keep == "" || keep == "OK" { Core.Str.empty_strs() } else { keep.split("\n") };
-                let _rx = Core.Ast.reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
-                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
-                0
-            }
-        }
-    }
+    Db.Mirror.db_rebase_opts(db, branch, "")
 }
 
 fn Db.Mirror.db_reset_def(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
@@ -455,6 +430,49 @@ fi"#;
                 3
             } else {
                 4
+            }
+        }
+    }
+}
+
+fn Db.Mirror.reset_conflicts_loop(rem: U64, +db: String, +branch: String, +cs: Array<String>, i: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || i >= cs.len() {
+        0
+    } else {
+        let +nm = cs.get_str(i).trim();
+        let _r = if nm != "" { Db.Mirror.db_reset_def(db, branch, nm) } else { 0 };
+        Db.Mirror.reset_conflicts_loop(rem.sat_sub(1), db, branch, cs, i.wrap_add(1))
+    }
+}
+
+fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
+        if conflicts.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if conflicts != "" && conflicts != "OK" && mode == "" {
+            let _e = Io.println(fr#"error: RebaseConflict (${conflicts.replace("\n", ", ")}) | hint: pass --ours (keep branch changes/deletions), --theirs (take main's version for conflicts), or run 'dirt reset <def>'"#);
+            9
+        } else {
+            let _th = if conflicts != "" && conflicts != "OK" && mode == "theirs" {
+                let +cs = conflicts.split("\n");
+                Db.Mirror.reset_conflicts_loop(cs.len().wrap_add(1), db, branch, cs, 0)
+            } else { 0 };
+            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
+            let +tx = "TX:CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main');";
+            let +r = Sqlite.exec(db, tx, branch, "", "");
+            if r.starts_with("ERROR") {
+                let _e = Io.println("error: DbWriteFailed");
+                3
+            } else {
+                let +ks = if keep == "" || keep == "OK" { Core.Str.empty_strs() } else { keep.split("\n") };
+                let _rx = Core.Ast.reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
+                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
+                0
             }
         }
     }

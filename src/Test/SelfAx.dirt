@@ -1,0 +1,61 @@
+host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let (o1, n1) = Parse.Syntax.parse_patch_block("<<<OLD\nabc\n===NEW\n>>>END\n");
+        let +db = "/tmp/dt_ax_b1.db";
+        let _rm = Fs.remove_file(db);
+        let _in = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _w1 = Fs.write_file("/tmp/dt_ax_foo.dirt", "fn Foo.a() -> U64 { 1 }\n");
+        let _w2 = Fs.write_file("/tmp/dt_ax_bar.dirt", "fn Bar.b() -> U64 { 2 }\n");
+        let _t1 = Db.Store.db_tee(db, "dev", "Foo.a", "/tmp/dt_ax_foo.dirt", "init", false);
+        let _t2 = Db.Store.db_tee(db, "dev", "Bar.b", "/tmp/dt_ax_bar.dirt", "init", false);
+        let +rc_p = Db.Store.db_patch(db, "dev", "Foo.a", "1", "2", "cover", false);
+        let +rc_ns = Db.Query.db_find(db, "dev", "--ns", "Foo");
+        let +rc_bad = Db.Query.db_find(db, "dev", "--bogus", "");
+        let +av = Array::new().push("dirt").push("test-only").push("foo");
+        let +rc_to = Cli.Cmd.dispatch_fallback(av, "test-only", 3);
+        let _cl = Fs.remove_file(db);
+        assert_eq(o1, "abc", "parse_patch_block old")
+            .wrap_add(assert_eq(n1, "", "parse_patch_block empty new"))
+            .wrap_add(assert_eq(rc_p, 0, "db_patch succeeds"))
+            .wrap_add(assert_eq(rc_ns, 0, "db_find --ns succeeds"))
+            .wrap_add(assert_eq(rc_bad, 1, "db_find unknown flag returns 1"))
+            .wrap_add(assert_eq(rc_to, 1, "test-only returns 1 with hint"))
+    } } } }
+}
+
+host_test Test.SelfAx.selftest_ax_rebase_worktree_rt_diag() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_ax_b2.db";
+        let _rm = Fs.remove_file(db);
+        let _in = Db.Store.db_init(db);
+        let _w0 = Fs.write_file("/tmp/dt_ax_r0.dirt", "fn f(x: U64) -> U64 { x }\n");
+        let _b0 = Db.Vcs.db_branch_create(db, "b0");
+        let _t0 = Db.Store.db_tee(db, "b0", "f", "/tmp/dt_ax_r0.dirt", "init", false);
+        let _cf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('coverage_policy', 'off')", "", "", "");
+        let _m0 = Db.Vcs.db_merge(db, "b0", false, false);
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _p1 = Db.Store.db_patch(db, "b1", "f", "{ x }", "{ x.wrap_add(1) }", "m1", false);
+        let _m1 = Db.Vcs.db_merge(db, "b1", false, false);
+        let _p2 = Db.Store.db_patch(db, "b2", "f", "{ x }", "{ x.wrap_add(2) }", "m2", false);
+        let +rc_strict = Db.Mirror.db_rebase(db, "b2");
+        let +rc_ours = Db.Mirror.db_rebase_opts(db, "b2", "ours");
+        let +src_ours = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'b2' AND name = 'f'", "", "", "");
+        let _b3 = Db.Vcs.db_branch_create(db, "b3");
+        let _p3 = Db.Store.db_patch(db, "b2", "f", "wrap_add(2)", "wrap_add(3)", "m3", false);
+        let _m2 = Db.Vcs.db_merge(db, "b2", false, false);
+        let _p4 = Db.Store.db_patch(db, "b3", "f", "wrap_add(1)", "wrap_add(4)", "m4", false);
+        let +rc_theirs = Db.Mirror.db_rebase_opts(db, "b3", "theirs");
+        let +src_theirs = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'b3' AND name = 'f'", "", "", "");
+        let +diag = Ir.Amd64Link.fmt_rt_err("fn foo() -> U64 {\n    let x = 1;\n    x.bad()\n}\n", "DirectRtLowerError", "UnknownMethod at 3:7 (token 'bad')");
+        let _cl = Fs.remove_file(db);
+        assert_eq(rc_strict, 9, "strict rebase detects conflict")
+            .wrap_add(assert_eq(rc_ours, 0, "rebase --ours succeeds"))
+            .wrap_add(assert(src_ours.contains("wrap_add(2)"), "rebase --ours keeps branch version"))
+            .wrap_add(assert_eq(rc_theirs, 0, "rebase --theirs succeeds"))
+            .wrap_add(assert(src_theirs.contains("wrap_add(3)"), "rebase --theirs takes main version"))
+            .wrap_add(assert(diag.contains("[in foo: x.bad()]"), f"rt diag includes fn+line: ${diag}"))
+    } } } }
+}
+

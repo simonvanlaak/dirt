@@ -98,6 +98,9 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Sqlite, Io } 
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
+        } else if Db.Vcs.save_worktree_branch(db, b) {
+            let _p = Io.println(f"branch_created: ${b} (worktree-local)");
+            0
         } else {
             let _hd = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
             let _p = Io.println(f"branch_created: ${b} (now current)");
@@ -217,43 +220,45 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
 
 fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let +ht_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", st, "", "");
-    let +ht_rc = if ht_cnt != "0" && ht_cnt != "" && ht_cnt != "OK" && ht_cnt.starts_with("ERROR") == false {
-        Db.Query.db_test_cached(db, st)
+    let +cov_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
+    let +uncov = if cov_pol == "off" {
+        "OK"
     } else {
-        0
+        Sqlite.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
     };
-    if ht_rc != 0 {
-        let _e = Io.println("error: HostTestFailed");
-        ht_rc
+    if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false {
+        let _e = Io.println("error: UncoveredDef (".concat(uncov.replace("\n", ", ")).concat(") | hint: cover every changed fn with a law or host_test (or dirt config <db> coverage_policy off)"));
+        6
     } else {
-        let +cov_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
-        let +uncov = if cov_pol == "off" {
-            "OK"
-        } else {
-            Sqlite.exec(db, "WITH RECURSIVE cov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind IN ('law', 'host_test') UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "")
-        };
-        let +brc = if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false { 0 } else { Db.Policy.db_check_budgets(db, st, false) };
-        if cov_pol != "off" && uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false {
-            let _e = Io.println("error: UncoveredDef (".concat(uncov.replace("\n", ", ")).concat(") | hint: cover every changed fn with a law or host_test (or dirt config <db> coverage_policy off)"));
-            6
-        } else if brc != 0 {
+        let +brc = Db.Policy.db_check_budgets(db, st, false);
+        if brc != 0 {
             let _e = Io.println("error: BudgetExceeded");
             brc
         } else if Db.Policy.db_check_visibility(db, st) != 0 {
             7
         } else {
-            let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
-            if mut_pol == "off" {
-                0
+            let +ht_cnt = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", st, "", "");
+            let +ht_rc = if ht_cnt != "0" && ht_cnt != "" && ht_cnt != "OK" && ht_cnt.starts_with("ERROR") == false {
+                Db.Query.db_test_cached(db, st)
             } else {
-                let +lcov_fns = Sqlite.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.hash != COALESCE(m.hash, '') ORDER BY s.name", st, "", "");
-                if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {
+                0
+            };
+            if ht_rc != 0 {
+                let _e = Io.println("error: HostTestFailed");
+                ht_rc
+            } else {
+                let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
+                if mut_pol == "off" {
                     0
                 } else {
-                    let +src = Db.Store.db_load_branch_src(db, st);
-                    let +ts = Lex.lex_source(src);
-                    Check.Types.check_merge_mutants_loop(lcov_fns.len().wrap_add(1), db, st, src, ts, lcov_fns, 0)
+                    let +lcov_fns = Sqlite.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.hash != COALESCE(m.hash, '') ORDER BY s.name", st, "", "");
+                    if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {
+                        0
+                    } else {
+                        let +src = Db.Store.db_load_branch_src(db, st);
+                        let +ts = Lex.lex_source(src);
+                        Check.Types.check_merge_mutants_loop(lcov_fns.len().wrap_add(1), db, st, src, ts, lcov_fns, 0)
+                    }
                 }
             }
         }
@@ -466,6 +471,9 @@ fn Db.Vcs.db_switch(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
     let +rc = if Cli.Main.cli_branch_exists(db, b) { 0 } else { Db.Vcs.db_branch_create(db, b) };
     if rc != 0 {
         rc
+    } else if Db.Vcs.save_worktree_branch(db, b) {
+        let _p = Io.println(f"switched: ${b} (worktree-local)");
+        0
     } else {
         let _m = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('head', ?1)", b, "", "");
         let _p = Io.println(f"switched: ${b} | hint: parallel agents sharing one db should each export DIRT_BRANCH=<branch> instead");
@@ -662,5 +670,38 @@ fn Db.Vcs.db_write_skill_mirror(+db: String) -> String needs { Fs, Process } {
     let +spath = Core.Util.resolve_rel_to_db(db, ".agents/skills/dirt/SKILL.md");
     let _mk = Process.run_bin_out("mkdir", "-p", sdir, "", "", "");
     if Fs.write_file(spath, Cli.Tools.dirt_skill_md().concat("\n")) { spath } else { "" }
+}
+
+fn Db.Vcs.worktree_git_dir() -> String needs { Process } {
+    if Core.Util.has_git_marker() == false {
+        ""
+    } else {
+        let +r = Process.run_bin_out("git", "rev-parse", "--git-dir", "--git-common-dir", "", "");
+        if r.starts_with("0\n") == false {
+            ""
+        } else {
+            let +ls = r.split("\n");
+            if ls.len() < 3 {
+                ""
+            } else {
+                let +d1 = ls.get_str(1).trim();
+                let +d2 = ls.get_str(2).trim();
+                if d1 == "" || d2 == "" || d1 == d2 { "" } else { d1 }
+            }
+        }
+    }
+}
+
+fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool {
+    if db.starts_with("/tmp/") {
+        false
+    } else {
+        let +gd = provide { RealProcess } { Db.Vcs.worktree_git_dir() };
+        if gd == "" {
+            false
+        } else {
+            provide { RealFs } { Fs.write_file(gd.concat("/dirt_branch"), b.concat("\n")) }
+        }
+    }
 }
 
