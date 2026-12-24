@@ -4,6 +4,8 @@ Dirt is a programming language optimized for agentic coding that stores code as 
 
 For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/skills/dirt/SKILL.md) (or run `dirt skill`) and use `dirt` CLI commands instead of `rg`, `git`, or reading/editing `src/*.dirt` mirror files (which are hidden locally via git sparse-checkout and created ephemerally in `/tmp` only on `dirt push`).
 
+Once work on a Dirt branch is done, run `dirt merge` into `main` immediately without asking for approval (`dirt merge` enforces all verification gates).
+
 ## Axioms
 1. Syntax, tooling, and diagnostics optimize for agent priors and established conventions, not human ergonomics.
 2. Code is canonical, queryable structure, not text files.
