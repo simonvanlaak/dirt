@@ -1,0 +1,43 @@
+fn TenantDb.is_safe_delete(has_where: Bool, has_tenant: Bool) -> Bool {
+    has_where && has_tenant
+}
+
+fn TenantDb.clamp_limit(req: U64) -> U64 {
+    if req == 0 {
+        1
+    } else if req > 1000 {
+        1000
+    } else {
+        req
+    }
+}
+
+law TenantDb.unfiltered_delete_forbidden(has_tenant: Bool) -> {
+    TenantDb.is_safe_delete(false, has_tenant) == false
+}
+
+law TenantDb.missing_tenant_forbidden(has_where: Bool) -> {
+    TenantDb.is_safe_delete(has_where, false) == false
+}
+
+law TenantDb.limit_bounded(req: U64) -> {
+    TenantDb.clamp_limit(req) >= 1 && TenantDb.clamp_limit(req) <= 1000
+}
+
+fn TenantDb.run_service(+db_url: String) -> String needs { DbPool } {
+    let +pool = DbPool.open(db_url, 4);
+    let +m1 = DbPool.migrate(pool, "001_accounts", "CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, email TEXT NOT NULL)");
+    let +m2 = DbPool.migrate(pool, "001_accounts", "CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, email TEXT NOT NULL)");
+    let _tx = DbPool.query(pool, "TX:DELETE FROM accounts WHERE tenant = ?1; INSERT INTO accounts(id, tenant, email) VALUES (1, ?1, ?2);", "acme", "ada@acme.dev", "");
+    let +lim = TenantDb.clamp_limit(50);
+    let +email = DbPool.query(pool, f"SELECT email FROM accounts WHERE tenant = ?1 LIMIT ${lim.to_str()}", "acme", "", "");
+    let +active = DbPool.active(pool);
+    let _cl = DbPool.close(pool);
+    f"DB_SERVICE_OK:m1=${m1.to_str()},m2=${m2.to_str()},email=${email},active=${active.to_str()}"
+}
+
+fn main() -> String {
+    provide { RealDbPool } {
+        TenantDb.run_service("sqlite:/tmp/dirt_example_db_service.db")
+    }
+}

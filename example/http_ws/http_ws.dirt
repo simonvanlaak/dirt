@@ -1,0 +1,59 @@
+fn Router.status_for(is_get: Bool, is_health: Bool, is_ws: Bool) -> U64 {
+    if is_get && is_health {
+        200
+    } else if is_get && is_ws {
+        101
+    } else if is_get {
+        404
+    } else {
+        405
+    }
+}
+
+fn Router.is_ws_upgrade(is_get: Bool, has_upgrade: Bool) -> Bool {
+    is_get && has_upgrade
+}
+
+law Router.health_always_200(is_ws: Bool) -> {
+    Router.status_for(true, true, is_ws) == 200
+}
+
+law Router.status_valid_range(is_get: Bool, is_health: Bool, is_ws: Bool) -> {
+    Router.status_for(is_get, is_health, is_ws) >= 100 && Router.status_for(is_get, is_health, is_ws) <= 599
+}
+
+law Router.ws_upgrade_requires_get(has_upgrade: Bool) -> {
+    Router.is_ws_upgrade(false, has_upgrade) == false
+}
+
+fn Server.handle_req(+method: String, +path: String) -> String needs { Ops } {
+    let +tp = Ops.span_start("http.request", "");
+    let +st = Router.status_for(method == "GET", path == "/health", path == "/ws");
+    let _lg = Ops.log_json("info", "http_handled", f"{\"status\":${st.to_str()}}");
+    let +cnt = Ops.metric_inc("http_requests_total", 1, f"path=${path}");
+    let _se = Ops.span_end(tp, "ok");
+    f"HTTP_WS_OK:status=${st.to_str()},count=${cnt.to_str()}"
+}
+
+fn Server.serve_once(port: U64) -> String needs { Http, Ops } {
+    let +sh = Http.listen(port);
+    if sh == 0 {
+        "LISTEN_FAILED"
+    } else {
+        let +ch = Http.accept(sh);
+        let +m = Http.req_method(ch);
+        let +p = Http.req_path(ch);
+        let +body = Server.handle_req(m, p);
+        let _r = Http.respond_hdr(ch, 200, "Content-Type: text/plain\r\n", body);
+        let _cl = Http.close(sh);
+        body
+    }
+}
+
+fn main() -> String {
+    provide { RealHttp } {
+        provide { RealOps } {
+            Server.handle_req("GET", "/health")
+        }
+    }
+}
