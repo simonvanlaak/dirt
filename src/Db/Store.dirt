@@ -35,8 +35,10 @@ fn Db.Store.batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<S
         } else if op == "rm" {
             let +r = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2);", tmp, arg, "");
             if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${arg}" }
+        } else if op == "mv" {
+            Db.Refactor.batch_mv(db, tmp, header, msg)
         } else {
-            f"error: UnknownBatchOp (${op}) | ops: patch <def> [--all], tee, rm <def>"
+            f"error: UnknownBatchOp (${op}) | ops: patch <def> [--all], tee, rm <def>, mv <old|OldNs.> <new|NewNs.>"
         };
         if res.starts_with("error:") {
             f"error: BatchAborted at op ${i.wrap_add(1)} (${header}): ${res}\n${log.finish()}"
@@ -86,8 +88,7 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
         let +raw = "\n".concat(raw_in);
         let +secs = raw.split("\n@@");
         let +tmp = f"_batch_${branch}";
-        let _ti = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-        let +cp = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = ?2;", tmp, branch, "");
+        let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
         let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
         let +ok = res.starts_with("ok\n");
         let +changed = if ok && run_check {
@@ -95,14 +96,14 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
         } else {
             ""
         };
-        let _sw = if ok && dry == false { Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = ?2; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = ?2; INSERT INTO def_iface(branch, name, iface_hash, impl_hash) SELECT ?1, name, iface_hash, impl_hash FROM def_iface WHERE branch = ?2; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT ?1, def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'batch', 'applied');", branch, tmp, "") } else { "OK" };
+        let _sw = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
         let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
             let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
             if sl != "" { Emit.Build.typecheck_dirt_source(sl) } else { "" }
         } else {
             ""
         };
-        let _cl = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM def_iface WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1;", tmp, "", "");
+        let _cl = Db.Refactor.batch_clean_tmp(db, tmp);
         let +pc_fmt = pc_err.replace("\n@@ERR@@\n", "\ncheck_warn: ");
         let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
         if ok {
