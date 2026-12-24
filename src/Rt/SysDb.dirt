@@ -150,6 +150,32 @@
     }
 }
 
+@runtime(sys) fn Rt.SysDb.rt__mem_stats_exit() -> U64 {
+    let +ev = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_MEM_STATS"));
+    if Rt.Core.rt__str_len(ev) == 0 {
+        0
+    } else {
+        let +raw = Rt.Sys.rt_fs_read_raw(__dirt_str_ptr("/proc/self/status"));
+        let +lines = if raw != 0 { Rt.Coll.rt__str_split(raw, __dirt_str_ptr("\n")) } else { Rt.Core.rt__array_new() };
+        let +nl = Rt.Core.rt__array_len(lines).wrap_add(1);
+        let +hwm = Rt.SysDb.rt_proc_kb(nl, lines, 0, __dirt_str_ptr("VmHWM:"), 6);
+        let +rss = Rt.SysDb.rt_proc_kb(nl, lines, 0, __dirt_str_ptr("VmRSS:"), 6);
+        let +sb = Rt.Coll.rt__strbuf_new();
+        let +s1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("mem_stats: allocs=")), __dirt_u64_to_str(__dirt_gget(5)));
+        let +s2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s1, __dirt_str_ptr(" frees=")), __dirt_u64_to_str(__dirt_gget(6)));
+        let +s3 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s2, __dirt_str_ptr(" reuses=")), __dirt_u64_to_str(__dirt_gget(7)));
+        let +s4 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s3, __dirt_str_ptr(" strs=")), __dirt_u64_to_str(__dirt_gget(8)));
+        let +s5 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s4, __dirt_str_ptr(" mmaps=")), __dirt_u64_to_str(__dirt_gget(16)));
+        let +s6 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s5, __dirt_str_ptr(" munmaps=")), __dirt_u64_to_str(__dirt_gget(15)));
+        let +s7 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s6, __dirt_str_ptr(" peak_rss_kb=")), __dirt_u64_to_str(hwm));
+        let +s8 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(s7, __dirt_str_ptr(" rss_kb=")), __dirt_u64_to_str(rss)), __dirt_str_ptr("\n"));
+        let +out = Rt.Coll.rt__strbuf_finish(s8);
+        let +ol = Rt.Core.rt__str_len(out);
+        let _w = Rt.Sys.rt_write_all_loop(ol.wrap_add(1), 2, out, 0, ol);
+        0
+    }
+}
+
 @runtime(sys) fn Rt.SysDb.rt_clear_ht_env(rem: U64, envp: U64, i: U64) -> U64 {
     if rem == 0 || envp == 0 {
         0
@@ -327,18 +353,21 @@
             } else if k <= 1 || verb == 1 {
                 __dirt_print_str(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_pass: "), nm))
             } else { 0 };
-            let _pf = if ok == 0 {
+            let _pf = if ok == 0 || verb == 1 {
                 let +raw = Rt.Sys.rt_fs_read_raw(cap);
                 let +rlen = Rt.Core.rt__str_len(raw);
                 if rlen > 0 {
-                    let +snip = if rlen > 512 {
-                        Rt.Core.rt__str_concat(__dirt_str_ptr("... "), Rt.Core.rt__str_slice(raw, rlen.sat_sub(512), rlen))
+                    let +lim = if verb == 1 { 4096 } else { 512 };
+                    let +snip = if rlen > lim {
+                        Rt.Core.rt__str_concat(__dirt_str_ptr("... "), Rt.Core.rt__str_slice(raw, rlen.sat_sub(lim), rlen))
                     } else {
                         raw
                     };
                     __dirt_print_str(snip)
-                } else {
+                } else if ok == 0 {
                     __dirt_print_str(__dirt_str_ptr("(no test output; check assertion return value)"))
+                } else {
+                    0
                 }
             } else { 0 };
             let _ul = __dirt_sys6(87, cap, 0, 0, 0, 0, 0);
@@ -437,6 +466,20 @@
     } else {
         let _z = __dirt_st64(pids, i.wrap_mul(8), 0);
         Rt.SysDb.rt_ht_zero_slots(rem.sat_sub(1), pids, jobs, i.wrap_add(1))
+    }
+}
+
+@runtime(sys) fn Rt.SysDb.rt_proc_kb(rem: U64, lines: U64, idx: U64, key: U64, klen: U64) -> U64 {
+    if rem == 0 || idx >= Rt.Core.rt__array_len(lines) {
+        0
+    } else {
+        let +ln = Rt.Coll.rt__array_get_str(lines, idx);
+        if Rt.Core.rt__str_starts_with(ln, key) == 1 {
+            let +rest = Rt.Core.rt__str_trim(Rt.Core.rt__str_slice(ln, klen, Rt.Core.rt__str_len(ln)));
+            Rt.SysDb.rt_ht_parse_u64(32, rest, 0, 0)
+        } else {
+            Rt.SysDb.rt_proc_kb(rem.sat_sub(1), lines, idx.wrap_add(1), key, klen)
+        }
     }
 }
 

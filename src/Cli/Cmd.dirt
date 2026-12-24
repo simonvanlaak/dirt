@@ -60,8 +60,10 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         }
     } else if cmd == "run" {
         if argc < 4 {
-            let _p = Io.println("usage: dirt run [db] [branch]");
+            let _p = Io.println("usage: dirt run [db] [branch] [--stats]");
             1
+        } else if Core.Args.has_flag(av, "--stats") {
+            Db.Stats.db_run_stats(av.get_str(2), av.get_str(3))
         } else {
             Db.Inspect.db_run(av.get_str(2), av.get_str(3))
         }
@@ -572,7 +574,7 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         if argc < 4 { 1 } else { Db.Query.db_check_opts(av.get_str(2), av.get_str(3), false) }
     } else if cmd == "check" {
         if argc < 4 {
-            let _p = Io.println("usage: dirt check [db] [branch] [--gates] [--budgets] [--json] [--strict] [--no-cache]");
+            let _p = Io.println("usage: dirt check [db] [branch] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--stats]");
             1
         } else if Core.Args.has_flag(av, "--gates") {
             Db.Merge.check_gates_preflight(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
@@ -583,7 +585,7 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         } else if Core.Args.has_flag(av, "--budgets") {
             Db.Policy.db_check_budgets(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else {
-            Cli.Cmd.run_unified_check(av, av.get_str(2), av.get_str(3))
+            Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3))
         }
     } else if cmd == "falsify" {
         if argc < 3 {
@@ -614,38 +616,60 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         if argc < 5 { let _p = Io.println("usage: dirt replay <db> <branch> <trace.log>"); 1 } else { Db.Store.db_record_or_replay(av.get_str(2), av.get_str(3), av.get_str(4), false) }
     } else if cmd == "diff-run" {
         if argc < 6 { let _p = Io.println("usage: dirt diff-run <db> <br1> <br2> <trace.log>"); 1 } else { Db.Vcs.db_diff_run(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5)) }
-    } else if cmd == "test" && argc >= 3 && av.get_str(2) == "-" {
-        Db.Runner.run_test_src(Core.Util.read_stdin_all())
     } else if cmd == "test" {
-        if argc < 3 {
-            let _p = Io.println("usage: dirt test <file.dirt> [--replay <seed>] | dirt test <db> <branch> [--only T1,T2] [--replay <seed>]");
-            1
-        } else if argc >= 4 && av.get_str(3) == "--replay" {
-            let +src = Core.Fs.read_or(av.get_str(2), "");
-            let +seed = if argc >= 5 { av.get_str(4) } else { "42" };
-            if src == "" { let _e = Io.println("error: FileNotFound"); 1 } else { Db.Runner.run_falsifier_src(src, seed) }
-        } else if argc >= 4 {
-            let +only_list = Db.QueryCli.collect_only_flags(av.len().wrap_add(1), av, 4, Core.Str.empty_strs());
-            if argc >= 6 && av.get_str(4) == "--replay" {
-                let +src = Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3));
-                if src.starts_with("ERROR") { let _e = Io.println("error: DbReadFailed"); 3 } else { Db.Runner.run_falsifier_src(src, av.get_str(5)) }
-            } else if only_list.len() > 0 {
-                Db.QueryCli.db_test_only_list(only_list.len().wrap_add(1), av.get_str(2), av.get_str(3), only_list, 0)
-            } else {
-                Db.Query.db_test_cached(av.get_str(2), av.get_str(3))
-            }
-        } else {
-            let +src0 = Db.Mirror.read_dirt_dir(av.get_str(2));
-            let +src = if src0 != "" { src0 } else { Core.Fs.read_or(av.get_str(2), "") };
-            if src == "" {
-                let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})");
-                1
-            } else {
-                Db.Runner.run_test_src(src)
-            }
-        }
+        Cli.Cmd.run_test_cli(av, argc)
     } else {
         999
+    }
+}
+
+fn Cli.Cmd.run_check_stats(+av: Array<String>, +db: String, +br: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if Core.Args.has_flag(av, "--stats") {
+        let +s0 = Db.Stats.snap();
+        let +rc = Cli.Cmd.run_unified_check(av, db, br);
+        let +s1 = Db.Stats.snap();
+        let _ps = if Core.Args.has_flag(av, "--json") {
+            Io.println(f"{${Db.Stats.fmt_phase_json("check", s0, s1)}}")
+        } else {
+            Io.println(Db.Stats.fmt_phase("check", s0, s1))
+        };
+        rc
+    } else {
+        Cli.Cmd.run_unified_check(av, db, br)
+    }
+}
+
+fn Cli.Cmd.run_test_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if Core.Args.has_flag(av, "--verbose") || Core.Args.has_flag(av, "--show-output") {
+        Db.Stats.run_test_verbose(av)
+    } else if argc >= 3 && av.get_str(2) == "-" {
+        Db.Runner.run_test_src(Core.Util.read_stdin_all())
+    } else if argc < 3 {
+        let _p = Io.println("usage: dirt test <file.dirt> [--replay <seed>] [--show-output] | dirt test <db> <branch> [--only T1,T2] [--replay <seed>] [--show-output]");
+        1
+    } else if argc >= 4 && av.get_str(3) == "--replay" {
+        let +src = Core.Fs.read_or(av.get_str(2), "");
+        let +seed = if argc >= 5 { av.get_str(4) } else { "42" };
+        if src == "" { let _e = Io.println("error: FileNotFound"); 1 } else { Db.Runner.run_falsifier_src(src, seed) }
+    } else if argc >= 4 {
+        let +only_list = Db.QueryCli.collect_only_flags(av.len().wrap_add(1), av, 4, Core.Str.empty_strs());
+        if argc >= 6 && av.get_str(4) == "--replay" {
+            let +src = Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3));
+            if src.starts_with("ERROR") { let _e = Io.println("error: DbReadFailed"); 3 } else { Db.Runner.run_falsifier_src(src, av.get_str(5)) }
+        } else if only_list.len() > 0 {
+            Db.QueryCli.db_test_only_list(only_list.len().wrap_add(1), av.get_str(2), av.get_str(3), only_list, 0)
+        } else {
+            Db.Query.db_test_cached(av.get_str(2), av.get_str(3))
+        }
+    } else {
+        let +src0 = Db.Mirror.read_dirt_dir(av.get_str(2));
+        let +src = if src0 != "" { src0 } else { Core.Fs.read_or(av.get_str(2), "") };
+        if src == "" {
+            let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})");
+            1
+        } else {
+            Db.Runner.run_test_src(src)
+        }
     }
 }
 

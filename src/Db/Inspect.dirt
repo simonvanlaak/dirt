@@ -59,7 +59,8 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
             3
         } else {
             let +call_expr = Db.Inspect.bench_build_call(fn_src, target);
-            let +wrap = f"${slice_src}\nfn _dirt_bench_loop(rem: U64) -> U64 { if rem == 0 { 0 } else { let _r = ${call_expr}; _dirt_bench_loop(rem.sat_sub(1)) } }\nfn main() -> String { provide { RealClock } { let +t0 = Clock.now(); let _r = _dirt_bench_loop(${iters.to_str()}); let +t1 = Clock.now(); let +ns = t1.sat_sub(t0).wrap_mul(1000000).wrap_div(${iters.to_str()}).to_str(); ns.concat(\"\\t\").concat(ns).concat(\"\\t\").concat(ns) } }\n";
+            let +it_s = iters.to_str();
+            let +wrap = Db.Stats.bench_wrap(slice_src, call_expr, it_s);
             let +cr = Emit.Build.compile_dirt_source(wrap);
             if cr.err != "" {
                 let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
@@ -76,19 +77,13 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
                         4
                     } else {
                         let +line = res.slice(2, res.len()).trim();
-                        let +t1 = Core.Str.find_sub_loop(line.len().wrap_add(1), line, "\t", 0);
-                        let +t2 = if t1 < line.len() { Core.Str.find_sub_loop(line.len().wrap_add(1), line, "\t", t1.wrap_add(1)) } else { line.len() };
-                        let +p50 = Core.Str.str_to_u64(line.slice(0, t1));
-                        let +p95 = if t1 < line.len() { Core.Str.str_to_u64(line.slice(t1.wrap_add(1), t2)) } else { 0 };
-                        let +p99 = if t2 < line.len() { Core.Str.str_to_u64(line.slice(t2.wrap_add(1), line.len())) } else { 0 };
+                        let +p50 = Db.Stats.tab_u64(line, 0);
                         let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS bench_history (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, fn_name TEXT NOT NULL, iters INTEGER NOT NULL, p50_ns INTEGER NOT NULL, p95_ns INTEGER NOT NULL, p99_ns INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
                         let +prev_s = Core.Sql.exec(db, "SELECT p50_ns FROM bench_history WHERE branch = ?1 AND fn_name = ?2 ORDER BY id DESC LIMIT 1", branch, fn_name, "").trim();
                         let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { Core.Str.str_to_u64(prev_s) };
-                        let +ins_sql = f"INSERT INTO bench_history(branch, fn_name, iters, p50_ns, p95_ns, p99_ns) VALUES (?1, ?2, ${iters.to_str()}, ${p50.to_str()}, ${p95.to_str()}, ${p99.to_str()})";
+                        let +ins_sql = f"INSERT INTO bench_history(branch, fn_name, iters, p50_ns, p95_ns, p99_ns) VALUES (?1, ?2, ${it_s}, ${p50.to_str()}, ${p50.to_str()}, ${p50.to_str()})";
                         let _ins = Core.Sql.exec(db, ins_sql, branch, fn_name, "");
-                        let +reg = prev_p50 > 0 && p50.wrap_mul(100) > prev_p50.wrap_mul(120);
-                        let +reg_s = if reg { "true" } else { "false" };
-                        let _p = Io.println(f"{\"fn\":\"${fn_name.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"iters\":${iters.to_str()},\"p50_ns\":${p50.to_str()},\"p95_ns\":${p95.to_str()},\"p99_ns\":${p99.to_str()},\"prev_p50_ns\":${prev_p50.to_str()},\"regression\":${reg_s}}");
+                        let _p = Io.println(Db.Stats.bench_format_json(fn_name, branch, it_s, line, prev_p50));
                         0
                     }
                 }

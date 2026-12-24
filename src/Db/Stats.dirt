@@ -1,0 +1,352 @@
+fn Db.Stats.bench_format_json(+fn_name: String, +branch: String, +it_s: String, +line: String, prev_p50: U64) -> String {
+    let +p50 = Db.Stats.tab_u64(line, 0);
+    let +wms = Db.Stats.tab_u64(line, 1);
+    let +hwm = Db.Stats.tab_u64(line, 2);
+    let +rss = Db.Stats.tab_u64(line, 3);
+    let +da = Db.Stats.tab_u64(line, 4);
+    let +df = Db.Stats.tab_u64(line, 5);
+    let +dr = Db.Stats.tab_u64(line, 6);
+    let +ds = Db.Stats.tab_u64(line, 7);
+    let +dm = Db.Stats.tab_u64(line, 8);
+    let +du = Db.Stats.tab_u64(line, 9);
+    let +reg = prev_p50 > 0 && p50.wrap_mul(100) > prev_p50.wrap_mul(120);
+    let +reg_s = if reg { "true" } else { "false" };
+    f"{\"fn\":\"${fn_name.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"iters\":${it_s},\"wall_ms\":${wms.to_str()},\"p50_ns\":${p50.to_str()},\"p95_ns\":${p50.to_str()},\"p99_ns\":${p50.to_str()},\"prev_p50_ns\":${prev_p50.to_str()},\"regression\":${reg_s},\"peak_rss_kb\":${hwm.to_str()},\"rss_kb\":${rss.to_str()},\"allocs\":${da.to_str()},\"frees\":${df.to_str()},\"reuses\":${dr.to_str()},\"strs\":${ds.to_str()},\"mmaps\":${dm.to_str()},\"munmaps\":${du.to_str()}}"
+}
+
+fn Db.Stats.bench_wrap(+slice_src: String, +call_expr: String, +it_s: String) -> String {
+    let +kb_fn = "fn _dirt_bench_kb(+st: String, +k: String) -> U64 { let +ls = st.split(\"\\n\"); for acc = 0; i in 0..ls.len() { let +l = ls.get_str(i); if l.starts_with(k) { let +r = l.slice(k.len(), l.len()).trim(); let +ps = r.split(\" \"); match ps.get_str(0).parse_u64() { Option::Some(v) => v, Option::None => 0 } } else { acc } } }";
+    let +loop_fn = f"fn _dirt_bench_loop(rem: U64) -> U64 { if rem == 0 { 0 } else { let _r = ${call_expr}; _dirt_bench_loop(rem.sat_sub(1)) } }";
+    let +m1 = "fn main() -> String { provide { RealClock } { provide { RealFs } { let +t0 = Clock.now(); let +a0 = MemStats::alloc_count(); let +f0 = MemStats::free_count(); let +r0 = MemStats::reuse_count(); let +s0 = MemStats::str_count(); let +m0 = MemStats::mmap_count(); let +u0 = MemStats::munmap_count(); let _r = _dirt_bench_loop(";
+    let +m2 = "); let +t1 = Clock.now(); let +a1 = MemStats::alloc_count(); let +f1 = MemStats::free_count(); let +r1 = MemStats::reuse_count(); let +s1 = MemStats::str_count(); let +m1 = MemStats::mmap_count(); let +u1 = MemStats::munmap_count(); let +wms = t1.sat_sub(t0); let +ns = wms.wrap_mul(1000000).wrap_div(";
+    let +m3 = "); let +pst = match Fs.read_file(\"/proc/self/status\") { Result::Ok(s) => s, Result::Err(_e) => \"\" }; let +hwm = _dirt_bench_kb(pst, \"VmHWM:\"); let +rss = _dirt_bench_kb(pst, \"VmRSS:\"); StrBuf::new().push(ns.to_str()).push(\"\\t\").push(wms.to_str()).push(\"\\t\").push(hwm.to_str()).push(\"\\t\").push(rss.to_str()).push(\"\\t\").push(a1.sat_sub(a0).to_str()).push(\"\\t\").push(f1.sat_sub(f0).to_str()).push(\"\\t\").push(r1.sat_sub(r0).to_str()).push(\"\\t\").push(s1.sat_sub(s0).to_str()).push(\"\\t\").push(m1.sat_sub(m0).to_str()).push(\"\\t\").push(u1.sat_sub(u0).to_str()).finish() } } }";
+    StrBuf::new().push(slice_src).push("\n").push(kb_fn).push("\n").push(loop_fn).push("\n").push(m1).push(it_s).push(m2).push(it_s).push(m3).push("\n").finish()
+}
+
+fn Db.Stats.compile_file_cli(+av: Array<String>, +cmd: String) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +src = Core.Fs.read_or(cmd, "");
+    if src == "" {
+        let _e = Io.println(f"error: FileNotFound (${cmd}) | hint: run 'dirt guide' for CLI syntax");
+        1
+    } else {
+        let +out_path = av.get_str(2);
+        let +want_rc = Core.Args.has_flag(av, "--dump-rc") || Core.Args.has_flag(av, "--rc");
+        let +want_stats = Core.Args.has_flag(av, "--stats");
+        let +as_json = Core.Args.has_flag(av, "--json");
+        if want_rc && out_path.starts_with("-") {
+            Db.Stats.dump_rc_src(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 2), as_json)
+        } else if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
+            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
+            1
+        } else {
+            let +rc = if want_stats {
+                Db.Stats.compile_file_stats(src, cmd, out_path, as_json)
+            } else {
+                Db.Build.compile_file_arena(src, cmd, out_path)
+            };
+            if rc != 0 || want_rc == false {
+                rc
+            } else {
+                Db.Stats.dump_rc_src(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 3), as_json)
+            }
+        }
+    }
+}
+
+fn Db.Stats.compile_file_stats(+src: String, +in_path: String, +out_path: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +s0 = Db.Stats.snap();
+    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
+    let +s1 = Db.Stats.snap();
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
+        let +brc = if brc_sub != 999 {
+            brc_sub
+        } else {
+            let +mk1 = Arena.mark();
+            let +r = Db.Policy.src_check_budgets(src, false);
+            let _r1 = Arena.reset(mk1);
+            r
+        };
+        let +s2 = Db.Stats.snap();
+        if brc != 0 {
+            brc
+        } else {
+            let +mk2 = Arena.mark();
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            let +vrc = if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+            };
+            let _r2 = Arena.reset(mk2);
+            let +s3 = Db.Stats.snap();
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let +s4 = Db.Stats.snap();
+                    let _ok = if as_json == false { Io.println("compiled_by_dirtc: ok") } else { true };
+                    let _ps = if as_json {
+                        Db.Stats.print_compile_summary(true, Db.Stats.fmt_phase_json("lower", s0, s1), Db.Stats.fmt_phase_json("budgets", s1, s2), Db.Stats.fmt_phase_json("laws", s2, s3), Db.Stats.fmt_phase_json("codegen", s3, s4), Db.Stats.fmt_phase_json("total", s0, s4))
+                    } else {
+                        Db.Stats.print_compile_summary(false, Db.Stats.fmt_phase("lower", s0, s1), Db.Stats.fmt_phase("budgets", s1, s2), Db.Stats.fmt_phase("laws", s2, s3), Db.Stats.fmt_phase("codegen", s3, s4), Db.Stats.fmt_phase("total", s0, s4))
+                    };
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
+fn Db.Stats.count_nonempty_lines(+s: String) -> U64 {
+    if s == "" {
+        0
+    } else {
+        let +lines = s.split("\n");
+        for acc = 0; i in 0..lines.len() {
+            if lines.get_str(i) != "" { acc.wrap_add(1) } else { acc }
+        }
+    }
+}
+
+fn Db.Stats.db_build_stats(+db: String, +branch: String, +out_path: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +s0 = Db.Stats.snap();
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    let +s1 = Db.Stats.snap();
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let +s2 = Db.Stats.snap();
+        if im.err != "" {
+            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, im.err)));
+            5
+        } else {
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, sr.err)));
+                5
+            } else {
+                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                let +s3 = Db.Stats.snap();
+                if vrc != 0 {
+                    vrc
+                } else {
+                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                    if err != "" {
+                        let _e = Io.println(f"error: CompileError (${err})");
+                        4
+                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                        let +s4 = Db.Stats.snap();
+                        let _ok = if as_json == false { Io.println("compiled_by_dirtc: ok") } else { true };
+                        let _ps = if as_json {
+                            Db.Stats.print_compile_summary(true, Db.Stats.fmt_phase_json("load", s0, s1), Db.Stats.fmt_phase_json("lower", s1, s2), Db.Stats.fmt_phase_json("laws", s2, s3), Db.Stats.fmt_phase_json("codegen", s3, s4), Db.Stats.fmt_phase_json("total", s0, s4))
+                        } else {
+                            Db.Stats.print_compile_summary(false, Db.Stats.fmt_phase("load", s0, s1), Db.Stats.fmt_phase("lower", s1, s2), Db.Stats.fmt_phase("laws", s2, s3), Db.Stats.fmt_phase("codegen", s3, s4), Db.Stats.fmt_phase("total", s0, s4))
+                        };
+                        0
+                    } else {
+                        let _e = Io.println("error: IoFailed");
+                        3
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Stats.db_run_stats(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +h = Core.Hash.content_hash(src);
+        let +bin = f"/tmp/dirt_bin_${h}";
+        let +t0 = Db.Stats.now_ms();
+        let +brc = if Core.Proc.run_out("test", "-x", bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, bin, db, branch, "-O0") };
+        let +t1 = Db.Stats.now_ms();
+        if brc != 0 {
+            brc
+        } else {
+            let +res = Core.Proc.run_env(bin, "DIRT_MEM_STATS", "1", "", "");
+            let +t2 = Db.Stats.now_ms();
+            let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = Core.Str.str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            let _ps = Io.println(f"run_stats: compile_ms=${t1.sat_sub(t0).to_str()} run_ms=${t2.sat_sub(t1).to_str()} exit=${code.to_str()}");
+            code
+        }
+    }
+}
+
+fn Db.Stats.dump_rc_src(+src: String, +filt: String, as_json: Bool) -> U64 needs { Io } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+    if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let (out, cnt) = Ir.DumpRc.mod(im, syms, filt, as_json);
+        if filt != "" && cnt == 0 {
+            let _e = Io.println(f"error: DefNotFound (${filt})");
+            1
+        } else {
+            let _p = Io.println(out);
+            0
+        }
+    }
+}
+
+fn Db.Stats.first_pos_arg(rem: U64, +av: Array<String>, idx: U64) -> String {
+    if rem == 0 || idx >= av.len() {
+        ""
+    } else {
+        let +a = av.get_str(idx);
+        if a == "--config" || a == "--target" || a == "--stage" || a == "--out" || a == "--iters" || a == "--seed" {
+            Db.Stats.first_pos_arg(rem.sat_sub(1), av, idx.wrap_add(2))
+        } else if a.starts_with("-") {
+            Db.Stats.first_pos_arg(rem.sat_sub(1), av, idx.wrap_add(1))
+        } else {
+            a
+        }
+    }
+}
+
+fn Db.Stats.fmt_phase(+name: String, +s0: Array<U64>, +s1: Array<U64>) -> String {
+    let +dms = s1.get_u64(0).sat_sub(s0.get_u64(0)).to_str();
+    let +da = s1.get_u64(4).sat_sub(s0.get_u64(4)).to_str();
+    let +df = s1.get_u64(5).sat_sub(s0.get_u64(5)).to_str();
+    let +dr = s1.get_u64(6).sat_sub(s0.get_u64(6)).to_str();
+    let +ds = s1.get_u64(7).sat_sub(s0.get_u64(7)).to_str();
+    f"stats[${name}]: wall_ms=${dms} peak_rss_kb=${s1.get_u64(1).to_str()} rss_kb=${s1.get_u64(2).to_str()} allocs=${da} frees=${df} reuses=${dr} strs=${ds} vmas=${s1.get_u64(8).to_str()}"
+}
+
+fn Db.Stats.fmt_phase_json(+name: String, +s0: Array<U64>, +s1: Array<U64>) -> String {
+    let +dms = s1.get_u64(0).sat_sub(s0.get_u64(0)).to_str();
+    let +da = s1.get_u64(4).sat_sub(s0.get_u64(4)).to_str();
+    let +df = s1.get_u64(5).sat_sub(s0.get_u64(5)).to_str();
+    let +dr = s1.get_u64(6).sat_sub(s0.get_u64(6)).to_str();
+    let +ds = s1.get_u64(7).sat_sub(s0.get_u64(7)).to_str();
+    f"\"${name}\":{\"wall_ms\":${dms},\"peak_rss_kb\":${s1.get_u64(1).to_str()},\"rss_kb\":${s1.get_u64(2).to_str()},\"vm_peak_kb\":${s1.get_u64(3).to_str()},\"allocs\":${da},\"frees\":${df},\"reuses\":${dr},\"strs\":${ds},\"vmas\":${s1.get_u64(8).to_str()}}"
+}
+
+fn Db.Stats.now_ms() -> U64 needs { Process } {
+    let +r = Core.Proc.run_out("date", "+%s%3N", "", "", "", "");
+    if r.starts_with("0\n") {
+        Core.Str.str_to_u64(r.slice(2, r.len()).trim())
+    } else {
+        0
+    }
+}
+
+fn Db.Stats.parse_proc_kb(+status: String, +key: String) -> U64 {
+    let +lines = status.split("\n");
+    for acc = 0; i in 0..lines.len() {
+        let +ln = lines.get_str(i);
+        if ln.starts_with(key) {
+            let +rest = ln.slice(key.len(), ln.len()).trim();
+            let +sp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, " ", 0);
+            Core.Str.str_to_u64(if sp < rest.len() { rest.slice(0, sp) } else { rest })
+        } else {
+            acc
+        }
+    }
+}
+
+fn Db.Stats.print_compile_summary(as_json: Bool, +p_low: String, +p_bud: String, +p_law: String, +p_cg: String, +p_tot: String) -> Bool needs { Io } {
+    if as_json {
+        Io.println(f"{${p_low},${p_bud},${p_law},${p_cg},${p_tot}}")
+    } else {
+        let _1 = Io.println(p_low);
+        let _2 = if p_bud != "" { Io.println(p_bud) } else { true };
+        let _3 = Io.println(p_law);
+        let _4 = Io.println(p_cg);
+        Io.println(p_tot)
+    }
+}
+
+fn Db.Stats.rc_filter_arg(rem: U64, +av: Array<String>, idx: U64) -> String {
+    if rem == 0 || idx >= av.len() {
+        ""
+    } else {
+        let +a = av.get_str(idx);
+        if a.starts_with("-") {
+            Db.Stats.rc_filter_arg(rem.sat_sub(1), av, idx.wrap_add(1))
+        } else {
+            a
+        }
+    }
+}
+
+fn Db.Stats.run_test_verbose(+av: Array<String>) -> U64 needs { Fs, Process, Io } {
+    let +exe = Db.Runner.self_exe_path();
+    if exe == "" {
+        let _e = Io.println("error: SelfExeNotFound (use DIRT_TEST_VERBOSE=1)");
+        1
+    } else {
+        let +clean = Db.Stats.strip_verbose_flags(av.len().wrap_add(1), av, 1, Array::new().push("/usr/bin/env").push("DIRT_TEST_VERBOSE=1").push(exe));
+        let +h = Core.Hash.content_hash(Core.Str.join_strs_loop(clean.len().wrap_add(1), clean, 0, " ", ""));
+        let +out_p = f"/tmp/dirt_tv_${h}.out";
+        let +err_p = f"/tmp/dirt_tv_${h}.err";
+        let +rc = match Process.exec(clean, Array::new(), false, "", 0, out_p, err_p) {
+            Result::Ok(c) => if c < 0 { 1 } else { c.to_u64() },
+            Result::Err(_e) => 1,
+        };
+        let +out = Core.Fs.read_or(out_p, "").strip_suffix("\n");
+        let +err = Core.Fs.read_or(err_p, "").strip_suffix("\n");
+        let _po = if out != "" { Io.println(out) } else { true };
+        let _pe = if err != "" { Io.println(err) } else { true };
+        rc
+    }
+}
+
+fn Db.Stats.snap() -> Array<U64> needs { Fs, Process } {
+    let +st = Core.Fs.read_or("/proc/self/status", "");
+    let +maps = Core.Fs.read_or("/proc/self/maps", "");
+    Array::new()
+        .push(Db.Stats.now_ms())
+        .push(Db.Stats.parse_proc_kb(st, "VmHWM:"))
+        .push(Db.Stats.parse_proc_kb(st, "VmRSS:"))
+        .push(Db.Stats.parse_proc_kb(st, "VmPeak:"))
+        .push(MemStats::alloc_count())
+        .push(MemStats::free_count())
+        .push(MemStats::reuse_count())
+        .push(MemStats::str_count())
+        .push(Db.Stats.count_nonempty_lines(maps))
+}
+
+fn Db.Stats.strip_verbose_flags(rem: U64, +av: Array<String>, idx: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= av.len() {
+        acc
+    } else {
+        let +a = av.get_str(idx);
+        let +nacc = if a == "--verbose" || a == "--show-output" { acc } else { acc.push(a) };
+        Db.Stats.strip_verbose_flags(rem.sat_sub(1), av, idx.wrap_add(1), nacc)
+    }
+}
+
+fn Db.Stats.tab_u64(+line: String, idx: U64) -> U64 {
+    let +parts = line.split("\t");
+    if idx < parts.len() {
+        Core.Str.str_to_u64(parts.get_str(idx).trim())
+    } else {
+        0
+    }
+}
+

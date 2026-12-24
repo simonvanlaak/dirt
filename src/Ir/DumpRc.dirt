@@ -1,0 +1,276 @@
+fn Ir.DumpRc.counts_zero() -> Array<U64> {
+    Array::new().push(0).push(0).push(0).push(0).push(0).push(0).push(0)
+}
+
+fn Ir.DumpRc.decls_loop(rem: U64, +im: IrMod, +syms: SymTables, +p0r: Map<String, String>, idx: U64, +filt: String, sb: StrBuf, +tot: Array<U64>) -> (String, Array<U64>) {
+    if rem == 0 || idx >= im.decls.names.len() {
+        let +sum = f"summary: fns=${tot.get_u64(0).to_str()} params_retained=${tot.get_u64(1).to_str()} lets_retained=${tot.get_u64(2).to_str()} lets_elided=${tot.get_u64(3).to_str()} lets_released=${tot.get_u64(4).to_str()} field_gets_retained=${tot.get_u64(5).to_str()} field_gets_elided=${tot.get_u64(6).to_str()}";
+        (sb.push(sum).finish(), tot)
+    } else {
+        let +ds = im.decls;
+        let +kd = ds.kinds.get_str(idx);
+        let +nm = ds.names.get_str(idx);
+        let +is_rt = ds.flags.get_u64(idx).bit_and(16) != 0;
+        let +ok_kind = kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" || kd == "host_test";
+        let +want = ok_kind && (is_rt == false || nm == filt) && Ir.DumpRc.name_matches(nm, filt);
+        if want == false {
+            Ir.DumpRc.decls_loop(rem.sat_sub(1), im, syms, p0r, idx.wrap_add(1), filt, sb, tot)
+        } else {
+            let +ar = im.arena;
+            let +root = ds.roots.get_u64(idx);
+            let +cp = ds.c_params.get_str(idx);
+            let +pns = Ir.Bin.param_names(cp);
+            let (psb, pr_c) = Ir.DumpRc.params_loop(pns.len().wrap_add(1), ar, root, cp.split(","), pns, 0, p0r, StrBuf::new(), 0);
+            let (lsb, lc0) = Ir.DumpRc.walk_node(ar.op.len().wrap_add(64), ar, root, syms.struct_fields, StrBuf::new(), Ir.DumpRc.counts_zero());
+            let +has_rc = pr_c > 0 || lc0.get_u64(2) > 0 || lc0.get_u64(3) > 0 || lc0.get_u64(4) > 0 || lc0.get_u64(5) > 0 || lc0.get_u64(6) > 0;
+            let +emit_this = filt != "" || has_rc;
+            let +nsb = if emit_this {
+                let +hdr = f"fn ${nm} -> ${ds.ret_tys.get_str(idx)} (params_ret=${pr_c.to_str()} lets_ret=${lc0.get_u64(2).to_str()} lets_elided=${lc0.get_u64(3).to_str()} lets_rel=${lc0.get_u64(4).to_str()} fgets_ret=${lc0.get_u64(5).to_str()})\n";
+                sb.push(hdr).push(psb.finish()).push(lsb.finish())
+            } else {
+                sb
+            };
+            let +ntot = if emit_this {
+                Array::new()
+                    .push(tot.get_u64(0).wrap_add(1))
+                    .push(tot.get_u64(1).wrap_add(pr_c))
+                    .push(tot.get_u64(2).wrap_add(lc0.get_u64(2)))
+                    .push(tot.get_u64(3).wrap_add(lc0.get_u64(3)))
+                    .push(tot.get_u64(4).wrap_add(lc0.get_u64(4)))
+                    .push(tot.get_u64(5).wrap_add(lc0.get_u64(5)))
+                    .push(tot.get_u64(6).wrap_add(lc0.get_u64(6)))
+            } else {
+                tot
+            };
+            Ir.DumpRc.decls_loop(rem.sat_sub(1), im, syms, p0r, idx.wrap_add(1), filt, nsb, ntot)
+        }
+    }
+}
+
+fn Ir.DumpRc.flag_str(d: U64) -> String {
+    let +s0 = if d.bit_and(1) != 0 { "+reuse" } else { "" };
+    let +s1 = if d.bit_and(2) != 0 { if s0 == "" { "rc" } else { s0.concat(",rc") } } else { s0 };
+    let +s2 = if d.bit_and(4) != 0 { if s1 == "" { "fresh" } else { s1.concat(",fresh") } } else { s1 };
+    let +s3 = if d.bit_and(8) != 0 { if s2 == "" { "tco" } else { s2.concat(",tco") } } else { s2 };
+    let +s4 = if d.bit_and(16) != 0 { if s3 == "" { "mut" } else { s3.concat(",mut") } } else { s3 };
+    if s4 == "" { "none" } else { s4 }
+}
+
+fn Ir.DumpRc.fmt_summary_json(+c: Array<U64>) -> String {
+    f"{\"fns\":${c.get_u64(0).to_str()},\"params_retained\":${c.get_u64(1).to_str()},\"lets_retained\":${c.get_u64(2).to_str()},\"lets_elided\":${c.get_u64(3).to_str()},\"lets_released\":${c.get_u64(4).to_str()},\"field_gets_retained\":${c.get_u64(5).to_str()},\"field_gets_elided\":${c.get_u64(6).to_str()}}"
+}
+
+fn Ir.DumpRc.is_struct_ty(+sf: Map<String, String>, +ty: String) -> Bool {
+    sf.contains("$fields:".concat(ty)) || sf.contains("$fields:".concat(Ir.Layout.base_type(ty)))
+}
+
+fn Ir.DumpRc.let_release_status(d: U64, is_rc: Bool, +body_ty: String) -> String {
+    if is_rc == false {
+        "-"
+    } else if d.bit_and(24) == 0 && (Lex.is_copy_type(body_ty) || body_ty == "String") {
+        "RELEASE(scope_exit)"
+    } else if d.bit_and(8) != 0 {
+        "no_release(tco)"
+    } else if d.bit_and(16) != 0 {
+        "no_release(mut_consumed)"
+    } else {
+        f"no_release(ret=${body_ty})"
+    }
+}
+
+fn Ir.DumpRc.let_retain_reason(d: U64, is_rc: Bool, is_rc_or_box: Bool, rhs_op: U64, uses: U64) -> String {
+    if d.bit_and(3) == 3 {
+        if is_rc == false {
+            "struct_alias_conflict"
+        } else if (rhs_op == 6 || rhs_op == 42 || rhs_op == 45) && d.bit_and(4) == 0 {
+            f"alias_rhs(${Ir.Dump.op_name(rhs_op)})"
+        } else if uses > 1 {
+            "uses>1"
+        } else {
+            "rc_reuse"
+        }
+    } else if d.bit_and(1) != 0 && is_rc_or_box {
+        if is_rc { "uses<=1" } else { "struct_alias_safe" }
+    } else if is_rc_or_box {
+        "move_no_plus"
+    } else {
+        "copy"
+    }
+}
+
+fn Ir.DumpRc.let_retain_status(d: U64, is_rc_or_box: Bool) -> String {
+    if d.bit_and(3) == 3 {
+        "RETAIN"
+    } else if d.bit_and(1) != 0 && is_rc_or_box {
+        "ELIDED"
+    } else if is_rc_or_box {
+        "move"
+    } else {
+        "scalar"
+    }
+}
+
+fn Ir.DumpRc.mod(+im: IrMod, +syms: SymTables, +filt: String, as_json: Bool) -> (String, U64) {
+    if im.err != "" {
+        ("error: ".concat(im.err), 0)
+    } else {
+        let +p0r = Ir.Alias.build_p0_reads(im.decls.kinds.len().wrap_add(1), im.arena, im.decls, 0, syms.struct_fields);
+        let (txt, tot) = Ir.DumpRc.decls_loop(im.decls.names.len().wrap_add(1), im, syms, p0r, 0, filt, StrBuf::new(), Ir.DumpRc.counts_zero());
+        if as_json {
+            (Ir.DumpRc.fmt_summary_json(tot), tot.get_u64(0))
+        } else {
+            (txt, tot.get_u64(0))
+        }
+    }
+}
+
+fn Ir.DumpRc.name_matches(+nm: String, +filt: String) -> Bool {
+    if filt == "" {
+        true
+    } else {
+        nm == filt || nm.starts_with(filt)
+    }
+}
+
+fn Ir.DumpRc.params_loop(rem: U64, +ar: IrArena, root: U64, +parts: Array<String>, +pns: Array<String>, idx: U64, +p0r: Map<String, String>, sb: StrBuf, pr: U64) -> (StrBuf, U64) {
+    if rem == 0 || idx >= pns.len() || idx >= parts.len() {
+        (sb, pr)
+    } else {
+        let +pt = parts.get_str(idx).trim();
+        let +pn = pns.get_str(idx);
+        let +cty = pt.slice(0, pt.len().sat_sub(pn.len())).trim();
+        let +ret = Ir.Alias.param_needs_retain(ar, root, pt, pn, p0r);
+        let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, root, pn, 0);
+        let +us_s = if uses >= 2 { "2+" } else { uses.to_str() };
+        let +st = if ret {
+            if cty == "DirtMap*" { "RETAIN(shared_map_uses>1)" } else { "RETAIN(struct_alias_conflict)" }
+        } else {
+            "borrow"
+        };
+        let +ln = f"  param ${pn}: ${cty} | ${st} | uses=${us_s}\n";
+        Ir.DumpRc.params_loop(rem.sat_sub(1), ar, root, parts, pns, idx.wrap_add(1), p0r, sb.push(ln), if ret { pr.wrap_add(1) } else { pr })
+    }
+}
+
+fn Ir.DumpRc.walk_list(fuel: U64, +ar: IrArena, lhead: U64, +sf: Map<String, String>, sb: StrBuf, +cnt: Array<U64>) -> (StrBuf, Array<U64>) {
+    if fuel == 0 || lhead == 0 {
+        (sb, cnt)
+    } else {
+        let (s1, c1) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, ar.list_val.get_u64(lhead), sf, sb, cnt);
+        Ir.DumpRc.walk_list(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), sf, s1, c1)
+    }
+}
+
+fn Ir.DumpRc.walk_node(fuel: U64, +ar: IrArena, nid: U64, +sf: Map<String, String>, sb: StrBuf, +cnt: Array<U64>) -> (StrBuf, Array<U64>) {
+    if fuel == 0 || nid == 0 {
+        (sb, cnt)
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 10 {
+            let +vn = ar.s1.get_str(nid);
+            let +cn = ar.s2.get_str(nid);
+            let +vty = ar.s3.get_str(nid);
+            let +bty = ar.ty.get_str(nid);
+            let +is_rc = Ir.Arena.is_rc_ty(vty);
+            let +is_rb = Ir.Arena.is_rc_or_box_ty(Ir.DumpRc.is_struct_ty(sf, vty), vty);
+            let +rhs_op = ar.op.get_u64(a);
+            let +uses = Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, b, cn, 0);
+            let +st = Ir.DumpRc.let_retain_status(d, is_rb);
+            let +rsn = Ir.DumpRc.let_retain_reason(d, is_rc, is_rb, rhs_op, uses);
+            let +rel = Ir.DumpRc.let_release_status(d, is_rc, bty);
+            let +us_s = if uses >= 2 { "2+" } else { uses.to_str() };
+            let +nm_s = if vn == cn { vn } else { f"${vn}(${cn})" };
+            let +sb1 = if is_rb {
+                sb.push(f"  let ${nm_s}: ${vty} | ${st}(${rsn}) | ${rel} | rhs=${Ir.Dump.op_name(rhs_op)} uses=${us_s} flags=${Ir.DumpRc.flag_str(d)}\n")
+            } else {
+                sb
+            };
+            let +c1 = Array::new()
+                .push(cnt.get_u64(0))
+                .push(cnt.get_u64(1))
+                .push(cnt.get_u64(2).wrap_add(if st == "RETAIN" { 1 } else { 0 }))
+                .push(cnt.get_u64(3).wrap_add(if st == "ELIDED" { 1 } else { 0 }))
+                .push(cnt.get_u64(4).wrap_add(if rel == "RELEASE(scope_exit)" { 1 } else { 0 }))
+                .push(cnt.get_u64(5))
+                .push(cnt.get_u64(6));
+            let (sb2, c2) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb1, c1);
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, b, sf, sb2, c2)
+        } else if op == 42 {
+            let +fty = ar.ty.get_str(nid);
+            let +is_rb = Ir.Arena.is_rc_or_box_ty(Ir.DumpRc.is_struct_ty(sf, fty), fty);
+            let +sb1 = if is_rb {
+                let +st = if d == 0 { "RETAIN_SHARED" } else { "ELIDED_READ" };
+                sb.push(f"  field_get ${ar.s2.get_str(nid)}.${ar.s1.get_str(nid)}: ${fty} | ${st}\n")
+            } else {
+                sb
+            };
+            let +c1 = Array::new()
+                .push(cnt.get_u64(0))
+                .push(cnt.get_u64(1))
+                .push(cnt.get_u64(2))
+                .push(cnt.get_u64(3))
+                .push(cnt.get_u64(4))
+                .push(cnt.get_u64(5).wrap_add(if is_rb && d == 0 { 1 } else { 0 }))
+                .push(cnt.get_u64(6).wrap_add(if is_rb && d != 0 { 1 } else { 0 }));
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb1, c1)
+        } else if op == 45 {
+            let +fty = ar.ty.get_str(nid);
+            let +is_rb = Ir.Arena.is_rc_or_box_ty(Ir.DumpRc.is_struct_ty(sf, fty), fty);
+            let +sb1 = if is_rb {
+                sb.push(f"  tuple_get .${c.to_str()}: ${fty} | RETAIN_SHARED\n")
+            } else {
+                sb
+            };
+            let +c1 = Array::new()
+                .push(cnt.get_u64(0))
+                .push(cnt.get_u64(1))
+                .push(cnt.get_u64(2))
+                .push(cnt.get_u64(3))
+                .push(cnt.get_u64(4))
+                .push(cnt.get_u64(5).wrap_add(if is_rb { 1 } else { 0 }))
+                .push(cnt.get_u64(6));
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb1, c1)
+        } else {
+            Ir.DumpRc.walk_node_p1(fuel, ar, nid, sf, sb, cnt)
+        }
+    }
+}
+
+fn Ir.DumpRc.walk_node_p1(fuel: U64, +ar: IrArena, nid: U64, +sf: Map<String, String>, sb: StrBuf, +cnt: Array<U64>) -> (StrBuf, Array<U64>) {
+    if fuel == 0 {
+        (sb, cnt)
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 19 {
+            let (s1, c1) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb, cnt);
+            let (s2, c2) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, b, sf, s1, c1);
+            let (s3, c3) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, c, sf, s2, c2);
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, d, sf, s3, c3)
+        } else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 {
+            let (s1, c1) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb, cnt);
+            let (s2, c2) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, b, sf, s1, c1);
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, c, sf, s2, c2)
+        } else if op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 {
+            let (s1, c1) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb, cnt);
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, b, sf, s1, c1)
+        } else if op == 15 || op == 33 {
+            let (s1, c1) = Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb, cnt);
+            Ir.DumpRc.walk_list(fuel.sat_sub(1), ar, b, sf, s1, c1)
+        } else if op == 13 || op == 22 || op == 24 || op == 32 || op == 41 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.DumpRc.walk_node(fuel.sat_sub(1), ar, a, sf, sb, cnt)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.DumpRc.walk_list(fuel.sat_sub(1), ar, a, sf, sb, cnt)
+        } else {
+            (sb, cnt)
+        }
+    }
+}
+

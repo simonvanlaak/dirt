@@ -1,0 +1,81 @@
+fn Rt.TestProf.mmap_diag_sample_src() -> String {
+    "fn build_big(rem: U64, a: Array<U64>) -> Array<U64> { if rem == 0 { a } else { build_big(rem.sat_sub(1), a.push(rem)) } }\nfn main() -> U64 { provide { RealIo } { let +m0 = MemStats::mmap_count(); let +u0 = MemStats::munmap_count(); let +big = build_big(12000, Array::new()); let +m1 = MemStats::mmap_count(); let +u1 = MemStats::munmap_count(); let _p = Io.println(f\"len=${big.len().to_str()} m0=${m0.to_str()} m1=${m1.to_str()} u0=${u0.to_str()} u1=${u1.to_str()}\"); if big.len() == 12000 && m1 > m0 && u1 > u0 { 0 } else { 1 } } }\n"
+}
+
+fn Rt.TestProf.rc_diag_sample_src() -> String {
+    "struct BoxArr { items: Array<U64>, tag: U64 }\nfn map_shared(+m: Map<String, U64>) -> U64 { let +m2 = m.insert(\"k\", 1); m.len().wrap_add(m2.len()) }\nfn map_single(m: Map<String, U64>) -> U64 { m.len() }\nfn struct_conflict(+b: BoxArr) -> U64 { let +a = b.items.push(1); b.items.len().wrap_add(a.len()) }\nfn struct_ro(b: BoxArr) -> U64 { b.items.len() }\nfn let_cases(n: U64) -> U64 { let +a = Array::new().push(n); let +b = a; let +c = Array::new().push(1); b.len().wrap_add(a.len()).wrap_add(c.len()) }\nfn main() -> U64 { provide { RealIo } { let _p = Io.println(\"ok\"); let +m = Map::new(); let +v = map_shared(m).wrap_add(map_single(Map::new())).wrap_add(struct_conflict(BoxArr { items: Array::new(), tag: 0 })).wrap_add(struct_ro(BoxArr { items: Array::new(), tag: 0 })).wrap_add(let_cases(7)); if v > 0 { 0 } else { 1 } } }\n"
+}
+
+host_test Rt.TestProf.selftest_compiler_stats_bench_and_verbose_test() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
+        let +bb = Env.get("DIRT_BRANCH_BIN"); let +sb = Env.get("DIRT_SELF_BIN"); let +dirt = if bb != "" { bb } else if sb != "" { sb } else { Db.Runner.self_exe_path() }; if dirt.contains("dirt_test_slice_") { let _e = Io.println("error: RefusingToSelfExecSlice"); 1 } else {
+        let +rc_file = "/tmp/dt_prof_sample.dirt";
+        let +rc_bin = "/tmp/dt_prof_sample.bin";
+        let _w1 = Core.Fs.write_ok(rc_file, Rt.TestProf.rc_diag_sample_src());
+        let +cf_stats = Core.Proc.run_out(dirt, rc_file, rc_bin, "--stats", "", "");
+        let +cf_json = Core.Proc.run_out(dirt, rc_file, rc_bin, "--stats", "--json", "");
+
+        let +db = "/tmp/dt_prof_db.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Core.Proc.run_out(dirt, "init", db, "", "", "");
+        let _br = Core.Proc.run_out(dirt, "branch", "create", db, "dev", "");
+        let _im = Core.Proc.run_out(dirt, "import", db, "dev", rc_file, "");
+        let +db_rc = Core.Proc.run_out(dirt, "dump", db, "dev", "--rc", "let_cases");
+        let +db_b = Core.Proc.run_out(dirt, "build", db, "dev", "/tmp/dt_prof_db.bin", "--stats");
+        let +db_chk = Core.Proc.run_out(dirt, "check", db, "dev", "--stats", "");
+        let +db_run = Core.Proc.run_out(dirt, "run", db, "dev", "--stats", "");
+        let +db_bench = Core.Proc.run_out(dirt, "bench", db, "dev", "let_cases", "");
+
+        let +ht_file = "/tmp/dt_verbose_ht.dirt";
+        let _w3 = Core.Fs.write_ok(ht_file, "host_test ht_pass_prints() { provide { RealIo } { let _p = Io.println(\"PASSING_DIAG_MARKER_42\"); 0 } }\n");
+        let +ht_quiet = Core.Proc.run_out("env", "-u", "DIRT_TEST_VERBOSE", dirt, "test", ht_file);
+
+        let +ht_show2 = Core.Proc.run_out("env", "DIRT_TEST_VERBOSE=", dirt, "test", ht_file, "--show-output");
+
+        assert(cf_stats.starts_with("0\n") && cf_stats.contains("stats[lower]:") && cf_stats.contains("stats[codegen]:") && cf_stats.contains("peak_rss_kb=") && cf_stats.contains("allocs="), f"compile_file --stats reports phases: ${cf_stats}")
+            .wrap_add(assert(cf_json.starts_with("0\n") && cf_json.contains("\"lower\":") && cf_json.contains("\"total\":"), f"compile_file --stats --json emits JSON: ${cf_json}"))
+            .wrap_add(assert(db_rc.starts_with("0\n") && db_rc.contains("RETAIN(alias_rhs(Var))"), f"dirt dump --rc works on DB branch: ${db_rc}"))
+            .wrap_add(assert(db_b.starts_with("0\n") && db_b.contains("stats[total]:") && db_b.contains("peak_rss_kb="), f"dirt build --stats reports stats: ${db_b}"))
+            .wrap_add(assert(db_chk.contains("stats[check]:") && db_chk.contains("peak_rss_kb="), f"dirt check --stats reports stats: ${db_chk}"))
+            .wrap_add(assert(db_run.starts_with("0\n") && db_run.contains("run_stats:") && db_run.contains("mem_stats:"), f"dirt run --stats reports run_stats + mem_stats: ${db_run}"))
+            .wrap_add(assert(db_bench.starts_with("0\n") && db_bench.contains("\"peak_rss_kb\":") && db_bench.contains("\"mmaps\":") && db_bench.contains("\"allocs\":") && db_bench.contains("\"wall_ms\":"), f"dirt bench reports rss/alloc/mmap metrics: ${db_bench}"))
+            .wrap_add(assert(ht_quiet.starts_with("0\n") && ht_quiet.contains("PASSING_DIAG_MARKER_42") == false, f"normal dirt test hides passing stdout: ${ht_quiet}"))
+            .wrap_add(assert(ht_show2.starts_with("0\n") && ht_show2.contains("PASSING_DIAG_MARKER_42"), f"dirt test --show-output prints passing host_test stdout: ${ht_show2}"))
+        }
+    } } } }
+}
+
+host_test Rt.TestProf.selftest_rc_dump_and_mmap_memstats() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
+        let +bb = Env.get("DIRT_BRANCH_BIN"); let +sb = Env.get("DIRT_SELF_BIN"); let +dirt = if bb != "" { bb } else if sb != "" { sb } else { Db.Runner.self_exe_path() }; if dirt.contains("dirt_test_slice_") { let _e = Io.println("error: RefusingToSelfExecSlice"); 1 } else {
+        let +rc_file = "/tmp/dt_rc_diag_sample.dirt";
+        let _w1 = Core.Fs.write_ok(rc_file, Rt.TestProf.rc_diag_sample_src());
+        let +dr_map = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "map_shared", "", "");
+        let +dr_single = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "map_single", "", "");
+        let +dr_sc = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "struct_conflict", "", "");
+        let +dr_ro = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "struct_ro", "", "");
+        let +dr_lets = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "let_cases", "", "");
+        let +dr_json = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "--json", "", "");
+        let +dr_miss = Core.Proc.run_out(dirt, rc_file, "--dump-rc", "no_such_fn_xyz", "", "");
+
+        let +mm_file = "/tmp/dt_mmap_diag_sample.dirt";
+        let +mm_bin = "/tmp/dt_mmap_diag_sample.bin";
+        let _w2 = Core.Fs.write_ok(mm_file, Rt.TestProf.mmap_diag_sample_src());
+        let +mm_comp = Core.Proc.run_out(dirt, mm_file, mm_bin, "", "", "");
+        let +mm_run_quiet = Core.Proc.run_out(mm_bin, "", "", "", "", "");
+        let +mm_run_stats = Core.Proc.run_env(mm_bin, "DIRT_MEM_STATS", "1", "", "");
+
+        assert(dr_map.starts_with("0\n") && dr_map.contains("RETAIN(shared_map_uses>1)"), f"dump-rc map_shared retains map param: ${dr_map}")
+            .wrap_add(assert(dr_single.starts_with("0\n") && dr_single.contains("borrow"), f"dump-rc map_single borrows map param: ${dr_single}"))
+            .wrap_add(assert(dr_sc.starts_with("0\n") && dr_sc.contains("RETAIN(struct_alias_conflict)") && dr_sc.contains("RETAIN_SHARED"), f"dump-rc struct_conflict flags param+field retain: ${dr_sc}"))
+            .wrap_add(assert(dr_ro.starts_with("0\n") && dr_ro.contains("ELIDED_READ"), f"dump-rc struct_ro elides readonly field_get: ${dr_ro}"))
+            .wrap_add(assert(dr_lets.starts_with("0\n") && dr_lets.contains("RETAIN(alias_rhs(Var))") && dr_lets.contains("RELEASE(scope_exit)"), f"dump-rc let_cases reports alias retain and release: ${dr_lets}"))
+            .wrap_add(assert(dr_json.starts_with("0\n") && dr_json.contains("\"lets_retained\":") && dr_json.contains("\"params_retained\":"), f"dump-rc --json emits summary JSON: ${dr_json}"))
+            .wrap_add(assert(dr_miss.starts_with("1\n") && dr_miss.contains("DefNotFound"), f"dump-rc missing fn exits 1: ${dr_miss}"))
+            .wrap_add(assert(mm_comp.starts_with("0\n"), f"mmap sample compiles: ${mm_comp}"))
+            .wrap_add(assert(mm_run_quiet.starts_with("0\n") && mm_run_quiet.contains("mem_stats:") == false, f"MemStats mmap/munmap increments and stays quiet by default: ${mm_run_quiet}"))
+            .wrap_add(assert(mm_run_stats.starts_with("0\n") && mm_run_stats.contains("mem_stats:") && mm_run_stats.contains("mmaps=") && mm_run_stats.contains("munmaps=") && mm_run_stats.contains("peak_rss_kb="), f"DIRT_MEM_STATS=1 prints full runtime stats: ${mm_run_stats}"))
+        }
+    } } } }
+}
+
