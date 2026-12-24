@@ -63,7 +63,7 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
         let _3 = Io.println("bindings: let x = expr; (affine: use <=1 across control-flow branches) | let +x = expr; (reusable) | let @secret x = ...");
         let _4 = Io.println("control: if c { a } else { b } (desugars to Match) | match v { Pat => expr, _ => expr } | for acc = init; i in a..b { ... } | for acc = init; x in arr { ... } | while c { ... } (needs { Diverge })");
         let _5 = Io.println("errors: error E : Root { ... } | Result::Ok(v) | Result::Err(e) | expr? (auto-trace + LIFO provide unwind) | res.ctx(msg) | err.trace()");
-        let _6 = Io.println("attrs: @export (C/WASM ABI) | @budget(N) (max AST tokens) | @secret (redacted in traces) | @ffi(\"lib.so\") extern layer | ?hole (compile-time goal)");
+        let _6 = Io.println("attrs: @export | @register(Group, \"key\") + dispatch Group(k, ...) else fb | @budget(N) | @secret | @ffi(\"lib.so\") extern layer | ?hole");
         let _6b = Io.println("strings: \"esc \\n \\t \\\" \\\\\" | r#\"raw, no escapes, may span lines\"# | f\"x=${n} s=${name}\" (ints auto to_str) | fr#\"static ${cty} ${name}(void) {\"# (braces literal, only ${..} interpolates)");
         let _6c = Io.println("namespaces: fn Auth.Token.check(..) | law Billing.tax_ok(..) | calls Auth.Token.check(x) | dirt ls Auth. | dirt cat Auth.* | dirt mv Auth. Identity. | dirt export dir/ (one file per namespace)");
         let _6d = Io.println("data: struct S { f: T } | enum E<T> { A { v: T }, B } | fn id<T>(x: T) -> T | (A, B) tuples, let (a, b) = t; t.0 | type Port = U64 where self >= 1 && self <= 65535; Port::new(v) -> Option<Port> | arr.map(|x| ..).filter(|x| ..).fold(init, |acc, x| ..)");
@@ -184,6 +184,8 @@ error Bad { code: U64 }
 fn pos(x: U64) -> Result<U64, Bad> { let +v = if x == 0 { Result::Err(Bad { code: 1 }) } else { Result::Ok(x) }?; Result::Ok(v.wrap_add(1)) }
 effect Clock { fn now() -> U64; } ; layer FixedClock for Clock { fn now() -> U64 { 42 } }
 law ts_42(x: U8) -> { provide { FixedClock } { Clock.now() } == 42 }
+@register(HttpRoute, "GET /health") fn Api.health() -> String { "ok" }
+fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
 # NOT Rust / NOT TypeScript
 - ZERO COMMENTS (// or /* */ = error); rationale goes in --msg.
@@ -193,13 +195,14 @@ law ts_42(x: U8) -> { provide { FixedClock } { Clock.now() } == 42 }
 - NO macros/pub/impl/trait/mod/use/async/await/null/return/for: dot namespaces; Io.println(f"${x}"); Array::new().push(...).
 - Recursion must terminate: decreasing 1st U64 param (rem.sat_sub(1)) + 'if rem == 0', or needs { Diverge }.
 - Explicit effects: 'needs { ... }' or 'provide { Real... / BrowserWeb / Mem... } { ... }'.
+- Avoid central string if/else hubs: use '@register(Group, "key")' + 'dispatch Group(k, ...) else fb' (routes: HttpRoute, jobs: Job).
 
 # DB-First Loop (dirt.db only; worktrees auto-share <git-common-dir>/dirt.db — branch persists per checkout)
-1. Query:  dirt status | log | grep <pat> | find [--kind|--needs] | cat <def> | context <def> [--contracts-only] | deps|callers <def>
+1. Query:  dirt status | log | grep <pat> | find [--kind|--needs|--ns] | cat <def> | context <def> [--contracts-only] | deps|callers <def>
 2. Branch: dirt branch create <br> | dirt switch <br> (persists per checkout; use `dirt -b <br> <cmd>` for one-off cross-branch calls)
 3. Edit:   dirt tee --msg "why" | dirt patch <def> - --msg "why" | dirt batch --msg "why"
 4. Verify: dirt check (types + native prover + budgets + cached host_tests) | dirt run
-5. Merge:  dirt merge (gates + WeakLaw mutation + auto-SemVer + mirror)
+5. Merge:  dirt merge [--ours|--theirs] (fail-fast gates + commutative merge + auto-SemVer + mirror)
 
 # Builtin Effects & Codecs (provide { Real... / BrowserWeb } { ... })
 - Io (RealIo): Io.println(s: String) -> Bool

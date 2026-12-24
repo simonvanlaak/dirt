@@ -517,17 +517,27 @@ fn Db.Query.db_shovel_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
     let +head0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
     let +cur_br = if head0 == "" || head0 == "OK" || head0.starts_with("ERROR") { "main" } else { head0 };
     if sub == "--help" || sub == "-h" || sub == "help" {
-        let _p = Io.println("dirt shovel <subcommand>:\n  routes [branch]                         list HTTP routes, signatures, and needs\n  migrate <app.db> <schema.sql> [--dry-run]  preview or apply SQL schema migrations\n  work <app.db> [--once]                  run pending background jobs from _dirt_jobs\n  eval <expr>                             evaluate expression against dirt.db");
+        let _p = Io.println("dirt shovel <subcommand>:\n  routes [branch]                         list @register(HttpRoute, ...) & HTTP routes\n  jobs [branch]                           list @register(Job, ...) background job handlers\n  migrate <app.db> <schema.sql> [--dry-run]  preview or apply SQL schema migrations\n  work <app.db> [--once]                  run pending background jobs from _dirt_jobs\n  eval <expr>                             evaluate expression against dirt.db");
         0
     } else if sub == "routes" {
         let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
-        let +raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND (name LIKE 'Route.%' OR name LIKE 'Api.%' OR name LIKE 'route_%' OR src LIKE '%Http.req_%') ORDER BY name", br, "", "");
+        let +raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND (src LIKE '%@register(HttpRoute%' OR name LIKE 'Route.%' OR name LIKE 'Api.%' OR name LIKE 'route_%' OR src LIKE '%Http.req_%') ORDER BY name", br, "", "");
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             let _p = Io.println("routes: (none)");
             0
         } else {
             let +ns = raw.split("\n");
             Cli.Main.shovel_routes_loop(ns.len().wrap_add(1), db, br, ns, 0, 0)
+        }
+    } else if sub == "jobs" {
+        let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
+        let +raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND src LIKE '%@register(Job%' ORDER BY name", br, "", "");
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            let _p = Io.println("jobs: (none)");
+            0
+        } else {
+            let +ns = raw.split("\n");
+            Db.Query.shovel_jobs_loop(ns.len().wrap_add(1), db, br, ns, 0, 0)
         }
     } else if sub == "migrate" {
         if a4 == "" || a5 == "" {
@@ -715,6 +725,32 @@ fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: Bool) -> U64 ne
                 }
             }
         }
+    }
+}
+
+fn Db.Query.extract_reg_key(+src: String, +group: String) -> String {
+    let +pat = f"@register(${group}, \"";
+    let +p = Core.Str.find_sub_loop(src.len().wrap_add(1), src, pat, 0);
+    if p >= src.len() {
+        ""
+    } else {
+        let +s0 = p.wrap_add(pat.len());
+        let +q = Core.Str.find_sub_loop(src.len().sat_sub(s0).wrap_add(1), src, "\"", s0);
+        if q < src.len() { src.slice(s0, q) } else { "" }
+    }
+}
+
+fn Db.Query.shovel_jobs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, count: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        let _p = if count == 0 { Io.println("jobs: (none)") } else { true };
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +sig = Db.Store.extract_contract_sig(src);
+        let +jk = Db.Query.extract_reg_key(src, "Job");
+        let _p = Io.println(f"${jk}\t${nm}\t${sig}");
+        Db.Query.shovel_jobs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), count.wrap_add(1))
     }
 }
 

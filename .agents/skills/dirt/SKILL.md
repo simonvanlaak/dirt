@@ -32,9 +32,9 @@ law ts_42(x: U8) -> { provide { FixedClock } { Clock.now() } == 42 }
 - Recursion must terminate: decreasing 1st U64 param (rem.sat_sub(1)) + 'if rem == 0', or needs { Diverge }.
 - Explicit effects: 'needs { ... }' or 'provide { Real... / BrowserWeb / Mem... } { ... }'.
 
-# DB-First Loop (dirt.db only; worktrees auto-share <git-common-dir>/dirt.db — branch persists per worktree)
+# DB-First Loop (dirt.db only; worktrees auto-share <git-common-dir>/dirt.db — branch persists per checkout)
 1. Query:  dirt status | log | grep <pat> | find [--kind|--needs] | cat <def> | context <def> [--contracts-only] | deps|callers <def>
-2. Branch: dirt branch create <br> | dirt switch <br> (persists per worktree; use DIRT_BRANCH only if sharing one checkout)
+2. Branch: dirt branch create <br> | dirt switch <br> (persists per checkout; use `dirt -b <br> <cmd>` for one-off cross-branch calls)
 3. Edit:   dirt tee --msg "why" | dirt patch <def> - --msg "why" | dirt batch --msg "why"
 4. Verify: dirt check (types + native prover + budgets + cached host_tests) | dirt run
 5. Merge:  dirt merge (gates + WeakLaw mutation + auto-SemVer + mirror)

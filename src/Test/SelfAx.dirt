@@ -310,3 +310,28 @@ host_test Test.SelfAx.selftest_declarative_register() {
     } } } }
 }
 
+host_test Test.SelfAx.selftest_shovel_register_and_skill_docs() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_shovel_reg.db";
+        let _rm = Fs.remove_file(db);
+        let _in = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _w1 = Fs.write_file("/tmp/dt_sh_r1.dirt", "@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n");
+        let _w2 = Fs.write_file("/tmp/dt_sh_j1.dirt", "@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n");
+        let _t1 = Db.Store.db_tee(db, "dev", "Ping.get", "/tmp/dt_sh_r1.dirt", "route", false);
+        let _t2 = Db.Store.db_tee(db, "dev", "Mail.send", "/tmp/dt_sh_j1.dirt", "job", false);
+        let +rk = Db.Query.extract_reg_key("@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n", "HttpRoute");
+        let +jk = Db.Query.extract_reg_key("@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n", "Job");
+        let +rc_r = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
+        let +rc_j = Db.Query.db_shovel_cli(Array::new().push("dirt").push("shovel").push("jobs").push(db).push("dev"));
+        let +sk = Cli.Tools.dirt_skill_text();
+        let _cl = Fs.remove_file(db);
+        assert_eq(rk, "GET /ping", "extract_reg_key HttpRoute")
+            .wrap_add(assert_eq(jk, "send_mail", "extract_reg_key Job"))
+            .wrap_add(assert_eq(rc_r, 0, "shovel routes succeeds"))
+            .wrap_add(assert_eq(rc_j, 0, "shovel jobs succeeds"))
+            .wrap_add(assert(sk.contains("@register(HttpRoute"), "skill documents @register"))
+            .wrap_add(assert(sk.contains("dispatch HttpRoute"), "skill documents dispatch"))
+    } } } }
+}
+
