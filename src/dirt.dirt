@@ -4900,6 +4900,8 @@ fn db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, Sqlite, 
         } else if brc != 0 {
             let _e = Io.println("error: BudgetExceeded");
             brc
+        } else if db_check_visibility(db, st) != 0 {
+            7
         } else {
             let +mut_pol = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mutate_policy'", "", "", "");
             if mut_pol == "off" {
@@ -6717,6 +6719,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
         } else if cmd == "promote" {
             let +db_arg = if argc >= 3 { av.get_str(2) } else { "" };
             cmd_promote(db_arg)
+        } else if cmd == "vis" {
+            if argc < 4 {
+                let _p = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
+                1
+            } else {
+                db_vis_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))
+            }
         } else if cmd == "shovel" {
             db_shovel_cli(av)
         } else if cmd == "toolchain" {
@@ -6940,7 +6949,7 @@ fn cli_cmd_class(+cmd: String) -> U64 {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" {
         1
-    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" {
+    } else if cmd == "branch" || cmd == "remote" || cmd == "budget" || cmd == "toolchain" || cmd == "shovel" || cmd == "vis" {
         3
     } else if cmd == "test" || cmd == "falsify" {
         4
@@ -12883,6 +12892,117 @@ fn Db.schema_diff_ddl(+old_ddl: String, +new_ddl: String) -> String {
     Db.schema_diff_loop(nst.len().wrap_add(1), old_sch, nst, 0, StrBuf::new())
 }
 
+fn vis_ensure_table(+db: String) -> String needs { Sqlite } {
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS visibility (target TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'public', allowlist TEXT NOT NULL DEFAULT '')", "", "", "")
+}
+
+fn db_vis_cli(+db: String, +sub: String, +target: String, +policy: String, +allowlist: String) -> U64 needs { Sqlite, Io } {
+    let _t = vis_ensure_table(db);
+    if sub == "list" {
+        let +rows = Sqlite.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
+        let _p = Io.println(if rows == "" || rows == "OK" { "visibility: (all public)" } else { rows });
+        0
+    } else if sub == "rm" {
+        if target == "" {
+            let _e = Io.println("usage: dirt vis rm [db] <def|Ns.>");
+            1
+        } else {
+            let _d = Sqlite.exec(db, "DELETE FROM visibility WHERE target = ?1", target, "", "");
+            let _p = Io.println(f"vis_removed: ${target}");
+            0
+        }
+    } else if sub == "set" {
+        if target == "" || (policy != "public" && policy != "private" && policy != "allowlist") {
+            let _e = Io.println("usage: dirt vis set [db] <def|Ns.> <public|private|allowlist> [allow1,allow2]");
+            1
+        } else {
+            let _i = Sqlite.exec(db, "INSERT OR REPLACE INTO visibility(target, policy, allowlist) VALUES (?1, ?2, ?3)", target, policy, allowlist);
+            let _p = Io.println(f"vis_set: ${target} = ${policy}");
+            0
+        }
+    } else {
+        let _e = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
+        1
+    }
+}
+
+fn vis_in_allowlist_loop(rem: U64, +caller: String, +items: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= items.len() {
+        false
+    } else {
+        let +it = items.get_str(idx).trim();
+        if it != "" && (caller == it || (it.len() > 0 && it.slice(it.len().sat_sub(1), it.len()) == "." && caller.starts_with(it))) {
+            true
+        } else {
+            vis_in_allowlist_loop(rem.sat_sub(1), caller, items, idx.wrap_add(1))
+        }
+    }
+}
+
+fn vis_check_rules_loop(rem: U64, +db: String, +branch: String, +rules: Array<String>, idx: U64, fails: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= rules.len() {
+        if fails > 0 { 7 } else { 0 }
+    } else {
+        let +ps = rules.get_str(idx).split("\t");
+        if ps.len() < 2 {
+            vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
+        } else {
+            let +tgt = ps.get_str(0);
+            let +pol = ps.get_str(1);
+            let +alw = if ps.len() >= 3 { ps.get_str(2) } else { "" };
+            if pol == "public" {
+                vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), fails)
+            } else {
+                let +is_pfx = tgt.len() > 0 && tgt.slice(tgt.len().sat_sub(1), tgt.len()) == ".";
+                let +edges_raw = if is_pfx {
+                    Sqlite.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND substr(dep_name, 1, length(?2)) = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                } else {
+                    Sqlite.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                };
+                let +nf = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") {
+                    fails
+                } else {
+                    vis_check_edges_loop(edges_raw.split("\n").len().wrap_add(1), edges_raw.split("\n"), 0, pol, alw, fails)
+                };
+                vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), nf)
+            }
+        }
+    }
+}
+
+fn vis_check_edges_loop(rem: U64, +edges: Array<String>, idx: U64, +pol: String, +alw: String, fails: U64) -> U64 needs { Io } {
+    if rem == 0 || idx >= edges.len() {
+        fails
+    } else {
+        let +ep = edges.get_str(idx).split("\t");
+        if ep.len() < 2 {
+            vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
+        } else {
+            let +caller = ep.get_str(0);
+            let +dep = ep.get_str(1);
+            let +same_ns = ns_of(caller) == ns_of(dep);
+            let +allowed = same_ns || (pol == "allowlist" && vis_in_allowlist_loop(alw.split(",").len().wrap_add(1), caller, alw.split(","), 0));
+            if allowed {
+                vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails)
+            } else {
+                let _e = Io.println(f"error: VisibilityViolation (${caller} -> ${dep}; policy=${pol})");
+                vis_check_edges_loop(rem.sat_sub(1), edges, idx.wrap_add(1), pol, alw, fails.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn db_check_visibility(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    let _t = vis_ensure_table(db);
+    let +raw = Sqlite.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        0
+    } else {
+        let +rs = raw.split("\n");
+        vis_check_rules_loop(rs.len().wrap_add(1), db, branch, rs, 0, 0)
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -13873,5 +13993,25 @@ host_test selftest_dirt_db_query_compiler() {
         .wrap_add(assert(Db.query_is_safe(q1.has_tenant_filter, false, true, q1.limit_n, 100), "safe query passes"))
         .wrap_add(assert(diff_ddl.contains("ALTER TABLE invoices ADD COLUMN status TEXT;"), f"schema diff alter: ${diff_ddl}"))
         .wrap_add(assert(diff_ddl.contains("CREATE TABLE audit"), f"schema diff create: ${diff_ddl}"))
+}
+
+host_test selftest_dag_visibility() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_vis_test.db";
+        let +sf = "/tmp/dt_vis_test.dirt";
+        let _rm = Process.run_bin_out("rm", "-f", db, sf, "", "");
+        let _i = db_init(db);
+        let _w = Fs.write_file(sf, "fn Auth.Internal.secret(x: U64) -> U64 { x }\nfn Auth.Internal.ok(x: U64) -> U64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: U64) -> U64 { Auth.Internal.secret(x) }\n");
+        let _t = db_tee_batch(db, "dev", sf, "vis test");
+        let _s1 = db_vis_cli(db, "set", "Auth.Internal.", "private", "");
+        let +r_priv = db_check_visibility(db, "dev");
+        let _s2 = db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
+        let +r_allow = db_check_visibility(db, "dev");
+        let _s3 = db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Admin.");
+        let +r_deny = db_check_visibility(db, "dev");
+        assert_eq(r_priv, 7, "private blocks cross-namespace caller")
+            .wrap_add(assert_eq(r_allow, 0, "allowlist permits Billing."))
+            .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
+    } } } }
 }
 
