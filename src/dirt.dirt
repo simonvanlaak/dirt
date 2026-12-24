@@ -228,6 +228,11 @@ struct BuildConfig {
     stage: U64,
 }
 
+struct SplitFnsRes {
+    hdr: String,
+    buckets: Map<String, String>,
+}
+
 layer SelftestArgs : Args {
     fn arg_count() -> U64 { 3 }
     fn arg(idx: U64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
@@ -3879,11 +3884,13 @@ fn compile_dirt_source(+src0: String) -> CompileRes {
                         .concat(gt.pre)
                         .concat(syms2.c_types)
                         .concat(gt.post)
+                        .concat("\n#define DIRT_SEC_EFFS 1\n")
                         .concat(syms2.c_effs)
-                        .concat("\n")
+                        .concat("\n#define DIRT_SEC_FWD 1\n")
                         .concat(syms2.c_fwd)
-                        .concat("\n")
+                        .concat("\n#define DIRT_SEC_FNS 1\n")
                         .concat(fr.c_code)
+                        .concat("\n#define DIRT_SEC_MAIN 1\n")
                         .concat(main_c);
                     let +wasm_hdr = "#include <stdint.h>\n#include <stdbool.h>\n#define DIRT_EXPORT __attribute__((visibility(\"default\")))\n\n";
                     let +wasm_full = f"${wasm_hdr}${gt.pre}${syms2.c_types}${gt.post}${syms2.wasm_fwd}\n${fr.wasm_code}";
@@ -3975,15 +3982,21 @@ fn compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sql
         } else {
             let +c_path = out_path.concat(".c");
             if Fs.write_file(c_path, cr.c_code) {
-                let +cres = Process.run_bin_out("clang", "-w", c_path, "-lpthread", "-o", out_path);
-                if cres.starts_with("0\n") {
+                let +src_rc = compile_c_split(cr.c_code, out_path, "-O0");
+                if src_rc == 0 {
                     let _ok = Io.println("compiled_by_dirtc: ok");
                     0
                 } else {
-                    let +lines = cres.split("\n");
-                    let +head = cat_lines_loop(lines.len().wrap_add(1), lines, 0, 2, 9, StrBuf::new());
-                    let _e = Io.println(f"error: CompileError (clang rejected generated C: ${c_path}) | hint: this is a dirt codegen bug; first clang lines:\n${head}");
-                    4
+                    let +cres = Process.run_bin_out("clang", "-w", c_path, "-lpthread", "-o", out_path);
+                    if cres.starts_with("0\n") {
+                        let _ok = Io.println("compiled_by_dirtc: ok");
+                        0
+                    } else {
+                        let +lines = cres.split("\n");
+                        let +head = cat_lines_loop(lines.len().wrap_add(1), lines, 0, 2, 9, StrBuf::new());
+                        let _e = Io.println(f"error: CompileError (clang rejected generated C: ${c_path}) | hint: this is a dirt codegen bug; first clang lines:\n${head}");
+                        4
+                    }
                 }
             } else {
                 let _e = Io.println("error: IoFailed");
@@ -8905,7 +8918,8 @@ fn compile_c_cached(+c_path: String, +c_code: String, +out_path: String) -> I64 
         let _p = Io.println(f"build_cache: hit (${h.slice(0, 12)})");
         0
     } else {
-        let +rc = Process.compile_c(c_path, out_path);
+        let +src_rc = compile_c_split(c_code, out_path, "-O3");
+        let +rc = if src_rc == 0 { 0 } else { Process.compile_c(c_path, out_path) };
         let _s = if rc == 0 { Process.run_bin_out("mkdir", "-p", "/var/tmp/dirt_build_cache", "", "", "").concat(Process.run_bin_out("cp", out_path, cached, "", "", "")) } else { "" };
         rc
     }
@@ -15710,6 +15724,314 @@ fn Yaml.get(+src: String, +key: String) -> String {
     if m.contains(key) { m.get_str(key) } else { "" }
 }
 
+fn c_update_depth_loop(rem: U64, +s: String, i: U64, in_dq: Bool, in_sq: Bool, depth: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        depth
+    } else {
+        let +c = s.byte_at(i);
+        if in_dq {
+            if c == 92 {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), true, false, depth)
+            } else if c == 34 {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+            } else {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
+            }
+        } else if in_sq {
+            if c == 92 {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), false, true, depth)
+            } else if c == 39 {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+            } else {
+                c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
+            }
+        } else if c == 34 {
+            c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
+        } else if c == 39 {
+            c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
+        } else if c == 123 {
+            c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.wrap_add(1))
+        } else if c == 125 {
+            c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.sat_sub(1))
+        } else {
+            c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
+        }
+    }
+}
+
+fn c_last_space_pos(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i == 0 {
+        0
+    } else if s.byte_at(i.sat_sub(1)) == 32 {
+        i
+    } else {
+        c_last_space_pos(rem.sat_sub(1), s, i.sat_sub(1))
+    }
+}
+
+fn c_extern_multi_loop(rem: U64, +parts: Array<String>, idx: U64, +ty: String, acc: StrBuf) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc.finish()
+    } else {
+        let +p = parts.get_str(idx);
+        let +eq = find_sub_loop(p.len().wrap_add(1), p, "=", 0);
+        let +nm = p.slice(0, eq).trim();
+        c_extern_multi_loop(rem.sat_sub(1), parts, idx.wrap_add(1), ty, acc.push("extern ").push(ty).push(" ").push(nm).push(";\n"))
+    }
+}
+
+fn c_extern_var_decls(+rest: String) -> String {
+    let +tr = rest.trim();
+    let +b = if tr.len() > 0 && tr.slice(tr.len().sat_sub(1), tr.len()) == ";" { tr.slice(0, tr.len().sat_sub(1)) } else { tr };
+    if b.contains(",") && b.contains("=") {
+        let +parts = b.split(",");
+        let +p0 = parts.get_str(0);
+        let +e0 = find_sub_loop(p0.len().wrap_add(1), p0, "=", 0);
+        let +d0 = p0.slice(0, e0).trim();
+        let +sp = c_last_space_pos(d0.len().wrap_add(1), d0, d0.len());
+        let +ty = if sp > 0 { d0.slice(0, sp.sat_sub(1)).trim() } else { d0 };
+        let +acc0 = StrBuf::new().push("extern ").push(d0).push(";\n");
+        c_extern_multi_loop(parts.len().wrap_add(1), parts, 1, ty, acc0)
+    } else {
+        let +eq = find_sub_loop(b.len().wrap_add(1), b, "=", 0);
+        let +decl = b.slice(0, eq).trim();
+        f"extern ${decl};\n"
+    }
+}
+
+fn c_split_rt_loop(rem: U64, +lines: Array<String>, idx: U64, depth: U64, in_fn: Bool, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
+    if rem == 0 || idx >= lines.len() {
+        (hdr.finish(), rtc.finish())
+    } else {
+        let +line = lines.get_str(idx);
+        let +nd = c_update_depth_loop(line.len().wrap_add(1), line, 0, false, false, depth);
+        if depth == 0 && line.starts_with("static ") && line.starts_with("static inline ") == false {
+            let +rest = line.slice(7, line.len());
+            let +lb = find_sub_loop(rest.len().wrap_add(1), rest, "{", 0);
+            let +lp = find_sub_loop(rest.len().wrap_add(1), rest, "(", 0);
+            let +eq = find_sub_loop(rest.len().wrap_add(1), rest, "=", 0);
+            if lp < rest.len() && lb < rest.len() && eq >= lb {
+                let +sig = rest.slice(0, lb).trim();
+                let +nh = hdr.push("extern ").push(sig).push(";\n");
+                let +nr = rtc.push(rest).push("\n");
+                c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nd > 0, nh, nr)
+            } else if lp < rest.len() && rest.trim().len() > 0 && rest.trim().slice(rest.trim().len().sat_sub(1), rest.trim().len()) == ";" {
+                if rest.contains("(*") {
+                    let +nh = hdr.push(c_extern_var_decls(rest));
+                    let +nr = rtc.push(rest).push("\n");
+                    c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, nr)
+                } else {
+                    let +nh = hdr.push("extern ").push(rest).push("\n");
+                    c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, rtc)
+                }
+            } else {
+                let +nh = hdr.push(c_extern_var_decls(rest));
+                let +nr = rtc.push(rest).push("\n");
+                c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, nr)
+            }
+        } else if in_fn {
+            let +nr = rtc.push(line).push("\n");
+            c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nd > 0, hdr, nr)
+        } else {
+            let +nh = hdr.push(line).push("\n");
+            c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, rtc)
+        }
+    }
+}
+
+fn c_split_effs_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
+    if rem == 0 || idx >= lines.len() {
+        (hdr.finish(), rtc.finish())
+    } else {
+        let +line = lines.get_str(idx);
+        if line.starts_with("static ") {
+            let +rest = line.slice(7, line.len());
+            c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr.push(c_extern_var_decls(rest)), rtc.push(rest).push("\n"))
+        } else {
+            c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr, rtc)
+        }
+    }
+}
+
+fn c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf) -> String {
+    if rem == 0 || idx >= lines.len() {
+        hdr.finish()
+    } else {
+        let +line = lines.get_str(idx);
+        let +nh = if line.starts_with("static ") {
+            hdr.push("extern ").push(line.slice(7, line.len())).push("\n")
+        } else {
+            hdr.push(line).push("\n")
+        };
+        c_split_fwd_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nh)
+    }
+}
+
+fn c_fn_bucket_key(+line: String) -> String {
+    let +lp = find_sub_loop(line.len().wrap_add(1), line, "(", 0);
+    let +pre = line.slice(0, lp).trim();
+    let +sp = c_last_space_pos(pre.len().wrap_add(1), pre, pre.len());
+    let +nm = if sp < pre.len() { pre.slice(sp, pre.len()) } else { "misc" };
+    content_hash(nm).slice(0, 1)
+}
+
+fn c_split_fns_loop(
+    rem: U64,
+    +lines: Array<String>,
+    idx: U64,
+    depth: U64,
+    +cur_bk: String,
+    cur_buf: StrBuf,
+    extra_hdr: StrBuf,
+    +buckets: Map<String, String>,
+) -> SplitFnsRes {
+    if rem == 0 || idx >= lines.len() {
+        let +tail = cur_buf.finish();
+        let +fb = if tail != "" && cur_bk != "" {
+            buckets.insert(cur_bk, buckets.get_str(cur_bk).concat(tail))
+        } else {
+            buckets
+        };
+        SplitFnsRes { hdr: extra_hdr.finish(), buckets: fb }
+    } else {
+        let +line = lines.get_str(idx);
+        let +nd = c_update_depth_loop(line.len().wrap_add(1), line, 0, false, false, depth);
+        if depth == 0 && (line.starts_with("static ") || line.starts_with("DIRT_EXPORT ")) {
+            let +prev = cur_buf.finish();
+            let +b1 = if prev != "" && cur_bk != "" {
+                buckets.insert(cur_bk, buckets.get_str(cur_bk).concat(prev))
+            } else {
+                buckets
+            };
+            let +nbk = c_fn_bucket_key(line);
+            if line.starts_with("static ") {
+                let +rest = line.slice(7, line.len());
+                let +lb = find_sub_loop(rest.len().wrap_add(1), rest, "{", 0);
+                let +neh = if lb < rest.len() && (rest.contains("layer__") || rest.contains("ref_new__")) {
+                    extra_hdr.push("extern ").push(rest.slice(0, lb).trim()).push(";\n")
+                } else if rest.starts_with("const ") {
+                    extra_hdr.push(c_extern_var_decls(rest))
+                } else {
+                    extra_hdr
+                };
+                c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nbk, StrBuf::new().push(rest).push("\n"), neh, b1)
+            } else {
+                c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nbk, StrBuf::new().push(line).push("\n"), extra_hdr, b1)
+            }
+        } else {
+            c_split_fns_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, cur_bk, cur_buf.push(line).push("\n"), extra_hdr, buckets)
+        }
+    }
+}
+
+fn c_prep_tu_loop(
+    rem: U64,
+    idx: U64,
+    +tus: Array<String>,
+    +hdr_h: String,
+    +pch_path: String,
+    +opt_flag: String,
+    +cache_dir: String,
+    objs: StrBuf,
+    jobs: StrBuf,
+) -> (String, String) needs { Fs, Process } {
+    if rem == 0 || idx >= tus.len() {
+        (objs.finish(), jobs.finish())
+    } else {
+        let +src = tus.get_str(idx);
+        if src == "" {
+            c_prep_tu_loop(rem.sat_sub(1), idx.wrap_add(1), tus, hdr_h, pch_path, opt_flag, cache_dir, objs, jobs)
+        } else {
+            let +oh = content_hash(f"obj-v1|${hdr_h}\n${src}");
+            let +obj = f"${cache_dir}/o_${oh}.o";
+            let +no = objs.push(" '").push(obj).push("'");
+            let +nj = if Process.run_bin_out("test", "-f", obj, "", "", "").starts_with("0\n") {
+                jobs
+            } else {
+                let +sp = f"${cache_dir}/s_${oh}.c";
+                let _w = Fs.write_file(sp, src);
+                jobs.push("(clang ").push(opt_flag).push(" -Wno-parentheses-equality -include-pch '").push(pch_path).push("' -c '").push(sp).push("' -o '").push(obj).push(".tmp.$$' && mv -f '").push(obj).push(".tmp.$$' '").push(obj).push("') & pids=\"$pids $!\"; ")
+            };
+            c_prep_tu_loop(rem.sat_sub(1), idx.wrap_add(1), tus, hdr_h, pch_path, opt_flag, cache_dir, no, nj)
+        }
+    }
+}
+
+fn c_collect_buckets_loop(rem: U64, i: U64, +buckets: Map<String, String>, +acc: Array<String>) -> Array<String> {
+    let +hex = "0123456789abcdef";
+    if rem == 0 || i >= 16 {
+        acc
+    } else {
+        c_collect_buckets_loop(rem.sat_sub(1), i.wrap_add(1), buckets, acc.push(buckets.get_str(hex.slice(i, i.wrap_add(1)))))
+    }
+}
+
+fn compile_c_split(+c_code: String, +out_path: String, +opt_flag: String) -> U64 needs { Fs, Process } {
+    let +m1 = "\n#define DIRT_SEC_EFFS 1\n";
+    let +m2 = "\n#define DIRT_SEC_FWD 1\n";
+    let +m3 = "\n#define DIRT_SEC_FNS 1\n";
+    let +m4 = "\n#define DIRT_SEC_MAIN 1\n";
+    let +i1 = find_sub_loop(c_code.len().wrap_add(1), c_code, m1, 0);
+    let +i2 = if i1 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m2, i1) } else { c_code.len() };
+    let +i3 = if i2 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m3, i2) } else { c_code.len() };
+    let +i4 = if i3 < c_code.len() { find_sub_loop(c_code.len().wrap_add(1), c_code, m4, i3) } else { c_code.len() };
+    if c_code.len() < 32768 || i4 >= c_code.len() {
+        1
+    } else {
+        let +rt_part = c_code.slice(0, i1);
+        let +eff_part = c_code.slice(i1.wrap_add(m1.len()), i2);
+        let +fwd_part = c_code.slice(i2.wrap_add(m2.len()), i3);
+        let +fns_part = c_code.slice(i3.wrap_add(m3.len()), i4);
+        let +main_part = c_code.slice(i4.wrap_add(m4.len()), c_code.len());
+        let +rt_ls = rt_part.split("\n");
+        let +rt_res = c_split_rt_loop(rt_ls.len().wrap_add(1), rt_ls, 0, 0, false, StrBuf::new().push("#pragma once\n"), StrBuf::new());
+        let (hdr1, rtc1) = rt_res;
+        let +eff_ls = eff_part.split("\n");
+        let +eff_res = c_split_effs_loop(eff_ls.len().wrap_add(1), eff_ls, 0, StrBuf::new(), StrBuf::new());
+        let (hdr2, rtc2) = eff_res;
+        let +fwd_ls = fwd_part.split("\n");
+        let +hdr3 = c_split_fwd_loop(fwd_ls.len().wrap_add(1), fwd_ls, 0, StrBuf::new());
+        let +fns_ls = fns_part.split("\n");
+        let +fns_res = c_split_fns_loop(fns_ls.len().wrap_add(1), fns_ls, 0, 0, "", StrBuf::new(), StrBuf::new(), empty_str_map());
+        let +hdr = hdr1.concat(hdr2).concat(hdr3).concat(fns_res.hdr);
+        let +rt_c = rtc1.concat(rtc2);
+        let +cache_dir = "/var/tmp/dirt_obj_cache";
+        let _mk = Process.run_bin_out("mkdir", "-p", cache_dir, "", "", "");
+        let +clang_h = probe_bin_hash("clang");
+        let +hdr_h = content_hash(f"pch-v1|${opt_flag}|${clang_h}\n${hdr}");
+        let +hdr_path = f"${cache_dir}/hdr_${hdr_h}.h";
+        let +pch_path = f"${cache_dir}/pch_${hdr_h}.pch";
+        let +pch_ok = if Process.run_bin_out("test", "-f", pch_path, "", "", "").starts_with("0\n") {
+            true
+        } else {
+            let _wh = Fs.write_file(hdr_path, hdr);
+            let +pc = Process.run_bin_out("sh", "-c", f"clang ${opt_flag} -Wno-parentheses-equality -x c-header '${hdr_path}' -o '${pch_path}.tmp.$$' && mv -f '${pch_path}.tmp.$$' '${pch_path}'", "", "", "");
+            pc.starts_with("0\n")
+        };
+        if pch_ok == false {
+            1
+        } else {
+            let +tus0 = empty_strs().push(rt_c).push(main_part);
+            let +tus = c_collect_buckets_loop(17, 0, fns_res.buckets, tus0);
+            let +prep = c_prep_tu_loop(tus.len().wrap_add(1), 0, tus, hdr_h, pch_path, opt_flag, cache_dir, StrBuf::new(), StrBuf::new());
+            let (objs_s, jobs_s) = prep;
+            let +comp_ok = if jobs_s == "" {
+                true
+            } else {
+                let +sh_cmd = f"pids=''; ${jobs_s}fail=0; for p in $pids; do wait \"$p\" || fail=1; done; exit $fail";
+                Process.run_bin_out("sh", "-c", sh_cmd, "", "", "").starts_with("0\n")
+            };
+            if comp_ok == false {
+                1
+            } else {
+                let +lld_flag = if probe_bin_hash("ld.lld") != "none" { "-fuse-ld=lld " } else { "" };
+                let +lcmd = f"clang ${lld_flag}-Wl,--build-id=none${objs_s} -lpthread -o '${out_path}.tmp.$$' && mv -f '${out_path}.tmp.$$' '${out_path}'";
+                if Process.run_bin_out("sh", "-c", lcmd, "", "", "").starts_with("0\n") { 0 } else { 1 }
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -17441,5 +17763,23 @@ fn main() -> String {
             .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.steps.1.run"), "cargo test --all", "yaml step 1 run"))
             .wrap_add(assert_eq(Yaml.get(wf, "jobs.build.missing"), "", "yaml missing key empty"))
     } }
+}
+
+host_test selftest_incr_c_split_lld() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +src = "fn inc(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { inc(41) }\n";
+        let +cr = compile_dirt_source(src);
+        let +out = "/tmp/dt_incr_split_test";
+        let +rc_split = compile_c_split(cr.c_code, out, "-O0");
+        let +r_run = Process.run_bin_out(out, "", "", "", "", "");
+        let +bk = c_fn_bucket_key("static uint64_t fn_u__inc(uint64_t x) {");
+        let +ext = c_extern_var_decls("size_t a = 0, b = 0;");
+        assert_eq(cr.err, "", "compile_dirt_source ok")
+            .wrap_add(assert(cr.c_code.contains("#define DIRT_SEC_FNS 1"), "emits section marker"))
+            .wrap_add(assert_eq(rc_split, 0, "compile_c_split builds standalone binary"))
+            .wrap_add(assert(r_run.starts_with("42\n"), "split binary runs and returns 42"))
+            .wrap_add(assert(bk != "", "bucket key non-empty"))
+            .wrap_add(assert(ext.contains("extern size_t a;") && ext.contains("extern size_t b;"), "multi-var extern decl"))
+    } } } }
 }
 
