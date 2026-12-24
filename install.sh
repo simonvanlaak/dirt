@@ -61,6 +61,7 @@ mv -f "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/dirt"
 
 echo "Installed dirt to ${INSTALL_DIR}/dirt (SHA-256 verified)."
 "${INSTALL_DIR}/dirt" --version || true
+"${INSTALL_DIR}/dirt" skill --install || true
 
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;

@@ -223,13 +223,12 @@ fn todo_example(x: U64) -> U64 { ?impl_me }
 - ALL effects explicit: declare 'needs { Fs, Process, Sqlite, Io, Dom, ... }' or wrap in 'provide { Real... / BrowserDom / MemDom } { ... }'.
 - NO README.md / prose docs for bags or modules; query contracts via 'dirt guide @pkg' & 'dirt context --contracts-only'. Build web apps via 'dirt build-web <out.html>' (zero JS files).
 
-# DB-First Agent Loop (NEVER edit .dirt files directly; worktrees auto-share <git-common-dir>/dirt.db — isolate via DIRT_BRANCH, never init a shadow DB)
-1. dirt switch <branch>
-2. dirt grep <pat> | dirt cat <def> --lines 1..50
-3. dirt patch <def> - --msg "why"   (stdin: <<<OLD\n...\n===NEW\n...\n>>>END; --dry-run to preview)
-   OR dirt batch --msg "why"        (atomic @@tee / @@patch / @@rm)
-4. dirt check [--budgets] [--strict]
-5. dirt merge                       (runs Z3 + coverage-selected host_tests + budgets + auto-promote + push)
+# DB-First Agent Loop (NEVER use rg/git/file-edits on read-only src/*.dirt mirrors — query and mutate dirt.db via dirt CLI even for read-only questions; worktrees auto-share <git-common-dir>/dirt.db — isolate via DIRT_BRANCH, never init a shadow DB)
+1. Inspect & query: dirt status | dirt log | dirt grep <pat> | dirt find [--kind|--needs|--unproved] | dirt cat <def> [--lines 1..50] | dirt context <def> [--contracts-only] | dirt deps|callers <def>
+2. Isolate branch:  export DIRT_BRANCH=<branch>  (create via `dirt branch create <branch>`, leave shared head on main)
+3. Mutate defs:     dirt patch <def> - --msg "why" (stdin: <<<OLD\n...\n===NEW\n...\n>>>END; --dry-run) OR dirt batch --msg "why" (atomic @@tee / @@patch / @@rm)
+4. Verify:          dirt check [--budgets] [--strict] && dirt test --only <name>
+5. Land:            dirt merge (Z3 + coverage-selected host_tests + budgets + auto-promote + mirror push)
 
 # Builtin Auto-Declared Effects & Codecs (just use provide { Real... } { ... })
 - Io (RealIo): Io.println(s: String) -> Bool
@@ -425,6 +424,62 @@ fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { S
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
     } else {
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+    }
+}
+
+fn Cli.Tools.dirt_skill_md() -> String {
+    let +hdr = r#"---
+name: dirt
+description: >-
+  Work with Dirt codebases and dirt.db. Use whenever reading, searching,
+  editing, checking, testing, or explaining Dirt code, even for read-only
+  questions.
+---
+
+"#;
+    hdr.concat(Cli.Tools.dirt_skill_text().trim())
+}
+
+fn Cli.Tools.install_dirt_skill(+dest_opt: String) -> U64 needs { Fs, Process, Io } {
+    let +md = Cli.Tools.dirt_skill_md().concat("\n");
+    if dest_opt != "" && dest_opt.starts_with("-") == false {
+        let +is_md = dest_opt.len() >= 3 && dest_opt.slice(dest_opt.len().sat_sub(3), dest_opt.len()) == ".md";
+        let +has_sl = dest_opt.len() > 0 && dest_opt.slice(dest_opt.len().sat_sub(1), dest_opt.len()) == "/";
+        let +target = if is_md { dest_opt } else if has_sl { dest_opt.concat("SKILL.md") } else { dest_opt.concat("/SKILL.md") };
+        let +dir = Core.Str.path_dir(target);
+        let _mk = if dir != "" { Process.run_bin_out("mkdir", "-p", dir, "", "", "") } else { "0\n" };
+        if Fs.write_file(target, md) {
+            let _p = Io.println(f"installed_skill: ${target}");
+            0
+        } else {
+            let _e = Io.println(f"error: IoFailed (${target})");
+            3
+        }
+    } else {
+        let +hr = Process.run_bin_out("sh", "-c", "printf %s \"$HOME\"", "", "", "");
+        let +home = if hr.starts_with("0\n") { hr.slice(2, hr.len()).trim() } else { "" };
+        if home == "" {
+            let _e = Io.println("error: HomeNotSet | hint: pass explicit target path to `dirt skill --install <path>`");
+            3
+        } else {
+            let +dir1 = f"${home}/.agents/skills/dirt";
+            let +p1 = f"${dir1}/SKILL.md";
+            let _mk1 = Process.run_bin_out("mkdir", "-p", dir1, "", "", "");
+            if Fs.write_file(p1, md) == false {
+                let _e = Io.println(f"error: IoFailed (${p1})");
+                3
+            } else {
+                let _o1 = Io.println(f"installed_skill: ${p1}");
+                let +croot = f"${home}/.claude/skills";
+                let _c2 = if Process.run_bin_out("test", "-d", croot, "", "", "").starts_with("0\n") {
+                    let +dir2 = f"${croot}/dirt";
+                    let +p2 = f"${dir2}/SKILL.md";
+                    let _mk2 = Process.run_bin_out("mkdir", "-p", dir2, "", "", "");
+                    if Fs.write_file(p2, md) { Io.println(f"installed_skill: ${p2}") } else { false }
+                } else { true };
+                0
+            }
+        }
     }
 }
 

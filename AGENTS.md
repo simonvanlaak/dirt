@@ -2,6 +2,8 @@
 
 Dirt is a programming language optimized for agentic coding that stores code as queryable data, enforces explicit contracts and structural budgets, and verifies behavior through formal proofs.
 
+For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/skills/dirt/SKILL.md) (or run `dirt skill`) and use `dirt` CLI commands instead of `rg`, `git`, or reading/editing `src/*.dirt` mirror files.
+
 ## Axioms
 1. Syntax, tooling, and diagnostics optimize for agent priors and established conventions, not human ergonomics.
 2. Code is canonical, queryable structure, not text files.

@@ -164,10 +164,12 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
         } else {
             let _wy = if is_dir_mirror { 0 } else { Db.Vcs.db_export_why(db, "main", exp_path) };
             let _pr = if Db.Vcs.seed_is_stale(db) { Cli.Main.cmd_promote(db) } else { 0 };
+            let +skill_p = if is_dir_mirror { Db.Vcs.db_write_skill_mirror(db) } else { "" };
             let +why_p = if is_dir_mirror == false && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
+            let +f2_p = if is_dir_mirror { skill_p } else { why_p };
             let +ver_p = if is_dir_mirror { Core.Util.resolve_rel_to_db(db, "VERSION") } else { "" };
             let _wv = if ver_p != "" { Fs.write_file(ver_p, Db.Pkg.db_version_get(db).concat("\n")) } else { true };
-            let +rc = Db.Mirror.git_mirror_batch(exp_path, why_p, ver_p, commit_msg, grem, gbr);
+            let +rc = Db.Mirror.git_mirror_batch(exp_path, f2_p, ver_p, commit_msg, grem, gbr);
             if rc == 0 {
                 let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
                 let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
@@ -465,6 +467,7 @@ fn Db.Vcs.db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite,
             3
         } else if is_dir {
             let _wv = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), Db.Pkg.db_version_get(db).concat("\n"));
+            let _ws = Db.Vcs.db_write_skill_mirror(db);
             Db.Vcs.db_export_dir(db, "main", exp_path)
         } else if Db.Mirror.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
             let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
@@ -617,5 +620,12 @@ fn Db.Vcs.ns_collect_user_defs(rem: U64, +ts: TokStream, i: U64, +acc: Map<Strin
             Db.Vcs.ns_collect_user_defs(rem.sat_sub(1), ts, i.wrap_add(1), acc)
         }
     }
+}
+
+fn Db.Vcs.db_write_skill_mirror(+db: String) -> String needs { Fs, Process } {
+    let +sdir = Core.Util.resolve_rel_to_db(db, ".agents/skills/dirt");
+    let +spath = Core.Util.resolve_rel_to_db(db, ".agents/skills/dirt/SKILL.md");
+    let _mk = Process.run_bin_out("mkdir", "-p", sdir, "", "", "");
+    if Fs.write_file(spath, Cli.Tools.dirt_skill_md().concat("\n")) { spath } else { "" }
 }
 

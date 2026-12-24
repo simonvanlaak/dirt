@@ -26,6 +26,9 @@ curl -fsSL https://raw.githubusercontent.com/simonvanlaak/dirt/main/install.sh |
 dirt --version          # Verify installation
 dirt guide              # Compiler-checked language & CLI reference
 dirt skill              # Compact (<4KB) agent skill & EBNF grammar
+dirt skill --install    # Install global SKILL.md (~/.agents/skills/dirt/SKILL.md)
+# Or install the Agent Skill directly from GitHub:
+npx skills add simonvanlaak/dirt
 ```
 
 *(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Prerequisites for full native/Z3 verification: `clang`, `z3`, `libsqlite3`, `libssl`; for clang-free builds, `dirt build --direct` and `dirt build-wasm --direct` emit standalone ELF-64 / WASM32 binaries directly.)*
@@ -77,6 +80,7 @@ dirt version log                       # Inspect replayable SemVer history (manu
 ## Repo Layout
 
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
+- **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
 - **[src/](src/)** — Read-only (`chmod 444`) 1-to-1 per-namespace directory mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (57 semantic namespace files + `src/_manifest.txt`, 0 budget violations; canonical source is `dirt.db`).
 - **[example/](example/README.md)** — Verified end-to-end examples (Ledger, HTTP/WS, DB Service, Queue Worker, WASM32).
 - **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64` and macOS `arm64`.
