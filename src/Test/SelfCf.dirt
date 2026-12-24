@@ -1,0 +1,171 @@
+fn Test.SelfCf.hardened_app_src() -> String {
+    let +tag = "@".concat("coro\n");
+    let +p1 = r#"fn cf_fetch(+req_json: String) -> String needs { Coro } {
+    let +op1 = if req_json.contains("\"/asset-op\"") { Cf.op_assets_fetch() } else if req_json.contains("\"/bg\"") { Cf.op_wait_until() } else { Cf.op_env_get() };
+    let +pay1 = if req_json.contains("\"/asset-op\"") { Cf.assets_fetch_payload("/static/info.txt") } else if req_json.contains("\"/bg\"") { Cf.wait_until_payload(Cf.op_r2_put(), Cf.r2_put_payload("BUCKET", "audit/log.txt", "bg-done")) } else { Cf.env_payload("GOOD_SIG") };
+    let +res1 = Coro.yield_op(op1, pay1);
+    let +pem = Coro.yield_op(Cf.op_env_get(), Cf.env_payload("JWT_PEM"));
+    let +v1 = Coro.yield_op(Cf.op_crypto_hmac_verify(), Cf.hmac_verify_payload("top-secret", "hello-msg", res1));
+    let +v0 = Coro.yield_op(Cf.op_crypto_hmac_verify(), Cf.hmac_verify_payload("top-secret", "hello-msg", "0000"));
+    let +jwt = Coro.yield_op(Cf.op_crypto_sign_rs256(), Cf.sign_rs256_payload(pem, "{\"sub\":\"u1\",\"iss\":\"dirt\"}"));
+    let +r1 = Coro.yield_op(Cf.op_d1_run(), Cf.d1_payload("DB", "INSERT INTO items(name) VALUES (?1)", "[\"widget\"]"));
+    let +b1 = Coro.yield_op(Cf.op_d1_batch(), Cf.d1_batch_payload("DB", "[{\"sql\":\"SELECT 1\",\"params\":[]},{\"sql\":\"SELECT ?1\",\"params\":[\"ok\"]}]"));
+    let +e1 = Coro.yield_op(Cf.op_d1_query(), Cf.d1_payload("DB", "BAD_SQL", "[]"));
+    if req_json.contains("\"/redirect\"") {
+        Cf.response_json(302, "{\"location\":\"/dashboard\",\"set-cookie\":[\"sid=abc; HttpOnly\",\"theme=dark\"]}", "")
+    } else if req_json.contains("\"/asset-pass\"") {
+        Cf.assets_passthrough_json("/static/app.js")
+    } else if req_json.contains("\"/asset-op\"") {
+        res1
+    } else if req_json.contains("\"/crypto\"") {
+        f"v1=${v1}|v0=${v0}|jwt=${jwt}"
+    } else if req_json.contains("\"/d1\"") {
+        f"run=${r1}|batch=${b1}|err=${e1}"
+    } else if req_json.contains("\"/bg\"") {
+        Cf.response_json(202, "{\"x-bg\":\"queued\"}", res1)
+    } else {
+        f"plain:${req_json}"
+    }
+}
+"#;
+    let +p2 = r#"fn cf_scheduled(+cron: String) -> String needs { Coro } {
+    let +r = Coro.yield_op(Cf.op_r2_put(), Cf.r2_put_payload("BUCKET", "cron/last.txt", cron));
+    r
+}
+"#;
+    tag.concat(p1).concat("\n").concat(tag).concat(p2)
+}
+
+fn Test.SelfCf.hardened_node_js() -> String {
+    r#"
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { createWasmDriver, createDirtWorker } from '/tmp/dt_cf_hardened/out/worker.mjs';
+
+const driver = await createWasmDriver(fs.readFileSync('/tmp/dt_cf_hardened/out/app.wasm'));
+const worker = createDirtWorker(driver);
+
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const pkcs8Pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const goodSig = 'sha256=' + crypto.createHmac('sha256', 'top-secret').update('hello-msg').digest('hex');
+
+const r2Store = new Map();
+const pending = [];
+const ctx = { waitUntil: (p) => pending.push(p) };
+const env = {
+  GOOD_SIG: goodSig,
+  JWT_PEM: pkcs8Pem,
+  DB: {
+    prepare: (sql) => {
+      const mk = (params) => ({
+        sql,
+        params,
+        run: async () => ({ meta: { changes: 1, last_row_id: 42 } }),
+        all: async () => {
+          if (sql === 'BAD_SQL') throw new Error('SQL syntax error');
+          return { results: [{ sql, params }] };
+        }
+      });
+      return {
+        bind: (...p) => mk(p),
+        run: async () => mk([]).run(),
+        all: async () => mk([]).all()
+      };
+    },
+    batch: async (stmts) => stmts.map((s) => ({ success: true, sql: s.sql, params: s.params }))
+  },
+  BUCKET: {
+    put: async (k, v) => { r2Store.set(k, v); },
+    get: async (k) => (r2Store.has(k) ? { text: async () => r2Store.get(k) } : null)
+  },
+  ASSETS: {
+    fetch: async (req) => {
+      const p = new URL(req.url).pathname;
+      if (p === '/static/app.js') {
+        return new Response('console.log(1);', { status: 200, headers: { 'content-type': 'application/javascript' } });
+      }
+      return new Response('asset-info-body', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+  }
+};
+
+const rPlain = await worker.fetch(new Request('https://example.com/echo', { headers: { 'X-Auth-Token': 'tok123' } }), env, ctx);
+const tPlain = await rPlain.text();
+const okHdr = rPlain.status === 200 && tPlain.includes('"x-auth-token":"tok123"');
+
+const rRedir = await worker.fetch(new Request('https://example.com/redirect'), env, ctx);
+const cookies = rRedir.headers.getSetCookie ? rRedir.headers.getSetCookie() : [rRedir.headers.get('set-cookie') || ''];
+const okRedir = rRedir.status === 302 && rRedir.headers.get('location') === '/dashboard' && cookies.join(';').includes('sid=abc') && cookies.join(';').includes('theme=dark');
+
+const rCrypto = await worker.fetch(new Request('https://example.com/crypto'), env, ctx);
+const tCrypto = await rCrypto.text();
+const mJwt = tCrypto.match(/jwt=([^|\s]+)/);
+let okJwt = false;
+if (mJwt) {
+  const parts = mJwt[1].split('.');
+  if (parts.length === 3) {
+    const sigBuf = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    okJwt = crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), publicKey, sigBuf);
+  }
+}
+const okCrypto = tCrypto.includes('v1=1|v0=0|') && okJwt;
+
+const rD1 = await worker.fetch(new Request('https://example.com/d1'), env, ctx);
+const tD1 = await rD1.text();
+const okD1 = tD1.includes('"changes":1') && tD1.includes('"last_row_id":42') && tD1.includes('"sql":"SELECT ?1"') && tD1.includes('SQL syntax error');
+
+const rAssetPass = await worker.fetch(new Request('https://example.com/asset-pass'), env, ctx);
+const tAssetPass = await rAssetPass.text();
+const okAssetPass = rAssetPass.status === 200 && (rAssetPass.headers.get('content-type') || '').includes('application/javascript') && tAssetPass === 'console.log(1);';
+
+const rAssetOp = await worker.fetch(new Request('https://example.com/asset-op'), env, ctx);
+const tAssetOp = await rAssetOp.text();
+const okAssetOp = tAssetOp.includes('asset-info-body');
+
+const rBg = await worker.fetch(new Request('https://example.com/bg'), env, ctx);
+const tBg = await rBg.text();
+const hadPending = pending.length === 1;
+await Promise.all(pending);
+const okBg = rBg.status === 202 && rBg.headers.get('x-bg') === 'queued' && tBg === 'ok' && hadPending && r2Store.get('audit/log.txt') === 'bg-done';
+
+await worker.scheduled({ cron: '0 9 * * 1-5' }, env, ctx);
+const okCron = r2Store.get('cron/last.txt') === '0 9 * * 1-5';
+
+console.log(JSON.stringify({ okHdr, okRedir, okCrypto, okD1, okAssetPass, okAssetOp, okBg, okCron }));
+"#
+}
+
+host_test Test.SelfCf.selftest_cf_worker_hardened() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +base = "/tmp/dt_cf_hardened";
+        let +db = f"${base}/app.db";
+        let +src_path = f"${base}/app.dirt";
+        let +out_dir = f"${base}/out";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Fs.mkdir_ok(base);
+        let _init = Db.Store.db_init(db);
+        let +full_src = Db.Pkg.bag_body(Db.Bags.builtin_cf_bag()).concat("\n").concat(Test.SelfCf.hardened_app_src());
+        let _ws = Core.Fs.write_ok(src_path, full_src);
+        let _tb = Db.Store.db_tee_batch(db, "feat", src_path, "");
+        let +cls = Cli.Main.cli_cmd_class("build-cf");
+        let +av = Array::new().push("dirt").push("build-cf").push(db).push("feat").push(out_dir);
+        let +brc = Cli.Cmd.dispatch_build(av, "build-cf", 5);
+        let +wr = Core.Fs.read_or(f"${out_dir}/wrangler.jsonc", "");
+        let +wm = Core.Fs.read_or(f"${out_dir}/worker.mjs", "");
+        let _wn = Core.Fs.write_ok(f"${base}/run_hardened.mjs", Test.SelfCf.hardened_node_js());
+        let +node_out = if brc == 0 { Core.Proc.run_out("node", f"${base}/run_hardened.mjs", "", "", "", "") } else { "BUILD_FAIL" };
+        assert_eq(cls, 2, "build-cf registered in cli_cmd_class")
+            .wrap_add(assert_eq(brc, 0, "dirt build-cf exits 0"))
+            .wrap_add(assert(wr.contains("d1_databases") && wr.contains("r2_buckets") && wr.contains("assets") && wr.contains("triggers"), f"wrangler.jsonc bindings: ${wr}"))
+            .wrap_add(assert(wm.contains("ENTRY_FETCH = \"cf_fetch\"") && wm.contains("ENTRY_SCHED = \"cf_scheduled\""), "worker.mjs auto-detected entrypoints"))
+            .wrap_add(assert(node_out.contains("\"okHdr\":true"), f"request headers: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okRedir\":true"), f"302 + Set-Cookie: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okCrypto\":true"), f"HMAC + RS256: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okD1\":true"), f"D1 run + batch + error: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okAssetPass\":true"), f"assets_passthrough: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okAssetOp\":true"), f"CfAssets.fetch: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okBg\":true"), f"ctx.waitUntil: ${node_out}"))
+            .wrap_add(assert(node_out.contains("\"okCron\":true"), f"cf_scheduled: ${node_out}"))
+    } } } } }
+}
+
