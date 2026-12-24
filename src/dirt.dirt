@@ -2495,7 +2495,12 @@ fn check_sat_sub_descent(+ts: TokStream, arg_pos: U64, +p0: String, +vtypes: Map
         let +k3 = ts.kinds.get_u64(arg_pos.wrap_add(3));
         let +k4 = ts.kinds.get_u64(arg_pos.wrap_add(4));
         let +t4 = ts.texts.get_str(arg_pos.wrap_add(4));
-        if t0 == p0 && k1 == 14 && t2 == "sat_sub" && k3 == 4 && k4 == 2 && str_to_u64(t4) >= 1 {
+        let +k5 = ts.kinds.get_u64(arg_pos.wrap_add(5));
+        let +k6 = ts.kinds.get_u64(arg_pos.wrap_add(6));
+        let +dec = str_to_u64(t4);
+        let +p_ty = vtypes.get_str(p0);
+        let +in_range = dec >= 1 && (p_ty != "U8" || dec < 256);
+        if t0 == p0 && k1 == 14 && t2 == "sat_sub" && k3 == 4 && k4 == 2 && k5 == 5 && (k6 == 10 || k6 == 5) && in_range {
             true
         } else {
             false
@@ -2585,7 +2590,9 @@ fn dfs_reaches_target(
     +cg: Map<String, String>,
     +vis: Map<String, U64>,
 ) -> Bool {
-    if fuel == 0 || idx >= csv.len() {
+    if fuel == 0 {
+        true
+    } else if idx >= csv.len() {
         false
     } else {
         let +end = scan_csv_item(csv.len().wrap_add(1), csv, idx);
@@ -3142,6 +3149,8 @@ fn emit_smt_expr(
                     } else {
                         ExprRes { pos: ar.pos, stmts: "", expr: ir.expr, ty: syms.fn_ret.get_str(txt), counter: ir.counter, err: "" }
                     }
+                } else if syms.fn_needs.get_str(txt) != "" {
+                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: fmt_diag("MissingCapability", ts, pos, f"effectful fn '${txt}' needs {${syms.fn_needs.get_str(txt)}} and cannot be called unprovided in a law", "wrap in provide { ... } or call a pure fn") }
                 } else {
                     let +rty = syms.fn_ret.get_str(txt);
                     let +e = if ar.expr == "" { "fn__".concat(txt) } else { f"(fn__${txt} ${ar.expr})" };
@@ -3283,7 +3292,11 @@ fn emit_expr(
         }
     } else if mode == 16 {
         if ts.kinds.get_u64(pos) == 5 {
-            ExprRes { pos: pos.wrap_add(1), stmts: f"${lhs_stmts}${lhs_expr}${lhs_ty}  goto _tco;\n", expr: "", ty: "", counter: counter, err: "" }
+            if aux_s != "" {
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: fmt_diag("ArityMismatch", ts, pos, f"too few arguments in tail call (missing '${aux_s}')", "") }
+            } else {
+                ExprRes { pos: pos.wrap_add(1), stmts: f"${lhs_stmts}${lhs_expr}${lhs_ty}  goto _tco;\n", expr: "", ty: "", counter: counter, err: "" }
+            }
         } else {
             let +ar = emit_expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
             if ar.err != "" {
@@ -3390,8 +3403,12 @@ fn tok_seq_eq(rem: U64, +ts: TokStream, a: U64, b: U64, len: U64) -> Bool {
 
 fn is_reflexive_law_body(+ts: TokStream, p_brace: U64, next_pos: U64) -> Bool {
     let +b_end = next_pos.sat_sub(1);
-    let +eq_p = find_tok_kind(b_end.sat_sub(p_brace).wrap_add(1), ts, p_brace, b_end, 18);
-    if eq_p == 0 || eq_p <= p_brace || eq_p.wrap_add(1) >= b_end {
+    let +span = b_end.sat_sub(p_brace).wrap_add(1);
+    let +has_and = find_tok_kind(span, ts, p_brace, b_end, 22) > 0;
+    let +has_or = find_tok_kind(span, ts, p_brace, b_end, 23) > 0;
+    let +has_semi = find_tok_kind(span, ts, p_brace, b_end, 13) > 0;
+    let +eq_p = find_tok_kind(span, ts, p_brace, b_end, 18);
+    if has_and || has_or || has_semi || eq_p == 0 || eq_p <= p_brace || eq_p.wrap_add(1) >= b_end {
         false
     } else {
         let +llen = eq_p.sat_sub(p_brace);
@@ -3506,6 +3523,10 @@ fn emit_fns_loop(
             let +er = emit_expr(fuel, 1, ts, tr.pos.wrap_add(1), syms, empty_str_map(), 1, "", "", "", "");
             if er.err != "" {
                 CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: er.err }
+            } else if syms.struct_fields.contains("$ref_base:".concat(tr.bty)) {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: fmt_diag("TypeMismatch", ts, pos, f"const '${cname}' cannot forge refinement type '${tr.bty}' directly", "use the refinement constructor ::new") }
+            } else if types_compat(er.ty, tr.bty) == false {
+                CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: fmt_diag("TypeMismatch", ts, pos, f"const '${cname}' expects '${tr.bty}', got '${er.ty}'", "") }
             } else {
                 let +next_pos = if ts.kinds.get_u64(er.pos) == 13 { er.pos.wrap_add(1) } else { er.pos };
                 let +cd = f"static const ${tr.cty} const__${cname} = ${er.expr};\n";
@@ -3575,6 +3596,10 @@ fn emit_fns_loop(
                     } else {
                         CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
                     }
+                } else if ts.kinds.get_u64(sr.pos) != 7 {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: fmt_diag("SyntaxError", ts, sr.pos, f"law '${lname}' body must be a single Bool expression ending with '}}'", "remove trailing tokens or statements") }
+                } else if sr.ty != "Bool" {
+                    CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: fmt_diag("TypeMismatch", ts, pos, f"law '${lname}' must have type Bool, got '${sr.ty}'", "") }
                 } else {
                     let +base_lbl = find_law_layer(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos);
                     let +lbl = if has_manual && base_lbl == "proved(z3)" { "proved(manual+z3)" } else { base_lbl };
@@ -3828,7 +3853,8 @@ fn verify_laws_loop(
                     "OK"
                 };
                 let +ce = if res.starts_with("sat:") { " | counterexample: ".concat(res) } else { "" };
-                let _e = Io.println(f"error: LawFalsified (${lname})${ce}");
+                let +tag = if res == "sat" || res.starts_with("sat:") { "LawFalsified" } else if res == "unknown" || res.starts_with("unknown") { "LawInconclusive" } else { "SolverError" };
+                let _e = Io.println(f"error: ${tag} (${lname})${ce}");
                 6
             }
         }
@@ -9936,15 +9962,27 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                             if mname == "sat_sub" {
                                 let +va = "_sa".concat(ar.counter.to_str());
                                 let +vb = "_sb".concat(ar.counter.wrap_add(1).to_str());
-                                let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
-                                let +call = f"((${va} < ${vb}) ? (${cty})0 : (${cty})(${va} - ${vb}))";
-                                emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                let +vr = "_sr".concat(ar.counter.wrap_add(2).to_str());
+                                if r_ty == "I64" {
+                                    let +mat = f"  int64_t ${va} = (int64_t)(${lhs_expr});\n  int64_t ${vb} = (int64_t)(${a0});\n  int64_t ${vr} = 0;\n  if (__builtin_sub_overflow(${va}, ${vb}, &${vr})) ${vr} = (${vb} < 0) ? INT64_MAX : INT64_MIN;\n";
+                                    emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(3), vr, r_ty, st.concat(mat), "")
+                                } else {
+                                    let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
+                                    let +call = f"((${va} < ${vb}) ? (${cty})0 : (${cty})(${va} - ${vb}))";
+                                    emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                }
                             } else if mname == "sat_add" {
                                 let +va = "_sa".concat(ar.counter.to_str());
                                 let +vb = "_sb".concat(ar.counter.wrap_add(1).to_str());
-                                let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
-                                let +call = f"((${va} > (${cty})(${max_lit} - ${vb})) ? (${cty})${max_lit} : (${cty})(${va} + ${vb}))";
-                                emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                let +vr = "_sr".concat(ar.counter.wrap_add(2).to_str());
+                                if r_ty == "I64" {
+                                    let +mat = f"  int64_t ${va} = (int64_t)(${lhs_expr});\n  int64_t ${vb} = (int64_t)(${a0});\n  int64_t ${vr} = 0;\n  if (__builtin_add_overflow(${va}, ${vb}, &${vr})) ${vr} = (${vb} < 0) ? INT64_MIN : INT64_MAX;\n";
+                                    emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(3), vr, r_ty, st.concat(mat), "")
+                                } else {
+                                    let +mat = f"  ${cty} ${va} = (${cty})(${lhs_expr});\n  ${cty} ${vb} = (${cty})(${a0});\n";
+                                    let +call = f"((${va} > (${cty})(${max_lit} - ${vb})) ? (${cty})${max_lit} : (${cty})(${va} + ${vb}))";
+                                    emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter.wrap_add(2), call, r_ty, st.concat(mat), "")
+                                }
                             } else if mname == "wrap_div" || mname == "wrap_rem" {
                                 let +va = "_da".concat(ar.counter.to_str());
                                 let +vb = "_db".concat(ar.counter.wrap_add(1).to_str());
@@ -15438,6 +15476,31 @@ host_test selftest_astra_review_fixes() {
             .wrap_add(assert(bad_ref_arg.err.contains("TypeMismatch"), "Port::new(true) rejected"))
             .wrap_add(assert(rc_app == 0, "pr approve succeeds"))
             .wrap_add(assert(rc_stale == 7, "stale pr approval rejected on merge"))
+    } } } }
+}
+
+host_test selftest_astra_a_soundness() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_refl = compile_dirt_source("law bad_r(x: Bool, _s: String) -> { x && false == x && false }\nproof bad_r(x: Bool, _s: String) { == }\nfn main() -> U64 { 0 }\n");
+        let +bad_partial = compile_dirt_source("law partial(x: U64) -> { x == x; false }\nfn main() -> U64 { 0 }\n");
+        let +bad_nonbool = compile_dirt_source("law nonbool(x: U64) -> { x.wrap_add(1) }\nfn main() -> U64 { 0 }\n");
+        let +bad_spin = compile_dirt_source("fn spin(n: U64) -> U64 { if n == 0 { 0 } else { spin(n.sat_sub(1).wrap_add(1)) } }\nfn main() -> U64 { spin(1) }\n");
+        let +bad_const_ref = compile_dirt_source("type Port = U64 where self >= 1;\nconst BAD: Port = 0;\nfn main() -> U64 { 0 }\n");
+        let +bad_tail_arity = compile_dirt_source("fn r(n: U64, b: U64) -> U64 { if n == 0 { b } else { r(n.sat_sub(1)) } }\nfn main() -> U64 { r(1, 0) }\n");
+        let +bad_eff_law = compile_dirt_source("effect Clock { fn now() -> U64; }\nfn read(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw eq_read(x: U64) -> { read(x) == read(x) }\nfn main() -> U64 { 0 }\n");
+        let +sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
+        let +cr_sat = compile_dirt_source(sat_i64_src);
+        let +ok_sat = cr_sat.err == "" && Fs.write_file("/tmp/dt_sat_i64.c", cr_sat.c_code) && Process.compile_c_fast("/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin") == 0;
+        let +out_sat = if ok_sat { Process.run_bin_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
+        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
+        assert(bad_refl.err != "", "false reflexive {==} with && rejected")
+            .wrap_add(assert(bad_partial.err != "", "partial law { x == x; false } rejected"))
+            .wrap_add(assert(bad_nonbool.err.contains("TypeMismatch"), "non-Bool law rejected"))
+            .wrap_add(assert(bad_spin.err != "", "spin(n.sat_sub(1).wrap_add(1)) rejected"))
+            .wrap_add(assert(bad_const_ref.err.contains("TypeMismatch"), "const BAD: Port = 0 rejected"))
+            .wrap_add(assert(bad_tail_arity.err.contains("ArityMismatch"), "tail call missing arg rejected"))
+            .wrap_add(assert(bad_eff_law.err.contains("MissingCapability"), "unprovided effectful fn in law rejected"))
+            .wrap_add(assert(out_sat.contains("OK_NEG1"), f"I64(0).sat_sub(1) == -1 in C99: ${out_sat}"))
     } } } }
 }
 

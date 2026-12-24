@@ -1995,6 +1995,7 @@ static uint64_t fn_u__selftest_pkg_semver_and_ffi_meta();
 static uint64_t fn_u__selftest_pkg_guide_and_contracts_context();
 static uint64_t fn_u__selftest_bag_native_libs();
 static uint64_t fn_u__selftest_astra_review_fixes();
+static uint64_t fn_u__selftest_astra_a_soundness();
 
 static uint64_t layer__SelftestArgs__arg_count(void) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("SelftestArgs"); } }
@@ -7749,8 +7750,13 @@ static bool fn_u__check_sat_sub_descent(TokStream ts, uint64_t arg_pos, const ch
   __auto_type k3 = dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(arg_pos) + (uint64_t)(3ULL))));
   __auto_type k4 = dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(arg_pos) + (uint64_t)(4ULL))));
   __auto_type t4 = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(arg_pos) + (uint64_t)(4ULL))));
+  __auto_type k5 = dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(arg_pos) + (uint64_t)(5ULL))));
+  __auto_type k6 = dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(arg_pos) + (uint64_t)(6ULL))));
+  __auto_type dec = fn_u__str_to_u64(t4);
+  __auto_type p_ty = dirt_map_get_str(vtypes, p0);
+  __auto_type in_range = ((dec >= 1ULL) && (((!dirt_str_eq(p_ty, "U8")) || (dec < 256ULL))));
   bool _if1 = {0};
-  if ((((((dirt_str_eq(t0, p0) && (k1 == 14ULL)) && dirt_str_eq(t2, "sat_sub")) && (k3 == 4ULL)) && (k4 == 2ULL)) && (fn_u__str_to_u64(t4) >= 1ULL))) {
+  if ((((((((dirt_str_eq(t0, p0) && (k1 == 14ULL)) && dirt_str_eq(t2, "sat_sub")) && (k3 == 4ULL)) && (k4 == 2ULL)) && (k5 == 5ULL)) && (((k6 == 10ULL) || (k6 == 5ULL)))) && in_range)) {
     _if1 = true;
   } else {
     _if1 = false;
@@ -7949,8 +7955,12 @@ _tco:;
 static bool fn_u__dfs_reaches_target(uint64_t fuel, const char* target, const char* csv, uint64_t idx, DirtMap* cg, DirtMap* vis) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("dfs_reaches_target"); } }
 _tco:;
+  bool _if24 = {0};
+  if ((fuel == 0ULL)) {
+    _if24 = true;
+  } else {
   bool _if23 = {0};
-  if (((fuel == 0ULL) || (idx >= dirt_str_len(csv)))) {
+  if ((idx >= dirt_str_len(csv))) {
     _if23 = false;
   } else {
   __auto_type end = fn_u__scan_csv_item(((uint64_t)((uint64_t)(dirt_str_len(csv)) + (uint64_t)(1ULL))), csv, idx);
@@ -8015,7 +8025,9 @@ _tco:;
   }
     _if23 = _if22;
   }
-  return _if23;
+    _if24 = _if23;
+  }
+  return _if24;
 }
 
 static const char* fn_u__check_mutual_rec_loop(uint64_t rem, TokStream ts, uint64_t pos, DirtMap* cg) {
@@ -8825,7 +8837,7 @@ static uint64_t fn_u__count_var_uses(uint64_t rem, TokStream ts, uint64_t pos, u
 static ExprRes fn_u__emit_smt_expr(uint64_t fuel, uint64_t mode, TokStream ts, uint64_t pos, SymTables syms, DirtMap* vtypes, uint64_t counter, const char* lhs_expr, const char* lhs_ty, const char* aux_s) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("emit_smt_expr"); } }
 _tco:;
-  ExprRes _if429 = {0};
+  ExprRes _if431 = {0};
   if ((fuel == 0ULL)) {
   ExprRes _st1 = {0};
   _st1.pos = pos;
@@ -8834,9 +8846,9 @@ _tco:;
   _st1.ty = "";
   _st1.counter = counter;
   _st1.err = "SkipSmt";
-    _if429 = _st1;
+    _if431 = _st1;
   } else {
-  ExprRes _if428 = {0};
+  ExprRes _if430 = {0};
   if ((mode == 0ULL)) {
   __auto_type kw = dirt_array_get_str((ts).texts, pos);
   ExprRes _if23 = {0};
@@ -8912,9 +8924,9 @@ _tco:;
   goto _tco;
     _if23 = (ExprRes){0};
   }
-    _if428 = _if23;
+    _if430 = _if23;
   } else {
-  ExprRes _if427 = {0};
+  ExprRes _if429 = {0};
   if ((mode == 1ULL)) {
   uint64_t _sa24 = (uint64_t)(fuel);
   uint64_t _sb25 = (uint64_t)(1ULL);
@@ -8948,9 +8960,9 @@ _tco:;
   goto _tco;
     _if38 = (ExprRes){0};
   }
-    _if427 = _if38;
+    _if429 = _if38;
   } else {
-  ExprRes _if426 = {0};
+  ExprRes _if428 = {0};
   if ((mode == 10ULL)) {
   __auto_type min_p = fn_u__str_to_u64(aux_s);
   __auto_type k = dirt_array_get_u64((ts).kinds, pos);
@@ -9051,9 +9063,9 @@ _tco:;
   _st63.err = "";
     _if64 = _st63;
   }
-    _if426 = _if64;
+    _if428 = _if64;
   } else {
-  ExprRes _if425 = {0};
+  ExprRes _if427 = {0};
   if ((mode == 2ULL)) {
   uint64_t _sa65 = (uint64_t)(fuel);
   uint64_t _sb66 = (uint64_t)(1ULL);
@@ -9087,9 +9099,9 @@ _tco:;
   goto _tco;
     _if79 = (ExprRes){0};
   }
-    _if425 = _if79;
+    _if427 = _if79;
   } else {
-  ExprRes _if424 = {0};
+  ExprRes _if426 = {0};
   if ((mode == 11ULL)) {
   ExprRes _if277 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 14ULL)) {
@@ -9661,9 +9673,9 @@ _tco:;
   _st276.err = "";
     _if277 = _st276;
   }
-    _if424 = _if277;
+    _if426 = _if277;
   } else {
-  ExprRes _if423 = {0};
+  ExprRes _if425 = {0};
   if ((mode == 13ULL)) {
   ExprRes _if296 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 5ULL)) {
@@ -9724,9 +9736,9 @@ _tco:;
   }
     _if296 = _if295;
   }
-    _if423 = _if296;
+    _if425 = _if296;
   } else {
-  ExprRes _if422 = {0};
+  ExprRes _if424 = {0};
   if ((mode == 15ULL)) {
   ExprRes _if324 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 7ULL)) {
@@ -9842,11 +9854,11 @@ _tco:;
   }
     _if324 = _if323;
   }
-    _if422 = _if324;
+    _if424 = _if324;
   } else {
   __auto_type k = dirt_array_get_u64((ts).kinds, pos);
   __auto_type txt = dirt_array_get_str((ts).texts, pos);
-  ExprRes _if421 = {0};
+  ExprRes _if423 = {0};
   if ((k == 2ULL)) {
   ExprRes _st325 = {0};
   _st325.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
@@ -9855,9 +9867,9 @@ _tco:;
   _st325.ty = "IntLit";
   _st325.counter = counter;
   _st325.err = "";
-    _if421 = _st325;
+    _if423 = _st325;
   } else {
-  ExprRes _if420 = {0};
+  ExprRes _if422 = {0};
   if ((k == 34ULL)) {
   ExprRes _st326 = {0};
   _st326.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
@@ -9866,9 +9878,9 @@ _tco:;
   _st326.ty = "F64";
   _st326.counter = counter;
   _st326.err = "";
-    _if420 = _st326;
+    _if422 = _st326;
   } else {
-  ExprRes _if419 = {0};
+  ExprRes _if421 = {0};
   if ((k == 29ULL)) {
   uint64_t _sa327 = (uint64_t)(fuel);
   uint64_t _sb328 = (uint64_t)(1ULL);
@@ -9886,9 +9898,9 @@ _tco:;
   _st329.err = "";
     _if330 = _st329;
   }
-    _if419 = _if330;
+    _if421 = _if330;
   } else {
-  ExprRes _if418 = {0};
+  ExprRes _if420 = {0};
   if ((k == 28ULL)) {
   ExprRes _st331 = {0};
   _st331.pos = pos;
@@ -9897,9 +9909,9 @@ _tco:;
   _st331.ty = "";
   _st331.counter = counter;
   _st331.err = fn_u__fmt_diag("HoleInLaw", ts, pos, "typed hole ?name cannot inhabit a law", "replace hole with a concrete term");
-    _if418 = _st331;
+    _if420 = _st331;
   } else {
-  ExprRes _if417 = {0};
+  ExprRes _if419 = {0};
   if ((k == 25ULL)) {
   __auto_type num = dirt_u64_to_str((uint64_t)(fn_u__str_to_u64(dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)))))));
   ExprRes _st332 = {0};
@@ -9909,9 +9921,9 @@ _tco:;
   _st332.ty = "I64";
   _st332.counter = counter;
   _st332.err = "";
-    _if417 = _st332;
+    _if419 = _st332;
   } else {
-  ExprRes _if416 = {0};
+  ExprRes _if418 = {0};
   if ((k == 4ULL)) {
   uint64_t _sa333 = (uint64_t)(fuel);
   uint64_t _sb334 = (uint64_t)(1ULL);
@@ -9942,9 +9954,9 @@ _tco:;
   }
     _if338 = _if337;
   }
-    _if416 = _if338;
+    _if418 = _if338;
   } else {
-  ExprRes _if415 = {0};
+  ExprRes _if417 = {0};
   if ((k == 6ULL)) {
   uint64_t _sa339 = (uint64_t)(fuel);
   uint64_t _sb340 = (uint64_t)(1ULL);
@@ -9975,9 +9987,9 @@ _tco:;
   }
     _if344 = _if343;
   }
-    _if415 = _if344;
+    _if417 = _if344;
   } else {
-  ExprRes _if414 = {0};
+  ExprRes _if416 = {0};
   if ((dirt_str_eq(txt, "true") || dirt_str_eq(txt, "false"))) {
   ExprRes _st345 = {0};
   _st345.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
@@ -9986,9 +9998,9 @@ _tco:;
   _st345.ty = "Bool";
   _st345.counter = counter;
   _st345.err = "";
-    _if414 = _st345;
+    _if416 = _st345;
   } else {
-  ExprRes _if413 = {0};
+  ExprRes _if415 = {0};
   if (dirt_str_eq(txt, "if")) {
   uint64_t _sa346 = (uint64_t)(fuel);
   uint64_t _sb347 = (uint64_t)(1ULL);
@@ -10042,9 +10054,9 @@ _tco:;
   }
     _if359 = _if358;
   }
-    _if413 = _if359;
+    _if415 = _if359;
   } else {
-  ExprRes _if412 = {0};
+  ExprRes _if414 = {0};
   if (dirt_str_eq(txt, "match")) {
   uint64_t _sa360 = (uint64_t)(fuel);
   uint64_t _sb361 = (uint64_t)(1ULL);
@@ -10078,9 +10090,9 @@ _tco:;
   goto _tco;
     _if374 = (ExprRes){0};
   }
-    _if412 = _if374;
+    _if414 = _if374;
   } else {
-  ExprRes _if411 = {0};
+  ExprRes _if413 = {0};
   if (dirt_str_eq(txt, "provide")) {
   __auto_type lname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))));
   __auto_type is_ext = dirt_map_get_u64((syms).layer_extern, lname);
@@ -10116,12 +10128,12 @@ _tco:;
   }
     _if380 = _if379;
   }
-    _if411 = _if380;
+    _if413 = _if380;
   } else {
-  ExprRes _if410 = {0};
+  ExprRes _if412 = {0};
   if ((k == 1ULL)) {
   __auto_type k1 = dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
-  ExprRes _if408 = {0};
+  ExprRes _if410 = {0};
   if ((k1 == 12ULL)) {
   __auto_type vname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))));
   ExprRes _if383 = {0};
@@ -10144,9 +10156,9 @@ _tco:;
   _st382.err = "SkipSmt";
     _if383 = _st382;
   }
-    _if408 = _if383;
+    _if410 = _if383;
   } else {
-  ExprRes _if407 = {0};
+  ExprRes _if409 = {0};
   if (((k1 == 14ULL) && dirt_map_contains((syms).eff_methods, txt))) {
   __auto_type lname = dirt_map_get_str(vtypes, dirt_str_concat("$layer:", txt));
   ExprRes _if390 = {0};
@@ -10188,18 +10200,18 @@ _tco:;
   }
     _if390 = _if389;
   }
-    _if407 = _if390;
+    _if409 = _if390;
   } else {
-  ExprRes _if406 = {0};
+  ExprRes _if408 = {0};
   if (((k1 == 4ULL) && dirt_map_contains((syms).fn_ret, txt))) {
   uint64_t _sa391 = (uint64_t)(fuel);
   uint64_t _sb392 = (uint64_t)(1ULL);
   __auto_type ar = fn_u__emit_smt_expr(((_sa391 < _sb392) ? (uint64_t)0 : (uint64_t)(_sa391 - _sb392)), 13ULL, ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), syms, vtypes, counter, "", "", "");
-  ExprRes _if400 = {0};
+  ExprRes _if402 = {0};
   if ((!dirt_str_eq((ar).err, ""))) {
-    _if400 = ar;
+    _if402 = ar;
   } else {
-  ExprRes _if399 = {0};
+  ExprRes _if401 = {0};
   if ((((!dirt_str_eq(dirt_map_get_str((syms).fn_needs, txt), "")) && dirt_str_eq((ar).expr, "")) && dirt_map_contains((syms).struct_fields, dirt_str_concat("$fn_bpos:", txt)))) {
   __auto_type bpos = fn_u__str_to_u64(dirt_map_get_str((syms).struct_fields, dirt_str_concat("$fn_bpos:", txt)));
   uint64_t _sa393 = (uint64_t)(fuel);
@@ -10218,82 +10230,91 @@ _tco:;
   _st395.err = "";
     _if396 = _st395;
   }
-    _if399 = _if396;
+    _if401 = _if396;
+  } else {
+  ExprRes _if400 = {0};
+  if ((!dirt_str_eq(dirt_map_get_str((syms).fn_needs, txt), ""))) {
+  ExprRes _st397 = {0};
+  _st397.pos = pos;
+  _st397.stmts = "";
+  _st397.expr = "";
+  _st397.ty = "";
+  _st397.counter = (ar).counter;
+  _st397.err = fn_u__fmt_diag("MissingCapability", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("effectful fn '", (txt)), "' needs {"), (dirt_map_get_str((syms).fn_needs, txt))), "} and cannot be called unprovided in a law")), "wrap in provide { ... } or call a pure fn");
+    _if400 = _st397;
   } else {
   __auto_type rty = dirt_map_get_str((syms).fn_ret, txt);
-  const char* _if397 = {0};
+  const char* _if398 = {0};
   if (dirt_str_eq((ar).expr, "")) {
-    _if397 = dirt_str_concat("fn__", txt);
+    _if398 = dirt_str_concat("fn__", txt);
   } else {
-    _if397 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(fn__", (txt)), " "), ((ar).expr)), ")"));
+    _if398 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(fn__", (txt)), " "), ((ar).expr)), ")"));
   }
-  __auto_type e = _if397;
-  ExprRes _st398 = {0};
-  _st398.pos = (ar).pos;
-  _st398.stmts = "";
-  _st398.expr = e;
-  _st398.ty = rty;
-  _st398.counter = (ar).counter;
-  _st398.err = "";
-    _if399 = _st398;
+  __auto_type e = _if398;
+  ExprRes _st399 = {0};
+  _st399.pos = (ar).pos;
+  _st399.stmts = "";
+  _st399.expr = e;
+  _st399.ty = rty;
+  _st399.counter = (ar).counter;
+  _st399.err = "";
+    _if400 = _st399;
   }
-    _if400 = _if399;
+    _if401 = _if400;
   }
-    _if406 = _if400;
+    _if402 = _if401;
+  }
+    _if408 = _if402;
   } else {
-  ExprRes _if405 = {0};
+  ExprRes _if407 = {0};
   if (dirt_map_contains(vtypes, txt)) {
-  ExprRes _st401 = {0};
-  _st401.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  _st401.stmts = "";
-  _st401.expr = dirt_str_concat("v__", txt);
-  _st401.ty = dirt_map_get_str(vtypes, txt);
-  _st401.counter = counter;
-  _st401.err = "";
-    _if405 = _st401;
-  } else {
-  ExprRes _if404 = {0};
-  if (dirt_map_contains((syms).struct_fields, dirt_str_concat("$const:", txt))) {
-  ExprRes _st402 = {0};
-  _st402.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  _st402.stmts = "";
-  _st402.expr = dirt_str_concat("const__", txt);
-  _st402.ty = dirt_map_get_str((syms).struct_fields, dirt_str_concat("$const:", txt));
-  _st402.counter = counter;
-  _st402.err = "";
-    _if404 = _st402;
-  } else {
   ExprRes _st403 = {0};
-  _st403.pos = pos;
+  _st403.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
   _st403.stmts = "";
-  _st403.expr = "";
-  _st403.ty = "";
+  _st403.expr = dirt_str_concat("v__", txt);
+  _st403.ty = dirt_map_get_str(vtypes, txt);
   _st403.counter = counter;
-  _st403.err = "SkipSmt";
-    _if404 = _st403;
-  }
-    _if405 = _if404;
-  }
-    _if406 = _if405;
+  _st403.err = "";
+    _if407 = _st403;
+  } else {
+  ExprRes _if406 = {0};
+  if (dirt_map_contains((syms).struct_fields, dirt_str_concat("$const:", txt))) {
+  ExprRes _st404 = {0};
+  _st404.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  _st404.stmts = "";
+  _st404.expr = dirt_str_concat("const__", txt);
+  _st404.ty = dirt_map_get_str((syms).struct_fields, dirt_str_concat("$const:", txt));
+  _st404.counter = counter;
+  _st404.err = "";
+    _if406 = _st404;
+  } else {
+  ExprRes _st405 = {0};
+  _st405.pos = pos;
+  _st405.stmts = "";
+  _st405.expr = "";
+  _st405.ty = "";
+  _st405.counter = counter;
+  _st405.err = "SkipSmt";
+    _if406 = _st405;
   }
     _if407 = _if406;
   }
     _if408 = _if407;
   }
-    _if410 = _if408;
+    _if409 = _if408;
+  }
+    _if410 = _if409;
+  }
+    _if412 = _if410;
   } else {
-  ExprRes _st409 = {0};
-  _st409.pos = pos;
-  _st409.stmts = "";
-  _st409.expr = "";
-  _st409.ty = "";
-  _st409.counter = counter;
-  _st409.err = "SkipSmt";
-    _if410 = _st409;
-  }
-    _if411 = _if410;
-  }
-    _if412 = _if411;
+  ExprRes _st411 = {0};
+  _st411.pos = pos;
+  _st411.stmts = "";
+  _st411.expr = "";
+  _st411.ty = "";
+  _st411.counter = counter;
+  _st411.err = "SkipSmt";
+    _if412 = _st411;
   }
     _if413 = _if412;
   }
@@ -10329,13 +10350,17 @@ _tco:;
   }
     _if429 = _if428;
   }
-  return _if429;
+    _if430 = _if429;
+  }
+    _if431 = _if430;
+  }
+  return _if431;
 }
 
 static ExprRes fn_u__emit_expr(uint64_t fuel, uint64_t mode, TokStream ts, uint64_t pos, SymTables syms, DirtMap* vtypes, uint64_t counter, const char* lhs_expr, const char* lhs_ty, const char* lhs_stmts, const char* aux_s) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("emit_expr"); } }
 _tco:;
-  ExprRes _if174 = {0};
+  ExprRes _if176 = {0};
   if ((fuel == 0ULL)) {
   ExprRes _st1 = {0};
   _st1.pos = pos;
@@ -10344,15 +10369,15 @@ _tco:;
   _st1.ty = "U64";
   _st1.counter = counter;
   _st1.err = "FuelExhausted";
-    _if174 = _st1;
+    _if176 = _st1;
   } else {
-  ExprRes _if173 = {0};
+  ExprRes _if175 = {0};
   if ((mode == 0ULL)) {
   uint64_t _sa2 = (uint64_t)(fuel);
   uint64_t _sb3 = (uint64_t)(1ULL);
-    _if173 = fn_u__emit_let_expr(((_sa2 < _sb3) ? (uint64_t)0 : (uint64_t)(_sa2 - _sb3)), ts, pos, syms, vtypes, counter);
+    _if175 = fn_u__emit_let_expr(((_sa2 < _sb3) ? (uint64_t)0 : (uint64_t)(_sa2 - _sb3)), ts, pos, syms, vtypes, counter);
   } else {
-  ExprRes _if172 = {0};
+  ExprRes _if174 = {0};
   if ((mode == 1ULL)) {
   uint64_t _sa4 = (uint64_t)(fuel);
   uint64_t _sb5 = (uint64_t)(1ULL);
@@ -10388,9 +10413,9 @@ _tco:;
   goto _tco;
     _if19 = (ExprRes){0};
   }
-    _if172 = _if19;
+    _if174 = _if19;
   } else {
-  ExprRes _if171 = {0};
+  ExprRes _if173 = {0};
   if ((mode == 10ULL)) {
   __auto_type min_p = fn_u__str_to_u64(aux_s);
   __auto_type k = dirt_array_get_u64((ts).kinds, pos);
@@ -10481,9 +10506,9 @@ _tco:;
   _st43.err = "";
     _if44 = _st43;
   }
-    _if171 = _if44;
+    _if173 = _if44;
   } else {
-  ExprRes _if170 = {0};
+  ExprRes _if172 = {0};
   if ((mode == 2ULL)) {
   uint64_t _sa45 = (uint64_t)(fuel);
   uint64_t _sb46 = (uint64_t)(1ULL);
@@ -10519,15 +10544,15 @@ _tco:;
   goto _tco;
     _if60 = (ExprRes){0};
   }
-    _if170 = _if60;
+    _if172 = _if60;
   } else {
-  ExprRes _if169 = {0};
+  ExprRes _if171 = {0};
   if ((mode == 11ULL)) {
   uint64_t _sa61 = (uint64_t)(fuel);
   uint64_t _sb62 = (uint64_t)(1ULL);
-    _if169 = fn_u__emit_postfix_expr(((_sa61 < _sb62) ? (uint64_t)0 : (uint64_t)(_sa61 - _sb62)), ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts);
+    _if171 = fn_u__emit_postfix_expr(((_sa61 < _sb62) ? (uint64_t)0 : (uint64_t)(_sa61 - _sb62)), ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts);
   } else {
-  ExprRes _if168 = {0};
+  ExprRes _if170 = {0};
   if ((mode == 12ULL)) {
   ExprRes _if75 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 5ULL)) {
@@ -10596,9 +10621,9 @@ _tco:;
   }
     _if75 = _if74;
   }
-    _if168 = _if75;
+    _if170 = _if75;
   } else {
-  ExprRes _if167 = {0};
+  ExprRes _if169 = {0};
   if ((mode == 13ULL)) {
   ExprRes _if104 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 5ULL)) {
@@ -10726,198 +10751,207 @@ _tco:;
   }
     _if104 = _if103;
   }
-    _if167 = _if104;
+    _if169 = _if104;
   } else {
-  ExprRes _if166 = {0};
+  ExprRes _if168 = {0};
   if ((mode == 16ULL)) {
-  ExprRes _if124 = {0};
+  ExprRes _if126 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 5ULL)) {
+  ExprRes _if107 = {0};
+  if ((!dirt_str_eq(aux_s, ""))) {
   ExprRes _st105 = {0};
-  _st105.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  _st105.stmts = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_stmts)), ""), (lhs_expr)), ""), (lhs_ty)), "  goto _tco;\n"));
+  _st105.pos = pos;
+  _st105.stmts = "";
   _st105.expr = "";
   _st105.ty = "";
   _st105.counter = counter;
-  _st105.err = "";
-    _if124 = _st105;
+  _st105.err = fn_u__fmt_diag("ArityMismatch", ts, pos, (dirt_str_concat(dirt_str_concat("too few arguments in tail call (missing '", (aux_s)), "')")), "");
+    _if107 = _st105;
   } else {
-  uint64_t _sa106 = (uint64_t)(fuel);
-  uint64_t _sb107 = (uint64_t)(1ULL);
-  __auto_type ar = fn_u__emit_expr(((_sa106 < _sb107) ? (uint64_t)0 : (uint64_t)(_sa106 - _sb107)), 1ULL, ts, pos, syms, dirt_map_insert(vtypes, "$tail", (uint64_t)(uintptr_t)("0")), counter, "", "", "", "");
-  ExprRes _if123 = {0};
+  ExprRes _st106 = {0};
+  _st106.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  _st106.stmts = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_stmts)), ""), (lhs_expr)), ""), (lhs_ty)), "  goto _tco;\n"));
+  _st106.expr = "";
+  _st106.ty = "";
+  _st106.counter = counter;
+  _st106.err = "";
+    _if107 = _st106;
+  }
+    _if126 = _if107;
+  } else {
+  uint64_t _sa108 = (uint64_t)(fuel);
+  uint64_t _sb109 = (uint64_t)(1ULL);
+  __auto_type ar = fn_u__emit_expr(((_sa108 < _sb109) ? (uint64_t)0 : (uint64_t)(_sa108 - _sb109)), 1ULL, ts, pos, syms, dirt_map_insert(vtypes, "$tail", (uint64_t)(uintptr_t)("0")), counter, "", "", "", "");
+  ExprRes _if125 = {0};
   if ((!dirt_str_eq((ar).err, ""))) {
-    _if123 = ar;
+    _if125 = ar;
   } else {
   __auto_type end_c = fn_u__scan_csv_item(((uint64_t)((uint64_t)(dirt_str_len(aux_s)) + (uint64_t)(1ULL))), aux_s, 0ULL);
   __auto_type pname = dirt_str_slice(aux_s, 0ULL, end_c);
-  const char* _if108 = {0};
+  const char* _if110 = {0};
   if ((end_c < dirt_str_len(aux_s))) {
-    _if108 = dirt_str_slice(aux_s, ((uint64_t)((uint64_t)(end_c) + (uint64_t)(1ULL))), dirt_str_len(aux_s));
+    _if110 = dirt_str_slice(aux_s, ((uint64_t)((uint64_t)(end_c) + (uint64_t)(1ULL))), dirt_str_len(aux_s));
   } else {
-    _if108 = "";
+    _if110 = "";
   }
-  __auto_type rest_p = _if108;
+  __auto_type rest_p = _if110;
   __auto_type tv = dirt_str_concat("_ta", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type ntemps = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_expr)), "  __auto_type "), (tv)), " = "), ((ar).expr)), ";\n"));
   __auto_type nasgns = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_ty)), "  "), (pname)), " = "), (tv)), ";\n"));
-  uint64_t _if109 = {0};
+  uint64_t _if111 = {0};
   if ((dirt_array_get_u64((ts).kinds, (ar).pos) == 10ULL)) {
-    _if109 = ((uint64_t)((uint64_t)((ar).pos) + (uint64_t)(1ULL)));
+    _if111 = ((uint64_t)((uint64_t)((ar).pos) + (uint64_t)(1ULL)));
   } else {
-    _if109 = (ar).pos;
+    _if111 = (ar).pos;
   }
-  __auto_type p1 = _if109;
-  uint64_t _sa110 = (uint64_t)(fuel);
-  uint64_t _sb111 = (uint64_t)(1ULL);
-  __auto_type _ta112 = ((_sa110 < _sb111) ? (uint64_t)0 : (uint64_t)(_sa110 - _sb111));
-  __auto_type _ta113 = 16ULL;
-  __auto_type _ta114 = ts;
-  __auto_type _ta115 = p1;
-  __auto_type _ta116 = syms;
-  __auto_type _ta117 = vtypes;
-  __auto_type _ta118 = ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL)));
-  __auto_type _ta119 = ntemps;
-  __auto_type _ta120 = nasgns;
-  __auto_type _ta121 = dirt_str_concat(lhs_stmts, (ar).stmts);
-  __auto_type _ta122 = rest_p;
-  fuel = _ta112;
-  mode = _ta113;
-  ts = _ta114;
-  pos = _ta115;
-  syms = _ta116;
-  vtypes = _ta117;
-  counter = _ta118;
-  lhs_expr = _ta119;
-  lhs_ty = _ta120;
-  lhs_stmts = _ta121;
-  aux_s = _ta122;
+  __auto_type p1 = _if111;
+  uint64_t _sa112 = (uint64_t)(fuel);
+  uint64_t _sb113 = (uint64_t)(1ULL);
+  __auto_type _ta114 = ((_sa112 < _sb113) ? (uint64_t)0 : (uint64_t)(_sa112 - _sb113));
+  __auto_type _ta115 = 16ULL;
+  __auto_type _ta116 = ts;
+  __auto_type _ta117 = p1;
+  __auto_type _ta118 = syms;
+  __auto_type _ta119 = vtypes;
+  __auto_type _ta120 = ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL)));
+  __auto_type _ta121 = ntemps;
+  __auto_type _ta122 = nasgns;
+  __auto_type _ta123 = dirt_str_concat(lhs_stmts, (ar).stmts);
+  __auto_type _ta124 = rest_p;
+  fuel = _ta114;
+  mode = _ta115;
+  ts = _ta116;
+  pos = _ta117;
+  syms = _ta118;
+  vtypes = _ta119;
+  counter = _ta120;
+  lhs_expr = _ta121;
+  lhs_ty = _ta122;
+  lhs_stmts = _ta123;
+  aux_s = _ta124;
   goto _tco;
-    _if123 = (ExprRes){0};
+    _if125 = (ExprRes){0};
   }
-    _if124 = _if123;
+    _if126 = _if125;
   }
-    _if166 = _if124;
+    _if168 = _if126;
   } else {
-  ExprRes _if165 = {0};
+  ExprRes _if167 = {0};
   if ((mode == 14ULL)) {
-  ExprRes _if159 = {0};
+  ExprRes _if161 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 7ULL)) {
-  ExprRes _st125 = {0};
-  _st125.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  _st125.stmts = lhs_stmts;
-  _st125.expr = lhs_expr;
-  _st125.ty = "";
-  _st125.counter = counter;
-  _st125.err = "";
-    _if159 = _st125;
+  ExprRes _st127 = {0};
+  _st127.pos = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
+  _st127.stmts = lhs_stmts;
+  _st127.expr = lhs_expr;
+  _st127.ty = "";
+  _st127.counter = counter;
+  _st127.err = "";
+    _if161 = _st127;
   } else {
   __auto_type fname = dirt_array_get_str((ts).texts, pos);
   __auto_type p_after_f = ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL)));
-  ExprRes _if158 = {0};
+  ExprRes _if160 = {0};
   if ((dirt_array_get_u64((ts).kinds, p_after_f) == 11ULL)) {
-  uint64_t _sa126 = (uint64_t)(fuel);
-  uint64_t _sb127 = (uint64_t)(1ULL);
-  __auto_type fv = fn_u__emit_expr(((_sa126 < _sb127) ? (uint64_t)0 : (uint64_t)(_sa126 - _sb127)), 1ULL, ts, ((uint64_t)((uint64_t)(p_after_f) + (uint64_t)(1ULL))), syms, dirt_map_insert(vtypes, "$tail", (uint64_t)(uintptr_t)("0")), counter, "", "", "", "");
-  ExprRes _if142 = {0};
+  uint64_t _sa128 = (uint64_t)(fuel);
+  uint64_t _sb129 = (uint64_t)(1ULL);
+  __auto_type fv = fn_u__emit_expr(((_sa128 < _sb129) ? (uint64_t)0 : (uint64_t)(_sa128 - _sb129)), 1ULL, ts, ((uint64_t)((uint64_t)(p_after_f) + (uint64_t)(1ULL))), syms, dirt_map_insert(vtypes, "$tail", (uint64_t)(uintptr_t)("0")), counter, "", "", "", "");
+  ExprRes _if144 = {0};
   if ((!dirt_str_eq((fv).err, ""))) {
-    _if142 = fv;
+    _if144 = fv;
   } else {
   __auto_type asgn = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (aux_s)), "."), (fname)), " = "), ((fv).expr)), ";\n"));
-  uint64_t _if128 = {0};
+  uint64_t _if130 = {0};
   if ((dirt_array_get_u64((ts).kinds, (fv).pos) == 10ULL)) {
-    _if128 = ((uint64_t)((uint64_t)((fv).pos) + (uint64_t)(1ULL)));
+    _if130 = ((uint64_t)((uint64_t)((fv).pos) + (uint64_t)(1ULL)));
   } else {
-    _if128 = (fv).pos;
+    _if130 = (fv).pos;
   }
-  __auto_type p1 = _if128;
-  uint64_t _sa129 = (uint64_t)(fuel);
-  uint64_t _sb130 = (uint64_t)(1ULL);
-  __auto_type _ta131 = ((_sa129 < _sb130) ? (uint64_t)0 : (uint64_t)(_sa129 - _sb130));
-  __auto_type _ta132 = 14ULL;
-  __auto_type _ta133 = ts;
-  __auto_type _ta134 = p1;
-  __auto_type _ta135 = syms;
-  __auto_type _ta136 = vtypes;
-  __auto_type _ta137 = (fv).counter;
-  __auto_type _ta138 = dirt_str_concat(lhs_expr, asgn);
-  __auto_type _ta139 = "";
-  __auto_type _ta140 = dirt_str_concat(lhs_stmts, (fv).stmts);
-  __auto_type _ta141 = aux_s;
-  fuel = _ta131;
-  mode = _ta132;
-  ts = _ta133;
-  pos = _ta134;
-  syms = _ta135;
-  vtypes = _ta136;
-  counter = _ta137;
-  lhs_expr = _ta138;
-  lhs_ty = _ta139;
-  lhs_stmts = _ta140;
-  aux_s = _ta141;
+  __auto_type p1 = _if130;
+  uint64_t _sa131 = (uint64_t)(fuel);
+  uint64_t _sb132 = (uint64_t)(1ULL);
+  __auto_type _ta133 = ((_sa131 < _sb132) ? (uint64_t)0 : (uint64_t)(_sa131 - _sb132));
+  __auto_type _ta134 = 14ULL;
+  __auto_type _ta135 = ts;
+  __auto_type _ta136 = p1;
+  __auto_type _ta137 = syms;
+  __auto_type _ta138 = vtypes;
+  __auto_type _ta139 = (fv).counter;
+  __auto_type _ta140 = dirt_str_concat(lhs_expr, asgn);
+  __auto_type _ta141 = "";
+  __auto_type _ta142 = dirt_str_concat(lhs_stmts, (fv).stmts);
+  __auto_type _ta143 = aux_s;
+  fuel = _ta133;
+  mode = _ta134;
+  ts = _ta135;
+  pos = _ta136;
+  syms = _ta137;
+  vtypes = _ta138;
+  counter = _ta139;
+  lhs_expr = _ta140;
+  lhs_ty = _ta141;
+  lhs_stmts = _ta142;
+  aux_s = _ta143;
   goto _tco;
-    _if142 = (ExprRes){0};
+    _if144 = (ExprRes){0};
   }
-    _if158 = _if142;
+    _if160 = _if144;
   } else {
-  const char* _if143 = {0};
+  const char* _if145 = {0};
   if (dirt_map_contains(vtypes, dirt_str_concat("$cvar:", fname))) {
-    _if143 = dirt_map_get_str(vtypes, dirt_str_concat("$cvar:", fname));
+    _if145 = dirt_map_get_str(vtypes, dirt_str_concat("$cvar:", fname));
   } else {
-    _if143 = fname;
+    _if145 = fname;
   }
-  __auto_type cval = _if143;
+  __auto_type cval = _if145;
   __auto_type asgn = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (aux_s)), "."), (fname)), " = "), (cval)), ";\n"));
-  uint64_t _if144 = {0};
+  uint64_t _if146 = {0};
   if ((dirt_array_get_u64((ts).kinds, p_after_f) == 10ULL)) {
-    _if144 = ((uint64_t)((uint64_t)(p_after_f) + (uint64_t)(1ULL)));
+    _if146 = ((uint64_t)((uint64_t)(p_after_f) + (uint64_t)(1ULL)));
   } else {
-    _if144 = p_after_f;
+    _if146 = p_after_f;
   }
-  __auto_type p1 = _if144;
-  uint64_t _sa145 = (uint64_t)(fuel);
-  uint64_t _sb146 = (uint64_t)(1ULL);
-  __auto_type _ta147 = ((_sa145 < _sb146) ? (uint64_t)0 : (uint64_t)(_sa145 - _sb146));
-  __auto_type _ta148 = 14ULL;
-  __auto_type _ta149 = ts;
-  __auto_type _ta150 = p1;
-  __auto_type _ta151 = syms;
-  __auto_type _ta152 = vtypes;
-  __auto_type _ta153 = counter;
-  __auto_type _ta154 = dirt_str_concat(lhs_expr, asgn);
-  __auto_type _ta155 = "";
-  __auto_type _ta156 = lhs_stmts;
-  __auto_type _ta157 = aux_s;
-  fuel = _ta147;
-  mode = _ta148;
-  ts = _ta149;
-  pos = _ta150;
-  syms = _ta151;
-  vtypes = _ta152;
-  counter = _ta153;
-  lhs_expr = _ta154;
-  lhs_ty = _ta155;
-  lhs_stmts = _ta156;
-  aux_s = _ta157;
+  __auto_type p1 = _if146;
+  uint64_t _sa147 = (uint64_t)(fuel);
+  uint64_t _sb148 = (uint64_t)(1ULL);
+  __auto_type _ta149 = ((_sa147 < _sb148) ? (uint64_t)0 : (uint64_t)(_sa147 - _sb148));
+  __auto_type _ta150 = 14ULL;
+  __auto_type _ta151 = ts;
+  __auto_type _ta152 = p1;
+  __auto_type _ta153 = syms;
+  __auto_type _ta154 = vtypes;
+  __auto_type _ta155 = counter;
+  __auto_type _ta156 = dirt_str_concat(lhs_expr, asgn);
+  __auto_type _ta157 = "";
+  __auto_type _ta158 = lhs_stmts;
+  __auto_type _ta159 = aux_s;
+  fuel = _ta149;
+  mode = _ta150;
+  ts = _ta151;
+  pos = _ta152;
+  syms = _ta153;
+  vtypes = _ta154;
+  counter = _ta155;
+  lhs_expr = _ta156;
+  lhs_ty = _ta157;
+  lhs_stmts = _ta158;
+  aux_s = _ta159;
   goto _tco;
-    _if158 = (ExprRes){0};
+    _if160 = (ExprRes){0};
   }
-    _if159 = _if158;
+    _if161 = _if160;
   }
-    _if165 = _if159;
+    _if167 = _if161;
   } else {
-  ExprRes _if164 = {0};
+  ExprRes _if166 = {0};
   if ((mode == 15ULL)) {
-  uint64_t _sa160 = (uint64_t)(fuel);
-  uint64_t _sb161 = (uint64_t)(1ULL);
-    _if164 = fn_u__emit_match_arms(((_sa160 < _sb161) ? (uint64_t)0 : (uint64_t)(_sa160 - _sb161)), ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts, aux_s);
-  } else {
   uint64_t _sa162 = (uint64_t)(fuel);
   uint64_t _sb163 = (uint64_t)(1ULL);
-    _if164 = fn_u__emit_primary_expr(((_sa162 < _sb163) ? (uint64_t)0 : (uint64_t)(_sa162 - _sb163)), ts, pos, syms, vtypes, counter);
-  }
-    _if165 = _if164;
-  }
-    _if166 = _if165;
+    _if166 = fn_u__emit_match_arms(((_sa162 < _sb163) ? (uint64_t)0 : (uint64_t)(_sa162 - _sb163)), ts, pos, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts, aux_s);
+  } else {
+  uint64_t _sa164 = (uint64_t)(fuel);
+  uint64_t _sb165 = (uint64_t)(1ULL);
+    _if166 = fn_u__emit_primary_expr(((_sa164 < _sb165) ? (uint64_t)0 : (uint64_t)(_sa164 - _sb165)), ts, pos, syms, vtypes, counter);
   }
     _if167 = _if166;
   }
@@ -10935,7 +10969,11 @@ _tco:;
   }
     _if174 = _if173;
   }
-  return _if174;
+    _if175 = _if174;
+  }
+    _if176 = _if175;
+  }
+  return _if176;
 }
 
 static ExprRes fn_u__emit_layer_methods(uint64_t rem, TokStream ts, uint64_t pos, const char* lname, SymTables syms, const char* c_acc, const char* smt_acc) {
@@ -11090,9 +11128,13 @@ static bool fn_u__is_reflexive_law_body(TokStream ts, uint64_t p_brace, uint64_t
   __auto_type b_end = ((_sa1 < _sb2) ? (uint64_t)0 : (uint64_t)(_sa1 - _sb2));
   uint64_t _sa3 = (uint64_t)(b_end);
   uint64_t _sb4 = (uint64_t)(p_brace);
-  __auto_type eq_p = fn_u__find_tok_kind(((uint64_t)((uint64_t)(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4))) + (uint64_t)(1ULL))), ts, p_brace, b_end, 18ULL);
+  __auto_type span = ((uint64_t)((uint64_t)(((_sa3 < _sb4) ? (uint64_t)0 : (uint64_t)(_sa3 - _sb4))) + (uint64_t)(1ULL)));
+  __auto_type has_and = (fn_u__find_tok_kind(span, ts, p_brace, b_end, 22ULL) > 0ULL);
+  __auto_type has_or = (fn_u__find_tok_kind(span, ts, p_brace, b_end, 23ULL) > 0ULL);
+  __auto_type has_semi = (fn_u__find_tok_kind(span, ts, p_brace, b_end, 13ULL) > 0ULL);
+  __auto_type eq_p = fn_u__find_tok_kind(span, ts, p_brace, b_end, 18ULL);
   bool _if9 = {0};
-  if ((((eq_p == 0ULL) || (eq_p <= p_brace)) || (((uint64_t)((uint64_t)(eq_p) + (uint64_t)(1ULL))) >= b_end))) {
+  if ((((((has_and || has_or) || has_semi) || (eq_p == 0ULL)) || (eq_p <= p_brace)) || (((uint64_t)((uint64_t)(eq_p) + (uint64_t)(1ULL))) >= b_end))) {
     _if9 = false;
   } else {
   uint64_t _sa5 = (uint64_t)(eq_p);
@@ -11199,7 +11241,7 @@ _tco:;
 static CompileRes fn_u__emit_fns_loop(uint64_t rem, TokStream ts, uint64_t pos, SymTables syms, const char* acc, const char* wasm_acc, const char* smt_fns, DirtArray* law_names, DirtArray* law_smts, DirtArray* law_labels) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("emit_fns_loop"); } }
 _tco:;
-  CompileRes _if241 = {0};
+  CompileRes _if249 = {0};
   if (((rem == 0ULL) || (dirt_array_get_u64((ts).kinds, pos) == 0ULL))) {
   CompileRes _st1 = {0};
   _st1.c_code = acc;
@@ -11208,10 +11250,10 @@ _tco:;
   _st1.law_smts = law_smts;
   _st1.law_labels = law_labels;
   _st1.err = "";
-    _if241 = _st1;
+    _if249 = _st1;
   } else {
   __auto_type kw = dirt_array_get_str((ts).texts, pos);
-  CompileRes _if240 = {0};
+  CompileRes _if248 = {0};
   if (dirt_str_eq(kw, "@")) {
   __auto_type p1 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
   uint64_t _if2 = {0};
@@ -11244,9 +11286,9 @@ _tco:;
   law_smts = _ta13;
   law_labels = _ta14;
   goto _tco;
-    _if240 = (CompileRes){0};
+    _if248 = (CompileRes){0};
   } else {
-  CompileRes _if239 = {0};
+  CompileRes _if247 = {0};
   if (dirt_str_eq(kw, "type")) {
   __auto_type tname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type btr = fn_u__parse_type_ref(ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(3ULL))));
@@ -11324,9 +11366,9 @@ _tco:;
   }
     _if33 = _if32;
   }
-    _if239 = _if33;
+    _if247 = _if33;
   } else {
-  CompileRes _if238 = {0};
+  CompileRes _if246 = {0};
   if ((dirt_str_eq(kw, "enum") || dirt_str_eq(kw, "effect"))) {
   uint64_t _if34 = {0};
   if ((dirt_str_eq(kw, "enum") && (dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 8ULL))) {
@@ -11359,9 +11401,9 @@ _tco:;
   law_smts = _ta45;
   law_labels = _ta46;
   goto _tco;
-    _if238 = (CompileRes){0};
+    _if246 = (CompileRes){0};
   } else {
-  CompileRes _if237 = {0};
+  CompileRes _if245 = {0};
   if (dirt_str_eq(kw, "struct")) {
   uint64_t _if47 = {0};
   if ((dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 8ULL)) {
@@ -11394,15 +11436,15 @@ _tco:;
   law_smts = _ta58;
   law_labels = _ta59;
   goto _tco;
-    _if237 = (CompileRes){0};
+    _if245 = (CompileRes){0};
   } else {
-  CompileRes _if236 = {0};
+  CompileRes _if244 = {0};
   if (dirt_str_eq(kw, "const")) {
   __auto_type cname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type tr = fn_u__parse_type_ref(ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(3ULL))));
   __auto_type fuel = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) * (uint64_t)(8ULL)))) + (uint64_t)(64ULL)));
   __auto_type er = fn_u__emit_expr(fuel, 1ULL, ts, ((uint64_t)((uint64_t)((tr).pos) + (uint64_t)(1ULL))), syms, fn_u__empty_str_map(), 1ULL, "", "", "", "");
-  CompileRes _if76 = {0};
+  CompileRes _if80 = {0};
   if ((!dirt_str_eq((er).err, ""))) {
   CompileRes _st60 = {0};
   _st60.c_code = "";
@@ -11411,603 +11453,632 @@ _tco:;
   _st60.law_smts = law_smts;
   _st60.law_labels = law_labels;
   _st60.err = (er).err;
-    _if76 = _st60;
+    _if80 = _st60;
   } else {
-  uint64_t _if61 = {0};
+  CompileRes _if79 = {0};
+  if (dirt_map_contains((syms).struct_fields, dirt_str_concat("$ref_base:", (tr).bty))) {
+  CompileRes _st61 = {0};
+  _st61.c_code = "";
+  _st61.wasm_code = "";
+  _st61.law_names = law_names;
+  _st61.law_smts = law_smts;
+  _st61.law_labels = law_labels;
+  _st61.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("const '", (cname)), "' cannot forge refinement type '"), ((tr).bty)), "' directly")), "use the refinement constructor ::new");
+    _if79 = _st61;
+  } else {
+  CompileRes _if78 = {0};
+  if ((fn_u__types_compat((er).ty, (tr).bty) == false)) {
+  CompileRes _st62 = {0};
+  _st62.c_code = "";
+  _st62.wasm_code = "";
+  _st62.law_names = law_names;
+  _st62.law_smts = law_smts;
+  _st62.law_labels = law_labels;
+  _st62.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("const '", (cname)), "' expects '"), ((tr).bty)), "', got '"), ((er).ty)), "'")), "");
+    _if78 = _st62;
+  } else {
+  uint64_t _if63 = {0};
   if ((dirt_array_get_u64((ts).kinds, (er).pos) == 13ULL)) {
-    _if61 = ((uint64_t)((uint64_t)((er).pos) + (uint64_t)(1ULL)));
+    _if63 = ((uint64_t)((uint64_t)((er).pos) + (uint64_t)(1ULL)));
   } else {
-    _if61 = (er).pos;
+    _if63 = (er).pos;
   }
-  __auto_type next_pos = _if61;
+  __auto_type next_pos = _if63;
   __auto_type cd = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("static const ", ((tr).cty)), " const__"), (cname)), " = "), ((er).expr)), ";\n"));
   __auto_type rsort = fn_u__smt_sort_of((tr).bty, (syms).enum_set);
-  const char* _if63 = {0};
+  const char* _if65 = {0};
   if ((!dirt_str_eq(rsort, ""))) {
   __auto_type sf = fn_u__emit_smt_expr(fuel, 1ULL, ts, ((uint64_t)((uint64_t)((tr).pos) + (uint64_t)(1ULL))), syms, fn_u__empty_str_map(), 0ULL, "", "", "");
-  const char* _if62 = {0};
+  const char* _if64 = {0};
   if (dirt_str_eq((sf).err, "")) {
-    _if62 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (smt_fns)), "(define-fun const__"), (cname)), " () "), (rsort)), " "), ((sf).expr)), ")\n"));
+    _if64 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (smt_fns)), "(define-fun const__"), (cname)), " () "), (rsort)), " "), ((sf).expr)), ")\n"));
   } else {
-    _if62 = smt_fns;
+    _if64 = smt_fns;
   }
-    _if63 = _if62;
+    _if65 = _if64;
   } else {
-    _if63 = smt_fns;
+    _if65 = smt_fns;
   }
-  __auto_type nsmt = _if63;
-  uint64_t _sa64 = (uint64_t)(rem);
-  uint64_t _sb65 = (uint64_t)(1ULL);
-  __auto_type _ta66 = ((_sa64 < _sb65) ? (uint64_t)0 : (uint64_t)(_sa64 - _sb65));
-  __auto_type _ta67 = ts;
-  __auto_type _ta68 = next_pos;
-  __auto_type _ta69 = syms;
-  __auto_type _ta70 = dirt_str_concat(acc, cd);
-  __auto_type _ta71 = dirt_str_concat(wasm_acc, cd);
-  __auto_type _ta72 = nsmt;
-  __auto_type _ta73 = law_names;
-  __auto_type _ta74 = law_smts;
-  __auto_type _ta75 = law_labels;
-  rem = _ta66;
-  ts = _ta67;
-  pos = _ta68;
-  syms = _ta69;
-  acc = _ta70;
-  wasm_acc = _ta71;
-  smt_fns = _ta72;
-  law_names = _ta73;
-  law_smts = _ta74;
-  law_labels = _ta75;
+  __auto_type nsmt = _if65;
+  uint64_t _sa66 = (uint64_t)(rem);
+  uint64_t _sb67 = (uint64_t)(1ULL);
+  __auto_type _ta68 = ((_sa66 < _sb67) ? (uint64_t)0 : (uint64_t)(_sa66 - _sb67));
+  __auto_type _ta69 = ts;
+  __auto_type _ta70 = next_pos;
+  __auto_type _ta71 = syms;
+  __auto_type _ta72 = dirt_str_concat(acc, cd);
+  __auto_type _ta73 = dirt_str_concat(wasm_acc, cd);
+  __auto_type _ta74 = nsmt;
+  __auto_type _ta75 = law_names;
+  __auto_type _ta76 = law_smts;
+  __auto_type _ta77 = law_labels;
+  rem = _ta68;
+  ts = _ta69;
+  pos = _ta70;
+  syms = _ta71;
+  acc = _ta72;
+  wasm_acc = _ta73;
+  smt_fns = _ta74;
+  law_names = _ta75;
+  law_smts = _ta76;
+  law_labels = _ta77;
   goto _tco;
-    _if76 = (CompileRes){0};
+    _if78 = (CompileRes){0};
   }
-    _if236 = _if76;
+    _if79 = _if78;
+  }
+    _if80 = _if79;
+  }
+    _if244 = _if80;
   } else {
-  CompileRes _if235 = {0};
+  CompileRes _if243 = {0};
   if (dirt_str_eq(kw, "error")) {
-  uint64_t _if77 = {0};
+  uint64_t _if81 = {0};
   if ((dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 11ULL)) {
-    _if77 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(4ULL)));
+    _if81 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(4ULL)));
   } else {
-    _if77 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
+    _if81 = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
   }
-  __auto_type p_brace = _if77;
+  __auto_type p_brace = _if81;
   __auto_type next_pos = fn_u__skip_braced(rem, ts, ((uint64_t)((uint64_t)(p_brace) + (uint64_t)(1ULL))), 1ULL);
-  uint64_t _sa78 = (uint64_t)(rem);
-  uint64_t _sb79 = (uint64_t)(1ULL);
-  __auto_type _ta80 = ((_sa78 < _sb79) ? (uint64_t)0 : (uint64_t)(_sa78 - _sb79));
-  __auto_type _ta81 = ts;
-  __auto_type _ta82 = next_pos;
-  __auto_type _ta83 = syms;
-  __auto_type _ta84 = acc;
-  __auto_type _ta85 = wasm_acc;
-  __auto_type _ta86 = smt_fns;
-  __auto_type _ta87 = law_names;
-  __auto_type _ta88 = law_smts;
-  __auto_type _ta89 = law_labels;
-  rem = _ta80;
-  ts = _ta81;
-  pos = _ta82;
-  syms = _ta83;
-  acc = _ta84;
-  wasm_acc = _ta85;
-  smt_fns = _ta86;
-  law_names = _ta87;
-  law_smts = _ta88;
-  law_labels = _ta89;
+  uint64_t _sa82 = (uint64_t)(rem);
+  uint64_t _sb83 = (uint64_t)(1ULL);
+  __auto_type _ta84 = ((_sa82 < _sb83) ? (uint64_t)0 : (uint64_t)(_sa82 - _sb83));
+  __auto_type _ta85 = ts;
+  __auto_type _ta86 = next_pos;
+  __auto_type _ta87 = syms;
+  __auto_type _ta88 = acc;
+  __auto_type _ta89 = wasm_acc;
+  __auto_type _ta90 = smt_fns;
+  __auto_type _ta91 = law_names;
+  __auto_type _ta92 = law_smts;
+  __auto_type _ta93 = law_labels;
+  rem = _ta84;
+  ts = _ta85;
+  pos = _ta86;
+  syms = _ta87;
+  acc = _ta88;
+  wasm_acc = _ta89;
+  smt_fns = _ta90;
+  law_names = _ta91;
+  law_smts = _ta92;
+  law_labels = _ta93;
   goto _tco;
-    _if235 = (CompileRes){0};
+    _if243 = (CompileRes){0};
   } else {
-  CompileRes _if234 = {0};
+  CompileRes _if242 = {0};
   if (dirt_str_eq(kw, "extern")) {
   __auto_type next_pos = fn_u__skip_braced(rem, ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(6ULL))), 1ULL);
-  uint64_t _sa90 = (uint64_t)(rem);
-  uint64_t _sb91 = (uint64_t)(1ULL);
-  __auto_type _ta92 = ((_sa90 < _sb91) ? (uint64_t)0 : (uint64_t)(_sa90 - _sb91));
-  __auto_type _ta93 = ts;
-  __auto_type _ta94 = next_pos;
-  __auto_type _ta95 = syms;
-  __auto_type _ta96 = acc;
-  __auto_type _ta97 = wasm_acc;
-  __auto_type _ta98 = smt_fns;
-  __auto_type _ta99 = law_names;
-  __auto_type _ta100 = law_smts;
-  __auto_type _ta101 = law_labels;
-  rem = _ta92;
-  ts = _ta93;
-  pos = _ta94;
-  syms = _ta95;
-  acc = _ta96;
-  wasm_acc = _ta97;
-  smt_fns = _ta98;
-  law_names = _ta99;
-  law_smts = _ta100;
-  law_labels = _ta101;
+  uint64_t _sa94 = (uint64_t)(rem);
+  uint64_t _sb95 = (uint64_t)(1ULL);
+  __auto_type _ta96 = ((_sa94 < _sb95) ? (uint64_t)0 : (uint64_t)(_sa94 - _sb95));
+  __auto_type _ta97 = ts;
+  __auto_type _ta98 = next_pos;
+  __auto_type _ta99 = syms;
+  __auto_type _ta100 = acc;
+  __auto_type _ta101 = wasm_acc;
+  __auto_type _ta102 = smt_fns;
+  __auto_type _ta103 = law_names;
+  __auto_type _ta104 = law_smts;
+  __auto_type _ta105 = law_labels;
+  rem = _ta96;
+  ts = _ta97;
+  pos = _ta98;
+  syms = _ta99;
+  acc = _ta100;
+  wasm_acc = _ta101;
+  smt_fns = _ta102;
+  law_names = _ta103;
+  law_smts = _ta104;
+  law_labels = _ta105;
   goto _tco;
-    _if234 = (CompileRes){0};
+    _if242 = (CompileRes){0};
   } else {
-  CompileRes _if233 = {0};
+  CompileRes _if241 = {0};
   if (dirt_str_eq(kw, "layer")) {
   __auto_type lname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type lr = fn_u__emit_layer_methods(rem, ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(5ULL))), lname, syms, "", "");
-  CompileRes _if115 = {0};
+  CompileRes _if119 = {0};
   if ((!dirt_str_eq((lr).err, ""))) {
-  CompileRes _st102 = {0};
-  _st102.c_code = "";
-  _st102.wasm_code = "";
-  _st102.law_names = law_names;
-  _st102.law_smts = law_smts;
-  _st102.law_labels = law_labels;
-  _st102.err = (lr).err;
-    _if115 = _st102;
+  CompileRes _st106 = {0};
+  _st106.c_code = "";
+  _st106.wasm_code = "";
+  _st106.law_names = law_names;
+  _st106.law_smts = law_smts;
+  _st106.law_labels = law_labels;
+  _st106.err = (lr).err;
+    _if119 = _st106;
   } else {
-  uint64_t _sa103 = (uint64_t)(rem);
-  uint64_t _sb104 = (uint64_t)(1ULL);
-  __auto_type _ta105 = ((_sa103 < _sb104) ? (uint64_t)0 : (uint64_t)(_sa103 - _sb104));
-  __auto_type _ta106 = ts;
-  __auto_type _ta107 = (lr).pos;
-  __auto_type _ta108 = syms;
-  __auto_type _ta109 = dirt_str_concat(acc, (lr).expr);
-  __auto_type _ta110 = wasm_acc;
-  __auto_type _ta111 = dirt_str_concat(smt_fns, (lr).stmts);
-  __auto_type _ta112 = law_names;
-  __auto_type _ta113 = law_smts;
-  __auto_type _ta114 = law_labels;
-  rem = _ta105;
-  ts = _ta106;
-  pos = _ta107;
-  syms = _ta108;
-  acc = _ta109;
-  wasm_acc = _ta110;
-  smt_fns = _ta111;
-  law_names = _ta112;
-  law_smts = _ta113;
-  law_labels = _ta114;
+  uint64_t _sa107 = (uint64_t)(rem);
+  uint64_t _sb108 = (uint64_t)(1ULL);
+  __auto_type _ta109 = ((_sa107 < _sb108) ? (uint64_t)0 : (uint64_t)(_sa107 - _sb108));
+  __auto_type _ta110 = ts;
+  __auto_type _ta111 = (lr).pos;
+  __auto_type _ta112 = syms;
+  __auto_type _ta113 = dirt_str_concat(acc, (lr).expr);
+  __auto_type _ta114 = wasm_acc;
+  __auto_type _ta115 = dirt_str_concat(smt_fns, (lr).stmts);
+  __auto_type _ta116 = law_names;
+  __auto_type _ta117 = law_smts;
+  __auto_type _ta118 = law_labels;
+  rem = _ta109;
+  ts = _ta110;
+  pos = _ta111;
+  syms = _ta112;
+  acc = _ta113;
+  wasm_acc = _ta114;
+  smt_fns = _ta115;
+  law_names = _ta116;
+  law_smts = _ta117;
+  law_labels = _ta118;
   goto _tco;
-    _if115 = (CompileRes){0};
+    _if119 = (CompileRes){0};
   }
-    _if233 = _if115;
+    _if241 = _if119;
   } else {
-  CompileRes _if232 = {0};
+  CompileRes _if240 = {0};
   if (dirt_str_eq(kw, "proof")) {
   __auto_type pname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type pr = fn_u__parse_params(ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), (syms).enum_set);
-  uint64_t _if116 = {0};
+  uint64_t _if120 = {0};
   if ((dirt_array_get_u64((ts).kinds, (pr).pos) == 15ULL)) {
-    _if116 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(2ULL)));
+    _if120 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(2ULL)));
   } else {
-    _if116 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL)));
+    _if120 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL)));
   }
-  __auto_type p_brace = _if116;
+  __auto_type p_brace = _if120;
   __auto_type next_pos = fn_u__skip_braced(rem, ts, p_brace, 1ULL);
-  uint64_t _sa117 = (uint64_t)(next_pos);
-  uint64_t _sb118 = (uint64_t)(p_brace);
-  __auto_type perr = fn_u__validate_manual_proof(((uint64_t)((uint64_t)(((_sa117 < _sb118) ? (uint64_t)0 : (uint64_t)(_sa117 - _sb118))) + (uint64_t)(1ULL))), ts, p_brace, next_pos, pname, syms, false);
-  CompileRes _if132 = {0};
+  uint64_t _sa121 = (uint64_t)(next_pos);
+  uint64_t _sb122 = (uint64_t)(p_brace);
+  __auto_type perr = fn_u__validate_manual_proof(((uint64_t)((uint64_t)(((_sa121 < _sb122) ? (uint64_t)0 : (uint64_t)(_sa121 - _sb122))) + (uint64_t)(1ULL))), ts, p_brace, next_pos, pname, syms, false);
+  CompileRes _if136 = {0};
   if ((!dirt_str_eq(perr, ""))) {
-  CompileRes _st119 = {0};
-  _st119.c_code = "";
-  _st119.wasm_code = "";
-  _st119.law_names = law_names;
-  _st119.law_smts = law_smts;
-  _st119.law_labels = law_labels;
-  _st119.err = perr;
-    _if132 = _st119;
+  CompileRes _st123 = {0};
+  _st123.c_code = "";
+  _st123.wasm_code = "";
+  _st123.law_names = law_names;
+  _st123.law_smts = law_smts;
+  _st123.law_labels = law_labels;
+  _st123.err = perr;
+    _if136 = _st123;
   } else {
-  uint64_t _sa120 = (uint64_t)(rem);
-  uint64_t _sb121 = (uint64_t)(1ULL);
-  __auto_type _ta122 = ((_sa120 < _sb121) ? (uint64_t)0 : (uint64_t)(_sa120 - _sb121));
-  __auto_type _ta123 = ts;
-  __auto_type _ta124 = next_pos;
-  __auto_type _ta125 = syms;
-  __auto_type _ta126 = acc;
-  __auto_type _ta127 = wasm_acc;
-  __auto_type _ta128 = smt_fns;
-  __auto_type _ta129 = law_names;
-  __auto_type _ta130 = law_smts;
-  __auto_type _ta131 = law_labels;
-  rem = _ta122;
-  ts = _ta123;
-  pos = _ta124;
-  syms = _ta125;
-  acc = _ta126;
-  wasm_acc = _ta127;
-  smt_fns = _ta128;
-  law_names = _ta129;
-  law_smts = _ta130;
-  law_labels = _ta131;
+  uint64_t _sa124 = (uint64_t)(rem);
+  uint64_t _sb125 = (uint64_t)(1ULL);
+  __auto_type _ta126 = ((_sa124 < _sb125) ? (uint64_t)0 : (uint64_t)(_sa124 - _sb125));
+  __auto_type _ta127 = ts;
+  __auto_type _ta128 = next_pos;
+  __auto_type _ta129 = syms;
+  __auto_type _ta130 = acc;
+  __auto_type _ta131 = wasm_acc;
+  __auto_type _ta132 = smt_fns;
+  __auto_type _ta133 = law_names;
+  __auto_type _ta134 = law_smts;
+  __auto_type _ta135 = law_labels;
+  rem = _ta126;
+  ts = _ta127;
+  pos = _ta128;
+  syms = _ta129;
+  acc = _ta130;
+  wasm_acc = _ta131;
+  smt_fns = _ta132;
+  law_names = _ta133;
+  law_smts = _ta134;
+  law_labels = _ta135;
   goto _tco;
-    _if132 = (CompileRes){0};
+    _if136 = (CompileRes){0};
   }
-    _if232 = _if132;
+    _if240 = _if136;
   } else {
-  CompileRes _if231 = {0};
+  CompileRes _if239 = {0};
   if (dirt_str_eq(kw, "law")) {
   __auto_type lname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type pr = fn_u__parse_law_params_loop(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(1ULL))), ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(3ULL))), syms, "", fn_u__empty_str_map());
-  uint64_t _if133 = {0};
+  uint64_t _if137 = {0};
   if ((dirt_array_get_u64((ts).kinds, (pr).pos) == 15ULL)) {
-    _if133 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(2ULL)));
+    _if137 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(2ULL)));
   } else {
-    _if133 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL)));
+    _if137 = ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL)));
   }
-  __auto_type p_brace = _if133;
+  __auto_type p_brace = _if137;
   __auto_type next_pos = fn_u__skip_braced(rem, ts, p_brace, 1ULL);
   __auto_type has_manual = dirt_map_contains((syms).struct_fields, dirt_str_concat("$proof_pos:", lname));
-  CompileRes _if186 = {0};
+  CompileRes _if194 = {0};
   if (dirt_str_eq((pr).smt_decls, "SKIP")) {
-  CompileRes _if149 = {0};
+  CompileRes _if153 = {0};
   if ((has_manual && fn_u__is_reflexive_law_body(ts, p_brace, next_pos))) {
-  uint64_t _sa134 = (uint64_t)(rem);
-  uint64_t _sb135 = (uint64_t)(1ULL);
-  __auto_type _ta136 = ((_sa134 < _sb135) ? (uint64_t)0 : (uint64_t)(_sa134 - _sb135));
-  __auto_type _ta137 = ts;
-  __auto_type _ta138 = next_pos;
-  __auto_type _ta139 = syms;
-  __auto_type _ta140 = acc;
-  __auto_type _ta141 = wasm_acc;
-  __auto_type _ta142 = smt_fns;
-  __auto_type _ta143 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
-  __auto_type _ta144 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(dirt_str_concat("REFL:", lname)));
-  __auto_type _ta145 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)("proved(refl)"));
-  rem = _ta136;
-  ts = _ta137;
-  pos = _ta138;
-  syms = _ta139;
-  acc = _ta140;
-  wasm_acc = _ta141;
-  smt_fns = _ta142;
-  law_names = _ta143;
-  law_smts = _ta144;
-  law_labels = _ta145;
+  uint64_t _sa138 = (uint64_t)(rem);
+  uint64_t _sb139 = (uint64_t)(1ULL);
+  __auto_type _ta140 = ((_sa138 < _sb139) ? (uint64_t)0 : (uint64_t)(_sa138 - _sb139));
+  __auto_type _ta141 = ts;
+  __auto_type _ta142 = next_pos;
+  __auto_type _ta143 = syms;
+  __auto_type _ta144 = acc;
+  __auto_type _ta145 = wasm_acc;
+  __auto_type _ta146 = smt_fns;
+  __auto_type _ta147 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
+  __auto_type _ta148 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(dirt_str_concat("REFL:", lname)));
+  __auto_type _ta149 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)("proved(refl)"));
+  rem = _ta140;
+  ts = _ta141;
+  pos = _ta142;
+  syms = _ta143;
+  acc = _ta144;
+  wasm_acc = _ta145;
+  smt_fns = _ta146;
+  law_names = _ta147;
+  law_smts = _ta148;
+  law_labels = _ta149;
   goto _tco;
-    _if149 = (CompileRes){0};
+    _if153 = (CompileRes){0};
   } else {
-  CompileRes _if148 = {0};
+  CompileRes _if152 = {0};
   if (has_manual) {
-  CompileRes _st146 = {0};
-  _st146.c_code = "";
-  _st146.wasm_code = "";
-  _st146.law_names = law_names;
-  _st146.law_smts = law_smts;
-  _st146.law_labels = law_labels;
-  _st146.err = fn_u__fmt_diag("ProofUnverified", ts, pos, (dirt_str_concat(dirt_str_concat("manual proof for '", (lname)), "' could not be discharged by definitional equality or SMT")), "simplify law or provide a verifiable proposition");
-    _if148 = _st146;
+  CompileRes _st150 = {0};
+  _st150.c_code = "";
+  _st150.wasm_code = "";
+  _st150.law_names = law_names;
+  _st150.law_smts = law_smts;
+  _st150.law_labels = law_labels;
+  _st150.err = fn_u__fmt_diag("ProofUnverified", ts, pos, (dirt_str_concat(dirt_str_concat("manual proof for '", (lname)), "' could not be discharged by definitional equality or SMT")), "simplify law or provide a verifiable proposition");
+    _if152 = _st150;
   } else {
-  CompileRes _st147 = {0};
-  _st147.c_code = "";
-  _st147.wasm_code = "";
-  _st147.law_names = law_names;
-  _st147.law_smts = law_smts;
-  _st147.law_labels = law_labels;
-  _st147.err = "SmtUnsupported";
-    _if148 = _st147;
+  CompileRes _st151 = {0};
+  _st151.c_code = "";
+  _st151.wasm_code = "";
+  _st151.law_names = law_names;
+  _st151.law_smts = law_smts;
+  _st151.law_labels = law_labels;
+  _st151.err = "SmtUnsupported";
+    _if152 = _st151;
   }
-    _if149 = _if148;
+    _if153 = _if152;
   }
-    _if186 = _if149;
+    _if194 = _if153;
   } else {
   __auto_type fuel = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) * (uint64_t)(8ULL)))) + (uint64_t)(64ULL)));
   __auto_type sr = fn_u__emit_smt_expr(fuel, 0ULL, ts, p_brace, syms, (pr).vtypes, 0ULL, "", "", "");
-  CompileRes _if185 = {0};
+  CompileRes _if193 = {0};
   if ((!dirt_str_eq((sr).err, ""))) {
-  CompileRes _if167 = {0};
+  CompileRes _if171 = {0};
   if (((has_manual && dirt_str_eq((sr).err, "SkipSmt")) && fn_u__is_reflexive_law_body(ts, p_brace, next_pos))) {
-  uint64_t _sa150 = (uint64_t)(rem);
-  uint64_t _sb151 = (uint64_t)(1ULL);
-  __auto_type _ta152 = ((_sa150 < _sb151) ? (uint64_t)0 : (uint64_t)(_sa150 - _sb151));
-  __auto_type _ta153 = ts;
-  __auto_type _ta154 = next_pos;
-  __auto_type _ta155 = syms;
-  __auto_type _ta156 = acc;
-  __auto_type _ta157 = wasm_acc;
-  __auto_type _ta158 = smt_fns;
-  __auto_type _ta159 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
-  __auto_type _ta160 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(dirt_str_concat("REFL:", lname)));
-  __auto_type _ta161 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)("proved(refl)"));
-  rem = _ta152;
-  ts = _ta153;
-  pos = _ta154;
-  syms = _ta155;
-  acc = _ta156;
-  wasm_acc = _ta157;
-  smt_fns = _ta158;
-  law_names = _ta159;
-  law_smts = _ta160;
-  law_labels = _ta161;
+  uint64_t _sa154 = (uint64_t)(rem);
+  uint64_t _sb155 = (uint64_t)(1ULL);
+  __auto_type _ta156 = ((_sa154 < _sb155) ? (uint64_t)0 : (uint64_t)(_sa154 - _sb155));
+  __auto_type _ta157 = ts;
+  __auto_type _ta158 = next_pos;
+  __auto_type _ta159 = syms;
+  __auto_type _ta160 = acc;
+  __auto_type _ta161 = wasm_acc;
+  __auto_type _ta162 = smt_fns;
+  __auto_type _ta163 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
+  __auto_type _ta164 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(dirt_str_concat("REFL:", lname)));
+  __auto_type _ta165 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)("proved(refl)"));
+  rem = _ta156;
+  ts = _ta157;
+  pos = _ta158;
+  syms = _ta159;
+  acc = _ta160;
+  wasm_acc = _ta161;
+  smt_fns = _ta162;
+  law_names = _ta163;
+  law_smts = _ta164;
+  law_labels = _ta165;
   goto _tco;
-    _if167 = (CompileRes){0};
+    _if171 = (CompileRes){0};
   } else {
-  CompileRes _if166 = {0};
+  CompileRes _if170 = {0};
   if ((has_manual && dirt_str_eq((sr).err, "SkipSmt"))) {
-  CompileRes _st162 = {0};
-  _st162.c_code = "";
-  _st162.wasm_code = "";
-  _st162.law_names = law_names;
-  _st162.law_smts = law_smts;
-  _st162.law_labels = law_labels;
-  _st162.err = fn_u__fmt_diag("ProofUnverified", ts, pos, (dirt_str_concat(dirt_str_concat("manual proof for '", (lname)), "' could not be discharged by definitional equality or SMT")), "");
-    _if166 = _st162;
+  CompileRes _st166 = {0};
+  _st166.c_code = "";
+  _st166.wasm_code = "";
+  _st166.law_names = law_names;
+  _st166.law_smts = law_smts;
+  _st166.law_labels = law_labels;
+  _st166.err = fn_u__fmt_diag("ProofUnverified", ts, pos, (dirt_str_concat(dirt_str_concat("manual proof for '", (lname)), "' could not be discharged by definitional equality or SMT")), "");
+    _if170 = _st166;
   } else {
-  CompileRes _if165 = {0};
+  CompileRes _if169 = {0};
   if (dirt_str_eq((sr).err, "SkipSmt")) {
-  CompileRes _st163 = {0};
-  _st163.c_code = "";
-  _st163.wasm_code = "";
-  _st163.law_names = law_names;
-  _st163.law_smts = law_smts;
-  _st163.law_labels = law_labels;
-  _st163.err = fn_u__fmt_diag("SmtUnsupported", ts, pos, (dirt_str_concat(dirt_str_concat("law '", (lname)), "' uses a construct the Z3 lowering does not support yet")), "use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool and fieldless enums, or add a manual proof");
-    _if165 = _st163;
+  CompileRes _st167 = {0};
+  _st167.c_code = "";
+  _st167.wasm_code = "";
+  _st167.law_names = law_names;
+  _st167.law_smts = law_smts;
+  _st167.law_labels = law_labels;
+  _st167.err = fn_u__fmt_diag("SmtUnsupported", ts, pos, (dirt_str_concat(dirt_str_concat("law '", (lname)), "' uses a construct the Z3 lowering does not support yet")), "use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, Bool and fieldless enums, or add a manual proof");
+    _if169 = _st167;
   } else {
-  CompileRes _st164 = {0};
-  _st164.c_code = "";
-  _st164.wasm_code = "";
-  _st164.law_names = law_names;
-  _st164.law_smts = law_smts;
-  _st164.law_labels = law_labels;
-  _st164.err = (sr).err;
-    _if165 = _st164;
+  CompileRes _st168 = {0};
+  _st168.c_code = "";
+  _st168.wasm_code = "";
+  _st168.law_names = law_names;
+  _st168.law_smts = law_smts;
+  _st168.law_labels = law_labels;
+  _st168.err = (sr).err;
+    _if169 = _st168;
   }
-    _if166 = _if165;
+    _if170 = _if169;
   }
-    _if167 = _if166;
+    _if171 = _if170;
   }
-    _if185 = _if167;
+    _if193 = _if171;
   } else {
-  uint64_t _sa168 = (uint64_t)(next_pos);
-  uint64_t _sb169 = (uint64_t)(p_brace);
-  __auto_type base_lbl = fn_u__find_law_layer(((uint64_t)((uint64_t)(((_sa168 < _sb169) ? (uint64_t)0 : (uint64_t)(_sa168 - _sb169))) + (uint64_t)(1ULL))), ts, p_brace, next_pos);
-  const char* _if170 = {0};
+  CompileRes _if192 = {0};
+  if ((dirt_array_get_u64((ts).kinds, (sr).pos) != 7ULL)) {
+  CompileRes _st172 = {0};
+  _st172.c_code = "";
+  _st172.wasm_code = "";
+  _st172.law_names = law_names;
+  _st172.law_smts = law_smts;
+  _st172.law_labels = law_labels;
+  _st172.err = fn_u__fmt_diag("SyntaxError", ts, (sr).pos, (dirt_str_concat(dirt_str_concat("law '", (lname)), "' body must be a single Bool expression ending with '}}'")), "remove trailing tokens or statements");
+    _if192 = _st172;
+  } else {
+  CompileRes _if191 = {0};
+  if ((!dirt_str_eq((sr).ty, "Bool"))) {
+  CompileRes _st173 = {0};
+  _st173.c_code = "";
+  _st173.wasm_code = "";
+  _st173.law_names = law_names;
+  _st173.law_smts = law_smts;
+  _st173.law_labels = law_labels;
+  _st173.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law '", (lname)), "' must have type Bool, got '"), ((sr).ty)), "'")), "");
+    _if191 = _st173;
+  } else {
+  uint64_t _sa174 = (uint64_t)(next_pos);
+  uint64_t _sb175 = (uint64_t)(p_brace);
+  __auto_type base_lbl = fn_u__find_law_layer(((uint64_t)((uint64_t)(((_sa174 < _sb175) ? (uint64_t)0 : (uint64_t)(_sa174 - _sb175))) + (uint64_t)(1ULL))), ts, p_brace, next_pos);
+  const char* _if176 = {0};
   if ((has_manual && dirt_str_eq(base_lbl, "proved(z3)"))) {
-    _if170 = "proved(manual+z3)";
+    _if176 = "proved(manual+z3)";
   } else {
-    _if170 = base_lbl;
+    _if176 = base_lbl;
   }
-  __auto_type lbl = _if170;
-  const char* _if171 = {0};
+  __auto_type lbl = _if176;
+  const char* _if177 = {0};
   if (dirt_str_eq((syms).smt_sorts, "")) {
-    _if171 = "";
+    _if177 = "";
   } else {
-    _if171 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(declare-datatypes (", ((syms).smt_sorts)), ") ("), ((syms).smt_ctors)), "))\n"));
+    _if177 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(declare-datatypes (", ((syms).smt_sorts)), ") ("), ((syms).smt_ctors)), "))\n"));
   }
-  __auto_type dt_hdr = _if171;
+  __auto_type dt_hdr = _if177;
   __auto_type raw_script = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(set-logic ALL)\n", (dt_hdr)), ""), (smt_fns)), ""), ((pr).smt_decls)), "(assert (not "), ((sr).expr)), "))\n(check-sat)\n"));
-  const char* _if172 = {0};
+  const char* _if178 = {0};
   if (has_manual) {
-    _if172 = dirt_str_concat("Z3H:", raw_script);
+    _if178 = dirt_str_concat("Z3H:", raw_script);
   } else {
-    _if172 = raw_script;
+    _if178 = raw_script;
   }
-  __auto_type script = _if172;
-  uint64_t _sa173 = (uint64_t)(rem);
-  uint64_t _sb174 = (uint64_t)(1ULL);
-  __auto_type _ta175 = ((_sa173 < _sb174) ? (uint64_t)0 : (uint64_t)(_sa173 - _sb174));
-  __auto_type _ta176 = ts;
-  __auto_type _ta177 = next_pos;
-  __auto_type _ta178 = syms;
-  __auto_type _ta179 = acc;
-  __auto_type _ta180 = wasm_acc;
-  __auto_type _ta181 = smt_fns;
-  __auto_type _ta182 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
-  __auto_type _ta183 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(script));
-  __auto_type _ta184 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)(lbl));
-  rem = _ta175;
-  ts = _ta176;
-  pos = _ta177;
-  syms = _ta178;
-  acc = _ta179;
-  wasm_acc = _ta180;
-  smt_fns = _ta181;
-  law_names = _ta182;
-  law_smts = _ta183;
-  law_labels = _ta184;
+  __auto_type script = _if178;
+  uint64_t _sa179 = (uint64_t)(rem);
+  uint64_t _sb180 = (uint64_t)(1ULL);
+  __auto_type _ta181 = ((_sa179 < _sb180) ? (uint64_t)0 : (uint64_t)(_sa179 - _sb180));
+  __auto_type _ta182 = ts;
+  __auto_type _ta183 = next_pos;
+  __auto_type _ta184 = syms;
+  __auto_type _ta185 = acc;
+  __auto_type _ta186 = wasm_acc;
+  __auto_type _ta187 = smt_fns;
+  __auto_type _ta188 = dirt_array_push(law_names, (uint64_t)(uintptr_t)(lname));
+  __auto_type _ta189 = dirt_array_push(law_smts, (uint64_t)(uintptr_t)(script));
+  __auto_type _ta190 = dirt_array_push(law_labels, (uint64_t)(uintptr_t)(lbl));
+  rem = _ta181;
+  ts = _ta182;
+  pos = _ta183;
+  syms = _ta184;
+  acc = _ta185;
+  wasm_acc = _ta186;
+  smt_fns = _ta187;
+  law_names = _ta188;
+  law_smts = _ta189;
+  law_labels = _ta190;
   goto _tco;
-    _if185 = (CompileRes){0};
+    _if191 = (CompileRes){0};
   }
-    _if186 = _if185;
+    _if192 = _if191;
   }
-    _if231 = _if186;
+    _if193 = _if192;
+  }
+    _if194 = _if193;
+  }
+    _if239 = _if194;
   } else {
-  CompileRes _if230 = {0};
+  CompileRes _if238 = {0};
   if ((dirt_str_eq(kw, "fn") || dirt_str_eq(kw, "host_test"))) {
   __auto_type fname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
-  CompileRes _if228 = {0};
+  CompileRes _if236 = {0};
   if ((dirt_str_eq(kw, "fn") && (dirt_array_get_u64((ts).kinds, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)))) == 8ULL))) {
   __auto_type ar = fn_u__collect_angles(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) + (uint64_t)(1ULL))), ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(3ULL))), 1ULL, "<");
   __auto_type pr = fn_u__parse_params(ts, (ar).pos, (syms).enum_set);
   __auto_type tr = fn_u__parse_type_ref(ts, ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL))));
   __auto_type next_pos = fn_u__skip_braced(rem, ts, ((uint64_t)((uint64_t)((tr).pos) + (uint64_t)(1ULL))), 1ULL);
-  uint64_t _sa187 = (uint64_t)(rem);
-  uint64_t _sb188 = (uint64_t)(1ULL);
-  __auto_type _ta189 = ((_sa187 < _sb188) ? (uint64_t)0 : (uint64_t)(_sa187 - _sb188));
-  __auto_type _ta190 = ts;
-  __auto_type _ta191 = next_pos;
-  __auto_type _ta192 = syms;
-  __auto_type _ta193 = acc;
-  __auto_type _ta194 = wasm_acc;
-  __auto_type _ta195 = smt_fns;
-  __auto_type _ta196 = law_names;
-  __auto_type _ta197 = law_smts;
-  __auto_type _ta198 = law_labels;
-  rem = _ta189;
-  ts = _ta190;
-  pos = _ta191;
-  syms = _ta192;
-  acc = _ta193;
-  wasm_acc = _ta194;
-  smt_fns = _ta195;
-  law_names = _ta196;
-  law_smts = _ta197;
-  law_labels = _ta198;
+  uint64_t _sa195 = (uint64_t)(rem);
+  uint64_t _sb196 = (uint64_t)(1ULL);
+  __auto_type _ta197 = ((_sa195 < _sb196) ? (uint64_t)0 : (uint64_t)(_sa195 - _sb196));
+  __auto_type _ta198 = ts;
+  __auto_type _ta199 = next_pos;
+  __auto_type _ta200 = syms;
+  __auto_type _ta201 = acc;
+  __auto_type _ta202 = wasm_acc;
+  __auto_type _ta203 = smt_fns;
+  __auto_type _ta204 = law_names;
+  __auto_type _ta205 = law_smts;
+  __auto_type _ta206 = law_labels;
+  rem = _ta197;
+  ts = _ta198;
+  pos = _ta199;
+  syms = _ta200;
+  acc = _ta201;
+  wasm_acc = _ta202;
+  smt_fns = _ta203;
+  law_names = _ta204;
+  law_smts = _ta205;
+  law_labels = _ta206;
   goto _tco;
-    _if228 = (CompileRes){0};
+    _if236 = (CompileRes){0};
   } else {
   __auto_type pr = fn_u__parse_params(ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL))), (syms).enum_set);
   __auto_type has_ret = (dirt_array_get_u64((ts).kinds, (pr).pos) == 15ULL);
-  TypeRes _if200 = {0};
+  TypeRes _if208 = {0};
   if (has_ret) {
-    _if200 = fn_u__parse_type_ref(ts, ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL))));
+    _if208 = fn_u__parse_type_ref(ts, ((uint64_t)((uint64_t)((pr).pos) + (uint64_t)(1ULL))));
   } else {
-  TypeRes _st199 = {0};
-  _st199.pos = (pr).pos;
-  _st199.bty = "U64";
-  _st199.cty = "uint64_t";
-    _if200 = _st199;
+  TypeRes _st207 = {0};
+  _st207.pos = (pr).pos;
+  _st207.bty = "U64";
+  _st207.cty = "uint64_t";
+    _if208 = _st207;
   }
-  __auto_type tr = _if200;
-  ExprRes _if202 = {0};
+  __auto_type tr = _if208;
+  ExprRes _if210 = {0};
   if (dirt_str_eq(dirt_array_get_str((ts).texts, (tr).pos), "needs")) {
-    _if202 = fn_u__parse_needs_csv(rem, ts, ((uint64_t)((uint64_t)((tr).pos) + (uint64_t)(2ULL))), "");
+    _if210 = fn_u__parse_needs_csv(rem, ts, ((uint64_t)((uint64_t)((tr).pos) + (uint64_t)(2ULL))), "");
   } else {
-  ExprRes _st201 = {0};
-  _st201.pos = (tr).pos;
-  _st201.stmts = "";
-  _st201.expr = "";
-  _st201.ty = "";
-  _st201.counter = 0ULL;
-  _st201.err = "";
-    _if202 = _st201;
+  ExprRes _st209 = {0};
+  _st209.pos = (tr).pos;
+  _st209.stmts = "";
+  _st209.expr = "";
+  _st209.ty = "";
+  _st209.counter = 0ULL;
+  _st209.err = "";
+    _if210 = _st209;
   }
-  __auto_type nr = _if202;
+  __auto_type nr = _if210;
   __auto_type vt0 = fn_u__insert_effs_csv(((uint64_t)((uint64_t)(dirt_str_len((nr).expr)) + (uint64_t)(2ULL))), (nr).expr, 0ULL, (pr).vtypes);
   dirt_rc_retain(vt0);
   __auto_type vt1 = dirt_map_insert(dirt_map_insert(dirt_map_insert(dirt_map_insert(dirt_map_insert(vt0, "$cur_fn", (uint64_t)(uintptr_t)(fname)), "$p0", (uint64_t)(uintptr_t)((pr).first_param)), "$pnames", (uint64_t)(uintptr_t)((pr).param_names_csv)), "$cur_ret", (uint64_t)(uintptr_t)((tr).bty)), "$tail", (uint64_t)(uintptr_t)("1"));
   dirt_rc_retain(vt1);
   __auto_type fuel = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(dirt_array_len((ts).kinds)) * (uint64_t)(8ULL)))) + (uint64_t)(64ULL)));
   __auto_type br = fn_u__emit_expr(fuel, 0ULL, ts, ((uint64_t)((uint64_t)((nr).pos) + (uint64_t)(1ULL))), syms, vt1, 1ULL, "", "", "", "");
-  CompileRes _if227 = {0};
+  CompileRes _if235 = {0};
   if ((!dirt_str_eq((br).err, ""))) {
-  CompileRes _st203 = {0};
-  _st203.c_code = "";
-  _st203.wasm_code = "";
-  _st203.law_names = law_names;
-  _st203.law_smts = law_smts;
-  _st203.law_labels = law_labels;
-  _st203.err = (br).err;
-    _if227 = _st203;
+  CompileRes _st211 = {0};
+  _st211.c_code = "";
+  _st211.wasm_code = "";
+  _st211.law_names = law_names;
+  _st211.law_smts = law_smts;
+  _st211.law_labels = law_labels;
+  _st211.err = (br).err;
+    _if235 = _st211;
   } else {
-  CompileRes _if226 = {0};
+  CompileRes _if234 = {0};
   if ((dirt_array_get_u64((ts).kinds, (br).pos) != 7ULL)) {
-  CompileRes _st204 = {0};
-  _st204.c_code = "";
-  _st204.wasm_code = "";
-  _st204.law_names = law_names;
-  _st204.law_smts = law_smts;
-  _st204.law_labels = law_labels;
-  _st204.err = fn_u__fmt_diag("SyntaxError", ts, (br).pos, (dirt_str_concat(dirt_str_concat("expected '}' at end of fn '", (fname)), "'")), "");
-    _if226 = _st204;
+  CompileRes _st212 = {0};
+  _st212.c_code = "";
+  _st212.wasm_code = "";
+  _st212.law_names = law_names;
+  _st212.law_smts = law_smts;
+  _st212.law_labels = law_labels;
+  _st212.err = fn_u__fmt_diag("SyntaxError", ts, (br).pos, (dirt_str_concat(dirt_str_concat("expected '}' at end of fn '", (fname)), "'")), "");
+    _if234 = _st212;
   } else {
-  CompileRes _if225 = {0};
+  CompileRes _if233 = {0};
   if ((fn_u__types_compat((br).ty, (tr).bty) == false)) {
-  CompileRes _st205 = {0};
-  _st205.c_code = "";
-  _st205.wasm_code = "";
-  _st205.law_names = law_names;
-  _st205.law_smts = law_smts;
-  _st205.law_labels = law_labels;
-  _st205.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("fn '", (fname)), "' returns '"), ((br).ty)), "', expected '"), ((tr).bty)), "'")), "");
-    _if225 = _st205;
+  CompileRes _st213 = {0};
+  _st213.c_code = "";
+  _st213.wasm_code = "";
+  _st213.law_names = law_names;
+  _st213.law_smts = law_smts;
+  _st213.law_labels = law_labels;
+  _st213.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("fn '", (fname)), "' returns '"), ((br).ty)), "', expected '"), ((tr).bty)), "'")), "");
+    _if233 = _st213;
   } else {
   __auto_type is_exp = dirt_map_get_u64((syms).fn_export, fname);
-  const char* _if206 = {0};
+  const char* _if214 = {0};
   if ((is_exp == 1ULL)) {
-    _if206 = "DIRT_EXPORT ";
+    _if214 = "DIRT_EXPORT ";
   } else {
-    _if206 = "static ";
+    _if214 = "static ";
   }
-  __auto_type vis = _if206;
-  const char* _if207 = {0};
+  __auto_type vis = _if214;
+  const char* _if215 = {0};
   if ((is_exp == 1ULL)) {
-    _if207 = fn_u__c_ident(fname);
+    _if215 = fn_u__c_ident(fname);
   } else {
-    _if207 = dirt_str_concat("fn_u__", fn_u__c_ident(fname));
+    _if215 = dirt_str_concat("fn_u__", fn_u__c_ident(fname));
   }
-  __auto_type cname = _if207;
-  const char* _if208 = {0};
+  __auto_type cname = _if215;
+  const char* _if216 = {0};
   if (dirt_str_contains((br).stmts, "goto _tco;")) {
-    _if208 = "_tco:;\n";
+    _if216 = "_tco:;\n";
   } else {
-    _if208 = "";
+    _if216 = "";
   }
-  __auto_type tco_lbl = _if208;
+  __auto_type tco_lbl = _if216;
   __auto_type fn_c = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (vis)), ""), ((tr).cty)), " "), (cname)), "("), ((pr).c_params)), ") {\n"), (fn_u__cov_mark_c(fname))), ""), (tco_lbl)), ""), ((br).stmts)), "  return "), ((br).expr)), ";\n}\n\n"));
-  const char* _if209 = {0};
+  const char* _if217 = {0};
   if (((dirt_str_eq(kw, "fn") && dirt_str_eq((nr).expr, "")) && fn_u__is_copy_type((tr).bty))) {
-    _if209 = dirt_str_concat(wasm_acc, dirt_str_replace(fn_c, fn_u__cov_mark_c(fname), ""));
+    _if217 = dirt_str_concat(wasm_acc, dirt_str_replace(fn_c, fn_u__cov_mark_c(fname), ""));
   } else {
-    _if209 = wasm_acc;
+    _if217 = wasm_acc;
   }
-  __auto_type nwasm = _if209;
+  __auto_type nwasm = _if217;
   __auto_type ret_sort = fn_u__smt_sort_of((tr).bty, (syms).enum_set);
-  const char* _if212 = {0};
+  const char* _if220 = {0};
   if ((((dirt_str_eq(kw, "fn") && dirt_str_eq((nr).expr, "")) && (!dirt_str_eq(ret_sort, ""))) && (!dirt_str_eq((pr).smt_params, "SKIP")))) {
   __auto_type sf = fn_u__emit_smt_expr(fuel, 0ULL, ts, ((uint64_t)((uint64_t)((nr).pos) + (uint64_t)(1ULL))), syms, (pr).vtypes, 0ULL, "", "", "");
-  const char* _if211 = {0};
+  const char* _if219 = {0};
   if (dirt_str_eq((sf).err, "")) {
-  const char* _if210 = {0};
+  const char* _if218 = {0};
   if (dirt_str_contains((sf).expr, (dirt_str_concat(dirt_str_concat("(fn__", (fname)), " ")))) {
-    _if210 = "(define-fun-rec fn__";
+    _if218 = "(define-fun-rec fn__";
   } else {
-    _if210 = "(define-fun fn__";
+    _if218 = "(define-fun fn__";
   }
-  __auto_type def_kw = _if210;
-    _if211 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (smt_fns)), ""), (def_kw)), ""), (fname)), " ("), ((pr).smt_params)), ") "), (ret_sort)), " "), ((sf).expr)), ")\n"));
+  __auto_type def_kw = _if218;
+    _if219 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (smt_fns)), ""), (def_kw)), ""), (fname)), " ("), ((pr).smt_params)), ") "), (ret_sort)), " "), ((sf).expr)), ")\n"));
   } else {
-    _if211 = smt_fns;
+    _if219 = smt_fns;
   }
-    _if212 = _if211;
+    _if220 = _if219;
   } else {
-    _if212 = smt_fns;
+    _if220 = smt_fns;
   }
-  __auto_type next_smt_fns = _if212;
-  uint64_t _sa213 = (uint64_t)(rem);
-  uint64_t _sb214 = (uint64_t)(1ULL);
-  __auto_type _ta215 = ((_sa213 < _sb214) ? (uint64_t)0 : (uint64_t)(_sa213 - _sb214));
-  __auto_type _ta216 = ts;
-  __auto_type _ta217 = ((uint64_t)((uint64_t)((br).pos) + (uint64_t)(1ULL)));
-  __auto_type _ta218 = syms;
-  __auto_type _ta219 = dirt_str_concat(acc, fn_c);
-  __auto_type _ta220 = nwasm;
-  __auto_type _ta221 = next_smt_fns;
-  __auto_type _ta222 = law_names;
-  __auto_type _ta223 = law_smts;
-  __auto_type _ta224 = law_labels;
-  rem = _ta215;
-  ts = _ta216;
-  pos = _ta217;
-  syms = _ta218;
-  acc = _ta219;
-  wasm_acc = _ta220;
-  smt_fns = _ta221;
-  law_names = _ta222;
-  law_smts = _ta223;
-  law_labels = _ta224;
+  __auto_type next_smt_fns = _if220;
+  uint64_t _sa221 = (uint64_t)(rem);
+  uint64_t _sb222 = (uint64_t)(1ULL);
+  __auto_type _ta223 = ((_sa221 < _sb222) ? (uint64_t)0 : (uint64_t)(_sa221 - _sb222));
+  __auto_type _ta224 = ts;
+  __auto_type _ta225 = ((uint64_t)((uint64_t)((br).pos) + (uint64_t)(1ULL)));
+  __auto_type _ta226 = syms;
+  __auto_type _ta227 = dirt_str_concat(acc, fn_c);
+  __auto_type _ta228 = nwasm;
+  __auto_type _ta229 = next_smt_fns;
+  __auto_type _ta230 = law_names;
+  __auto_type _ta231 = law_smts;
+  __auto_type _ta232 = law_labels;
+  rem = _ta223;
+  ts = _ta224;
+  pos = _ta225;
+  syms = _ta226;
+  acc = _ta227;
+  wasm_acc = _ta228;
+  smt_fns = _ta229;
+  law_names = _ta230;
+  law_smts = _ta231;
+  law_labels = _ta232;
   goto _tco;
-    _if225 = (CompileRes){0};
-  }
-    _if226 = _if225;
-  }
-    _if227 = _if226;
-  }
-    _if228 = _if227;
-  }
-    _if230 = _if228;
-  } else {
-  CompileRes _st229 = {0};
-  _st229.c_code = "";
-  _st229.wasm_code = "";
-  _st229.law_names = law_names;
-  _st229.law_smts = law_smts;
-  _st229.law_labels = law_labels;
-  _st229.err = "SyntaxError";
-    _if230 = _st229;
-  }
-    _if231 = _if230;
-  }
-    _if232 = _if231;
-  }
-    _if233 = _if232;
+    _if233 = (CompileRes){0};
   }
     _if234 = _if233;
   }
@@ -12015,9 +12086,16 @@ _tco:;
   }
     _if236 = _if235;
   }
-    _if237 = _if236;
-  }
-    _if238 = _if237;
+    _if238 = _if236;
+  } else {
+  CompileRes _st237 = {0};
+  _st237.c_code = "";
+  _st237.wasm_code = "";
+  _st237.law_names = law_names;
+  _st237.law_smts = law_smts;
+  _st237.law_labels = law_labels;
+  _st237.err = "SyntaxError";
+    _if238 = _st237;
   }
     _if239 = _if238;
   }
@@ -12025,7 +12103,23 @@ _tco:;
   }
     _if241 = _if240;
   }
-  return _if241;
+    _if242 = _if241;
+  }
+    _if243 = _if242;
+  }
+    _if244 = _if243;
+  }
+    _if245 = _if244;
+  }
+    _if246 = _if245;
+  }
+    _if247 = _if246;
+  }
+    _if248 = _if247;
+  }
+    _if249 = _if248;
+  }
+  return _if249;
 }
 
 static const char* fn_u__emit_c_runtime() {
@@ -12196,9 +12290,9 @@ static CompileRes fn_u__compile_dirt_source(const char* src0) {
 static uint64_t fn_u__verify_laws_loop(uint64_t rem, uint64_t idx, DirtArray* law_names, DirtArray* law_smts, DirtArray* law_labels, const char* db_path, const char* branch) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("verify_laws_loop"); } }
 _tco:;
-  uint64_t _if47 = {0};
+  uint64_t _if49 = {0};
   if (((rem == 0ULL) || (idx >= dirt_array_len(law_names)))) {
-    _if47 = 0ULL;
+    _if49 = 0ULL;
   } else {
   __auto_type lname = dirt_array_get_str(law_names, idx);
   __auto_type smt = dirt_array_get_str(law_smts, idx);
@@ -12212,7 +12306,7 @@ _tco:;
     _if1 = "";
   }
   __auto_type cached = _if1;
-  uint64_t _if46 = {0};
+  uint64_t _if48 = {0};
   if (dirt_str_eq(cached, "pass")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _c = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_cached: ", (lname)), ",z3,"), (lbl)), "")));
@@ -12233,9 +12327,9 @@ _tco:;
   db_path = _ta9;
   branch = _ta10;
   goto _tco;
-    _if46 = (uint64_t){0};
+    _if48 = (uint64_t){0};
   } else {
-  uint64_t _if45 = {0};
+  uint64_t _if47 = {0};
   if (dirt_str_starts_with(smt, "REFL:")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",refl,"), (lbl)), "")));
@@ -12264,9 +12358,9 @@ _tco:;
   db_path = _ta19;
   branch = _ta20;
   goto _tco;
-    _if45 = (uint64_t){0};
+    _if47 = (uint64_t){0};
   } else {
-  uint64_t _if44 = {0};
+  uint64_t _if46 = {0};
   if (fn_u__fast_prove_smt(smt)) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",fast,proved(fast)")));
@@ -12295,11 +12389,11 @@ _tco:;
   db_path = _ta29;
   branch = _ta30;
   goto _tco;
-    _if44 = (uint64_t){0};
+    _if46 = (uint64_t){0};
   } else {
   if (!eff__Process__run_z3) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type res = eff__Process__run_z3(smt);
-  uint64_t _if43 = {0};
+  uint64_t _if45 = {0};
   if (dirt_str_eq(res, "unsat")) {
   if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
   __auto_type _p = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("law_pass: ", (lname)), ",z3,"), (lbl)), "")));
@@ -12328,7 +12422,7 @@ _tco:;
   db_path = _ta39;
   branch = _ta40;
   goto _tco;
-    _if43 = (uint64_t){0};
+    _if45 = (uint64_t){0};
   } else {
   const char* _if41 = {0};
   if ((!dirt_str_eq(db_path, ""))) {
@@ -12345,19 +12439,32 @@ _tco:;
     _if42 = "";
   }
   __auto_type ce = _if42;
-  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
-  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("error: LawFalsified (", (lname)), ")"), (ce)), "")));
-    _if43 = 6ULL;
+  const char* _if44 = {0};
+  if ((dirt_str_eq(res, "sat") || dirt_str_starts_with(res, "sat:"))) {
+    _if44 = "LawFalsified";
+  } else {
+  const char* _if43 = {0};
+  if ((dirt_str_eq(res, "unknown") || dirt_str_starts_with(res, "unknown"))) {
+    _if43 = "LawInconclusive";
+  } else {
+    _if43 = "SolverError";
   }
     _if44 = _if43;
   }
-    _if45 = _if44;
+  __auto_type tag = _if44;
+  if (!eff__Io__println) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _e = eff__Io__println((dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("error: ", (tag)), " ("), (lname)), ")"), (ce)), "")));
+    _if45 = 6ULL;
   }
     _if46 = _if45;
   }
     _if47 = _if46;
   }
-  return _if47;
+    _if48 = _if47;
+  }
+    _if49 = _if48;
+  }
+  return _if49;
 }
 
 static uint64_t fn_u__compile_file(const char* src, const char* out_path) {
@@ -26577,7 +26684,7 @@ _tco:;
 
 static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos, SymTables syms, DirtMap* vtypes, uint64_t counter, const char* lhs_expr, const char* lhs_ty, const char* lhs_stmts) {
   if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("emit_postfix_expr"); } }
-  ExprRes _if269 = {0};
+  ExprRes _if275 = {0};
   if ((fuel == 0ULL)) {
   ExprRes _st1 = {0};
   _st1.pos = pos;
@@ -26586,13 +26693,13 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   _st1.ty = "U64";
   _st1.counter = counter;
   _st1.err = "FuelExhausted";
-    _if269 = _st1;
+    _if275 = _st1;
   } else {
-  ExprRes _if268 = {0};
+  ExprRes _if274 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 14ULL)) {
   __auto_type mname = dirt_array_get_str((ts).texts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))));
   __auto_type p_after_m = ((uint64_t)((uint64_t)(pos) + (uint64_t)(2ULL)));
-  ExprRes _if257 = {0};
+  ExprRes _if263 = {0};
   if ((((dirt_array_get_u64((ts).kinds, p_after_m) == 4ULL) && ((dirt_str_eq(lhs_ty, "Array") || dirt_str_starts_with(lhs_ty, "Array<")))) && (((dirt_str_eq(mname, "map") || dirt_str_eq(mname, "filter")) || dirt_str_eq(mname, "fold"))))) {
   const char* _if2 = {0};
   if (dirt_str_starts_with(lhs_ty, "Array<")) {
@@ -26706,21 +26813,21 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if25 = _if24;
   }
-    _if257 = _if25;
+    _if263 = _if25;
   } else {
-  ExprRes _if256 = {0};
+  ExprRes _if262 = {0};
   if ((dirt_array_get_u64((ts).kinds, p_after_m) == 4ULL)) {
   uint64_t _sa26 = (uint64_t)(fuel);
   uint64_t _sb27 = (uint64_t)(1ULL);
   __auto_type ar = fn_u__emit_expr(((_sa26 < _sb27) ? (uint64_t)0 : (uint64_t)(_sa26 - _sb27)), 12ULL, ts, ((uint64_t)((uint64_t)(p_after_m) + (uint64_t)(1ULL))), syms, vtypes, counter, "", "", "", "");
-  ExprRes _if249 = {0};
+  ExprRes _if255 = {0};
   if ((!dirt_str_eq((ar).err, ""))) {
-    _if249 = ar;
+    _if255 = ar;
   } else {
   __auto_type st = dirt_str_concat(lhs_stmts, (ar).stmts);
   __auto_type a0 = (ar).expr;
   __auto_type a1 = (ar).ty;
-  ExprRes _if248 = {0};
+  ExprRes _if254 = {0};
   if (dirt_str_eq(mname, "len")) {
   const char* _if31 = {0};
   if (dirt_str_eq(lhs_ty, "String")) {
@@ -26749,9 +26856,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type call = _if31;
   uint64_t _sa32 = (uint64_t)(fuel);
   uint64_t _sb33 = (uint64_t)(1ULL);
-    _if248 = fn_u__emit_expr(((_sa32 < _sb33) ? (uint64_t)0 : (uint64_t)(_sa32 - _sb33)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U64", st, "");
+    _if254 = fn_u__emit_expr(((_sa32 < _sb33) ? (uint64_t)0 : (uint64_t)(_sa32 - _sb33)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U64", st, "");
   } else {
-  ExprRes _if247 = {0};
+  ExprRes _if253 = {0};
   if ((dirt_str_eq(lhs_ty, "StrBuf") && ((dirt_str_eq(mname, "push") || dirt_str_eq(mname, "finish"))))) {
   ExprRes _if38 = {0};
   if (dirt_str_eq(mname, "push")) {
@@ -26765,59 +26872,59 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb37 = (uint64_t)(1ULL);
     _if38 = fn_u__emit_expr(((_sa36 < _sb37) ? (uint64_t)0 : (uint64_t)(_sa36 - _sb37)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   }
-    _if247 = _if38;
+    _if253 = _if38;
   } else {
-  ExprRes _if246 = {0};
+  ExprRes _if252 = {0};
   if ((dirt_str_eq(mname, "is_valid_utf8") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_is_valid_utf8(", (lhs_expr)), ")"));
   uint64_t _sa39 = (uint64_t)(fuel);
   uint64_t _sb40 = (uint64_t)(1ULL);
-    _if246 = fn_u__emit_expr(((_sa39 < _sb40) ? (uint64_t)0 : (uint64_t)(_sa39 - _sb40)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
+    _if252 = fn_u__emit_expr(((_sa39 < _sb40) ? (uint64_t)0 : (uint64_t)(_sa39 - _sb40)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
   } else {
-  ExprRes _if245 = {0};
+  ExprRes _if251 = {0};
   if ((dirt_str_eq(mname, "blake3") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_blake3_hex(", (lhs_expr)), ")"));
   uint64_t _sa41 = (uint64_t)(fuel);
   uint64_t _sb42 = (uint64_t)(1ULL);
-    _if245 = fn_u__emit_expr(((_sa41 < _sb42) ? (uint64_t)0 : (uint64_t)(_sa41 - _sb42)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if251 = fn_u__emit_expr(((_sa41 < _sb42) ? (uint64_t)0 : (uint64_t)(_sa41 - _sb42)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if244 = {0};
+  ExprRes _if250 = {0};
   if ((dirt_str_eq(mname, "trim") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_trim(", (lhs_expr)), ")"));
   uint64_t _sa43 = (uint64_t)(fuel);
   uint64_t _sb44 = (uint64_t)(1ULL);
-    _if244 = fn_u__emit_expr(((_sa43 < _sb44) ? (uint64_t)0 : (uint64_t)(_sa43 - _sb44)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if250 = fn_u__emit_expr(((_sa43 < _sb44) ? (uint64_t)0 : (uint64_t)(_sa43 - _sb44)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if243 = {0};
+  ExprRes _if249 = {0};
   if ((dirt_str_eq(mname, "replace") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_replace(", (lhs_expr)), ", "), (a0)), ", "), (a1)), ")"));
   uint64_t _sa45 = (uint64_t)(fuel);
   uint64_t _sb46 = (uint64_t)(1ULL);
-    _if243 = fn_u__emit_expr(((_sa45 < _sb46) ? (uint64_t)0 : (uint64_t)(_sa45 - _sb46)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if249 = fn_u__emit_expr(((_sa45 < _sb46) ? (uint64_t)0 : (uint64_t)(_sa45 - _sb46)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if242 = {0};
+  ExprRes _if248 = {0};
   if ((dirt_str_eq(mname, "split") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_split(", (lhs_expr)), ", "), (a0)), ")"));
   uint64_t _sa47 = (uint64_t)(fuel);
   uint64_t _sb48 = (uint64_t)(1ULL);
-    _if242 = fn_u__emit_expr(((_sa47 < _sb48) ? (uint64_t)0 : (uint64_t)(_sa47 - _sb48)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Array<String>", st, "");
+    _if248 = fn_u__emit_expr(((_sa47 < _sb48) ? (uint64_t)0 : (uint64_t)(_sa47 - _sb48)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Array<String>", st, "");
   } else {
-  ExprRes _if241 = {0};
+  ExprRes _if247 = {0};
   if ((dirt_str_eq(mname, "parse_u64") && dirt_str_eq(lhs_ty, "String"))) {
   __auto_type ov = dirt_str_concat("_pu", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type st2 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (st)), "  Opt__U64 "), (ov)), " = {0}; { uint64_t _pv = 0; if (dirt_str_parse_u64("), (lhs_expr)), ", &_pv)) { "), (ov)), ".is_some = true; "), (ov)), ".val = _pv; } }\n"));
   uint64_t _sa49 = (uint64_t)(fuel);
   uint64_t _sb50 = (uint64_t)(1ULL);
-    _if241 = fn_u__emit_expr(((_sa49 < _sb50) ? (uint64_t)0 : (uint64_t)(_sa49 - _sb50)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), ov, "Option<U64>", st2, "");
+    _if247 = fn_u__emit_expr(((_sa49 < _sb50) ? (uint64_t)0 : (uint64_t)(_sa49 - _sb50)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), ov, "Option<U64>", st2, "");
   } else {
-  ExprRes _if240 = {0};
+  ExprRes _if246 = {0};
   if ((dirt_str_eq(mname, "byte_at") && dirt_str_eq(lhs_ty, "Bytes"))) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_bytes_byte_at(", (lhs_expr)), ", "), (a0)), ")"));
   uint64_t _sa51 = (uint64_t)(fuel);
   uint64_t _sb52 = (uint64_t)(1ULL);
-    _if240 = fn_u__emit_expr(((_sa51 < _sb52) ? (uint64_t)0 : (uint64_t)(_sa51 - _sb52)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U8", st, "");
+    _if246 = fn_u__emit_expr(((_sa51 < _sb52) ? (uint64_t)0 : (uint64_t)(_sa51 - _sb52)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U8", st, "");
   } else {
-  ExprRes _if239 = {0};
+  ExprRes _if245 = {0};
   if ((fn_u__is_int_type(lhs_ty) && (((((dirt_str_eq(mname, "to_u8") || dirt_str_eq(mname, "to_u32")) || dirt_str_eq(mname, "to_u64")) || dirt_str_eq(mname, "to_i64")) || dirt_str_eq(mname, "to_nat"))))) {
   ExprRes _if66 = {0};
   if (dirt_str_eq(mname, "to_u8")) {
@@ -26853,23 +26960,23 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if66 = _if65;
   }
-    _if239 = _if66;
+    _if245 = _if66;
   } else {
-  ExprRes _if238 = {0};
+  ExprRes _if244 = {0};
   if (dirt_str_eq(mname, "concat")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_concat(", (lhs_expr)), ", "), (a0)), ")"));
   uint64_t _sa67 = (uint64_t)(fuel);
   uint64_t _sb68 = (uint64_t)(1ULL);
-    _if238 = fn_u__emit_expr(((_sa67 < _sb68) ? (uint64_t)0 : (uint64_t)(_sa67 - _sb68)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if244 = fn_u__emit_expr(((_sa67 < _sb68) ? (uint64_t)0 : (uint64_t)(_sa67 - _sb68)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if237 = {0};
+  ExprRes _if243 = {0};
   if (dirt_str_eq(mname, "slice")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_slice(", (lhs_expr)), ", "), (a0)), ", "), (a1)), ")"));
   uint64_t _sa69 = (uint64_t)(fuel);
   uint64_t _sb70 = (uint64_t)(1ULL);
-    _if237 = fn_u__emit_expr(((_sa69 < _sb70) ? (uint64_t)0 : (uint64_t)(_sa69 - _sb70)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if243 = fn_u__emit_expr(((_sa69 < _sb70) ? (uint64_t)0 : (uint64_t)(_sa69 - _sb70)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if236 = {0};
+  ExprRes _if242 = {0};
   if (dirt_str_eq(mname, "contains")) {
   const char* _if71 = {0};
   if ((dirt_str_eq(lhs_ty, "Map") || dirt_str_starts_with(lhs_ty, "Map<"))) {
@@ -26880,58 +26987,58 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type call = _if71;
   uint64_t _sa72 = (uint64_t)(fuel);
   uint64_t _sb73 = (uint64_t)(1ULL);
-    _if236 = fn_u__emit_expr(((_sa72 < _sb73) ? (uint64_t)0 : (uint64_t)(_sa72 - _sb73)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
+    _if242 = fn_u__emit_expr(((_sa72 < _sb73) ? (uint64_t)0 : (uint64_t)(_sa72 - _sb73)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
   } else {
-  ExprRes _if235 = {0};
+  ExprRes _if241 = {0};
   if (dirt_str_eq(mname, "starts_with")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_starts_with(", (lhs_expr)), ", "), (a0)), ")"));
   uint64_t _sa74 = (uint64_t)(fuel);
   uint64_t _sb75 = (uint64_t)(1ULL);
-    _if235 = fn_u__emit_expr(((_sa74 < _sb75) ? (uint64_t)0 : (uint64_t)(_sa74 - _sb75)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
+    _if241 = fn_u__emit_expr(((_sa74 < _sb75) ? (uint64_t)0 : (uint64_t)(_sa74 - _sb75)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
   } else {
-  ExprRes _if234 = {0};
+  ExprRes _if240 = {0};
   if (dirt_str_eq(mname, "strip_quoted")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_strip_quoted(", (lhs_expr)), ")"));
   uint64_t _sa76 = (uint64_t)(fuel);
   uint64_t _sb77 = (uint64_t)(1ULL);
-    _if234 = fn_u__emit_expr(((_sa76 < _sb77) ? (uint64_t)0 : (uint64_t)(_sa76 - _sb77)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if240 = fn_u__emit_expr(((_sa76 < _sb77) ? (uint64_t)0 : (uint64_t)(_sa76 - _sb77)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if233 = {0};
+  ExprRes _if239 = {0};
   if (dirt_str_eq(mname, "is_uint")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_is_uint(", (lhs_expr)), ")"));
   uint64_t _sa78 = (uint64_t)(fuel);
   uint64_t _sb79 = (uint64_t)(1ULL);
-    _if233 = fn_u__emit_expr(((_sa78 < _sb79) ? (uint64_t)0 : (uint64_t)(_sa78 - _sb79)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
+    _if239 = fn_u__emit_expr(((_sa78 < _sb79) ? (uint64_t)0 : (uint64_t)(_sa78 - _sb79)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "Bool", st, "");
   } else {
-  ExprRes _if232 = {0};
+  ExprRes _if238 = {0};
   if (dirt_str_eq(mname, "extract_between")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_extract_between(", (lhs_expr)), ", "), (a0)), ", "), (a1)), ")"));
   uint64_t _sa80 = (uint64_t)(fuel);
   uint64_t _sb81 = (uint64_t)(1ULL);
-    _if232 = fn_u__emit_expr(((_sa80 < _sb81) ? (uint64_t)0 : (uint64_t)(_sa80 - _sb81)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if238 = fn_u__emit_expr(((_sa80 < _sb81) ? (uint64_t)0 : (uint64_t)(_sa80 - _sb81)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if231 = {0};
+  ExprRes _if237 = {0};
   if (dirt_str_eq(mname, "byte_at")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_str_byte_at(", (lhs_expr)), ", "), (a0)), ")"));
   uint64_t _sa82 = (uint64_t)(fuel);
   uint64_t _sb83 = (uint64_t)(1ULL);
-    _if231 = fn_u__emit_expr(((_sa82 < _sb83) ? (uint64_t)0 : (uint64_t)(_sa82 - _sb83)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U64", st, "");
+    _if237 = fn_u__emit_expr(((_sa82 < _sb83) ? (uint64_t)0 : (uint64_t)(_sa82 - _sb83)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U64", st, "");
   } else {
-  ExprRes _if230 = {0};
+  ExprRes _if236 = {0};
   if (dirt_str_eq(mname, "escape_c")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_escape_c(", (lhs_expr)), ")"));
   uint64_t _sa84 = (uint64_t)(fuel);
   uint64_t _sb85 = (uint64_t)(1ULL);
-    _if230 = fn_u__emit_expr(((_sa84 < _sb85) ? (uint64_t)0 : (uint64_t)(_sa84 - _sb85)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if236 = fn_u__emit_expr(((_sa84 < _sb85) ? (uint64_t)0 : (uint64_t)(_sa84 - _sb85)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if229 = {0};
+  ExprRes _if235 = {0};
   if (dirt_str_eq(mname, "json_escape")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat("dirt_str_json_escape(", (lhs_expr)), ")"));
   uint64_t _sa86 = (uint64_t)(fuel);
   uint64_t _sb87 = (uint64_t)(1ULL);
-    _if229 = fn_u__emit_expr(((_sa86 < _sb87) ? (uint64_t)0 : (uint64_t)(_sa86 - _sb87)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if235 = fn_u__emit_expr(((_sa86 < _sb87) ? (uint64_t)0 : (uint64_t)(_sa86 - _sb87)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if228 = {0};
+  ExprRes _if234 = {0};
   if ((dirt_str_eq(mname, "to_json") && dirt_map_contains((syms).struct_fields, (dirt_str_concat(dirt_str_concat("$fields:", (lhs_ty)), ""))))) {
   __auto_type fl_csv = dirt_map_get_str((syms).struct_fields, (dirt_str_concat(dirt_str_concat("$fields:", (lhs_ty)), "")));
   __auto_type flds = dirt_str_split(fl_csv, ",");
@@ -26943,9 +27050,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type jst = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_stmts)), ""), ((ar).stmts)), "  "), (fn_u__c_type_of(lhs_ty))), " "), (sv)), " = "), (lhs_expr)), ";\n  DirtStrBuf* "), (bv)), " = dirt_strbuf_new();\n  dirt_strbuf_push("), (bv)), ", \"{\");\n"), (fbody)), "  dirt_strbuf_push("), (bv)), ", \"}\");\n  const char* "), (rv)), " = dirt_strbuf_finish("), (bv)), ");\n  dirt_rc_release("), (bv)), ");\n"));
   uint64_t _sa88 = (uint64_t)(fuel);
   uint64_t _sb89 = (uint64_t)(1ULL);
-    _if228 = fn_u__emit_expr(((_sa88 < _sb89) ? (uint64_t)0 : (uint64_t)(_sa88 - _sb89)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), rv, "String", jst, "");
+    _if234 = fn_u__emit_expr(((_sa88 < _sb89) ? (uint64_t)0 : (uint64_t)(_sa88 - _sb89)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), rv, "String", jst, "");
   } else {
-  ExprRes _if227 = {0};
+  ExprRes _if233 = {0};
   if (dirt_str_eq(mname, "to_str")) {
   const char* _if91 = {0};
   if (dirt_str_eq(lhs_ty, "String")) {
@@ -26962,9 +27069,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type call = _if91;
   uint64_t _sa92 = (uint64_t)(fuel);
   uint64_t _sb93 = (uint64_t)(1ULL);
-    _if227 = fn_u__emit_expr(((_sa92 < _sb93) ? (uint64_t)0 : (uint64_t)(_sa92 - _sb93)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
+    _if233 = fn_u__emit_expr(((_sa92 < _sb93) ? (uint64_t)0 : (uint64_t)(_sa92 - _sb93)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   } else {
-  ExprRes _if226 = {0};
+  ExprRes _if232 = {0};
   if ((dirt_str_eq(lhs_ty, "Tape") && (((dirt_str_eq(mname, "next_u64") || dirt_str_eq(mname, "next_bool")) || dirt_str_eq(mname, "next_u8"))))) {
   ExprRes _if101 = {0};
   if (dirt_str_eq(mname, "next_u64")) {
@@ -26984,9 +27091,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if101 = _if100;
   }
-    _if226 = _if101;
+    _if232 = _if101;
   } else {
-  ExprRes _if225 = {0};
+  ExprRes _if231 = {0};
   if (dirt_str_eq(mname, "unbox")) {
   ExprRes _if105 = {0};
   if ((dirt_str_starts_with(lhs_ty, "Box<") == false)) {
@@ -27005,9 +27112,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb104 = (uint64_t)(1ULL);
     _if105 = fn_u__emit_expr(((_sa103 < _sb104) ? (uint64_t)0 : (uint64_t)(_sa103 - _sb104)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, inner, st, "");
   }
-    _if225 = _if105;
+    _if231 = _if105;
   } else {
-  ExprRes _if224 = {0};
+  ExprRes _if230 = {0};
   if (dirt_str_eq(mname, "trace")) {
   ExprRes _if109 = {0};
   if ((dirt_map_contains((syms).struct_fields, dirt_str_concat("$err_root:", lhs_ty)) == false)) {
@@ -27025,9 +27132,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb108 = (uint64_t)(1ULL);
     _if109 = fn_u__emit_expr(((_sa107 < _sb108) ? (uint64_t)0 : (uint64_t)(_sa107 - _sb108)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   }
-    _if224 = _if109;
+    _if230 = _if109;
   } else {
-  ExprRes _if223 = {0};
+  ExprRes _if229 = {0};
   if ((dirt_str_eq(mname, "ctx") && dirt_str_starts_with(lhs_ty, "Result<"))) {
   __auto_type arg_pos = ((uint64_t)((uint64_t)(p_after_m) + (uint64_t)(1ULL)));
   __auto_type arg_k = dirt_array_get_u64((ts).kinds, arg_pos);
@@ -27047,9 +27154,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type cst = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (st)), "  __auto_type "), (cv)), " = "), (lhs_expr)), ";\n  if (!"), (cv)), ".is_ok) { "), (cv)), ".data.err._trace_node = dirt_trace_push("), (cv)), ".data.err._trace_node, \""), (cfn)), "\", "), (cln)), "U, "), (msg_expr)), "); }\n"));
   uint64_t _sa111 = (uint64_t)(fuel);
   uint64_t _sb112 = (uint64_t)(1ULL);
-    _if223 = fn_u__emit_expr(((_sa111 < _sb112) ? (uint64_t)0 : (uint64_t)(_sa111 - _sb112)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), cv, lhs_ty, cst, "");
+    _if229 = fn_u__emit_expr(((_sa111 < _sb112) ? (uint64_t)0 : (uint64_t)(_sa111 - _sb112)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), cv, lhs_ty, cst, "");
   } else {
-  ExprRes _if222 = {0};
+  ExprRes _if228 = {0};
   if ((dirt_str_eq(lhs_ty, "F64") && (((((dirt_str_eq(mname, "add") || dirt_str_eq(mname, "sub")) || dirt_str_eq(mname, "mul")) || dirt_str_eq(mname, "div")) || dirt_str_eq(mname, "eq_bits"))))) {
   ExprRes _if120 = {0};
   if (dirt_str_eq(mname, "eq_bits")) {
@@ -27082,16 +27189,16 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb119 = (uint64_t)(1ULL);
     _if120 = fn_u__emit_expr(((_sa118 < _sb119) ? (uint64_t)0 : (uint64_t)(_sa118 - _sb119)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "F64", st, "");
   }
-    _if222 = _if120;
+    _if228 = _if120;
   } else {
-  ExprRes _if221 = {0};
+  ExprRes _if227 = {0};
   if ((dirt_str_eq(mname, "value") && dirt_map_contains((syms).struct_fields, dirt_str_concat("$ref_base:", lhs_ty)))) {
   __auto_type bty = dirt_map_get_str((syms).struct_fields, dirt_str_concat("$ref_base:", lhs_ty));
   uint64_t _sa121 = (uint64_t)(fuel);
   uint64_t _sb122 = (uint64_t)(1ULL);
-    _if221 = fn_u__emit_expr(((_sa121 < _sb122) ? (uint64_t)0 : (uint64_t)(_sa121 - _sb122)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, lhs_expr, bty, st, "");
+    _if227 = fn_u__emit_expr(((_sa121 < _sb122) ? (uint64_t)0 : (uint64_t)(_sa121 - _sb122)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, lhs_expr, bty, st, "");
   } else {
-  ExprRes _if220 = {0};
+  ExprRes _if226 = {0};
   if (dirt_str_eq(mname, "push")) {
   uint64_t _sa123 = (uint64_t)(fuel);
   uint64_t _sb124 = (uint64_t)(1ULL);
@@ -27132,16 +27239,16 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if132 = _if131;
   }
-    _if220 = _if132;
+    _if226 = _if132;
   } else {
-  ExprRes _if219 = {0};
+  ExprRes _if225 = {0};
   if (dirt_str_eq(mname, "set")) {
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("dirt_array_set(", (lhs_expr)), ", "), (a0)), ", (uint64_t)(uintptr_t)("), (a1)), "))"));
   uint64_t _sa133 = (uint64_t)(fuel);
   uint64_t _sb134 = (uint64_t)(1ULL);
-    _if219 = fn_u__emit_expr(((_sa133 < _sb134) ? (uint64_t)0 : (uint64_t)(_sa133 - _sb134)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, lhs_ty, st, "");
+    _if225 = fn_u__emit_expr(((_sa133 < _sb134) ? (uint64_t)0 : (uint64_t)(_sa133 - _sb134)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, lhs_ty, st, "");
   } else {
-  ExprRes _if218 = {0};
+  ExprRes _if224 = {0};
   if (dirt_str_eq(mname, "insert")) {
   uint64_t _sa135 = (uint64_t)(fuel);
   uint64_t _sb136 = (uint64_t)(1ULL);
@@ -27178,9 +27285,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb144 = (uint64_t)(1ULL);
     _if145 = fn_u__emit_expr(((_sa143 < _sb144) ? (uint64_t)0 : (uint64_t)(_sa143 - _sb144)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, out_mty, st, "");
   }
-    _if218 = _if145;
+    _if224 = _if145;
   } else {
-  ExprRes _if217 = {0};
+  ExprRes _if223 = {0};
   if ((dirt_str_eq(mname, "get") && ((dirt_str_starts_with(lhs_ty, "Array<") || dirt_str_starts_with(lhs_ty, "Map<"))))) {
   __auto_type is_m = dirt_str_starts_with(lhs_ty, "Map<");
   const char* _if146 = {0};
@@ -27219,9 +27326,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type call = _if150;
   uint64_t _sa151 = (uint64_t)(fuel);
   uint64_t _sb152 = (uint64_t)(1ULL);
-    _if217 = fn_u__emit_expr(((_sa151 < _sb152) ? (uint64_t)0 : (uint64_t)(_sa151 - _sb152)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, ety, st, "");
+    _if223 = fn_u__emit_expr(((_sa151 < _sb152) ? (uint64_t)0 : (uint64_t)(_sa151 - _sb152)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, ety, st, "");
   } else {
-  ExprRes _if216 = {0};
+  ExprRes _if222 = {0};
   if (dirt_str_eq(mname, "get_opt_u64")) {
   ExprRes _if157 = {0};
   if ((dirt_str_eq(lhs_ty, "Array<String>") || dirt_str_eq(lhs_ty, "Map<String,String>"))) {
@@ -27246,9 +27353,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb156 = (uint64_t)(1ULL);
     _if157 = fn_u__emit_expr(((_sa155 < _sb156) ? (uint64_t)0 : (uint64_t)(_sa155 - _sb156)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), ov, "Option<U64>", st2, "");
   }
-    _if216 = _if157;
+    _if222 = _if157;
   } else {
-  ExprRes _if215 = {0};
+  ExprRes _if221 = {0};
   if (dirt_str_eq(mname, "get_opt_str")) {
   ExprRes _if162 = {0};
   if ((((dirt_str_eq(lhs_ty, "Array<U64>") || dirt_str_eq(lhs_ty, "Array<U32>")) || dirt_str_eq(lhs_ty, "Array<U8>")) || dirt_str_eq(lhs_ty, "Map<String,U64>"))) {
@@ -27273,9 +27380,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb161 = (uint64_t)(1ULL);
     _if162 = fn_u__emit_expr(((_sa160 < _sb161) ? (uint64_t)0 : (uint64_t)(_sa160 - _sb161)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))), ov, "Option<String>", st2, "");
   }
-    _if215 = _if162;
+    _if221 = _if162;
   } else {
-  ExprRes _if214 = {0};
+  ExprRes _if220 = {0};
   if (dirt_str_eq(mname, "get_u64")) {
   ExprRes _if167 = {0};
   if ((dirt_str_eq(lhs_ty, "Array<String>") || dirt_str_eq(lhs_ty, "Map<String,String>"))) {
@@ -27299,9 +27406,9 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb166 = (uint64_t)(1ULL);
     _if167 = fn_u__emit_expr(((_sa165 < _sb166) ? (uint64_t)0 : (uint64_t)(_sa165 - _sb166)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "U64", st, "");
   }
-    _if214 = _if167;
+    _if220 = _if167;
   } else {
-  ExprRes _if213 = {0};
+  ExprRes _if219 = {0};
   if (dirt_str_eq(mname, "get_str")) {
   ExprRes _if172 = {0};
   if ((((dirt_str_eq(lhs_ty, "Array<U64>") || dirt_str_eq(lhs_ty, "Array<U32>")) || dirt_str_eq(lhs_ty, "Array<U8>")) || dirt_str_eq(lhs_ty, "Map<String,U64>"))) {
@@ -27325,11 +27432,11 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   uint64_t _sb171 = (uint64_t)(1ULL);
     _if172 = fn_u__emit_expr(((_sa170 < _sb171) ? (uint64_t)0 : (uint64_t)(_sa170 - _sb171)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, "String", st, "");
   }
-    _if213 = _if172;
+    _if219 = _if172;
   } else {
-  ExprRes _if212 = {0};
+  ExprRes _if218 = {0};
   if (((((((((((((((((dirt_str_eq(mname, "wrap_add") || dirt_str_eq(mname, "wrap_sub")) || dirt_str_eq(mname, "wrap_mul")) || dirt_str_eq(mname, "wrap_div")) || dirt_str_eq(mname, "wrap_rem")) || dirt_str_eq(mname, "sat_add")) || dirt_str_eq(mname, "sat_sub")) || dirt_str_eq(mname, "checked_add")) || dirt_str_eq(mname, "checked_sub")) || dirt_str_eq(mname, "checked_mul")) || dirt_str_eq(mname, "checked_div")) || dirt_str_eq(mname, "checked_rem")) || dirt_str_eq(mname, "bit_xor")) || dirt_str_eq(mname, "bit_and")) || dirt_str_eq(mname, "bit_or")) || dirt_str_eq(mname, "shl")) || dirt_str_eq(mname, "shr"))) {
-  ExprRes _if210 = {0};
+  ExprRes _if216 = {0};
   if (fn_u__is_int_type(lhs_ty)) {
   __auto_type r_ty = fn_u__resolve_concrete_ty(lhs_ty);
   const char* _if175 = {0};
@@ -27377,136 +27484,144 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
     _if179 = _if178;
   }
   __auto_type smask = _if179;
-  ExprRes _if208 = {0};
+  ExprRes _if214 = {0};
   if (dirt_str_eq(mname, "sat_sub")) {
   __auto_type va = dirt_str_concat("_sa", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type vb = dirt_str_concat("_sb", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))))));
-  __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (cty)), " "), (va)), " = ("), (cty)), ")("), (lhs_expr)), ");\n  "), (cty)), " "), (vb)), " = ("), (cty)), ")("), (a0)), ");\n"));
-  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (va)), " < "), (vb)), ") ? ("), (cty)), ")0 : ("), (cty)), ")("), (va)), " - "), (vb)), "))"));
+  __auto_type vr = dirt_str_concat("_sr", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))))));
+  ExprRes _if184 = {0};
+  if (dirt_str_eq(r_ty, "I64")) {
+  __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  int64_t ", (va)), " = (int64_t)("), (lhs_expr)), ");\n  int64_t "), (vb)), " = (int64_t)("), (a0)), ");\n  int64_t "), (vr)), " = 0;\n  if (__builtin_sub_overflow("), (va)), ", "), (vb)), ", &"), (vr)), ")) "), (vr)), " = ("), (vb)), " < 0) ? INT64_MAX : INT64_MIN;\n"));
   uint64_t _sa180 = (uint64_t)(fuel);
   uint64_t _sb181 = (uint64_t)(1ULL);
-    _if208 = fn_u__emit_expr(((_sa180 < _sb181) ? (uint64_t)0 : (uint64_t)(_sa180 - _sb181)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
+    _if184 = fn_u__emit_expr(((_sa180 < _sb181) ? (uint64_t)0 : (uint64_t)(_sa180 - _sb181)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(3ULL))), vr, r_ty, dirt_str_concat(st, mat), "");
   } else {
-  ExprRes _if207 = {0};
+  __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (cty)), " "), (va)), " = ("), (cty)), ")("), (lhs_expr)), ");\n  "), (cty)), " "), (vb)), " = ("), (cty)), ")("), (a0)), ");\n"));
+  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (va)), " < "), (vb)), ") ? ("), (cty)), ")0 : ("), (cty)), ")("), (va)), " - "), (vb)), "))"));
+  uint64_t _sa182 = (uint64_t)(fuel);
+  uint64_t _sb183 = (uint64_t)(1ULL);
+    _if184 = fn_u__emit_expr(((_sa182 < _sb183) ? (uint64_t)0 : (uint64_t)(_sa182 - _sb183)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
+  }
+    _if214 = _if184;
+  } else {
+  ExprRes _if213 = {0};
   if (dirt_str_eq(mname, "sat_add")) {
   __auto_type va = dirt_str_concat("_sa", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type vb = dirt_str_concat("_sb", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))))));
+  __auto_type vr = dirt_str_concat("_sr", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))))));
+  ExprRes _if189 = {0};
+  if (dirt_str_eq(r_ty, "I64")) {
+  __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  int64_t ", (va)), " = (int64_t)("), (lhs_expr)), ");\n  int64_t "), (vb)), " = (int64_t)("), (a0)), ");\n  int64_t "), (vr)), " = 0;\n  if (__builtin_add_overflow("), (va)), ", "), (vb)), ", &"), (vr)), ")) "), (vr)), " = ("), (vb)), " < 0) ? INT64_MIN : INT64_MAX;\n"));
+  uint64_t _sa185 = (uint64_t)(fuel);
+  uint64_t _sb186 = (uint64_t)(1ULL);
+    _if189 = fn_u__emit_expr(((_sa185 < _sb186) ? (uint64_t)0 : (uint64_t)(_sa185 - _sb186)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(3ULL))), vr, r_ty, dirt_str_concat(st, mat), "");
+  } else {
   __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (cty)), " "), (va)), " = ("), (cty)), ")("), (lhs_expr)), ");\n  "), (cty)), " "), (vb)), " = ("), (cty)), ")("), (a0)), ");\n"));
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (va)), " > ("), (cty)), ")("), (max_lit)), " - "), (vb)), ")) ? ("), (cty)), ")"), (max_lit)), " : ("), (cty)), ")("), (va)), " + "), (vb)), "))"));
-  uint64_t _sa182 = (uint64_t)(fuel);
-  uint64_t _sb183 = (uint64_t)(1ULL);
-    _if207 = fn_u__emit_expr(((_sa182 < _sb183) ? (uint64_t)0 : (uint64_t)(_sa182 - _sb183)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
+  uint64_t _sa187 = (uint64_t)(fuel);
+  uint64_t _sb188 = (uint64_t)(1ULL);
+    _if189 = fn_u__emit_expr(((_sa187 < _sb188) ? (uint64_t)0 : (uint64_t)(_sa187 - _sb188)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
+  }
+    _if213 = _if189;
   } else {
-  ExprRes _if206 = {0};
+  ExprRes _if212 = {0};
   if ((dirt_str_eq(mname, "wrap_div") || dirt_str_eq(mname, "wrap_rem"))) {
   __auto_type va = dirt_str_concat("_da", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type vb = dirt_str_concat("_db", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))))));
-  const char* _if184 = {0};
+  const char* _if190 = {0};
   if (dirt_str_eq(mname, "wrap_div")) {
-    _if184 = "/";
+    _if190 = "/";
   } else {
-    _if184 = "%";
+    _if190 = "%";
   }
-  __auto_type op = _if184;
+  __auto_type op = _if190;
   __auto_type mat = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (cty)), " "), (va)), " = ("), (cty)), ")("), (lhs_expr)), ");\n  "), (cty)), " "), (vb)), " = ("), (cty)), ")("), (a0)), ");\n"));
   __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (vb)), " == 0) ? ("), (cty)), ")0 : ("), (cty)), ")("), (va)), " "), (op)), " "), (vb)), "))"));
-  uint64_t _sa185 = (uint64_t)(fuel);
-  uint64_t _sb186 = (uint64_t)(1ULL);
-    _if206 = fn_u__emit_expr(((_sa185 < _sb186) ? (uint64_t)0 : (uint64_t)(_sa185 - _sb186)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
+  uint64_t _sa191 = (uint64_t)(fuel);
+  uint64_t _sb192 = (uint64_t)(1ULL);
+    _if212 = fn_u__emit_expr(((_sa191 < _sb192) ? (uint64_t)0 : (uint64_t)(_sa191 - _sb192)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))), call, r_ty, dirt_str_concat(st, mat), "");
   } else {
-  ExprRes _if205 = {0};
+  ExprRes _if211 = {0};
   if (dirt_str_starts_with(mname, "checked_")) {
   __auto_type va = dirt_str_concat("_ca", dirt_u64_to_str((uint64_t)((ar).counter)));
   __auto_type vb = dirt_str_concat("_cb", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(1ULL))))));
   __auto_type co = dirt_str_concat("_co", dirt_u64_to_str((uint64_t)(((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(2ULL))))));
-  const char* _if187 = {0};
+  const char* _if193 = {0};
   if (dirt_str_eq(r_ty, "Nat")) {
-    _if187 = "U64";
+    _if193 = "U64";
   } else {
-    _if187 = r_ty;
+    _if193 = r_ty;
   }
-  __auto_type norm_ty = _if187;
+  __auto_type norm_ty = _if193;
   __auto_type oty = (dirt_str_concat(dirt_str_concat("Option<", (norm_ty)), ">"));
   __auto_type octy = fn_u__c_type_of(oty);
   __auto_type mat0 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  ", (cty)), " "), (va)), " = ("), (cty)), ")("), (lhs_expr)), ");\n  "), (cty)), " "), (vb)), " = ("), (cty)), ")("), (a0)), ");\n  "), (octy)), " "), (co)), " = {0};\n"));
-  const char* _if191 = {0};
-  if (dirt_str_eq(mname, "checked_add")) {
-    _if191 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_add_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
-  } else {
-  const char* _if190 = {0};
-  if (dirt_str_eq(mname, "checked_sub")) {
-    _if190 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_sub_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
-  } else {
-  const char* _if189 = {0};
-  if (dirt_str_eq(mname, "checked_mul")) {
-    _if189 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_mul_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
-  } else {
-  const char* _if188 = {0};
-  if (dirt_str_eq(mname, "checked_div")) {
-    _if188 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (", (vb)), " != 0) { "), (co)), ".is_some = true; "), (co)), ".val = ("), (cty)), ")("), (va)), " / "), (vb)), "); }\n"));
-  } else {
-    _if188 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (", (vb)), " != 0) { "), (co)), ".is_some = true; "), (co)), ".val = ("), (cty)), ")("), (va)), " % "), (vb)), "); }\n"));
-  }
-    _if189 = _if188;
-  }
-    _if190 = _if189;
-  }
-    _if191 = _if190;
-  }
-  __auto_type chk = _if191;
-  uint64_t _sa192 = (uint64_t)(fuel);
-  uint64_t _sb193 = (uint64_t)(1ULL);
-    _if205 = fn_u__emit_expr(((_sa192 < _sb193) ? (uint64_t)0 : (uint64_t)(_sa192 - _sb193)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(3ULL))), co, oty, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (st)), ""), (mat0)), ""), (chk)), "")), "");
-  } else {
-  ExprRes _if204 = {0};
-  if ((dirt_str_eq(mname, "shl") || dirt_str_eq(mname, "shr"))) {
-  const char* _if194 = {0};
-  if (dirt_str_eq(mname, "shl")) {
-    _if194 = "<<";
-  } else {
-    _if194 = ">>";
-  }
-  __auto_type op = _if194;
-  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (cty)), ")(("), (cty)), ")("), (lhs_expr)), ") "), (op)), " (("), (a0)), ") & "), (smask)), ")))"));
-  uint64_t _sa195 = (uint64_t)(fuel);
-  uint64_t _sb196 = (uint64_t)(1ULL);
-    _if204 = fn_u__emit_expr(((_sa195 < _sb196) ? (uint64_t)0 : (uint64_t)(_sa195 - _sb196)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, r_ty, st, "");
-  } else {
-  const char* _if201 = {0};
-  if (dirt_str_eq(mname, "wrap_add")) {
-    _if201 = "+";
-  } else {
-  const char* _if200 = {0};
-  if (dirt_str_eq(mname, "wrap_sub")) {
-    _if200 = "-";
-  } else {
-  const char* _if199 = {0};
-  if (dirt_str_eq(mname, "wrap_mul")) {
-    _if199 = "*";
-  } else {
-  const char* _if198 = {0};
-  if (dirt_str_eq(mname, "bit_xor")) {
-    _if198 = "^";
-  } else {
   const char* _if197 = {0};
-  if (dirt_str_eq(mname, "bit_and")) {
-    _if197 = "&";
+  if (dirt_str_eq(mname, "checked_add")) {
+    _if197 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_add_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
   } else {
-    _if197 = "|";
+  const char* _if196 = {0};
+  if (dirt_str_eq(mname, "checked_sub")) {
+    _if196 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_sub_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
+  } else {
+  const char* _if195 = {0};
+  if (dirt_str_eq(mname, "checked_mul")) {
+    _if195 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (!__builtin_mul_overflow(", (va)), ", "), (vb)), ", &"), (co)), ".val)) "), (co)), ".is_some = true;\n"));
+  } else {
+  const char* _if194 = {0};
+  if (dirt_str_eq(mname, "checked_div")) {
+    _if194 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (", (vb)), " != 0) { "), (co)), ".is_some = true; "), (co)), ".val = ("), (cty)), ")("), (va)), " / "), (vb)), "); }\n"));
+  } else {
+    _if194 = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("  if (", (vb)), " != 0) { "), (co)), ".is_some = true; "), (co)), ".val = ("), (cty)), ")("), (va)), " % "), (vb)), "); }\n"));
   }
-    _if198 = _if197;
+    _if195 = _if194;
   }
-    _if199 = _if198;
+    _if196 = _if195;
   }
-    _if200 = _if199;
+    _if197 = _if196;
   }
-    _if201 = _if200;
+  __auto_type chk = _if197;
+  uint64_t _sa198 = (uint64_t)(fuel);
+  uint64_t _sb199 = (uint64_t)(1ULL);
+    _if211 = fn_u__emit_expr(((_sa198 < _sb199) ? (uint64_t)0 : (uint64_t)(_sa198 - _sb199)), 11ULL, ts, (ar).pos, syms, vtypes, ((uint64_t)((uint64_t)((ar).counter) + (uint64_t)(3ULL))), co, oty, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (st)), ""), (mat0)), ""), (chk)), "")), "");
+  } else {
+  ExprRes _if210 = {0};
+  if ((dirt_str_eq(mname, "shl") || dirt_str_eq(mname, "shr"))) {
+  const char* _if200 = {0};
+  if (dirt_str_eq(mname, "shl")) {
+    _if200 = "<<";
+  } else {
+    _if200 = ">>";
   }
-  __auto_type op = _if201;
-  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (cty)), ")(("), (cty)), ")("), (lhs_expr)), ") "), (op)), " ("), (cty)), ")("), (a0)), ")))"));
-  uint64_t _sa202 = (uint64_t)(fuel);
-  uint64_t _sb203 = (uint64_t)(1ULL);
-    _if204 = fn_u__emit_expr(((_sa202 < _sb203) ? (uint64_t)0 : (uint64_t)(_sa202 - _sb203)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, r_ty, st, "");
+  __auto_type op = _if200;
+  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (cty)), ")(("), (cty)), ")("), (lhs_expr)), ") "), (op)), " (("), (a0)), ") & "), (smask)), ")))"));
+  uint64_t _sa201 = (uint64_t)(fuel);
+  uint64_t _sb202 = (uint64_t)(1ULL);
+    _if210 = fn_u__emit_expr(((_sa201 < _sb202) ? (uint64_t)0 : (uint64_t)(_sa201 - _sb202)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, r_ty, st, "");
+  } else {
+  const char* _if207 = {0};
+  if (dirt_str_eq(mname, "wrap_add")) {
+    _if207 = "+";
+  } else {
+  const char* _if206 = {0};
+  if (dirt_str_eq(mname, "wrap_sub")) {
+    _if206 = "-";
+  } else {
+  const char* _if205 = {0};
+  if (dirt_str_eq(mname, "wrap_mul")) {
+    _if205 = "*";
+  } else {
+  const char* _if204 = {0};
+  if (dirt_str_eq(mname, "bit_xor")) {
+    _if204 = "^";
+  } else {
+  const char* _if203 = {0};
+  if (dirt_str_eq(mname, "bit_and")) {
+    _if203 = "&";
+  } else {
+    _if203 = "|";
+  }
+    _if204 = _if203;
   }
     _if205 = _if204;
   }
@@ -27514,41 +27629,41 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if207 = _if206;
   }
-    _if208 = _if207;
+  __auto_type op = _if207;
+  __auto_type call = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("((", (cty)), ")(("), (cty)), ")("), (lhs_expr)), ") "), (op)), " ("), (cty)), ")("), (a0)), ")))"));
+  uint64_t _sa208 = (uint64_t)(fuel);
+  uint64_t _sb209 = (uint64_t)(1ULL);
+    _if210 = fn_u__emit_expr(((_sa208 < _sb209) ? (uint64_t)0 : (uint64_t)(_sa208 - _sb209)), 11ULL, ts, (ar).pos, syms, vtypes, (ar).counter, call, r_ty, st, "");
   }
-    _if210 = _if208;
-  } else {
-  ExprRes _st209 = {0};
-  _st209.pos = (ar).pos;
-  _st209.stmts = "";
-  _st209.expr = "0";
-  _st209.ty = "U64";
-  _st209.counter = (ar).counter;
-  _st209.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("integer method '", (mname)), "' requires integer receiver, got '"), (lhs_ty)), "'")), "");
-    _if210 = _st209;
+    _if211 = _if210;
   }
-    _if212 = _if210;
-  } else {
-  ExprRes _st211 = {0};
-  _st211.pos = (ar).pos;
-  _st211.stmts = "";
-  _st211.expr = "0";
-  _st211.ty = "U64";
-  _st211.counter = (ar).counter;
-  _st211.err = fn_u__fmt_diag("UnknownMethod", ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("unknown method '", (mname)), "' on '"), (lhs_ty)), "'")), fn_u__method_hallucination_hint(mname, lhs_ty));
-    _if212 = _st211;
+    _if212 = _if211;
   }
     _if213 = _if212;
   }
     _if214 = _if213;
   }
-    _if215 = _if214;
+    _if216 = _if214;
+  } else {
+  ExprRes _st215 = {0};
+  _st215.pos = (ar).pos;
+  _st215.stmts = "";
+  _st215.expr = "0";
+  _st215.ty = "U64";
+  _st215.counter = (ar).counter;
+  _st215.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("integer method '", (mname)), "' requires integer receiver, got '"), (lhs_ty)), "'")), "");
+    _if216 = _st215;
   }
-    _if216 = _if215;
-  }
-    _if217 = _if216;
-  }
-    _if218 = _if217;
+    _if218 = _if216;
+  } else {
+  ExprRes _st217 = {0};
+  _st217.pos = (ar).pos;
+  _st217.stmts = "";
+  _st217.expr = "0";
+  _st217.ty = "U64";
+  _st217.counter = (ar).counter;
+  _st217.err = fn_u__fmt_diag("UnknownMethod", ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("unknown method '", (mname)), "' on '"), (lhs_ty)), "'")), fn_u__method_hallucination_hint(mname, lhs_ty));
+    _if218 = _st217;
   }
     _if219 = _if218;
   }
@@ -27612,70 +27727,82 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   }
     _if249 = _if248;
   }
-    _if256 = _if249;
-  } else {
-  ExprRes _if255 = {0};
-  if ((dirt_str_starts_with(lhs_ty, "Tuple<") && ((dirt_str_eq(mname, "0") || dirt_str_eq(mname, "1"))))) {
-  const char* _if250 = {0};
-  if (dirt_str_eq(mname, "0")) {
-    _if250 = fn_u__tup_first(lhs_ty);
-  } else {
-    _if250 = fn_u__tup_second(lhs_ty);
+    _if250 = _if249;
   }
-  __auto_type fty = _if250;
+    _if251 = _if250;
+  }
+    _if252 = _if251;
+  }
+    _if253 = _if252;
+  }
+    _if254 = _if253;
+  }
+    _if255 = _if254;
+  }
+    _if262 = _if255;
+  } else {
+  ExprRes _if261 = {0};
+  if ((dirt_str_starts_with(lhs_ty, "Tuple<") && ((dirt_str_eq(mname, "0") || dirt_str_eq(mname, "1"))))) {
+  const char* _if256 = {0};
+  if (dirt_str_eq(mname, "0")) {
+    _if256 = fn_u__tup_first(lhs_ty);
+  } else {
+    _if256 = fn_u__tup_second(lhs_ty);
+  }
+  __auto_type fty = _if256;
   __auto_type fexpr = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(", (lhs_expr)), ")._"), (mname)), ""));
-  uint64_t _sa251 = (uint64_t)(fuel);
-  uint64_t _sb252 = (uint64_t)(1ULL);
-    _if255 = fn_u__emit_expr(((_sa251 < _sb252) ? (uint64_t)0 : (uint64_t)(_sa251 - _sb252)), 11ULL, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "");
+  uint64_t _sa257 = (uint64_t)(fuel);
+  uint64_t _sb258 = (uint64_t)(1ULL);
+    _if261 = fn_u__emit_expr(((_sa257 < _sb258) ? (uint64_t)0 : (uint64_t)(_sa257 - _sb258)), 11ULL, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "");
   } else {
   __auto_type key = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_ty)), "."), (mname)), ""));
   __auto_type fty = dirt_map_get_str((syms).struct_fields, key);
   __auto_type fexpr = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("(", (lhs_expr)), ")."), (mname)), ""));
-  uint64_t _sa253 = (uint64_t)(fuel);
-  uint64_t _sb254 = (uint64_t)(1ULL);
-    _if255 = fn_u__emit_expr(((_sa253 < _sb254) ? (uint64_t)0 : (uint64_t)(_sa253 - _sb254)), 11ULL, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "");
+  uint64_t _sa259 = (uint64_t)(fuel);
+  uint64_t _sb260 = (uint64_t)(1ULL);
+    _if261 = fn_u__emit_expr(((_sa259 < _sb260) ? (uint64_t)0 : (uint64_t)(_sa259 - _sb260)), 11ULL, ts, p_after_m, syms, vtypes, counter, fexpr, fty, lhs_stmts, "");
   }
-    _if256 = _if255;
+    _if262 = _if261;
   }
-    _if257 = _if256;
+    _if263 = _if262;
   }
-    _if268 = _if257;
+    _if274 = _if263;
   } else {
-  ExprRes _if267 = {0};
+  ExprRes _if273 = {0};
   if ((dirt_array_get_u64((ts).kinds, pos) == 28ULL)) {
   __auto_type cur_ret = dirt_map_get_str(vtypes, "$cur_ret");
-  ExprRes _if265 = {0};
+  ExprRes _if271 = {0};
   if ((dirt_str_starts_with(lhs_ty, "Result<") == false)) {
-  ExprRes _st258 = {0};
-  _st258.pos = pos;
-  _st258.stmts = "";
-  _st258.expr = "0";
-  _st258.ty = "U64";
-  _st258.counter = counter;
-  _st258.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat("'?' requires Result<T, E>, got '", (lhs_ty)), "'")), "");
-    _if265 = _st258;
+  ExprRes _st264 = {0};
+  _st264.pos = pos;
+  _st264.stmts = "";
+  _st264.expr = "0";
+  _st264.ty = "U64";
+  _st264.counter = counter;
+  _st264.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat("'?' requires Result<T, E>, got '", (lhs_ty)), "'")), "");
+    _if271 = _st264;
   } else {
-  ExprRes _if264 = {0};
+  ExprRes _if270 = {0};
   if ((dirt_str_starts_with(cur_ret, "Result<") == false)) {
-  ExprRes _st259 = {0};
-  _st259.pos = pos;
-  _st259.stmts = "";
-  _st259.expr = "0";
-  _st259.ty = "U64";
-  _st259.counter = counter;
-  _st259.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat("'?' requires enclosing fn to return Result<..., E>, got '", (cur_ret)), "'")), "");
-    _if264 = _st259;
+  ExprRes _st265 = {0};
+  _st265.pos = pos;
+  _st265.stmts = "";
+  _st265.expr = "0";
+  _st265.ty = "U64";
+  _st265.counter = counter;
+  _st265.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat("'?' requires enclosing fn to return Result<..., E>, got '", (cur_ret)), "'")), "");
+    _if270 = _st265;
   } else {
-  ExprRes _if263 = {0};
+  ExprRes _if269 = {0};
   if ((!dirt_str_eq(fn_u__res_err_ty(lhs_ty), fn_u__res_err_ty(cur_ret)))) {
-  ExprRes _st260 = {0};
-  _st260.pos = pos;
-  _st260.stmts = "";
-  _st260.expr = "0";
-  _st260.ty = "U64";
-  _st260.counter = counter;
-  _st260.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("'?' error type '", (fn_u__res_err_ty(lhs_ty))), "' does not match fn error type '"), (fn_u__res_err_ty(cur_ret))), "'")), "");
-    _if263 = _st260;
+  ExprRes _st266 = {0};
+  _st266.pos = pos;
+  _st266.stmts = "";
+  _st266.expr = "0";
+  _st266.ty = "U64";
+  _st266.counter = counter;
+  _st266.err = fn_u__fmt_diag("TypeMismatch", ts, pos, (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("'?' error type '", (fn_u__res_err_ty(lhs_ty))), "' does not match fn error type '"), (fn_u__res_err_ty(cur_ret))), "'")), "");
+    _if269 = _st266;
   } else {
   __auto_type tv = dirt_str_concat("_try", dirt_u64_to_str((uint64_t)(counter)));
   __auto_type ev = dirt_str_concat("_terr", dirt_u64_to_str((uint64_t)(counter)));
@@ -27684,30 +27811,30 @@ static ExprRes fn_u__emit_postfix_expr(uint64_t fuel, TokStream ts, uint64_t pos
   __auto_type cln = dirt_u64_to_str((uint64_t)(dirt_array_get_u64((ts).lines, pos)));
   __auto_type ok_ty = fn_u__res_ok_ty(lhs_ty);
   __auto_type try_st = (dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat(dirt_str_concat("", (lhs_stmts)), "  __auto_type "), (tv)), " = "), (lhs_expr)), ";\n  if (!"), (tv)), ".is_ok) {\n"), (unw)), "    "), (fn_u__c_type_of(cur_ret))), " "), (ev)), " = {0};\n    "), (ev)), ".is_ok = false;\n    "), (ev)), ".data.err = "), (tv)), ".data.err;\n    "), (ev)), ".data.err._trace_node = dirt_trace_push("), (tv)), ".data.err._trace_node, \""), (cfn)), "\", "), (cln)), "U, \"\");\n    return "), (ev)), ";\n  }\n"));
-  uint64_t _sa261 = (uint64_t)(fuel);
-  uint64_t _sb262 = (uint64_t)(1ULL);
-    _if263 = fn_u__emit_expr(((_sa261 < _sb262) ? (uint64_t)0 : (uint64_t)(_sa261 - _sb262)), 11ULL, ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), syms, vtypes, ((uint64_t)((uint64_t)(counter) + (uint64_t)(1ULL))), dirt_str_concat(tv, ".data.ok"), ok_ty, try_st, "");
+  uint64_t _sa267 = (uint64_t)(fuel);
+  uint64_t _sb268 = (uint64_t)(1ULL);
+    _if269 = fn_u__emit_expr(((_sa267 < _sb268) ? (uint64_t)0 : (uint64_t)(_sa267 - _sb268)), 11ULL, ts, ((uint64_t)((uint64_t)(pos) + (uint64_t)(1ULL))), syms, vtypes, ((uint64_t)((uint64_t)(counter) + (uint64_t)(1ULL))), dirt_str_concat(tv, ".data.ok"), ok_ty, try_st, "");
   }
-    _if264 = _if263;
+    _if270 = _if269;
   }
-    _if265 = _if264;
+    _if271 = _if270;
   }
-    _if267 = _if265;
+    _if273 = _if271;
   } else {
-  ExprRes _st266 = {0};
-  _st266.pos = pos;
-  _st266.stmts = lhs_stmts;
-  _st266.expr = lhs_expr;
-  _st266.ty = lhs_ty;
-  _st266.counter = counter;
-  _st266.err = "";
-    _if267 = _st266;
+  ExprRes _st272 = {0};
+  _st272.pos = pos;
+  _st272.stmts = lhs_stmts;
+  _st272.expr = lhs_expr;
+  _st272.ty = lhs_ty;
+  _st272.counter = counter;
+  _st272.err = "";
+    _if273 = _st272;
   }
-    _if268 = _if267;
+    _if274 = _if273;
   }
-    _if269 = _if268;
+    _if275 = _if274;
   }
-  return _if269;
+  return _if275;
 }
 
 static ExprRes fn_u__emit_match_arms(uint64_t fuel, TokStream ts, uint64_t pos, SymTables syms, DirtMap* vtypes, uint64_t counter, const char* lhs_expr, const char* lhs_ty, const char* lhs_stmts, const char* aux_s) {
@@ -41922,11 +42049,89 @@ static uint64_t fn_u__selftest_astra_review_fixes() {
   return _prov26;
 }
 
+static uint64_t fn_u__selftest_astra_a_soundness() {
+  if (g_dirt_cov_on) { static unsigned _cg = 0; if (_cg != g_dirt_cov_gen) { _cg = g_dirt_cov_gen; dirt_cov_mark("selftest_astra_a_soundness"); } }
+  __auto_type _sav1 = eff__Fs__read_file;
+  eff__Fs__read_file = dirt_host_fs_read;
+  __auto_type _sav2 = eff__Fs__write_file;
+  eff__Fs__write_file = dirt_host_fs_write;
+  __auto_type _sav3 = eff__Process__compile_c;
+  eff__Process__compile_c = dirt_host_compile_c;
+  __auto_type _sav4 = eff__Process__compile_c_fast;
+  eff__Process__compile_c_fast = dirt_host_compile_c_fast;
+  __auto_type _sav5 = eff__Process__compile_wasm;
+  eff__Process__compile_wasm = dirt_host_compile_wasm;
+  __auto_type _sav6 = eff__Process__run_z3;
+  eff__Process__run_z3 = dirt_host_run_z3;
+  __auto_type _sav7 = eff__Process__run_bin_out;
+  eff__Process__run_bin_out = dirt_host_run_bin_out;
+  __auto_type _sav8 = eff__Process__run_bin_env;
+  eff__Process__run_bin_env = dirt_host_run_bin_env;
+  __auto_type _sav9 = eff__Process__run_bin_stdin;
+  eff__Process__run_bin_stdin = dirt_host_run_bin_stdin;
+  __auto_type _sav10 = eff__Process__git_mirror;
+  eff__Process__git_mirror = dirt_host_git_mirror;
+  __auto_type _sav11 = eff__Sqlite__exec;
+  eff__Sqlite__exec = dirt_host_sqlite_exec;
+  __auto_type _sav12 = eff__Io__println;
+  eff__Io__println = dirt_host_println;
+  __auto_type _sav13 = eff__Io__read_line;
+  eff__Io__read_line = dirt_host_read_line;
+  __auto_type bad_refl = fn_u__compile_dirt_source("law bad_r(x: Bool, _s: String) -> { x && false == x && false }\nproof bad_r(x: Bool, _s: String) { == }\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_partial = fn_u__compile_dirt_source("law partial(x: U64) -> { x == x; false }\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_nonbool = fn_u__compile_dirt_source("law nonbool(x: U64) -> { x.wrap_add(1) }\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_spin = fn_u__compile_dirt_source("fn spin(n: U64) -> U64 { if n == 0 { 0 } else { spin(n.sat_sub(1).wrap_add(1)) } }\nfn main() -> U64 { spin(1) }\n");
+  __auto_type bad_const_ref = fn_u__compile_dirt_source("type Port = U64 where self >= 1;\nconst BAD: Port = 0;\nfn main() -> U64 { 0 }\n");
+  __auto_type bad_tail_arity = fn_u__compile_dirt_source("fn r(n: U64, b: U64) -> U64 { if n == 0 { b } else { r(n.sat_sub(1)) } }\nfn main() -> U64 { r(1, 0) }\n");
+  __auto_type bad_eff_law = fn_u__compile_dirt_source("effect Clock { fn now() -> U64; }\nfn read(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw eq_read(x: U64) -> { read(x) == read(x) }\nfn main() -> U64 { 0 }\n");
+  __auto_type sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
+  __auto_type cr_sat = fn_u__compile_dirt_source(sat_i64_src);
+  if (!eff__Fs__write_file) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  if (!eff__Process__compile_c_fast) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type ok_sat = ((dirt_str_eq((cr_sat).err, "") && eff__Fs__write_file("/tmp/dt_sat_i64.c", (cr_sat).c_code)) && (eff__Process__compile_c_fast("/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin") == 0ULL));
+  const char* _if14 = {0};
+  if (ok_sat) {
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+    _if14 = eff__Process__run_bin_out("/tmp/dt_sat_i64.bin", "", "", "", "", "");
+  } else {
+    _if14 = (cr_sat).err;
+  }
+  __auto_type out_sat = _if14;
+  if (!eff__Process__run_bin_out) { fprintf(stderr, "error: MissingProvider\n"); exit(1); }
+  __auto_type _cl = eff__Process__run_bin_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
+  uint64_t _as15 = 0; if (!((!dirt_str_eq((bad_refl).err, "")))) { _as15 = 1; printf("assert failed: %s\n", "false reflexive {==} with && rejected"); }
+  uint64_t _as16 = 0; if (!((!dirt_str_eq((bad_partial).err, "")))) { _as16 = 1; printf("assert failed: %s\n", "partial law { x == x; false } rejected"); }
+  uint64_t _as17 = 0; if (!(dirt_str_contains((bad_nonbool).err, "TypeMismatch"))) { _as17 = 1; printf("assert failed: %s\n", "non-Bool law rejected"); }
+  uint64_t _as18 = 0; if (!((!dirt_str_eq((bad_spin).err, "")))) { _as18 = 1; printf("assert failed: %s\n", "spin(n.sat_sub(1).wrap_add(1)) rejected"); }
+  uint64_t _as19 = 0; if (!(dirt_str_contains((bad_const_ref).err, "TypeMismatch"))) { _as19 = 1; printf("assert failed: %s\n", "const BAD: Port = 0 rejected"); }
+  uint64_t _as20 = 0; if (!(dirt_str_contains((bad_tail_arity).err, "ArityMismatch"))) { _as20 = 1; printf("assert failed: %s\n", "tail call missing arg rejected"); }
+  uint64_t _as21 = 0; if (!(dirt_str_contains((bad_eff_law).err, "MissingCapability"))) { _as21 = 1; printf("assert failed: %s\n", "unprovided effectful fn in law rejected"); }
+  uint64_t _as22 = 0; if (!(dirt_str_contains(out_sat, "OK_NEG1"))) { _as22 = 1; printf("assert failed: %s\n", (dirt_str_concat(dirt_str_concat("I64(0).sat_sub(1) == -1 in C99: ", (out_sat)), ""))); }
+  __auto_type _prov23 = ((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(((uint64_t)((uint64_t)(_as15) + (uint64_t)(_as16)))) + (uint64_t)(_as17)))) + (uint64_t)(_as18)))) + (uint64_t)(_as19)))) + (uint64_t)(_as20)))) + (uint64_t)(_as21)))) + (uint64_t)(_as22)));
+  eff__Io__println = _sav12;
+  eff__Io__read_line = _sav13;
+  __auto_type _prov24 = _prov23;
+  eff__Sqlite__exec = _sav11;
+  __auto_type _prov25 = _prov24;
+  eff__Process__compile_c = _sav3;
+  eff__Process__compile_c_fast = _sav4;
+  eff__Process__compile_wasm = _sav5;
+  eff__Process__run_z3 = _sav6;
+  eff__Process__run_bin_out = _sav7;
+  eff__Process__run_bin_env = _sav8;
+  eff__Process__run_bin_stdin = _sav9;
+  eff__Process__git_mirror = _sav10;
+  __auto_type _prov26 = _prov25;
+  eff__Fs__read_file = _sav1;
+  eff__Fs__write_file = _sav2;
+  return _prov26;
+}
+
 static int dirt_main_body(void) { return (int)fn_u__main(); }
 static int dirt_ht_body(void) { uint64_t _fails = 0;
-  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown, fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex, fn_u__selftest_direct_elf_and_wasm_no_clang, fn_u__selftest_dirt_shovel_cli, fn_u__selftest_queue_and_cron, fn_u__selftest_dirt_db_query_compiler, fn_u__selftest_dag_visibility, fn_u__selftest_provenance_blame_and_contract_log, fn_u__selftest_contract_gated_pr_workflow, fn_u__selftest_semantic_merge_and_rollback, fn_u__selftest_hash_sync_and_ci_worker, fn_u__selftest_hermetic_toolchain_hashes, fn_u__selftest_config_transitions, fn_u__selftest_reapi_action_cache, fn_u__selftest_pkg_blake3_namespaces, fn_u__selftest_pkg_add_git_and_http, fn_u__selftest_pkg_upgrade_cap_escalation, fn_u__selftest_pkg_semver_and_ffi_meta, fn_u__selftest_pkg_guide_and_contracts_context, fn_u__selftest_bag_native_libs, fn_u__selftest_astra_review_fixes };
-  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown", "selftest_stdlib_backend_crypto_jwt_rfc3339_regex", "selftest_direct_elf_and_wasm_no_clang", "selftest_dirt_shovel_cli", "selftest_queue_and_cron", "selftest_dirt_db_query_compiler", "selftest_dag_visibility", "selftest_provenance_blame_and_contract_log", "selftest_contract_gated_pr_workflow", "selftest_semantic_merge_and_rollback", "selftest_hash_sync_and_ci_worker", "selftest_hermetic_toolchain_hashes", "selftest_config_transitions", "selftest_reapi_action_cache", "selftest_pkg_blake3_namespaces", "selftest_pkg_add_git_and_http", "selftest_pkg_upgrade_cap_escalation", "selftest_pkg_semver_and_ffi_meta", "selftest_pkg_guide_and_contracts_context", "selftest_bag_native_libs", "selftest_astra_review_fixes" };
-  _fails = dirt_ht_run(_htf, _htn, 138);
+  DirtHt _htf[] = { fn_u__selftest_quote, fn_u__selftest_compile_tier1b, fn_u__selftest_cli_guide, fn_u__selftest_ffi_thunk_codegen, fn_u__selftest_std_prelude_and_unknown_layer, fn_u__selftest_effect_call_checks, fn_u__selftest_cli_arg_defaults, fn_u__selftest_raw_strings, fn_u__suite_db_tee_batch_per_def, fn_u__suite_db_init, fn_u__selftest_grep_ctx, fn_u__suite_mutation_gate_kills_strong_law, fn_u__suite_db_build_wasm_export, fn_u__suite_guide_cli, fn_u__suite_reject_comments, fn_u__suite_reject_bad_return, fn_u__suite_reject_bad_if, fn_u__suite_reject_missing_cap, fn_u__suite_reject_non_exhaustive, fn_u__suite_reject_closed_law, fn_u__suite_reject_affine_double_use, fn_u__suite_reject_bad_recursion, fn_u__suite_reject_collection_type_confusion, fn_u__suite_z3_falsifies_u8_wrap_overflow, fn_u__suite_pure_layer_z3_and_c99, fn_u__suite_group17, fn_u__suite_diag_line_col_span, fn_u__suite_tco_compile_250k, fn_u__suite_result_error_try_provide_unwind_compile, fn_u__suite_option_and_payload_enum_compile, fn_u__suite_reject_dropped_result, fn_u__suite_reject_non_exhaustive_option, fn_u__suite_z3_falsifies_u8_to_u64_shadow_bug, fn_u__suite_shadow_u8_to_u64_z3_and_c99, fn_u__suite_z3_define_fun_rec_proves_tri, fn_u__suite_phase_a_compile_z3, fn_u__suite_reject_string_error_result, fn_u__suite_reject_unknown_error_root, fn_u__suite_reject_bad_const_casing, fn_u__suite_reject_float_eq_in_law, fn_u__suite_error_return_trace_and_dirt_test_cli, fn_u__suite_typed_hole_reports_goal, fn_u__suite_typed_hole_forbidden_in_law, fn_u__suite_p1_reject_bare_plus_on_u64, fn_u__suite_p2_reject_implicit_u64_to_u8_narrowing, fn_u__suite_p3_reject_mixed_i64_u64_cmp, fn_u__suite_p4_reject_unguarded_sat_sub_spin, fn_u__suite_p6_reject_mutual_recursion, fn_u__suite_p8_reject_affine_double_use_in_if, fn_u__suite_z3_counterexample_on_sat, fn_u__suite_reject_false_manual_proof, fn_u__suite_reject_circular_manual_proof, fn_u__suite_reject_fn_arg_width_mismatch, fn_u__suite_phase_c_compile_narrow_nat_refl_adt, fn_u__suite_blake3_rfc_golden_vectors_and_multichunk, fn_u__suite_dump_ast_desugars_if_to_match, fn_u__suite_phase_e_host_test_runs_via_dirt_test, fn_u__suite_phase_e_falsifier_shrinks_string_counterexample, fn_u__suite_phase_e_falsifier_passes_true_law, fn_u__suite_phase_f_reject_while_without_diverge, fn_u__suite_phase_f_while_with_diverge_runs_42, fn_u__suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42, fn_u__suite_phase_f_real_http_client_server_roundtrip, fn_u__suite_phase_f_diff_run_identical, fn_u__suite_phase_g_budget_exceeded_rejected, fn_u__suite_phase_g_budget_within_limit_runs_42, fn_u__suite_phase_g_perceus_inplace_reuse_5000_pushes, fn_u__suite_phase_g_fmt_check_detects_unformatted, fn_u__suite_merge_gate_blocks_uncovered_fn, fn_u__suite_guide_topics_types_and_errors, fn_u__suite_guide_self_verify_compiles_and_proves_all_examples, fn_u__suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42, fn_u__suite_tier1b_array_map_struct_tuples_hof_42, fn_u__suite_tier1b_generic_enum_fn_nested_match_42, fn_u__suite_tier1b_refinement_type_runtime_and_z3_proof_42, fn_u__suite_ax_grep_finds_def_and_line, fn_u__suite_tier2_ffi_libm_cos_42, fn_u__suite_tier2_ffi_missing_lib_fails_loud, fn_u__suite_tier2_hermetic_memfs_fault_injection_memhttp_42, fn_u__suite_tier2_scopedfs_least_privilege_42, fn_u__suite_tier2_tls_graceful_errors_42, fn_u__suite_tier2_persistent_http_server_serves_3_requests, fn_u__suite_tier2_unknown_layer_diagnostic, fn_u__suite_guide_documents_tier2_layers, fn_u__selftest_path_helpers, fn_u__selftest_namespaces, fn_u__selftest_smt_wrap_mul_and_diag, fn_u__selftest_dual_mode_main, fn_u__selftest_cov_mark_codegen, fn_u__selftest_invalid_escape, fn_u__selftest_diff_test_c99_vs_z3, fn_u__selftest_fstrings, fn_u__selftest_raw_and_fstring_fmt_roundtrip, fn_u__selftest_fstring_rewrite, fn_u__selftest_tuple_value_not_type, fn_u__selftest_rebase_sql_compiles, fn_u__selftest_fstring_inner_literals, fn_u__selftest_locate_line, fn_u__selftest_db_error_points_at_def, fn_u__selftest_mutual_recursion_measures, fn_u__selftest_safe_edit_helpers, fn_u__selftest_git_mirror_batch, fn_u__selftest_namespace_budgets, fn_u__selftest_fast_eval_slice, fn_u__selftest_review_tools, fn_u__selftest_early_cutoff_interface_hash, fn_u__selftest_toolchain_contract, fn_u__selftest_fast_path_solver, fn_u__selftest_low_entropy_outputs, fn_u__selftest_dirt_skill_budget, fn_u__selftest_comment_strip_and_hints, fn_u__selftest_surgical_put_and_fill, fn_u__selftest_readonly_mirror_guard, fn_u__selftest_async_structured_concurrency, fn_u__selftest_net_https_ws_router, fn_u__selftest_codec_json_and_emit_ts, fn_u__selftest_db_pool_migrations_and_sql_check, fn_u__selftest_ops_logging_otel_shutdown, fn_u__selftest_stdlib_backend_crypto_jwt_rfc3339_regex, fn_u__selftest_direct_elf_and_wasm_no_clang, fn_u__selftest_dirt_shovel_cli, fn_u__selftest_queue_and_cron, fn_u__selftest_dirt_db_query_compiler, fn_u__selftest_dag_visibility, fn_u__selftest_provenance_blame_and_contract_log, fn_u__selftest_contract_gated_pr_workflow, fn_u__selftest_semantic_merge_and_rollback, fn_u__selftest_hash_sync_and_ci_worker, fn_u__selftest_hermetic_toolchain_hashes, fn_u__selftest_config_transitions, fn_u__selftest_reapi_action_cache, fn_u__selftest_pkg_blake3_namespaces, fn_u__selftest_pkg_add_git_and_http, fn_u__selftest_pkg_upgrade_cap_escalation, fn_u__selftest_pkg_semver_and_ffi_meta, fn_u__selftest_pkg_guide_and_contracts_context, fn_u__selftest_bag_native_libs, fn_u__selftest_astra_review_fixes, fn_u__selftest_astra_a_soundness };
+  const char* _htn[] = { "selftest_quote", "selftest_compile_tier1b", "selftest_cli_guide", "selftest_ffi_thunk_codegen", "selftest_std_prelude_and_unknown_layer", "selftest_effect_call_checks", "selftest_cli_arg_defaults", "selftest_raw_strings", "suite_db_tee_batch_per_def", "suite_db_init", "selftest_grep_ctx", "suite_mutation_gate_kills_strong_law", "suite_db_build_wasm_export", "suite_guide_cli", "suite_reject_comments", "suite_reject_bad_return", "suite_reject_bad_if", "suite_reject_missing_cap", "suite_reject_non_exhaustive", "suite_reject_closed_law", "suite_reject_affine_double_use", "suite_reject_bad_recursion", "suite_reject_collection_type_confusion", "suite_z3_falsifies_u8_wrap_overflow", "suite_pure_layer_z3_and_c99", "suite_group17", "suite_diag_line_col_span", "suite_tco_compile_250k", "suite_result_error_try_provide_unwind_compile", "suite_option_and_payload_enum_compile", "suite_reject_dropped_result", "suite_reject_non_exhaustive_option", "suite_z3_falsifies_u8_to_u64_shadow_bug", "suite_shadow_u8_to_u64_z3_and_c99", "suite_z3_define_fun_rec_proves_tri", "suite_phase_a_compile_z3", "suite_reject_string_error_result", "suite_reject_unknown_error_root", "suite_reject_bad_const_casing", "suite_reject_float_eq_in_law", "suite_error_return_trace_and_dirt_test_cli", "suite_typed_hole_reports_goal", "suite_typed_hole_forbidden_in_law", "suite_p1_reject_bare_plus_on_u64", "suite_p2_reject_implicit_u64_to_u8_narrowing", "suite_p3_reject_mixed_i64_u64_cmp", "suite_p4_reject_unguarded_sat_sub_spin", "suite_p6_reject_mutual_recursion", "suite_p8_reject_affine_double_use_in_if", "suite_z3_counterexample_on_sat", "suite_reject_false_manual_proof", "suite_reject_circular_manual_proof", "suite_reject_fn_arg_width_mismatch", "suite_phase_c_compile_narrow_nat_refl_adt", "suite_blake3_rfc_golden_vectors_and_multichunk", "suite_dump_ast_desugars_if_to_match", "suite_phase_e_host_test_runs_via_dirt_test", "suite_phase_e_falsifier_shrinks_string_counterexample", "suite_phase_e_falsifier_passes_true_law", "suite_phase_f_reject_while_without_diverge", "suite_phase_f_while_with_diverge_runs_42", "suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42", "suite_phase_f_real_http_client_server_roundtrip", "suite_phase_f_diff_run_identical", "suite_phase_g_budget_exceeded_rejected", "suite_phase_g_budget_within_limit_runs_42", "suite_phase_g_perceus_inplace_reuse_5000_pushes", "suite_phase_g_fmt_check_detects_unformatted", "suite_merge_gate_blocks_uncovered_fn", "suite_guide_topics_types_and_errors", "suite_guide_self_verify_compiles_and_proves_all_examples", "suite_tier1a_arena_0leak_stdlib_json_default_safe_trace_42", "suite_tier1b_array_map_struct_tuples_hof_42", "suite_tier1b_generic_enum_fn_nested_match_42", "suite_tier1b_refinement_type_runtime_and_z3_proof_42", "suite_ax_grep_finds_def_and_line", "suite_tier2_ffi_libm_cos_42", "suite_tier2_ffi_missing_lib_fails_loud", "suite_tier2_hermetic_memfs_fault_injection_memhttp_42", "suite_tier2_scopedfs_least_privilege_42", "suite_tier2_tls_graceful_errors_42", "suite_tier2_persistent_http_server_serves_3_requests", "suite_tier2_unknown_layer_diagnostic", "suite_guide_documents_tier2_layers", "selftest_path_helpers", "selftest_namespaces", "selftest_smt_wrap_mul_and_diag", "selftest_dual_mode_main", "selftest_cov_mark_codegen", "selftest_invalid_escape", "selftest_diff_test_c99_vs_z3", "selftest_fstrings", "selftest_raw_and_fstring_fmt_roundtrip", "selftest_fstring_rewrite", "selftest_tuple_value_not_type", "selftest_rebase_sql_compiles", "selftest_fstring_inner_literals", "selftest_locate_line", "selftest_db_error_points_at_def", "selftest_mutual_recursion_measures", "selftest_safe_edit_helpers", "selftest_git_mirror_batch", "selftest_namespace_budgets", "selftest_fast_eval_slice", "selftest_review_tools", "selftest_early_cutoff_interface_hash", "selftest_toolchain_contract", "selftest_fast_path_solver", "selftest_low_entropy_outputs", "selftest_dirt_skill_budget", "selftest_comment_strip_and_hints", "selftest_surgical_put_and_fill", "selftest_readonly_mirror_guard", "selftest_async_structured_concurrency", "selftest_net_https_ws_router", "selftest_codec_json_and_emit_ts", "selftest_db_pool_migrations_and_sql_check", "selftest_ops_logging_otel_shutdown", "selftest_stdlib_backend_crypto_jwt_rfc3339_regex", "selftest_direct_elf_and_wasm_no_clang", "selftest_dirt_shovel_cli", "selftest_queue_and_cron", "selftest_dirt_db_query_compiler", "selftest_dag_visibility", "selftest_provenance_blame_and_contract_log", "selftest_contract_gated_pr_workflow", "selftest_semantic_merge_and_rollback", "selftest_hash_sync_and_ci_worker", "selftest_hermetic_toolchain_hashes", "selftest_config_transitions", "selftest_reapi_action_cache", "selftest_pkg_blake3_namespaces", "selftest_pkg_add_git_and_http", "selftest_pkg_upgrade_cap_escalation", "selftest_pkg_semver_and_ffi_meta", "selftest_pkg_guide_and_contracts_context", "selftest_bag_native_libs", "selftest_astra_review_fixes", "selftest_astra_a_soundness" };
+  _fails = dirt_ht_run(_htf, _htn, 139);
   return _fails == 0 ? 0 : 1;
 }
 int main(int argc, char** argv) { g_dirt_argc = argc; g_dirt_argv = argv; dirt_cov_init(); if (getenv("DIRT_HOST_TESTS")) g_dirt_ht_spec = strdup(getenv("DIRT_HOST_TESTS")); if (getenv("DIRT_HOST_TESTS")) { unsetenv("DIRT_HOST_TESTS"); return dirt_run_big_stack(dirt_ht_body); } return dirt_run_big_stack(dirt_main_body); }
