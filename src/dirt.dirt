@@ -220,6 +220,14 @@ struct DbQuery {
     limit_n: U64,
 }
 
+struct BuildConfig {
+    name: String,
+    target: String,
+    opt: String,
+    sanitizer: String,
+    stage: U64,
+}
+
 layer SelftestArgs : Args {
     fn arg_count() -> U64 { 3 }
     fn arg(idx: U64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
@@ -6875,9 +6883,12 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
                 db_merge_entry(av.get_str(2), av.get_str(3), do_push, cli_has_flag(av, "--keep"))
             }
         } else if cmd == "build" {
+            let +cfg_p = cli_flag_value(av, "--config");
             if argc < 5 {
-                let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct]");
+                let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct] [--config release|dev|asan|wasm32|direct-elf|bootstrap]");
                 1
+            } else if cfg_p != "" {
+                db_build_config(av.get_str(2), av.get_str(3), av.get_str(4), cfg_p)
             } else if cli_has_flag(av, "--direct") {
                 build_direct_elf(db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
             } else {
@@ -13351,6 +13362,62 @@ fn artifact_cache_key(+c_src: String, +clang_h: String, +lld_h: String) -> Strin
     content_hash(f"art-v2|clang=${clang_h}|lld=${lld_h}\n${c_src}")
 }
 
+fn config_of_name(+prof: String) -> BuildConfig {
+    if prof == "dev" {
+        BuildConfig { name: "dev", target: "native-elf", opt: "O0", sanitizer: "none", stage: 1 }
+    } else if prof == "asan" {
+        BuildConfig { name: "asan", target: "native-elf", opt: "O1", sanitizer: "address,undefined", stage: 1 }
+    } else if prof == "wasm32" {
+        BuildConfig { name: "wasm32", target: "wasm32", opt: "O2", sanitizer: "none", stage: 1 }
+    } else if prof == "direct-elf" {
+        BuildConfig { name: "direct-elf", target: "direct-elf64", opt: "none", sanitizer: "none", stage: 1 }
+    } else if prof == "bootstrap" {
+        BuildConfig { name: "bootstrap", target: "selfhost-3stage", opt: "O3", sanitizer: "none", stage: 3 }
+    } else {
+        BuildConfig { name: "release", target: "native-elf", opt: "O3", sanitizer: "none", stage: 1 }
+    }
+}
+
+fn config_key(+cfg: BuildConfig) -> String {
+    content_hash(f"cfg-v1|${cfg.target}|${cfg.opt}|${cfg.sanitizer}|s${cfg.stage.to_str()}")
+}
+
+fn db_build_config(+db: String, +branch: String, +out_path: String, +prof: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +cfg = config_of_name(prof);
+    let +ck = config_key(cfg).slice(0, 12);
+    let _info = Io.println(f"config_transition: ${cfg.name} (target=${cfg.target}, opt=${cfg.opt}, san=${cfg.sanitizer}, key=${ck})");
+    if cfg.name == "bootstrap" {
+        cmd_promote(db)
+    } else if cfg.name == "direct-elf" {
+        build_direct_elf(db_load_branch_src(db, branch), out_path)
+    } else if cfg.name == "wasm32" {
+        db_build_wasm(db, branch, out_path)
+    } else if cfg.name == "asan" {
+        let +src = db_load_branch_src(db, branch);
+        let +cr = compile_dirt_source(src);
+        if cr.err != "" {
+            let _e = Io.println("error: ".concat(db_explain_err(db, branch, cr.err)));
+            5
+        } else {
+            let +cf = out_path.concat(".asan.c");
+            if Fs.write_file(cf, cr.c_code) == false {
+                3
+            } else {
+                let +rc2 = Process.run_bin_out("sh", "-c", f"gcc -std=c99 -O1 -fsanitize=address,undefined -fno-omit-frame-pointer '${cf}' -o '${out_path}' -lpthread -ldl -lm 2>/dev/null || clang -std=c99 -O1 -fsanitize=address,undefined -fno-omit-frame-pointer '${cf}' -o '${out_path}' -lpthread -ldl -lm", "", "", "");
+                if rc2.starts_with("0\n") {
+                    let _p = Io.println(f"compiled_asan: ${out_path}");
+                    0
+                } else {
+                    let _e = Io.println(f"error: AsanCompileFailed => ${rc2}");
+                    4
+                }
+            }
+        }
+    } else {
+        db_build(db, branch, out_path)
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14475,5 +14542,23 @@ host_test selftest_hermetic_toolchain_hashes() {
             .wrap_add(assert(k1 != k2, "different clang hash invalidates artifact key"))
             .wrap_add(assert(k1 != k3, "different lld hash invalidates artifact key"))
     }
+}
+
+host_test selftest_config_transitions() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +k_rel = config_key(config_of_name("release"));
+        let +k_asan = config_key(config_of_name("asan"));
+        let +k_wasm = config_key(config_of_name("wasm32"));
+        let +k_boot = config_key(config_of_name("bootstrap"));
+        let +db = "/tmp/dt_cfg_test.db";
+        let _rm = Process.run_bin_out("rm", "-f", db, "/tmp/dt_cfg_asan.bin", "", "");
+        let _i = db_init(db);
+        let _t = db_tee_src_core(db, "dev", "main", "fn main() -> U64 { 0 }", "init");
+        let +rc_a = db_build_config(db, "dev", "/tmp/dt_cfg_asan.bin", "asan");
+        let +run_a = if rc_a == 0 { Process.run_bin_out("/tmp/dt_cfg_asan.bin", "", "", "", "", "") } else { "1\n" };
+        assert(k_rel != k_asan && k_asan != k_wasm && k_wasm != k_boot, "distinct config keys")
+            .wrap_add(assert_eq(rc_a, 0, "asan config transition builds"))
+            .wrap_add(assert(run_a.starts_with("0\n"), f"asan binary runs with 0 errors: ${run_a}"))
+    } } } }
 }
 
