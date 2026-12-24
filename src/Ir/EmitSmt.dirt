@@ -192,8 +192,6 @@ fn Ir.EmitSmt.expr_p2(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
         let +s2 = ar.s2.get_str(nid);
         let +s3 = ar.s3.get_str(nid);
         let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
         if op == 30 {
             let +ar_r = Ir.EmitSmt.args(fuel.sat_sub(1), m, a, syms, lmap, "");
@@ -239,7 +237,7 @@ fn Ir.EmitSmt.expr_p2(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
             } else {
                 Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap.insert(s1, s2))
             }
-        } else if op == 43 && d == 0 && syms.enum_set.contains(s1) {
+        } else if op == 43 && d == 0 && (syms.enum_set.contains(s1) || syms.struct_fields.contains("$enum_variants:".concat(s1))) {
             ExprRes { pos: 0, stmts: "", expr: f"dt__${s1}__${s3}", ty: s1, counter: 0, err: "" }
         } else if op == 52 {
             Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap)
@@ -256,12 +254,17 @@ fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
         let +ty = ar.ty.get_str(nid);
         let +s1 = ar.s1.get_str(nid);
         let +s2 = ar.s2.get_str(nid);
+        let +s3 = ar.s3.get_str(nid);
         let +a = ar.a.get_u64(nid);
-        if op == 40 {
-            let +fl = syms.struct_fields.get_str(f"$fields:${s1}");
+        let +d = ar.d.get_u64(nid);
+        if op == 40 || (op == 43 && d == 1 && syms.struct_fields.contains("$enum_variants:".concat(s1))) {
+            let +owner = if op == 40 { s1 } else { f"${s1}::${s3}" };
+            let +ctor = if op == 40 { f"mk__${s1}" } else { f"dt__${s1}__${s3}" };
+            let +rty = if op == 40 { ty } else { s1 };
+            let +fl = syms.struct_fields.get_str(f"$fields:${owner}");
             if fl == "" {
-                if syms.struct_fields.contains("$err_root:".concat(s1)) {
-                    ExprRes { pos: 0, stmts: "", expr: f"mk__${s1}", ty: ty, counter: 0, err: "" }
+                if op == 43 || syms.struct_fields.contains("$err_root:".concat(s1)) {
+                    ExprRes { pos: 0, stmts: "", expr: ctor, ty: rty, counter: 0, err: "" }
                 } else {
                     ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
                 }
@@ -275,7 +278,7 @@ fn Ir.EmitSmt.expr_p3(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: M
                     if ordered == "$ERR" {
                         ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
                     } else {
-                        ExprRes { pos: 0, stmts: "", expr: f"(mk__${s1} ${ordered})", ty: ty, counter: 0, err: "" }
+                        ExprRes { pos: 0, stmts: "", expr: f"(${ctor} ${ordered})", ty: rty, counter: 0, err: "" }
                     }
                 }
             }

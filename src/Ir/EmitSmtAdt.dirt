@@ -67,6 +67,8 @@ fn Ir.EmitSmtAdt.decl_param(fuel: U64, +sym: String, +bty: String, +syms: SymTab
         ExprRes { pos: 0, stmts: fr.stmts, expr: e, ty: bty, counter: 0, err: "" }
     } else if syms.struct_fields.contains("$err_root:".concat(bty)) {
         ExprRes { pos: 0, stmts: "", expr: f"mk__${bty}", ty: bty, counter: 0, err: "" }
+    } else if syms.struct_fields.contains("$enum_variants:".concat(bty)) {
+        ExprRes { pos: 0, stmts: f"(declare-const ${sym} ${bty})\n", expr: sym, ty: bty, counter: 0, err: "" }
     } else {
         let +ssort = Smt.smt_sort_of(bty, syms.enum_set);
         let +st = f"(declare-const ${sym} ${ssort})\n${Smt.Adt.range_assert_sym(sym, bty)}";
@@ -99,48 +101,51 @@ fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +l
     let +ty = ar.ty.get_str(nid);
     let +a = ar.a.get_u64(nid);
     let +b = ar.b.get_u64(nid);
-    if s2 == "String" {
-        let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
-        if lr.err != "" {
-            lr
-        } else if s1 == "len" {
+    let +c = ar.c.get_u64(nid);
+    let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+    if lr.err != "" {
+        lr
+    } else if s2 == "String" {
+        if s1 == "len" {
             ExprRes { pos: 0, stmts: "", expr: f"(str.len ${lr.expr})", ty: "U64", counter: 0, err: "" }
         } else if s1 == "is_empty" {
             ExprRes { pos: 0, stmts: "", expr: f"(= (str.len ${lr.expr}) 0)", ty: "Bool", counter: 0, err: "" }
+        } else if s1 == "trim" {
+            ExprRes { pos: 0, stmts: "", expr: f"(str.trim ${lr.expr})", ty: "String", counter: 0, err: "" }
+        } else if s1 == "slice" {
+            let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+            let +cr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, c, syms, lmap);
+            if br.err != "" { br } else if cr.err != "" { cr } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(str.slice ${lr.expr} ${br.expr} ${cr.expr})", ty: "String", counter: 0, err: "" }
+            }
         } else if s1 == "concat" || s1 == "starts_with" || s1 == "ends_with" || s1 == "contains" || s1 == "byte_at" {
             let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
-            if rr.err != "" {
-                rr
-            } else if s1 == "concat" {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.++ ${lr.expr} ${rr.expr})", ty: "String", counter: 0, err: "" }
-            } else if s1 == "starts_with" {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.prefixof ${rr.expr} ${lr.expr})", ty: "Bool", counter: 0, err: "" }
-            } else if s1 == "ends_with" {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.suffixof ${rr.expr} ${lr.expr})", ty: "Bool", counter: 0, err: "" }
-            } else if s1 == "contains" {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.contains ${lr.expr} ${rr.expr})", ty: "Bool", counter: 0, err: "" }
-            } else {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.at_byte ${lr.expr} ${rr.expr})", ty: "U64", counter: 0, err: "" }
+            if rr.err != "" { rr } else {
+                let +se = if s1 == "concat" { f"(str.++ ${lr.expr} ${rr.expr})" }
+                    else if s1 == "starts_with" { f"(str.prefixof ${rr.expr} ${lr.expr})" }
+                    else if s1 == "ends_with" { f"(str.suffixof ${rr.expr} ${lr.expr})" }
+                    else if s1 == "contains" { f"(str.contains ${lr.expr} ${rr.expr})" }
+                    else { f"(str.at_byte ${lr.expr} ${rr.expr})" };
+                ExprRes { pos: 0, stmts: "", expr: se, ty: ty, counter: 0, err: "" }
             }
         } else {
             ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
         }
     } else if s2 == "Array" || s2.starts_with("Array<") {
-        let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
-        if lr.err != "" {
-            lr
-        } else if s1 == "push" {
+        if s1 == "push" {
             ExprRes { pos: 0, stmts: "", expr: f"(mod (+ ${lr.expr} 1) 18446744073709551616)", ty: ty, counter: 0, err: "" }
         } else if s1 == "is_empty" {
             ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" }
+        } else if s1 == "get_str" || s1 == "get_u64" {
+            let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+            if rr.err != "" { rr } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(arr.${s1} ${lr.expr} ${rr.expr})", ty: ty, counter: 0, err: "" }
+            }
         } else {
             ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
         }
     } else if s2 == "Map" || s2.starts_with("Map<") {
-        let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
-        if lr.err != "" {
-            lr
-        } else if s1 == "len" {
+        if s1 == "len" {
             ExprRes { pos: 0, stmts: "", expr: lr.expr, ty: "U64", counter: 0, err: "" }
         } else if s1 == "is_empty" {
             ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" }
