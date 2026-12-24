@@ -446,21 +446,21 @@ fn Emit.Expr.emit_let_bind_body(
     if vname.starts_with("_") && vty.starts_with("Result<") {
         ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: vr.counter, err: Cli.Main.fmt_diag("DroppedResult", ts, p_name, f"cannot discard Result '${vty}' with '_' binding", "handle with match or propagate with '?'") }
     } else {
-        let +uses = if is_reuse || Lex.is_copy_type(vty) {
+        let +is_rc_ty = vty == "Array" || vty.starts_with("Array<") || vty == "Map" || vty.starts_with("Map<") || vty == "Set" || vty.starts_with("Set<") || vty == "Bytes" || vty == "StrBuf";
+        let +uses = if (is_reuse && is_rc_ty == false) || Lex.is_copy_type(vty) {
             0
         } else {
             let +end_blk = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_body, 1);
-            Core.Util.count_var_uses(end_blk.sat_sub(p_body).wrap_add(1), ts, p_body, end_blk, vname, 0, 0)
+            let +um = if is_reuse { 2 } else { 0 };
+            Check.Types.count_uses_cf(end_blk.sat_sub(p_body).wrap_mul(4).wrap_add(16), um, ts, p_body, end_blk, vname, 0)
         };
-        if uses > 1 {
+        if is_reuse == false && uses > 1 {
             ExprRes { pos: p_name, stmts: "", expr: "0", ty: "U64", counter: vr.counter, err: Cli.Main.fmt_diag("AffineMoveError", ts, p_name, f"non-copy binding '${vname}' used more than once", f"mark binding reusable with 'let +${vname}'") }
         } else {
             let +is_shadow = vtypes.contains(vname);
             let +cname = if is_shadow { "_sh".concat(vr.counter.to_str()) } else { vname };
             let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
-            let +is_rc_ty = vty == "Array" || vty.starts_with("Array<") || vty == "Map" || vty.starts_with("Map<") || vty == "Set" || vty.starts_with("Set<") || vty == "Bytes" || vty == "StrBuf";
             let +vdecl = vr.stmts.concat("  __auto_type ").concat(cname).concat(" = ").concat(vr.expr).concat(";\n");
-            let +ret_stmt = if is_reuse && is_rc_ty { f"  dirt_rc_retain(${cname});\n" } else { "" };
             let +nvt0 = vtypes.insert(vname, vty);
             let +nvt0b = if vname == vtypes.get_str("$p0") { nvt0.insert("$p0", "").insert("$nonzero:".concat(vname), "") } else { nvt0 };
             let +nvt_s = if rhs_sec { nvt0b.insert("$secret:".concat(vname), "1") } else if rhs_pub { nvt0b.insert("$public:".concat(vname), "1") } else { nvt0b };
@@ -469,14 +469,10 @@ fn Emit.Expr.emit_let_bind_body(
             let +br = Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, c_next, "", "", "", "");
             if br.err != "" {
                 br
-            } else if is_reuse && is_rc_ty && Lex.is_copy_type(br.ty) && br.stmts.contains("goto _tco;") == false {
-                let +rv = "_rv".concat(br.counter.to_str());
-                let +is_fresh = vr.expr == "dirt_array_new()" || vr.expr == "dirt_map_new()" || vr.expr == "dirt_set_new()" || vr.expr == "dirt_strbuf_new()" || vr.expr.starts_with("dirt_bytes_from_str(") || vr.expr.starts_with("dirt_bytes_slice(");
-                let +rel2 = if is_fresh { f"  dirt_rc_release(${cname});\n" } else { "" };
-                let +full_st = f"${vdecl}${ret_stmt}${br.stmts}  __auto_type ${rv} = ${br.expr};\n  dirt_rc_release(${cname});\n${rel2}";
-                ExprRes { pos: br.pos, stmts: full_st, expr: rv, ty: br.ty, counter: br.counter.wrap_add(1), err: "" }
+            } else if is_reuse && is_rc_ty {
+                Emit.Expr.finish_rc_let(vdecl, cname, vr.expr, uses, br)
             } else {
-                ExprRes { pos: br.pos, stmts: f"${vdecl}${ret_stmt}${br.stmts}", expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
+                ExprRes { pos: br.pos, stmts: f"${vdecl}${br.stmts}", expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
             }
         }
     }
@@ -497,5 +493,24 @@ fn Emit.Expr.emit_let_closure(fuel: U64, +ts: TokStream, p_name: U64, +vname: St
         .insert("$closure_pos:".concat(vname), p_cbody.to_str())
         .insert("$reuse:".concat(vname), "1");
     Emit.Expr.emit_expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, counter, "", "", "", "")
+}
+
+fn Emit.Expr.finish_rc_let(+vdecl: String, +cname: String, +vexpr: String, uses: U64, +br: ExprRes) -> ExprRes {
+    let +has_loop = br.stmts.contains("for (") || br.stmts.contains("while (");
+    let +has_tco = br.stmts.contains("goto _tco;");
+    let +is_owned_expr = vexpr.contains("(") || vexpr.starts_with("_if") || vexpr.starts_with("_m");
+    let +need_ret = uses > 1 || has_loop || is_owned_expr == false;
+    let +ret_stmt = if need_ret { f"  dirt_rc_retain(${cname});\n" } else { "" };
+    let +is_fresh = vexpr == "dirt_array_new()" || vexpr == "dirt_map_new()" || vexpr == "dirt_set_new()" || vexpr == "dirt_strbuf_new()" || vexpr.starts_with("dirt_bytes_from_str(") || vexpr.starts_with("dirt_bytes_slice(");
+    let +can_free = is_fresh && (Lex.is_copy_type(br.ty) || br.ty == "String");
+    if has_tco == false && br.expr != "" && br.expr != "$RETURNED" && (need_ret || can_free) {
+        let +rv = "_rv".concat(br.counter.to_str());
+        let +rel1 = if need_ret { f"  dirt_rc_release(${cname});\n" } else { "" };
+        let +rel2 = if can_free { f"  dirt_rc_release(${cname});\n" } else { "" };
+        let +full_st = f"${vdecl}${ret_stmt}${br.stmts}  __auto_type ${rv} = ${br.expr};\n${rel1}${rel2}";
+        ExprRes { pos: br.pos, stmts: full_st, expr: rv, ty: br.ty, counter: br.counter.wrap_add(1), err: "" }
+    } else {
+        ExprRes { pos: br.pos, stmts: f"${vdecl}${ret_stmt}${br.stmts}", expr: br.expr, ty: br.ty, counter: br.counter, err: br.err }
+    }
 }
 

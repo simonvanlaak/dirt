@@ -106,7 +106,10 @@ fn Test.SuiteRuntime.suite_phase_g_perceus_inplace_reuse_5000_pushes_body() -> U
     let +per_src = "fn push_many(rem: U64, a: Array<U64>) -> U64 {\n    if rem == 0 { a.len() } else { push_many(rem.sat_sub(1), a.push(rem)) }\n}\nfn main() -> U64 {\n    let +n = push_many(5000, Array::new());\n    let +reuses = MemStats::reuse_count();\n    if n == 5000 && reuses >= 5000 { 42 } else { 1 }\n}\n";
     let _wper = Fs.write_file("/tmp/dt_perceus.dirt", per_src);
     let +f133 = Check.Types.check_out("phase_g_perceus_inplace_reuse_5000_pushes", Process.run_bin_out(dirt, "test", "/tmp/dt_perceus.dirt", "", "", ""), "42\n", "");
-    f133
+    let +rc_src = "struct BufWrap { buf: Array<U64>, last_len: U64 }\nfn step_wrap(w: BufWrap, v: U64) -> BufWrap {\n    let +b0 = w.buf.push(v);\n    let +l = b0.len();\n    let +b1 = b0.push(v.wrap_add(1));\n    BufWrap { buf: b1, last_len: l }\n}\nfn push_wrap(rem: U64, w: BufWrap) -> BufWrap {\n    if rem == 0 { w } else { push_wrap(rem.sat_sub(1), step_wrap(w, rem)) }\n}\nfn check_cow(+m: Map<String, U64>) -> U64 {\n    let +m2 = m.insert(\"tmp\", 99);\n    let +orig_has = if m.contains(\"tmp\") { 1 } else { 0 };\n    orig_has.wrap_add(m2.get_u64(\"tmp\"))\n}\nfn main() -> U64 {\n    let +r0 = MemStats::reuse_count();\n    let +w = push_wrap(2500, BufWrap { buf: Array::new(), last_len: 0 });\n    let +r1 = MemStats::reuse_count();\n    let +m0 = Map::new().insert(\"k\", 7);\n    let +f = check_cow(m0);\n    let +mok = m0.contains(\"tmp\") == false && m0.get_u64(\"k\") == 7;\n    if w.buf.len() == 5000 && w.last_len == 4999 && r1 >= r0.wrap_add(5000) && f == 99 && mok { 42 } else { 1 }\n}\n";
+    let _wrc = Fs.write_file("/tmp/dt_perceus_struct.dirt", rc_src);
+    let +f133b = Check.Types.check_out("perceus_let_reuse_struct_and_cow_param", Process.run_bin_out(dirt, "test", "/tmp/dt_perceus_struct.dirt", "", "", ""), "42\n", "");
+    f133.wrap_add(f133b)
 }
 
 fn Test.SuiteRuntime.suite_phase_g_fmt_check_detects_unformatted_body() -> U64 needs { Fs, Process, Env, Io } {

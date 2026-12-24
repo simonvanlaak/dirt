@@ -53,7 +53,7 @@ fn Parse.Collect.decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables,
         enum_set: syms.enum_set,
         c_types: syms.c_types.concat(td),
         c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.concat(fwd),
+        c_fwd: syms.c_fwd.push(fwd),
         wasm_fwd: syms.wasm_fwd,
         smt_sorts: syms.smt_sorts,
         smt_ctors: syms.smt_ctors,
@@ -222,7 +222,7 @@ fn Parse.Collect.decl_error(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables
     } else {
         let +p_brace = if has_root { pos.wrap_add(4) } else { pos.wrap_add(2) };
         let +sr = Parse.Decls.collect_struct_fields(rem, ts, p_brace.wrap_add(1), ename, "", syms.struct_fields);
-        let +next_pos = Core.Str.str_to_u64(sr.c_fwd);
+        let +next_pos = Core.Str.str_to_u64(sr.main_ret);
         let +td = f"typedef struct {\n  uint32_t _trace_node;\n${sr.c_types}} ${ename};\n\n";
         let +nsyms = SymTables {
             eff_ret: syms.eff_ret,
@@ -297,7 +297,7 @@ fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTable
         Parse.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     } else {
         let +sr = Parse.Decls.collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", syms.struct_fields);
-        let +next_pos = Core.Str.str_to_u64(sr.c_fwd);
+        let +next_pos = Core.Str.str_to_u64(sr.main_ret);
         let +fl_csv = if sr.struct_fields.contains(f"$fields:${sname}") { sr.struct_fields.get_str(f"$fields:${sname}") } else { "" };
         let +flds = fl_csv.split(",");
         let +can_json = fl_csv != "" && Emit.Decls.struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
@@ -321,8 +321,8 @@ fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTable
             enum_set: syms.enum_set,
             c_types: syms.c_types.concat(td),
             c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd.concat(fj_fwd).concat(eq_fn),
-            wasm_fwd: syms.wasm_fwd.concat(eq_fn),
+            c_fwd: syms.c_fwd.push(fj_fwd).push(eq_fn),
+            wasm_fwd: syms.wasm_fwd.push(eq_fn),
             smt_sorts: syms.smt_sorts,
             smt_ctors: syms.smt_ctors,
             main_ret: syms.main_ret,
@@ -335,7 +335,7 @@ fn Parse.Collect.decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTable
 fn Parse.Collect.decl_effect(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pending_exp: U64) -> SymTables {
     let +ename = ts.texts.get_str(pos.wrap_add(1));
     let +res = Parse.Decls.collect_effect_methods(rem, ts, pos.wrap_add(3), ename, syms, "");
-    let +next_pos = Core.Str.str_to_u64(res.c_fwd);
+    let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$eff_next"));
     let +nsyms = SymTables {
         eff_ret: res.eff_ret,
         eff_methods: res.eff_methods,
@@ -380,7 +380,7 @@ fn Parse.Collect.decl_extern_layer(rem: U64, +ts: TokStream, pos: U64, +syms: Sy
         enum_set: syms.enum_set,
         c_types: syms.c_types,
         c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.concat(ffi_c),
+        c_fwd: syms.c_fwd.push(ffi_c),
         wasm_fwd: syms.wasm_fwd,
         smt_sorts: syms.smt_sorts,
         smt_ctors: syms.smt_ctors,
@@ -492,7 +492,7 @@ fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, p
     let +vis = if pending_exp == 1 { "DIRT_EXPORT " } else { "static " };
     let +cname = if pending_exp == 1 { Emit.Core.c_ident(fname) } else { "fn_u__".concat(Emit.Core.c_ident(fname)) };
     let +fwd = f"${vis}${tr.cty} ${cname}(${pr.c_params});\n";
-    let +wfwd = if kw == "fn" && (nr.expr == "" || nr.expr == "Dom" || nr.expr == "Web" || nr.expr == "Dom,Web" || nr.expr == "Web,Dom") { syms.wasm_fwd.concat(fwd) } else { syms.wasm_fwd };
+    let +wfwd = if kw == "fn" && (nr.expr == "" || nr.expr == "Dom" || nr.expr == "Web" || nr.expr == "Dom,Web" || nr.expr == "Web,Dom") { syms.wasm_fwd.push(fwd) } else { syms.wasm_fwd };
     let +mret = if fname == "main" { tr.bty } else { syms.main_ret };
     let +prev_ht = syms.struct_fields.get_str("$host_tests");
     let +next_ht = if kw == "host_test" {
@@ -512,7 +512,7 @@ fn Parse.Collect.decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, p
         enum_set: syms.enum_set,
         c_types: syms.c_types,
         c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.concat(fwd),
+        c_fwd: syms.c_fwd.push(fwd),
         wasm_fwd: wfwd,
         smt_sorts: syms.smt_sorts,
         smt_ctors: syms.smt_ctors,

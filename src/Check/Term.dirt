@@ -108,27 +108,8 @@ fn Check.Term.dfs_reaches_target(
     +cg: Map<String, String>,
     +vis: Map<String, U64>,
 ) -> Bool {
-    if fuel == 0 {
-        true
-    } else if idx >= csv.len() {
-        false
-    } else {
-        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
-        let +nb = csv.slice(idx, end);
-        let +next_i = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
-        if nb == target {
-            true
-        } else if vis.contains(nb) {
-            Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, csv, next_i, cg, vis)
-        } else {
-            let +sub_csv = cg.get_str(nb);
-            if Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, sub_csv, 0, cg, vis.insert(nb, 1)) {
-                true
-            } else {
-                Check.Term.dfs_reaches_target(fuel.sat_sub(1), target, csv, next_i, cg, vis.insert(nb, 1))
-            }
-        }
-    }
+    let (hit, _v) = Check.Term.dfs_reaches_go(fuel, target, csv, idx, cg, vis);
+    hit
 }
 
 fn Check.Term.check_mutual_rec_loop(
@@ -271,5 +252,38 @@ fn Check.Term.check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fnse
     let +info = Check.Term.rec_collect(ts.kinds.len().wrap_add(2), ts, 0, fnset, RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
     let +eqcg = Check.Term.rec_build_eq_cg(ts.kinds.len().wrap_add(2), ts, 0, cg, info, Core.Str.empty_str_map());
     Check.Term.rec_check_loop(ts.kinds.len().wrap_add(2), ts, 0, cg, eqcg, info)
+}
+
+fn Check.Term.dfs_reaches_go(
+    fuel: U64,
+    +target: String,
+    +csv: String,
+    idx: U64,
+    +cg: Map<String, String>,
+    +vis: Map<String, U64>,
+) -> (Bool, Map<String, U64>) {
+    if fuel == 0 {
+        (true, vis)
+    } else if idx >= csv.len() {
+        (false, vis)
+    } else {
+        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
+        let +nb = csv.slice(idx, end);
+        let +next_i = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
+        let +seen = vis.contains(nb);
+        if nb == target {
+            (true, vis)
+        } else if seen {
+            Check.Term.dfs_reaches_go(fuel.sat_sub(1), target, csv, next_i, cg, vis)
+        } else {
+            let +sub_csv = cg.get_str(nb);
+            let (hit, vis2) = Check.Term.dfs_reaches_go(fuel.sat_sub(1), target, sub_csv, 0, cg, vis.insert(nb, 1));
+            if hit {
+                (true, vis2)
+            } else {
+                Check.Term.dfs_reaches_go(fuel.sat_sub(1), target, csv, next_i, cg, vis2)
+            }
+        }
+    }
 }
 

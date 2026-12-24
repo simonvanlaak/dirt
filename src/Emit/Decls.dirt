@@ -43,15 +43,15 @@ fn Emit.Decls.emit_fns_loop(
     +ts: TokStream,
     pos: U64,
     +syms: SymTables,
-    +acc: String,
-    +wasm_acc: String,
-    +smt_fns: String,
+    acc: StrBuf,
+    wasm_acc: StrBuf,
+    +smt_fns: StrBuf,
     +law_names: Array<String>,
     +law_smts: Array<String>,
     +law_labels: Array<String>,
 ) -> CompileRes {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
-        CompileRes { c_code: acc, wasm_code: wasm_acc, law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" }
+        CompileRes { c_code: acc.finish(), wasm_code: wasm_acc.finish(), law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" }
     } else {
         let +kw = ts.texts.get_str(pos);
         if kw == "@" {
@@ -298,7 +298,7 @@ fn Emit.Decls.emit_err_union_typedef(+bty: String) -> String {
     f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
 }
 
-fn Emit.Decls.emit_decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +tname = ts.texts.get_str(pos.wrap_add(1));
     let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
     let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
@@ -316,11 +316,11 @@ fn Emit.Decls.emit_decl_type(rem: U64, +ts: TokStream, pos: U64, +syms: SymTable
         CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: Cli.Main.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be Bool, got '${pr.ty}'", "return a Bool expression from 'where'") }
     } else {
         let +fn_c = f"static Opt__${tname} ref_new__${tname}(${btr.cty} self) {\n${pr.stmts}  Opt__${tname} _o = {0};\n  if (${pr.expr}) { _o.is_some = true; _o.val = self; }\n  return _o;\n}\n\n";
-        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(fn_c), wasm_acc, smt_fns, law_names, law_smts, law_labels)
+        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.push(fn_c), wasm_acc, smt_fns, law_names, law_smts, law_labels)
     }
 }
 
-fn Emit.Decls.emit_decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +sname = ts.texts.get_str(pos.wrap_add(1));
     let +is_gen = ts.kinds.get_u64(pos.wrap_add(2)) == 8;
     let +p_b = if is_gen {
@@ -334,10 +334,10 @@ fn Emit.Decls.emit_decl_struct(rem: U64, +ts: TokStream, pos: U64, +syms: SymTab
     } else {
         ""
     };
-    Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(fj_c), wasm_acc.concat(fj_c), smt_fns, law_names, law_smts, law_labels)
+    Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.push(fj_c), wasm_acc.push(fj_c), smt_fns, law_names, law_smts, law_labels)
 }
 
-fn Emit.Decls.emit_decl_const(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_const(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +cname = ts.texts.get_str(pos.wrap_add(1));
     let +tr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
     let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
@@ -355,18 +355,18 @@ fn Emit.Decls.emit_decl_const(rem: U64, +ts: TokStream, pos: U64, +syms: SymTabl
         let +nsmt = if rsort != "" {
             let +sf = Smt.emit_smt_expr(fuel, 1, ts, tr.pos.wrap_add(1), syms, Core.Str.empty_str_map(), 0, "", "", "");
             if sf.err == "" {
-                f"${smt_fns}(define-fun const__${cname} () ${rsort} ${sf.expr})\n"
+                smt_fns.push(f"(define-fun const__${cname} () ${rsort} ${sf.expr})\n")
             } else {
                 smt_fns
             }
         } else {
             smt_fns
         };
-        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.concat(cd), wasm_acc.concat(cd), nsmt, law_names, law_smts, law_labels)
+        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc.push(cd), wasm_acc.push(cd), nsmt, law_names, law_smts, law_labels)
     }
 }
 
-fn Emit.Decls.emit_decl_law(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_law(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +lname = ts.texts.get_str(pos.wrap_add(1));
     let +pr = Parse.Syntax.parse_law_params_loop(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), syms, "", Core.Str.empty_str_map());
     let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
@@ -405,14 +405,15 @@ fn Emit.Decls.emit_decl_law(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables
             } else {
                 f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n"
             };
-            let +raw_script = f"(set-logic ALL)\n${dt_hdr}${smt_fns}${pr.smt_decls}(assert (not ${sr.expr}))\n(check-sat)\n";
+            let +smt_s = smt_fns.finish();
+            let +raw_script = f"(set-logic ALL)\n${dt_hdr}${smt_s}${pr.smt_decls}(assert (not ${sr.expr}))\n(check-sat)\n";
             let +script = if has_manual { "Z3H:".concat(raw_script) } else { raw_script };
             Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names.push(lname), law_smts.push(script), law_labels.push(lbl))
         }
     }
 }
 
-fn Emit.Decls.emit_decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +kw = ts.texts.get_str(pos);
     let +fname = ts.texts.get_str(pos.wrap_add(1));
     if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
@@ -448,48 +449,47 @@ fn Emit.Decls.emit_decl_fn(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables,
         let +is_exp = syms.fn_export.get_u64(fname);
         let +vis = if is_exp == 1 { "DIRT_EXPORT " } else { "static " };
         let +cname = if is_exp == 1 { Emit.Core.c_ident(fname) } else { "fn_u__".concat(Emit.Core.c_ident(fname)) };
-        let +tco_lbl = if br.stmts.contains("goto _tco;") { "_tco:;\n" } else { "" };
-        let +fn_c = f"${vis}${tr.cty} ${cname}(${pr.c_params}) {\n#line 1 \"${fname}\"\n${Emit.Core.cov_mark_c(fname)}${tco_lbl}${br.stmts}  return ${br.expr};\n}\n\n";
-        let +nwasm = if kw == "fn" && (nr.expr == "" || nr.expr == "Dom" || nr.expr == "Web" || nr.expr == "Dom,Web" || nr.expr == "Web,Dom") { wasm_acc.concat(fn_c.replace(Emit.Core.cov_mark_c(fname), "")) } else { wasm_acc };
+        let +fn_c = Emit.Decls.fmt_fn_c(vis, tr.cty, cname, pr.c_params, fname, pr.param_names_csv, pr.vtypes, ts, nr.pos.wrap_add(1), br);
+        let +nwasm = if kw == "fn" && (nr.expr == "" || nr.expr == "Dom" || nr.expr == "Web" || nr.expr == "Dom,Web" || nr.expr == "Web,Dom") { wasm_acc.push(fn_c.replace(Emit.Core.cov_mark_c(fname), "")) } else { wasm_acc };
         let +ret_sort = Smt.smt_sort_of(tr.bty, syms.enum_set);
         let +next_smt_fns = if kw == "fn" && nr.expr == "" && ret_sort != "" && pr.smt_params != "SKIP" {
             let +sf = Smt.emit_smt_expr(fuel, 0, ts, nr.pos.wrap_add(1), syms, pr.vtypes, 0, "", "", "");
             if sf.err == "" {
                 let +def_kw = if sf.expr.contains(f"(fn__${fname} ") { "(define-fun-rec fn__" } else { "(define-fun fn__" };
-                f"${smt_fns}${def_kw}${fname} (${pr.smt_params}) ${ret_sort} ${sf.expr})\n"
+                smt_fns.push(f"${def_kw}${fname} (${pr.smt_params}) ${ret_sort} ${sf.expr})\n")
             } else {
                 smt_fns
             }
         } else {
             smt_fns
         };
-        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, br.pos.wrap_add(1), syms, acc.concat(fn_c), nwasm, next_smt_fns, law_names, law_smts, law_labels)
+        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, br.pos.wrap_add(1), syms, acc.push(fn_c), nwasm, next_smt_fns, law_names, law_smts, law_labels)
     }
     }
 }
 
-fn Emit.Decls.emit_decl_impl(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_impl(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +tname = ts.texts.get_str(pos.wrap_add(1));
     let +tyname = ts.texts.get_str(pos.wrap_add(3));
     let +ir = Emit.Decls.emit_impl_methods(rem, ts, pos.wrap_add(5), tname, tyname, syms, "");
     if ir.err != "" {
         CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ir.err }
     } else {
-        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, ir.pos, syms, acc.concat(ir.stmts), wasm_acc.concat(ir.stmts), smt_fns, law_names, law_smts, law_labels)
+        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, ir.pos, syms, acc.push(ir.stmts), wasm_acc.push(ir.stmts), smt_fns, law_names, law_smts, law_labels)
     }
 }
 
-fn Emit.Decls.emit_decl_layer(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_layer(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +lname = ts.texts.get_str(pos.wrap_add(1));
     let +lr = Emit.Decls.emit_layer_methods(rem, ts, pos.wrap_add(5), lname, syms, "", "");
     if lr.err != "" {
         CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: lr.err }
     } else {
-        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, lr.pos, syms, acc.concat(lr.expr), wasm_acc, smt_fns.concat(lr.stmts), law_names, law_smts, law_labels)
+        Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, lr.pos, syms, acc.push(lr.expr), wasm_acc, smt_fns.push(lr.stmts), law_names, law_smts, law_labels)
     }
 }
 
-fn Emit.Decls.emit_decl_proof(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, +acc: String, +wasm_acc: String, +smt_fns: String, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
+fn Emit.Decls.emit_decl_proof(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, acc: StrBuf, wasm_acc: StrBuf, +smt_fns: StrBuf, +law_names: Array<String>, +law_smts: Array<String>, +law_labels: Array<String>) -> CompileRes {
     let +pname = ts.texts.get_str(pos.wrap_add(1));
     let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
     let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
@@ -500,5 +500,65 @@ fn Emit.Decls.emit_decl_proof(rem: U64, +ts: TokStream, pos: U64, +syms: SymTabl
     } else {
         Emit.Decls.emit_fns_loop(rem.sat_sub(1), ts, next_pos, syms, acc, wasm_acc, smt_fns, law_names, law_smts, law_labels)
     }
+}
+
+fn Emit.Decls.rc_param_guards_loop(
+    rem: U64,
+    +pnames: Array<String>,
+    idx: U64,
+    +vtypes: Map<String, String>,
+    +ts: TokStream,
+    b_start: U64,
+    b_end: U64,
+    has_loop: Bool,
+    ret_acc: StrBuf,
+    rel_acc: StrBuf,
+) -> (String, String) {
+    if rem == 0 || idx >= pnames.len() {
+        (ret_acc.finish(), rel_acc.finish())
+    } else {
+        let +pn = pnames.get_str(idx);
+        let +bty = vtypes.get_str(pn);
+        let +is_rc = bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Set" || bty.starts_with("Set<") || bty == "Bytes" || bty == "StrBuf";
+        let +is_reuse = vtypes.get_str("$reuse:".concat(pn)) == "1";
+        if pn != "" && is_rc && is_reuse {
+            let +uses = if has_loop { 2 } else { Check.Types.count_uses_cf(b_end.sat_sub(b_start).wrap_mul(4).wrap_add(16), 2, ts, b_start, b_end, pn, 0) };
+            if uses > 1 {
+                let +nret = ret_acc.push(f"  __auto_type _rp_${pn} = ${pn}; dirt_rc_retain(_rp_${pn});\n");
+                let +nrel = rel_acc.push(f"  dirt_rc_release(_rp_${pn});\n");
+                Emit.Decls.rc_param_guards_loop(rem.sat_sub(1), pnames, idx.wrap_add(1), vtypes, ts, b_start, b_end, has_loop, nret, nrel)
+            } else {
+                Emit.Decls.rc_param_guards_loop(rem.sat_sub(1), pnames, idx.wrap_add(1), vtypes, ts, b_start, b_end, has_loop, ret_acc, rel_acc)
+            }
+        } else {
+            Emit.Decls.rc_param_guards_loop(rem.sat_sub(1), pnames, idx.wrap_add(1), vtypes, ts, b_start, b_end, has_loop, ret_acc, rel_acc)
+        }
+    }
+}
+
+fn Emit.Decls.fmt_fn_c(
+    +vis: String,
+    +cty: String,
+    +cname: String,
+    +c_params: String,
+    +fname: String,
+    +pnames_csv: String,
+    +vtypes: Map<String, String>,
+    +ts: TokStream,
+    b_start: U64,
+    +br: ExprRes,
+) -> String {
+    let +has_loop = br.stmts.contains("for (") || br.stmts.contains("while (");
+    let +pns = if pnames_csv == "" { Core.Str.empty_strs() } else { pnames_csv.split(",") };
+    let (rp_ret, rp_rel) = Emit.Decls.rc_param_guards_loop(pns.len().wrap_add(1), pns, 0, vtypes, ts, b_start, br.pos, has_loop, StrBuf::new(), StrBuf::new());
+    let +has_tco = br.stmts.contains("goto _tco;");
+    let +tco_lbl = if has_tco { "_tco:;\n" } else { "" };
+    let +body_st = if rp_rel != "" && has_tco { br.stmts.replace("  goto _tco;\n", f"${rp_rel}  goto _tco;\n") } else { br.stmts };
+    let +ret_tail = if rp_rel != "" && br.expr != "" && br.expr != "$RETURNED" {
+        f"  __auto_type _fn_rv = ${br.expr};\n${rp_rel}  return _fn_rv;\n"
+    } else {
+        f"  return ${br.expr};\n"
+    };
+    f"${vis}${cty} ${cname}(${c_params}) {\n#line 1 \"${fname}\"\n${Emit.Core.cov_mark_c(fname)}${tco_lbl}${rp_ret}${body_st}${ret_tail}}\n\n"
 }
 
