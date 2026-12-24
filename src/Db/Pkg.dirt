@@ -458,8 +458,7 @@ fn Db.Pkg.semver_is_valid(+ver: String) -> Bool {
 }
 
 fn Db.Pkg.db_version_get(+db: String) -> String needs { Sqlite } {
-    let +v = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'version'", "", "", "");
-    if v == "" || v == "OK" || v.starts_with("ERROR") { "0.1.0" } else { v }
+    Db.Pkg.db_version_derive(db)
 }
 
 fn Db.Pkg.db_version_set(+db: String, +ver: String) -> U64 needs { Fs, Sqlite, Io } {
@@ -488,6 +487,87 @@ fn Db.Pkg.db_auto_bump_version(+db: String, +old_src: String, +new_src: String) 
         let _wf = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), next.concat("\n"));
         let _p = Io.println(f"version: ${cur} -> ${next} (${kind})");
         next
+    }
+}
+
+fn Db.Pkg.semver_extract_kind(+detail: String) -> String {
+    if detail.contains("(major)") || detail == "major" {
+        "major"
+    } else if detail.contains("(minor)") || detail == "minor" {
+        "minor"
+    } else {
+        "patch"
+    }
+}
+
+fn Db.Pkg.semver_fold_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +row = rows.get_str(idx).trim();
+        let +bar = Core.Str.find_sub_loop(row.len().wrap_add(1), row, "|", 0);
+        let +next = if bar < row.len() {
+            let +act = row.slice(0, bar);
+            let +det = row.slice(bar.wrap_add(1), row.len());
+            if act == "version-set" && Db.Pkg.semver_is_valid(det) {
+                det
+            } else if act == "version-bump" {
+                Db.Pkg.semver_bump_auto(acc, Db.Pkg.semver_extract_kind(det))
+            } else {
+                acc
+            }
+        } else {
+            acc
+        };
+        Db.Pkg.semver_fold_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next)
+    }
+}
+
+fn Db.Pkg.db_version_derive(+db: String) -> String needs { Sqlite } {
+    let +raw = Sqlite.exec(db, "SELECT action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let +m = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'version'", "", "", "");
+        if m == "" || m == "OK" || m.starts_with("ERROR") { "0.1.0" } else { m }
+    } else {
+        let +rows = raw.split("\n");
+        Db.Pkg.semver_fold_loop(rows.len().wrap_add(1), rows, 0, "0.1.0")
+    }
+}
+
+fn Db.Pkg.db_version_log_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: String, out: StrBuf) -> String {
+    if rem == 0 || idx >= rows.len() {
+        out.finish()
+    } else {
+        let +row = rows.get_str(idx).trim();
+        let +ps = row.split("|");
+        if ps.len() >= 3 {
+            let +id = ps.get_str(0);
+            let +act = ps.get_str(1);
+            let +det = ps.get_str(2);
+            let +next = if act == "version-set" && Db.Pkg.semver_is_valid(det) {
+                det
+            } else if act == "version-bump" {
+                Db.Pkg.semver_bump_auto(acc, Db.Pkg.semver_extract_kind(det))
+            } else {
+                acc
+            };
+            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), next, out.push(f"#${id} ${act} ${det} => ${next}\n"))
+        } else {
+            Db.Pkg.db_version_log_loop(rem.sat_sub(1), rows, idx.wrap_add(1), acc, out)
+        }
+    }
+}
+
+fn Db.Pkg.db_version_log(+db: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Sqlite.exec(db, "SELECT id || '|' || action || '|' || detail FROM snapshots WHERE branch = 'main' AND action IN ('version-set', 'version-bump') ORDER BY id ASC", "", "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let _p = Io.println(f"0.1.0 (initial; no version events yet)");
+        0
+    } else {
+        let +rows = raw.split("\n");
+        let +txt = Db.Pkg.db_version_log_loop(rows.len().wrap_add(1), rows, 0, "0.1.0", StrBuf::new());
+        let _p = Io.println(txt.trim());
+        0
     }
 }
 
