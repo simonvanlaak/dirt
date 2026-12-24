@@ -27,51 +27,6 @@ fn Core.Ast.scan_ws(rem: U64, +src: String, pos: U64, line: U64, col: U64) -> Ws
     }
 }
 
-fn Core.Ast.scan_ident(rem: U64, +src: String, pos: U64) -> U64 {
-    if rem == 0 {
-        pos
-    } else {
-        let +b = src.byte_at(pos);
-        if Lex.is_ident_cont(b) {
-            Core.Ast.scan_ident(rem.sat_sub(1), src, pos.wrap_add(1))
-        } else {
-            pos
-        }
-    }
-}
-
-fn Core.Ast.scan_int(rem: U64, +src: String, pos: U64) -> U64 {
-    if rem == 0 {
-        pos
-    } else {
-        let +b = src.byte_at(pos);
-        if Lex.is_digit(b) {
-            Core.Ast.scan_int(rem.sat_sub(1), src, pos.wrap_add(1))
-        } else {
-            pos
-        }
-    }
-}
-
-fn Core.Ast.mangle_type_loop(rem: U64, +s: String, idx: U64, +acc: String) -> String {
-    if rem == 0 || idx >= s.len() {
-        acc
-    } else {
-        let +b = s.byte_at(idx);
-        if b == 32 {
-            Core.Ast.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc)
-        } else if Lex.is_ident_cont(b) {
-            Core.Ast.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat(s.slice(idx, idx.wrap_add(1))))
-        } else {
-            Core.Ast.mangle_type_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.concat("_"))
-        }
-    }
-}
-
-fn Core.Ast.mangle_type_name(+bty: String) -> String {
-    Core.Ast.mangle_type_loop(bty.len().wrap_add(1), bty, 0, "")
-}
-
 fn Core.Ast.find_top_comma(rem: U64, +s: String, idx: U64, depth: U64) -> U64 {
     if rem == 0 || idx >= s.len() {
         idx
@@ -211,24 +166,6 @@ fn Core.Ast.find_arm_body_end(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, 
     }
 }
 
-fn Core.Ast.dump_norm_loop(rem: U64, idx: U64, +sr: SplitRes, mode_ast: Bool, +acc: String) -> String {
-    if rem == 0 || idx >= sr.names.len() {
-        acc
-    } else {
-        let +dname = sr.names.get_str(idx);
-        let +dkind = sr.kinds.get_str(idx);
-        let +dsrc = sr.srcs.get_str(idx);
-        let +norm = Db.Canon.canon_decl_norm(dsrc);
-        let +h = Core.Hash.content_hash(norm);
-        let +line = if mode_ast {
-            f"(CoreDecl ${dkind} ${dname} ${norm})\n"
-        } else {
-            f"${dname}\t${h}\t${norm}\n"
-        };
-        Core.Ast.dump_norm_loop(rem.sat_sub(1), idx.wrap_add(1), sr, mode_ast, acc.concat(line))
-    }
-}
-
 fn Core.Ast.rewrite_ident_loop(
     rem: U64,
     +src: String,
@@ -256,15 +193,6 @@ fn Core.Ast.rewrite_ident_loop(
     }
 }
 
-fn Core.Ast.rewrite_ident_in_src(+src: String, +old_name: String, +new_name: String) -> String {
-    let +ts = Lex.lex_source(src);
-    if ts.err != "" {
-        src
-    } else {
-        Core.Ast.rewrite_ident_loop(ts.kinds.len().wrap_add(1), src, ts, 0, old_name, new_name, 0, "")
-    }
-}
-
 fn Core.Ast.read_stdin_all_loop(rem: U64, +buf: StrBuf, first: Bool) -> String needs { Io } {
     if rem == 0 {
         buf.finish()
@@ -285,70 +213,6 @@ fn Core.Ast.store_rationale_loop(rem: U64, idx: U64, +db: String, +branch: Strin
     } else {
         let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, names.get_str(idx), msg);
         Core.Ast.store_rationale_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
-    }
-}
-
-fn Core.Ast.bundle_emit_loop(rem: U64, +db: String, +branch: String, +names_rows: String, idx: U64, +acc: String) -> String needs { Sqlite } {
-    if rem == 0 || idx >= names_rows.len() {
-        acc
-    } else {
-        let +nl = Core.Str.find_sub_loop(names_rows.len().sat_sub(idx).wrap_add(1), names_rows, "\n", idx);
-        let +dname = if nl <= names_rows.len() { names_rows.slice(idx, nl) } else { names_rows.slice(idx, names_rows.len()) };
-        let +ni = if nl < names_rows.len() { nl.wrap_add(1) } else { names_rows.len() };
-        if dname == "" || dname == "OK" {
-            Core.Ast.bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc)
-        } else {
-            let +dkind = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
-            let +dsrc = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
-            let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
-            let +entry = f"DEF ${dname} ${dkind} ${dh} ${dsrc.len().to_str()}\n${dsrc}\nEND_DEF\n";
-            Core.Ast.bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc.concat(entry))
-        }
-    }
-}
-
-fn Core.Ast.pull_parse_loop(
-    rem: U64,
-    +text: String,
-    pos: U64,
-    end_pos: U64,
-    +acc_src: String,
-) -> String {
-    if rem == 0 || pos >= end_pos {
-        acc_src
-    } else if text.slice(pos, pos.wrap_add(4)) != "DEF " {
-        "ERR:BadBundleHeader"
-    } else {
-        let +nl = Core.Str.find_sub_loop(end_pos.sat_sub(pos).wrap_add(1), text, "\n", pos);
-        if nl >= end_pos {
-            "ERR:TruncatedBundle"
-        } else {
-            let +hdr = text.slice(pos.wrap_add(4), nl);
-            let +sp1 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", 0);
-            let +sp2 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp1.wrap_add(1));
-            let +sp3 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp2.wrap_add(1));
-            if sp3 >= hdr.len() {
-                "ERR:MalformedDefHeader"
-            } else {
-                let +exp_hash = hdr.slice(sp2.wrap_add(1), sp3);
-                let +blen = Core.Str.str_to_u64(hdr.slice(sp3.wrap_add(1), hdr.len()));
-                let +s_start = nl.wrap_add(1);
-                let +s_end = s_start.wrap_add(blen);
-                if s_end.wrap_add(9) > end_pos {
-                    "ERR:TruncatedDefBody"
-                } else {
-                    let +dsrc = text.slice(s_start, s_end);
-                    let +actual_h = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
-                    if actual_h != exp_hash {
-                        "ERR:HashMismatch"
-                    } else if text.slice(s_end, s_end.wrap_add(9)) != "\nEND_DEF\n" {
-                        "ERR:MissingEndDef"
-                    } else {
-                        Core.Ast.pull_parse_loop(rem.sat_sub(1), text, s_end.wrap_add(9), end_pos, f"${acc_src}${dsrc}\n\n")
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -398,17 +262,6 @@ fn Core.Ast.find_json_val_start(+line: String, +key: String) -> U64 {
     }
 }
 
-fn Core.Ast.reindex_rows_loop(rem: U64, +db: String, +branch: String, +rows: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= rows.len() {
-        acc
-    } else {
-        let +dn = rows.get_str(idx);
-        let _r = if dn != "" && dn != "OK" { Core.Util.reindex_def(db, branch, dn, nset) } else { 0 };
-        let +nacc = if dn != "" && dn != "OK" { acc.wrap_add(1) } else { acc };
-        Core.Ast.reindex_rows_loop(rem.sat_sub(1), db, branch, rows, idx.wrap_add(1), nset, nacc)
-    }
-}
-
 fn Core.Ast.reindex_mentions_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         acc
@@ -417,21 +270,9 @@ fn Core.Ast.reindex_mentions_loop(rem: U64, +db: String, +branch: String, +names
         let +rows = Core.Sql.exec(db, "SELECT d.name FROM defs d WHERE d.branch = ?1 AND d.name != ?2 AND instr(d.src, ?2) > 0 AND NOT EXISTS (SELECT 1 FROM def_deps x WHERE x.branch = ?1 AND x.def_name = d.name AND x.dep_name = ?2)", branch, nm, "");
         let +n = if rows == "" || rows == "OK" || rows.starts_with("ERROR") { 0 } else {
             let +rs = rows.split("\n");
-            Core.Ast.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0)
+            Db.Store.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0)
         };
         Core.Ast.reindex_mentions_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), nset, acc.wrap_add(n))
-    }
-}
-
-fn Core.Ast.ht_lists_loop(rem: U64, +csv: String, idx: U64, +fns: String, +names: String, k: U64) -> String {
-    if rem == 0 || idx >= csv.len() {
-        f"  DirtHt _htf[] = { ${fns} };\n  const char* _htn[] = { ${names} };\n  _fails = dirt_ht_run(_htf, _htn, ${k.to_str()});\n"
-    } else {
-        let +end = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, idx);
-        let +tname = csv.slice(idx, end);
-        let +ni = if end < csv.len() { end.wrap_add(1) } else { csv.len() };
-        let +sep = if k == 0 { "" } else { ", " };
-        Core.Ast.ht_lists_loop(rem.sat_sub(1), csv, ni, f"${fns}${sep}fn_u__${Emit.Core.c_ident(tname)}", f"${names}${sep}\"${tname}\"", k.wrap_add(1))
     }
 }
 
@@ -471,24 +312,6 @@ fn Core.Ast.grep_defs_ctx_loop(rem: U64, +db: String, +branch: String, +names: A
             buf.push(sep).push(Core.Ast.grep_ctx_loop(ls.len().wrap_add(1), dn, ls, 0, pat, bctx, actx, 0, 0, StrBuf::new()))
         };
         Core.Ast.grep_defs_ctx_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, bctx, actx, nb)
-    }
-}
-
-fn Core.Ast.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +udefs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
-    if rem == 0 || i >= ts.kinds.len() {
-        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: ts.err }
-    } else {
-        let +t = ts.texts.get_str(i);
-        let +prev_dot = kinds.len() > 0 && kinds.get_u64(kinds.len().sat_sub(1)) == 14;
-        let +is_lnk = prev_dot == false && Db.Vcs.ns_link(ts, i);
-        let +j = if is_lnk { Db.Vcs.ns_chain_end(16, ts, i) } else { i };
-        let +mt = if is_lnk { Db.Vcs.ns_join(16, ts, i, j, "") } else { "" };
-        let +can = is_lnk && (udefs.contains(mt) || (effs.contains(t) == false && Db.Vcs.ns_std_effect(t) == false));
-        if can {
-            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, udefs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
-        } else {
-            Core.Ast.merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, udefs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
-        }
     }
 }
 

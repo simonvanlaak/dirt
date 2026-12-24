@@ -253,7 +253,7 @@ fn Smt.fast_prove_goal(fuel: U64, +goal: String, +nonneg: Map<String, String>) -
     } else if nonneg.contains("$contra") {
         true
     } else {
-        let +tr = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), goal);
+        let +tr = Smt.Native.fast_norm_expr(fuel.sat_sub(1), goal);
         if tr == "true" {
             true
         } else if tr == "false" {
@@ -328,7 +328,7 @@ fn Smt.fast_prove_smt(+smt: String) -> Bool {
             } else {
                 let +raw_goal = smt.slice(g0, ep);
                 let +lines = smt.slice(0, mp).split("\n");
-                let +nonneg = Core.Scan.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
+                let +nonneg = Smt.Native.fast_extract_nonneg_loop(lines.len().wrap_add(1), lines, 0, Map::new());
                 let +fdefs = Smt.fast_extract_defs_loop(lines.len().wrap_add(1), lines, 0, Map::new());
                 let +inlined = Smt.fast_inline_one(48, raw_goal, fdefs);
                 let +stripped = Smt.Native.strip_safe_mod(16, inlined, nonneg);
@@ -462,8 +462,8 @@ fn Smt.fast_add_hyp(+hyp: String, +bounds: Map<String, String>) -> Map<String, S
         }
     } else if ps.len() == 3 {
         let +op = ps.get_str(0);
-        let +a = Core.Fmt.fast_norm_expr(8, ps.get_str(1));
-        let +b = Core.Fmt.fast_norm_expr(8, ps.get_str(2));
+        let +a = Smt.Native.fast_norm_expr(8, ps.get_str(1));
+        let +b = Smt.Native.fast_norm_expr(8, ps.get_str(2));
         let +b0 = if op == "<=" { bounds.insert(f"le:${a}|${b}", "1") }
             else if op == "<" { bounds.insert(f"lt:${a}|${b}", "1") }
             else if op == ">=" { bounds.insert(f"le:${b}|${a}", "1") }
@@ -537,7 +537,7 @@ fn Smt.fast_ge_proved(fuel: U64, +na: String, +nb: String, +bounds: Map<String, 
         true
     } else if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
         Core.Str.str_to_u64(na) >= Core.Str.str_to_u64(nb)
-    } else if nb == "0" && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), na, bounds) {
+    } else if nb == "0" && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), na, bounds) {
         true
     } else if Lex.is_uint_str(na) && bounds.contains(f"ub:${nb}") && Core.Str.str_to_u64(na) >= Core.Str.str_to_u64(bounds.get_str(f"ub:${nb}")) {
         true
@@ -546,13 +546,13 @@ fn Smt.fast_ge_proved(fuel: U64, +na: String, +nb: String, +bounds: Map<String, 
     } else {
         let +ap = Core.Util.sexp_args(na);
         let +bp = Core.Util.sexp_args(nb);
-        if ap.len() == 3 && ap.get_str(0) == "+" && ((Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ap.get_str(2), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), ap.get_str(1), nb, bounds)) || (Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), ap.get_str(1), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), ap.get_str(2), nb, bounds))) {
+        if ap.len() == 3 && ap.get_str(0) == "+" && ((Smt.Native.fast_is_nonneg(fuel.sat_sub(1), ap.get_str(2), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), ap.get_str(1), nb, bounds)) || (Smt.Native.fast_is_nonneg(fuel.sat_sub(1), ap.get_str(1), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), ap.get_str(2), nb, bounds))) {
             true
-        } else if bp.len() == 3 && bp.get_str(0) == "-" && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), bp.get_str(2), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), na, bp.get_str(1), bounds) {
+        } else if bp.len() == 3 && bp.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), bp.get_str(2), bounds) && Smt.fast_ge_proved(fuel.sat_sub(1), na, bp.get_str(1), bounds) {
             true
         } else if bp.len() == 3 && bp.get_str(0) == "mod" && Lex.is_uint_str(bp.get_str(2)) && Core.Str.str_to_u64(bp.get_str(2)) > 0 && Smt.fast_ge_proved(fuel.sat_sub(1), na, Core.Str.str_to_u64(bp.get_str(2)).sat_sub(1).to_str(), bounds) {
             true
-        } else if bp.len() == 3 && bp.get_str(0) == "div" && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), bp.get_str(1), bounds) && Lex.is_uint_str(bp.get_str(2)) && Core.Str.str_to_u64(bp.get_str(2)) >= 1 && Smt.fast_ge_proved(fuel.sat_sub(1), na, bp.get_str(1), bounds) {
+        } else if bp.len() == 3 && bp.get_str(0) == "div" && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), bp.get_str(1), bounds) && Lex.is_uint_str(bp.get_str(2)) && Core.Str.str_to_u64(bp.get_str(2)) >= 1 && Smt.fast_ge_proved(fuel.sat_sub(1), na, bp.get_str(1), bounds) {
             true
         } else {
             Smt.fast_split_ite(fuel.sat_sub(1), ">=", na, nb, bounds)
@@ -577,7 +577,7 @@ fn Smt.fast_inline_one(fuel: U64, +expr: String, +fdefs: Map<String, String>) ->
             Smt.fast_inline_one(fuel.sat_sub(1), sub, fdefs)
         } else if ps.len() == 4 && ps.get_str(0) == "ite" {
             let +ci = Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(1), fdefs);
-            let +cn = Core.Fmt.fast_norm_expr(8, ci);
+            let +cn = Smt.Native.fast_norm_expr(8, ci);
             if cn == "true" {
                 Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(2), fdefs)
             } else if cn == "false" {
@@ -594,7 +594,7 @@ fn Smt.fast_inline_one(fuel: U64, +expr: String, +fdefs: Map<String, String>) ->
                 if df.len() == 5 {
                     let +params = Core.Util.sexp_args(df.get_str(2));
                     let +norm_args = Smt.fast_inline_args(fuel.sat_sub(1), ps, 1, fdefs, StrBuf::new().push("(").push(head)).concat(")");
-                    let +nps = Core.Util.sexp_args(Core.Fmt.fast_norm_expr(8, norm_args));
+                    let +nps = Core.Util.sexp_args(Smt.Native.fast_norm_expr(8, norm_args));
                     let +use_ps = if nps.len() == ps.len() { nps } else { ps };
                     let +inlined = Smt.fast_subst_params(params.len().wrap_add(1), df.get_str(4), params, use_ps, 0);
                     Smt.fast_inline_one(fuel.sat_sub(1), inlined, fdefs)
@@ -603,7 +603,7 @@ fn Smt.fast_inline_one(fuel: U64, +expr: String, +fdefs: Map<String, String>) ->
                 }
             } else {
                 let +rebuilt = Smt.fast_inline_args(fuel.sat_sub(1), ps, 1, fdefs, StrBuf::new().push("(").push(head));
-                Core.Fmt.fast_norm_expr(6, rebuilt.concat(")"))
+                Smt.Native.fast_norm_expr(6, rebuilt.concat(")"))
             }
         } else if fdefs.contains(tr) {
             let +df = Core.Util.sexp_args(fdefs.get_str(tr));
@@ -644,8 +644,8 @@ fn Smt.fast_prove_strict_cmp(fuel: U64, +op: String, +a: String, +b: String, +no
     } else if nonneg.contains("$contra") {
         true
     } else {
-        let +na = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), a);
-        let +nb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), b);
+        let +na = Smt.Native.fast_norm_expr(fuel.sat_sub(1), a);
+        let +nb = Smt.Native.fast_norm_expr(fuel.sat_sub(1), b);
         if op == ">" {
             if Lex.is_uint_str(na) && Lex.is_uint_str(nb) {
                 Core.Str.str_to_u64(na) > Core.Str.str_to_u64(nb)
@@ -653,7 +653,7 @@ fn Smt.fast_prove_strict_cmp(fuel: U64, +op: String, +a: String, +b: String, +no
                 true
             } else if nb == "0" {
                 let +aps = Core.Util.sexp_args(na);
-                (aps.len() == 3 && aps.get_str(0) == "+" && ((Lex.is_uint_str(aps.get_str(1)) && Core.Str.str_to_u64(aps.get_str(1)) > 0 && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg)) || (Lex.is_uint_str(aps.get_str(2)) && Core.Str.str_to_u64(aps.get_str(2)) > 0 && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(1), nonneg))))
+                (aps.len() == 3 && aps.get_str(0) == "+" && ((Lex.is_uint_str(aps.get_str(1)) && Core.Str.str_to_u64(aps.get_str(1)) > 0 && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg)) || (Lex.is_uint_str(aps.get_str(2)) && Core.Str.str_to_u64(aps.get_str(2)) > 0 && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(1), nonneg))))
                     || Smt.fast_split_ite(fuel.sat_sub(1), ">", na, nb, nonneg)
             } else {
                 Smt.fast_split_ite(fuel.sat_sub(1), ">", na, nb, nonneg)
@@ -664,7 +664,7 @@ fn Smt.fast_prove_strict_cmp(fuel: U64, +op: String, +a: String, +b: String, +no
                 Core.Str.str_to_u64(na) < Core.Str.str_to_u64(nb)
             } else if nonneg.contains(f"lt:${na}|${nb}") || Smt.Native.lin_ge(nb, f"(+ ${na} 1)", nonneg) || (na == "0" && Smt.fast_ge_proved(fuel.sat_sub(1), nb, "1", nonneg)) {
                 true
-            } else if aps.len() == 3 && aps.get_str(0) == "-" && Core.Fmt.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg) && nonneg.contains(f"lt:${aps.get_str(1)}|${nb}") {
+            } else if aps.len() == 3 && aps.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), aps.get_str(2), nonneg) && nonneg.contains(f"lt:${aps.get_str(1)}|${nb}") {
                 true
             } else if aps.len() == 3 && aps.get_str(0) == "mod" && Lex.is_uint_str(aps.get_str(2)) && Core.Str.str_to_u64(aps.get_str(2)) > 0 && Smt.fast_ge_proved(fuel.sat_sub(1), nb, aps.get_str(2), nonneg) {
                 true
@@ -706,8 +706,8 @@ fn Smt.fast_prove_not(fuel: U64, +sub: String, +nonneg: Map<String, String>) -> 
             Smt.fast_prove_goal(fuel.sat_sub(1), f"(not ${sp.get_str(1)})", nonneg)
                 && Smt.fast_prove_goal(fuel.sat_sub(1), f"(not ${sp.get_str(2)})", nonneg)
         } else if sp.len() == 3 && sp.get_str(0) == "=" {
-            let +sa = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), sp.get_str(1));
-            let +sb = Core.Fmt.fast_norm_expr(fuel.sat_sub(1), sp.get_str(2));
+            let +sa = Smt.Native.fast_norm_expr(fuel.sat_sub(1), sp.get_str(1));
+            let +sb = Smt.Native.fast_norm_expr(fuel.sat_sub(1), sp.get_str(2));
             if (Lex.is_uint_str(sa) && Lex.is_uint_str(sb)) || (sa.starts_with("\"") && sb.starts_with("\"")) {
                 sa != sb
             } else {

@@ -83,16 +83,6 @@ fn Core.Str.str_to_u64(+s: String) -> U64 {
     Core.Str.parse_u64_str(s.len().wrap_add(1), s, 0, 0)
 }
 
-fn Core.Str.trim_ws_end(rem: U64, +s: String, end: U64) -> U64 {
-    if rem == 0 || end == 0 {
-        end
-    } else if Lex.is_ws(s.byte_at(end.sat_sub(1))) {
-        Core.Str.trim_ws_end(rem.sat_sub(1), s, end.sat_sub(1))
-    } else {
-        end
-    }
-}
-
 fn Core.Str.str_lt_loop(rem: U64, +a: String, +b: String, idx: U64) -> Bool {
     if rem == 0 || idx >= a.len() || idx >= b.len() {
         a.len() < b.len()
@@ -165,35 +155,6 @@ fn Core.Str.grep_lines_loop(rem: U64, +dname: String, +lines: Array<String>, idx
             buf
         };
         Core.Str.grep_lines_loop(rem.sat_sub(1), dname, lines, idx.wrap_add(1), pat, nb)
-    }
-}
-
-fn Core.Str.store_split_defs_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +ts: TokStream,
-    +sr: SplitRes,
-) -> U64 needs { Sqlite } {
-    if rem == 0 || idx >= sr.names.len() {
-        0
-    } else {
-        let +dname = sr.names.get_str(idx);
-        let +dkind = sr.kinds.get_str(idx);
-        let +dsrc = sr.srcs.get_str(idx);
-        let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
-        let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
-        let _r1 = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
-        let _r2a = Core.Sql.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
-        let _r2b = Core.Sql.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
-        let _r3 = Core.Sql.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
-        let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
-        let +t0 = sr.tstarts.get_u64(idx);
-        let +t1 = sr.tends.get_u64(idx);
-        let +full_set = Db.Store.db_load_branch_names_map(db, branch);
-        let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, full_set, Core.Util.empty_u64_map());
-        Core.Str.store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
     }
 }
 
@@ -301,14 +262,6 @@ fn Core.Str.path_dir(+p: String) -> String {
     if parts.len() <= 1 { "" } else { p.slice(0, p.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len())) }
 }
 
-fn Core.Str.split_has_host_tests(+src: String) -> Bool {
-    let +ts = Lex.lex_source(src);
-    if ts.err != "" { false } else {
-        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-        sr.err == "" && Core.Str.split_has_kind_loop(sr.kinds.len().wrap_add(1), sr.kinds, 0, "host_test")
-    }
-}
-
 fn Core.Str.fstr_find_close(rem: U64, +s: String, i: U64, depth: U64, in_str: Bool) -> U64 {
     if rem == 0 || i >= s.len() {
         s.len()
@@ -342,52 +295,6 @@ fn Core.Str.fstr_parts_loop(rem: U64, +s: String, i: U64, +acc: Array<String>) -
     }
 }
 
-fn Core.Str.fstr_emit(rem: U64, +acc: TokStream, +parts: Array<String>, idx: U64, raw: Bool, line: U64, col: U64, off: U64) -> TokStream {
-    if rem == 0 || idx >= parts.len() {
-        Core.Fmt.ts_tok(acc, 5, ")", line, col, off)
-    } else if idx.wrap_rem(2) == 0 {
-        let +lit = parts.get_str(idx);
-        let +txt = if raw { Core.Fmt.dirt_quote(lit) } else { f"\"${lit}\"" };
-        let +a1 = if idx == 0 { Core.Fmt.ts_tok(Core.Fmt.ts_tok(acc, 4, "(", line, col, off), 3, txt, line, col, off) } else { Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 3, txt, line, col, off), 5, ")", line, col, off) };
-        Core.Str.fstr_emit(rem.sat_sub(1), a1, parts, idx.wrap_add(1), raw, line, col, off)
-    } else {
-        let +e0 = parts.get_str(idx);
-        let +e = if raw { e0 } else { e0.replace("\\\"", "\"").replace("\\\\", "\\") };
-        let +sub = Lex.lex_loop(e.len().wrap_add(4), e, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s());
-        let +a0 = Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(acc, 14, ".", line, col, off), 1, "concat", line, col, off), 4, "(", line, col, off), 4, "(", line, col, off);
-        let +a1 = Core.Fmt.ts_append_sub(sub.kinds.len().wrap_add(1), a0, sub, 0, line, col, off);
-        let +a2 = Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(a1, 5, ")", line, col, off), 14, ".", line, col, off), 1, "to_str", line, col, off), 4, "(", line, col, off), 5, ")", line, col, off), 5, ")", line, col, off);
-        let +a3 = if sub.err != "" { TokStream { kinds: a2.kinds, texts: a2.texts, lines: a2.lines, cols: a2.cols, offsets: a2.offsets, err: f"SyntaxError at ${line.to_str()}:${col.to_str()}: in f-string interpolation: ${sub.err}" } } else { a2 };
-        Core.Str.fstr_emit(rem.sat_sub(1), a3, parts, idx.wrap_add(1), raw, line, col, off)
-    }
-}
-
-fn Core.Str.expand_fstrings_loop(rem: U64, +ts: TokStream, i: U64, +acc: TokStream) -> TokStream {
-    if rem == 0 || i >= ts.kinds.len() {
-        acc
-    } else if ts.kinds.get_u64(i) == 36 {
-        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, 3, Core.Fmt.dirt_quote(ts.texts.get_str(i)), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
-    } else if ts.kinds.get_u64(i) == 35 {
-        let +t = ts.texts.get_str(i);
-        let +raw = t.starts_with("R");
-        let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
-        let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
-        let +a = Core.Str.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i));
-        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), a)
-    } else {
-        Core.Str.expand_fstrings_loop(rem.sat_sub(1), ts, i.wrap_add(1), Core.Fmt.ts_tok(acc, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i)))
-    }
-}
-
-fn Core.Str.expand_fstrings(+ts: TokStream) -> TokStream {
-    if ts.err != "" || (Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 35) == false && Core.Fmt.ts_has_kind_loop(ts.kinds.len().wrap_add(1), ts.kinds, 0, 36) == false) {
-        ts
-    } else {
-        let +out = Core.Str.expand_fstrings_loop(ts.kinds.len().wrap_add(1), ts, 0, TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" });
-        TokStream { kinds: out.kinds, texts: out.texts, lines: out.lines, cols: out.cols, offsets: out.offsets, err: out.err }
-    }
-}
-
 fn Core.Str.fmt_tok_text(k: U64, +txt: String) -> String {
     if k == 36 { f"r#\"${txt}\"#" } else if k == 35 && txt.starts_with("R") { f"fr#\"${txt.slice(1, txt.len())}\"#" } else if k == 35 { f"f\"${txt.slice(1, txt.len())}\"" } else { txt }
 }
@@ -396,17 +303,12 @@ fn Core.Str.fsr_range_has_str(rem: U64, +ts: TokStream, a: U64, b: U64) -> Bool 
     if rem == 0 || a >= b { false } else if ts.kinds.get_u64(a) == 3 { true } else { Core.Str.fsr_range_has_str(rem.sat_sub(1), ts, a.wrap_add(1), b) }
 }
 
-fn Core.Str.fstring_rewrite(+src: String) -> String {
-    let +ts = Lex.lex_source_unexpanded(src);
-    if ts.err != "" { src } else { Core.Scan.fsr_rewrite_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, StrBuf::new(), 0) }
-}
-
 fn Core.Str.parse_u64_str(rem: U64, +s: String, idx: U64, acc: U64) -> U64 {
     if rem == 0 {
         acc
     } else {
         let +b = s.byte_at(idx);
-        if Lex.is_digit(b) {
+        if b >= 48 && b <= 57 {
             Core.Str.parse_u64_str(rem.sat_sub(1), s, idx.wrap_add(1), acc.wrap_mul(10).wrap_add(b.sat_sub(48)))
         } else {
             acc

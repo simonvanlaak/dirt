@@ -61,61 +61,6 @@ fn Core.Scan.find_body_brace_loop(rem: U64, +ts: TokStream, idx: U64, pdepth: U6
     }
 }
 
-fn Core.Scan.fast_extract_nonneg_loop(rem: U64, +lines: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || idx >= lines.len() {
-        acc
-    } else {
-        let +ln = lines.get_str(idx).trim();
-        let +next = if ln.len() >= 20 && ln.starts_with("(assert (and (>= ") && ln.slice(ln.len().sat_sub(3), ln.len()) == ")))" {
-            let +mid = ln.slice(8, ln.len().sat_sub(1)).trim();
-            let +ps = Core.Util.sexp_args(mid);
-            if ps.len() == 3 && ps.get_str(0) == "and" {
-                let +g1 = Core.Util.sexp_args(ps.get_str(1));
-                let +g2 = Core.Util.sexp_args(ps.get_str(2));
-                let +a1 = if g1.len() == 3 && g1.get_str(0) == ">=" {
-                    let +v1 = g1.get_str(1).trim();
-                    let +lo = g1.get_str(2).trim();
-                    if lo == "0" { acc.insert(v1, "1") }
-                    else if Lex.is_uint_str(lo) { acc.insert(v1, "1").insert(f"lb:${v1}", lo) }
-                    else if lo == "(- 9223372036854775808)" { acc.insert(f"signed:${v1}", "1") }
-                    else { acc }
-                } else {
-                    acc
-                };
-                if g2.len() == 3 && g2.get_str(0) == "<" {
-                    let +v = g2.get_str(1).trim();
-                    let +k = g2.get_str(2).trim();
-                    if k == "18446744073709551616" { a1.insert(f"ub:${v}", "18446744073709551615") }
-                    else if Lex.is_uint_str(k) && Core.Str.str_to_u64(k) > 0 { a1.insert(f"ub:${v}", Core.Str.str_to_u64(k).sat_sub(1).to_str()) }
-                    else { a1 }
-                } else if g2.len() == 3 && g2.get_str(0) == "<=" && Lex.is_uint_str(g2.get_str(2).trim()) {
-                    a1.insert(f"ub:${g2.get_str(1).trim()}", g2.get_str(2).trim())
-                } else {
-                    a1
-                }
-            } else {
-                acc
-            }
-        } else if ln.len() > 16 && ln.starts_with("(assert (>= ") && ln.slice(ln.len().sat_sub(4), ln.len()) == " 0))" {
-            let +v = ln.slice(12, ln.len().sat_sub(4)).trim();
-            if v != "" && v.contains(" ") == false { acc.insert(v, "1") } else { acc }
-        } else if ln.len() > 14 && ln.starts_with("(assert (<= ") && ln.slice(ln.len().sat_sub(2), ln.len()) == "))" {
-            let +inner = ln.slice(12, ln.len().sat_sub(2)).trim();
-            let +sp = Core.Str.find_sub_loop(inner.len().wrap_add(1), inner, " ", 0);
-            if sp > 0 && sp < inner.len() {
-                let +v = inner.slice(0, sp).trim();
-                let +k = inner.slice(sp.wrap_add(1), inner.len()).trim();
-                if v != "" && v.contains(" ") == false && Lex.is_uint_str(k) { acc.insert(f"ub:${v}", k) } else { acc }
-            } else {
-                acc
-            }
-        } else {
-            acc
-        };
-        Core.Scan.fast_extract_nonneg_loop(rem.sat_sub(1), lines, idx.wrap_add(1), next)
-    }
-}
-
 fn Core.Scan.skip_block_comment_loop(rem: U64, +s: String, pos: U64) -> U64 {
     if rem == 0 || pos >= s.len() {
         pos

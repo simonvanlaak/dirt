@@ -66,26 +66,6 @@ fn Core.Util.print_sql_rows(+rows: String) -> U64 needs { Io } {
     }
 }
 
-fn Core.Util.extract_json_id(+line: String) -> String {
-    let +slen = line.len();
-    let +v0 = Core.Ast.find_json_val_start(line, "id");
-    if v0 >= slen {
-        ""
-    } else {
-        let +b = line.byte_at(v0);
-        if b == 34 {
-            let +end = Core.Str.scan_str(slen.wrap_add(1), line, v0.wrap_add(1), false);
-            if end == 0 { "" } else { line.slice(v0, end) }
-        } else if Lex.is_digit(b) || b == 45 {
-            let +p_dig = if b == 45 { v0.wrap_add(1) } else { v0 };
-            let +end = Core.Ast.scan_int(slen.wrap_add(1), line, p_dig);
-            line.slice(v0, end)
-        } else {
-            ""
-        }
-    }
-}
-
 fn Core.Util.guide_example_syntax() -> String {
     "const LIMIT: U64 = 10;\nerror BadInput : InvalidInput { code: U64 }\nfn double_ok(x: U64) -> Result<U64, BadInput> {\n    if x > LIMIT { Result::Err(BadInput { code: 1 }) } else { Result::Ok(x.wrap_mul(2)) }\n}\nfn main() -> U64 {\n    let +sum = for acc = 0; i in 1..5 { acc.wrap_add(i) };\n    match double_ok(sum) {\n        Result::Ok(v) => v,\n        Result::Err(_) => 1,\n    }\n}\n"
 }
@@ -98,17 +78,6 @@ fn Core.Util.guide_example_effects() -> String {
     "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn read_ts() -> U64 needs { Clock } { Clock.now() }\nlaw fixed_ts_is_42(x: U64) -> { provide { FixedClock } { read_ts() } == 42 }\nfn main() -> U64 { provide { FixedClock } { read_ts() } }\n"
 }
 
-fn Core.Util.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
-    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
-    if src == "" || src == "OK" || src.starts_with("ERROR") {
-        0
-    } else {
-        let +ts = Lex.lex_source(src);
-        let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
-        Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
-    }
-}
-
 fn Core.Util.grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U64, end: U64, +buf: StrBuf) -> StrBuf {
     if rem == 0 || i >= end || i >= lines.len() {
         buf
@@ -119,16 +88,6 @@ fn Core.Util.grep_emit_ctx(rem: U64, +dname: String, +lines: Array<String>, i: U
 
 fn Core.Util.resolve_rel_to_db(+db: String, +p: String) -> String {
     if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") { p } else { Core.Str.path_dir(db).concat(p) }
-}
-
-fn Core.Util.merge_ns_tokens(+ts: TokStream) -> TokStream {
-    if ts.err != "" {
-        ts
-    } else {
-        let +effs = Db.Vcs.ns_collect_effects(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
-        let +udefs = Db.Vcs.ns_collect_user_defs(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
-        Core.Ast.merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, udefs, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
-    }
 }
 
 fn Core.Util.dt_next(s: U64) -> U64 {

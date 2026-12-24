@@ -1,3 +1,54 @@
+fn Db.Store.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
+    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    if src == "" || src == "OK" || src.starts_with("ERROR") {
+        0
+    } else {
+        let +ts = Lex.lex_source(src);
+        let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
+    }
+}
+
+fn Db.Store.store_split_defs_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +ts: TokStream,
+    +sr: SplitRes,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= sr.names.len() {
+        0
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
+        let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
+        let _r1 = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
+        let _r2a = Core.Sql.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
+        let _r2b = Core.Sql.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
+        let _r3 = Core.Sql.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname);
+        let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
+        let +t0 = sr.tstarts.get_u64(idx);
+        let +t1 = sr.tends.get_u64(idx);
+        let +full_set = Db.Store.db_load_branch_names_map(db, branch);
+        let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, full_set, Core.Util.empty_u64_map());
+        Db.Store.store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
+    }
+}
+
+fn Db.Store.reindex_rows_loop(rem: U64, +db: String, +branch: String, +rows: Array<String>, idx: U64, +nset: Map<String, U64>, acc: U64) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +dn = rows.get_str(idx);
+        let _r = if dn != "" && dn != "OK" { Db.Store.reindex_def(db, branch, dn, nset) } else { 0 };
+        let +nacc = if dn != "" && dn != "OK" { acc.wrap_add(1) } else { acc };
+        Db.Store.reindex_rows_loop(rem.sat_sub(1), db, branch, rows, idx.wrap_add(1), nset, nacc)
+    }
+}
+
 fn Db.Store.branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
     b == "main" || Core.Sql.exec(db, "SELECT 1 FROM branches WHERE name = ?1", b, "", "") == "1"
 }
@@ -274,7 +325,7 @@ fn Db.Store.db_reindex(+db: String, +branch: String) -> U64 needs { Sqlite, Io }
     } else {
         let +rs = rows.split("\n");
         let +nset = Db.Store.db_load_branch_names_map(db, branch);
-        let +n = Core.Ast.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0);
+        let +n = Db.Store.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0);
         let _p = Io.println(f"reindexed: ${branch} (${n.to_str()} defs)");
         0
     }
@@ -349,7 +400,7 @@ fn Db.Store.batch_tee(+db: String, +branch: String, +src: String, +msg: String) 
     if ts.err != "" { f"error: ${ts.err}" } else {
         let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         if sr.err != "" { f"error: ${sr.err}" } else {
-            let _st = Core.Str.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+            let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
             let _rx = Core.Ast.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
             let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
             f"stored: ${sr.names.len()} defs"
@@ -483,7 +534,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
             } else {
                 let _rt = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
                 let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
-                let _st = Core.Str.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+                let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
                 let _rx = Core.Ast.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
                 let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
                 let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);

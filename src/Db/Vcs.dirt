@@ -1,3 +1,31 @@
+fn Db.Vcs.merge_ns_tokens(+ts: TokStream) -> TokStream {
+    if ts.err != "" {
+        ts
+    } else {
+        let +effs = Db.Vcs.ns_collect_effects(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
+        let +udefs = Db.Vcs.ns_collect_user_defs(ts.kinds.len().wrap_add(1), ts, 0, Core.Util.empty_u64_map());
+        Db.Vcs.merge_ns_loop(ts.kinds.len().wrap_add(1), ts, 0, effs, udefs, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+    }
+}
+
+fn Db.Vcs.merge_ns_loop(rem: U64, +ts: TokStream, i: U64, +effs: Map<String, U64>, +udefs: Map<String, U64>, +kinds: Array<U64>, +texts: Array<String>, +lines: Array<U64>, +cols: Array<U64>, +offs: Array<U64>) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: ts.err }
+    } else {
+        let +t = ts.texts.get_str(i);
+        let +prev_dot = kinds.len() > 0 && kinds.get_u64(kinds.len().sat_sub(1)) == 14;
+        let +is_lnk = prev_dot == false && Db.Vcs.ns_link(ts, i);
+        let +j = if is_lnk { Db.Vcs.ns_chain_end(16, ts, i) } else { i };
+        let +mt = if is_lnk { Db.Vcs.ns_join(16, ts, i, j, "") } else { "" };
+        let +can = is_lnk && (udefs.contains(mt) || (effs.contains(t) == false && Db.Vcs.ns_std_effect(t) == false));
+        if can {
+            Db.Vcs.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, udefs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+        } else {
+            Db.Vcs.merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, udefs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
+        }
+    }
+}
+
 fn Db.Vcs.db_mv_callers_loop(
     rem: U64,
     +db: String,
@@ -15,7 +43,7 @@ fn Db.Vcs.db_mv_callers_loop(
         let +_u = if cname != "" && cname != "OK" {
             let +csrc = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, cname, "");
             if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
-                let +rew = Core.Ast.rewrite_ident_in_src(csrc, old_name, new_name);
+                let +rew = Db.Canon.rewrite_ident_in_src(csrc, old_name, new_name);
                 let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(rew));
                 let _w = Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", rew, branch, cname);
                 let _wh = Core.Sql.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, cname);
@@ -38,7 +66,7 @@ fn Db.Vcs.db_mv(+db: String, +branch: String, +old_name: String, +new_name: Stri
     } else {
         let +osrc = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, old_name, "");
         let +nsrc = if osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false {
-            Core.Ast.rewrite_ident_in_src(osrc, old_name, new_name)
+            Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name)
         } else {
             osrc
         };
@@ -356,7 +384,7 @@ fn Db.Vcs.db_pull(+db: String, +branch: String, +in_path: String) -> U64 needs {
                 let _e = Io.println("error: BundleIntegrityError (manifest BLAKE3 mismatch or trailing bytes)");
                 8
             } else {
-                let +combined = Core.Ast.pull_parse_loop(body.len().wrap_add(1), body, 15, mpos, "");
+                let +combined = Db.Canon.pull_parse_loop(body.len().wrap_add(1), body, 15, mpos, "");
                 if combined.starts_with("ERR:") {
                     let _e = Io.println(f"error: BundleIntegrityError (${combined})");
                     8

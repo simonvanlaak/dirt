@@ -1,3 +1,102 @@
+fn Db.Canon.split_has_host_tests(+src: String) -> Bool {
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" { false } else {
+        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+        sr.err == "" && Core.Str.split_has_kind_loop(sr.kinds.len().wrap_add(1), sr.kinds, 0, "host_test")
+    }
+}
+
+fn Db.Canon.dump_norm_loop(rem: U64, idx: U64, +sr: SplitRes, mode_ast: Bool, +acc: String) -> String {
+    if rem == 0 || idx >= sr.names.len() {
+        acc
+    } else {
+        let +dname = sr.names.get_str(idx);
+        let +dkind = sr.kinds.get_str(idx);
+        let +dsrc = sr.srcs.get_str(idx);
+        let +norm = Db.Canon.canon_decl_norm(dsrc);
+        let +h = Core.Hash.content_hash(norm);
+        let +line = if mode_ast {
+            f"(CoreDecl ${dkind} ${dname} ${norm})\n"
+        } else {
+            f"${dname}\t${h}\t${norm}\n"
+        };
+        Db.Canon.dump_norm_loop(rem.sat_sub(1), idx.wrap_add(1), sr, mode_ast, acc.concat(line))
+    }
+}
+
+fn Db.Canon.rewrite_ident_in_src(+src: String, +old_name: String, +new_name: String) -> String {
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        src
+    } else {
+        Core.Ast.rewrite_ident_loop(ts.kinds.len().wrap_add(1), src, ts, 0, old_name, new_name, 0, "")
+    }
+}
+
+fn Db.Canon.bundle_emit_loop(rem: U64, +db: String, +branch: String, +names_rows: String, idx: U64, +acc: String) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names_rows.len() {
+        acc
+    } else {
+        let +nl = Core.Str.find_sub_loop(names_rows.len().sat_sub(idx).wrap_add(1), names_rows, "\n", idx);
+        let +dname = if nl <= names_rows.len() { names_rows.slice(idx, nl) } else { names_rows.slice(idx, names_rows.len()) };
+        let +ni = if nl < names_rows.len() { nl.wrap_add(1) } else { names_rows.len() };
+        if dname == "" || dname == "OK" {
+            Db.Canon.bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc)
+        } else {
+            let +dkind = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +dsrc = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
+            let +entry = f"DEF ${dname} ${dkind} ${dh} ${dsrc.len().to_str()}\n${dsrc}\nEND_DEF\n";
+            Db.Canon.bundle_emit_loop(rem.sat_sub(1), db, branch, names_rows, ni, acc.concat(entry))
+        }
+    }
+}
+
+fn Db.Canon.pull_parse_loop(
+    rem: U64,
+    +text: String,
+    pos: U64,
+    end_pos: U64,
+    +acc_src: String,
+) -> String {
+    if rem == 0 || pos >= end_pos {
+        acc_src
+    } else if text.slice(pos, pos.wrap_add(4)) != "DEF " {
+        "ERR:BadBundleHeader"
+    } else {
+        let +nl = Core.Str.find_sub_loop(end_pos.sat_sub(pos).wrap_add(1), text, "\n", pos);
+        if nl >= end_pos {
+            "ERR:TruncatedBundle"
+        } else {
+            let +hdr = text.slice(pos.wrap_add(4), nl);
+            let +sp1 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", 0);
+            let +sp2 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp1.wrap_add(1));
+            let +sp3 = Core.Str.find_sub_loop(hdr.len().wrap_add(1), hdr, " ", sp2.wrap_add(1));
+            if sp3 >= hdr.len() {
+                "ERR:MalformedDefHeader"
+            } else {
+                let +exp_hash = hdr.slice(sp2.wrap_add(1), sp3);
+                let +blen = Core.Str.str_to_u64(hdr.slice(sp3.wrap_add(1), hdr.len()));
+                let +s_start = nl.wrap_add(1);
+                let +s_end = s_start.wrap_add(blen);
+                if s_end.wrap_add(9) > end_pos {
+                    "ERR:TruncatedDefBody"
+                } else {
+                    let +dsrc = text.slice(s_start, s_end);
+                    let +actual_h = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
+                    if actual_h != exp_hash {
+                        "ERR:HashMismatch"
+                    } else if text.slice(s_end, s_end.wrap_add(9)) != "\nEND_DEF\n" {
+                        "ERR:MissingEndDef"
+                    } else {
+                        Db.Canon.pull_parse_loop(rem.sat_sub(1), text, s_end.wrap_add(9), end_pos, f"${acc_src}${dsrc}\n\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn Db.Canon.blank_text_keep_lines(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
     if rem == 0 || i >= s.len() { buf.finish() } else {
         let +nl = Core.Str.find_sub_loop(s.len().sat_sub(i).wrap_add(1), s, "\n", i);
