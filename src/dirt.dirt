@@ -377,6 +377,8 @@ fn types_compat(+a: String, +b: String) -> Bool {
         true
     } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
         true
+    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
+        true
     } else {
         false
     }
@@ -794,11 +796,11 @@ fn tup_second(+bty: String) -> String {
 }
 
 fn is_boxed_elem_ty(+ety: String) -> Bool {
-    is_copy_type(ety) == false && ety != "String" && ety != "Array" && ety.starts_with("Array<") == false && ety != "Map" && ety.starts_with("Map<") == false && ety != "Bytes" && ety != "StrBuf" && ety != "Tape" && ety != "Box" && ety.starts_with("Box<") == false
+    is_copy_type(ety) == false && ety != "String" && ety != "Array" && ety.starts_with("Array<") == false && ety != "Map" && ety.starts_with("Map<") == false && ety != "Set" && ety.starts_with("Set<") == false && ety != "Bytes" && ety != "StrBuf" && ety != "Tape" && ety != "Box" && ety.starts_with("Box<") == false
 }
 
 fn is_builtin_c_type(+bty: String) -> Bool {
-    is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Bytes" || bty == "Tape" || bty == "StrBuf" || bty == "Box" || bty.starts_with("Box<")
+    is_copy_type(bty) || bty == "String" || bty == "Array" || bty.starts_with("Array<") || bty == "Map" || bty.starts_with("Map<") || bty == "Set" || bty.starts_with("Set<") || bty == "Bytes" || bty == "Tape" || bty == "StrBuf" || bty == "Box" || bty.starts_with("Box<")
 }
 
 fn box_inner(+bty: String) -> String {
@@ -838,6 +840,8 @@ fn c_type_of(+bty: String) -> String {
         "DirtArray*"
     } else if bty == "Map" || bty.starts_with("Map<") {
         "DirtMap*"
+    } else if bty == "Set" || bty.starts_with("Set<") {
+        "DirtSet*"
     } else if bty == "Bytes" {
         "DirtBytes*"
     } else if bty == "Tape" {
@@ -1180,6 +1184,8 @@ fn subst_type_name(rem: U64, +bty: String, +tmap: Map<String, String>) -> String
         f"Box<${subst_type_name(rem.sat_sub(1), box_inner(bty), tmap)}>"
     } else if bty.starts_with("Array<") {
         f"Array<${subst_type_name(rem.sat_sub(1), arr_inner(bty), tmap)}>"
+    } else if bty.starts_with("Set<") && bty.len() > 5 {
+        f"Set<${subst_type_name(rem.sat_sub(1), bty.slice(4, bty.len().sat_sub(1)), tmap)}>"
     } else if bty.starts_with("Result<") {
         f"Result<${subst_type_name(rem.sat_sub(1), res_ok_ty(bty), tmap)},${subst_type_name(rem.sat_sub(1), res_err_ty(bty), tmap)}>"
     } else if bty.starts_with("Tuple<") {
@@ -2371,6 +2377,34 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_arena_mark"
     } else if lname == "RealArena" && mname == "reset" {
         "dirt_arena_reset_bool"
+    } else if lname == "RealNet" && mname == "tcp_listen" {
+        "dirt_net_tcp_listen"
+    } else if lname == "RealNet" && mname == "tcp_accept" {
+        "dirt_net_tcp_accept"
+    } else if lname == "RealNet" && mname == "tcp_connect" {
+        "dirt_net_tcp_connect"
+    } else if lname == "RealNet" && mname == "tcp_write" {
+        "dirt_net_tcp_write"
+    } else if lname == "RealNet" && mname == "tcp_read" {
+        "dirt_net_tcp_read"
+    } else if lname == "RealNet" && mname == "tcp_close" {
+        "dirt_net_tcp_close"
+    } else if lname == "RealNet" && mname == "dns_resolve" {
+        "dirt_net_dns_resolve"
+    } else if lname == "RealSync" && mname == "mutex_new" {
+        "dirt_sync_mutex_new"
+    } else if lname == "RealSync" && mname == "mutex_lock" {
+        "dirt_sync_mutex_lock"
+    } else if lname == "RealSync" && mname == "mutex_unlock" {
+        "dirt_sync_mutex_unlock"
+    } else if lname == "RealSync" && mname == "atomic_new" {
+        "dirt_sync_atomic_new"
+    } else if lname == "RealSync" && mname == "atomic_load" {
+        "dirt_sync_atomic_load"
+    } else if lname == "RealSync" && mname == "atomic_store" {
+        "dirt_sync_atomic_store"
+    } else if lname == "RealSync" && mname == "atomic_fetch_add" {
+        "dirt_sync_atomic_fetch_add"
     } else {
         "NULL"
     }
@@ -3850,7 +3884,9 @@ fn emit_c_runtime() -> String {
     let +pcr = rt_crypto_rs256();
     let +pq = rt_queue();
     let +par = rt_archive();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${phc}${pa}${pp}${po}${ps}${pcr}${pq}${par}${p22}${p21}"
+    let +pcol = rt_collections();
+    let +pns = rt_net_sync();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${phc}${pa}${pp}${po}${ps}${pcr}${pq}${par}${pcol}${pns}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6601,8 +6637,12 @@ fn std_prelude_for(+src: String) -> String {
     let +a22 = prelude_entry(src, a21, "MemQueue", "Queue", e_queue);
     let +e_arena = "effect Arena { fn mark() -> U64; fn reset(mark: U64) -> Bool; }";
     let +a23 = prelude_entry(src, a22, "RealArchive", "Archive", e_archive);
+    let +e_net = "effect Net { fn tcp_listen(port: U64) -> U64; fn tcp_accept(listener: U64) -> U64; fn tcp_connect(host: String, port: U64) -> U64; fn tcp_write(fd: U64, data: String) -> I64; fn tcp_read(fd: U64, max_bytes: U64) -> String; fn tcp_close(fd: U64) -> Bool; fn dns_resolve(host: String) -> String; }";
+    let +e_sync = "effect Sync { fn mutex_new() -> U64; fn mutex_lock(id: U64) -> Bool; fn mutex_unlock(id: U64) -> Bool; fn atomic_new(init: U64) -> U64; fn atomic_load(id: U64) -> U64; fn atomic_store(id: U64, val: U64) -> Bool; fn atomic_fetch_add(id: U64, delta: U64) -> U64; }";
     let +a24 = prelude_entry(src, a23, "RealProcess", "Process", e_proc);
-    prelude_entry(src, a24, "RealArena", "Arena", e_arena)
+    let +a25 = prelude_entry(src, a24, "RealArena", "Arena", e_arena);
+    let +a26 = prelude_entry(src, a25, "RealNet", "Net", e_net);
+    prelude_entry(src, a26, "RealSync", "Sync", e_sync)
 }
 
 fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
@@ -9495,7 +9535,7 @@ fn ns_depth(+name: String) -> U64 {
 }
 
 fn src_has_host_effect(+src: String) -> Bool {
-    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Archive.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net"))
+    src.contains("Fs.") || src.contains("Http.") || src.contains("Process.") || src.contains("Archive.") || src.contains("Clock.") || src.contains("Env.") || src.contains("Sqlite.") || src.contains("Pg.") || src.contains("Net.") || src.contains("Sync.") || src.contains("needs {") && (src.contains("Fs") || src.contains("Http") || src.contains("Process") || src.contains("Clock") || src.contains("Env") || src.contains("Sqlite") || src.contains("Pg") || src.contains("Net") || src.contains("Sync"))
 }
 
 fn budget_cfg_val(+cfg: Map<String, String>, +ns: String, +metric: String) -> String {
@@ -9746,7 +9786,7 @@ fn emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes:
                     let +is_shadow = vtypes.contains(vname);
                     let +cname = if is_shadow { "_sh".concat(vr.counter.to_str()) } else { vname };
                     let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
-                    let +is_rc_ty = vty == "Array" || vty.starts_with("Array<") || vty == "Map" || vty.starts_with("Map<") || vty == "Bytes";
+                    let +is_rc_ty = vty == "Array" || vty.starts_with("Array<") || vty == "Map" || vty.starts_with("Map<") || vty == "Set" || vty.starts_with("Set<") || vty == "Bytes" || vty == "StrBuf";
                     let +vdecl = vr.stmts.concat("  __auto_type ").concat(cname).concat(" = ").concat(vr.expr).concat(";\n");
                     let +ret_stmt = if is_reuse && is_rc_ty {
                         f"  dirt_rc_retain(${cname});\n"
@@ -9767,7 +9807,7 @@ fn emit_let_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vtypes:
                         br
                     } else if is_reuse && is_rc_ty && is_copy_type(br.ty) && br.stmts.contains("goto _tco;") == false {
                         let +rv = "_rv".concat(br.counter.to_str());
-                        let +is_fresh = vr.expr == "dirt_array_new()" || vr.expr == "dirt_map_new()" || vr.expr.starts_with("dirt_bytes_from_str(");
+                        let +is_fresh = vr.expr == "dirt_array_new()" || vr.expr == "dirt_map_new()" || vr.expr == "dirt_set_new()" || vr.expr == "dirt_strbuf_new()" || vr.expr.starts_with("dirt_bytes_from_str(") || vr.expr.starts_with("dirt_bytes_slice(");
                         let +rel2 = if is_fresh { f"  dirt_rc_release(${cname});\n" } else { "" };
                         let +full_st = f"${vdecl}${ret_stmt}${br.stmts}  __auto_type ${rv} = ${br.expr};\n  dirt_rc_release(${cname});\n${rel2}";
                         ExprRes { pos: br.pos, stmts: full_st, expr: rv, ty: br.ty, counter: br.counter.wrap_add(1), err: "" }
@@ -9884,6 +9924,8 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                             f"dirt_str_len(${lhs_expr})"
                         } else if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
                             f"dirt_map_len(${lhs_expr})"
+                        } else if lhs_ty == "Set" || lhs_ty.starts_with("Set<") {
+                            f"dirt_set_len(${lhs_expr})"
                         } else if lhs_ty == "Bytes" {
                             f"dirt_bytes_len(${lhs_expr})"
                         } else if lhs_ty == "StrBuf" {
@@ -9938,11 +9980,27 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         let +call = f"dirt_str_concat(${lhs_expr}, ${a0})";
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
                     } else if mname == "slice" {
-                        let +call = f"dirt_str_slice(${lhs_expr}, ${a0}, ${a1})";
-                        emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        if lhs_ty == "Bytes" {
+                            let +call = f"dirt_bytes_slice(${lhs_expr}, ${a0}, ${a1})";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Bytes", st, "")
+                        } else {
+                            let +call = f"dirt_str_slice(${lhs_expr}, ${a0}, ${a1})";
+                            emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "String", st, "")
+                        }
                     } else if mname == "contains" {
                         let +call = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") {
                             f"dirt_map_contains(${lhs_expr}, ${a0})"
+                        } else if lhs_ty == "Set<String>" {
+                            f"dirt_set_contains_str(${lhs_expr}, ${a0})"
+                        } else if lhs_ty == "Set<U64>" {
+                            f"dirt_set_contains_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                        } else if lhs_ty == "Set" {
+                            let +p_v = emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                            if resolve_concrete_ty(p_v.ty) == "String" {
+                                f"dirt_set_contains_str(${lhs_expr}, ${a0})"
+                            } else {
+                                f"dirt_set_contains_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                            }
                         } else {
                             f"dirt_str_contains(${lhs_expr}, ${a0})"
                         };
@@ -10080,6 +10138,35 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     } else if mname == "set" {
                         let +call = f"dirt_array_set(${lhs_expr}, ${a0}, (uint64_t)(uintptr_t)(${a1}))";
                         emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
+                    } else if mname == "remove" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+                        let +p_v = emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +pv_ty = resolve_concrete_ty(p_v.ty);
+                        let +call = if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
+                            f"dirt_set_remove_str(${lhs_expr}, ${a0})"
+                        } else {
+                            f"dirt_set_remove_u64(${lhs_expr}, (uint64_t)(${a0}))"
+                        };
+                        emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, lhs_ty, st, "")
+                    } else if mname == "insert" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+                        let +p_v = emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
+                        let +pv_ty = resolve_concrete_ty(p_v.ty);
+                        if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
+                            if pv_ty != "String" {
+                                ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"Set<String>.insert expects String, got '${p_v.ty}'", "") }
+                            } else {
+                                let +call = f"dirt_set_insert_str(${lhs_expr}, ${a0})";
+                                emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Set<String>", st, "")
+                            }
+                        } else if lhs_ty == "Set<U64>" || (lhs_ty == "Set" && (pv_ty == "U64" || pv_ty == "IntLit")) {
+                            if pv_ty != "U64" && pv_ty != "IntLit" {
+                                ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"Set<U64>.insert expects U64, got '${p_v.ty}'", "") }
+                            } else {
+                                let +call = f"dirt_set_insert_u64(${lhs_expr}, (uint64_t)(${a0}))";
+                                emit_expr(fuel.sat_sub(1), 11, ts, ar.pos, syms, vtypes, ar.counter, call, "Set<U64>", st, "")
+                            }
+                        } else {
+                            ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"Set.insert only supports String or U64, got '${p_v.ty}'", "") }
+                        }
                     } else if mname == "insert" {
                         let +p_k = emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "", "");
                         let +p_v = emit_expr(fuel.sat_sub(1), 1, ts, if ts.kinds.get_u64(p_k.pos) == 10 { p_k.pos.wrap_add(1) } else { p_k.pos }, syms, vtypes, p_k.counter, "", "", "", "");
@@ -10767,6 +10854,8 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_array_new()", ty: "Array", counter: counter, err: "" }
                 } else if txt == "Map" && vname == "new" {
                     ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_map_new()", ty: "Map", counter: counter, err: "" }
+                } else if txt == "Set" && vname == "new" {
+                    ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "dirt_set_new()", ty: "Set", counter: counter, err: "" }
                 } else if txt == "Bytes" && vname == "from_str" {
                     let +ar = emit_expr(fuel.sat_sub(1), 12, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "", "");
                     ExprRes { pos: ar.pos, stmts: ar.stmts, expr: f"dirt_bytes_from_str(${ar.expr})", ty: "Bytes", counter: ar.counter, err: ar.err }
@@ -12398,6 +12487,8 @@ fn dirt_ty_to_ts(fuel: U64, +ty: String) -> String {
         "void"
     } else if t.starts_with("Array<") && t.len() > 7 {
         f"${dirt_ty_to_ts(fuel.sat_sub(1), t.slice(6, t.len().sat_sub(1)))}[]"
+    } else if t.starts_with("Set<") && t.len() > 5 {
+        f"Set<${dirt_ty_to_ts(fuel.sat_sub(1), t.slice(4, t.len().sat_sub(1)))}>"
     } else if t.starts_with("Option<") && t.len() > 8 {
         f"(${dirt_ty_to_ts(fuel.sat_sub(1), t.slice(7, t.len().sat_sub(1)))} | null)"
     } else if t.starts_with("Result<") && t.len() > 8 {
@@ -15735,6 +15826,174 @@ fn Yaml.join_path_loop(rem: U64, +keys: Array<String>, idx: U64, acc: StrBuf) ->
     }
 }
 
+fn rt_collections() -> String {
+    r#"
+typedef struct { uint8_t state; uint64_t hash; uint64_t key; } DirtSetEntry;
+typedef struct { uint64_t len; uint64_t cap; uint64_t tombs; bool is_str; DirtSetEntry* entries; } DirtSet;
+static void dirt_set_drop(void* p) { DirtSet* s = (DirtSet*)p; if (s && s->entries) { free(s->entries); s->entries = NULL; } }
+static uint64_t dirt_u64_hash(uint64_t k) {
+    k ^= k >> 30;
+    k *= 0xbf58476d1ce4e5b9ULL;
+    k ^= k >> 27;
+    k *= 0x94d049bb133111ebULL;
+    k ^= k >> 31;
+    return k ? k : 1ULL;
+}
+static DirtSet* dirt_set_new(void) {
+    DirtSet* s = (DirtSet*)dirt_rc_alloc_drop(sizeof(DirtSet), dirt_set_drop);
+    s->len = 0;
+    s->cap = 16;
+    s->tombs = 0;
+    s->is_str = false;
+    s->entries = (DirtSetEntry*)calloc(16, sizeof(DirtSetEntry));
+    return s;
+}
+static void dirt_set_put_raw(DirtSetEntry* ents, uint64_t cap, bool is_str, uint64_t key, uint64_t h, uint64_t* len_ptr, uint64_t* tombs_ptr) {
+    uint64_t mask = cap - 1;
+    uint64_t idx = h & mask;
+    uint64_t first_tomb = cap;
+    while (ents[idx].state != 0) {
+        if (ents[idx].state == 1) {
+            bool eq = is_str
+                ? (ents[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)ents[idx].key, (const char*)(uintptr_t)key))
+                : (ents[idx].key == key);
+            if (eq) return;
+        } else if (first_tomb == cap) {
+            first_tomb = idx;
+        }
+        idx = (idx + 1) & mask;
+    }
+    uint64_t dst = (first_tomb != cap) ? first_tomb : idx;
+    if (first_tomb != cap && tombs_ptr && *tombs_ptr > 0) (*tombs_ptr)--;
+    ents[dst].state = 1;
+    ents[dst].hash = h;
+    ents[dst].key = key;
+    (*len_ptr)++;
+}
+static void dirt_set_rehash(DirtSet* s, uint64_t ncap) {
+    DirtSetEntry* nents = (DirtSetEntry*)calloc((size_t)ncap, sizeof(DirtSetEntry));
+    uint64_t nlen = 0;
+    uint64_t ntombs = 0;
+    for (uint64_t i = 0; i < s->cap; i++) {
+        if (s->entries[i].state == 1) {
+            dirt_set_put_raw(nents, ncap, s->is_str, s->entries[i].key, s->entries[i].hash, &nlen, &ntombs);
+        }
+    }
+    free(s->entries);
+    s->entries = nents;
+    s->cap = ncap;
+    s->len = nlen;
+    s->tombs = 0;
+}
+static DirtSet* dirt_set_clone(DirtSet* s) {
+    DirtSet* n = (DirtSet*)dirt_rc_alloc_drop(sizeof(DirtSet), dirt_set_drop);
+    n->cap = s->cap ? s->cap : 16;
+    n->len = s->len;
+    n->tombs = s->tombs;
+    n->is_str = s->is_str;
+    n->entries = (DirtSetEntry*)malloc((size_t)n->cap * sizeof(DirtSetEntry));
+    memcpy(n->entries, s->entries, (size_t)n->cap * sizeof(DirtSetEntry));
+    return n;
+}
+static DirtSet* dirt_set_insert_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s) s = dirt_set_new();
+    DirtSet* dst = NULL;
+    if (dirt_rc_is_unique(s)) {
+        g_dirt_reuse_count++;
+        dst = s;
+    } else {
+        dst = dirt_set_clone(s);
+    }
+    if (dst->len == 0) dst->is_str = is_str;
+    if ((dst->len + dst->tombs + 1) * 10 >= dst->cap * 7) {
+        uint64_t ncap = (dst->len * 10 >= dst->cap * 5) ? (dst->cap ? dst->cap * 2 : 16) : (dst->cap ? dst->cap : 16);
+        dirt_set_rehash(dst, ncap);
+    }
+    dirt_set_put_raw(dst->entries, dst->cap, is_str, key, h, &dst->len, &dst->tombs);
+    return dst;
+}
+static DirtSet* dirt_set_insert_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_insert_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static DirtSet* dirt_set_insert_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_insert_raw(s, false, k, dirt_u64_hash(k));
+}
+static bool dirt_set_contains_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s || s->cap == 0 || s->len == 0) return false;
+    uint64_t mask = s->cap - 1;
+    uint64_t idx = h & mask;
+    while (s->entries[idx].state != 0) {
+        if (s->entries[idx].state == 1) {
+            bool eq = is_str
+                ? (s->entries[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)s->entries[idx].key, (const char*)(uintptr_t)key))
+                : (s->entries[idx].key == key);
+            if (eq) return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    return false;
+}
+static bool dirt_set_contains_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_contains_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static bool dirt_set_contains_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_contains_raw(s, false, k, dirt_u64_hash(k));
+}
+static DirtSet* dirt_set_remove_raw(DirtSet* s, bool is_str, uint64_t key, uint64_t h) {
+    if (!s || s->cap == 0 || s->len == 0) return s;
+    DirtSet* dst = NULL;
+    if (dirt_rc_is_unique(s)) {
+        g_dirt_reuse_count++;
+        dst = s;
+    } else {
+        dst = dirt_set_clone(s);
+    }
+    uint64_t mask = dst->cap - 1;
+    uint64_t idx = h & mask;
+    while (dst->entries[idx].state != 0) {
+        if (dst->entries[idx].state == 1) {
+            bool eq = is_str
+                ? (dst->entries[idx].hash == h && dirt_str_eq((const char*)(uintptr_t)dst->entries[idx].key, (const char*)(uintptr_t)key))
+                : (dst->entries[idx].key == key);
+            if (eq) {
+                dst->entries[idx].state = 2;
+                dst->entries[idx].key = 0;
+                dst->entries[idx].hash = 0;
+                if (dst->len > 0) dst->len--;
+                dst->tombs++;
+                return dst;
+            }
+        }
+        idx = (idx + 1) & mask;
+    }
+    return dst;
+}
+static DirtSet* dirt_set_remove_str(DirtSet* s, const char* k) {
+    if (!k) k = "";
+    return dirt_set_remove_raw(s, true, (uint64_t)(uintptr_t)k, dirt_str_hash(k));
+}
+static DirtSet* dirt_set_remove_u64(DirtSet* s, uint64_t k) {
+    return dirt_set_remove_raw(s, false, k, dirt_u64_hash(k));
+}
+static uint64_t dirt_set_len(DirtSet* s) { return s ? s->len : 0; }
+static DirtBytes* dirt_bytes_slice(DirtBytes* b, uint64_t start, uint64_t end) {
+    uint64_t l = b ? b->len : 0;
+    if (start > l) start = l;
+    if (end > l) end = l;
+    if (end < start) end = start;
+    uint64_t n = end - start;
+    DirtBytes* out = (DirtBytes*)dirt_rc_alloc_drop(sizeof(DirtBytes), dirt_bytes_drop);
+    out->len = n;
+    out->data = (uint8_t*)malloc((size_t)n + 1);
+    if (n > 0 && b && b->data) memcpy(out->data, b->data + start, (size_t)n);
+    out->data[n] = 0;
+    return out;
+}
+"#
+}
+
 fn tup_elem_loop(rem: U64, +inner: String, start: U64, cur: U64, target: U64) -> String {
     if rem == 0 || start >= inner.len() {
         "U64"
@@ -15753,6 +16012,160 @@ fn tup_elem_loop(rem: U64, +inner: String, start: U64, cur: U64, target: U64) ->
 fn Yaml.full_key(+keys: Array<String>, +leaf: String) -> String {
     let +pref = Yaml.join_path_loop(keys.len().wrap_add(1), keys, 0, StrBuf::new());
     if pref == "" { leaf } else if leaf == "" { pref } else { f"${pref}.${leaf}" }
+}
+
+fn rt_net_sync() -> String {
+    r#"
+static uint64_t dirt_net_tcp_listen(uint64_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return 0;
+    }
+    if (listen(fd, 64) != 0) {
+        close(fd);
+        return 0;
+    }
+    return (uint64_t)fd;
+}
+static uint64_t dirt_net_tcp_accept(uint64_t listener) {
+    if (listener == 0) return 0;
+    int cfd = accept((int)listener, NULL, NULL);
+    if (cfd < 0) return 0;
+    return (uint64_t)cfd;
+}
+static uint64_t dirt_net_tcp_connect(const char* host, uint64_t port) {
+    if (!host || !host[0]) return 0;
+    char pbuf[16];
+    snprintf(pbuf, sizeof(pbuf), "%llu", (unsigned long long)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(host, pbuf, &hints, &res) != 0 || !res) return 0;
+    int fd = -1;
+    for (struct addrinfo* p = res; p; p = p->ai_next) {
+        int s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s < 0) continue;
+        if (connect(s, p->ai_addr, p->ai_addrlen) == 0) {
+            fd = s;
+            break;
+        }
+        close(s);
+    }
+    freeaddrinfo(res);
+    return fd >= 0 ? (uint64_t)fd : 0;
+}
+static int64_t dirt_net_tcp_write(uint64_t fd, const char* data) {
+    if (fd == 0 || !data) return -1;
+    size_t len = strlen(data);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send((int)fd, data + off, len - off, 0);
+        if (n <= 0) return off > 0 ? (int64_t)off : -1;
+        off += (size_t)n;
+    }
+    return (int64_t)off;
+}
+static const char* dirt_net_tcp_read(uint64_t fd, uint64_t max_bytes) {
+    if (fd == 0 || max_bytes == 0) return "";
+    size_t cap = (size_t)(max_bytes > 16777216ULL ? 16777216ULL : max_bytes);
+    char* tmp = (char*)malloc(cap + 1);
+    if (!tmp) return "";
+    ssize_t n = recv((int)fd, tmp, cap, 0);
+    if (n <= 0) {
+        free(tmp);
+        return "";
+    }
+    char* out = dirt_str_alloc((size_t)n + 1);
+    memcpy(out, tmp, (size_t)n);
+    out[n] = '\0';
+    free(tmp);
+    return out;
+}
+static bool dirt_net_tcp_close(uint64_t fd) {
+    if (fd == 0) return false;
+    return close((int)fd) == 0;
+}
+static const char* dirt_net_dns_resolve(const char* host) {
+    if (!host || !host[0]) return "";
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return "";
+    char buf[INET6_ADDRSTRLEN];
+    buf[0] = '\0';
+    for (struct addrinfo* p = res; p; p = p->ai_next) {
+        if (p->ai_family == AF_INET) {
+            struct sockaddr_in* sin = (struct sockaddr_in*)p->ai_addr;
+            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) break;
+        }
+    }
+    if (!buf[0]) {
+        for (struct addrinfo* p = res; p; p = p->ai_next) {
+            if (p->ai_family == AF_INET6) {
+                struct sockaddr_in6* sin6 = (struct sockaddr_in6*)p->ai_addr;
+                if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) break;
+            }
+        }
+    }
+    freeaddrinfo(res);
+    if (!buf[0]) return "";
+    size_t bl = strlen(buf);
+    char* out = dirt_str_alloc(bl + 1);
+    memcpy(out, buf, bl + 1);
+    return out;
+}
+#define DIRT_SYNC_MAX 256
+static pthread_mutex_t g_dirt_mutexes[DIRT_SYNC_MAX];
+static _Atomic uint64_t g_dirt_mutex_next = 1;
+static _Atomic uint64_t g_dirt_atomics[DIRT_SYNC_MAX];
+static _Atomic uint64_t g_dirt_atomic_next = 1;
+static uint64_t dirt_sync_mutex_new(void) {
+    uint64_t id = atomic_fetch_add_explicit(&g_dirt_mutex_next, 1ULL, memory_order_acq_rel);
+    if (id == 0 || id >= DIRT_SYNC_MAX) return 0;
+    if (pthread_mutex_init(&g_dirt_mutexes[id], NULL) != 0) return 0;
+    return id;
+}
+static bool dirt_sync_mutex_lock(uint64_t id) {
+    if (id == 0 || id >= DIRT_SYNC_MAX) return false;
+    return pthread_mutex_lock(&g_dirt_mutexes[id]) == 0;
+}
+static bool dirt_sync_mutex_unlock(uint64_t id) {
+    if (id == 0 || id >= DIRT_SYNC_MAX) return false;
+    return pthread_mutex_unlock(&g_dirt_mutexes[id]) == 0;
+}
+static uint64_t dirt_sync_atomic_new(uint64_t init) {
+    uint64_t id = atomic_fetch_add_explicit(&g_dirt_atomic_next, 1ULL, memory_order_acq_rel);
+    if (id == 0 || id >= DIRT_SYNC_MAX) return 0;
+    atomic_store_explicit(&g_dirt_atomics[id], init, memory_order_release);
+    return id;
+}
+static uint64_t dirt_sync_atomic_load(uint64_t id) {
+    if (id == 0 || id >= DIRT_SYNC_MAX) return 0;
+    return atomic_load_explicit(&g_dirt_atomics[id], memory_order_acquire);
+}
+static bool dirt_sync_atomic_store(uint64_t id, uint64_t val) {
+    if (id == 0 || id >= DIRT_SYNC_MAX) return false;
+    atomic_store_explicit(&g_dirt_atomics[id], val, memory_order_release);
+    return true;
+}
+static uint64_t dirt_sync_atomic_fetch_add(uint64_t id, uint64_t delta) {
+    if (id == 0 || id >= DIRT_SYNC_MAX) return 0;
+    return atomic_fetch_add_explicit(&g_dirt_atomics[id], delta, memory_order_acq_rel);
+}
+"#
 }
 
 fn tup_elem_at(+bty: String, idx: U64) -> String {
@@ -18021,6 +18434,86 @@ host_test selftest_fast_precheck_slice() {
             .wrap_add(assert_eq(r_pat, 0, "db_patch_cli with precheck succeeds"))
             .wrap_add(assert(sl.contains("fn ok_fn(") && sl.contains("fn bad_fn(") == false, "precheck slices only affected def"))
     } } } }
+}
+
+host_test selftest_rust_collections_net_sync() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Process.run_bin_out("rm", "-rf", "/tmp/dt_rcns_test", "", "", "");
+        let _mk = Process.run_bin_out("mkdir", "-p", "/tmp/dt_rcns_test", "", "", "");
+        let +src = r#"fn insert_many_set(rem: U64, s: Set<U64>) -> U64 {
+    if rem == 0 { s.len() } else { insert_many_set(rem.sat_sub(1), s.insert(rem)) }
+}
+fn rc_churn() -> U64 {
+    let +a = Array::new();
+    let +m = Map::new();
+    let +s = Set::new();
+    let +sb = StrBuf::new();
+    let +b = Bytes::from_str("abcdef");
+    let +sl = b.slice(1, 4);
+    a.len().wrap_add(m.len()).wrap_add(s.len()).wrap_add(sb.len()).wrap_add(sl.len())
+}
+fn run_all() -> String needs { Net, Sync } {
+    let +s1 = Set::new().insert("alpha").insert("beta").insert("alpha");
+    let +s1_ok = s1.len() == 2 && s1.contains("alpha") && s1.contains("beta") && s1.contains("gamma") == false;
+    let +s2 = s1.insert("gamma");
+    let +cow_ok = s1.contains("gamma") == false && s2.contains("gamma") && s2.len() == 3;
+    let +s3 = s2.remove("alpha");
+    let +s3_ok = s3.len() == 2 && s3.contains("alpha") == false && s3.contains("beta") && s3.contains("gamma");
+    let +s4 = s3.insert("alpha");
+    let +s4_ok = s4.len() == 3 && s4.contains("alpha");
+    let +u1 = Set::new().insert(10).insert(20).insert(10);
+    let +u1_ok = u1.len() == 2 && u1.contains(10) && u1.contains(20) && u1.contains(30) == false;
+    let +u2 = u1.remove(10);
+    let +u2_ok = u2.len() == 1 && u2.contains(10) == false && u2.contains(20);
+    let +b = Bytes::from_str("hello_dirt_bytes");
+    let +sl = b.slice(6, 10);
+    let +sl_str = match Bytes::from_utf8(sl) { Option::Some(x) => x, Option::None => "" };
+    let +sl_ok = sl_str == "dirt" && b.slice(100, 200).len() == 0 && b.slice(10, 4).len() == 0 && b.slice(0, 999).len() == 16;
+    let +f0 = MemStats::free_count();
+    let +churn_n = rc_churn();
+    let +f1 = MemStats::free_count();
+    let +rc_ok = churn_n == 3 && f1 >= f0.wrap_add(6);
+    let +r0 = MemStats::reuse_count();
+    let +many_n = insert_many_set(100, Set::new());
+    let +r1 = MemStats::reuse_count();
+    let +reuse_ok = many_n == 100 && r1 >= r0.wrap_add(90);
+    let +ip = Net.dns_resolve("localhost");
+    let +dns_ok = ip == "127.0.0.1" || ip == "::1";
+    let +p0 = 19471;
+    let +l0 = Net.tcp_listen(p0);
+    let +port = if l0 > 0 { p0 } else { 19472 };
+    let +listener = if l0 > 0 { l0 } else { Net.tcp_listen(19472) };
+    let +client = Net.tcp_connect("127.0.0.1", port);
+    let +server = Net.tcp_accept(listener);
+    let +w1 = Net.tcp_write(client, "ping_tcp");
+    let +rd1 = Net.tcp_read(server, 64);
+    let +w2 = Net.tcp_write(server, "pong_tcp");
+    let +rd2 = Net.tcp_read(client, 64);
+    let +c1 = Net.tcp_close(client);
+    let +c2 = Net.tcp_close(server);
+    let +c3 = Net.tcp_close(listener);
+    let +tcp_ok = listener > 0 && client > 0 && server > 0 && w1 == 8 && rd1 == "ping_tcp" && w2 == 8 && rd2 == "pong_tcp" && c1 && c2 && c3;
+    let +mx = Sync.mutex_new();
+    let +ml = Sync.mutex_lock(mx);
+    let +mu = Sync.mutex_unlock(mx);
+    let +at = Sync.atomic_new(10);
+    let +al0 = Sync.atomic_load(at);
+    let +as1 = Sync.atomic_store(at, 40);
+    let +prev = Sync.atomic_fetch_add(at, 2);
+    let +al1 = Sync.atomic_load(at);
+    let +sync_ok = mx > 0 && ml && mu && at > 0 && al0 == 10 && as1 && prev == 40 && al1 == 42;
+    f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${dns_ok.to_str()}|${tcp_ok.to_str()}|${sync_ok.to_str()}"
+}
+fn main() -> String {
+    provide { RealNet } { provide { RealSync } { run_all() } }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_rcns_test/t.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_rcns_test/t.c", "/tmp/dt_rcns_test/t.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "rust_collections_net_sync compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
+    } }
 }
 
 host_test selftest_from_json_yaml_and_arena() {
