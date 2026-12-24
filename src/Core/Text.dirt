@@ -9,6 +9,16 @@ fn Core.Text.c_strip_sec_hdr(+sec: String) -> String {
     if nl < sec.len() { sec.slice(nl.wrap_add(1), sec.len()) } else { "" }
 }
 
+fn Core.Text.cap_line(+s: String, max_chars: U64) -> String {
+    if max_chars == 0 || s.len() <= max_chars {
+        s
+    } else if max_chars <= 3 {
+        s.slice(0, max_chars)
+    } else {
+        s.slice(0, max_chars.sat_sub(3)).concat("...")
+    }
+}
+
 fn Core.Text.closest_line_loop(rem: U64, +ls: Array<String>, i: U64, +words: Array<String>, best_i: U64, best_s: U64) -> U64 {
     if rem == 0 || i >= ls.len() { best_i } else {
         let +s = Core.Text.word_overlap_loop(words.len().wrap_add(1), words, 0, ls.get_str(i), 0);
@@ -240,6 +250,52 @@ fn Core.Text.str_to_hex_loop(rem: U64, +s: String, idx: U64, acc: StrBuf) -> Str
         acc.finish()
     } else {
         Core.Text.str_to_hex_loop(rem.sat_sub(1), s, idx.wrap_add(1), acc.push(Core.Text.hex_byte(s.byte_at(idx))))
+    }
+}
+
+fn Core.Text.summarize_csv(+items: Array<String>, max_items: U64) -> String {
+    let +tot = items.len();
+    let +lim = if max_items < tot { max_items } else { tot };
+    let +body = Core.Text.summarize_csv_loop(lim.wrap_add(1), items, 0, lim, "");
+    if lim < tot {
+        let +om = tot.sat_sub(lim);
+        let +ftr = f"... (+${om.to_str()} more of ${tot.to_str()} total)";
+        if body == "" { ftr } else { f"${body}, ${ftr}" }
+    } else {
+        body
+    }
+}
+
+fn Core.Text.summarize_csv_loop(rem: U64, +items: Array<String>, idx: U64, lim: U64, +acc: String) -> String {
+    if rem == 0 || idx >= lim {
+        acc
+    } else {
+        let +item = Core.Text.cap_line(items.get_str(idx), 64);
+        let +next = if idx > 0 { acc.concat(", ").concat(item) } else { item };
+        Core.Text.summarize_csv_loop(rem.sat_sub(1), items, idx.wrap_add(1), lim, next)
+    }
+}
+
+fn Core.Text.summarize_lines(+lines: Array<String>, max_lines: U64, max_chars: U64, +hint: String) -> String {
+    let +tot = lines.len();
+    let +lim = if max_lines < tot { max_lines } else { tot };
+    let +body = Core.Text.summarize_lines_loop(lim.wrap_add(1), lines, 0, lim, max_chars, "");
+    if lim < tot {
+        let +om = tot.sat_sub(lim);
+        let +ftr = f"... (${om.to_str()} more of ${tot.to_str()} total; ${hint})";
+        if body == "" { ftr } else { f"${body}\n${ftr}" }
+    } else {
+        body
+    }
+}
+
+fn Core.Text.summarize_lines_loop(rem: U64, +lines: Array<String>, idx: U64, lim: U64, max_chars: U64, +acc: String) -> String {
+    if rem == 0 || idx >= lim {
+        acc
+    } else {
+        let +item = Core.Text.cap_line(lines.get_str(idx), max_chars);
+        let +next = if idx > 0 { acc.concat("\n").concat(item) } else { item };
+        Core.Text.summarize_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), lim, max_chars, next)
     }
 }
 

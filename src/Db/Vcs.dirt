@@ -41,7 +41,35 @@ fn Db.Vcs.db_branch_rm(+db: String, +b: String) -> U64 needs { Sqlite, Io } {
 
 fn Db.Vcs.db_diff(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
     let +sql = "SELECT a.name, CASE WHEN a.kind = 'law' OR COALESCE(b.kind, '') = 'law' THEN 'law_changed' ELSE a.kind END, CASE WHEN b.name IS NULL THEN 'added' ELSE 'modified' END FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name";
-    Core.Util.print_sql_rows(Core.Sql.exec(db, sql, br1, br2, ""))
+    let +rows = Core.Sql.exec(db, sql, br1, br2, "");
+    if rows.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if rows == "OK" || rows == "" {
+        0
+    } else {
+        let +lines = rows.trim().split("\n");
+        if lines.len() <= 20 {
+            let _p = Io.println(rows);
+            0
+        } else {
+            let +ns_sum = Db.Vcs.db_diff_ns_summary(db, br1, br2);
+            let _pn = if ns_sum != "" { Io.println(ns_sum) } else { true };
+            let +body = Core.Text.summarize_lines(lines, 18, 100, "use 'dirt ls <Ns.>' or 'dirt find --ns <Ns>' to inspect");
+            let _p = Io.println(body);
+            0
+        }
+    }
+}
+
+fn Db.Vcs.db_diff_ns_summary(+db: String, +br1: String, +br2: String) -> String needs { Sqlite } {
+    let +sql = "SELECT ns || ' (' || cnt || ')' FROM (SELECT CASE WHEN instr(a.name, '.') > 0 THEN substr(a.name, 1, instr(a.name, '.') - 1) ELSE '(root)' END AS ns, COUNT(*) AS cnt FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') GROUP BY ns ORDER BY cnt DESC, ns LIMIT 8)";
+    let +raw = Core.Sql.exec(db, sql, br1, br2, "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        ""
+    } else {
+        f"namespaces: ${raw.replace("\n", ", ")}"
+    }
 }
 
 fn Db.Vcs.db_diff_run(+db: String, +br1: String, +br2: String, +trace_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -179,13 +207,13 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, S
     let +law_req = if has_uncov { "" } else { Db.LawReq.check(db, st) };
     let +pure_ht = if has_uncov || law_req != "" { "" } else { Db.LawReq.check_host_tests(db, st) };
     if has_uncov {
-        let _e = Io.println("error: UncoveredDef (".concat(uncov.replace("\n", ", ")).concat(") | hint: cover every changed fn with a law or host_test"));
+        let _e = Io.println("error: UncoveredDef (".concat(Core.Text.summarize_csv(uncov.split("\n"), 12)).concat(") | hint: cover every changed fn with a law or host_test"));
         6
     } else if law_req != "" {
-        let _e = Io.println(f"error: LawRequired (${law_req}) | hint: pure/provable-effect functions require a 'law' (not just a host_test); use 'provide { MockLayer }' for effectful functions");
+        let _e = Io.println(f"error: LawRequired (${Core.Text.summarize_csv(law_req.split(", "), 12)}) | hint: pure/provable-effect functions require a 'law' (not just a host_test); use 'provide { MockLayer }' for effectful functions");
         6
     } else if pure_ht != "" {
-        let _e = Io.println(f"error: PureHostTest (${pure_ht}) | hint: host_test is restricted to external-boundary glue (provide { Real... / extern layer }); use a 'law' (and 'proof' block if needed) for pure logic");
+        let _e = Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test is restricted to external-boundary glue (provide { Real... / extern layer }); use a 'law' (and 'proof' block if needed) for pure logic");
         6
     } else {
         let +brc = Db.Policy.db_check_budgets(db, st, false);
