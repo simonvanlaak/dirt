@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - 'VERSION'
       - '.github/workflows/ci.yml'
     tags:
       - 'release/v*'
@@ -19,48 +18,13 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/release/v') }}
 
 permissions:
   contents: read
 
 jobs:
-  decide:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.check.outputs.run }}
-      version: ${{ steps.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      - name: Check whether CI should run (0.x.0 boundary, release/v* tag, ci.yml edit, PR, or manual)
-        id: check
-        run: |
-          VER="$(tr -d ' \t\r\n' < VERSION)"
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.event_name }}" != "push" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Running CI (${{ github.event_name }}, VERSION=${VER})."
-          elif [[ "${{ github.ref }}" == refs/tags/release/v* ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Running CI (dirt release trigger tag ${{ github.ref_name }}, VERSION=${VER})."
-          elif echo "${VER}" | grep -Eq '^[0-9]+\.[0-9]+\.0$'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Running CI (boundary version ${VER})."
-          elif git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qx '.github/workflows/ci.yml'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "Running CI (ci.yml modified, VERSION=${VER})."
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping full CI for non-boundary version ${VER} (already verified by dirt merge; run 'dirt release' to ship)."
-          fi
-
   gate:
-    needs: [decide]
-    if: needs.decide.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -132,14 +96,14 @@ jobs:
           fi
 
       - name: Export verified proof cache and prebuilt dirt.db artifacts
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
         run: |
           ./bin/dirt cache export /tmp/dirt-cache.tsv.gz
           sqlite3 dirt.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"
           gzip -c dirt.db > /tmp/dirt.db.gz
 
       - uses: actions/upload-artifact@v4
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
         with:
           name: dirt-proof-cache
           path: |
@@ -215,7 +179,7 @@ jobs:
 
   publish-cache:
     needs: [gate]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
