@@ -459,6 +459,34 @@
     }
 }
 
+host_test Rt.Test.selftest_find_patch_and_check_json_ax() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_find_patch_json.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Alpha.Core.f1", "fn Alpha.Core.f1(x: U64) -> U64 { x.wrap_add(1) }", "f1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Alpha.Core.f2", "fn Alpha.Core.f2(x: U64) -> U64 { x.wrap_add(2) }", "f2");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Beta.g1", "fn Beta.g1(x: U64) -> U64 { x.wrap_add(3) }", "g1");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +f_grp = Core.Proc.run_out(dirt, "find", db, "dev", "--group-by-ns", "");
+        let +f_cnt = Core.Proc.run_out(dirt, "find", db, "dev", "--count", "");
+        let +f_exc = Core.Proc.run_out(dirt, "find", db, "dev", "--exclude-ns", "Alpha.");
+        let +p_cmd = f"\"${dirt}\" patch \"${db}\" dev Beta.g1 --old 'wrap_add(3)' --new 'wrap_add(9)' --no-check";
+        let +p_out = Core.Proc.run_out("sh", "-c", p_cmd, "", "", "");
+        let +g1_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'Beta.g1'", "", "", "");
+        let _bad = Db.Store.db_tee_src_core(db, "dev", "Alpha.Core.bad_law_json", "law Alpha.Core.bad_law_json(x: U64) -> { Alpha.Core.f1(x) == x.wrap_add(99) }", "bad law");
+        let +j_out = Core.Proc.run_out(dirt, "check", db, "dev", "--json", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(f_grp.starts_with("0\n") && f_grp.contains("Alpha.Core") && f_grp.contains("2"), f"find --group-by-ns works: ${f_grp}")
+            .wrap_add(assert(f_cnt.starts_with("0\n") && f_cnt.contains("3"), f"find --count works: ${f_cnt}"))
+            .wrap_add(assert(f_exc.starts_with("0\n") && f_exc.contains("Beta.g1") && f_exc.contains("Alpha.") == false, f"find --exclude-ns works: ${f_exc}"))
+            .wrap_add(assert(p_out.starts_with("0\n") && g1_src.contains("wrap_add(9)"), f"patch --old/--new works: ${p_out} src=${g1_src}"))
+            .wrap_add(assert(j_out.contains("Alpha.Core.bad_law_json") && j_out.contains("LawFalsified"), f"check --json names failing law: ${j_out}"))
+    } } } }
+}
+
 host_test Rt.Test.selftest_hard_compiler_gates() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

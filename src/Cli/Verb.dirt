@@ -2,15 +2,18 @@
 fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 4 {
-        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [pattern|--kind K|--needs E|--ns Ns|--no-tests|--dup|--complex|--unproved]")
+        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [pattern|--kind K|--needs E|--ns Ns|--exclude-ns Ns|--no-tests|--count|--group-by-ns|--limit N|--dup|--complex|--unproved]")
     } else {
         let +db = av.get_str(2);
         let +branch = av.get_str(3);
         let +flag = if argc >= 5 { av.get_str(4) } else { "" };
         let +val = if argc >= 6 { av.get_str(5) } else { "" };
+        let +lim0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "--limit"));
+        let +lim1 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-n"));
+        let +max_l = if lim0 > 0 { lim0 } else if lim1 > 0 { lim1 } else { 40 };
         let +is_pos = flag != "" && flag.starts_with("-") == false;
-        if is_pos == false && flag != "" && flag != "--kind" && flag != "--needs" && flag != "--ns" && flag != "--no-tests" && flag != "--dup" && flag != "--complex" && flag != "--unproved" {
-            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: pass a name pattern or --kind K, --needs E, --ns Ns, --no-tests, --dup, --complex, --unproved")
+        if is_pos == false && flag != "" && flag != "--kind" && flag != "--needs" && flag != "--ns" && flag != "--exclude-ns" && flag != "--no-tests" && flag != "--count" && flag != "--group-by-ns" && flag != "--limit" && flag != "-n" && flag != "--dup" && flag != "--complex" && flag != "--unproved" {
+            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: pass a name pattern or --kind K, --needs E, --ns Ns, --exclude-ns Ns, --no-tests, --count, --group-by-ns, --limit N, --dup, --complex, --unproved")
         } else {
             let +rows = if is_pos {
                 Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND name LIKE ('%' || ?2 || '%') ORDER BY name", branch, flag, "")
@@ -21,8 +24,15 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
             } else if flag == "--ns" {
                 let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
                 Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre)
+            } else if flag == "--exclude-ns" {
+                let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
+                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND name != ?2 AND substr(name, 1, length(?3)) != ?3 ORDER BY name", branch, val, pre)
             } else if flag == "--no-tests" {
                 Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND substr(name, 1, 5) != 'Test.' ORDER BY name", branch, "", "")
+            } else if flag == "--count" {
+                Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1", branch, "", "")
+            } else if flag == "--group-by-ns" {
+                Core.Sql.exec(db, "SELECT CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*) FROM defs WHERE branch = ?1 GROUP BY ns ORDER BY COUNT(*) DESC, ns", branch, "", "")
             } else if flag == "--dup" {
                 Core.Sql.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", "")
             } else if flag == "--complex" {
@@ -37,7 +47,7 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
             } else if rows == "" || rows == "OK" {
                 Cli.Out.ok("find", "")
             } else {
-                Cli.Out.summarize_lines("find", rows.trim().split("\n"), 40, "filter with a name pattern, --ns, --kind, or --needs")
+                Cli.Out.summarize_lines("find", rows.trim().split("\n"), max_l, "filter with a name pattern, --ns, --kind, --needs, or --group-by-ns")
             }
         }
     }

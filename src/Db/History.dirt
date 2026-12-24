@@ -3,6 +3,14 @@ fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
     Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS conflict_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, kind TEXT NOT NULL)", "", "", "")
 }
 
+fn Db.History.fmt_check_law_fail_json(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +fl = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(law_name, ', '), '') FROM verdicts WHERE branch = ?1 AND status = 'fail' ORDER BY law_name", branch, "", "");
+    let +has_fl = fl != "" && fl != "OK" && fl.starts_with("ERROR") == false;
+    let +fdef = if has_fl { fl.split(", ").get_str(0) } else { "" };
+    let +fmsg = if has_fl { f"law verification failed: ${fl}" } else { "one or more laws failed verification" };
+    f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"${fdef.json_escape()}\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"${fmsg.json_escape()}\",\"hint\":\"run dirt check without --json for full prover trace\"}]}"
+}
+
 fn Db.History.mv_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
     let +argc = av.len();
     if argc < 5 {
