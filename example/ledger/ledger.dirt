@@ -1,0 +1,78 @@
+effect Clock {
+    fn now() -> U64;
+}
+
+effect LedgerStore {
+    fn is_applied(tx_id: U64) -> Bool;
+    fn mark_applied(tx_id: U64) -> Bool;
+}
+
+layer FixedClock : Clock {
+    fn now() -> U64 { 1700000000 }
+}
+
+layer MemLedgerStore : LedgerStore {
+    fn is_applied(tx_id: U64) -> Bool { tx_id == 999 }
+    fn mark_applied(tx_id: U64) -> Bool { tx_id > 0 }
+}
+
+fn Ledger.can_transfer(from_bal: U64, amount: U64) -> Bool {
+    amount > 0 && from_bal >= amount
+}
+
+fn Ledger.apply_debit(from_bal: U64, amount: U64) -> U64 {
+    if Ledger.can_transfer(from_bal, amount) {
+        from_bal.sat_sub(amount)
+    } else {
+        from_bal
+    }
+}
+
+fn Ledger.apply_credit(from_bal: U64, to_bal: U64, amount: U64) -> U64 {
+    if Ledger.can_transfer(from_bal, amount) {
+        to_bal.wrap_add(amount)
+    } else {
+        to_bal
+    }
+}
+
+fn Ledger.apply_idempotent(from_bal: U64, amount: U64, already_applied: Bool) -> U64 {
+    if already_applied {
+        from_bal
+    } else {
+        Ledger.apply_debit(from_bal, amount)
+    }
+}
+
+law Ledger.conservation_of_funds(a: U32, b: U32, amt: U32) -> {
+    Ledger.apply_debit(a.to_u64(), amt.to_u64()).wrap_add(Ledger.apply_credit(a.to_u64(), b.to_u64(), amt.to_u64())) == a.to_u64().wrap_add(b.to_u64())
+}
+
+law Ledger.non_negative_debit(a: U64, amt: U64) -> {
+    Ledger.apply_debit(a, amt) <= a
+}
+
+law Ledger.idempotent_transfer(a: U64, amt: U64) -> {
+    Ledger.apply_idempotent(a, amt, true) == a
+}
+
+law Ledger.zero_transfer_noop(a: U64, b: U64) -> {
+    Ledger.apply_debit(a, 0) == a && Ledger.apply_credit(a, b, 0) == b
+}
+
+fn Ledger.post_transfer(tx_id: U64, from_bal: U64, to_bal: U64, amount: U64) -> String needs { Clock, LedgerStore } {
+    let +seen = LedgerStore.is_applied(tx_id);
+    let +nb_from = Ledger.apply_idempotent(from_bal, amount, seen);
+    let +nb_to = if seen { to_bal } else { Ledger.apply_credit(from_bal, to_bal, amount) };
+    let _mk = if seen == false { LedgerStore.mark_applied(tx_id) } else { true };
+    let +ts = Clock.now();
+    f"LEDGER_OK:debit=${nb_from.to_str()},credit=${nb_to.to_str()},ts=${ts.to_str()}"
+}
+
+fn main() -> String {
+    provide { FixedClock } {
+        provide { MemLedgerStore } {
+            Ledger.post_transfer(1, 100, 100, 30)
+        }
+    }
+}
