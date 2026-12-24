@@ -112,6 +112,31 @@ host_test Test.SelfLang.selftest_locate_line() {
     if Core.Text.locate_line_loop(5, rows, 0, 1, 1) == "a:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 3) == "a:3" && Core.Text.locate_line_loop(5, rows, 0, 1, 5) == "b:1" && Core.Text.locate_line_loop(5, rows, 0, 1, 8) == "c:2" && Lex.digits_end(9, "12ab", 0) == 2 { 0 } else { 1 }
 }
 
+host_test Test.SelfLang.selftest_multi_provide_prelude() {
+    let +src_ht = "fn fetch(url: String) -> Result<String, HttpErr> needs { HttpClient } {\n    HttpClient.get(url)\n}\nhost_test test_mem_http() {\n    let +res = provide { MemHttp, MemTestCtl } {\n        let _ = TestCtl.stub_http(\"http://example.test/runs\", \"ok\");\n        let _ = TestCtl.fail_next(0);\n        fetch(\"http://example.test/runs\")\n    };\n    match res {\n        Result::Ok(_) => 0,\n        Result::Err(_) => 1,\n    }\n}\n";
+    let +ok_ht = Emit.Build.compile_dirt_source(src_ht);
+    let +src_ml = "fn main() -> U64 {\n    provide {\n        MemFs,\n        MemHttp,\n        MemTestCtl\n    } {\n        let _ = TestCtl.stub_http(\"https://example.test/a\", \"ok\");\n        match HttpClient.get_tls(\"https://example.test/a\") {\n            Result::Ok(_) => 0,\n            Result::Err(_) => 1,\n        }\n    }\n}\n";
+    let +ok_ml = Emit.Build.compile_dirt_source(src_ml);
+    let +neg1 = Emit.Core.layer_provided("fn provide_x() { MemHttp }", "MemHttp") == false;
+    let +neg2 = Emit.Core.layer_provided("provide { MemHttp2 } { 0 }", "MemHttp") == false;
+    let +neg3 = Emit.Core.layer_provided("provide { MemHttp ", "MemHttp") == false;
+    let +neg4 = Emit.Core.layer_provided("let +x = \"MemHttp\";", "MemHttp") == false;
+    let +pos1 = Emit.Core.layer_provided("provide {MemTestCtl,MemHttp} { 0 }", "MemHttp");
+    let +rt_ok = provide { MemTestCtl } {
+        provide { MemHttp } {
+            let _s1 = TestCtl.stub_http("http://example.test/runs", "ok");
+            let _s2 = TestCtl.stub_http("https://example.test/tls", "tls-ok");
+            let +r1 = match HttpClient.get("http://example.test/runs") { Result::Ok(v) => v == "ok", Result::Err(_e) => false };
+            let +r2 = match HttpClient.get_tls("https://example.test/tls") { Result::Ok(v) => v == "tls-ok", Result::Err(_e) => false };
+            let _f = TestCtl.fail_next(1);
+            let +r3 = match HttpClient.get("http://example.test/runs") { Result::Ok(_v) => false, Result::Err(e) => e.msg.contains("InjectedFailure") };
+            let +r4 = match HttpClient.get("http://example.test/runs") { Result::Ok(v) => v == "ok", Result::Err(_e) => false };
+            r1 && r2 && r3 && r4
+        }
+    };
+    if ok_ht.err == "" && ok_ht.c_code.contains("MemHttp:HttpClient") && ok_ht.c_code.contains("MemTestCtl:TestCtl") && ok_ml.err == "" && ok_ml.c_code.contains("MemFs:Fs") && ok_ml.c_code.contains("MemHttp:HttpClient") && neg1 && neg2 && neg3 && neg4 && pos1 && rt_ok { 0 } else { 1 }
+}
+
 host_test Test.SelfLang.selftest_namespaces() {
     let +r = Emit.Build.compile_dirt_source("fn Auth.hash(x: U64) -> U64 { x.wrap_mul(31) }\nfn Auth.Token.check(x: U64) -> Bool { Auth.hash(x) > 0 }\nlaw Auth.hash_mul(x: U64) -> { Auth.hash(x) == x.wrap_mul(31) }\nfn main() -> U64 { if Auth.Token.check(2) { Auth.hash(1).wrap_add(11) } else { 0 } }\n");
     let +ts = Lex.lex_source("Io.println(Auth.verify(x)); a.b; Billing.Tax.rate");
