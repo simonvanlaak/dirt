@@ -476,3 +476,34 @@ fn Ir.EmitSmt.mod_loop_p1(rem: U64,
     }
 }
 
+fn Ir.EmitSmt.inline_binds(
+    fuel: U64,
+    +m: IrMod,
+    lhead: U64,
+    +pnames: Array<String>,
+    pidx: U64,
+    +syms: SymTables,
+    +lmap: Map<String, String>,
+    +acc: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else if lhead == 0 {
+        ExprRes { pos: 0, stmts: "", expr: acc, ty: "", counter: 0, err: "" }
+    } else if pidx >= pnames.len() {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    } else {
+        let +nid = m.arena.list_val.get_u64(lhead);
+        let +nxt = m.arena.list_nxt.get_u64(lhead);
+        let +pn = pnames.get_str(pidx);
+        let +r = Ir.EmitSmt.expr(fuel.sat_sub(1), m, nid, syms, lmap);
+        if r.err != "" {
+            r
+        } else {
+            let +sep = if acc == "" { "" } else { " " };
+            let +next_acc = f"${acc}${sep}(v__${pn} ${r.expr})";
+            Ir.EmitSmt.inline_binds(fuel.sat_sub(1), m, nxt, pnames, pidx.wrap_add(1), syms, lmap, next_acc)
+        }
+    }
+}
+
