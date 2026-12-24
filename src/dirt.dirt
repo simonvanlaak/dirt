@@ -4386,7 +4386,7 @@ fn db_tee_src_core(+db: String, +branch: String, +name: String, +src: String, +m
         } else {
             let +sr = split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, empty_strs(), empty_strs(), empty_strs(), empty_u64s(), empty_u64s(), empty_u64_map());
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
-            let +h = content_hash(canon_decl_norm(clean_src));
+            let +h = if clean_src.len() > 65536 { content_hash(clean_src) } else { content_hash(canon_decl_norm(clean_src)) };
             let +ord_s = db_next_or_keep_ord(db, branch, name);
             let _rt = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
             let _b = Sqlite.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
@@ -8681,7 +8681,7 @@ fn dirt_unescape(+s: String) -> String {
 }
 
 fn compile_c_cached(+c_path: String, +c_code: String, +out_path: String) -> I64 needs { Fs, Process, Io } {
-    let +h = content_hash(f"dirt-build-O3-v1\n${c_code}");
+    let +h = artifact_cache_key(c_code, probe_bin_hash("clang"), probe_bin_hash("ld.lld"));
     let +cached = f"/var/tmp/dirt_build_cache/${h}";
     if Process.run_bin_out("test", "-f", cached, "", "", "").starts_with("0\n") && Process.run_bin_out("cp", cached, f"${out_path}.cache_tmp", "", "", "").starts_with("0\n") && Process.run_bin_out("mv", "-f", f"${out_path}.cache_tmp", out_path, "", "").starts_with("0\n") {
         let _p = Io.println(f"build_cache: hit (${h.slice(0, 12)})");
@@ -11395,7 +11395,7 @@ fn strip_comments_loop(rem: U64, +s: String, pos: U64, acc: StrBuf, dropped: U64
 }
 
 fn strip_comments(+src: String) -> CommentStripRes {
-    if src.contains("//") == false && src.contains("/*") == false {
+    if src.len() > 65536 || (src.contains("//") == false && src.contains("/*") == false) {
         CommentStripRes { src: src, dropped: 0, lifted_msg: "" }
     } else {
         strip_comments_loop(src.len().wrap_add(1), src, 0, StrBuf::new(), 0, "")
@@ -13342,6 +13342,15 @@ fn db_ci_worker_once(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     }
 }
 
+fn probe_bin_hash(+bin_name: String) -> String needs { Process } {
+    let +out = first_out_line(Process.run_bin_out("sh", "-c", f"p=$(command -v ${bin_name} 2>/dev/null); [ -n \"$p\" ] && sha256sum \"$p\" | cut -d' ' -f1 || echo none", "", "", ""));
+    if out == "" { "none" } else { out.slice(0, 16) }
+}
+
+fn artifact_cache_key(+c_src: String, +clang_h: String, +lld_h: String) -> String {
+    content_hash(f"art-v2|clang=${clang_h}|lld=${lld_h}\n${c_src}")
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14453,5 +14462,18 @@ host_test selftest_hash_sync_and_ci_worker() {
             .wrap_add(assert_eq(h_main, "add1", "hub main advanced by ci-worker"))
             .wrap_add(assert(rbac.contains("ENABLE ROW LEVEL SECURITY") && rbac.contains("dirt_ci_verifier"), "pg rbac schema complete"))
     } } } }
+}
+
+host_test selftest_hermetic_toolchain_hashes() {
+    provide { RealProcess } {
+        let +zh = probe_bin_hash("z3");
+        let +ch = probe_bin_hash("clang");
+        let +k1 = artifact_cache_key("int main(){return 0;}", "aaa", "bbb");
+        let +k2 = artifact_cache_key("int main(){return 0;}", "ccc", "bbb");
+        let +k3 = artifact_cache_key("int main(){return 0;}", "aaa", "ddd");
+        assert(zh != "" && ch != "", "probed z3 and clang hashes")
+            .wrap_add(assert(k1 != k2, "different clang hash invalidates artifact key"))
+            .wrap_add(assert(k1 != k3, "different lld hash invalidates artifact key"))
+    }
 }
 
