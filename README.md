@@ -71,5 +71,6 @@ dirt version log                       # Inspect replayable SemVer history (manu
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
 - **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
 - **[src/](src/)** — GitHub-only 1-to-1 per-namespace mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (generated ephemerally in `/tmp` on `dirt push` and hidden locally via git sparse-checkout so main checkouts and worktrees stay mirror-free; canonical source is `dirt.db`).
+- **[bags/](bags/)** — Optional first-party `@dirt/*` packages (`@dirt/ui`, `@dirt/ui-dev`, `@dirt/cf`) authored as real Dirt defs in a dedicated `bags/dirt.db` (excluded from `bin/dirt`) and published via `dirt bag publish` as BLAKE3-pinned `.bag` artifacts.
 - **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64`.
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64`), bootstrapping directly from GitHub Releases.
