@@ -105,21 +105,39 @@ fn Db.Mirror.db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: S
         let +nm = names.get_str(idx);
         let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
         let +s2r = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
-        let +ih1 = Db.Store.iface_hash_of(s1);
-        let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { Db.Store.iface_hash_of(s2r) };
-        if ih1 == ih2 {
+        let +in1 = s1 != "OK" && s1 != "" && s1.starts_with("ERROR") == false;
+        let +in2 = s2r != "OK" && s2r != "" && s2r.starts_with("ERROR") == false;
+        if in1 == false && in2 {
+            let +k2 = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+            if k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
+                let _p = Io.println(f"contract_shifted\t${nm}\tdeleted");
+                Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
+            } else {
+                let _p = Io.println(f"early_cutoff\t${nm}");
+                Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
+            }
+        } else if in1 && in2 == false {
+            let +k1 = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+            if Db.Mirror.is_boundary_cap_src(k1, s1) {
+                let _p = Io.println(f"contract_shifted\t${nm}\tadded_boundary");
+                Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
+            } else {
+                let _p = Io.println(f"early_cutoff\t${nm}");
+                Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
+            }
+        } else if Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2r) {
             let _p = Io.println(f"early_cutoff\t${nm}");
             Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts)
         } else {
-            let +st = if ih2 == "MISSING" { "added" } else { "modified" };
-            let _p = Io.println(f"contract_shifted\t${nm}\t${st}");
+            let _p = Io.println(f"contract_shifted\t${nm}\tmodified");
             Db.Mirror.db_diff_contracts_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
         }
     }
 }
 
 fn Db.Mirror.db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Core.Sql.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
+    let +sql = "SELECT name FROM (SELECT a.name AS name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') UNION SELECT b.name AS name FROM defs b LEFT JOIN defs a ON a.name = b.name AND a.branch = ?1 WHERE b.branch = ?2 AND a.name IS NULL) ORDER BY name";
+    let +raw = Core.Sql.exec(db, sql, br1, br2, "");
     if raw.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -173,16 +191,27 @@ fn Db.Mirror.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +nam
 }
 
 fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> Bool needs { Sqlite } {
-    let +del_law = Core.Sql.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND m.kind = 'law' AND s.name IS NULL LIMIT 1", br, "", "");
-    if del_law != "" && del_law != "OK" && del_law.starts_with("ERROR") == false {
+    let +del_pub = Core.Sql.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND s.name IS NULL AND (m.kind = 'law' OR (m.kind NOT IN ('host_test') AND substr(m.name, 1, 1) != '_')) LIMIT 1", br, "", "");
+    if del_pub != "" && del_pub != "OK" && del_pub.starts_with("ERROR") == false {
         true
     } else {
-        let +raw = Core.Sql.exec(db, "SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash ORDER BY s.name", br, "", "");
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let +added = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND m.name IS NULL ORDER BY s.name", br, "", "");
+        let +add_shift = if added == "" || added == "OK" || added.starts_with("ERROR") {
             false
         } else {
-            let +ns = raw.split("\n");
-            Db.Mirror.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0)
+            let +ans = added.split("\n");
+            Db.Mirror.branch_added_shift_loop(ans.len().wrap_add(1), db, br, ans, 0)
+        };
+        if add_shift {
+            true
+        } else {
+            let +raw = Core.Sql.exec(db, "SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash ORDER BY s.name", br, "", "");
+            if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+                false
+            } else {
+                let +ns = raw.split("\n");
+                Db.Mirror.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0)
+            }
         }
     }
 }
@@ -499,6 +528,53 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 
                 let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
                 0
             }
+        }
+    }
+}
+
+fn Db.Mirror.is_boundary_cap_toks(rem: U64, +ts: TokStream, idx: U64, bi: U64) -> Bool {
+    if rem == 0 || idx >= bi || idx >= ts.kinds.len() {
+        false
+    } else {
+        let +t = ts.texts.get_str(idx);
+        let +n1 = idx.wrap_add(1);
+        let +n2 = idx.wrap_add(2);
+        let +is_attr = t == "@" && n1 < bi && (ts.texts.get_str(n1) == "ffi" || ts.texts.get_str(n1) == "export");
+        let +is_ext = t == "extern" && n1 < bi && ts.texts.get_str(n1) == "layer";
+        let +is_needs = t == "needs" && n1 < bi && ts.kinds.get_u64(n1) == 6 && n2 < bi && ts.kinds.get_u64(n2) != 7;
+        if t == "effect" || is_attr || is_ext || is_needs {
+            true
+        } else {
+            Db.Mirror.is_boundary_cap_toks(rem.sat_sub(1), ts, n1, bi)
+        }
+    }
+}
+
+fn Db.Mirror.is_boundary_cap_src(+kind: String, +src: String) -> Bool {
+    if kind == "effect" || kind == "extern" {
+        true
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        if ts.kinds.len() == 0 {
+            false
+        } else {
+            let +bi = Core.Scan.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, false);
+            Db.Mirror.is_boundary_cap_toks(bi.wrap_add(1), ts, 0, bi)
+        }
+    }
+}
+
+fn Db.Mirror.branch_added_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64) -> Bool needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        false
+    } else {
+        let +nm = names.get_str(idx);
+        let +kd = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, nm, "");
+        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, nm, "");
+        if s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false && Db.Mirror.is_boundary_cap_src(kd, s1) {
+            true
+        } else {
+            Db.Mirror.branch_added_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1))
         }
     }
 }
