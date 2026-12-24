@@ -2156,6 +2156,22 @@ fn host_fn_for(+lname: String, +mname: String) -> String {
         "dirt_memasync_poll_read"
     } else if lname == "MemAsync" && mname == "scope_active" {
         "dirt_memasync_scope_active"
+    } else if lname == "RealDbPool" && mname == "open" {
+        "dirt_dbpool_open"
+    } else if lname == "RealDbPool" && mname == "query" {
+        "dirt_dbpool_query"
+    } else if lname == "RealDbPool" && mname == "tx_begin" {
+        "dirt_dbpool_tx_begin"
+    } else if lname == "RealDbPool" && mname == "tx_commit" {
+        "dirt_dbpool_tx_commit"
+    } else if lname == "RealDbPool" && mname == "tx_rollback" {
+        "dirt_dbpool_tx_rollback"
+    } else if lname == "RealDbPool" && mname == "migrate" {
+        "dirt_dbpool_migrate"
+    } else if lname == "RealDbPool" && mname == "active" {
+        "dirt_dbpool_active"
+    } else if lname == "RealDbPool" && mname == "close" {
+        "dirt_dbpool_close"
     } else {
         "NULL"
     }
@@ -3551,7 +3567,8 @@ fn emit_c_runtime() -> String {
     let +p22 = "\n#include <dirent.h>\n#include <sys/stat.h>\nstatic int g_dirt_cov_on = 0;\nstatic unsigned g_dirt_cov_gen = 1;\nstatic const char** g_dirt_cov_names = NULL;\nstatic size_t g_dirt_cov_n = 0, g_dirt_cov_cap = 0;\nstatic const char* g_dirt_ht_spec = NULL;\nstatic void dirt_cov_mark(const char* n) { if (g_dirt_cov_n >= g_dirt_cov_cap) { g_dirt_cov_cap = g_dirt_cov_cap ? g_dirt_cov_cap * 2 : 256; g_dirt_cov_names = (const char**)realloc((void*)g_dirt_cov_names, g_dirt_cov_cap * sizeof(const char*)); if (!g_dirt_cov_names) abort(); } g_dirt_cov_names[g_dirt_cov_n++] = n; }\nstatic void dirt_cov_dump(void) { if (!g_dirt_cov_on) return; const char* d = getenv(\"DIRT_COV_DIR\"); if (!d || !d[0]) return; char p[600]; snprintf(p, sizeof(p), \"%s/%ld.cov\", d, (long)getpid()); FILE* f = fopen(p, \"w\"); if (!f) return; for (size_t i = 0; i < g_dirt_cov_n; i++) fprintf(f, \"%s\\n\", g_dirt_cov_names[i]); fclose(f); }\nstatic void dirt_cov_init(void) { const char* d = getenv(\"DIRT_COV_DIR\"); if (d && d[0]) { g_dirt_cov_on = 1; atexit(dirt_cov_dump); } }\nstatic void dirt_cov_collect(FILE* out, const char* dir) { DIR* dh = opendir(dir); if (!dh) return; struct dirent* de; while ((de = readdir(dh)) != NULL) { if (de->d_name[0] == '.') continue; char p[700]; snprintf(p, sizeof(p), \"%s/%s\", dir, de->d_name); FILE* f = fopen(p, \"r\"); if (f) { char line[512]; while (fgets(line, sizeof(line), f)) { size_t l = strlen(line); while (l > 0 && (line[l - 1] == '\\n' || line[l - 1] == '\\r')) line[--l] = '\\0'; if (l && out) fprintf(out, \"%s,\", line); } fclose(f); } unlink(p); } closedir(dh); rmdir(dir); }";
     let +pa = rt_async();
     let +pn = rt_net_tls_ws();
-    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${p22}${p21}"
+    let +pp = rt_db_pool();
+    f"${p1}${p2}${p3}${p4}${p5}${p6}${p7}${p8}${p9}${p10}${p11}${p11b}${p12}${p11c}${p13}${p14}${p15}${p16}${p16b}${p17}${p18}${p19}${p20}${pn}${pa}${pp}${p22}${p21}"
 }
 
 fn emit_host_test_calls(rem: U64, +csv: String, idx: U64, +acc: String) -> String {
@@ -6252,6 +6269,7 @@ fn std_prelude_for(+src: String) -> String {
     let +e_pg = "effect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> String; }";
     let +e_tasks = "effect Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }";
     let +e_async = "effect Async { fn scope_new(timeout_ms: U64) -> U64; fn scope_spawn(sid: U64, bin: String, a1: String, a2: String) -> U64; fn scope_await(sid: U64, tid: U64) -> String; fn scope_cancel(sid: U64) -> Bool; fn scope_close(sid: U64) -> Bool; fn poll_read(fd: U64, timeout_ms: U64) -> Bool; fn scope_active(sid: U64) -> U64; }";
+    let +e_pool = "effect DbPool { fn open(url: String, max_conns: U64) -> U64; fn query(pid: U64, sql: String, p1: String, p2: String, p3: String) -> String; fn tx_begin(pid: U64) -> Bool; fn tx_commit(pid: U64) -> Bool; fn tx_rollback(pid: U64) -> Bool; fn migrate(pid: U64, version: String, ddl: String) -> Bool; fn active(pid: U64) -> U64; fn close(pid: U64) -> Bool; }";
     let +a1 = prelude_entry(src, "", "RealClock", "Clock", e_clock);
     let +a2 = prelude_entry(src, a1, "RealEnv", "Env", e_env);
     let +a3 = prelude_entry(src, a2, "RealCrypto", "Crypto", e_crypto);
@@ -6268,7 +6286,8 @@ fn std_prelude_for(+src: String) -> String {
     let +a14 = prelude_entry(src, a13, "RealPg", "Pg", e_pg);
     let +a15 = prelude_entry(src, a14, "RealTasks", "Tasks", e_tasks);
     let +a16 = prelude_entry(src, a15, "RealAsync", "Async", e_async);
-    prelude_entry(src, a16, "MemAsync", "Async", e_async)
+    let +a17 = prelude_entry(src, a16, "MemAsync", "Async", e_async);
+    prelude_entry(src, a17, "RealDbPool", "DbPool", e_pool)
 }
 
 fn reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
@@ -7846,7 +7865,7 @@ fn ns_is_pascal(+s: String) -> Bool {
 }
 
 fn ns_std_effect(+s: String) -> Bool {
-    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
+    s == "Clock" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "Fs" || s == "FsRead" || s == "FsWrite" || s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Tasks" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Sqlite" || s == "Diverge"
 }
 
 fn ns_collect_effects(rem: U64, +ts: TokStream, i: U64, +acc: Map<String, U64>) -> Map<String, U64> {
@@ -11925,6 +11944,157 @@ fn db_emit_ts(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs
     }
 }
 
+fn rt_db_pool() -> String {
+    r#"
+#define DIRT_MAX_POOLS 16
+typedef struct {
+    int in_use;
+    int is_pg;
+    uint64_t max_conns;
+    uint64_t active;
+    char url[512];
+    void* sq_db;
+    pthread_mutex_t mu;
+} DirtDbPool;
+static DirtDbPool g_dirt_pools[DIRT_MAX_POOLS];
+static uint64_t dirt_dbpool_open(const char* url, uint64_t max_conns) {
+    if (!url || !url[0]) return 0;
+    for (int i = 1; i < DIRT_MAX_POOLS; i++) {
+        if (!g_dirt_pools[i].in_use) {
+            memset(&g_dirt_pools[i], 0, sizeof(DirtDbPool));
+            g_dirt_pools[i].in_use = 1;
+            g_dirt_pools[i].max_conns = max_conns ? max_conns : 4;
+            g_dirt_pools[i].is_pg = (strncmp(url, "postgres://", 11) == 0 || strncmp(url, "postgresql://", 13) == 0);
+            const char* p = strncmp(url, "sqlite:", 7) == 0 ? url + 7 : url;
+            strncpy(g_dirt_pools[i].url, p, sizeof(g_dirt_pools[i].url) - 1);
+            pthread_mutex_init(&g_dirt_pools[i].mu, NULL);
+            return (uint64_t)i;
+        }
+    }
+    return 0;
+}
+static const char* dirt_dbpool_query(uint64_t pid, const char* sql, const char* p1, const char* p2, const char* p3) {
+    if (pid == 0 || pid >= DIRT_MAX_POOLS || !g_dirt_pools[pid].in_use) return "ERROR: invalid pool";
+    DirtDbPool* pl = &g_dirt_pools[pid];
+    pthread_mutex_lock(&pl->mu);
+    pl->active++;
+    const char* res = pl->is_pg ? dirt_host_pg_exec(pl->url, sql, p1, p2, p3) : dirt_host_sqlite_exec(pl->url, sql, p1, p2, p3);
+    if (pl->active > 0) pl->active--;
+    pthread_mutex_unlock(&pl->mu);
+    return res;
+}
+static bool dirt_dbpool_tx_begin(uint64_t pid) {
+    const char* r = dirt_dbpool_query(pid, "BEGIN IMMEDIATE", "", "", "");
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static bool dirt_dbpool_tx_commit(uint64_t pid) {
+    const char* r = dirt_dbpool_query(pid, "COMMIT", "", "", "");
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static bool dirt_dbpool_tx_rollback(uint64_t pid) {
+    const char* r = dirt_dbpool_query(pid, "ROLLBACK", "", "", "");
+    return r && strncmp(r, "ERROR", 5) != 0;
+}
+static bool dirt_dbpool_migrate(uint64_t pid, const char* version, const char* ddl) {
+    if (!version || !version[0] || !ddl || !ddl[0]) return false;
+    (void)dirt_dbpool_query(pid, "CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+    const char* chk = dirt_dbpool_query(pid, "SELECT version FROM _dirt_migrations WHERE version = ?1", version, "", "");
+    if (chk && strcmp(chk, version) == 0) return true;
+    const char* r = dirt_dbpool_query(pid, ddl, "", "", "");
+    if (!r || strncmp(r, "ERROR", 5) == 0) return false;
+    const char* ins = dirt_dbpool_query(pid, "INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)", version, "", "");
+    return ins && strncmp(ins, "ERROR", 5) != 0;
+}
+static uint64_t dirt_dbpool_active(uint64_t pid) {
+    if (pid == 0 || pid >= DIRT_MAX_POOLS || !g_dirt_pools[pid].in_use) return 0;
+    return g_dirt_pools[pid].active;
+}
+static bool dirt_dbpool_close(uint64_t pid) {
+    if (pid == 0 || pid >= DIRT_MAX_POOLS || !g_dirt_pools[pid].in_use) return false;
+    pthread_mutex_destroy(&g_dirt_pools[pid].mu);
+    g_dirt_pools[pid].in_use = 0;
+    return true;
+}
+"#
+}
+
+fn sql_parse_cols_loop(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +p = parts.get_str(idx).trim();
+        let +sp = find_sub_loop(p.len().wrap_add(1), p, " ", 0);
+        let +col = p.slice(0, sp).trim();
+        let +skip = col == "" || col == "PRIMARY" || col == "FOREIGN" || col == "UNIQUE" || col == "CHECK" || col == "CONSTRAINT";
+        let +next = if skip { acc } else { f"${acc},${col}," };
+        sql_parse_cols_loop(rem.sat_sub(1), parts, idx.wrap_add(1), next)
+    }
+}
+
+fn sql_parse_schema_loop(rem: U64, +stmts: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= stmts.len() {
+        acc
+    } else {
+        let +s = stmts.get_str(idx).trim();
+        let +ct = find_sub_loop(s.len().wrap_add(1), s, "TABLE ", 0);
+        let +next = if ct < s.len() {
+            let +rest = s.slice(ct.wrap_add(6), s.len()).trim();
+            let +rest2 = if rest.starts_with("IF NOT EXISTS ") { rest.slice(14, rest.len()).trim() } else { rest };
+            let +lp = find_sub_loop(rest2.len().wrap_add(1), rest2, "(", 0);
+            let +rp = find_sub_loop(rest2.len().sat_sub(lp).wrap_add(1), rest2, ")", lp);
+            let +tname = rest2.slice(0, lp).trim();
+            if tname != "" && lp < rp {
+                let +inner = rest2.slice(lp.wrap_add(1), rp);
+                let +cols = sql_parse_cols_loop(inner.split(",").len().wrap_add(1), inner.split(","), 0, "");
+                acc.insert(tname, cols)
+            } else {
+                acc
+            }
+        } else {
+            acc
+        };
+        sql_parse_schema_loop(rem.sat_sub(1), stmts, idx.wrap_add(1), next)
+    }
+}
+
+fn sql_check_col_list_loop(rem: U64, +cols: Array<String>, idx: U64, +tbl: String, +known: String) -> String {
+    if rem == 0 || idx >= cols.len() {
+        ""
+    } else {
+        let +c = cols.get_str(idx).trim();
+        if c == "" || c == "*" || c.contains("(") || known.contains(f",${c},") {
+            sql_check_col_list_loop(rem.sat_sub(1), cols, idx.wrap_add(1), tbl, known)
+        } else {
+            f"SqlSchemaError: unknown column '${c}' in table '${tbl}'"
+        }
+    }
+}
+
+fn sql_validate_query(+schema_ddl: String, +query: String) -> String {
+    let +stmts = schema_ddl.split(";");
+    let +sch = sql_parse_schema_loop(stmts.len().wrap_add(1), stmts, 0, Map::new());
+    let +q = query.trim();
+    if q.starts_with("SELECT ") {
+        let +fp = find_sub_loop(q.len().wrap_add(1), q, " FROM ", 0);
+        if fp >= q.len() {
+            ""
+        } else {
+            let +cols_s = q.slice(7, fp).trim();
+            let +after = q.slice(fp.wrap_add(6), q.len()).trim();
+            let +sp = find_sub_loop(after.len().wrap_add(1), after, " ", 0);
+            let +tbl = after.slice(0, sp).trim();
+            if sch.contains(tbl) == false {
+                f"SqlSchemaError: unknown table '${tbl}'"
+            } else {
+                let +known = sch.get_str(tbl);
+                sql_check_col_list_loop(cols_s.split(",").len().wrap_add(1), cols_s.split(","), 0, tbl, known)
+            }
+        }
+    } else {
+        ""
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -12731,6 +12901,36 @@ fn main() -> String {
             .wrap_add(assert(ts_code.contains("name: string;"), "ts emits string field"))
             .wrap_add(assert(ts_code.contains("export type Adult = number;"), "ts emits refinement type"))
             .wrap_add(assert(ts_code.contains("async create_user(u: User): Promise<({ ok: true; value: User } | { ok: false; error: BadUser })>"), "ts emits typed RPC client"))
+    } }
+}
+
+host_test selftest_db_pool_migrations_and_sql_check() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealDbPool } {
+        let +p = DbPool.open("sqlite:/tmp/dt_pool_test.db", 4);
+        let +m1 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)");
+        let +m2 = DbPool.migrate(p, "v1", "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)");
+        let _q1 = DbPool.query(p, "TX:DELETE FROM users; INSERT INTO users(id, email) VALUES (1, ?1);", "ada@dirt.dev", "", "");
+        let +got = DbPool.query(p, "SELECT email FROM users WHERE id = 1", "", "", "");
+        let +act = DbPool.active(p);
+        let _cl = DbPool.close(p);
+        f"${m1.to_str()}|${m2.to_str()}|${got}|${act.to_str()}"
+    }
+}
+"#;
+        let +cr = compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Fs.write_file("/tmp/dt_pool_test.c", cr.c_code) && Process.compile_c_fast("/tmp/dt_pool_test.c", "/tmp/dt_pool_test.bin") == 0;
+        let +out = if ok_c { Process.run_bin_out("/tmp/dt_pool_test.bin", "", "", "", "", "") } else { cr.err };
+        let +ddl = "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);";
+        let +ok_sql = sql_validate_query(ddl, "SELECT id, email FROM users WHERE id = ?1");
+        let +bad_tbl = sql_validate_query(ddl, "SELECT id FROM ghost");
+        let +bad_col = sql_validate_query(ddl, "SELECT bogus FROM users");
+        assert_eq(cr.err, "", "dbpool compiles")
+            .wrap_add(assert(out.contains("1|1|ada@dirt.dev|0"), f"dbpool output: ${out}"))
+            .wrap_add(assert_eq(ok_sql, "", "valid sql passes schema check"))
+            .wrap_add(assert(bad_tbl.contains("unknown table 'ghost'"), "unknown table caught"))
+            .wrap_add(assert(bad_col.contains("unknown column 'bogus'"), "unknown column caught"))
     } }
 }
 
