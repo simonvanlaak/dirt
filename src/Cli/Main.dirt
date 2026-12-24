@@ -208,13 +208,27 @@ fn Cli.Main.cli_find_db() -> String needs { Env, Process, Fs } {
     }
 }
 
-fn Cli.Main.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Http, Io } {
+fn Cli.Main.run_compiler() -> U64 needs { Fs, Process, Sqlite, Args, Env, Http, Io, Arena } {
     let +n = Args.arg_count();
     let +raw = Cli.Main.cli_collect_args(n.wrap_add(1), 0, n, Core.Str.empty_strs());
     let +av = Cli.Main.normalize_cli_args(raw);
     let +cmd = if av.len() >= 2 { av.get_str(1) } else { "" };
     if cmd == "lsp" || cmd == "mcp" {
         Cli.Cmd.dispatch_pkg(av, cmd, av.len())
+    } else if av.len() >= 3 && cmd.len() >= 5 && cmd.slice(cmd.len().sat_sub(5), cmd.len()) == ".dirt" {
+        let +out_path = av.get_str(2);
+        if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
+            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
+            1
+        } else {
+            let +src = Core.Fs.read_or(cmd, "");
+            if src == "" {
+                let _e = Io.println(f"error: FileNotFound (${cmd}) | hint: run 'dirt guide' for CLI syntax");
+                1
+            } else {
+                Db.Build.compile_file_arena(src, cmd, out_path)
+            }
+        }
     } else {
         let +res = Cli.Main.run_cli(av);
         let _p = if res.1 != "" { Io.println(res.1) } else { true };

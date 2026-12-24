@@ -481,3 +481,58 @@ fn Emit.Build.typecheck_dirt_source(+src0: String) -> String {
     im.err
 }
 
+fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { Arena } {
+    let +src1 = Ir.Coro.expand_source(src0);
+    let +src = src1.concat(Emit.Core.std_prelude_for(src1));
+    let +init_syms = SymTables {
+        eff_ret: Core.Str.empty_str_map(),
+        eff_methods: Core.Str.empty_str_map(),
+        layer_eff: Core.Str.empty_str_map(),
+        layer_extern: Core.Util.empty_u64_map(),
+        fn_ret: Core.Str.empty_str_map(),
+        fn_needs: Core.Str.empty_str_map(),
+        fn_export: Core.Util.empty_u64_map(),
+        struct_fields: Core.Str.empty_str_map(),
+        enum_set: Core.Util.empty_u64_map(),
+        c_types: "",
+        c_effs: "",
+        c_fwd: StrBuf::new(),
+        wasm_fwd: StrBuf::new(),
+        smt_sorts: "",
+        smt_ctors: "",
+        main_ret: "",
+        err: "",
+    };
+    let +ts = Lex.lex_source(src);
+    if ts.err != "" {
+        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
+    } else {
+        let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
+        let +d_err = Ir.LowMulti.join_err(syms.err, eff_res_err);
+        if d_err != "" {
+            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms)
+        } else {
+            let +mk_cg = Arena.mark();
+            let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
+            let +mrec_err = Ir.Term.check_rec_measures(ts, cg, syms.fn_ret);
+            if mrec_err != "" {
+                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
+            } else {
+                let _rcg = Arena.reset(mk_cg);
+                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
+                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
+                let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
+                if gt.err != "" {
+                    (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
+                } else {
+                    let +syms2 = SymTables { eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern, fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields, enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd, smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "" };
+                    let +syms3 = Ir.RtBundle.collect_bundles(src, ts, syms2);
+                    let +raw = Ir.LowMod.mod(ts, syms3);
+                    if raw.err != "" { (raw, syms3) } else { (Ir.Opt.run(raw), syms3) }
+                }
+            }
+        }
+    }
+}
+

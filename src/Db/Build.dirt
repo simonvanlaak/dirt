@@ -92,3 +92,52 @@ fn Db.Build.build_direct_arm64(+src: String, +out_path: String) -> U64 needs { F
     Db.Build.build_direct_target(src, out_path, "aarch64-linux-gnu")
 }
 
+fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
+        let +brc = if brc_sub != 999 {
+            brc_sub
+        } else {
+            let +mk1 = Arena.mark();
+            let +r = Db.Policy.src_check_budgets(src, false);
+            let _r1 = Arena.reset(mk1);
+            r
+        };
+        if brc != 0 {
+            brc
+        } else {
+            let +mk2 = Arena.mark();
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            let +vrc = if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+            };
+            let _r2 = Arena.reset(mk2);
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let _ok = Io.println("compiled_by_dirtc: ok");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
