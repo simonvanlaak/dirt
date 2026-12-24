@@ -1,0 +1,462 @@
+fn Yaml.Parse.peek_kind(+meta: Array<U64>, pos: U64) -> U64 {
+    if pos < Yaml.Token.tok_count(meta) { Yaml.Token.tok_kind(meta, pos) } else { 1 }
+}
+
+fn Yaml.Parse.read_props_loop(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +anc: String,
+    +tag: String,
+) -> (U64, String, String) {
+    if rem == 0 {
+        (pos, anc, tag)
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 16 && anc == "" {
+            Yaml.Parse.read_props_loop(rem.sat_sub(1), meta, texts, pos.wrap_add(1), texts.get_str(pos), tag)
+        } else if k == 17 && tag == "" {
+            Yaml.Parse.read_props_loop(rem.sat_sub(1), meta, texts, pos.wrap_add(1), anc, texts.get_str(pos))
+        } else {
+            (pos, anc, tag)
+        }
+    }
+}
+
+fn Yaml.Parse.wrap_tag(+doc: YamlDoc, id: U64, +tag: String) -> (YamlDoc, U64) {
+    if tag == "" || Yaml.Schema.is_known_coll_tag(tag) {
+        (doc, id)
+    } else {
+        Yaml.Token.add_container(doc, 7, tag, Array::new().push(id))
+    }
+}
+
+fn Yaml.Parse.make_scalar(+doc: YamlDoc, +text: String, style: U64, +tag: String, line: U64, col: U64) -> (YamlDoc, U64) {
+    if tag == "" {
+        if style == 0 {
+            let (k, v) = Yaml.Schema.resolve_plain(text);
+            Yaml.Token.add_leaf(doc, k, v, "")
+        } else {
+            Yaml.Token.add_leaf(doc, 4, text, "")
+        }
+    } else {
+        let (k, v, err) = Yaml.Schema.resolve_tagged(tag, text);
+        if err != "" {
+            (Yaml.Token.doc_fail(doc, err, line, col, 1), 0)
+        } else if k == 7 {
+            let (d1, inner) = Yaml.Token.add_leaf(doc, 4, v, "");
+            Yaml.Token.add_container(d1, 7, tag, Array::new().push(inner))
+        } else {
+            Yaml.Token.add_leaf(doc, k, v, "")
+        }
+    }
+}
+
+fn Yaml.Parse.open_anc_key(+name: String) -> String {
+    "__yaml_open__:".concat(name)
+}
+
+fn Yaml.Parse.finish_anc(+anchors: Map<String, U64>, +anc: String, id: U64) -> Map<String, U64> {
+    if anc == "" {
+        anchors
+    } else {
+        anchors.insert(Yaml.Parse.open_anc_key(anc), 0).insert(anc, id)
+    }
+}
+
+fn Yaml.Parse.check_dup_keys_loop(rem: U64, +doc: YamlDoc, +pairs: Array<U64>, idx: U64, +seen: Map<String, U64>) -> String {
+    if rem == 0 || idx >= pairs.len() {
+        ""
+    } else {
+        let +kid = pairs.get_u64(idx);
+        let +c = Yaml.Value.canon(doc, kid);
+        if seen.contains(c) {
+            let +kt = if Yaml.Value.kind(doc, kid) == 4 { Yaml.Value.text(doc, kid) } else { c };
+            "found a duplicate key: ".concat(kt)
+        } else {
+            Yaml.Parse.check_dup_keys_loop(rem.sat_sub(1), doc, pairs, idx.wrap_add(2), seen.insert(c, 1))
+        }
+    }
+}
+
+fn Yaml.Parse.bseq_loop(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+    depth: U64,
+    indentless: Bool,
+    +items: Array<U64>,
+) -> (YamlDoc, U64, Array<U64>, Map<String, U64>) {
+    if rem == 0 || doc.err != "" {
+        (doc, pos, items, anchors)
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 11 {
+            let +p1 = pos.wrap_add(1);
+            let +nk = Yaml.Parse.peek_kind(meta, p1);
+            let +empty_item = nk == 11 || nk == 6 || nk == 1 || (indentless && (nk == 13 || nk == 14));
+            if empty_item {
+                let (d1, nid) = Yaml.Token.add_leaf(doc, 0, "", "");
+                Yaml.Parse.bseq_loop(rem.sat_sub(1), meta, texts, p1, d1, anchors, depth, indentless, items.push(nid))
+            } else {
+                let (d1, p2, nid, a1) = Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, p1, doc, anchors, depth.wrap_add(1), false);
+                Yaml.Parse.bseq_loop(rem.sat_sub(1), meta, texts, p2, d1, a1, depth, indentless, items.push(nid))
+            }
+        } else if !indentless && k == 6 {
+            (doc, pos.wrap_add(1), items, anchors)
+        } else {
+            (doc, pos, items, anchors)
+        }
+    }
+}
+
+fn Yaml.Parse.bmap_loop(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+    depth: U64,
+    +pairs: Array<U64>,
+) -> (YamlDoc, U64, Array<U64>, Map<String, U64>) {
+    if rem == 0 || doc.err != "" {
+        (doc, pos, pairs, anchors)
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 6 || k == 1 {
+            let +np = if k == 6 { pos.wrap_add(1) } else { pos };
+            (doc, np, pairs, anchors)
+        } else if k == 13 || k == 14 {
+            let (d1, p1, kid, a1) = if k == 13 {
+                let +pk = pos.wrap_add(1);
+                let +nk = Yaml.Parse.peek_kind(meta, pk);
+                if nk == 13 || nk == 14 || nk == 6 || nk == 1 {
+                    let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                    (da, pk, na, anchors)
+                } else {
+                    Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pk, doc, anchors, depth.wrap_add(1), true)
+                }
+            } else {
+                let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                (da, pos, na, anchors)
+            };
+            if d1.err != "" {
+                (d1, p1, pairs, a1)
+            } else {
+                let (d2, p2, vid, a2) = if Yaml.Parse.peek_kind(meta, p1) == 14 {
+                    let +pv = p1.wrap_add(1);
+                    let +nv = Yaml.Parse.peek_kind(meta, pv);
+                    if nv == 13 || nv == 14 || nv == 6 || nv == 1 {
+                        let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                        (db, pv, nb, a1)
+                    } else {
+                        Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pv, d1, a1, depth.wrap_add(1), true)
+                    }
+                } else {
+                    let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                    (db, p1, nb, a1)
+                };
+                Yaml.Parse.bmap_loop(rem.sat_sub(1), meta, texts, p2, d2, a2, depth, pairs.push(kid).push(vid))
+            }
+        } else {
+            let +ln = Yaml.Token.tok_line(meta, pos);
+            let +cl = Yaml.Token.tok_col(meta, pos);
+            (Yaml.Token.doc_fail(doc, "expected key in block mapping", ln, cl, 0), pos, pairs, anchors)
+        }
+    }
+}
+
+fn Yaml.Parse.fseq_loop(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+    depth: U64,
+    first: Bool,
+    +items: Array<U64>,
+) -> (YamlDoc, U64, Array<U64>, Map<String, U64>) {
+    if rem == 0 || doc.err != "" {
+        (doc, pos, items, anchors)
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 8 {
+            (doc, pos.wrap_add(1), items, anchors)
+        } else if k == 1 {
+            (Yaml.Token.doc_fail(doc, "unterminated flow sequence", 0, 0, 0), pos, items, anchors)
+        } else {
+            let (p0, ok_sep) = if first {
+                (pos, true)
+            } else if k == 12 {
+                (pos.wrap_add(1), true)
+            } else {
+                (pos, false)
+            };
+            if !ok_sep {
+                (Yaml.Token.doc_fail(doc, "expected ',' or ']' in flow sequence", Yaml.Token.tok_line(meta, pos), Yaml.Token.tok_col(meta, pos), 0), pos, items, anchors)
+            } else if Yaml.Parse.peek_kind(meta, p0) == 8 {
+                (doc, p0.wrap_add(1), items, anchors)
+            } else {
+                let +k0 = Yaml.Parse.peek_kind(meta, p0);
+                if k0 == 13 || k0 == 14 {
+                    let (d1, p1, kid, a1) = if k0 == 13 {
+                        let +pk = p0.wrap_add(1);
+                        let +nk = Yaml.Parse.peek_kind(meta, pk);
+                        if nk == 14 || nk == 12 || nk == 8 {
+                            let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                            (da, pk, na, anchors)
+                        } else {
+                            Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pk, doc, anchors, depth.wrap_add(1), false)
+                        }
+                    } else {
+                        let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                        (da, p0, na, anchors)
+                    };
+                    let (d2, p2, vid, a2) = if Yaml.Parse.peek_kind(meta, p1) == 14 {
+                        let +pv = p1.wrap_add(1);
+                        let +nv = Yaml.Parse.peek_kind(meta, pv);
+                        if nv == 12 || nv == 8 {
+                            let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                            (db, pv, nb, a1)
+                        } else {
+                            Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pv, d1, a1, depth.wrap_add(1), false)
+                        }
+                    } else {
+                        let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                        (db, p1, nb, a1)
+                    };
+                    let (d3, mid) = Yaml.Token.add_container(d2, 6, "", Array::new().push(kid).push(vid));
+                    Yaml.Parse.fseq_loop(rem.sat_sub(1), meta, texts, p2, d3, a2, depth, false, items.push(mid))
+                } else {
+                    let (d1, p1, nid, a1) = Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, p0, doc, anchors, depth.wrap_add(1), false);
+                    Yaml.Parse.fseq_loop(rem.sat_sub(1), meta, texts, p1, d1, a1, depth, false, items.push(nid))
+                }
+            }
+        }
+    }
+}
+
+fn Yaml.Parse.fmap_loop(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+    depth: U64,
+    first: Bool,
+    +pairs: Array<U64>,
+) -> (YamlDoc, U64, Array<U64>, Map<String, U64>) {
+    if rem == 0 || doc.err != "" {
+        (doc, pos, pairs, anchors)
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 10 {
+            (doc, pos.wrap_add(1), pairs, anchors)
+        } else if k == 1 {
+            (Yaml.Token.doc_fail(doc, "unterminated flow mapping", 0, 0, 0), pos, pairs, anchors)
+        } else {
+            let (p0, ok_sep) = if first {
+                (pos, true)
+            } else if k == 12 {
+                (pos.wrap_add(1), true)
+            } else {
+                (pos, false)
+            };
+            if !ok_sep {
+                (Yaml.Token.doc_fail(doc, "expected ',' or '}' in flow mapping", Yaml.Token.tok_line(meta, pos), Yaml.Token.tok_col(meta, pos), 0), pos, pairs, anchors)
+            } else if Yaml.Parse.peek_kind(meta, p0) == 10 {
+                (doc, p0.wrap_add(1), pairs, anchors)
+            } else {
+                let +k0 = Yaml.Parse.peek_kind(meta, p0);
+                let (d1, p1, kid, a1) = if k0 == 13 {
+                    let +pk = p0.wrap_add(1);
+                    let +nk = Yaml.Parse.peek_kind(meta, pk);
+                    if nk == 14 || nk == 12 || nk == 10 {
+                        let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                        (da, pk, na, anchors)
+                    } else {
+                        Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pk, doc, anchors, depth.wrap_add(1), false)
+                    }
+                } else if k0 == 14 {
+                    let (da, na) = Yaml.Token.add_leaf(doc, 0, "", "");
+                    (da, p0, na, anchors)
+                } else {
+                    Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, p0, doc, anchors, depth.wrap_add(1), false)
+                };
+                if d1.err != "" {
+                    (d1, p1, pairs, a1)
+                } else {
+                    let (d2, p2, vid, a2) = if Yaml.Parse.peek_kind(meta, p1) == 14 {
+                        let +pv = p1.wrap_add(1);
+                        let +nv = Yaml.Parse.peek_kind(meta, pv);
+                        if nv == 12 || nv == 10 {
+                            let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                            (db, pv, nb, a1)
+                        } else {
+                            Yaml.Parse.parse_node(rem.sat_sub(1), meta, texts, pv, d1, a1, depth.wrap_add(1), false)
+                        }
+                    } else {
+                        let (db, nb) = Yaml.Token.add_leaf(d1, 0, "", "");
+                        (db, p1, nb, a1)
+                    };
+                    Yaml.Parse.fmap_loop(rem.sat_sub(1), meta, texts, p2, d2, a2, depth, false, pairs.push(kid).push(vid))
+                }
+            }
+        }
+    }
+}
+
+fn Yaml.Parse.parse_alias(
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+) -> (YamlDoc, U64, U64, Map<String, U64>) {
+    let +name = texts.get_str(pos);
+    let +ln = Yaml.Token.tok_line(meta, pos);
+    let +cl = Yaml.Token.tok_col(meta, pos);
+    let +ok_key = Yaml.Parse.open_anc_key(name);
+    if anchors.contains(ok_key) && anchors.get_u64(ok_key) == 1 {
+        (Yaml.Token.doc_fail(doc, "recursive alias: ".concat(name), ln, cl, 1), pos.wrap_add(1), 0, anchors)
+    } else if !anchors.contains(name) {
+        (Yaml.Token.doc_fail(doc, "unknown alias: ".concat(name), ln, cl, 1), pos.wrap_add(1), 0, anchors)
+    } else {
+        let +target = anchors.get_u64(name);
+        let +sz = Yaml.Value.node_size(doc, target);
+        let +prev = if anchors.contains("__yaml_alias_cnt__") { anchors.get_u64("__yaml_alias_cnt__") } else { 0 };
+        let +tot = prev.wrap_add(sz);
+        if tot > 100000 {
+            (Yaml.Token.doc_fail(doc, "alias expansion exceeded limit of 100000 nodes", ln, cl, 2), pos.wrap_add(1), 0, anchors)
+        } else {
+            (doc, pos.wrap_add(1), target, anchors.insert("__yaml_alias_cnt__", tot))
+        }
+    }
+}
+
+fn Yaml.Parse.finish_map(
+    +doc: YamlDoc,
+    +pairs: Array<U64>,
+    +tag: String,
+    +anc: String,
+    +anchors: Map<String, U64>,
+    ln: U64,
+    cl: U64,
+) -> (YamlDoc, U64, Map<String, U64>) {
+    if doc.err != "" {
+        (doc, 0, anchors)
+    } else {
+        let +dup_err = Yaml.Parse.check_dup_keys_loop(pairs.len().wrap_add(1), doc, pairs, 0, Core.Util.empty_u64_map());
+        if dup_err != "" {
+            (Yaml.Token.doc_fail(doc, dup_err, ln, cl, 1), 0, anchors)
+        } else {
+            let (d1, mid) = Yaml.Token.add_container(doc, 6, "", pairs);
+            let (d2, wid) = Yaml.Parse.wrap_tag(d1, mid, tag);
+            (d2, wid, Yaml.Parse.finish_anc(anchors, anc, wid))
+        }
+    }
+}
+
+fn Yaml.Parse.parse_node(
+    rem: U64,
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    pos: U64,
+    +doc: YamlDoc,
+    +anchors: Map<String, U64>,
+    depth: U64,
+    allow_indentless: Bool,
+) -> (YamlDoc, U64, U64, Map<String, U64>) {
+    if rem == 0 {
+        (Yaml.Token.doc_fail(doc, "parser ran out of steps", 0, 0, 0), pos, 0, anchors)
+    } else if depth > 256 {
+        (Yaml.Token.doc_fail(doc, "nesting deeper than depth limit 256", 0, 0, 2), pos, 0, anchors)
+    } else {
+        let (p0, anc, tag) = Yaml.Parse.read_props_loop(4, meta, texts, pos, "", "");
+        let +k = Yaml.Parse.peek_kind(meta, p0);
+        let +ln = if p0 < Yaml.Token.tok_count(meta) { Yaml.Token.tok_line(meta, p0) } else { 0 };
+        let +cl = if p0 < Yaml.Token.tok_count(meta) { Yaml.Token.tok_col(meta, p0) } else { 0 };
+        if k == 15 && anc == "" && tag == "" {
+            Yaml.Parse.parse_alias(meta, texts, p0, doc, anchors)
+        } else if k == 18 {
+            let (d1, sid) = Yaml.Parse.make_scalar(doc, texts.get_str(p0), Yaml.Token.tok_style(meta, p0), tag, ln, cl);
+            (d1, p0.wrap_add(1), sid, Yaml.Parse.finish_anc(anchors, anc, sid))
+        } else if k == 4 || (k == 11 && allow_indentless) {
+            let +a0 = if anc != "" { anchors.insert(Yaml.Parse.open_anc_key(anc), 1) } else { anchors };
+            let +p_start = if k == 4 { p0.wrap_add(1) } else { p0 };
+            let (d1, p1, items, a1) = Yaml.Parse.bseq_loop(rem.sat_sub(1), meta, texts, p_start, doc, a0, depth, k == 11, Array::new());
+            if d1.err != "" {
+                (d1, p1, 0, a1)
+            } else {
+                let (d2, sid) = Yaml.Token.add_container(d1, 5, "", items);
+                let (d3, wid) = Yaml.Parse.wrap_tag(d2, sid, tag);
+                (d3, p1, wid, Yaml.Parse.finish_anc(a1, anc, wid))
+            }
+        } else if k == 5 {
+            let +a0 = if anc != "" { anchors.insert(Yaml.Parse.open_anc_key(anc), 1) } else { anchors };
+            let (d1, p1, pairs, a1) = Yaml.Parse.bmap_loop(rem.sat_sub(1), meta, texts, p0.wrap_add(1), doc, a0, depth, Array::new());
+            let (d2, wid, a2) = Yaml.Parse.finish_map(d1, pairs, tag, anc, a1, ln, cl);
+            (d2, p1, wid, a2)
+        } else if k == 7 {
+            let +a0 = if anc != "" { anchors.insert(Yaml.Parse.open_anc_key(anc), 1) } else { anchors };
+            let (d1, p1, items, a1) = Yaml.Parse.fseq_loop(rem.sat_sub(1), meta, texts, p0.wrap_add(1), doc, a0, depth, true, Array::new());
+            if d1.err != "" {
+                (d1, p1, 0, a1)
+            } else {
+                let (d2, sid) = Yaml.Token.add_container(d1, 5, "", items);
+                let (d3, wid) = Yaml.Parse.wrap_tag(d2, sid, tag);
+                (d3, p1, wid, Yaml.Parse.finish_anc(a1, anc, wid))
+            }
+        } else if k == 9 {
+            let +a0 = if anc != "" { anchors.insert(Yaml.Parse.open_anc_key(anc), 1) } else { anchors };
+            let (d1, p1, pairs, a1) = Yaml.Parse.fmap_loop(rem.sat_sub(1), meta, texts, p0.wrap_add(1), doc, a0, depth, true, Array::new());
+            let (d2, wid, a2) = Yaml.Parse.finish_map(d1, pairs, tag, anc, a1, ln, cl);
+            (d2, p1, wid, a2)
+        } else {
+            let (d1, nid) = Yaml.Parse.make_scalar(doc, "", 0, tag, ln, cl);
+            (d1, p0, nid, Yaml.Parse.finish_anc(anchors, anc, nid))
+        }
+    }
+}
+
+fn Yaml.Parse.skip_markers_loop(rem: U64, +meta: Array<U64>, pos: U64) -> U64 {
+    if rem == 0 {
+        pos
+    } else {
+        let +k = Yaml.Parse.peek_kind(meta, pos);
+        if k == 0 || k == 2 || k == 3 {
+            Yaml.Parse.skip_markers_loop(rem.sat_sub(1), meta, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
+fn Yaml.Parse.parse(+src: String) -> YamlDoc {
+    if src.len() > 1048576 {
+        Yaml.Token.doc_fail(Yaml.Token.empty_doc(), "input exceeds size limit of 1048576 bytes", 0, 0, 2)
+    } else {
+        let (meta, texts, _extras, serr) = Yaml.Scan.scan(src);
+        if serr != "" {
+            Yaml.Token.doc_fail(Yaml.Token.empty_doc(), serr, 0, 0, 0)
+        } else {
+            let +p0 = Yaml.Parse.skip_markers_loop(Yaml.Token.tok_count(meta).wrap_add(1), meta, 0);
+            if Yaml.Parse.peek_kind(meta, p0) == 1 {
+                let (d1, nid) = Yaml.Token.add_leaf(Yaml.Token.empty_doc(), 0, "", "");
+                Yaml.Token.doc_set_root(d1, nid)
+            } else {
+                let +fuel = Yaml.Token.tok_count(meta).wrap_mul(4).wrap_add(64);
+                let (d1, _p1, rid, _a1) = Yaml.Parse.parse_node(fuel, meta, texts, p0, Yaml.Token.empty_doc(), Core.Util.empty_u64_map(), 0, false);
+                Yaml.Token.doc_set_root(d1, rid)
+            }
+        }
+    }
+}
+

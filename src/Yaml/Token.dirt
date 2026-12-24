@@ -1,0 +1,281 @@
+fn Yaml.Token.is_blank(c: U64) -> Bool {
+    c == 32 || c == 9
+}
+
+fn Yaml.Token.is_break(c: U64) -> Bool {
+    c == 10 || c == 13
+}
+
+fn Yaml.Token.is_blankz(c: U64) -> Bool {
+    c == 0 || c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn Yaml.Token.is_flow_ind(c: U64) -> Bool {
+    c == 44 || c == 91 || c == 93 || c == 123 || c == 125
+}
+
+fn Yaml.Token.is_digit(c: U64) -> Bool {
+    c >= 48 && c <= 57
+}
+
+fn Yaml.Token.is_oct_digit(c: U64) -> Bool {
+    c >= 48 && c <= 55
+}
+
+fn Yaml.Token.is_hex(c: U64) -> Bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn Yaml.Token.hex_val(c: U64) -> U64 {
+    if c >= 48 && c <= 57 {
+        c.sat_sub(48)
+    } else if c >= 65 && c <= 70 {
+        c.sat_sub(55)
+    } else if c >= 97 && c <= 102 {
+        c.sat_sub(87)
+    } else {
+        0
+    }
+}
+
+fn Yaml.Token.is_plain_ascii(c: U64) -> Bool {
+    c >= 32 && c <= 126
+}
+
+fn Yaml.Token.byte_at_z(+s: String, pos: U64) -> U64 {
+    if pos < s.len() { s.byte_at(pos) } else { 0 }
+}
+
+fn Yaml.Token.ascii_char(c: U64) -> String {
+    let +tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    if c >= 32 && c <= 126 {
+        tbl.slice(c.sat_sub(32), c.sat_sub(31))
+    } else if c == 10 {
+        "\n"
+    } else if c == 9 {
+        "\t"
+    } else if c == 13 {
+        "\r"
+    } else {
+        ""
+    }
+}
+
+fn Yaml.Token.hex_digit_upper(n: U64) -> String {
+    let +tbl = "0123456789ABCDEF";
+    let +idx = n.wrap_rem(16);
+    tbl.slice(idx, idx.wrap_add(1))
+}
+
+fn Yaml.Token.is_marker_at(+s: String, pos: U64, ch: U64) -> Bool {
+    let +b0 = Yaml.Token.byte_at_z(s, pos);
+    let +b1 = Yaml.Token.byte_at_z(s, pos.wrap_add(1));
+    let +b2 = Yaml.Token.byte_at_z(s, pos.wrap_add(2));
+    let +b3 = Yaml.Token.byte_at_z(s, pos.wrap_add(3));
+    b0 == ch && b1 == ch && b2 == ch && Yaml.Token.is_blankz(b3)
+}
+
+fn Yaml.Token.normalize_lf_loop(rem: U64, +s: String, i: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= s.len() {
+        buf.finish()
+    } else {
+        let +c = s.byte_at(i);
+        if c == 13 {
+            let +next_i = if Yaml.Token.byte_at_z(s, i.wrap_add(1)) == 10 { i.wrap_add(2) } else { i.wrap_add(1) };
+            Yaml.Token.normalize_lf_loop(rem.sat_sub(1), s, next_i, buf.push("\n"))
+        } else {
+            Yaml.Token.normalize_lf_loop(rem.sat_sub(1), s, i.wrap_add(1), buf.push(s.slice(i, i.wrap_add(1))))
+        }
+    }
+}
+
+fn Yaml.Token.normalize(+s: String) -> String {
+    let +start = if s.len() >= 3 && s.byte_at(0) == 239 && s.byte_at(1) == 187 && s.byte_at(2) == 191 { 3 } else { 0 };
+    let +trimmed = if start > 0 { s.slice(start, s.len()) } else { s };
+    if !trimmed.contains("\r") {
+        trimmed
+    } else {
+        Yaml.Token.normalize_lf_loop(trimmed.len().wrap_add(1), trimmed, 0, StrBuf::new())
+    }
+}
+
+fn Yaml.Token.repeat_str_loop(rem: U64, +unit: String, +buf: StrBuf) -> String {
+    if rem == 0 {
+        buf.finish()
+    } else {
+        Yaml.Token.repeat_str_loop(rem.sat_sub(1), unit, buf.push(unit))
+    }
+}
+
+fn Yaml.Token.repeat_str(+unit: String, n: U64) -> String {
+    Yaml.Token.repeat_str_loop(n, unit, StrBuf::new())
+}
+
+fn Yaml.Token.ends_with(+s: String, +suf: String) -> Bool {
+    if suf.len() > s.len() {
+        false
+    } else {
+        s.slice(s.len().sat_sub(suf.len()), s.len()) == suf
+    }
+}
+
+fn Yaml.Token.empty_doc() -> YamlDoc {
+    YamlDoc {
+        kinds: Array::new(),
+        texts: Core.Str.empty_strs(),
+        tags: Core.Str.empty_strs(),
+        child_starts: Array::new(),
+        child_counts: Array::new(),
+        children: Array::new(),
+        root: 0,
+        err: "",
+        err_line: 0,
+        err_col: 0,
+        err_cause: 0,
+    }
+}
+
+fn Yaml.Token.add_leaf(+doc: YamlDoc, kind: U64, +text: String, +tag: String) -> (YamlDoc, U64) {
+    let +id = doc.kinds.len();
+    let +nd = YamlDoc {
+        kinds: doc.kinds.push(kind),
+        texts: doc.texts.push(text),
+        tags: doc.tags.push(tag),
+        child_starts: doc.child_starts.push(doc.children.len()),
+        child_counts: doc.child_counts.push(0),
+        children: doc.children,
+        root: doc.root,
+        err: doc.err,
+        err_line: doc.err_line,
+        err_col: doc.err_col,
+        err_cause: doc.err_cause,
+    };
+    (nd, id)
+}
+
+fn Yaml.Token.append_u64_loop(rem: U64, +dst: Array<U64>, +src: Array<U64>, i: U64) -> Array<U64> {
+    if rem == 0 || i >= src.len() {
+        dst
+    } else {
+        Yaml.Token.append_u64_loop(rem.sat_sub(1), dst.push(src.get_u64(i)), src, i.wrap_add(1))
+    }
+}
+
+fn Yaml.Token.add_container(+doc: YamlDoc, kind: U64, +tag: String, +items: Array<U64>) -> (YamlDoc, U64) {
+    let +id = doc.kinds.len();
+    let +start = doc.children.len();
+    let +ch2 = Yaml.Token.append_u64_loop(items.len().wrap_add(1), doc.children, items, 0);
+    let +nd = YamlDoc {
+        kinds: doc.kinds.push(kind),
+        texts: doc.texts.push(""),
+        tags: doc.tags.push(tag),
+        child_starts: doc.child_starts.push(start),
+        child_counts: doc.child_counts.push(items.len()),
+        children: ch2,
+        root: doc.root,
+        err: doc.err,
+        err_line: doc.err_line,
+        err_col: doc.err_col,
+        err_cause: doc.err_cause,
+    };
+    (nd, id)
+}
+
+fn Yaml.Token.pack_lc(line: U64, col: U64) -> U64 {
+    line.shl(24).bit_or(col.bit_and(16777215))
+}
+
+fn Yaml.Token.unpack_line(lc: U64) -> U64 {
+    lc.shr(24)
+}
+
+fn Yaml.Token.unpack_col(lc: U64) -> U64 {
+    lc.bit_and(16777215)
+}
+
+fn Yaml.Token.push_tok(
+    +meta: Array<U64>,
+    +texts: Array<String>,
+    +extras: Array<String>,
+    kind: U64,
+    +text: String,
+    +extra: String,
+    style: U64,
+    line: U64,
+    col: U64,
+) -> (Array<U64>, Array<String>, Array<String>) {
+    (meta.push(kind).push(style).push(line).push(col), texts.push(text), extras.push(extra))
+}
+
+fn Yaml.Token.tok_count(+meta: Array<U64>) -> U64 {
+    meta.len().wrap_div(4)
+}
+
+fn Yaml.Token.tok_kind(+meta: Array<U64>, i: U64) -> U64 {
+    meta.get_u64(i.wrap_mul(4))
+}
+
+fn Yaml.Token.tok_style(+meta: Array<U64>, i: U64) -> U64 {
+    meta.get_u64(i.wrap_mul(4).wrap_add(1))
+}
+
+fn Yaml.Token.tok_line(+meta: Array<U64>, i: U64) -> U64 {
+    meta.get_u64(i.wrap_mul(4).wrap_add(2))
+}
+
+fn Yaml.Token.tok_col(+meta: Array<U64>, i: U64) -> U64 {
+    meta.get_u64(i.wrap_mul(4).wrap_add(3))
+}
+
+fn Yaml.Token.doc_fail(+doc: YamlDoc, +msg: String, line: U64, col: U64, cause: U64) -> YamlDoc {
+    YamlDoc {
+        kinds: doc.kinds,
+        texts: doc.texts,
+        tags: doc.tags,
+        child_starts: doc.child_starts,
+        child_counts: doc.child_counts,
+        children: doc.children,
+        root: doc.root,
+        err: msg,
+        err_line: line,
+        err_col: col,
+        err_cause: cause,
+    }
+}
+
+fn Yaml.Token.doc_set_root(+doc: YamlDoc, r: U64) -> YamlDoc {
+    YamlDoc {
+        kinds: doc.kinds,
+        texts: doc.texts,
+        tags: doc.tags,
+        child_starts: doc.child_starts,
+        child_counts: doc.child_counts,
+        children: doc.children,
+        root: r,
+        err: doc.err,
+        err_line: doc.err_line,
+        err_col: doc.err_col,
+        err_cause: doc.err_cause,
+    }
+}
+
+law Yaml.Token.blank_not_break(c: U64) -> { !(Yaml.Token.is_blank(c) && Yaml.Token.is_break(c)) }
+
+law Yaml.Token.digit_is_hex(c: U64) -> { if Yaml.Token.is_digit(c) { Yaml.Token.is_hex(c) } else { true } }
+
+law Yaml.Token.flow_ind_not_blank(c: U64) -> { !(Yaml.Token.is_flow_ind(c) && Yaml.Token.is_blank(c)) }
+
+law Yaml.Token.oct_digit_is_digit(c: U64) -> { if Yaml.Token.is_oct_digit(c) { Yaml.Token.is_digit(c) } else { true } }
+
+law Yaml.Token.hex_val_range(c: U64) -> {
+    if c < 48 || c > 102 { Yaml.Token.hex_val(c) == 0 } else { true }
+}
+
+law Yaml.Token.blankz_covers_blank_and_break(c: U64) -> {
+    if Yaml.Token.is_blank(c) || Yaml.Token.is_break(c) { Yaml.Token.is_blankz(c) } else { true }
+}
+
+law Yaml.Token.plain_ascii_bounds(c: U64) -> {
+    if c < 32 || c > 126 { Yaml.Token.is_plain_ascii(c) == false } else { Yaml.Token.is_plain_ascii(c) }
+}
+

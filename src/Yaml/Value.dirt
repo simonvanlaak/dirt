@@ -1,0 +1,232 @@
+fn Yaml.Value.kind(+doc: YamlDoc, id: U64) -> U64 {
+    if id < doc.kinds.len() { doc.kinds.get_u64(id) } else { 0 }
+}
+
+fn Yaml.Value.text(+doc: YamlDoc, id: U64) -> String {
+    if id < doc.texts.len() { doc.texts.get_str(id) } else { "" }
+}
+
+fn Yaml.Value.tag(+doc: YamlDoc, id: U64) -> String {
+    if id < doc.tags.len() { doc.tags.get_str(id) } else { "" }
+}
+
+fn Yaml.Value.len(+doc: YamlDoc, id: U64) -> U64 {
+    if id >= doc.kinds.len() {
+        0
+    } else {
+        let +k = doc.kinds.get_u64(id);
+        let +cnt = doc.child_counts.get_u64(id);
+        if k == 5 { cnt } else if k == 6 { cnt.wrap_div(2) } else { 0 }
+    }
+}
+
+fn Yaml.Value.seq_at(+doc: YamlDoc, id: U64, idx: U64) -> U64 {
+    let +st = doc.child_starts.get_u64(id);
+    doc.children.get_u64(st.wrap_add(idx))
+}
+
+fn Yaml.Value.map_key_at(+doc: YamlDoc, id: U64, idx: U64) -> U64 {
+    let +st = doc.child_starts.get_u64(id);
+    doc.children.get_u64(st.wrap_add(idx.wrap_mul(2)))
+}
+
+fn Yaml.Value.map_val_at(+doc: YamlDoc, id: U64, idx: U64) -> U64 {
+    let +st = doc.child_starts.get_u64(id);
+    doc.children.get_u64(st.wrap_add(idx.wrap_mul(2)).wrap_add(1))
+}
+
+fn Yaml.Value.get_loop(rem: U64, +doc: YamlDoc, id: U64, idx: U64, cnt: U64, +key: String) -> Option<U64> {
+    if rem == 0 || idx >= cnt {
+        Option::None
+    } else {
+        let +kid = Yaml.Value.map_key_at(doc, id, idx);
+        if Yaml.Value.kind(doc, kid) == 4 && Yaml.Value.text(doc, kid) == key {
+            Option::Some(Yaml.Value.map_val_at(doc, id, idx))
+        } else {
+            Yaml.Value.get_loop(rem.sat_sub(1), doc, id, idx.wrap_add(1), cnt, key)
+        }
+    }
+}
+
+fn Yaml.Value.get(+doc: YamlDoc, id: U64, +key: String) -> Option<U64> {
+    if Yaml.Value.kind(doc, id) != 6 {
+        Option::None
+    } else {
+        let +cnt = Yaml.Value.len(doc, id);
+        Yaml.Value.get_loop(cnt.wrap_add(1), doc, id, 0, cnt, key)
+    }
+}
+
+fn Yaml.Value.get_path_loop(rem: U64, +doc: YamlDoc, cur: U64, +parts: Array<String>, idx: U64) -> Option<U64> {
+    if rem == 0 || idx >= parts.len() {
+        Option::Some(cur)
+    } else {
+        let +seg = parts.get_str(idx);
+        let +k = Yaml.Value.kind(doc, cur);
+        if k == 6 {
+            match Yaml.Value.get(doc, cur, seg) {
+                Option::Some(nxt) => Yaml.Value.get_path_loop(rem.sat_sub(1), doc, nxt, parts, idx.wrap_add(1)),
+                Option::None => Option::None,
+            }
+        } else if k == 5 {
+            match seg.parse_u64() {
+                Option::Some(si) => if si < Yaml.Value.len(doc, cur) {
+                    Yaml.Value.get_path_loop(rem.sat_sub(1), doc, Yaml.Value.seq_at(doc, cur, si), parts, idx.wrap_add(1))
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            }
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn Yaml.Value.get_path(+doc: YamlDoc, id: U64, +path: String) -> Option<U64> {
+    if path == "" {
+        Option::Some(id)
+    } else {
+        let +parts = path.split(".");
+        Yaml.Value.get_path_loop(parts.len().wrap_add(1), doc, id, parts, 0)
+    }
+}
+
+fn Yaml.Value.node_size_loop(rem: U64, +doc: YamlDoc, id: U64) -> U64 {
+    if rem == 0 || id >= doc.kinds.len() {
+        1
+    } else {
+        let +k = doc.kinds.get_u64(id);
+        let +cnt = doc.child_counts.get_u64(id);
+        if k == 5 || k == 6 || k == 7 {
+            let +st = doc.child_starts.get_u64(id);
+            for acc = 1; i in 0..cnt {
+                acc.wrap_add(Yaml.Value.node_size_loop(rem.sat_sub(1), doc, doc.children.get_u64(st.wrap_add(i))))
+            }
+        } else {
+            1
+        }
+    }
+}
+
+fn Yaml.Value.node_size(+doc: YamlDoc, id: U64) -> U64 {
+    Yaml.Value.node_size_loop(512, doc, id)
+}
+
+fn Yaml.Value.canon_loop(rem: U64, +doc: YamlDoc, id: U64, +buf: StrBuf) -> StrBuf {
+    if rem == 0 || id >= doc.kinds.len() {
+        buf.push("~")
+    } else {
+        let +k = doc.kinds.get_u64(id);
+        if k == 0 {
+            buf.push("~")
+        } else if k == 1 {
+            buf.push(if doc.texts.get_str(id) == "true" { "t" } else { "f" })
+        } else if k == 2 {
+            buf.push("i").push(doc.texts.get_str(id)).push(";")
+        } else if k == 3 {
+            buf.push("d").push(doc.texts.get_str(id)).push(";")
+        } else if k == 4 {
+            let +t = doc.texts.get_str(id);
+            buf.push("s").push(t.len().to_str()).push(":").push(t)
+        } else if k == 5 {
+            let +st = doc.child_starts.get_u64(id);
+            let +cnt = doc.child_counts.get_u64(id);
+            let +b2 = for acc = buf; i in 0..cnt {
+                Yaml.Value.canon_loop(rem.sat_sub(1), doc, doc.children.get_u64(st.wrap_add(i)), acc.push("["))
+            };
+            b2.push("]")
+        } else if k == 6 {
+            let +st = doc.child_starts.get_u64(id);
+            let +cnt = doc.child_counts.get_u64(id).wrap_div(2);
+            let +b2 = for acc = buf; i in 0..cnt {
+                let +a1 = Yaml.Value.canon_loop(rem.sat_sub(1), doc, doc.children.get_u64(st.wrap_add(i.wrap_mul(2))), acc.push("{"));
+                Yaml.Value.canon_loop(rem.sat_sub(1), doc, doc.children.get_u64(st.wrap_add(i.wrap_mul(2)).wrap_add(1)), a1)
+            };
+            b2.push("}")
+        } else {
+            let +tg = doc.tags.get_str(id);
+            let +st = doc.child_starts.get_u64(id);
+            let +b1 = buf.push("!").push(tg.len().to_str()).push(":").push(tg);
+            Yaml.Value.canon_loop(rem.sat_sub(1), doc, doc.children.get_u64(st), b1)
+        }
+    }
+}
+
+fn Yaml.Value.canon(+doc: YamlDoc, id: U64) -> String {
+    Yaml.Value.canon_loop(512, doc, id, StrBuf::new()).finish()
+}
+
+fn Yaml.Value.eq(+a: YamlDoc, aid: U64, +b: YamlDoc, bid: U64) -> Bool {
+    Yaml.Value.canon(a, aid) == Yaml.Value.canon(b, bid)
+}
+
+fn Yaml.Value.json_float(+t: String) -> String {
+    let +neg = t.starts_with("-");
+    let +body = if neg || t.starts_with("+") { t.slice(1, t.len()) } else { t };
+    if body.starts_with(".") {
+        if body.len() > 1 && Yaml.Token.is_digit(body.byte_at(1)) {
+            let +pre = if neg { "-0" } else { "0" };
+            pre.concat(body)
+        } else {
+            t
+        }
+    } else if Yaml.Token.ends_with(body, ".") {
+        let +pre = if neg { "-" } else { "" };
+        pre.concat(body).concat("0")
+    } else {
+        let +pre = if neg { "-" } else { "" };
+        pre.concat(body)
+    }
+}
+
+fn Yaml.Value.to_json_loop(rem: U64, +doc: YamlDoc, id: U64, +buf: StrBuf) -> StrBuf {
+    if rem == 0 || id >= doc.kinds.len() {
+        buf.push("null")
+    } else {
+        let +k = doc.kinds.get_u64(id);
+        if k == 0 {
+            buf.push("null")
+        } else if k == 1 {
+            buf.push(doc.texts.get_str(id))
+        } else if k == 2 {
+            buf.push(doc.texts.get_str(id))
+        } else if k == 3 {
+            buf.push(Yaml.Value.json_float(doc.texts.get_str(id)))
+        } else if k == 4 {
+            buf.push("\"").push(doc.texts.get_str(id).json_escape()).push("\"")
+        } else if k == 5 {
+            let +st = doc.child_starts.get_u64(id);
+            let +cnt = doc.child_counts.get_u64(id);
+            let +b2 = for acc = buf.push("["); i in 0..cnt {
+                let +a1 = if i > 0 { acc.push(",") } else { acc };
+                Yaml.Value.to_json_loop(rem.sat_sub(1), doc, doc.children.get_u64(st.wrap_add(i)), a1)
+            };
+            b2.push("]")
+        } else if k == 6 {
+            let +st = doc.child_starts.get_u64(id);
+            let +cnt = doc.child_counts.get_u64(id).wrap_div(2);
+            let +b2 = for acc = buf.push("{"); i in 0..cnt {
+                let +a1 = if i > 0 { acc.push(",") } else { acc };
+                let +kid = doc.children.get_u64(st.wrap_add(i.wrap_mul(2)));
+                let +vid = doc.children.get_u64(st.wrap_add(i.wrap_mul(2)).wrap_add(1));
+                let +a2 = if Yaml.Value.kind(doc, kid) == 4 {
+                    a1.push("\"").push(Yaml.Value.text(doc, kid).json_escape()).push("\"")
+                } else {
+                    let +kj = Yaml.Value.to_json_loop(rem.sat_sub(1), doc, kid, StrBuf::new()).finish();
+                    a1.push("\"").push(kj.json_escape()).push("\"")
+                };
+                Yaml.Value.to_json_loop(rem.sat_sub(1), doc, vid, a2.push(":"))
+            };
+            b2.push("}")
+        } else {
+            let +st = doc.child_starts.get_u64(id);
+            Yaml.Value.to_json_loop(rem.sat_sub(1), doc, doc.children.get_u64(st), buf)
+        }
+    }
+}
+
+fn Yaml.Value.to_json(+doc: YamlDoc, id: U64) -> String {
+    Yaml.Value.to_json_loop(512, doc, id, StrBuf::new()).finish()
+}
+

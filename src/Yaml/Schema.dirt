@@ -1,0 +1,240 @@
+fn Yaml.Schema.yaml_tag(+name: String) -> String {
+    "tag:yaml.org,2002:".concat(name)
+}
+
+fn Yaml.Schema.is_null(+s: String) -> Bool {
+    s == "" || s == "~" || s == "null" || s == "Null" || s == "NULL"
+}
+
+fn Yaml.Schema.is_true(+s: String) -> Bool {
+    s == "true" || s == "True" || s == "TRUE"
+}
+
+fn Yaml.Schema.is_false(+s: String) -> Bool {
+    s == "false" || s == "False" || s == "FALSE"
+}
+
+fn Yaml.Schema.is_inf(+s: String) -> Bool {
+    s == ".inf" || s == ".Inf" || s == ".INF"
+}
+
+fn Yaml.Schema.is_nan(+s: String) -> Bool {
+    s == ".nan" || s == ".NaN" || s == ".NAN"
+}
+
+fn Yaml.Schema.all_pred_loop(rem: U64, +s: String, i: U64, mode: U64) -> Bool {
+    if rem == 0 || i >= s.len() {
+        true
+    } else {
+        let +c = s.byte_at(i);
+        let +ok = if mode == 0 {
+            Yaml.Token.is_digit(c)
+        } else if mode == 1 {
+            Yaml.Token.is_oct_digit(c)
+        } else {
+            Yaml.Token.is_hex(c)
+        };
+        if !ok { false } else { Yaml.Schema.all_pred_loop(rem.sat_sub(1), s, i.wrap_add(1), mode) }
+    }
+}
+
+fn Yaml.Schema.drop_zeros_loop(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        i
+    } else if s.byte_at(i) == 48 {
+        Yaml.Schema.drop_zeros_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    } else {
+        i
+    }
+}
+
+fn Yaml.Schema.dec_canon(+s: String, neg: Bool) -> String {
+    let +z = Yaml.Schema.drop_zeros_loop(s.len().wrap_add(1), s, 0);
+    let +d = if z >= s.len() { "0" } else { s.slice(z, s.len()) };
+    if neg && d != "0" { "-".concat(d) } else { d }
+}
+
+fn Yaml.Schema.big_mul_add_loop(rem: U64, +ds: Array<U64>, i: U64, base: U64, carry: U64, +out: Array<U64>) -> Array<U64> {
+    if rem == 0 {
+        out
+    } else if i < ds.len() {
+        let +x = ds.get_u64(i).wrap_mul(base).wrap_add(carry);
+        Yaml.Schema.big_mul_add_loop(rem.sat_sub(1), ds, i.wrap_add(1), base, x.wrap_div(10), out.push(x.wrap_rem(10)))
+    } else if carry > 0 {
+        Yaml.Schema.big_mul_add_loop(rem.sat_sub(1), ds, i, base, carry.wrap_div(10), out.push(carry.wrap_rem(10)))
+    } else {
+        out
+    }
+}
+
+fn Yaml.Schema.base_read_loop(rem: U64, +s: String, i: U64, base: U64, +ds: Array<U64>) -> Array<U64> {
+    if rem == 0 || i >= s.len() {
+        ds
+    } else {
+        let +d = Yaml.Token.hex_val(s.byte_at(i));
+        let +ds2 = Yaml.Schema.big_mul_add_loop(ds.len().wrap_add(32), ds, 0, base, d, Array::new());
+        Yaml.Schema.base_read_loop(rem.sat_sub(1), s, i.wrap_add(1), base, ds2)
+    }
+}
+
+fn Yaml.Schema.big_to_str_loop(rem: U64, +ds: Array<U64>, idx: U64, +buf: StrBuf) -> String {
+    if rem == 0 {
+        buf.finish()
+    } else {
+        let +d = ds.get_u64(idx);
+        let +nb = buf.push(Yaml.Token.ascii_char(d.wrap_add(48)));
+        if idx == 0 { nb.finish() } else { Yaml.Schema.big_to_str_loop(rem.sat_sub(1), ds, idx.sat_sub(1), nb) }
+    }
+}
+
+fn Yaml.Schema.base_to_dec(+s: String, start: U64, base: U64) -> String {
+    let +ds = Yaml.Schema.base_read_loop(s.len().wrap_add(1), s, start, base, Array::new());
+    if ds.len() == 0 {
+        "0"
+    } else {
+        Yaml.Schema.big_to_str_loop(ds.len().wrap_add(1), ds, ds.len().sat_sub(1), StrBuf::new())
+    }
+}
+
+fn Yaml.Schema.parse_int(+s: String) -> Option<String> {
+    if s.len() == 0 {
+        Option::None
+    } else if s.len() > 2 && s.starts_with("0o") && Yaml.Schema.all_pred_loop(s.len(), s, 2, 1) {
+        Option::Some(Yaml.Schema.base_to_dec(s, 2, 8))
+    } else if s.len() > 2 && s.starts_with("0x") && Yaml.Schema.all_pred_loop(s.len(), s, 2, 2) {
+        Option::Some(Yaml.Schema.base_to_dec(s, 2, 16))
+    } else {
+        let +b0 = s.byte_at(0);
+        let +neg = b0 == 45;
+        let +st = if b0 == 45 || b0 == 43 { 1 } else { 0 };
+        if st < s.len() && Yaml.Schema.all_pred_loop(s.len(), s, st, 0) {
+            Option::Some(Yaml.Schema.dec_canon(s.slice(st, s.len()), neg))
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn Yaml.Schema.skip_digits_loop(rem: U64, +s: String, i: U64) -> U64 {
+    if rem == 0 || i >= s.len() {
+        i
+    } else if Yaml.Token.is_digit(s.byte_at(i)) {
+        Yaml.Schema.skip_digits_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    } else {
+        i
+    }
+}
+
+fn Yaml.Schema.is_dec_float(+s: String) -> Bool {
+    if s.len() == 0 {
+        false
+    } else {
+        let +b0 = s.byte_at(0);
+        let +i0 = if b0 == 45 || b0 == 43 { 1 } else { 0 };
+        if i0 >= s.len() {
+            false
+        } else {
+            let +i1 = if s.byte_at(i0) == 46 {
+                let +j = Yaml.Schema.skip_digits_loop(s.len(), s, i0.wrap_add(1));
+                if j > i0.wrap_add(1) { j } else { 0 }
+            } else {
+                let +j = Yaml.Schema.skip_digits_loop(s.len(), s, i0);
+                if j == i0 {
+                    0
+                } else if j < s.len() && s.byte_at(j) == 46 {
+                    Yaml.Schema.skip_digits_loop(s.len(), s, j.wrap_add(1))
+                } else {
+                    j
+                }
+            };
+            if i1 == 0 {
+                false
+            } else if i1 == s.len() {
+                true
+            } else {
+                let +ec = s.byte_at(i1);
+                if ec != 101 && ec != 69 {
+                    false
+                } else {
+                    let +e1 = i1.wrap_add(1);
+                    let +e2 = if e1 < s.len() && (s.byte_at(e1) == 43 || s.byte_at(e1) == 45) { e1.wrap_add(1) } else { e1 };
+                    let +e3 = Yaml.Schema.skip_digits_loop(s.len(), s, e2);
+                    e3 > e2 && e3 == s.len()
+                }
+            }
+        }
+    }
+}
+
+fn Yaml.Schema.parse_float(+s: String) -> Option<String> {
+    if s.len() == 0 {
+        Option::None
+    } else {
+        let +b0 = s.byte_at(0);
+        let +neg = b0 == 45;
+        let +u = if b0 == 45 || b0 == 43 { s.slice(1, s.len()) } else { s };
+        if Yaml.Schema.is_inf(u) {
+            Option::Some(if neg { "-.inf" } else { ".inf" })
+        } else if Yaml.Schema.is_nan(s) {
+            Option::Some(".nan")
+        } else if Yaml.Schema.is_dec_float(s) {
+            Option::Some(s)
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn Yaml.Schema.resolve_plain(+s: String) -> (U64, String) {
+    if Yaml.Schema.is_null(s) {
+        (0, "")
+    } else if Yaml.Schema.is_true(s) {
+        (1, "true")
+    } else if Yaml.Schema.is_false(s) {
+        (1, "false")
+    } else {
+        match Yaml.Schema.parse_int(s) {
+            Option::Some(iv) => (2, iv),
+            Option::None => match Yaml.Schema.parse_float(s) {
+                Option::Some(fv) => (3, fv),
+                Option::None => (4, s),
+            },
+        }
+    }
+}
+
+fn Yaml.Schema.resolve_tagged(+tag: String, +s: String) -> (U64, String, String) {
+    if tag == "!" || tag == Yaml.Schema.yaml_tag("str") {
+        (4, s, "")
+    } else if tag == Yaml.Schema.yaml_tag("null") {
+        if Yaml.Schema.is_null(s) { (0, "", "") } else { (0, "", "invalid !!null: ".concat(s)) }
+    } else if tag == Yaml.Schema.yaml_tag("bool") {
+        if Yaml.Schema.is_true(s) {
+            (1, "true", "")
+        } else if Yaml.Schema.is_false(s) {
+            (1, "false", "")
+        } else {
+            (1, "", "invalid !!bool: ".concat(s))
+        }
+    } else if tag == Yaml.Schema.yaml_tag("int") {
+        match Yaml.Schema.parse_int(s) {
+            Option::Some(iv) => (2, iv, ""),
+            Option::None => (2, "", "invalid !!int: ".concat(s)),
+        }
+    } else if tag == Yaml.Schema.yaml_tag("float") {
+        match Yaml.Schema.parse_float(s) {
+            Option::Some(fv) => (3, fv, ""),
+            Option::None => match Yaml.Schema.parse_int(s) {
+                Option::Some(iv) => (3, iv.concat(".0"), ""),
+                Option::None => (3, "", "invalid !!float: ".concat(s)),
+            },
+        }
+    } else {
+        (7, s, "")
+    }
+}
+
+fn Yaml.Schema.is_known_coll_tag(+tag: String) -> Bool {
+    tag == "!" || tag == Yaml.Schema.yaml_tag("seq") || tag == Yaml.Schema.yaml_tag("map")
+}
+

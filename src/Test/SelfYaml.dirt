@@ -1,0 +1,89 @@
+fn Test.SelfYaml.path_str(+doc: YamlDoc, +path: String) -> String {
+    match Yaml.Value.get_path(doc, doc.root, path) {
+        Option::Some(id) => Yaml.Value.text(doc, id),
+        Option::None => "<MISSING>",
+    }
+}
+
+fn Test.SelfYaml.path_kind(+doc: YamlDoc, +path: String) -> U64 {
+    match Yaml.Value.get_path(doc, doc.root, path) {
+        Option::Some(id) => Yaml.Value.kind(doc, id),
+        Option::None => 99,
+    }
+}
+
+host_test Test.SelfYaml.selftest_yaml_v12() {
+    let +block_src = "lit: |\n  line1\n  line2\nlit_strip: |-\n  hello\n  world\nlit_keep: |+\n  keep\n\n\nfold: >\n  one\n  two\n\n  three\nfold_strip: >-\n  a\n  b\nind2: |2 # explicit indent\n    two_sp\n  zero_sp\n";
+    let +bd = Yaml.load(block_src);
+    let +r1 = assert_eq(bd.err, "", f"block scalars err: ${bd.err}")
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "lit"), "line1\nline2\n", "literal clip"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "lit_strip"), "hello\nworld", "literal strip"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "lit_keep"), "keep\n\n\n", "literal keep"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "fold"), "one two\nthree\n", "folded clip"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "fold_strip"), "a b", "folded strip"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(bd, "ind2"), "  two_sp\nzero_sp\n", "explicit indent |2"));
+
+    let +flow_src = "seq: [1, 2, [3, 4], []]\nmap: {a: 1, b: {c: true, d: null}, e: {}}\npairs: [x: 10, y: 20]\n";
+    let +fd = Yaml.load(flow_src);
+    let +r2 = assert_eq(fd.err, "", f"flow err: ${fd.err}")
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(fd, "seq.0"), "1", "flow seq 0"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(fd, "seq.2.1"), "4", "flow nested seq"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(fd, "seq.3"), 5, "empty flow seq kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(fd, "map.b.c"), "true", "flow nested map bool"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(fd, "map.b.d"), 0, "flow nested map null"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(fd, "map.e"), 6, "empty flow map kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(fd, "pairs.0.x"), "10", "flow seq single-pair map 0"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(fd, "pairs.1.y"), "20", "flow seq single-pair map 1"));
+
+    let +types_src = "# leading comment\nn0: ~\nn1: null\nb0: True\nb1: FALSE\ni_dec: -26\ni_oct: 0o17\ni_hex: 0x1f\nf0: 3.14\nf1: .inf\nf2: -.inf\nf3: .nan\nsq: 'it''s # not a comment'\ndq: \"a\\nb\\t\\\"\\\\\\x41\\u0042\" # inline\ntag_str: !!str 123\ntag_custom: !point \"1,2\"\n";
+    let +td = Yaml.load(types_src);
+    let +r3 = assert_eq(td.err, "", f"types err: ${td.err}")
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "n0"), 0, "tilde null"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "n1"), 0, "null kw"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "b0"), 1, "True bool kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "b0"), "true", "True bool val"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "b1"), "false", "FALSE bool val"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "i_dec"), 2, "int kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "i_dec"), "-26", "neg int"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "i_oct"), "15", "octal 0o17"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "i_hex"), "31", "hex 0x1f"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "f0"), 3, "float kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "f1"), ".inf", "pos inf"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "f2"), "-.inf", "neg inf"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "f3"), ".nan", "nan"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "sq"), "it's # not a comment", "single quote"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "dq"), "a\nb\t\"\\AB", "double quote escapes"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "tag_str"), 4, "!!str tag kind"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(td, "tag_str"), "123", "!!str tag val"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_kind(td, "tag_custom"), 7, "!point tagged kind"));
+
+    let +anc_src = "defaults: &def\n  host: localhost\n  port: 8080\nservice:\n  cfg: *def\n  items:\n  - alpha\n  - beta\n";
+    let +ad = Yaml.load(anc_src);
+    let +r4 = assert_eq(ad.err, "", f"anchor err: ${ad.err}")
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(ad, "service.cfg.host"), "localhost", "alias map host"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(ad, "service.cfg.port"), "8080", "alias map port"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(ad, "service.items.0"), "alpha", "indentless seq 0"))
+        .wrap_add(assert_eq(Test.SelfYaml.path_str(ad, "service.items.1"), "beta", "indentless seq 1"));
+
+    let +dup_block = Yaml.load("a: 1\na: 2\n");
+    let +dup_flow = Yaml.load("{k: 1, k: 2}");
+    let +unk_alias = Yaml.load("x: *nope\n");
+    let +cyc_alias = Yaml.load("x: &self [*self]\n");
+    let +r5 = assert(dup_block.err != "" && dup_block.err_cause == 1, f"dup block key err: ${dup_block.err}")
+        .wrap_add(assert(dup_flow.err != "" && dup_flow.err_cause == 1, f"dup flow key err: ${dup_flow.err}"))
+        .wrap_add(assert(unk_alias.err != "" && unk_alias.err_cause == 1, f"unknown alias err: ${unk_alias.err}"))
+        .wrap_add(assert(cyc_alias.err != "" && cyc_alias.err_cause == 1, f"cycle alias err: ${cyc_alias.err}"));
+
+    let +rt_src = "title: \"true\"\nempty_seq: []\nempty_map: {}\ncount: 42\nflag: false\nratio: 0.5\nnote: \"a: b\\nc\"\nnested:\n  - name: first\n    vals: [1, 2]\n  - name: second\n    vals: []\n";
+    let +d1 = Yaml.load(rt_src);
+    let +emitted = Yaml.dump(d1);
+    let +d2 = Yaml.load(emitted);
+    let +j = Yaml.to_json(Yaml.load("{a: 1, b: [true, null, \"hi\"]}"));
+    let +r6 = assert_eq(d1.err, "", f"rt d1 err: ${d1.err}")
+        .wrap_add(assert_eq(d2.err, "", f"rt d2 err: ${d2.err} | emitted: ${emitted}"))
+        .wrap_add(assert(Yaml.Value.eq(d1, d1.root, d2, d2.root), f"round-trip eq failed | emitted:\n${emitted}"))
+        .wrap_add(assert_eq(j, "{\"a\":1,\"b\":[true,null,\"hi\"]}", f"to_json: ${j}"));
+
+    r1.wrap_add(r2).wrap_add(r3).wrap_add(r4).wrap_add(r5).wrap_add(r6)
+}
+
