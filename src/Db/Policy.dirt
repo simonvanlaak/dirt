@@ -215,6 +215,62 @@ fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> U64 needs { Sq
     }
 }
 
+fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _vt = Db.Policy.vis_ensure_table(db);
+    let _tt = Db.Ops.toolchain_ensure_table(db);
+    let +ver = Db.Repo.meta_or(db, "version", "0.1.0");
+    let +changed = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs a LEFT JOIN defs m ON m.branch = 'main' AND m.name = a.name WHERE a.branch = ?1 AND a.hash != COALESCE(m.hash, '')", br, "", "");
+    let +props = Core.Sql.exec(db, "SELECT COUNT(*) FROM proposals WHERE src_branch = ?1 AND status = 'open'", br, "", "");
+    let +sh = Db.Repo.meta_or(db, "self_hosting", "off");
+    let +cg = Db.Repo.meta_or(db, "contract_gate", "off");
+    let +actor = Db.Repo.meta_or(db, "actor", "");
+    let +model = Db.Repo.meta_or(db, "model", "");
+    let +harn = Db.Repo.meta_or(db, "harness", "");
+    let +auto_b = Db.Policy.is_automated_actor(db);
+    let +auto_s = if auto_b { "true" } else { "false" };
+    let +vc0 = Core.Sql.exec(db, "SELECT COUNT(*) FROM visibility", "", "", "");
+    let +vc = if vc0 == "" || vc0 == "OK" || vc0.starts_with("ERROR") { "0" } else { vc0 };
+    let +tc0 = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'topology'", br, "", "");
+    let +tc = if tc0 == "" || tc0 == "OK" || tc0.starts_with("ERROR") { "0" } else { tc0 };
+    let +trow = Core.Sql.exec(db, "SELECT z3_version || char(9) || target_triple || char(9) || host_fp FROM toolchain WHERE id = 1", "", "", "");
+    let +has_tc = trow != "" && trow != "OK" && trow.starts_with("ERROR") == false;
+    let +tparts = if has_tc { trow.trim().split("\t") } else { Array::new() };
+    let +pin_z3 = if tparts.len() > 0 { tparts.get_str(0) } else { "" };
+    let +pin_tri = if tparts.len() > 1 { tparts.get_str(1) } else { "" };
+    let +pin_fp = if tparts.len() > 2 { tparts.get_str(2) } else { "" };
+    let +loc_z3 = Core.Hash.probe_z3_version();
+    let +loc_fp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    let +tc_st = if has_tc == false {
+        "unpinned"
+    } else if (loc_z3 != "unknown" && pin_z3 != "unknown" && pin_z3 != loc_z3) || (pin_fp != "" && pin_fp != loc_fp) {
+        "drift"
+    } else {
+        "match"
+    };
+    let +exp0 = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +grem0 = Core.Sql.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
+    let +gbr0 = Core.Sql.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
+    let +src_dir = if exp0 != "" && exp0 != "OK" && exp0.starts_with("ERROR") == false { exp0 } else { "src/" };
+    let +grem = if grem0 != "" && grem0 != "OK" && grem0.starts_with("ERROR") == false { grem0 } else { "origin" };
+    let +gbr = if gbr0 != "" && gbr0 != "OK" && gbr0.starts_with("ERROR") == false { gbr0 } else { "main" };
+    let +stale_s = if Db.Vcs.seed_is_stale(db) { "true" } else { "false" };
+    if as_json {
+        let _p = Io.println(f"{\"db\":\"${db.json_escape()}\",\"branch\":\"${br.json_escape()}\",\"version\":\"${ver.json_escape()}\",\"changed_vs_main\":${changed},\"open_proposals\":${props},\"policies\":{\"coverage\":\"on\",\"coverage_locked\":true,\"mutate\":\"on\",\"mutate_locked\":true,\"budgets\":\"lang_v2\",\"budgets_locked\":true,\"contract_gate\":\"${cg.json_escape()}\",\"self_hosting\":\"${sh.json_escape()}\"},\"actor\":{\"actor\":\"${actor.json_escape()}\",\"model\":\"${model.json_escape()}\",\"harness\":\"${harn.json_escape()}\",\"automated\":${auto_s}},\"guards\":{\"visibility_rules\":${vc},\"topology_units\":${tc},\"toolchain\":\"${tc_st}\",\"prover\":\"${pin_z3.json_escape()}\",\"target\":\"${pin_tri.json_escape()}\",\"host_fp\":\"${pin_fp.slice(0, 12)}\"},\"remote\":{\"git_remote\":\"${grem.json_escape()}\",\"git_branch\":\"${gbr.json_escape()}\",\"src\":\"${src_dir.json_escape()}\",\"seed_stale\":${stale_s}}}");
+        0
+    } else {
+        let +act_disp = if actor == "" { "(unset)" } else { actor };
+        let +mod_disp = if model == "" { "(unset)" } else { model };
+        let +har_disp = if harn == "" { "(unset)" } else { harn };
+        let +tc_disp = if has_tc { f"${tc_st}(prover=${pin_z3} fp=${pin_fp.slice(0, 12)})" } else { "unpinned" };
+        let _p1 = Io.println(f"workspace: db=${db}  branch=${br}  version=${ver}  changed=${changed}  open_prs=${props}");
+        let _p2 = Io.println(f"policies:  coverage=on[locked]  mutate=on[locked]  budgets=lang_v2[locked]  contract_gate=${cg}[repo]  self_hosting=${sh}[repo]");
+        let _p3 = Io.println(f"actor:     actor=${act_disp}  model=${mod_disp}  harness=${har_disp}  automated=${auto_s}");
+        let _p4 = Io.println(f"guards:    visibility=${vc}  topology=${tc}  toolchain=${tc_disp}");
+        let _p5 = Io.println(f"remote:    ${grem}/${gbr}  src=${src_dir}  seed_stale=${stale_s}");
+        0
+    }
+}
+
 fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: String, +allowlist: String) -> U64 needs { Sqlite, Io } {
     let _t = Db.Policy.vis_ensure_table(db);
     if sub == "list" {
