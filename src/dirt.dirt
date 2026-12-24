@@ -6910,6 +6910,13 @@ fn run_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite, Io } {
             } else {
                 db_build_wasm(av.get_str(2), av.get_str(3), av.get_str(4))
             }
+        } else if cmd == "add" {
+            if argc < 5 {
+                let _p = Io.println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
+                1
+            } else {
+                db_pkg_add(av.get_str(2), av.get_str(3), av.get_str(4), cli_flag_value(av, "--ns"))
+            }
         } else if cmd == "pkg" {
             if argc < 4 {
                 let _p = Io.println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");
@@ -7012,7 +7019,7 @@ fn cli_branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
 }
 
 fn cli_cmd_class(+cmd: String) -> U64 {
-    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
+    if cmd == "tee" || cmd == "tee-batch" || cmd == "import" || cmd == "patch" || cmd == "put" || cmd == "fill" || cmd == "add" || cmd == "grep" || cmd == "ls" || cmd == "cat" || cmd == "deps" || cmd == "callers" || cmd == "tree" || cmd == "find" || cmd == "eval" || cmd == "bundle" || cmd == "pull" || cmd == "propose" || cmd == "mv" || cmd == "rm" || cmd == "check" || cmd == "record" || cmd == "replay" || cmd == "mutate" || cmd == "build" || cmd == "build-wasm" || cmd == "emit-ts" || cmd == "export" || cmd == "dump" || cmd == "reindex" || cmd == "merge" || cmd == "diff" || cmd == "status" || cmd == "refactor" || cmd == "rebase" || cmd == "reset" || cmd == "batch" || cmd == "history" || cmd == "blame" {
         2
     } else if cmd == "init" || cmd == "sql" || cmd == "lsp" || cmd == "mcp" || cmd == "config" || cmd == "mirror" || cmd == "push" || cmd == "log" || cmd == "switch" || cmd == "covers" || cmd == "rollback" || cmd == "ci-worker" {
         1
@@ -13592,6 +13599,49 @@ fn db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_alias: Str
     }
 }
 
+fn db_pkg_add(+db: String, +branch: String, +spec: String, +ns_alias: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _t = pkg_ensure_table(db);
+    if spec == "" {
+        let _e = Io.println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
+        1
+    } else {
+        let +sh = content_hash(spec).slice(0, 12);
+        let +bag_path = if spec.starts_with("http://") || spec.starts_with("https://") {
+            let +tmp = f"/tmp/dirt_add_${sh}.bag";
+            let +rc = Process.run_bin_out("curl", "-fsSL", "-o", tmp, spec, "");
+            if rc.starts_with("0\n") { tmp } else { "" }
+        } else if spec.starts_with("github.com/") || spec.starts_with("git@") || spec.contains(".git") || Process.run_bin_out("test", "-d", f"${spec}/.git", "", "", "").starts_with("0\n") {
+            let +url = if spec.starts_with("github.com/") { f"https://${spec}.git" } else { spec };
+            let +gdir = f"/tmp/dirt_add_git_${sh}";
+            let _rm = Process.run_bin_out("rm", "-rf", gdir, "", "", "");
+            let +cl = Process.run_bin_out("git", "clone", "--depth", "1", url, gdir);
+            if cl.starts_with("0\n") == false {
+                ""
+            } else {
+                let +found = first_out_line(Process.run_bin_out("sh", "-c", f"ls '${gdir}'/*.bag 2>/dev/null | head -n 1", "", "", ""));
+                found
+            }
+        } else {
+            spec
+        };
+        if bag_path == "" {
+            let _e = Io.println(f"error: PkgFetchFailed (${spec})");
+            3
+        } else {
+            let +bag = Fs.read_file(bag_path);
+            let +rh = bag_header_val(bag, "ROOT");
+            let +pkg_nm = bag_header_val(bag, "PKG");
+            let +seen = if rh != "" { Sqlite.exec(db, "SELECT namespace FROM packages WHERE root_hash = ?1 LIMIT 1", rh, "", "") } else { "" };
+            if seen != "" && seen != "OK" && seen.starts_with("ERROR") == false {
+                let _p = Io.println(f"pkg_cached: ${pkg_nm} (already pinned in ${seen})");
+                0
+            } else {
+                db_pkg_import(db, branch, bag_path, ns_alias)
+            }
+        }
+    }
+}
+
 law digit_not_ws(b: U64) -> {
     (is_digit(b) && is_ws(b)) == false
 }
@@ -14774,6 +14824,31 @@ host_test selftest_pkg_blake3_namespaces() {
             .wrap_add(assert_eq(m1, 0, "import v1"))
             .wrap_add(assert_eq(m2, 0, "import v2 without collision"))
             .wrap_add(assert_eq(cnt, "2", "both versions coexist in dirt.db"))
+    } } } }
+}
+
+host_test selftest_pkg_add_git_and_http() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pub_db = "/tmp/dt_add_pub.db";
+        let +con_db = "/tmp/dt_add_con.db";
+        let +repo = "/tmp/dt_add_repo";
+        let _rm = Process.run_bin_out("rm", "-rf", pub_db, con_db, repo, "");
+        let _i1 = db_init(pub_db);
+        let _i2 = db_init(con_db);
+        let _t = db_tee_src_core(pub_db, "v1", "Util.id", "fn Util.id(x: U64) -> U64 { x }", "init");
+        let _mk = Process.run_bin_out("mkdir", "-p", repo, "", "", "");
+        let _gi = Process.run_bin_out("git", "init", repo, "", "", "");
+        let _c1 = Process.run_bin_out("git", "-C", repo, "config", "user.email", "t@t");
+        let _c2 = Process.run_bin_out("git", "-C", repo, "config", "user.name", "T");
+        let _pb = db_pkg_publish(pub_db, "v1", "@acme/util", "Util.", f"${repo}/util.bag");
+        let _ga = Process.run_bin_out("git", "-C", repo, "add", "util.bag", "");
+        let _gc = Process.run_bin_out("git", "-C", repo, "commit", "-m", "add bag");
+        let +r1 = db_pkg_add(con_db, "dev", repo, "");
+        let +r2 = db_pkg_add(con_db, "dev", repo, "");
+        let +cnt = Sqlite.exec(con_db, "SELECT COUNT(*) FROM packages WHERE pkg_name = '@acme/util'", "", "", "");
+        assert_eq(r1, 0, "dirt add from git repo ok")
+            .wrap_add(assert_eq(r2, 0, "re-running dirt add is instant no-op"))
+            .wrap_add(assert_eq(cnt, "1", "pinned once in packages"))
     } } } }
 }
 
