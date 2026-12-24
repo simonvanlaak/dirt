@@ -429,7 +429,13 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
                 let _e = Io.println("error: IoFailed");
                 3
             } else {
-                let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
+                let _pr = if Db.Vcs.seed_is_stale(db) {
+                    let +se = Db.Runner.self_exe_path();
+                    let +sub_p = if se.contains("/tmp/dirt_test_slice_") { 999 } else { Db.Runner.run_self_cmd("promote", db, "") };
+                    if sub_p == 999 { Db.Ops.cmd_promote(db) } else { sub_p }
+                } else {
+                    0
+                };
                 let _aux = if is_dir {
                     let _mk2 = Core.Proc.run_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
                     let _ws = Core.Fs.write_ok(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Core.Docs.dirt_skill_md().concat("\n"));
@@ -449,12 +455,11 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Pr
                     0
                 } else {
                     let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
-                    let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
-                    let _e = if perr != "" {
-                        Io.println(f"error: GitPushFailed: ${perr} | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")
+                    let _p = Io.println(if perr != "" {
+                        f"error: GitPushFailed: ${perr} | hint: run 'git fetch origin && git rebase origin/${gbr}' if non-fast-forward"
                     } else {
-                        Io.println("error: GitPushFailed | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")
-                    };
+                        f"error: GitPushFailed | hint: check remote '${grem}' / branch '${gbr}' and run 'git fetch origin && git rebase origin/${gbr}' if non-fast-forward"
+                    });
                     8
                 }
             }
@@ -587,12 +592,12 @@ fn Db.Vcs.ns_export_loop(rem: U64, +db: String, +branch: String, +dir: String, +
 }
 
 fn Db.Vcs.ns_file_body(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +ns: String, +buf: StrBuf) -> String needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
+    let +sql = "SELECT COALESCE(GROUP_CONCAT(src, char(10) || char(10)) || char(10) || char(10), '') FROM (SELECT src FROM defs WHERE branch = ?1 AND ((?2 = '' AND instr(name, '.') = 0) OR (?2 != '' AND substr(name, 1, length(?2) + 1) = ?2 || '.' AND instr(substr(name, length(?2) + 2), '.') = 0)) ORDER BY CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END, CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN ord ELSE 0 END, name)";
+    let +rows = Core.Sql.exec(db, sql, branch, ns, "");
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         buf.finish()
     } else {
-        let +n = names.get_str(idx);
-        let +nb = if Db.Vcs.ns_of(n) == ns { buf.push(Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, n, "")).push("\n\n") } else { buf };
-        Db.Vcs.ns_file_body(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), ns, nb)
+        buf.push(rows).finish()
     }
 }
 
