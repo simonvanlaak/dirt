@@ -1,0 +1,271 @@
+@runtime(ext) fn Rt.Plow.rt_hex_nibble(b: U64) -> U64 {
+    if b >= 48 && b <= 57 { b.sat_sub(48) }
+    else if b >= 97 && b <= 102 { b.sat_sub(87) }
+    else if b >= 65 && b <= 70 { b.sat_sub(55) }
+    else { 0 }
+}
+
+@runtime(ext) fn Rt.Plow.rt_hex_dec_loop(rem: U64, hex: U64, i: U64, n: U64, out: U64) -> U64 {
+    if rem == 0 || i.wrap_mul(2).wrap_add(1) >= n {
+        out
+    } else {
+        let +hi = Rt.Plow.rt_hex_nibble(__dirt_ld8(hex, i.wrap_mul(2)));
+        let +lo = Rt.Plow.rt_hex_nibble(__dirt_ld8(hex, i.wrap_mul(2).wrap_add(1)));
+        let _s = __dirt_st8(out, i, hi.shl(4).bit_or(lo));
+        Rt.Plow.rt_hex_dec_loop(rem.sat_sub(1), hex, i.wrap_add(1), n, out)
+    }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealCrypto__hmac_sha256_hex_key(key_hex: U64, data: U64) -> U64 {
+    let +hl = Rt.Core.rt__str_len(key_hex);
+    let +kl = hl.wrap_div(2);
+    let +kbuf = __dirt_alloc(kl.wrap_add(1));
+    let _d = Rt.Plow.rt_hex_dec_loop(kl.wrap_add(1), key_hex, 0, hl, kbuf);
+    let +dig = Rt.Crypto.rt_hmac_raw(kbuf, kl, data, Rt.Core.rt__str_len(data));
+    let +out = Rt.Core.rt_str_alloc(65);
+    Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, out)
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealCrypto__aws_sigv4_headers(
+    method: U64,
+    url: U64,
+    region: U64,
+    service: U64,
+    access_key: U64,
+    secret_key: U64,
+    payload_sha256: U64,
+    amz_date: U64,
+) -> U64 {
+    let +u0 = if Rt.Core.rt__str_starts_with(url, __dirt_str_ptr("https://")) == 1 {
+        Rt.Core.rt__str_slice(url, 8, Rt.Core.rt__str_len(url))
+    } else if Rt.Core.rt__str_starts_with(url, __dirt_str_ptr("http://")) == 1 {
+        Rt.Core.rt__str_slice(url, 7, Rt.Core.rt__str_len(url))
+    } else {
+        url
+    };
+    let +u0l = Rt.Core.rt__str_len(u0);
+    let +sl = Rt.Net.rt_find_sub(u0l.wrap_add(1), u0, __dirt_str_ptr("/"), 0);
+    let +host = if sl < u0l { Rt.Core.rt__str_slice(u0, 0, sl) } else { u0 };
+    let +pq = if sl < u0l { Rt.Core.rt__str_slice(u0, sl, u0l) } else { __dirt_str_ptr("/") };
+    let +pql = Rt.Core.rt__str_len(pq);
+    let +qm = Rt.Net.rt_find_sub(pql.wrap_add(1), pq, __dirt_str_ptr("?"), 0);
+    let +cpath = if qm < pql { Rt.Core.rt__str_slice(pq, 0, qm) } else { pq };
+    let +cquery = if qm < pql { Rt.Core.rt__str_slice(pq, qm.wrap_add(1), pql) } else { Rt.Coll.rt_empty_str() };
+    let +date_stamp = Rt.Core.rt__str_slice(amz_date, 0, 8);
+    let +sh = __dirt_str_ptr("host;x-amz-content-sha256;x-amz-date");
+    let +ch = Rt.Coll.rt__strbuf_finish(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+            Rt.Coll.rt__strbuf_new(),
+            __dirt_str_ptr("host:")), host),
+            __dirt_str_ptr("\nx-amz-content-sha256:")), payload_sha256),
+            __dirt_str_ptr("\nx-amz-date:")), amz_date)
+    );
+    let +creq = Rt.Coll.rt__strbuf_finish(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+            Rt.Coll.rt__strbuf_new(),
+            method), __dirt_str_ptr("\n")), cpath), __dirt_str_ptr("\n")), cquery),
+            __dirt_str_ptr("\n")), ch), __dirt_str_ptr("\n\n")), sh), __dirt_str_ptr("\n")), payload_sha256)
+    );
+    let +chash = Rt.Crypto.ext__RealCrypto__sha256(creq);
+    let +scope = Rt.Coll.rt__strbuf_finish(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+            Rt.Coll.rt__strbuf_new(),
+            date_stamp), __dirt_str_ptr("/")), region), __dirt_str_ptr("/")), service), __dirt_str_ptr("/aws4_request"))
+    );
+    let +sts = Rt.Coll.rt__strbuf_finish(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+            Rt.Coll.rt__strbuf_new(),
+            __dirt_str_ptr("AWS4-HMAC-SHA256\n")), amz_date), __dirt_str_ptr("\n")), scope), __dirt_str_ptr("\n")), chash)
+    );
+    let +k0 = Rt.Core.rt__str_concat(__dirt_str_ptr("AWS4"), secret_key);
+    let +kd = Rt.Crypto.rt_hmac_raw(k0, Rt.Core.rt__str_len(k0), date_stamp, Rt.Core.rt__str_len(date_stamp));
+    let +kr = Rt.Crypto.rt_hmac_raw(kd, 32, region, Rt.Core.rt__str_len(region));
+    let +ks = Rt.Crypto.rt_hmac_raw(kr, 32, service, Rt.Core.rt__str_len(service));
+    let +kfin = Rt.Crypto.rt_hmac_raw(ks, 32, __dirt_str_ptr("aws4_request"), 12);
+    let +sig_raw = Rt.Crypto.rt_hmac_raw(kfin, 32, sts, Rt.Core.rt__str_len(sts));
+    let +sig = Rt.Crypto.rt_bytes_to_hex_loop(33, sig_raw, 0, 32, Rt.Core.rt_str_alloc(65));
+    Rt.Coll.rt__strbuf_finish(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(
+            Rt.Coll.rt__strbuf_new(),
+            __dirt_str_ptr("x-amz-date: ")), amz_date),
+            __dirt_str_ptr("\nx-amz-content-sha256: ")), payload_sha256),
+            __dirt_str_ptr("\nAuthorization: AWS4-HMAC-SHA256 Credential=")), access_key),
+            __dirt_str_ptr("/")), scope),
+            __dirt_str_ptr(", SignedHeaders=")), sh),
+            __dirt_str_ptr(", Signature=")), sig)
+    )
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealArchive__tar_create_gz(src_dir: U64, out_tar_gz: U64) -> U64 {
+    let +r = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("tar"), __dirt_str_ptr("-czf"), out_tar_gz, __dirt_str_ptr("-C"), src_dir, __dirt_str_ptr("."));
+    Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("0\n"))
+}
+
+@runtime(ext) fn Rt.Plow.rt_copy_arr_ptrs(rem: U64, arr: U64, i: U64, n: U64, dst: U64, off: U64) -> U64 {
+    if rem == 0 || i >= n {
+        off
+    } else {
+        let _s = __dirt_st64(dst, off.wrap_mul(8), Rt.Coll.rt__array_get_str(arr, i));
+        Rt.Plow.rt_copy_arr_ptrs(rem.sat_sub(1), arr, i.wrap_add(1), n, dst, off.wrap_add(1))
+    }
+}
+
+@runtime(ext) fn Rt.Plow.rt_copy_envp_loop(rem: U64, envp: U64, i: U64, dst: U64) -> U64 {
+    if rem == 0 {
+        i
+    } else {
+        let +e = __dirt_ld64(envp, i.wrap_mul(8));
+        if e == 0 {
+            i
+        } else {
+            let _s = __dirt_st64(dst, i.wrap_mul(8), e);
+            Rt.Plow.rt_copy_envp_loop(rem.sat_sub(1), envp, i.wrap_add(1), dst)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Plow.rt_wait_timeout_loop(rem: U64, pid: U64, st: U64, elapsed_ms: U64, timeout_ms: U64) -> U64 {
+    if rem == 0 {
+        let _k = __dirt_sys6(62, pid, 9, 0, 0, 0, 0);
+        let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+        124
+    } else {
+        let +wr = __dirt_sys6(61, pid, st, 1, 0, 0, 0);
+        if wr == pid {
+            let +w = __dirt_ld64(st, 0);
+            if w.bit_and(127) == 0 {
+                w.shr(8).bit_and(255)
+            } else {
+                w.bit_and(127).wrap_add(128)
+            }
+        } else if elapsed_ms >= timeout_ms {
+            let _k = __dirt_sys6(62, pid, 9, 0, 0, 0, 0);
+            let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+            124
+        } else {
+            let _sl = Rt.Sys.ext__RealClock__sleep_ms(5);
+            Rt.Plow.rt_wait_timeout_loop(rem.sat_sub(1), pid, st, elapsed_ms.wrap_add(5), timeout_ms)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealProcess__exec(
+    argv_arr: U64,
+    env_arr: U64,
+    clear_env: U64,
+    cwd: U64,
+    timeout_ms: U64,
+    stdout_path: U64,
+    stderr_path: U64,
+) -> U64 {
+    let +an = Rt.Core.rt__array_len(argv_arr);
+    if an == 0 {
+        18446744073709551615
+    } else {
+        let +rbin = Rt.Sys.rt_resolve_bin(Rt.Coll.rt__array_get_str(argv_arr, 0));
+        if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            18446744073709551615
+        } else {
+            let +argv = __dirt_alloc(an.wrap_add(2).wrap_mul(8));
+            let _a0 = __dirt_st64(argv, 0, rbin);
+            let +aend = Rt.Plow.rt_copy_arr_ptrs(an.wrap_add(1), argv_arr, 1, an, argv, 1);
+            let _az = __dirt_st64(argv, aend.wrap_mul(8), 0);
+            let +en = Rt.Core.rt__array_len(env_arr);
+            let +base_env = __dirt_gget(4);
+            let +base_n = if clear_env != 0 || base_env == 0 { 0 } else { Rt.Sys.rt_env_count(8192, base_env, 0) };
+            let +envp = __dirt_alloc(base_n.wrap_add(en).wrap_add(2).wrap_mul(8));
+            let +eoff = if base_n > 0 { Rt.Plow.rt_copy_envp_loop(base_n.wrap_add(1), base_env, 0, envp) } else { 0 };
+            let +eend = Rt.Plow.rt_copy_arr_ptrs(en.wrap_add(1), env_arr, 0, en, envp, eoff);
+            let _ez = __dirt_st64(envp, eend.wrap_mul(8), 0);
+            let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+            if pid == 0 {
+                let _cd = if cwd != 0 && Rt.Core.rt__str_len(cwd) > 0 { __dirt_sys6(80, cwd, 0, 0, 0, 0, 0) } else { 0 };
+                let _o1 = if stdout_path != 0 && Rt.Core.rt__str_len(stdout_path) > 0 {
+                    let +fd1 = __dirt_sys6(257, 18446744073709551516, Rt.Sys.rt_tmp_remap(stdout_path), 577, 420, 0, 0);
+                    if fd1 < 9223372036854775808 { let _x = __dirt_sys6(33, fd1, 1, 0, 0, 0, 0); __dirt_sys6(3, fd1, 0, 0, 0, 0, 0) } else { 0 }
+                } else { 0 };
+                let _o2 = if stderr_path != 0 && Rt.Core.rt__str_len(stderr_path) > 0 {
+                    let +fd2 = __dirt_sys6(257, 18446744073709551516, Rt.Sys.rt_tmp_remap(stderr_path), 577, 420, 0, 0);
+                    if fd2 < 9223372036854775808 { let _x = __dirt_sys6(33, fd2, 2, 0, 0, 0, 0); __dirt_sys6(3, fd2, 0, 0, 0, 0, 0) } else { 0 }
+                } else { 0 };
+                let _ex = __dirt_sys6(59, rbin, argv, envp, 0, 0, 0);
+                let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
+                0
+            } else {
+                let +st = __dirt_alloc(8);
+                if timeout_ms > 0 {
+                    Rt.Plow.rt_wait_timeout_loop(timeout_ms.wrap_div(5).wrap_add(200), pid, st, 0, timeout_ms)
+                } else {
+                    let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+                    let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
+                    if code == 127 { 18446744073709551615 } else { code }
+                }
+            }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealCoro__yield_op(op: U64, payload: U64) -> U64 {
+    let _o = op;
+    payload
+}
+
+@runtime(ext) fn Rt.Plow.ext__MemCoro__yield_op(op: U64, payload: U64) -> U64 {
+    let _o = op;
+    payload
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealCoro__yield_all(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__MemCoro__yield_all(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__RealCoro__yield_race(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__MemCoro__yield_race(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.rt_dur_init(db: U64) -> U64 {
+    Rt.Sys.ext__RealSqlite__exec(db, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS _dirt_durable_runs (run_id TEXT PRIMARY KEY, frame_json TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL)"), 0, 0, 0)
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealDurable__checkpoint(db: U64, run_id: U64, frame_json: U64) -> U64 {
+    let _i = Rt.Plow.rt_dur_init(db);
+    let +r = Rt.Sys.ext__RealSqlite__exec(db, __dirt_str_ptr("INSERT OR REPLACE INTO _dirt_durable_runs(run_id, frame_json, status, result) VALUES (?1, ?2, 'running', '')"), run_id, frame_json, 0);
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { 0 } else { 1 }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealDurable__load(db: U64, run_id: U64) -> U64 {
+    let _i = Rt.Plow.rt_dur_init(db);
+    let +r = Rt.Sys.ext__RealSqlite__exec(db, __dirt_str_ptr("SELECT frame_json FROM _dirt_durable_runs WHERE run_id = ?1 LIMIT 1"), run_id, 0, 0);
+    if Rt.Core.rt__str_eq(r, __dirt_str_ptr("OK")) != 0 || Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { Rt.Coll.rt_empty_str() } else { r }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealDurable__complete(db: U64, run_id: U64, result: U64) -> U64 {
+    let _i = Rt.Plow.rt_dur_init(db);
+    let +r = Rt.Sys.ext__RealSqlite__exec(db, __dirt_str_ptr("UPDATE _dirt_durable_runs SET status = 'done', result = ?2 WHERE run_id = ?1"), run_id, result, 0);
+    if Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { 0 } else { 1 }
+}
+
+@runtime(ext) fn Rt.Plow.ext__RealDurable__status(db: U64, run_id: U64) -> U64 {
+    let _i = Rt.Plow.rt_dur_init(db);
+    let +r = Rt.Sys.ext__RealSqlite__exec(db, __dirt_str_ptr("SELECT status FROM _dirt_durable_runs WHERE run_id = ?1 LIMIT 1"), run_id, 0, 0);
+    if Rt.Core.rt__str_eq(r, __dirt_str_ptr("OK")) != 0 || Rt.Core.rt__str_starts_with(r, __dirt_str_ptr("ERROR")) != 0 { Rt.Coll.rt_empty_str() } else { r }
+}
+
+@runtime(ext) fn Rt.Plow.ext__MemDurable__checkpoint(db: U64, run_id: U64, frame_json: U64) -> U64 { let _d = db; Rt.SysDb.ext__MemKv__put(run_id, frame_json) }
+
+@runtime(ext) fn Rt.Plow.ext__MemDurable__load(db: U64, run_id: U64) -> U64 { let _d = db; Rt.SysDb.ext__MemKv__get(run_id) }
+
+@runtime(ext) fn Rt.Plow.ext__MemDurable__complete(db: U64, run_id: U64, result: U64) -> U64 { let _d = db; Rt.SysDb.ext__MemKv__put(run_id, result) }
+
+@runtime(ext) fn Rt.Plow.ext__MemDurable__status(db: U64, run_id: U64) -> U64 { let _d = db; let +v = Rt.SysDb.ext__MemKv__get(run_id); if Rt.Core.rt__str_len(v) > 0 { __dirt_str_ptr("ok") } else { Rt.Coll.rt_empty_str() } }
+
+@runtime(ext) fn Rt.Plow.ext__RealTask__join_all(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__MemTask__join_all(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__RealTask__race(ops: U64) -> U64 { ops }
+
+@runtime(ext) fn Rt.Plow.ext__MemTask__race(ops: U64) -> U64 { ops }
+

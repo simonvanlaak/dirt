@@ -1,0 +1,502 @@
+@runtime(sys) fn Rt.Sys.ext__RealArgs__arg_count() -> U64 {
+    __dirt_gget(2)
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealArgs__arg(idx: U64) -> U64 {
+    let +ac = __dirt_gget(2);
+    if idx >= ac {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +p = __dirt_ld64(__dirt_gget(3), idx.wrap_mul(8));
+        if p == 0 { Rt.Coll.rt_empty_str() } else { p }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_env_scan(rem: U64, envp: U64, idx: U64, key: U64, lk: U64) -> U64 {
+    if rem == 0 {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +ent = __dirt_ld64(envp, idx.wrap_mul(8));
+        if ent == 0 {
+            Rt.Coll.rt_empty_str()
+        } else if Rt.Core.rt_memeq_loop(lk.wrap_add(1), ent, key, 0, lk) == 1 && __dirt_ld8(ent, lk) == 61 {
+            ent.wrap_add(lk).wrap_add(1)
+        } else {
+            Rt.Sys.rt_env_scan(rem.sat_sub(1), envp, idx.wrap_add(1), key, lk)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealEnv__get(key: U64) -> U64 {
+    let +lk = Rt.Core.rt__str_len(key);
+    let +envp = __dirt_gget(4);
+    if lk == 0 || envp == 0 { Rt.Coll.rt_empty_str() } else { Rt.Sys.rt_env_scan(4096, envp, 0, key, lk) }
+}
+
+@runtime(sys) fn Rt.Sys.rt_read_fd_loop(rem: U64, fd: U64, tmp: U64, sb: U64) -> U64 {
+    if rem == 0 {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +n = __dirt_sys6(0, fd, tmp, 4096, 0, 0, 0);
+        if n == 0 || n >= 9223372036854775808 {
+            Rt.Coll.rt__strbuf_finish(sb)
+        } else {
+            let +sb1 = Rt.Coll.rt_strbuf_push_n(sb, tmp, n);
+            Rt.Sys.rt_read_fd_loop(rem.sat_sub(1), fd, tmp, sb1)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_read_line_loop(rem: U64, ch_buf: U64, sb: U64) -> U64 {
+    if rem == 0 {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +n = __dirt_sys6(0, 0, ch_buf, 1, 0, 0, 0);
+        if n == 0 || n >= 9223372036854775808 {
+            if rem == 1048576 { Rt.Sys.rt_eof_str() } else { Rt.Coll.rt__strbuf_finish(sb) }
+        } else {
+            let +b = __dirt_ld8(ch_buf, 0);
+            if b == 10 {
+                Rt.Coll.rt__strbuf_finish(sb)
+            } else {
+                Rt.Sys.rt_read_line_loop(rem.sat_sub(1), ch_buf, Rt.Coll.rt_strbuf_push_n(sb, ch_buf, 1))
+            }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealIo__read_line() -> U64 {
+    Rt.Sys.rt_read_line_loop(1048576, __dirt_alloc(8), Rt.Coll.rt__strbuf_new())
+}
+
+@runtime(sys) fn Rt.Sys.rt_tmp_remap(p: U64) -> U64 {
+    p
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealFs__read_file(path: U64) -> U64 {
+    let +rp = Rt.Sys.rt_tmp_remap(path);
+    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 0, 0, 0, 0);
+    if fd >= 9223372036854775808 {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +res = Rt.Sys.rt_read_fd_loop(1048576, fd, __dirt_alloc(4104), Rt.Coll.rt__strbuf_new());
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        res
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_write_all_loop(rem: U64, fd: U64, ptr: U64, off: U64, total: U64) -> U64 {
+    if rem == 0 || off >= total {
+        1
+    } else {
+        let +n = __dirt_sys6(1, fd, ptr.wrap_add(off), total.sat_sub(off), 0, 0, 0);
+        if n == 0 || n >= 9223372036854775808 {
+            0
+        } else {
+            Rt.Sys.rt_write_all_loop(rem.sat_sub(1), fd, ptr, off.wrap_add(n), total)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_fs_hex_nib(c: U64) -> U64 {
+    if c >= 48 && c <= 57 { c.sat_sub(48) }
+    else if c >= 97 && c <= 102 { c.sat_sub(87) }
+    else if c >= 65 && c <= 70 { c.sat_sub(55) }
+    else { 0 }
+}
+
+@runtime(sys) fn Rt.Sys.rt_fs_hex_dec_loop(rem: U64, src: U64, dst: U64, i: U64, nbytes: U64) -> U64 {
+    if rem == 0 || i >= nbytes {
+        1
+    } else {
+        let +p = i.wrap_mul(2);
+        let +b = Rt.Sys.rt_fs_hex_nib(__dirt_ld8(src, p)).wrap_mul(16).wrap_add(Rt.Sys.rt_fs_hex_nib(__dirt_ld8(src, p.wrap_add(1))));
+        let _s = __dirt_st8(dst, i, b);
+        Rt.Sys.rt_fs_hex_dec_loop(rem.sat_sub(1), src, dst, i.wrap_add(1), nbytes)
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealFs__write_file(path: U64, content: U64) -> U64 {
+    let +rp = Rt.Sys.rt_tmp_remap(path);
+    let +is_hx = Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX_X__:")) == 1;
+    let +is_h = is_hx || Rt.Core.rt__str_starts_with(content, __dirt_str_ptr("__DIRT_HEX__:")) == 1;
+    let +mode = if is_hx { 493 } else { 420 };
+    let +fd = __dirt_sys6(257, 18446744073709551516, rp, 577, mode, 0, 0);
+    if fd >= 9223372036854775808 {
+        0
+    } else if is_h {
+        let +pref = if is_hx { 15 } else { 13 };
+        let +ln = Rt.Core.rt__str_len(content).sat_sub(pref);
+        let +nbytes = ln.wrap_div(2);
+        let +buf = __dirt_alloc(nbytes.wrap_add(8));
+        let _d = Rt.Sys.rt_fs_hex_dec_loop(nbytes.wrap_add(1), content.wrap_add(pref), buf, 0, nbytes);
+        let +ok = Rt.Sys.rt_write_all_loop(nbytes.wrap_add(1), fd, buf, 0, nbytes);
+        let _fm = if is_hx { __dirt_sys6(91, fd, 493, 0, 0, 0, 0) } else { 0 };
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        ok
+    } else {
+        let +ln = Rt.Core.rt__str_len(content);
+        let +ok = Rt.Sys.rt_write_all_loop(ln.wrap_add(1), fd, content, 0, ln);
+        let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+        ok
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealClock__now() -> U64 {
+    let +rep = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_REPLAY_PATH"));
+    if Rt.Core.rt__str_len(rep) > 0 {
+        let +arr0 = __dirt_gget(662);
+        let +arr = if arr0 == 0 {
+            let +a = Rt.Text.rt__str_lines(Rt.Sys.ext__RealFs__read_file(rep));
+            let _s1 = __dirt_gset(662, a);
+            let _s2 = __dirt_gset(661, 0);
+            a
+        } else { arr0 };
+        let +idx = __dirt_gget(661);
+        let _inc = __dirt_gset(661, idx.wrap_add(1));
+        let +ln = Rt.Core.rt__str_trim(Rt.Coll.rt__array_get_str(arr, idx));
+        let +op = Rt.Text.rt__str_parse_u64(ln);
+        if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+    } else {
+        let +ts = __dirt_alloc(16);
+        let _r = __dirt_sys6(228, 0, ts, 0, 0, 0, 0);
+        let +sec = __dirt_ld64(ts, 0);
+        let +nsec = __dirt_ld64(ts, 8);
+        let +ms = sec.wrap_mul(1000).wrap_add(nsec.wrap_div(1000000));
+        let +rec = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_RECORD_PATH"));
+        let _w = if Rt.Core.rt__str_len(rec) > 0 {
+            let +fd = __dirt_sys6(257, 18446744073709551516, rec, 1089, 420, 0, 0);
+            if fd < 9223372036854775808 {
+                let +line = Rt.Core.rt__str_concat(__dirt_u64_to_str(ms), __dirt_str_ptr("\n"));
+                let +ll = Rt.Core.rt__str_len(line);
+                let _wr = Rt.Sys.rt_write_all_loop(ll.wrap_add(1), fd, line, 0, ll);
+                __dirt_sys6(3, fd, 0, 0, 0, 0, 0)
+            } else { 0 }
+        } else { 0 };
+        ms
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealClock__sleep_ms(ms: U64) -> U64 {
+    let +ts = __dirt_alloc(16);
+    let _s = __dirt_st64(ts, 0, ms.wrap_div(1000));
+    let _n = __dirt_st64(ts, 8, ms.wrap_rem(1000).wrap_mul(1000000));
+    let _r = __dirt_sys6(35, ts, 0, 0, 0, 0, 0);
+    1
+}
+
+@runtime(sys) fn Rt.Sys.rt_find_bin_loop(rem: U64, dirs: U64, idx: U64, bin: U64, slash: U64) -> U64 {
+    if rem == 0 || idx >= Rt.Core.rt__array_len(dirs) {
+        bin
+    } else {
+        let +d = Rt.Core.rt__array_get_u64(dirs, idx);
+        let +cand = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(d, slash), bin);
+        let +ok = __dirt_sys6(21, cand, 1, 0, 0, 0, 0);
+        if ok == 0 { cand } else { Rt.Sys.rt_find_bin_loop(rem.sat_sub(1), dirs, idx.wrap_add(1), bin, slash) }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_resolve_bin(bin: U64) -> U64 {
+    let +slash = __dirt_str_ptr("/");
+    if Rt.Core.rt__str_contains(bin, slash) == 1 {
+        bin
+    } else {
+        let +pv = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("PATH"));
+        if Rt.Core.rt__str_len(pv) == 0 {
+            bin
+        } else {
+            let +dirs = Rt.Coll.rt__str_split(pv, __dirt_str_ptr(":"));
+            Rt.Sys.rt_find_bin_loop(Rt.Core.rt__array_len(dirs).wrap_add(1), dirs, 0, bin, slash)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_argv_push(argv: U64, k: U64, a: U64) -> U64 {
+    if a != 0 && Rt.Core.rt__str_len(a) > 0 {
+        let _s = __dirt_st64(argv, k.wrap_mul(8), Rt.Sys.rt_tmp_remap(a));
+        k.wrap_add(1)
+    } else { k }
+}
+
+@runtime(sys) fn Rt.Sys.rt_exec_capture(bin: U64, argv: U64, envp: U64, stdin_data: U64, has_stdin: U64) -> U64 {
+    let +path = Rt.Sys.rt_resolve_bin(Rt.Sys.rt_tmp_remap(bin));
+    let +p_out = __dirt_alloc(16);
+    let +p_in = __dirt_alloc(16);
+    let +rc_o = __dirt_sys6(293, p_out, 0, 0, 0, 0, 0);
+    if rc_o >= 9223372036854775808 {
+        __dirt_str_ptr("127\n")
+    } else {
+        let _rc_i = if has_stdin == 1 { __dirt_sys6(293, p_in, 0, 0, 0, 0, 0) } else { 0 };
+        let +ow = __dirt_ld64(p_out, 0);
+        let +out_r = ow.bit_and(4294967295);
+        let +out_w = ow.shr(32).bit_and(4294967295);
+        let +iw = __dirt_ld64(p_in, 0);
+        let +in_r = iw.bit_and(4294967295);
+        let +in_w = iw.shr(32).bit_and(4294967295);
+        let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let _d1 = __dirt_sys6(33, out_w, 1, 0, 0, 0, 0);
+            let _d2 = __dirt_sys6(33, out_w, 2, 0, 0, 0, 0);
+            let _c1 = __dirt_sys6(3, out_r, 0, 0, 0, 0, 0);
+            let _c2 = __dirt_sys6(3, out_w, 0, 0, 0, 0, 0);
+            let _di = if has_stdin == 1 {
+                let _d0 = __dirt_sys6(33, in_r, 0, 0, 0, 0, 0);
+                let _c3 = __dirt_sys6(3, in_r, 0, 0, 0, 0, 0);
+                __dirt_sys6(3, in_w, 0, 0, 0, 0, 0)
+            } else { 0 };
+            let _ex = __dirt_sys6(59, path, argv, envp, 0, 0, 0);
+            __dirt_sys6(60, 127, 0, 0, 0, 0, 0)
+        } else if pid >= 9223372036854775808 {
+            let _c1 = __dirt_sys6(3, out_r, 0, 0, 0, 0, 0);
+            let _c2 = __dirt_sys6(3, out_w, 0, 0, 0, 0, 0);
+            __dirt_str_ptr("127\n")
+        } else {
+            let _c2 = __dirt_sys6(3, out_w, 0, 0, 0, 0, 0);
+            let _wi = if has_stdin == 1 {
+                let _c3 = __dirt_sys6(3, in_r, 0, 0, 0, 0, 0);
+                let +sl = Rt.Core.rt__str_len(stdin_data);
+                let _wr = Rt.Sys.rt_write_all_loop(sl.wrap_add(1), in_w, stdin_data, 0, sl);
+                __dirt_sys6(3, in_w, 0, 0, 0, 0, 0)
+            } else { 0 };
+            let +out = Rt.Sys.rt_read_fd_loop(1048576, out_r, __dirt_alloc(4104), Rt.Coll.rt__strbuf_new());
+            let _c1 = __dirt_sys6(3, out_r, 0, 0, 0, 0, 0);
+            let +st_p = __dirt_alloc(8);
+            let _wt = __dirt_sys6(61, pid, st_p, 0, 0, 0, 0);
+            let +st = __dirt_ld64(st_p, 0).bit_and(4294967295);
+            let +code = if st.bit_and(127) == 0 { st.shr(8).bit_and(255) } else { 127 };
+            Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_u64_to_str(code), __dirt_str_ptr("\n")), out)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_out(bin: U64, a1: U64, a2: U64, a3: U64, a4: U64, a5: U64) -> U64 {
+    let +argv = __dirt_alloc(64);
+    let _0 = __dirt_st64(argv, 0, bin);
+    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+    let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
+    let +k4 = Rt.Sys.rt_argv_push(argv, k3, a4);
+    let +k5 = Rt.Sys.rt_argv_push(argv, k4, a5);
+    let _z = __dirt_st64(argv, k5.wrap_mul(8), 0);
+    Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), 0, 0)
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_stdin(bin: U64, a1: U64, a2: U64, stdin_data: U64) -> U64 {
+    let +argv = __dirt_alloc(40);
+    let _0 = __dirt_st64(argv, 0, bin);
+    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+    let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
+    Rt.Sys.rt_exec_capture(bin, argv, __dirt_gget(4), stdin_data, 1)
+}
+
+@runtime(sys) fn Rt.Sys.rt_env_count(rem: U64, envp: U64, i: U64) -> U64 {
+    if rem == 0 || __dirt_ld64(envp, i.wrap_mul(8)) == 0 { i } else { Rt.Sys.rt_env_count(rem.sat_sub(1), envp, i.wrap_add(1)) }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealProcess__run_bin_env(bin: U64, env_k: U64, env_v: U64, a1: U64, a2: U64) -> U64 {
+    let +argv = __dirt_alloc(40);
+    let _0 = __dirt_st64(argv, 0, bin);
+    let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+    let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+    let _z = __dirt_st64(argv, k2.wrap_mul(8), 0);
+    let +envp = __dirt_gget(4);
+    let +ec = Rt.Sys.rt_env_count(4096, envp, 0);
+    let +nenv = __dirt_alloc(ec.wrap_add(2).wrap_mul(8));
+    let _cp = Rt.Core.rt_memcpy(nenv, envp, ec.wrap_mul(8));
+    let +kv = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(env_k, __dirt_str_ptr("=")), env_v);
+    let _s1 = __dirt_st64(nenv, ec.wrap_mul(8), kv);
+    let _s2 = __dirt_st64(nenv, ec.wrap_add(1).wrap_mul(8), 0);
+    Rt.Sys.rt_exec_capture(bin, argv, nenv, 0, 0)
+}
+
+@runtime(sys) fn Rt.Sys.rt_z3_join_model(rem: U64, ls: U64, idx: U64, sb: U64) -> U64 {
+    if rem == 0 || idx >= Rt.Core.rt__array_len(ls) {
+        Rt.Core.rt__str_trim(Rt.Coll.rt__strbuf_finish(sb))
+    } else {
+        let +ln = Rt.Core.rt__str_trim(Rt.Coll.rt__array_get_str(ls, idx));
+        let +sb1 = if Rt.Core.rt__str_len(ln) > 0 && Rt.Core.rt__str_starts_with(ln, __dirt_str_ptr("(error")) == 0 {
+            Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr(" ")), ln)
+        } else { sb };
+        Rt.Sys.rt_z3_join_model(rem.sat_sub(1), ls, idx.wrap_add(1), sb1)
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_z3_scan_lines(rem: U64, ls: U64, idx: U64) -> U64 {
+    if rem == 0 || idx >= Rt.Core.rt__array_len(ls) {
+        __dirt_str_ptr("error")
+    } else {
+        let +ln = Rt.Core.rt__str_trim(Rt.Coll.rt__array_get_str(ls, idx));
+        if Rt.Core.rt__str_eq(ln, __dirt_str_ptr("unsat")) == 1 {
+            __dirt_str_ptr("unsat")
+        } else if Rt.Core.rt__str_eq(ln, __dirt_str_ptr("sat")) == 1 {
+            let +m = Rt.Sys.rt_z3_join_model(Rt.Core.rt__array_len(ls).wrap_add(1), ls, idx.wrap_add(1), Rt.Coll.rt__strbuf_new());
+            if Rt.Core.rt__str_len(m) > 0 { Rt.Core.rt__str_concat(__dirt_str_ptr("sat:"), m) } else { __dirt_str_ptr("sat") }
+        } else if Rt.Core.rt__str_eq(ln, __dirt_str_ptr("unknown")) == 1 {
+            __dirt_str_ptr("unknown")
+        } else {
+            Rt.Sys.rt_z3_scan_lines(rem.sat_sub(1), ls, idx.wrap_add(1))
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealProcess__run_z3(smt_in: U64) -> U64 {
+    __dirt_str_ptr("disabled")
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealProcess__git_mirror(path: U64, msg: U64, remote: U64, branch: U64) -> U64 {
+    let +r1 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("add"), __dirt_str_ptr("--"), path, 0, 0);
+    if Rt.Core.rt__str_starts_with(r1, __dirt_str_ptr("0\n")) == 0 {
+        2
+    } else {
+        let +r2 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("commit"), __dirt_str_ptr("-m"), msg, __dirt_str_ptr("--"), path);
+        let +r3 = Rt.Sys.ext__RealProcess__run_bin_out(__dirt_str_ptr("git"), __dirt_str_ptr("push"), remote, branch, 0, 0);
+        if Rt.Core.rt__str_starts_with(r3, __dirt_str_ptr("0\n")) == 1 { 0 } else { 4 }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_lib() -> U64 {
+    let +h0 = __dirt_gget(14);
+    if h0 != 0 {
+        h0
+    } else {
+        let +h1 = __dirt_dlopen(__dirt_str_ptr("libsqlite3.so.0"), 1);
+        let +h2 = if h1 != 0 { h1 } else { __dirt_dlopen(__dirt_str_ptr("libsqlite3.so"), 1) };
+        let _s = __dirt_gset(14, h2);
+        h2
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_cols_loop(rem: U64, fn_ctext: U64, stmt: U64, col: U64, ncols: U64, sb: U64) -> U64 {
+    if rem == 0 || col >= ncols {
+        sb
+    } else {
+        let +sb1 = if col > 0 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\t")) } else { sb };
+        let +txt = __dirt_ccall(fn_ctext, stmt, col, 0, 0, 0, 0);
+        let +sb2 = if txt != 0 { Rt.Coll.rt_strbuf_push_n(sb1, txt, Rt.Core.rt_strlen_loop(1073741824, txt, 0)) } else { sb1 };
+        Rt.Sys.rt_sq_cols_loop(rem.sat_sub(1), fn_ctext, stmt, col.wrap_add(1), ncols, sb2)
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_step_loop(rem: U64, fn_step: U64, fn_ccount: U64, fn_ctext: U64, stmt: U64, sb: U64, rows: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +rc = __dirt_ccall(fn_step, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+        if rc == 100 {
+            let +sb1 = if rows > 0 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\n")) } else { sb };
+            let +nc = __dirt_ccall(fn_ccount, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+            let +sb2 = Rt.Sys.rt_sq_cols_loop(nc.wrap_add(1), fn_ctext, stmt, 0, nc, sb1);
+            Rt.Sys.rt_sq_step_loop(rem.sat_sub(1), fn_step, fn_ccount, fn_ctext, stmt, sb2, rows.wrap_add(1))
+        } else if rc == 101 {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_sq_run_stmts(
+    rem: U64,
+    lib: U64,
+    db: U64,
+    cur: U64,
+    p1: U64,
+    p2: U64,
+    p3: U64,
+    sb: U64,
+) -> U64 {
+    if rem == 0 || cur == 0 || __dirt_ld8(cur, 0) == 0 {
+        0
+    } else {
+        let +ch = __dirt_ld8(cur, 0);
+        if ch == 32 || ch == 10 || ch == 9 || ch == 13 || ch == 59 {
+            Rt.Sys.rt_sq_run_stmts(rem.sat_sub(1), lib, db, cur.wrap_add(1), p1, p2, p3, sb)
+        } else {
+            let +f_prep = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_prepare_v2"));
+            let +f_bcnt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_parameter_count"));
+            let +f_btxt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_bind_text"));
+            let +f_step = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_step"));
+            let +f_ccnt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_count"));
+            let +f_ctxt = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_column_text"));
+            let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_finalize"));
+            let +stmt_p = __dirt_alloc(8);
+            let +tail_p = __dirt_alloc(8);
+            let +prc = __dirt_ccall(f_prep, db, cur, 18446744073709551615, stmt_p, tail_p, 0).bit_and(4294967295);
+            let +stmt = __dirt_ld64(stmt_p, 0);
+            if prc != 0 || stmt == 0 {
+                1
+            } else {
+                let +bc = __dirt_ccall(f_bcnt, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+                let _b1 = if bc >= 1 { __dirt_ccall(f_btxt, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
+                let _b2 = if bc >= 2 { __dirt_ccall(f_btxt, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
+                let _b3 = if bc >= 3 { __dirt_ccall(f_btxt, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
+                let +err = Rt.Sys.rt_sq_step_loop(1048576, f_step, f_ccnt, f_ctxt, stmt, sb, 0);
+                let _fn = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+                if err != 0 {
+                    1
+                } else {
+                    let +nxt = __dirt_ld64(tail_p, 0);
+                    Rt.Sys.rt_sq_run_stmts(rem.sat_sub(1), lib, db, nxt, p1, p2, p3, sb)
+                }
+            }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.ext__RealSqlite__exec(db_path_in: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +db_path = Rt.Sys.rt_tmp_remap(db_path_in);
+    let +lib = Rt.Sys.rt_sq_lib();
+    if lib == 0 || db_path == 0 || sql == 0 {
+        __dirt_str_ptr("ERROR")
+    } else {
+        let +f_open = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open"));
+        let +f_open2 = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open_v2"));
+        let +f_close = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_close"));
+        let +f_busy = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout"));
+        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_exec"));
+        let +is_ro = Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("RO:")) == 1;
+        let +is_tx = is_ro == false && Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1;
+        let +body = if is_ro || is_tx { sql.wrap_add(3) } else { sql };
+        let +db_p = __dirt_alloc(8);
+        let +orc = if is_ro {
+            __dirt_ccall(f_open2, db_path, db_p, 1, 0, 0, 0).bit_and(4294967295)
+        } else {
+            __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295)
+        };
+        let +db = __dirt_ld64(db_p, 0);
+        if orc != 0 || db == 0 {
+            let _cl = if db != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+            __dirt_str_ptr("ERROR")
+        } else {
+            let _bs = __dirt_ccall(f_busy, db, 15000, 0, 0, 0, 0);
+            let _pr = if is_ro { __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA query_only = ON;"), 0, 0, 0, 0) } else { 0 };
+            let _bg = if is_tx { __dirt_ccall(f_exec, db, __dirt_str_ptr("BEGIN IMMEDIATE;"), 0, 0, 0, 0) } else { 0 };
+            let +sb = Rt.Coll.rt__strbuf_new();
+            let +pp1 = if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 };
+            let +pp2 = if p2 == 0 { Rt.Coll.rt_empty_str() } else { p2 };
+            let +pp3 = if p3 == 0 { Rt.Coll.rt_empty_str() } else { p3 };
+            let +err = Rt.Sys.rt_sq_run_stmts(1024, lib, db, body, pp1, pp2, pp3, sb);
+            let _en = if is_tx {
+                let +tx_end = if err == 0 { __dirt_str_ptr("COMMIT;") } else { __dirt_str_ptr("ROLLBACK;") };
+                __dirt_ccall(f_exec, db, tx_end, 0, 0, 0, 0)
+            } else { 0 };
+            let _cl = __dirt_ccall(f_close, db, 0, 0, 0, 0, 0);
+            if err != 0 { __dirt_str_ptr("ERROR") } else { Rt.Coll.rt__strbuf_finish(sb) }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Sys.rt_eof_str() -> U64 {
+    let +p = __dirt_alloc(8);
+    let _0 = __dirt_st8(p, 0, 95);
+    let _1 = __dirt_st8(p, 1, 95);
+    let _2 = __dirt_st8(p, 2, 69);
+    let _3 = __dirt_st8(p, 3, 79);
+    let _4 = __dirt_st8(p, 4, 70);
+    let _5 = __dirt_st8(p, 5, 95);
+    let _6 = __dirt_st8(p, 6, 95);
+    let _7 = __dirt_st8(p, 7, 0);
+    p
+}
+

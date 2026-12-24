@@ -1,0 +1,469 @@
+@runtime(core2) fn Rt.Text.rt_strip_cr_loop(rem: U64, arr: U64, i: U64, out: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        out
+    } else {
+        let +it = Rt.Coll.rt__array_get_str(arr, i);
+        let +il = Rt.Core.rt__str_len(it);
+        let +cl = if il > 0 && __dirt_ld8(it, il.sat_sub(1)) == 13 { Rt.Core.rt__str_slice(it, 0, il.sat_sub(1)) } else { it };
+        Rt.Text.rt_strip_cr_loop(rem.sat_sub(1), arr, i.wrap_add(1), Rt.Coll.rt__array_push(out, cl))
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_lines(s: U64) -> U64 {
+    let +n = Rt.Core.rt__str_len(s);
+    if n == 0 {
+        Rt.Core.rt__array_new()
+    } else {
+        let +e1 = if __dirt_ld8(s, n.sat_sub(1)) == 10 { n.sat_sub(1) } else { n };
+        let +e2 = if e1 > 0 && __dirt_ld8(s, e1.sat_sub(1)) == 13 { e1.sat_sub(1) } else { e1 };
+        let +tr = Rt.Core.rt__str_slice(s, 0, e2);
+        let +raw = Rt.Coll.rt__str_split(tr, __dirt_str_ptr("\n"));
+        Rt.Text.rt_strip_cr_loop(Rt.Core.rt__array_len(raw).wrap_add(1), raw, 0, Rt.Core.rt__array_new())
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_split_once(s: U64, delim: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +ls = Rt.Core.rt__str_len(s);
+    let +ld = Rt.Core.rt__str_len(delim);
+    if ld == 0 {
+        o
+    } else {
+        let +f = Rt.Core.rt_find_loop(ls.wrap_add(1), s, ls, delim, ld, 0);
+        if f > ls {
+            o
+        } else {
+            let +tup = __dirt_alloc(16);
+            let _0 = __dirt_st64(tup, 0, Rt.Core.rt__str_slice(s, 0, f));
+            let _1 = __dirt_st64(tup, 8, Rt.Core.rt__str_slice(s, f.wrap_add(ld), ls));
+            let _2 = __dirt_st64(o, 0, 1);
+            let _3 = __dirt_st64(o, 8, tup);
+            o
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_chars_len_loop(rem: U64, s: U64, i: U64, acc: U64) -> U64 {
+    if rem == 0 {
+        acc
+    } else {
+        let +b = __dirt_ld8(s, i);
+        if b == 0 {
+            acc
+        } else {
+            let +inc = if b.bit_and(192) != 128 { 1 } else { 0 };
+            Rt.Text.rt_chars_len_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.wrap_add(inc))
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_chars_len(s: U64) -> U64 {
+    if s == 0 { 0 } else { Rt.Text.rt_chars_len_loop(1073741824, s, 0, 0) }
+}
+
+@runtime(core2) fn Rt.Text.rt_utf8_loop(rem: U64, s: U64, i: U64) -> U64 {
+    if rem == 0 {
+        1
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c == 0 {
+            1
+        } else if c < 128 {
+            Rt.Text.rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(1))
+        } else if c.bit_and(224) == 192 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            if c1.bit_and(192) != 128 || c < 194 { 0 } else { Rt.Text.rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(2)) }
+        } else if c.bit_and(240) == 224 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            let +c2 = __dirt_ld8(s, i.wrap_add(2));
+            if c1.bit_and(192) != 128 || c2.bit_and(192) != 128 { 0 }
+            else if (c == 224 && c1 < 160) || (c == 237 && c1 >= 160) { 0 }
+            else { Rt.Text.rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(3)) }
+        } else if c.bit_and(248) == 240 {
+            let +c1 = __dirt_ld8(s, i.wrap_add(1));
+            let +c2 = __dirt_ld8(s, i.wrap_add(2));
+            let +c3 = __dirt_ld8(s, i.wrap_add(3));
+            if c1.bit_and(192) != 128 || c2.bit_and(192) != 128 || c3.bit_and(192) != 128 { 0 }
+            else if (c == 240 && c1 < 144) || c > 244 || (c == 244 && c1 >= 144) { 0 }
+            else { Rt.Text.rt_utf8_loop(rem.sat_sub(1), s, i.wrap_add(4)) }
+        } else {
+            0
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_is_valid_utf8(s: U64) -> U64 {
+    if s == 0 { 1 } else { Rt.Text.rt_utf8_loop(1073741824, s, 0) }
+}
+
+@runtime(core2) fn Rt.Text.rt_is_uint_loop(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        1
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c < 48 || c > 57 { 0 } else { Rt.Text.rt_is_uint_loop(rem.sat_sub(1), s, i.wrap_add(1), n) }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_is_uint(s: U64) -> U64 {
+    let +n = Rt.Core.rt__str_len(s);
+    if n == 0 { 0 } else { Rt.Text.rt_is_uint_loop(n.wrap_add(1), s, 0, n) }
+}
+
+@runtime(core2) fn Rt.Text.rt_escape_loop(rem: U64, s: U64, i: U64, n: U64, sb: U64) -> U64 {
+    if rem == 0 || i >= n {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +c = __dirt_ld8(s, i);
+        let +sb1 = if c == 92 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\\\\")) }
+        else if c == 34 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\\\"")) }
+        else if c == 10 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\\n")) }
+        else if c == 13 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\\r")) }
+        else if c == 9 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\\t")) }
+        else { Rt.Coll.rt__strbuf_push(sb, Rt.Core.rt__str_slice(s, i, i.wrap_add(1))) };
+        Rt.Text.rt_escape_loop(rem.sat_sub(1), s, i.wrap_add(1), n, sb1)
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_escape_c(s: U64) -> U64 {
+    let +n = Rt.Core.rt__str_len(s);
+    Rt.Text.rt_escape_loop(n.wrap_add(1), s, 0, n, Rt.Coll.rt__strbuf_new())
+}
+
+@runtime(core2) fn Rt.Text.rt__str_json_escape(s: U64) -> U64 {
+    Rt.Text.rt__str_escape_c(s)
+}
+
+@runtime(core2) fn Rt.Text.rt_strip_q_loop(rem: U64, s: U64, out: U64, i: U64, n: U64, in_q: U64) -> U64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(out, n, 0);
+        out
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if in_q == 1 {
+            if c == 92 && i.wrap_add(1) < n {
+                let _1 = __dirt_st8(out, i, 32);
+                let _2 = __dirt_st8(out, i.wrap_add(1), 32);
+                Rt.Text.rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(2), n, 1)
+            } else if c == 34 {
+                let _1 = __dirt_st8(out, i, 34);
+                Rt.Text.rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 0)
+            } else {
+                let _1 = __dirt_st8(out, i, 32);
+                Rt.Text.rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 1)
+            }
+        } else if c == 34 {
+            let _1 = __dirt_st8(out, i, 34);
+            Rt.Text.rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 1)
+        } else {
+            let _1 = __dirt_st8(out, i, c);
+            Rt.Text.rt_strip_q_loop(rem.sat_sub(1), s, out, i.wrap_add(1), n, 0)
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_strip_quoted(s: U64) -> U64 {
+    let +n = Rt.Core.rt__str_len(s);
+    let +out = Rt.Core.rt_str_alloc(n.wrap_add(1));
+    Rt.Text.rt_strip_q_loop(n.wrap_add(1), s, out, 0, n, 0)
+}
+
+@runtime(core2) fn Rt.Text.rt__str_extract_between(s: U64, a: U64, b: U64) -> U64 {
+    let +ls = Rt.Core.rt__str_len(s);
+    let +la = Rt.Core.rt__str_len(a);
+    let +lb = Rt.Core.rt__str_len(b);
+    let +p1 = Rt.Core.rt_find_loop(ls.wrap_add(1), s, ls, a, la, 0);
+    if p1 > ls {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +st = p1.wrap_add(la);
+        let +p2 = Rt.Core.rt_find_loop(ls.sat_sub(st).wrap_add(1), s, ls, b, lb, st);
+        if p2 > ls { Rt.Coll.rt_empty_str() } else { Rt.Core.rt__str_slice(s, st, p2) }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_parse_u64_loop(rem: U64, s: U64, i: U64, n: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= n {
+        acc
+    } else {
+        let +d = __dirt_ld8(s, i).sat_sub(48);
+        Rt.Text.rt_parse_u64_loop(rem.sat_sub(1), s, i.wrap_add(1), n, acc.wrap_mul(10).wrap_add(d))
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_parse_u64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    if Rt.Text.rt__str_is_uint(s) == 0 {
+        o
+    } else {
+        let +n = Rt.Core.rt__str_len(s);
+        let +v = Rt.Text.rt_parse_u64_loop(n.wrap_add(1), s, 0, n, 0);
+        let _1 = __dirt_st64(o, 0, 1);
+        let _2 = __dirt_st64(o, 8, v);
+        o
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_parse_i64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +n = Rt.Core.rt__str_len(s);
+    if n == 0 {
+        o
+    } else if __dirt_ld8(s, 0) == 45 {
+        let +sub = s.wrap_add(1);
+        if Rt.Text.rt__str_is_uint(sub) == 0 {
+            o
+        } else {
+            let +v = Rt.Text.rt_parse_u64_loop(n, sub, 0, n.sat_sub(1), 0);
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, 0.wrap_sub(v));
+            o
+        }
+    } else {
+        Rt.Text.rt__str_parse_u64(s)
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_valid(rem: U64, s: U64, i: U64, n: U64, digs: U64, dots: U64) -> U64 {
+    if rem == 0 || i >= n {
+        if digs > 0 { 1 } else { 0 }
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c >= 48 && c <= 57 {
+            Rt.Text.rt_f64_valid(rem.sat_sub(1), s, i.wrap_add(1), n, digs.wrap_add(1), dots)
+        } else if c == 46 && dots == 0 {
+            Rt.Text.rt_f64_valid(rem.sat_sub(1), s, i.wrap_add(1), n, digs, 1)
+        } else {
+            0
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_scan(rem: U64, s: U64, i: U64, n: U64, st: U64, digs: U64, in_f: U64) -> U64 {
+    if rem == 0 || i >= n {
+        0
+    } else {
+        let +b = __dirt_ld8(s, i);
+        if b == 46 {
+            Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, 1)
+        } else {
+            let +d = b.sat_sub(48);
+            let +sig = __dirt_ld64(st, 0);
+            let +e10 = __dirt_ld64(st, 8);
+            if sig == 0 && d == 0 {
+                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
+                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
+            } else if digs < 18 {
+                let _s = __dirt_st64(st, 0, sig.wrap_mul(10).wrap_add(d));
+                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
+                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs.wrap_add(1), in_f)
+            } else {
+                let _e = if in_f == 0 { __dirt_st64(st, 8, e10.wrap_add(1)) } else { 0 };
+                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_up(rem: U64, st: U64, e10: U64) -> U64 {
+    if rem == 0 || e10 == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig >= 1152921504606846976 {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(1).shr(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
+            Rt.Text.rt_f64_up(rem.sat_sub(1), st, e10)
+        } else {
+            let _0 = __dirt_st64(st, 0, sig.wrap_mul(10));
+            Rt.Text.rt_f64_up(rem.sat_sub(1), st, e10.sat_sub(1))
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_down(rem: U64, st: U64, ne10: U64) -> U64 {
+    if rem == 0 || ne10 == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig < 576460752303423488 {
+            let _0 = __dirt_st64(st, 0, sig.shl(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
+            Rt.Text.rt_f64_down(rem.sat_sub(1), st, ne10)
+        } else {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(5).wrap_div(10));
+            Rt.Text.rt_f64_down(rem.sat_sub(1), st, ne10.sat_sub(1))
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_norm(rem: U64, st: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +sig = __dirt_ld64(st, 0);
+        let +e2 = __dirt_ld64(st, 8);
+        if sig >= 9007199254740992 {
+            let _0 = __dirt_st64(st, 0, sig.wrap_add(sig.bit_and(1)).shr(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
+            Rt.Text.rt_f64_norm(rem.sat_sub(1), st)
+        } else if sig < 4503599627370496 {
+            let _0 = __dirt_st64(st, 0, sig.shl(1));
+            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
+            Rt.Text.rt_f64_norm(rem.sat_sub(1), st)
+        } else {
+            0
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__str_parse_f64(s: U64) -> U64 {
+    let +o = __dirt_alloc(16);
+    let +n = Rt.Core.rt__str_len(s);
+    if n == 0 {
+        o
+    } else {
+        let +neg = if __dirt_ld8(s, 0) == 45 { 1 } else { 0 };
+        let +st_i = neg;
+        if Rt.Text.rt_f64_valid(n.wrap_add(1), s, st_i, n, 0, 0) == 0 {
+            o
+        } else {
+            let +st = __dirt_alloc(16);
+            let _sc = Rt.Text.rt_f64_scan(n.wrap_add(1), s, st_i, n, st, 0, 0);
+            let +sig0 = __dirt_ld64(st, 0);
+            let +e10 = __dirt_ld64(st, 8);
+            let +sign = if neg == 1 { 9223372036854775808 } else { 0 };
+            let +bits = if sig0 == 0 {
+                sign
+            } else {
+                let _z = __dirt_st64(st, 8, 0);
+                let _sc2 = if e10 >= 9223372036854775808 {
+                    Rt.Text.rt_f64_down(256, st, 0.wrap_sub(e10))
+                } else {
+                    Rt.Text.rt_f64_up(256, st, e10)
+                };
+                let _nm = Rt.Text.rt_f64_norm(128, st);
+                let +sig2 = __dirt_ld64(st, 0);
+                let +e2 = __dirt_ld64(st, 8);
+                let +biased = e2.wrap_add(1075).bit_and(2047);
+                let +mant = sig2.bit_and(4503599627370495);
+                sign.bit_or(biased.shl(52)).bit_or(mant)
+            };
+            let _1 = __dirt_st64(o, 0, 1);
+            let _2 = __dirt_st64(o, 8, bits);
+            o
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_frac_digs(rem: U64, dbuf: U64, i: U64, n: U64, fv: U64, sh: U64) -> U64 {
+    if rem == 0 || i >= n {
+        fv
+    } else {
+        let +prod = fv.wrap_mul(10);
+        let +dig = prod.shr(sh);
+        let +mask = 1.shl(sh).sat_sub(1);
+        let _w = __dirt_st8(dbuf, i, dig);
+        Rt.Text.rt_f64_frac_digs(rem.sat_sub(1), dbuf, i.wrap_add(1), n, prod.bit_and(mask), sh)
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_round_carry(rem: U64, dbuf: U64, idx: U64) -> U64 {
+    if rem == 0 {
+        1
+    } else {
+        let +d = __dirt_ld8(dbuf, idx).wrap_add(1);
+        if d < 10 {
+            let _w = __dirt_st8(dbuf, idx, d);
+            0
+        } else {
+            let _w = __dirt_st8(dbuf, idx, 0);
+            if idx == 0 { 1 } else { Rt.Text.rt_f64_round_carry(rem.sat_sub(1), dbuf, idx.sat_sub(1)) }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_trim_z(rem: U64, dbuf: U64, ln: U64) -> U64 {
+    if rem == 0 || ln == 0 {
+        0
+    } else if __dirt_ld8(dbuf, ln.sat_sub(1)) == 0 {
+        Rt.Text.rt_f64_trim_z(rem.sat_sub(1), dbuf, ln.sat_sub(1))
+    } else {
+        ln
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt_f64_to_ascii(rem: U64, dbuf: U64, i: U64, ln: U64) -> U64 {
+    if rem == 0 || i >= ln {
+        let _z = __dirt_st8(dbuf, ln, 0);
+        dbuf
+    } else {
+        let _w = __dirt_st8(dbuf, i, __dirt_ld8(dbuf, i).wrap_add(48));
+        Rt.Text.rt_f64_to_ascii(rem.sat_sub(1), dbuf, i.wrap_add(1), ln)
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__f64_to_str(bits: U64) -> U64 {
+    let +sign = bits.shr(63);
+    let +exp = bits.shr(52).bit_and(2047);
+    let +mant = bits.bit_and(4503599627370495);
+    if exp == 0 && mant == 0 {
+        __dirt_str_ptr("0")
+    } else if exp == 2047 {
+        if mant != 0 { __dirt_str_ptr("NaN") } else if sign == 1 { __dirt_str_ptr("-inf") } else { __dirt_str_ptr("inf") }
+    } else {
+        let +sig = 4503599627370496.wrap_add(mant);
+        let +pfx = if sign == 1 { __dirt_str_ptr("-") } else { Rt.Coll.rt_empty_str() };
+        if exp >= 1075 {
+            let +shl = exp.sat_sub(1075);
+            let +ip = if shl < 12 { sig.shl(shl) } else { sig };
+            Rt.Core.rt__str_concat(pfx, __dirt_u64_to_str(ip))
+        } else {
+            let +sh = 1075.sat_sub(exp);
+            let +ip0 = if sh >= 53 { 0 } else { sig.shr(sh) };
+            let +rem0 = if sh >= 53 { sig } else { sig.bit_and(1.shl(sh).sat_sub(1)) };
+            let +esh = if sh > 58 { 58 } else { sh };
+            let +fv0 = if sh > 58 {
+                let +dsh = sh.sat_sub(58);
+                if dsh >= 64 { 0 } else { rem0.shr(dsh) }
+            } else { rem0 };
+            let +dbuf = Rt.Core.rt_str_alloc(12);
+            let +frem = Rt.Text.rt_f64_frac_digs(10, dbuf, 0, 9, fv0, esh);
+            let +carry = if frem.shl(1) >= 1.shl(esh) { Rt.Text.rt_f64_round_carry(10, dbuf, 8) } else { 0 };
+            let +ip = ip0.wrap_add(carry);
+            let +flen = Rt.Text.rt_f64_trim_z(10, dbuf, 9);
+            let +is = Rt.Core.rt__str_concat(pfx, __dirt_u64_to_str(ip));
+            if flen == 0 {
+                is
+            } else {
+                let +fs = Rt.Text.rt_f64_to_ascii(10, dbuf, 0, flen);
+                Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(is, __dirt_str_ptr(".")), fs)
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Text.rt__set_new() -> U64 {
+    Rt.Coll.rt__map_new()
+}
+
+@runtime(core2) fn Rt.Text.rt__set_len(s: U64) -> U64 {
+    Rt.Coll.rt__map_len(s)
+}
+
+@runtime(core2) fn Rt.Text.rt__set_insert_str(s: U64, k: U64) -> U64 {
+    let +had = Rt.Text.rt__set_contains_str(s, k);
+    let +has_slot = Rt.Coll.rt__map_contains(s, k);
+    let +m = Rt.Coll.rt__map_insert(s, k, 1);
+    let _fix = if had == 0 && has_slot == 1 {
+        __dirt_st64(m, 0, __dirt_ld64(m, 0).wrap_add(1))
+    } else { 0 };
+    m
+}
+
+@runtime(core2) fn Rt.Text.rt__set_contains_str(s: U64, k: U64) -> U64 {
+    if Rt.Coll.rt__map_get_u64(s, k) == 1 { 1 } else { 0 }
+}
+

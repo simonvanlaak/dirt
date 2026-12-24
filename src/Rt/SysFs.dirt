@@ -1,0 +1,265 @@
+@runtime(sys) fn Rt.SysFs.rt_strcmp_loop(rem: U64, a: U64, b: U64, i: U64) -> U64 {
+    if rem == 0 {
+        0
+    } else {
+        let +ca = __dirt_ld8(a, i);
+        let +cb = __dirt_ld8(b, i);
+        if ca < cb { 2 } else if ca > cb { 1 } else if ca == 0 { 0 } else { Rt.SysFs.rt_strcmp_loop(rem.sat_sub(1), a, b, i.wrap_add(1)) }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_sort_inner(rem: U64, arr: U64, j: U64) -> U64 {
+    if rem == 0 || j == 0 {
+        arr
+    } else {
+        let +a = Rt.Coll.rt__array_get_str(arr, j.sat_sub(1));
+        let +b = Rt.Coll.rt__array_get_str(arr, j);
+        if Rt.SysFs.rt_strcmp_loop(4096, a, b, 0) == 1 {
+            let +a1 = Rt.Coll.rt__array_set(Rt.Coll.rt__array_set(arr, j.sat_sub(1), b), j, a);
+            Rt.SysFs.rt_sort_inner(rem.sat_sub(1), a1, j.sat_sub(1))
+        } else {
+            arr
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_sort_strs(rem: U64, arr: U64, i: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        arr
+    } else {
+        let +a1 = Rt.SysFs.rt_sort_inner(i.wrap_add(1), arr, i);
+        Rt.SysFs.rt_sort_strs(rem.sat_sub(1), a1, i.wrap_add(1))
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__exists(path_in: U64) -> U64 {
+    let +path = Rt.Sys.rt_tmp_remap(path_in);
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        0
+    } else {
+        let +rc = __dirt_sys6(21, path, 0, 0, 0, 0, 0);
+        if rc == 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__remove_file(path_in: U64) -> U64 {
+    let +path = Rt.Sys.rt_tmp_remap(path_in);
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        0
+    } else {
+        let +rc = __dirt_sys6(87, path, 0, 0, 0, 0, 0);
+        if rc == 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__rename(src_in: U64, dst_in: U64) -> U64 {
+    let +src = Rt.Sys.rt_tmp_remap(src_in);
+    let +dst = Rt.Sys.rt_tmp_remap(dst_in);
+    if src == 0 || dst == 0 {
+        0
+    } else {
+        let +rc = __dirt_sys6(82, src, dst, 0, 0, 0, 0);
+        if rc == 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_mkdir_all_loop(rem: U64, path: U64, i: U64, l: U64) -> U64 {
+    if rem == 0 || i > l {
+        1
+    } else if i == l || (__dirt_ld8(path, i) == 47 && i > 0) {
+        let +sub = Rt.Core.rt__str_slice(path, 0, i);
+        let _mk = __dirt_sys6(83, sub, 493, 0, 0, 0, 0);
+        Rt.SysFs.rt_mkdir_all_loop(rem.sat_sub(1), path, i.wrap_add(1), l)
+    } else {
+        Rt.SysFs.rt_mkdir_all_loop(rem.sat_sub(1), path, i.wrap_add(1), l)
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__mkdir_all(path_in: U64) -> U64 {
+    let +path = Rt.Sys.rt_tmp_remap(path_in);
+    let +l = Rt.Core.rt__str_len(path);
+    if l == 0 {
+        0
+    } else {
+        let _r = Rt.SysFs.rt_mkdir_all_loop(l.wrap_add(2), path, 1, l);
+        Rt.SysFs.ext__RealFs__exists(path)
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__file_size(path: U64) -> U64 {
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        0
+    } else {
+        let +st = __dirt_alloc(160);
+        let +rc = __dirt_sys6(4, path, st, 0, 0, 0, 0);
+        if rc != 0 { 0 } else { __dirt_ld64(st, 48) }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_readdir_parse(rem: U64, buf: U64, pos: U64, nread: U64, out: U64) -> U64 {
+    if rem == 0 || pos >= nread {
+        out
+    } else {
+        let +reclen = __dirt_ld8(buf, pos.wrap_add(16)).wrap_add(__dirt_ld8(buf, pos.wrap_add(17)).shl(8));
+        if reclen == 0 {
+            out
+        } else {
+            let +nm = buf.wrap_add(pos).wrap_add(19);
+            let +skip = if Rt.Core.rt__str_eq(nm, __dirt_str_ptr(".")) == 1 || Rt.Core.rt__str_eq(nm, __dirt_str_ptr("..")) == 1 { 1 } else { 0 };
+            let +out1 = if skip == 1 {
+                out
+            } else {
+                let +nl = Rt.Core.rt_strlen_loop(4096, nm, 0);
+                let +cp = Rt.Core.rt_str_alloc(nl.wrap_add(1));
+                let _m = Rt.Core.rt_memcpy(cp, nm, nl.wrap_add(1));
+                Rt.Coll.rt__array_push(out, cp)
+            };
+            Rt.SysFs.rt_readdir_parse(rem.sat_sub(1), buf, pos.wrap_add(reclen), nread, out1)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_readdir_loop(rem: U64, fd: U64, buf: U64, out: U64) -> U64 {
+    if rem == 0 {
+        out
+    } else {
+        let +n = __dirt_sys6(217, fd, buf, 8192, 0, 0, 0);
+        if n == 0 || n >= 9223372036854775808 {
+            out
+        } else {
+            let +out1 = Rt.SysFs.rt_readdir_parse(4096, buf, 0, n, out);
+            Rt.SysFs.rt_readdir_loop(rem.sat_sub(1), fd, buf, out1)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFs__read_dir(path: U64) -> U64 {
+    let +out = Rt.Core.rt__array_new();
+    if path == 0 || __dirt_ld8(path, 0) == 0 {
+        out
+    } else {
+        let +fd = __dirt_sys6(257, 18446744073709551516, path, 65536, 0, 0, 0);
+        if fd >= 9223372036854775808 {
+            out
+        } else {
+            let +buf = __dirt_alloc(8192);
+            let +res = Rt.SysFs.rt_readdir_loop(4096, fd, buf, out);
+            let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+            Rt.SysFs.rt_sort_strs(Rt.Core.rt__array_len(res).wrap_add(1), res, 1)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealFsRead__read_file(path: U64) -> U64 { Rt.Sys.ext__RealFs__read_file(path) }
+
+@runtime(sys) fn Rt.SysFs.ext__RealFsWrite__write_file(path: U64, content: U64) -> U64 { Rt.Sys.ext__RealFs__write_file(path, content) }
+
+@runtime(sys) fn Rt.SysFs.rt_pad2(v: U64) -> U64 {
+    let +s = __dirt_u64_to_str(v);
+    if v < 10 { Rt.Core.rt__str_concat(__dirt_str_ptr("0"), s) } else { s }
+}
+
+@runtime(sys) fn Rt.SysFs.rt_pad4(v: U64) -> U64 {
+    let +s = __dirt_u64_to_str(v);
+    if v < 10 { Rt.Core.rt__str_concat(__dirt_str_ptr("000"), s) }
+    else if v < 100 { Rt.Core.rt__str_concat(__dirt_str_ptr("00"), s) }
+    else if v < 1000 { Rt.Core.rt__str_concat(__dirt_str_ptr("0"), s) }
+    else { s }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealClock__format_rfc3339(epoch_s: U64) -> U64 {
+    let +z = epoch_s.wrap_div(86400).wrap_add(719468);
+    let +rem_s = epoch_s.wrap_rem(86400);
+    let +hr = rem_s.wrap_div(3600);
+    let +mn = rem_s.wrap_rem(3600).wrap_div(60);
+    let +sc = rem_s.wrap_rem(60);
+    let +era = z.wrap_div(146097);
+    let +doe = z.wrap_sub(era.wrap_mul(146097));
+    let +yoe = doe.wrap_sub(doe.wrap_div(1460)).wrap_add(doe.wrap_div(36524)).wrap_sub(doe.wrap_div(146096)).wrap_div(365);
+    let +y0 = yoe.wrap_add(era.wrap_mul(400));
+    let +doy = doe.wrap_sub(yoe.wrap_mul(365).wrap_add(yoe.wrap_div(4)).wrap_sub(yoe.wrap_div(100)));
+    let +mp = doy.wrap_mul(5).wrap_add(2).wrap_div(153);
+    let +day = doy.wrap_sub(mp.wrap_mul(153).wrap_add(2).wrap_div(5)).wrap_add(1);
+    let +mon = if mp < 10 { mp.wrap_add(3) } else { mp.sat_sub(9) };
+    let +yr = if mon <= 2 { y0.wrap_add(1) } else { y0 };
+    let +sb = Rt.Coll.rt__strbuf_new();
+    let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, Rt.SysFs.rt_pad4(yr)), __dirt_str_ptr("-")), Rt.SysFs.rt_pad2(mon)), __dirt_str_ptr("-")), Rt.SysFs.rt_pad2(day));
+    let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("T")), Rt.SysFs.rt_pad2(hr)), __dirt_str_ptr(":")), Rt.SysFs.rt_pad2(mn)), __dirt_str_ptr(":")), Rt.SysFs.rt_pad2(sc));
+    Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("Z")))
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealClock__now_rfc3339() -> U64 {
+    let +ts = __dirt_alloc(16);
+    let _r = __dirt_sys6(228, 0, ts, 0, 0, 0, 0);
+    Rt.SysFs.ext__RealClock__format_rfc3339(__dirt_ld64(ts, 0))
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealProcess__run_to_files(bin: U64, a1: U64, a2: U64, a3: U64, stdout_path: U64, stderr_path: U64) -> U64 {
+    let +rbin = Rt.Sys.rt_resolve_bin(bin);
+    if __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+        18446744073709551615
+    } else {
+        let +argv = __dirt_alloc(48);
+        let _a0 = __dirt_st64(argv, 0, rbin);
+        let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+        let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+        let +k3 = Rt.Sys.rt_argv_push(argv, k2, a3);
+        let _az = __dirt_st64(argv, k3.wrap_mul(8), 0);
+        let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let +fd1 = __dirt_sys6(257, 18446744073709551516, stdout_path, 577, 420, 0, 0);
+            let _d1 = if fd1 < 9223372036854775808 { let _x = __dirt_sys6(33, fd1, 1, 0, 0, 0, 0); __dirt_sys6(3, fd1, 0, 0, 0, 0, 0) } else { 0 };
+            let +fd2 = __dirt_sys6(257, 18446744073709551516, stderr_path, 577, 420, 0, 0);
+            let _d2 = if fd2 < 9223372036854775808 { let _x = __dirt_sys6(33, fd2, 2, 0, 0, 0, 0); __dirt_sys6(3, fd2, 0, 0, 0, 0, 0) } else { 0 };
+            let _ex = __dirt_sys6(59, rbin, argv, __dirt_gget(4), 0, 0, 0);
+            let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
+            0
+        } else {
+            let +st = __dirt_alloc(8);
+            let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+            let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
+            if code == 127 { 18446744073709551615 } else { code }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__RealArena__mark() -> U64 { __dirt_gget(8) }
+
+@runtime(sys) fn Rt.SysFs.ext__RealArena__reset(m: U64) -> U64 { let _s = __dirt_gset(8, m); 1 }
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__write_file(p: U64, c: U64) -> U64 {
+    let +fn0 = __dirt_gget(645);
+    if fn0 > 0 {
+        let _d = __dirt_gset(645, fn0.sat_sub(1));
+        0
+    } else {
+        let +m0 = __dirt_gget(642);
+        let +m = if m0 == 0 { Rt.Coll.rt__map_new() } else { m0 };
+        let _g = __dirt_gset(642, Rt.Coll.rt__map_insert(m, p, c));
+        1
+    }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__read_file(p: U64) -> U64 {
+    let +m = __dirt_gget(642);
+    if m == 0 { __dirt_str_ptr("") } else { Rt.Coll.rt__map_get_str(m, p) }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__exists(p: U64) -> U64 {
+    let +m = __dirt_gget(642);
+    if m == 0 { 0 } else { Rt.Coll.rt__map_contains(m, p) }
+}
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__mkdir_all(p: U64) -> U64 { 1 }
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__remove_file(p: U64) -> U64 { 1 }
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__rename(a: U64, b: U64) -> U64 {
+    let +v = Rt.SysFs.ext__MemFs__read_file(a);
+    Rt.SysFs.ext__MemFs__write_file(b, v)
+}
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__file_size(p: U64) -> U64 { Rt.Core.rt__str_len(Rt.SysFs.ext__MemFs__read_file(p)) }
+
+@runtime(sys) fn Rt.SysFs.ext__MemFs__read_dir(p: U64) -> U64 { Rt.Core.rt__array_new() }
+

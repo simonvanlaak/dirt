@@ -126,15 +126,21 @@ fn Ir.Amd64Link.emit_loop(rem: U64, +ar: IrArena, +ds: IrDecls, +syms: SymTables
     }
 }
 
-fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: U64) -> DirectCtx {
+fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: U64, +syms: SymTables) -> DirectCtx {
     if ctx.err != "" || Ir.Amd64Link.has_unresolved(ctx.fix_sym.len().wrap_add(1), ctx, 0) == false {
         ctx
     } else {
         let +mask = Ir.Amd64Link.classify_loop(ctx.fix_sym.len().wrap_add(1), ctx, 0, 0);
-        let +sb0 = StrBuf::new().push(Ir.RtCore.core_src());
-        let +sb1 = if mask.bit_and(2) != 0 { sb0.push("\n").push(Ir.RtCore.core2_src()).push("\n").push(Ir.RtCore.core3_src()) } else { sb0 };
-        let +sb2 = if mask.bit_and(4) != 0 { sb1.push("\n").push(Ir.RtSys.sys_src()).push("\n").push(Ir.RtSys.sys2_src()) } else { sb1 };
-        let +sb3 = if mask.bit_and(8) != 0 { sb2.push("\n").push(Ir.RtExt.ext_src()) } else { sb2 };
+        let +emb_core = Ir.RtBundle.tier_src(1);
+        let +use_emb = emb_core != "";
+        let +s_core = if use_emb { emb_core } else { syms.struct_fields.get_str("$rt_bundle:core") };
+        let +s_core2 = if use_emb { Ir.RtBundle.tier_src(2) } else { syms.struct_fields.get_str("$rt_bundle:core2") };
+        let +s_sys = if use_emb { Ir.RtBundle.tier_src(4) } else { syms.struct_fields.get_str("$rt_bundle:sys") };
+        let +s_ext = if use_emb { Ir.RtBundle.tier_src(8) } else { syms.struct_fields.get_str("$rt_bundle:ext") };
+        let +sb0 = StrBuf::new().push(s_core);
+        let +sb1 = if mask.bit_and(2) != 0 { sb0.push("\n").push(s_core2) } else { sb0 };
+        let +sb2 = if mask.bit_and(4) != 0 { sb1.push("\n").push(s_sys) } else { sb1 };
+        let +sb3 = if mask.bit_and(8) != 0 { sb2.push("\n").push(s_ext) } else { sb2 };
         let +rsrc = sb3.finish();
         let +ts = Lex.lex_source(rsrc);
         if ts.err != "" {

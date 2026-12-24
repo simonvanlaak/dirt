@@ -55,7 +55,7 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - Process (RealProcess): exec(argv,env,clear,cwd,ms,out,err)->I64, run_bin_out/env/stdin, run_to_files
 - Yaml (pure): Yaml.parse_flat(src)->Map<String,String>, Yaml.get(src,key)->String
 - Web (BrowserWeb): fetch/fetch_with, ws_open/ws_send, push_route/current_route/search, post_message, set_timeout/interval, clear_timer
-- JSON (plain structs): val.to_json() -> String; MyStruct::from_json(s: String) -> Option<MyStruct>
+- JSON (plain structs): val.to_json() -> String; MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
 
 # Exit Codes
 0=ok 1=usage 2=syntax 3=io/db 4=compile 5=type/cap 6=law/test 7=protected/budget/toolchain 9=merge-conflict

@@ -169,7 +169,7 @@ fn Ir.Amd64Meth.json_fields(rem: U64, +flds: Array<String>, idx: U64, sv_s: U64,
     }
 }
 
-fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, s_s: U64, st_s: U64, +fail_lbl: String, ctx: DirectCtx) -> DirectCtx {
+fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, st_s: U64, +site: String, +epi: String, ctx: DirectCtx) -> DirectCtx {
     if rem == 0 || idx >= flds.len() || ctx.err != "" {
         ctx
     } else {
@@ -195,11 +195,11 @@ fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, s_s: 
             else if fty == "Array<U64>" { "rt__json_get_arr_u64" }
             else if is_prim { "rt__json_get_u64" }
             else { "rt__json_get_raw_obj" };
-        let +c2 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, ks)), s_s, ks, rt);
+        let +c2 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, ks)), 0, ks, rt);
         let (c3, os) = Ir.Bin.alloc_slot(c2);
         let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c3.buf, os), os), 0);
         let (b1, p_ok) = Ir.Amd64.jnz_placeholder(b0);
-        let +c4 = Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c3, b1), fail_lbl);
+        let +c4 = Ir.Amd64Meth.emit_json_err(Ir.Bin.with_buf(c3, b1), ks, f"expected ${fty}", site, epi);
         let +b2 = Ir.Amd64.patch_here(c4.buf, p_ok);
         let +c5 = if is_prim {
             let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b2, os), 8), st_s), idx.wrap_mul(8));
@@ -209,12 +209,12 @@ fn Ir.Amd64Meth.from_json_fields(rem: U64, +flds: Array<String>, idx: U64, s_s: 
             let (cs2, sub_s) = Ir.Bin.alloc_slot(cs1);
             let +bs0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(Ir.Amd64.st_rax(cs2.buf, sub_s), sub_s), 0);
             let (bs1, ps_ok) = Ir.Amd64.jnz_placeholder(bs0);
-            let +cs3 = Ir.Amd64.jmp_sym(Ir.Bin.with_buf(cs2, bs1), fail_lbl);
+            let +cs3 = Ir.Amd64Meth.emit_json_sub_err(Ir.Bin.with_buf(cs2, bs1), sub_s, ks, site, epi);
             let +bs2 = Ir.Amd64.patch_here(cs3.buf, ps_ok);
             let +bs3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(bs2, sub_s), 8), st_s), idx.wrap_mul(8));
             Ir.Bin.with_buf(cs3, bs3)
         };
-        Ir.Amd64Meth.from_json_fields(rem.sat_sub(1), flds, idx.wrap_add(1), s_s, st_s, fail_lbl, c5)
+        Ir.Amd64Meth.from_json_fields(rem.sat_sub(1), flds, idx.wrap_add(1), st_s, site, epi, c5)
     }
 }
 
@@ -443,5 +443,25 @@ fn Ir.Amd64Meth.emit_struct_to_json(ctx: DirectCtx, +sname: String, +flds: Array
     let +frame_sz = cj5.n_locals.sat_sub(4).wrap_mul(8).wrap_add(15).bit_and(18446744073709551600);
     let +bf = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.patch_u32(cj5.buf, sub_pos, frame_sz), 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
     Ir.Bin.with_buf(cj5, bf)
+}
+
+fn Ir.Amd64Meth.emit_json_err(ctx: DirectCtx, f_s: U64, +reason: String, +site: String, +epi: String) -> DirectCtx {
+    let +c0 = Ir.Amd64Meth.emit_ro_lit(ctx, reason);
+    let (c1, rs) = Ir.Bin.alloc_slot(c0);
+    let +c2 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, rs)), site);
+    let (c3, ss) = Ir.Bin.alloc_slot(c2);
+    let +c4 = Ir.Amd64Ext.call_rt3(Ir.Bin.with_buf(c3, Ir.Amd64.st_rax(c3.buf, ss)), f_s, rs, ss, "rt__res_err2");
+    Ir.Amd64.jmp_sym(c4, epi)
+}
+
+fn Ir.Amd64Meth.emit_json_sub_err(ctx: DirectCtx, sub_s: U64, ks: U64, +site: String, +epi: String) -> DirectCtx {
+    let (c0, ep_s) = Ir.Bin.alloc_slot(ctx);
+    let (c1, dn_s) = Ir.Bin.alloc_slot(c0);
+    let (c2, ln_s) = Ir.Bin.alloc_slot(c1);
+    let +b0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c2.buf, sub_s), 8), ep_s);
+    let +c3 = Ir.Amd64Meth.emit_ro_lit(Ir.Bin.with_buf(c2, b0), site);
+    let +b1 = Ir.Amd64.st_rax(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c3.buf, dn_s), 0), ln_s);
+    let +c4 = Ir.Amd64.call_with_args(Ir.Bin.with_buf(c3, b1), Core.Util.empty_u64s().push(ep_s).push(dn_s).push(ln_s).push(ks), "rt__trace_push_for", false, 0);
+    Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sub_s)), epi)
 }
 

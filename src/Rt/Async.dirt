@@ -1,0 +1,191 @@
+@runtime(ext) fn Rt.Async.ext__RealQueue__init(db_url: U64) -> U64 {
+    let _r = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("CREATE TABLE IF NOT EXISTS dirt_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT, handler TEXT, payload TEXT, status TEXT, err TEXT, lease_until INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS dirt_crons (name TEXT PRIMARY KEY, expr TEXT, handler TEXT);"), 0, 0, 0);
+    1
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__enqueue(db_url: U64, queue: U64, handler: U64, payload_json: U64) -> U64 {
+    let +r = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("INSERT INTO dirt_jobs(queue, handler, payload, status, err) VALUES (?1, ?2, ?3, 'pending', ''); SELECT last_insert_rowid();"), queue, handler, payload_json);
+    let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
+    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__claim(db_url: U64, queue: U64) -> U64 {
+    let +row = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("SELECT id, handler, payload FROM dirt_jobs WHERE queue = ?1 AND status = 'pending' ORDER BY id ASC LIMIT 1"), queue, 0, 0);
+    if Rt.Core.rt__str_len(row) == 0 {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +ps = Rt.Coll.rt__str_split(row, __dirt_str_ptr("\t"));
+        let +jid = Rt.Coll.rt__array_get_str(ps, 0);
+        let _u = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'running' WHERE id = CAST(?1 AS INTEGER)"), jid, 0, 0);
+        row
+    }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__ack(db_url: U64, job_id: U64) -> U64 {
+    let _u = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'done' WHERE id = CAST(?1 AS INTEGER)"), __dirt_u64_to_str(job_id), 0, 0);
+    1
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__fail(db_url: U64, job_id: U64, err: U64) -> U64 {
+    let _u = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("UPDATE dirt_jobs SET status = 'pending', err = ?2 WHERE id = CAST(?1 AS INTEGER)"), __dirt_u64_to_str(job_id), err, 0);
+    1
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__cron_register(db_url: U64, name: U64, expr: U64, handler: U64) -> U64 {
+    let _u = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("INSERT OR REPLACE INTO dirt_crons(name, expr, handler) VALUES (?1, ?2, ?3)"), name, expr, handler);
+    1
+}
+
+@runtime(ext) fn Rt.Async.ext__RealQueue__pending_count(db_url: U64, queue: U64) -> U64 {
+    let +r = Rt.Sys.ext__RealSqlite__exec(db_url, __dirt_str_ptr("SELECT COUNT(*) FROM dirt_jobs WHERE queue = ?1 AND status = 'pending'"), queue, 0, 0);
+    let +op = Rt.Text.rt__str_parse_u64(Rt.Core.rt__str_trim(r));
+    if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__init(db_url: U64) -> U64 {
+    let _1 = __dirt_gset(649, Rt.Core.rt__array_new());
+    let _2 = __dirt_gset(650, 0);
+    1
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__enqueue(db_url: U64, queue: U64, handler: U64, payload_json: U64) -> U64 {
+    let +arr0 = __dirt_gget(649);
+    let +arr = if arr0 == 0 { Rt.Core.rt__array_new() } else { arr0 };
+    let +id = __dirt_gget(650).wrap_add(1);
+    let _s = __dirt_gset(650, id);
+    let +j = __dirt_alloc(40);
+    let _0 = __dirt_st64(j, 0, id);
+    let _1 = __dirt_st64(j, 8, queue);
+    let _2 = __dirt_st64(j, 16, handler);
+    let _3 = __dirt_st64(j, 24, payload_json);
+    let _4 = __dirt_st64(j, 32, 0);
+    let _g = __dirt_gset(649, Rt.Coll.rt__array_push(arr, j));
+    id
+}
+
+@runtime(ext) fn Rt.Async.rt_memq_claim_loop(rem: U64, arr: U64, i: U64, queue: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +j = Rt.Core.rt__array_get_u64(arr, i);
+        if __dirt_ld64(j, 32) == 0 && Rt.Core.rt__str_eq(__dirt_ld64(j, 8), queue) == 1 {
+            let _st = __dirt_st64(j, 32, 1);
+            Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_u64_to_str(__dirt_ld64(j, 0)), __dirt_str_ptr("\t")), __dirt_ld64(j, 16)), __dirt_str_ptr("\t")), __dirt_ld64(j, 24))
+        } else {
+            Rt.Async.rt_memq_claim_loop(rem.sat_sub(1), arr, i.wrap_add(1), queue)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__claim(db_url: U64, queue: U64) -> U64 {
+    let +arr = __dirt_gget(649);
+    if arr == 0 { Rt.Coll.rt_empty_str() } else { Rt.Async.rt_memq_claim_loop(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, queue) }
+}
+
+@runtime(ext) fn Rt.Async.rt_memq_set_st(rem: U64, arr: U64, i: U64, jid: U64, nst: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        0
+    } else {
+        let +j = Rt.Core.rt__array_get_u64(arr, i);
+        if __dirt_ld64(j, 0) == jid { let _s = __dirt_st64(j, 32, nst); 1 } else { Rt.Async.rt_memq_set_st(rem.sat_sub(1), arr, i.wrap_add(1), jid, nst) }
+    }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__ack(db_url: U64, job_id: U64) -> U64 {
+    let +arr = __dirt_gget(649);
+    if arr == 0 { 0 } else { Rt.Async.rt_memq_set_st(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, job_id, 2) }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__fail(db_url: U64, job_id: U64, err: U64) -> U64 {
+    let +arr = __dirt_gget(649);
+    if arr == 0 { 0 } else { Rt.Async.rt_memq_set_st(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, job_id, 0) }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__cron_register(db_url: U64, name: U64, expr: U64, handler: U64) -> U64 { 1 }
+
+@runtime(ext) fn Rt.Async.rt_memq_pend_loop(rem: U64, arr: U64, i: U64, queue: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
+        acc
+    } else {
+        let +j = Rt.Core.rt__array_get_u64(arr, i);
+        let +add = if __dirt_ld64(j, 32) == 0 && Rt.Core.rt__str_eq(__dirt_ld64(j, 8), queue) == 1 { 1 } else { 0 };
+        Rt.Async.rt_memq_pend_loop(rem.sat_sub(1), arr, i.wrap_add(1), queue, acc.wrap_add(add))
+    }
+}
+
+@runtime(ext) fn Rt.Async.ext__MemQueue__pending_count(db_url: U64, queue: U64) -> U64 {
+    let +arr = __dirt_gget(649);
+    if arr == 0 { 0 } else { Rt.Async.rt_memq_pend_loop(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, queue, 0) }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealTasks__chan_new() -> U64 {
+    let +arr0 = __dirt_gget(652);
+    let +arr = if arr0 == 0 { Rt.Core.rt__array_new() } else { arr0 };
+    let +ch = __dirt_alloc(24);
+    let +id = Rt.Core.rt__array_len(arr).wrap_add(1);
+    let _g = __dirt_gset(652, Rt.Coll.rt__array_push(arr, ch));
+    id
+}
+
+@runtime(ext) fn Rt.Async.rt_task_chan(cid: U64) -> U64 {
+    let +arr = __dirt_gget(652);
+    if arr == 0 || cid == 0 { 0 } else { Rt.Core.rt__array_get_u64(arr, cid.sat_sub(1)) }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealTasks__chan_send(cid: U64, msg: U64) -> U64 {
+    let +ch = Rt.Async.rt_task_chan(cid);
+    if ch == 0 { 0 } else { let _s = __dirt_st64(ch, 16, msg); 1 }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealTasks__spawn_exec(cid: U64, bin: U64, a1: U64, a2: U64) -> U64 {
+    let +ch = Rt.Async.rt_task_chan(cid);
+    if ch == 0 { 0 } else {
+        let +rbin = Rt.Sys.rt_resolve_bin(bin);
+        let +argv = __dirt_alloc(32);
+        let _a0 = __dirt_st64(argv, 0, rbin);
+        let +k1 = Rt.Sys.rt_argv_push(argv, 1, a1);
+        let +k2 = Rt.Sys.rt_argv_push(argv, k1, a2);
+        let _az = __dirt_st64(argv, k2.wrap_mul(8), 0);
+        let +pfd = __dirt_alloc(16);
+        let _pp = __dirt_sys6(22, pfd, 0, 0, 0, 0, 0);
+        let +rfd = __dirt_ld64(pfd, 0).bit_and(4294967295);
+        let +wfd = __dirt_ld64(pfd, 0).shr(32).bit_and(4294967295);
+        let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let _c1 = __dirt_sys6(3, rfd, 0, 0, 0, 0, 0);
+            let _d1 = __dirt_sys6(33, wfd, 1, 0, 0, 0, 0);
+            let _d2 = __dirt_sys6(33, wfd, 2, 0, 0, 0, 0);
+            let _c2 = __dirt_sys6(3, wfd, 0, 0, 0, 0, 0);
+            let _ex = __dirt_sys6(59, rbin, argv, __dirt_gget(4), 0, 0, 0);
+            let _q = __dirt_sys6(60, 127, 0, 0, 0, 0, 0);
+            0
+        } else {
+            let _c3 = __dirt_sys6(3, wfd, 0, 0, 0, 0, 0);
+            let _s0 = __dirt_st64(ch, 0, pid);
+            let _s1 = __dirt_st64(ch, 8, rfd);
+            1
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Async.ext__RealTasks__chan_recv(cid: U64) -> U64 {
+    let +ch = Rt.Async.rt_task_chan(cid);
+    if ch == 0 { Rt.Coll.rt_empty_str() } else {
+        let +pid = __dirt_ld64(ch, 0);
+        if pid == 0 {
+            let +m = __dirt_ld64(ch, 16);
+            if m == 0 { Rt.Coll.rt_empty_str() } else { m }
+        } else {
+            let +rfd = __dirt_ld64(ch, 8);
+            let +tmp = __dirt_alloc(4096);
+            let +body = Rt.Sys.rt_read_fd_loop(1048576, rfd, tmp, Rt.Coll.rt__strbuf_new());
+            let _cr = __dirt_sys6(3, rfd, 0, 0, 0, 0, 0);
+            let +st = __dirt_alloc(8);
+            let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+            let +code = __dirt_ld64(st, 0).shr(8).bit_and(255);
+            let _cl = __dirt_st64(ch, 0, 0);
+            Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_u64_to_str(code), __dirt_str_ptr("\n")), body)
+        }
+    }
+}
+

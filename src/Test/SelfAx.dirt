@@ -347,7 +347,7 @@ host_test Test.SelfAx.selftest_fallible_effect_contract() {
     let +rt_src = "fn mk() -> Result<String, HttpErr> { Result::Err(HttpErr { msg: \"boom\" }) }\nfn main() -> String { match mk() { Result::Ok(v) => v, Result::Err(e) => e.trace() } }\n";
     let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(rt_src);
     let (hex, aerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
-    let +c3 = Ir.RtCore.core3_src();
+    let +c3 = Ir.RtBundle.tier_src(2);
     assert(r_bad.err.contains("FallibleEffectMustReturnResult"), f"unmarked extern effect rejected: ${r_bad.err}")
         .wrap_add(assert_eq(r_inf.err, "", "infallible extern effect accepted"))
         .wrap_add(assert_eq(r_ok.err, "", "Result<String, HttpErr> extern effect accepted"))
@@ -355,7 +355,53 @@ host_test Test.SelfAx.selftest_fallible_effect_contract() {
         .wrap_add(assert_eq(im.err, "", "prelude HttpErr lowers cleanly"))
         .wrap_add(assert_eq(aerr, "", "core3_src with rt__res_* compiles cleanly"))
         .wrap_add(assert(hex.len() > 0, "native binary emitted"))
-        .wrap_add(assert(c3.contains("rt__res_ok") && c3.contains("rt__res_err1") && c3.contains("rt__res_err2"), "rt__res helpers present in core3_src"))
+        .wrap_add(assert(c3.contains("rt__res_ok") && c3.contains("rt__res_err1") && c3.contains("rt__res_err2"), "rt__res helpers present in core2 bundle"))
+}
+
+host_test Test.SelfAx.selftest_from_json_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct Inner { count: U64 }
+struct Req { name: String, inner: Inner }
+fn parse_req(+s: String) -> Result<Req, JsonErr> {
+    let +v = Req::from_json(s)?;
+    Result::Ok(v)
+}
+fn outer_fn(+s: String) -> Result<U64, JsonErr> {
+    let +r = parse_req(s)?;
+    Result::Ok(r.inner.count)
+}
+fn main() -> String {
+    let +ok_s = match outer_fn("{\"name\":\"ci\",\"inner\":{\"count\":7}}") {
+        Result::Ok(n) => f"OK:${n.to_str()}",
+        Result::Err(e) => f"UNEXP:${e.field}:${e.reason}",
+    };
+    let +bad_obj = match outer_fn("not-an-object") {
+        Result::Ok(_) => "UNEXP_OBJ",
+        Result::Err(e) => f"OBJ:${e.field}|${e.reason}|${e.trace()}",
+    };
+    let +bad_fld = match outer_fn("{\"inner\":{\"count\":7}}") {
+        Result::Ok(_) => "UNEXP_FLD",
+        Result::Err(e) => f"FLD:${e.field}|${e.reason}|${e.trace()}",
+    };
+    let +bad_sub = match outer_fn("{\"name\":\"ci\",\"inner\":{\"count\":\"oops\"}}") {
+        Result::Ok(_) => "UNEXP_SUB",
+        Result::Err(e) => f"SUB:${e.field}|${e.reason}|${e.trace()}",
+    };
+    f"${ok_s}\n${bad_obj}\n${bad_fld}\n${bad_sub}"
+}
+"#;
+        let +drop_src = "struct Item { id: U64 }\nfn main() -> U64 { let _ = Item::from_json(\"{}\"); 0 }\n";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +cd = Emit.Build.compile_dirt_source(drop_src);
+        let +ok_b = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_from_json_res.bin") == 0;
+        let +out = if ok_b { Process.run_bin_out("/tmp/dt_from_json_res.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cr.err}" };
+        assert_eq(cr.err, "", "from_json Result program compiles")
+            .wrap_add(assert(cd.err.contains("DroppedResult"), f"discarded from_json rejected: ${cd.err}"))
+            .wrap_add(assert(out.contains("OK:7"), f"valid from_json ok: ${out}"))
+            .wrap_add(assert(out.contains("OBJ:|invalid json object|") && out.contains("@outer_fn:"), f"invalid json object trace: ${out}"))
+            .wrap_add(assert(out.contains("FLD:name|expected String|") && out.contains("@parse_req:") && out.contains("@outer_fn:"), f"missing field error + trace: ${out}"))
+            .wrap_add(assert(out.contains("SUB:count|expected U64|") && out.contains("(inner)") && out.contains("@outer_fn:"), f"nested struct field error + trace: ${out}"))
+    } }
 }
 
 host_test Test.SelfAx.selftest_budget_dispatch_hint() {
