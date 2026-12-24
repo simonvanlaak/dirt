@@ -384,6 +384,8 @@ fn smt_sort_of(+bty: String, +enum_set: Map<String, U64>) -> String {
         "Int"
     } else if enum_set.contains(bty) {
         bty
+    } else if bty == "Array" || bty.starts_with("Array<") {
+        "Int"
     } else {
         ""
     }
@@ -408,6 +410,8 @@ fn smt_range_assert(+pname: String, +bty: String) -> String {
         f"(assert (and (>= v__${pname} (- 9223372036854775808)) (< v__${pname} 9223372036854775808)))\n"
     } else if bty == "Nat" {
         f"(assert (>= v__${pname} 0))\n"
+    } else if bty == "Array" || bty.starts_with("Array<") {
+        f"(assert (and (>= v__${pname} 0) (< v__${pname} 18446744073709551616)))\n"
     } else {
         ""
     }
@@ -1096,20 +1100,24 @@ fn collect_enum_variants(
         }
     } else {
         let +vname = ts.texts.get_str(pos);
+        let +ev_key = "$enum_variants:".concat(ename);
+        let +prev_ev = sf.get_str(ev_key);
+        let +next_ev = if prev_ev == "" { vname } else { f"${prev_ev},${vname}" };
+        let +sf1 = sf.insert(ev_key, next_ev);
         let +line = f"  ${ename}__${vname} = ${idx.to_str()},\n";
         let +ssep = if smt_acc == "" { "" } else { " " };
         let +sc = f"${ssep}(dt__${ename}__${vname})";
         let +p1 = pos.wrap_add(1);
         if ts.kinds.get_u64(p1) == 6 {
             let +pfx = f"${ename}::${vname}";
-            let +fr = collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf);
+            let +fr = collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf1);
             let +p_after_b = str_to_u64(fr.c_fwd);
             let +p2 = if ts.kinds.get_u64(p_after_b) == 10 { p_after_b.wrap_add(1) } else { p_after_b };
             let +umem = f"    struct {\n${fr.c_types}    } ${vname};\n";
             collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc.concat(umem), smt_acc, true, fr.struct_fields)
         } else {
             let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
-            collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc, smt_acc.concat(sc), has_payload, sf)
+            collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc, smt_acc.concat(sc), has_payload, sf1)
         }
     }
 }
@@ -1221,18 +1229,22 @@ fn collect_genum_variants(
         }
     } else {
         let +vname = ts.texts.get_str(pos);
+        let +ev_key = "$enum_variants:".concat(inst_bty);
+        let +prev_ev = sf.get_str(ev_key);
+        let +next_ev = if prev_ev == "" { vname } else { f"${prev_ev},${vname}" };
+        let +sf1 = sf.insert(ev_key, next_ev);
         let +line = f"  ${inst_cty}__${vname} = ${idx.to_str()},\n";
         let +p1 = pos.wrap_add(1);
         if ts.kinds.get_u64(p1) == 6 {
             let +pfx = f"${inst_bty}::${vname}";
-            let +fr = collect_gstruct_fields(rem, ts, p1.wrap_add(1), pfx, tmap, "", sf);
+            let +fr = collect_gstruct_fields(rem, ts, p1.wrap_add(1), pfx, tmap, "", sf1);
             let +p_after_b = str_to_u64(fr.c_fwd);
             let +p2 = if ts.kinds.get_u64(p_after_b) == 10 { p_after_b.wrap_add(1) } else { p_after_b };
             let +umem = f"    struct {\n${fr.c_types}    } ${vname};\n";
             collect_genum_variants(rem.sat_sub(1), ts, p2, inst_bty, inst_cty, idx.wrap_add(1), tmap, c_acc.concat(line), u_acc.concat(umem), true, fr.struct_fields)
         } else {
             let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
-            collect_genum_variants(rem.sat_sub(1), ts, p2, inst_bty, inst_cty, idx.wrap_add(1), tmap, c_acc.concat(line), u_acc, has_payload, sf)
+            collect_genum_variants(rem.sat_sub(1), ts, p2, inst_bty, inst_cty, idx.wrap_add(1), tmap, c_acc.concat(line), u_acc, has_payload, sf1)
         }
     }
 }
@@ -2956,6 +2968,20 @@ fn emit_smt_expr(
                 if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && mname == "value" && syms.struct_fields.contains("$ref_base:".concat(lhs_ty)) {
                     let +bty = syms.struct_fields.get_str("$ref_base:".concat(lhs_ty));
                     emit_smt_expr(fuel.sat_sub(1), 11, ts, p_after_m.wrap_add(2), syms, vtypes, counter, lhs_expr, bty, "")
+                } else if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && mname == "len" && (lhs_ty == "Array" || lhs_ty.starts_with("Array<")) {
+                    emit_smt_expr(fuel.sat_sub(1), 11, ts, p_after_m.wrap_add(2), syms, vtypes, counter, lhs_expr, "U64", "")
+                } else if mname == "push" && (lhs_ty == "Array" || lhs_ty.starts_with("Array<")) {
+                    let +ar = emit_smt_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes, counter, "", "", "");
+                    if ar.err != "" {
+                        ar
+                    } else if ts.kinds.get_u64(ar.pos) != 5 {
+                        ExprRes { pos: ar.pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: "SkipSmt" }
+                    } else if lhs_ty.starts_with("Array<") && types_compat(arr_inner(lhs_ty), ar.ty) == false {
+                        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: ar.counter, err: fmt_diag("TypeMismatch", ts, pos, f"push element type '${ar.ty}' does not match '${lhs_ty}'", "") }
+                    } else {
+                        let +e = f"(mod (+ ${lhs_expr} 1) 18446744073709551616)";
+                        emit_smt_expr(fuel.sat_sub(1), 11, ts, ar.pos.wrap_add(1), syms, vtypes, ar.counter, e, lhs_ty, "")
+                    }
                 } else if ts.kinds.get_u64(p_after_m.wrap_add(1)) == 5 && is_int_type(lhs_ty) && (mname == "to_u8" || mname == "to_u32" || mname == "to_u64" || mname == "to_i64" || mname == "to_nat") {
                     let +p_next = p_after_m.wrap_add(2);
                     if mname == "to_u8" {
@@ -3037,7 +3063,7 @@ fn emit_smt_expr(
         }
     } else if mode == 15 {
         if ts.kinds.get_u64(pos) == 7 {
-            ExprRes { pos: pos.wrap_add(1), stmts: "", expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
+            ExprRes { pos: pos.wrap_add(1), stmts: vtypes.get_str("$smt_cov"), expr: lhs_expr, ty: lhs_ty, counter: counter, err: "" }
         } else {
             let +p_tok = ts.texts.get_str(pos);
             if p_tok == "_" {
@@ -3048,10 +3074,13 @@ fn emit_smt_expr(
                     let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
                     let +closed = lhs_expr.concat(br.expr).concat(repeat_char(counter, ")", ""));
                     let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    ExprRes { pos: p1.wrap_add(1), stmts: "", expr: closed, ty: rty, counter: 0, err: "" }
+                    ExprRes { pos: p1.wrap_add(1), stmts: "$WILD", expr: closed, ty: rty, counter: 0, err: "" }
                 }
             } else {
                 let +vname = ts.texts.get_str(pos.wrap_add(2));
+                let +scr_ty = vtypes.get_str("$smt_scr_ty");
+                let +prev_cov = vtypes.get_str("$smt_cov");
+                let +cov = if p_tok == scr_ty { prev_cov.concat(vname).concat(",") } else { prev_cov };
                 let +br = emit_smt_expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes, counter, "", "", "");
                 if br.err != "" {
                     br
@@ -3060,11 +3089,11 @@ fn emit_smt_expr(
                     let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
                     if ts.kinds.get_u64(p1) == 7 {
                         let +closed = lhs_expr.concat(br.expr).concat(repeat_char(counter, ")", ""));
-                        ExprRes { pos: p1.wrap_add(1), stmts: "", expr: closed, ty: rty, counter: 0, err: "" }
+                        ExprRes { pos: p1.wrap_add(1), stmts: cov, expr: closed, ty: rty, counter: 0, err: "" }
                     } else {
                         let +cond = f"(= ${aux_s} dt__${p_tok}__${vname})";
                         let +piece = f"(ite ${cond} ${br.expr} ";
-                        emit_smt_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes, counter.wrap_add(1), lhs_expr.concat(piece), rty, aux_s)
+                        emit_smt_expr(fuel.sat_sub(1), 15, ts, p1, syms, vtypes.insert("$smt_cov", cov), counter.wrap_add(1), lhs_expr.concat(piece), rty, aux_s)
                     }
                 }
             }
@@ -3137,7 +3166,23 @@ fn emit_smt_expr(
             if sr.err != "" {
                 sr
             } else {
-                emit_smt_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, vtypes, 0, "", "", sr.expr)
+                let +mvt = vtypes.insert("$smt_cov", ",").insert("$smt_scr_ty", sr.ty);
+                let +mr = emit_smt_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, mvt, 0, "", "", sr.expr);
+                if mr.err != "" {
+                    mr
+                } else if syms.struct_fields.contains("$enum_variants:".concat(sr.ty)) && mr.stmts != "$WILD" {
+                    let +vlist = syms.struct_fields.get_str("$enum_variants:".concat(sr.ty));
+                    let +miss = check_enum_variants_covered(vlist.len().wrap_add(2), vlist, 0, mr.stmts, ",", ",");
+                    if miss != "" {
+                        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: mr.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, f"match on enum '${sr.ty}' in law is missing variant '${sr.ty}::${miss}'", f"add '${sr.ty}::${miss} => ...' or '_ => ...'") }
+                    } else {
+                        ExprRes { pos: mr.pos, stmts: "", expr: mr.expr, ty: mr.ty, counter: mr.counter, err: "" }
+                    }
+                } else if (is_int_type(sr.ty) || sr.ty == "String") && mr.stmts != "$WILD" {
+                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: mr.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, f"match on '${sr.ty}' in law requires wildcard '_' arm", "add '_ => ...'") }
+                } else {
+                    ExprRes { pos: mr.pos, stmts: "", expr: mr.expr, ty: mr.ty, counter: mr.counter, err: "" }
+                }
             }
         } else if txt == "provide" {
             let +lname = ts.texts.get_str(pos.wrap_add(2));
@@ -3158,7 +3203,9 @@ fn emit_smt_expr(
             let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
             if k1 == 12 {
                 let +vname = ts.texts.get_str(pos.wrap_add(2));
-                if syms.enum_set.contains(txt) {
+                if txt == "Array" && vname == "new" {
+                    ExprRes { pos: pos.wrap_add(5), stmts: "", expr: "0", ty: "Array", counter: counter, err: "" }
+                } else if syms.enum_set.contains(txt) {
                     ExprRes { pos: pos.wrap_add(3), stmts: "", expr: f"dt__${txt}__${vname}", ty: txt, counter: counter, err: "" }
                 } else {
                     ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: counter, err: "SkipSmt" }
@@ -9703,29 +9750,37 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                 };
                 if mname == "map" || mname == "filter" {
                     let +p_pipe = p_after_m.wrap_add(1);
-                    let +vparam = ts.texts.get_str(p_pipe.wrap_add(1));
-                    let +p_body = p_pipe.wrap_add(3);
-                    let +bvt = vtypes.insert(vparam, ety).insert("$reuse:".concat(vparam), "1").insert("$tail", "0");
-                    let +br = emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, counter.wrap_add(2), "", "", "", "");
-                    if br.err != "" {
-                        br
-                    } else {
-                        let +p_end = if ts.kinds.get_u64(br.pos) == 5 { br.pos.wrap_add(1) } else { br.pos };
-                        let +out_v = "_ho".concat(br.counter.to_str());
-                        if mname == "map" {
-                            let +rty = resolve_concrete_ty(br.ty);
-                            let +push_st = if is_boxed_elem_ty(rty) {
-                                let +bx = "_hbx".concat(br.counter.wrap_add(1).to_str());
-                                f"    ${c_type_of(rty)}* ${bx} = (${c_type_of(rty)}*)dirt_rc_alloc_drop(sizeof(${c_type_of(rty)}), NULL); *${bx} = ${br.expr}; ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)${bx});\n"
-                            } else {
-                                f"    ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)(${br.expr}));\n"
-                            };
-                            let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${vparam} = ${eget};\n${br.stmts}${push_st}  }\n";
-                            emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(2), out_v, f"Array<${rty}>", code, "")
+                    if ts.texts.get_str(p_pipe) == "|" {
+                        let +vparam = ts.texts.get_str(p_pipe.wrap_add(1));
+                        let +p_body = p_pipe.wrap_add(3);
+                        let +bvt = vtypes.insert(vparam, ety).insert("$reuse:".concat(vparam), "1").insert("$tail", "0");
+                        let +br = emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, counter.wrap_add(2), "", "", "", "");
+                        if br.err != "" {
+                            br
+                        } else if mname == "filter" && br.ty != "Bool" {
+                            ExprRes { pos: p_body, stmts: "", expr: "0", ty: "U64", counter: br.counter, err: fmt_diag("TypeMismatch", ts, p_body, f"filter predicate must be Bool, got '${br.ty}'", "") }
                         } else {
-                            let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${vparam} = ${eget};\n${br.stmts}    if (${br.expr}) ${out_v} = dirt_array_push(${out_v}, dirt_array_get_u64(${esrc}, ${ei}));\n  }\n";
-                            emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(1), out_v, lhs_ty, code, "")
+                            let +p_end = if ts.kinds.get_u64(br.pos) == 5 { br.pos.wrap_add(1) } else { br.pos };
+                            let +out_v = "_ho".concat(br.counter.to_str());
+                            if mname == "map" {
+                                let +rty = resolve_concrete_ty(br.ty);
+                                let +push_st = if is_boxed_elem_ty(rty) {
+                                    let +bx = "_hbx".concat(br.counter.wrap_add(1).to_str());
+                                    f"    ${c_type_of(rty)}* ${bx} = (${c_type_of(rty)}*)dirt_rc_alloc_drop(sizeof(${c_type_of(rty)}), NULL); *${bx} = ${br.expr}; ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)${bx});\n"
+                                } else {
+                                    f"    ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)(${br.expr}));\n"
+                                };
+                                let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${vparam} = ${eget};\n${br.stmts}${push_st}  }\n";
+                                emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(2), out_v, f"Array<${rty}>", code, "")
+                            } else {
+                                let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${vparam} = ${eget};\n${br.stmts}    if (${br.expr}) ${out_v} = dirt_array_push(${out_v}, dirt_array_get_u64(${esrc}, ${ei}));\n  }\n";
+                                emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter.wrap_add(1), out_v, lhs_ty, code, "")
+                            }
                         }
+                    } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
+                        emit_array_hof_named(fuel.sat_sub(1), ts, p_pipe, mname, syms, vtypes, counter, lhs_expr, lhs_ty, lhs_stmts, ety, esrc, ei, eget)
+                    } else {
+                        ExprRes { pos: p_pipe, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("SyntaxError", ts, p_pipe, f"${mname} expects a function name or '|x| expr' closure", "") }
                     }
                 } else {
                     let +ir = emit_expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes.insert("$tail", "0"), counter.wrap_add(2), "", "", "", "");
@@ -9733,18 +9788,24 @@ fn emit_postfix_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                         ir
                     } else {
                         let +p_pipe = if ts.kinds.get_u64(ir.pos) == 10 { ir.pos.wrap_add(1) } else { ir.pos };
-                        let +aparam = ts.texts.get_str(p_pipe.wrap_add(1));
-                        let +eparam = ts.texts.get_str(p_pipe.wrap_add(3));
-                        let +p_body = p_pipe.wrap_add(5);
-                        let +aty = resolve_concrete_ty(ir.ty);
-                        let +bvt = vtypes.insert(aparam, aty).insert("$reuse:".concat(aparam), "1").insert(eparam, ety).insert("$reuse:".concat(eparam), "1").insert("$tail", "0");
-                        let +br = emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, ir.counter, "", "", "", "");
-                        if br.err != "" {
-                            br
+                        if ts.texts.get_str(p_pipe) == "|" {
+                            let +aparam = ts.texts.get_str(p_pipe.wrap_add(1));
+                            let +eparam = ts.texts.get_str(p_pipe.wrap_add(3));
+                            let +p_body = p_pipe.wrap_add(5);
+                            let +aty = resolve_concrete_ty(ir.ty);
+                            let +bvt = vtypes.insert(aparam, aty).insert("$reuse:".concat(aparam), "1").insert(eparam, ety).insert("$reuse:".concat(eparam), "1").insert("$tail", "0");
+                            let +br = emit_expr(fuel.sat_sub(1), 1, ts, p_body, syms, bvt, ir.counter, "", "", "", "");
+                            if br.err != "" {
+                                br
+                            } else {
+                                let +p_end = if ts.kinds.get_u64(br.pos) == 5 { br.pos.wrap_add(1) } else { br.pos };
+                                let +code = f"${lhs_stmts}${ir.stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  ${c_type_of(aty)} ${aparam} = ${ir.expr};\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${eparam} = ${eget};\n${br.stmts}    ${aparam} = ${br.expr};\n  }\n";
+                                emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter, aparam, aty, code, "")
+                            }
+                        } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
+                            emit_array_fold_named(fuel.sat_sub(1), ts, p_pipe, syms, vtypes, ir, lhs_expr, lhs_stmts, ety, esrc, ei, eget)
                         } else {
-                            let +p_end = if ts.kinds.get_u64(br.pos) == 5 { br.pos.wrap_add(1) } else { br.pos };
-                            let +code = f"${lhs_stmts}${ir.stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  ${c_type_of(aty)} ${aparam} = ${ir.expr};\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${eparam} = ${eget};\n${br.stmts}    ${aparam} = ${br.expr};\n  }\n";
-                            emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, br.counter, aparam, aty, code, "")
+                            ExprRes { pos: p_pipe, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("SyntaxError", ts, p_pipe, "fold expects a function name or '|acc, x| expr' closure", "") }
                         }
                     }
                 }
@@ -10503,14 +10564,23 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                 let +svar = if ts.kinds.get_u64(pos.wrap_add(1)) == 1 && sr.pos == pos.wrap_add(2) { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
                 let +mvt = vtypes.insert("$scr_ty", sr.ty).insert("$scr_var", svar).insert("$scr_has_zero", "0");
                 let +ar = emit_expr(fuel.sat_sub(1), 15, ts, sr.pos.wrap_add(1), syms, mvt, sr.counter.wrap_add(2), scr_v, "", "", out_v);
+                let +has_wild = ar.stmts.contains("else {") || ar.stmts.starts_with("  {\n");
+                let +enum_miss = if ar.err == "" && has_wild == false && syms.struct_fields.contains("$enum_variants:".concat(sr.ty)) {
+                    let +vlist = syms.struct_fields.get_str("$enum_variants:".concat(sr.ty));
+                    check_enum_variants_covered(vlist.len().wrap_add(2), vlist, 0, ar.stmts, f"(${scr_v}.tag == ${c_type_of(sr.ty)}__", ")")
+                } else {
+                    ""
+                };
                 if ar.err != "" {
                     ar
-                } else if (is_int_type(sr.ty) || sr.ty == "String") && ar.stmts.contains("else {") == false {
+                } else if (is_int_type(sr.ty) || sr.ty == "String") && has_wild == false {
                     ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, f"match on '${sr.ty}' requires wildcard '_' arm", "add '_ => ...'") }
-                } else if sr.ty.starts_with("Option<") && ar.stmts.contains("else {") == false && (ar.stmts.contains(f"(${scr_v}.is_some)") == false || ar.stmts.contains(f"(!${scr_v}.is_some)") == false) {
+                } else if sr.ty.starts_with("Option<") && has_wild == false && (ar.stmts.contains(f"(${scr_v}.is_some)") == false || ar.stmts.contains(f"(!${scr_v}.is_some)") == false) {
                     ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on Option must cover Some and None", "add Option::Some(...) and Option::None") }
-                } else if sr.ty.starts_with("Result<") && ar.stmts.contains("else {") == false && (((ar.stmts.contains(f"(${scr_v}.is_ok)") || (ar.stmts.contains(f"(${scr_v}.is_ok && ${scr_v}.data.ok.is_some)") && ar.stmts.contains(f"(${scr_v}.is_ok && !${scr_v}.data.ok.is_some)"))) == false) || ar.stmts.contains(f"(!${scr_v}.is_ok)") == false) {
+                } else if sr.ty.starts_with("Result<") && has_wild == false && (((ar.stmts.contains(f"(${scr_v}.is_ok)") || (ar.stmts.contains(f"(${scr_v}.is_ok && ${scr_v}.data.ok.is_some)") && ar.stmts.contains(f"(${scr_v}.is_ok && !${scr_v}.data.ok.is_some)"))) == false) || ar.stmts.contains(f"(!${scr_v}.is_ok)") == false) {
                     ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, "match on Result must cover Ok and Err", "add Result::Ok(...) and Result::Err(...)") }
+                } else if enum_miss != "" {
+                    ExprRes { pos: ar.pos, stmts: "", expr: "0", ty: "U64", counter: ar.counter, err: fmt_diag("NonExhaustiveMatch", ts, pos, f"match on enum '${sr.ty}' is missing variant '${sr.ty}::${enum_miss}'", f"add '${sr.ty}::${enum_miss} => ...' or '_ => ...'") }
                 } else {
                     let +cty = c_type_of(ar.ty);
                     let +code = sr.stmts
@@ -10782,42 +10852,7 @@ fn emit_primary_expr(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vty
                     ExprRes { pos: p_after_v, stmts: st, expr: ev, ty: tr.bty, counter: counter.wrap_add(1), err: "" }
                 }
             } else if k1 == 8 && syms.struct_fields.contains("$gfn_pos:".concat(txt)) {
-                let +ar_ang = collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 1, "<");
-                let +targs = ar_ang.expr.slice(1, ar_ang.expr.len().sat_sub(1));
-                let +tparams = syms.struct_fields.get_str("$gfn_tparams:".concat(txt));
-                let +tmap = build_tparam_map(16, tparams, 0, targs, 0, empty_str_map());
-                let +gpos = str_to_u64(syms.struct_fields.get_str("$gfn_pos:".concat(txt)));
-                let +gpr = parse_params(ts, gpos, syms.enum_set);
-                let +gtr = parse_type_ref(ts, gpr.pos.wrap_add(1));
-                let +ret_bty = subst_type_name(16, gtr.bty, tmap);
-                let +p_args = ar_ang.pos.wrap_add(1);
-                let +arg_r = emit_expr(fuel.sat_sub(1), 12, ts, p_args, syms, vtypes, counter, "", "", "", "");
-                if arg_r.err != "" {
-                    arg_r
-                } else {
-                    let +pn0 = gpr.first_param;
-                    let +ptys = gpr.vtypes.get_str("$ptys");
-                    let +si0 = scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
-                    let +p0_ty = subst_type_name(16, ptys.slice(0, si0), tmap);
-                    let +c0 = "_gf0_".concat(arg_r.counter.to_str());
-                    let +gvt0 = empty_str_map().insert("$cur_fn", txt).insert("$cur_ret", ret_bty).insert("$tail", "0");
-                    let +gvt1 = if pn0 != "" { gvt0.insert(pn0, p0_ty).insert("$cvar:".concat(pn0), c0).insert("$reuse:".concat(pn0), "1") } else { gvt0 };
-                    let +st0 = if pn0 != "" { arg_r.stmts.concat("  ").concat(c_type_of(p0_ty)).concat(" ").concat(c0).concat(" = ").concat(arg_r.expr).concat(";\n") } else { arg_r.stmts };
-                    let +c_base = arg_r.counter.wrap_add(1);
-                    let +p_comma = scan_csv_item(gpr.param_names_csv.len().wrap_add(1), gpr.param_names_csv, 0);
-                    let +has_p1 = p_comma < gpr.param_names_csv.len();
-                    let +pn1 = if has_p1 { gpr.param_names_csv.slice(p_comma.wrap_add(1), gpr.param_names_csv.len()) } else { "" };
-                    let +p1_ty = if has_p1 && si0 < ptys.len() { subst_type_name(16, ptys.slice(si0.wrap_add(1), ptys.len()), tmap) } else { "U64" };
-                    let +c1 = "_gf1_".concat(c_base.to_str());
-                    let +gvt2 = if has_p1 { gvt1.insert(pn1, p1_ty).insert("$cvar:".concat(pn1), c1).insert("$reuse:".concat(pn1), "1") } else { gvt1 };
-                    let +st1 = if has_p1 { f"${st0}  ${c_type_of(p1_ty)} ${c1} = ${arg_r.ty};\n" } else { st0 };
-                    let +br = emit_expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt2, c_base.wrap_add(1), "", "", "", "");
-                    if br.err != "" {
-                        br
-                    } else {
-                        ExprRes { pos: arg_r.pos, stmts: st1.concat(br.stmts), expr: br.expr, ty: ret_bty, counter: br.counter, err: "" }
-                    }
-                }
+                emit_gfn_call(fuel.sat_sub(1), ts, pos, txt, syms, vtypes, counter)
             } else if k1 == 6 && is_upper(txt.byte_at(0)) && syms.struct_fields.contains("$const:".concat(txt)) == false {
                 let +sv = "_st".concat(counter.to_str());
                 let +fr = emit_expr(fuel.sat_sub(1), 14, ts, pos.wrap_add(2), syms, vtypes, counter.wrap_add(1), "", "", "", sv);
@@ -14208,6 +14243,29 @@ fn db_bag_check_libs(+db: String) -> U64 needs { Process, Sqlite, Io } {
     0
 }
 
+fn check_enum_variants_covered(
+    rem: U64,
+    +vlist: String,
+    idx: U64,
+    +haystack: String,
+    +prefix: String,
+    +suffix: String,
+) -> String {
+    if rem == 0 || idx >= vlist.len() {
+        ""
+    } else {
+        let +ve = scan_csv_item(vlist.len().wrap_add(2), vlist, idx);
+        let +vn = vlist.slice(idx, ve);
+        let +needle = f"${prefix}${vn}${suffix}";
+        if haystack.contains(needle) == false {
+            vn
+        } else {
+            let +next_i = if ve < vlist.len() { ve.wrap_add(1) } else { vlist.len() };
+            check_enum_variants_covered(rem.sat_sub(1), vlist, next_i, haystack, prefix, suffix)
+        }
+    }
+}
+
 fn rt_archive() -> String {
     r#"
 #include <sys/stat.h>
@@ -14932,6 +14990,14 @@ fn emit_struct_from_json_fields_loop(rem: U64, +flds: Array<String>, idx: U64, a
     }
 }
 
+fn gfn_arg_ok(+syms: SymTables, +param_ty: String, +arg_ty: String) -> Bool {
+    if syms.struct_fields.contains("$ref_base:".concat(param_ty)) {
+        arg_ty == param_ty
+    } else {
+        types_compat(param_ty, arg_ty)
+    }
+}
+
 fn rt_crypto_rs256() -> String {
     r#"
 static void* g_dirt_crypto_lib = NULL;
@@ -15135,6 +15201,101 @@ fn run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Process, Io 
     }
 }
 
+fn emit_gfn_call(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +txt: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    counter: U64,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "FuelExhausted" }
+    } else {
+        let +ar_ang = collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 1, "<");
+        let +targs = ar_ang.expr.slice(1, ar_ang.expr.len().sat_sub(1));
+        let +tparams = syms.struct_fields.get_str("$gfn_tparams:".concat(txt));
+        let +tmap = build_tparam_map(16, tparams, 0, targs, 0, empty_str_map());
+        let +gpos = str_to_u64(syms.struct_fields.get_str("$gfn_pos:".concat(txt)));
+        let +gpr = parse_params(ts, gpos, syms.enum_set);
+        let +gtr = parse_type_ref(ts, gpr.pos.wrap_add(1));
+        let +ret_bty = subst_type_name(16, gtr.bty, tmap);
+        let +p_args = ar_ang.pos.wrap_add(1);
+        let +pn0 = gpr.first_param;
+        let +ptys = gpr.vtypes.get_str("$ptys");
+        let +si0 = scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+        let +p0_ty = subst_type_name(16, ptys.slice(0, si0), tmap);
+        let +p_comma = scan_csv_item(gpr.param_names_csv.len().wrap_add(1), gpr.param_names_csv, 0);
+        let +has_p1 = p_comma < gpr.param_names_csv.len();
+        let +pn1 = if has_p1 { gpr.param_names_csv.slice(p_comma.wrap_add(1), gpr.param_names_csv.len()) } else { "" };
+        let +p1_ty = if has_p1 && si0 < ptys.len() { subst_type_name(16, ptys.slice(si0.wrap_add(1), ptys.len()), tmap) } else { "U64" };
+        let +gvt0 = empty_str_map().insert("$cur_fn", txt).insert("$cur_ret", ret_bty).insert("$tail", "0");
+        if pn0 == "" {
+            if ts.kinds.get_u64(p_args) != 5 {
+                ExprRes { pos: p_args, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("ArityMismatch", ts, p_args, f"generic call '${txt}' expects 0 arguments", "") }
+            } else {
+                let +br = emit_expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt0, counter, "", "", "", "");
+                if br.err != "" {
+                    br
+                } else {
+                    ExprRes { pos: p_args.wrap_add(1), stmts: br.stmts, expr: br.expr, ty: ret_bty, counter: br.counter, err: "" }
+                }
+            }
+        } else if ts.kinds.get_u64(p_args) == 5 {
+            ExprRes { pos: p_args, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("ArityMismatch", ts, p_args, f"generic call '${txt}' missing argument for '${pn0}: ${p0_ty}'", "") }
+        } else {
+            let +r0 = emit_expr(fuel.sat_sub(1), 1, ts, p_args, syms, vtypes.insert("$tail", "0"), counter, "", "", "", "");
+            if r0.err != "" {
+                r0
+            } else if gfn_arg_ok(syms, p0_ty, r0.ty) == false {
+                ExprRes { pos: p_args, stmts: "", expr: "0", ty: "U64", counter: r0.counter, err: fmt_diag("TypeMismatch", ts, p_args, f"generic call '${txt}' argument type '${r0.ty}' does not match parameter type '${p0_ty}'", "") }
+            } else {
+                let +p_after0 = if ts.kinds.get_u64(r0.pos) == 10 { r0.pos.wrap_add(1) } else { r0.pos };
+                let +c0 = "_gf0_".concat(r0.counter.to_str());
+                let +gvt1 = gvt0.insert(pn0, p0_ty).insert("$cvar:".concat(pn0), c0).insert("$reuse:".concat(pn0), "1");
+                let +st0 = f"${r0.stmts}  ${c_type_of(p0_ty)} ${c0} = ${r0.expr};\n";
+                if has_p1 == false {
+                    if ts.kinds.get_u64(p_after0) != 5 {
+                        ExprRes { pos: p_after0, stmts: "", expr: "0", ty: "U64", counter: r0.counter, err: fmt_diag("ArityMismatch", ts, p_after0, f"too many arguments in generic call '${txt}'", "") }
+                    } else {
+                        let +br = emit_expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt1, r0.counter.wrap_add(1), "", "", "", "");
+                        if br.err != "" {
+                            br
+                        } else {
+                            ExprRes { pos: p_after0.wrap_add(1), stmts: st0.concat(br.stmts), expr: br.expr, ty: ret_bty, counter: br.counter, err: "" }
+                        }
+                    }
+                } else if ts.kinds.get_u64(p_after0) == 5 {
+                    ExprRes { pos: p_after0, stmts: "", expr: "0", ty: "U64", counter: r0.counter, err: fmt_diag("ArityMismatch", ts, p_after0, f"generic call '${txt}' missing argument for '${pn1}: ${p1_ty}'", "") }
+                } else {
+                    let +r1 = emit_expr(fuel.sat_sub(1), 1, ts, p_after0, syms, vtypes.insert("$tail", "0"), r0.counter.wrap_add(1), "", "", "", "");
+                    if r1.err != "" {
+                        r1
+                    } else if gfn_arg_ok(syms, p1_ty, r1.ty) == false {
+                        ExprRes { pos: p_after0, stmts: "", expr: "0", ty: "U64", counter: r1.counter, err: fmt_diag("TypeMismatch", ts, p_after0, f"generic call '${txt}' argument type '${r1.ty}' does not match parameter type '${p1_ty}'", "") }
+                    } else {
+                        let +p_after1 = if ts.kinds.get_u64(r1.pos) == 10 { r1.pos.wrap_add(1) } else { r1.pos };
+                        if ts.kinds.get_u64(p_after1) != 5 {
+                            ExprRes { pos: p_after1, stmts: "", expr: "0", ty: "U64", counter: r1.counter, err: fmt_diag("ArityMismatch", ts, p_after1, f"too many arguments in generic call '${txt}'", "") }
+                        } else {
+                            let +c1 = "_gf1_".concat(r1.counter.to_str());
+                            let +gvt2 = gvt1.insert(pn1, p1_ty).insert("$cvar:".concat(pn1), c1).insert("$reuse:".concat(pn1), "1");
+                            let +st1 = f"${st0}${r1.stmts}  ${c_type_of(p1_ty)} ${c1} = ${r1.expr};\n";
+                            let +br = emit_expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt2, r1.counter.wrap_add(1), "", "", "", "");
+                            if br.err != "" {
+                                br
+                            } else {
+                                ExprRes { pos: p_after1.wrap_add(1), stmts: st1.concat(br.stmts), expr: br.expr, ty: ret_bty, counter: br.counter, err: "" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn emit_struct_from_json_fn(+sname: String, +fl_csv: String) -> String {
     let +flds = fl_csv.split(",");
     let +body = emit_struct_from_json_fields_loop(flds.len().wrap_add(1), flds, 0, StrBuf::new());
@@ -15150,6 +15311,65 @@ fn Yaml.ws_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
             Yaml.ws_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
         } else {
             pos
+        }
+    }
+}
+
+fn emit_array_hof_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_arg: U64,
+    +mname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    counter: U64,
+    +lhs_expr: String,
+    +lhs_ty: String,
+    +lhs_stmts: String,
+    +ety: String,
+    +esrc: String,
+    +ei: String,
+    +eget: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: "FuelExhausted" }
+    } else {
+        let +fname = ts.texts.get_str(p_arg);
+        if syms.fn_ret.contains(fname) == false {
+            ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("UnknownFn", ts, p_arg, f"undefined callback function '${fname}'", "") }
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si = scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +rty = resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("MissingCapability", ts, p_arg, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide") }
+            } else if ptys == "" || si < ptys.len() {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("ArityMismatch", ts, p_arg, f"${mname} callback '${fname}' must take exactly 1 parameter", "") }
+            } else if gfn_arg_ok(syms, ptys, ety) == false {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, p_arg, f"${mname} callback '${fname}' expects '${ptys}', got element type '${ety}'", "") }
+            } else if mname == "filter" && rty != "Bool" {
+                ExprRes { pos: p_arg, stmts: "", expr: "0", ty: "U64", counter: counter, err: fmt_diag("TypeMismatch", ts, p_arg, f"filter callback '${fname}' must return Bool, got '${rty}'", "") }
+            } else {
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { c_ident(fname) } else { "fn_u__".concat(c_ident(fname)) };
+                let +out_v = "_ho".concat(counter.wrap_add(2).to_str());
+                let +ev = "_he".concat(counter.wrap_add(3).to_str());
+                let +p_end = p_arg.wrap_add(2);
+                if mname == "map" {
+                    let +rv = "_hr".concat(counter.wrap_add(4).to_str());
+                    let +push_st = if is_boxed_elem_ty(rty) {
+                        let +bx = "_hbx".concat(counter.wrap_add(5).to_str());
+                        f"    ${c_type_of(rty)}* ${bx} = (${c_type_of(rty)}*)dirt_rc_alloc_drop(sizeof(${c_type_of(rty)}), NULL); *${bx} = ${rv}; ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)${bx});\n"
+                    } else {
+                        f"    ${out_v} = dirt_array_push(${out_v}, (uint64_t)(uintptr_t)(${rv}));\n"
+                    };
+                    let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${ev} = ${eget};\n    ${c_type_of(rty)} ${rv} = ${cname}(${ev});\n${push_st}  }\n";
+                    emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, counter.wrap_add(6), out_v, f"Array<${rty}>", code, "")
+                } else {
+                    let +code = f"${lhs_stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  DirtArray* ${out_v} = dirt_array_new();\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${ev} = ${eget};\n    if (${cname}(${ev})) ${out_v} = dirt_array_push(${out_v}, dirt_array_get_u64(${esrc}, ${ei}));\n  }\n";
+                    emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, counter.wrap_add(4), out_v, lhs_ty, code, "")
+                }
+            }
         }
     }
 }
@@ -15191,6 +15411,57 @@ fn Yaml.strip_comment_loop(rem: U64, +s: String, pos: U64, in_sq: Bool, in_dq: B
             pos
         } else {
             Yaml.strip_comment_loop(rem.sat_sub(1), s, pos.wrap_add(1), in_sq, in_dq, false)
+        }
+    }
+}
+
+fn emit_array_fold_named(
+    fuel: U64,
+    +ts: TokStream,
+    p_cb: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    +ir: ExprRes,
+    +lhs_expr: String,
+    +lhs_stmts: String,
+    +ety: String,
+    +esrc: String,
+    +ei: String,
+    +eget: String,
+) -> ExprRes {
+    if fuel == 0 {
+        ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: "FuelExhausted" }
+    } else {
+        let +fname = ts.texts.get_str(p_cb);
+        if syms.fn_ret.contains(fname) == false {
+            ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("UnknownFn", ts, p_cb, f"undefined callback function '${fname}'", "") }
+        } else {
+            let +req_effs = syms.fn_needs.get_str(fname);
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +si0 = scan_semi_item(ptys.len().wrap_add(1), ptys, 0);
+            let +p0_ty = ptys.slice(0, si0);
+            let +rest = if si0 < ptys.len() { ptys.slice(si0.wrap_add(1), ptys.len()) } else { "" };
+            let +si1 = scan_semi_item(rest.len().wrap_add(1), rest, 0);
+            let +rty = resolve_concrete_ty(syms.fn_ret.get_str(fname));
+            if check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("MissingCapability", ts, p_cb, f"callback '${fname}' requires effects {${req_effs}}", "declare them in needs or provide") }
+            } else if rest == "" || si1 < rest.len() {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("ArityMismatch", ts, p_cb, f"fold callback '${fname}' must take exactly 2 parameters (acc, elem)", "") }
+            } else if gfn_arg_ok(syms, p0_ty, ir.ty) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("TypeMismatch", ts, p_cb, f"fold init type '${ir.ty}' does not match callback accumulator type '${p0_ty}'", "") }
+            } else if gfn_arg_ok(syms, rest, ety) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("TypeMismatch", ts, p_cb, f"fold callback '${fname}' expects element '${rest}', got '${ety}'", "") }
+            } else if types_compat(p0_ty, rty) == false {
+                ExprRes { pos: p_cb, stmts: "", expr: "0", ty: "U64", counter: ir.counter, err: fmt_diag("TypeMismatch", ts, p_cb, f"fold callback '${fname}' returns '${rty}', expected accumulator type '${p0_ty}'", "") }
+            } else {
+                let +aty = resolve_concrete_ty(p0_ty);
+                let +cname = if syms.fn_export.get_u64(fname) == 1 { c_ident(fname) } else { "fn_u__".concat(c_ident(fname)) };
+                let +acc_v = "_ha".concat(ir.counter.to_str());
+                let +ev = "_he".concat(ir.counter.wrap_add(1).to_str());
+                let +p_end = p_cb.wrap_add(2);
+                let +code = f"${lhs_stmts}${ir.stmts}  DirtArray* ${esrc} = ${lhs_expr};\n  ${c_type_of(aty)} ${acc_v} = ${ir.expr};\n  for (uint64_t ${ei} = 0; ${ei} < dirt_array_len(${esrc}); ${ei}++) {\n    ${c_type_of(ety)} ${ev} = ${eget};\n    ${acc_v} = ${cname}(${acc_v}, ${ev});\n  }\n";
+                emit_expr(fuel.sat_sub(1), 11, ts, p_end, syms, vtypes, ir.counter.wrap_add(2), acc_v, aty, code, "")
+            }
         }
     }
 }
@@ -17053,6 +17324,43 @@ fn main() -> String {
             .wrap_add(assert(out.contains("r1=1|r2=1|st3=200|seq=1|err=1|hm=1|jwt=1"), f"http+rs256 output: ${out}"))
             .wrap_add(assert(mout.contains("200\n\nhello-mem|200|hello-mem"), f"memhttp output: ${mout}"))
     } }
+}
+
+host_test selftest_prover_exhaustiveness_and_collections() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_enum_fn = compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> U64 { match c { Color::Red => 1 } }\nfn main() -> U64 { f(Color::Red) }\n");
+        let +bad_enum_law = compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +ok_enum_law = compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
+        let +bad_gen_ref = compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
+        let +ok_gen_ref = compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
+        let +arr_law_cr = compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
+        let +z3_arr_ok = if arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 {
+            Process.run_z3(arr_law_cr.law_smts.get_str(0))
+        } else {
+            "ERR:".concat(arr_law_cr.err)
+        };
+        let +arr_bad_cr = compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
+        let +z3_arr_bad = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
+            Process.run_z3(arr_bad_cr.law_smts.get_str(0))
+        } else {
+            "ERR:".concat(arr_bad_cr.err)
+        };
+        let +bad_hof_cb = compile_dirt_source("fn not_bool(x: U64) -> U64 { x }\nfn main() -> U64 { let +a = Array::new().push(1); a.filter(not_bool).len() }\n");
+        let +hof_src = "fn dbl(x: U64) -> U64 { x.wrap_mul(2) }\nfn gt4(x: U64) -> Bool { x > 4 }\nfn sum_u(acc: U64, x: U64) -> U64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> Bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Array::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Array::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_str()}|${joined}\"\n}\n";
+        let +hof_cr = compile_dirt_source(hof_src);
+        let +hof_built = hof_cr.err == "" && Fs.write_file("/tmp/dt_hof_test.c", hof_cr.c_code) && Process.compile_c_fast("/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin") == 0;
+        let +hof_out = if hof_built { Process.run_bin_out("/tmp/dt_hof_test.bin", "", "", "", "", "") } else { hof_cr.err };
+        let _cl = Process.run_bin_out("rm", "-f", "/tmp/dt_hof_test.c", "/tmp/dt_hof_test.bin", "", "");
+        assert(bad_enum_fn.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in fn rejected")
+            .wrap_add(assert(bad_enum_law.err.contains("NonExhaustiveMatch"), "non-exhaustive enum match in law rejected"))
+            .wrap_add(assert(ok_enum_law.err == "", "exhaustive enum match in law accepted"))
+            .wrap_add(assert(bad_gen_ref.err.contains("TypeMismatch"), "id<Port>(0) rejected with TypeMismatch"))
+            .wrap_add(assert(ok_gen_ref.err == "", "id<Port>(valid_port) accepted"))
+            .wrap_add(assert_eq(z3_arr_ok, "unsat", "Z3 proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
+            .wrap_add(assert(z3_arr_bad.starts_with("sat"), f"Z3 falsifies false array length law: ${z3_arr_bad}"))
+            .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
+            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
+    } } } }
 }
 
 host_test selftest_fast_precheck_slice() {
