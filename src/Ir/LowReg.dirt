@@ -1,3 +1,54 @@
+fn Ir.LowReg.emit_provide_setup(
+    rem: U64,
+    +mlist: String,
+    idx: U64,
+    +ename: String,
+    +lname: String,
+    is_ext: U64,
+    counter: U64,
+    +setup_acc: String,
+    +restore_acc: String,
+) -> ExprRes {
+    let +mlen = mlist.len();
+    if rem == 0 || idx >= mlen {
+        ExprRes {
+            pos: 0,
+            stmts: setup_acc,
+            expr: restore_acc,
+            ty: "",
+            counter: counter,
+            err: "",
+        }
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, mlist, idx);
+        let +mname = mlist.slice(idx, end);
+        let +ptr = f"eff__${ename}__${mname}";
+        let +sav = "_sav".concat(counter.to_str());
+        let +hfn = if is_ext == 2 {
+            f"ffi__${lname}__${mname}"
+        } else if is_ext == 1 {
+            Core.HostFn.for_name(lname, mname)
+        } else {
+            f"layer__${lname}__${mname}"
+        };
+        if hfn == "NULL" {
+            ExprRes {
+                pos: 0,
+                stmts: "",
+                expr: "",
+                ty: "",
+                counter: counter,
+                err: f"UnknownExternOp (${lname}.${mname}) | hint: extern layers map to built-in host ops; bind custom C symbols with @ffi(\"lib.so\") extern layer",
+            }
+        } else {
+            let +s1 = f"  __auto_type ${sav} = ${ptr};\n  ${ptr} = ${hfn};\n";
+            let +r1 = f"  ${ptr} = ${sav};\n";
+            let +next_i = if end < mlen { end.wrap_add(1) } else { mlen };
+            Ir.LowReg.emit_provide_setup(rem.sat_sub(1), mlist, next_i, ename, lname, is_ext, counter.wrap_add(1), setup_acc.concat(s1), restore_acc.concat(r1))
+        }
+    }
+}
+
 fn Ir.LowReg.check_args_match(rem: U64, +ar: IrArena, lhead: U64, +exp_ptys: String) -> String {
     if rem == 0 {
         ""
@@ -118,7 +169,7 @@ fn Ir.LowReg.build_chain(
         let +k_j = keys.get_str(j);
         let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
         let +rty = syms.fn_ret.get_str(fn_j);
-        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Emit.Core.c_ident(fn_j) } else { "fn_u__".concat(Emit.Core.c_ident(fn_j)) };
+        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
         let (ar1, kv_nid) = Ir.Arena.push(ar, 6, "String", kvar, kvar, "", 0, 0, 0, 0);
         let (ar2, kl_nid) = Ir.Arena.push(ar1, 4, "String", k_j, "", "", 0, 0, 0, 0);
         let (ar3, cmp_nid) = Ir.Arena.push(ar2, 21, "Bool", "String", "String", "", kv_nid, kl_nid, 18, 1);
@@ -281,7 +332,7 @@ fn Ir.LowReg.provide_layers(
             Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("ExternLayerOutsideEntrypoint", ts, lpos, f"extern layer '${lname}' cannot be provided outside main, host_test, or @export", f"extern layer '${lname}' can only be provided in main, host_test, or @export; add 'needs { ${ename} }' to this function instead"))
         } else {
             let +mlist = syms.eff_methods.get_str(ename);
-            let +pr = Emit.Core.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
+            let +pr = Ir.LowReg.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
             if pr.err != "" {
                 Ir.Arena.low_err(ar, ds, lpos, counter, pr.err)
             } else {
@@ -334,7 +385,7 @@ fn Ir.LowReg.build_collect_chain(
         let +k_j = keys.get_str(idx);
         let +fn_j = syms.struct_fields.get_str(f"$reg_fn:${gname}:${k_j}");
         let +rty = syms.fn_ret.get_str(fn_j);
-        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Emit.Core.c_ident(fn_j) } else { "fn_u__".concat(Emit.Core.c_ident(fn_j)) };
+        let +cname = if syms.fn_export.get_u64(fn_j) == 1 { Core.Fmt.c_ident(fn_j) } else { "fn_u__".concat(Core.Fmt.c_ident(fn_j)) };
         let (ar1, call_args) = Ir.LowReg.make_arg_vars(arg_tys.len(), ar, apfx, arg_tys, 0);
         let (ar2, call_nid) = Ir.Arena.push(ar1, 30, rty, fn_j, cname, "", call_args, 0, 0, 0);
         let (ar3, push_nid) = Ir.Arena.push(ar2, 55, arr_ty, "push", prev_ty, elem_ty, prev_nid, call_nid, 0, 0);

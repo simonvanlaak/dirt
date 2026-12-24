@@ -166,25 +166,6 @@ fn Smt.verify_laws_loop(
     }
 }
 
-fn Smt.find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +target_fn: String) -> Array<String> {
-    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
-        Core.Str.empty_strs()
-    } else if ts.texts.get_str(pos) == "fn" && ts.texts.get_str(pos.wrap_add(1)) == target_fn {
-        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
-        let +tr = Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1));
-        let +nr = if ts.texts.get_str(tr.pos) == "needs" {
-            Parse.Syntax.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "")
-        } else {
-            ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
-        };
-        let +b_start = nr.pos.wrap_add(1);
-        let +b_end = Core.Ast.skip_braced(rem, ts, b_start, 1);
-        Parse.Decls.collect_mutations(b_end.sat_sub(b_start).wrap_add(1), src, ts, b_start, b_end, Core.Str.empty_strs())
-    } else {
-        Smt.find_fn_mutations(rem.sat_sub(1), src, ts, pos.wrap_add(1), target_fn)
-    }
-}
-
 fn Smt.verify_laws_quiet_loop(
     rem: U64,
     idx: U64,
@@ -226,24 +207,6 @@ fn Smt.verify_laws_quiet_loop(
             };
             6
         }
-    }
-}
-
-fn Smt.run_mutations_loop(rem: U64, idx: U64, +muts: Array<String>, killed: U64) -> U64 needs { Fs, Process, Sqlite } {
-    if rem == 0 || idx >= muts.len() {
-        killed
-    } else {
-        let +ms = muts.get_str(idx);
-        let +cr = Emit.Build.compile_dirt_source(ms);
-        let +is_killed = if cr.err != "" {
-            1
-        } else if cr.law_names.len() == 0 {
-            0
-        } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "");
-            if vrc == 6 { 1 } else { 0 }
-        };
-        Smt.run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
     }
 }
 
@@ -340,28 +303,6 @@ fn Smt.fast_prove_smt(+smt: String) -> Bool {
                     Smt.fast_prove_goal(32, goal, nonneg) || Smt.Eval.eval_expr(48, goal, Map::new()) == "true"
                 }
             }
-        }
-    }
-}
-
-fn Smt.run_mutations_any_loop(rem: U64, idx: U64, +muts: Array<String>, +db: String, +ro_tag: String, +rel_laws: String) -> U64 needs { Fs, Process, Sqlite } {
-    if rem == 0 || idx >= muts.len() {
-        0
-    } else {
-        let +ms = muts.get_str(idx);
-        let +cr = Emit.Build.compile_dirt_source(ms);
-        let +is_killed = if cr.err != "" {
-            1
-        } else if cr.law_names.len() == 0 {
-            0
-        } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, ro_tag, db, rel_laws, Core.Hash.probe_file_hash("/proc/self/exe"));
-            if vrc == 6 { 1 } else { 0 }
-        };
-        if is_killed > 0 {
-            1
-        } else {
-            Smt.run_mutations_any_loop(rem.sat_sub(1), idx.wrap_add(1), muts, db, ro_tag, rel_laws)
         }
     }
 }

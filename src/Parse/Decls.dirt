@@ -98,7 +98,7 @@ fn Parse.Decls.collect_gstruct_fields(
         let +fname = ts.texts.get_str(pos);
         let +tr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(2));
         let +sbty = Check.Types.subst_type_name(16, tr.bty, tmap);
-        let +scty = Emit.Core.c_type_of(sbty);
+        let +scty = Check.Types.c_type_of(sbty);
         let +key = f"${inst_name}.${fname}";
         let +nsf = sf.insert(key, sbty);
         let +line = f"  ${scty} ${fname};\n";
@@ -179,7 +179,7 @@ fn Parse.Decls.collect_generic_typedefs_loop(
             let +tr = Parse.Syntax.parse_type_ref(ts, pos);
             if tr.bty.starts_with("Tuple<") && seen.contains(tr.cty) == false && Check.Types.tup_all_upper(tr.bty) {
                 let +nseen = seen.insert(tr.cty, 1);
-                let +td = Emit.Decls.emit_tuple_typedef(tr.bty);
+                let +td = Parse.EmitDecls.emit_tuple_typedef(tr.bty);
                 if Check.Types.tup_all_builtin(tr.bty) {
                     Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
                 } else {
@@ -192,7 +192,7 @@ fn Parse.Decls.collect_generic_typedefs_loop(
             let +tr = Parse.Syntax.parse_type_ref(ts, pos);
             if tr.bty.contains("|") && seen.contains(tr.cty) == false {
                 let +nseen = seen.insert(tr.cty, 1);
-                let +td = Emit.Decls.emit_err_union_typedef(tr.bty);
+                let +td = Parse.EmitDecls.emit_err_union_typedef(tr.bty);
                 Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
             } else {
                 Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
@@ -668,7 +668,7 @@ fn Parse.Decls.collect_gen_builtin(
     } else {
         let +nseen = seen.insert(tr.cty, 1);
         if txt == "Tuple" {
-            let +td = Emit.Decls.emit_tuple_typedef(tr.bty);
+            let +td = Parse.EmitDecls.emit_tuple_typedef(tr.bty);
             if Check.Types.tup_all_builtin(tr.bty) {
                 (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen)
             } else {
@@ -679,7 +679,7 @@ fn Parse.Decls.collect_gen_builtin(
             if sf.contains("$has_from_json:".concat(inner)) || sf.contains("$ref_base:".concat(inner)) {
                 (GenTypesRes { pre: pre, post: post, struct_fields: sf, err: "" }, nseen)
             } else {
-                let +td = f"typedef struct { bool is_some; ${Emit.Core.c_type_of(inner)} val; } ${tr.cty};\n";
+                let +td = f"typedef struct { bool is_some; ${Check.Types.c_type_of(inner)} val; } ${tr.cty};\n";
                 if Lex.is_builtin_c_type(inner) {
                     (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen)
                 } else {
@@ -689,11 +689,11 @@ fn Parse.Decls.collect_gen_builtin(
         } else {
             let +ok_t = Core.Util.res_ok_ty(tr.bty);
             let +err_t = Core.Util.res_err_ty(tr.bty);
-            let +eu_cty = Emit.Core.c_type_of(err_t);
+            let +eu_cty = Check.Types.c_type_of(err_t);
             let +need_eu = err_t.contains("|") && nseen.contains(eu_cty) == false;
-            let +eu_td = if need_eu { Emit.Decls.emit_err_union_typedef(err_t) } else { "" };
+            let +eu_td = if need_eu { Parse.EmitDecls.emit_err_union_typedef(err_t) } else { "" };
             let +nseen2 = if need_eu { nseen.insert(eu_cty, 1) } else { nseen };
-            let +td = f"${eu_td}typedef struct { bool is_ok; union { ${Emit.Core.c_type_of(ok_t)} ok; ${eu_cty} err; } data; } ${tr.cty};\n";
+            let +td = f"${eu_td}typedef struct { bool is_ok; union { ${Check.Types.c_type_of(ok_t)} ok; ${eu_cty} err; } data; } ${tr.cty};\n";
             if Lex.is_builtin_c_type(ok_t) && Lex.is_builtin_c_type(err_t) {
                 (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen2)
             } else {

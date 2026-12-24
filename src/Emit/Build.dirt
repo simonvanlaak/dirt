@@ -22,45 +22,6 @@ fn Emit.Build.compile_dirt_source(+src0: String) -> CompileRes {
     }
 }
 
-fn Emit.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(im.err));
-        2
-    } else if im.err != "" {
-        let _e = Io.println("error: ".concat(im.err));
-        5
-    } else {
-        let +brc = Db.Policy.src_check_budgets(src, false);
-        if brc != 0 {
-            brc
-        } else {
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
-            } else {
-                let +vrc = Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "");
-                if vrc != 0 {
-                    vrc
-                } else {
-                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                    if err != "" {
-                        let _e = Io.println(f"error: CompileError (${err})");
-                        4
-                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                        let _ok = Io.println("compiled_by_dirtc: ok");
-                        0
-                    } else {
-                        let _e = Io.println("error: IoFailed");
-                        3
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn Emit.Build.emit_elf64_x86_64_hex(exit_code: U64, +msg: String) -> String {
     let +msg_hex = Core.Text.str_to_hex_loop(msg.len().wrap_add(1), msg, 0, StrBuf::new());
     let +exit_code_asm = "48c7c03c00000048c7c7".concat(Core.Text.hex_u32_le(exit_code)).concat("0f05");
@@ -132,14 +93,6 @@ fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) ->
             rc.starts_with("0\n")
         }
     }
-}
-
-fn Emit.Build.build_direct_elf(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    Emit.Build.build_direct_target(src, out_path, "x86_64-linux-gnu")
-}
-
-fn Emit.Build.build_direct_wasm(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    Emit.Build.build_direct_target(src, out_path, "wasm32")
 }
 
 fn Emit.Build.config_of_name(+prof: String) -> BuildConfig {
@@ -404,53 +357,6 @@ fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
     Emit.Build.lower_dirt_ir_opts(src0, true, false)
 }
 
-fn Emit.Build.build_direct_target(+src: String, +out_path: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err != "" {
-        let _e = Io.println(f"error: ${im.err}");
-        5
-    } else {
-        let +brc = Db.Policy.src_check_budgets(src, false);
-        if brc != 0 {
-            brc
-        } else {
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            if sr.err != "" {
-                let _e = Io.println(f"error: ${sr.err}");
-                5
-            } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "") != 0 {
-                5
-            } else {
-                let +is_wasm = target == "wasm" || target.starts_with("wasm32");
-                let +is_arm = target == "arm64" || target == "aarch64" || target.starts_with("aarch64");
-                let (hex, err) = if is_wasm {
-                    Ir.WasmMod.compile(im, syms)
-                } else if is_arm {
-                    Ir.Arm64Mod.compile(im, syms)
-                } else {
-                    Ir.Amd64Mod.compile(im, syms)
-                };
-                if err != "" {
-                    let _e = Io.println(f"error: ${err}");
-                    4
-                } else if Emit.Build.write_hex_bin(hex, out_path, is_wasm == false) {
-                    let +tag = if is_wasm { "wasm32" } else if is_arm { "aarch64" } else { "x86_64" };
-                    let +lbl = if is_wasm { "compiled_direct_wasm" } else { "compiled_direct_elf" };
-                    let _p = Io.println(f"${lbl}: ${out_path} (${tag}, zero clang)");
-                    0
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
-                }
-            }
-        }
-    }
-}
-
-fn Emit.Build.build_direct_arm64(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    Emit.Build.build_direct_target(src, out_path, "aarch64-linux-gnu")
-}
-
 fn Emit.Build.compile_direct_bin(+src: String, +out_path: String) -> U64 needs { Fs, Process } {
     let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
     if im.err != "" {
@@ -464,6 +370,18 @@ fn Emit.Build.compile_direct_bin(+src: String, +out_path: String) -> U64 needs {
         } else {
             3
         }
+    }
+}
+
+fn Emit.Build.compile_coro_wasm(+src: String) -> (String, String) {
+    let +exp = Ir.Coro.expand_source(src);
+    let +pure_only = Ir.WasmMod.strip_host_fns_loop(256, exp, 0, StrBuf::new());
+    let +full_src = Ir.RtBundle.tier_src(16).concat("\n").concat(pure_only);
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+    if im.err != "" {
+        ("", im.err)
+    } else {
+        Ir.WasmMod.compile(im, syms)
     }
 }
 
@@ -503,7 +421,7 @@ fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: Bool, multi_err: Bool) 
             (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms)
         } else {
             let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
-            let +mrec_err = Check.Term.check_rec_measures(ts, cg, syms.fn_ret);
+            let +mrec_err = Ir.Term.check_rec_measures(ts, cg, syms.fn_ret);
             if multi_err == false && mrec_err != "" {
                 (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
             } else {
