@@ -196,14 +196,26 @@ fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: 
         let _j = if as_json { Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"one or more laws failed verification\",\"hint\":\"\"}]}") } else { true };
         vrc
     } else {
-        let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check_m', ?2, 'pass')", branch, ch, "");
-        let _sn = Db.Inspect.db_save_check_snap(db, branch);
-        let _p = if as_json {
-            Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}")
+        let (lr, ht) = Db.LawReq.check_gates(db, branch);
+        if lr != "" {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "pure/provable functions require a law (not just a host_test)", as_json));
+            6
+        } else if ht.starts_with("EXT:") {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
+            6
+        } else if ht != "" {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "host_test is restricted to external-boundary glue (provide Real*/extern layer); write a law instead", as_json));
+            6
         } else {
-            Io.println("check: ok")
-        };
-        0
+            let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check_m', ?2, 'pass')", branch, ch, "");
+            let _sn = Db.Inspect.db_save_check_snap(db, branch);
+            let _p = if as_json {
+                Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}")
+            } else {
+                Io.println("check: ok")
+            };
+            0
+        }
     }
 }
 

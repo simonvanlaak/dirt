@@ -236,6 +236,7 @@ host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
         let _rm = Core.Proc.run_out("rm", "-f", db, overf, "", "");
         let _i = Db.Store.db_init(db);
         let _p1 = Db.Store.db_tee_src_core(db, "dev", "ok", "fn ok(x: U64) -> U64 { x }\n", "seed");
+        let _p1l = Db.Store.db_tee_src_core(db, "dev", "ok_law", "law ok_law(x: U64) -> { ok(x) == x }\n", "seed law");
         let +av_json = Array::new().push("dirt").push("check").push("--json");
         let +rc_ok = Cli.Cmd.run_unified_check(av_json, db, "dev");
         let _wo = Core.Fs.write_ok(overf, over_src);
@@ -336,7 +337,7 @@ host_test Test.SelfAx2.selftest_large_branch_status_and_merge_budget() {
             .wrap_add(assert_eq(mg2.0, 0, "approved large-branch merge succeeds cleanly"))
             .wrap_add(assert(mg2.1.contains("merged: big_br -> main") && mg2.1.contains("version:") && Cli.Out.fits(mg2.1), "approved large-branch merge reports version bump within budget"))
             .wrap_add(assert_eq(mg3.0, 6, "large-branch uncovered merge fails with exit 6"))
-            .wrap_add(assert(mg3.1.contains("UncoveredDef") && mg3.1.contains("+88 more of 100 total") && mg3.1.contains("OutputBudgetExceeded") == false, "large-branch UncoveredDef gate failure stays compact"))
+            .wrap_add(assert((mg3.1.contains("UncoveredDef") || mg3.1.contains("LawRequired")) && mg3.1.contains("+88 more of 100 total") && mg3.1.contains("OutputBudgetExceeded") == false, "large-branch UncoveredDef/LawRequired gate failure stays compact"))
     } } } } } } }
 }
 
@@ -348,7 +349,7 @@ host_test Test.SelfAx2.selftest_mv_multi_def_namespace() {
         let _b = Db.Vcs.db_branch_create(db, "dev");
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "Orig.a", "fn Orig.a(x: U64) -> U64 { x.wrap_add(1) }", "a");
         let _t2 = Db.Store.db_tee_src_core(db, "dev", "Orig.b", "fn Orig.b(x: U64) -> U64 { Orig.a(x).wrap_add(2) }", "b");
-        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Orig.a_law", "law Orig.a_law(x: U64) -> { Orig.a(x) == x.wrap_add(1) }", "law");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Orig.a_law", "law Orig.a_law(x: U64) -> { if x < 100 { Orig.stay(x) == x.wrap_add(3) } else { true } }", "law");
         let _t4 = Db.Store.db_tee_src_core(db, "dev", "Orig.stay", "fn Orig.stay(x: U64) -> U64 { Orig.b(x) }", "stay");
         let +av1 = Core.Str.empty_strs().push("dirt").push("mv").push(db).push("dev").push("Orig.a").push("Orig.b").push("Orig.a_law").push("Split.").push("--msg").push("split budget");
         let +rc1 = Db.History.mv_cli(av1);

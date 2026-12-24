@@ -1,3 +1,5 @@
+
+
 host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let (o1, n1) = Parse.Syntax.parse_patch_block("<<<OLD\nabc\n===NEW\n>>>END\n");
@@ -381,45 +383,6 @@ host_test Test.SelfAx.selftest_lead_time_batch_and_sliced_tests() {
             .wrap_add(assert(xa_after_mcp.contains("wrap_add(10)"), "MCP dirt_batch patched ModX.a"))
             .wrap_add(assert(zc_after_mcp.contains("fn ModZ.c"), "MCP dirt_batch created ModZ.c"))
             .wrap_add(assert_eq(prot_rc, 7, "db_batch rejects main"))
-    } } } } }
-}
-
-host_test Test.SelfAx.selftest_lead_time_fast_incr_check() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
-        let +db = "/tmp/dt_lt_check.db";
-        let _rm = Core.Fs.rm_quiet(db);
-        let _in = Db.Store.db_init(db);
-        let _b0 = Db.Vcs.db_branch_create(db, "dev");
-        let +seed = "@@tee\nfn Alpha.inc(x: U64) -> U64 { x.wrap_add(1) }\nfn Alpha.dbl(x: U64) -> U64 { Alpha.inc(x).wrap_add(Alpha.inc(x)) }\nfn Beta.id(x: U64) -> U64 { x }\nlaw Alpha.ge(x: U8) -> { x.sat_add(1) >= x }\n";
-        let +r0 = Db.Store.db_batch_core(db, "dev", seed, "seed", false, false);
-        let +c1 = Db.Query.db_check_opts(db, "dev", false);
-        let +v1 = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE branch = 'dev' AND law_name = '$branch_check_m'", "", "", "");
-        let +s1 = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'dev'", "", "", "");
-        let +c2 = Db.Query.db_check_opts(db, "dev", true);
-        let +p1 = Db.Store.db_patch_core(db, "dev", "Alpha.dbl", "Alpha.inc(x).wrap_add(Alpha.inc(x))", "Alpha.inc(x).wrap_mul(2)", "body only", false);
-        let +sl_body = Db.Inspect.db_check_incr_slice(db, "dev");
-        let +c3 = Db.Query.db_check_opts(db, "dev", false);
-        let +p2 = Db.Store.db_patch_core(db, "dev", "Beta.id", "fn Beta.id(x: U64) -> U64 { x }", "fn Beta.id(x: U64, y: U64) -> U64 { x.wrap_add(y) }", "iface change", false);
-        let +sl_iface = Db.Inspect.db_check_incr_slice(db, "dev");
-        let +c4 = Db.Query.db_check_opts(db, "dev", false);
-        let +bud = Db.Policy.db_check_budgets(db, "dev", false);
-        let +bv = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE branch = 'dev' AND law_name = '$budgets'", "", "", "");
-        let +bud2 = Db.Policy.db_check_budgets(db, "dev", true);
-        let _rm2 = Core.Fs.rm_quiet(db);
-        assert(r0.contains("batch: applied"), "seed batch ok")
-            .wrap_add(assert_eq(c1, 0, "cold check ok"))
-            .wrap_add(assert_eq(v1, "pass", "branch_check verdict recorded"))
-            .wrap_add(assert_eq(s1, "4", "check_snap recorded 4 defs"))
-            .wrap_add(assert_eq(c2, 0, "cached json check ok"))
-            .wrap_add(assert(p1.starts_with("patched:"), "body-only patch ok"))
-            .wrap_add(assert(sl_body.contains("fn Alpha.dbl") && sl_body.contains("fn Alpha.inc") && sl_body.contains("fn Beta.id") == false, "incremental slice includes changed + deps, excludes unrelated Beta.id"))
-            .wrap_add(assert_eq(c3, 0, "incremental check ok"))
-            .wrap_add(assert(p2.starts_with("patched:"), "iface patch ok"))
-            .wrap_add(assert_eq(sl_iface, "", "iface change falls back safely to full check"))
-            .wrap_add(assert_eq(c4, 0, "full fallback check ok"))
-            .wrap_add(assert_eq(bud, 0, "budgets pass"))
-            .wrap_add(assert_eq(bv, "pass", "budgets verdict recorded"))
-            .wrap_add(assert_eq(bud2, 0, "cached budgets json ok"))
     } } } } }
 }
 

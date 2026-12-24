@@ -106,11 +106,13 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
 
 fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { Sqlite } {
     let _ea = Db.Store.ensure_def_attrs(db, st);
-    let +lr_cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
-    let +ht_cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
+    let +lr_cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND s.name NOT LIKE 'Rt.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
+    let +new_cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND s.name NOT LIKE 'Rt.%' AND m.name IS NULL AND c.name IS NULL ORDER BY s.name", st, "", "");
+    let +ht_cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR m.name IS NULL) ORDER BY s.name", st, "", "");
     let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
+    let +has_new = new_cands != "OK" && new_cands != "" && new_cands.starts_with("ERROR") == false;
     let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
-    if has_lr == false && has_ht == false {
+    if has_lr == false && has_new == false && has_ht == false {
         ("", "")
     } else {
         let +src = Db.Store.db_load_branch_src(db, st);
@@ -118,15 +120,28 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
         if im.err != "" {
             ("", "")
         } else {
-            let +lr = if has_lr {
+            let +lr0 = if has_lr {
                 let +names = lr_cands.split("\n");
                 Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
             } else {
                 ""
             };
+            let +lr = if lr0 != "" {
+                lr0
+            } else if has_new {
+                let +nnames = new_cands.split("\n");
+                Db.LawReq.new_pure_fns_loop(nnames.len().wrap_add(1), syms, nnames, 0, "")
+            } else {
+                ""
+            };
             let +ht = if lr == "" && has_ht {
                 let +hnames = ht_cands.split("\n");
-                Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+                let +bnd = Db.LawReq.ht_boundary_loop(hnames.len().wrap_add(1), db, st, im, syms, hnames, 0, "");
+                if bnd != "" {
+                    "EXT:".concat(bnd)
+                } else {
+                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+                }
             } else {
                 ""
             };
@@ -195,6 +210,15 @@ fn Db.LawReq.filter_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<St
     }
 }
 
+fn Db.LawReq.fmt_gate_err(+branch: String, +code: String, +items: String, +hint: String, as_json: Bool) -> String {
+    let +s = Core.Text.summarize_csv(items.split(", "), 12);
+    if as_json {
+        f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"${code}\",\"message\":\"${s.json_escape()}\",\"hint\":\"${hint}\"}]}"
+    } else {
+        f"error: ${code} (${s}) | hint: ${hint}"
+    }
+}
+
 fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> Bool {
     let +ptys_s = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
     let +rty = syms.fn_ret.get_str(fname);
@@ -216,6 +240,28 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> Bool
                 Db.LawReq.node_scalar(512, m, root, syms, f"3|${fname}|") && Ir.EmitSmt.expr(512, m, root, syms, lmap).err == ""
             }
         }
+    }
+}
+
+fn Db.LawReq.ht_boundary_loop(rem: U64, +db: String, +st: String, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +bad = if nm != "" && nm != "OK" && nm.contains(".") && nm.starts_with("Rt.") == false {
+            let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
+            let +top = nm.slice(0, dot);
+            let +has_ext = Core.Sql.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND kind = 'extern' AND (name = ?2 OR name LIKE ?2 || '.%') LIMIT 1", st, top, "");
+            has_ext != "1"
+        } else {
+            false
+        };
+        let +next_acc = if bad {
+            if acc == "" { nm } else { f"${acc}, ${nm}" }
+        } else {
+            acc
+        };
+        Db.LawReq.ht_boundary_loop(rem.sat_sub(1), db, st, m, syms, names, idx.wrap_add(1), next_acc)
     }
 }
 
@@ -303,6 +349,27 @@ fn Db.LawReq.needs_lmap(
                 }
             }
         }
+    }
+}
+
+fn Db.LawReq.new_pure_fns_loop(rem: U64, +syms: SymTables, +names: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +is_pure_new = if nm != "" && nm != "OK" {
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(nm));
+            let +needs_s = syms.fn_needs.get_str(nm);
+            ptys != "" && needs_s == ""
+        } else {
+            false
+        };
+        let +next_acc = if is_pure_new {
+            if acc == "" { nm } else { f"${acc}, ${nm}" }
+        } else {
+            acc
+        };
+        Db.LawReq.new_pure_fns_loop(rem.sat_sub(1), syms, names, idx.wrap_add(1), next_acc)
     }
 }
 

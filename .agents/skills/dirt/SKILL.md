@@ -37,7 +37,7 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 # DB-First Loop (dirt.db; worktrees auto-share <git-common-dir>/dirt.db)
 1. Query: dirt status | log | grep | find | cat | context | deps | callers
 2. Branch: dirt branch create|prune <br> | switch <br>
-3. Edit: dirt tee | patch | rm | batch | batch-patch --msg "why"
+3. Edit: dirt tee | patch | mv | rm | batch | batch-patch --msg "why"
 4. Verify: dirt check [--json] | test --only T | run (skip full dirt test before merge)
 5. Merge: dirt merge [--ours|--theirs] (runs gates/tests + SemVer; if PR pN opens for a contract shift, show the shifted contracts & why before asking the user for 'dirt pr approve N')
 
