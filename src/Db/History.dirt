@@ -1,0 +1,183 @@
+fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
+    let _tp = Core.Fmt.prov_ensure_table(db);
+    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS conflict_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, kind TEXT NOT NULL)", "", "", "")
+}
+
+fn Db.History.record_batch_prov_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    +msg: String,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +h = Sqlite.exec(db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +ih = Sqlite.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let _pv = Db.Store.db_record_provenance(db, branch, nm, h, ih, ih, msg);
+        Db.History.record_batch_prov_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
+    }
+}
+
+fn Db.History.record_conflicts_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    +kind: String,
+    printed: U64,
+) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        printed
+    } else {
+        let +nm = names.get_str(idx).trim();
+        if nm == "" {
+            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, printed)
+        } else {
+            let _ins = Sqlite.exec(db, "INSERT INTO conflict_events(branch, def_name, kind) VALUES (?1, ?2, ?3)", branch, nm, kind);
+            let +cnt_s = Sqlite.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", "");
+            let +cnt = Core.Str.str_to_u64(cnt_s);
+            let +p2 = if cnt >= 2 && printed < 2 {
+                let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_str()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
+                printed.wrap_add(1)
+            } else {
+                printed
+            };
+            Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
+        }
+    }
+}
+
+fn Db.History.record_conflicts(+db: String, +branch: String, +conflicts_raw: String, +kind: String) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    let +names = conflicts_raw.split("\n");
+    Db.History.record_conflicts_loop(names.len().wrap_add(1), 0, db, branch, names, kind, 0)
+}
+
+fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> String needs { Sqlite } {
+    let +tot_s = Sqlite.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", "");
+    let +tot = Core.Str.str_to_u64(tot_s);
+    if tot < 4 {
+        ""
+    } else {
+        let +sql = "SELECT p2.def_name || '|' || COUNT(DISTINCT p2.branch) FROM provenance p1 JOIN provenance p2 ON p1.branch = p2.branch AND p1.def_name != p2.def_name WHERE p1.def_name = ?1 AND p1.branch != 'main' AND NOT EXISTS (SELECT 1 FROM def_deps d WHERE d.branch = ?2 AND ((d.def_name = p1.def_name AND d.dep_name = p2.def_name) OR (d.def_name = p2.def_name AND d.dep_name = p1.def_name))) GROUP BY p2.def_name ORDER BY COUNT(DISTINCT p2.branch) DESC, p2.def_name ASC LIMIT 1";
+        let +row = Sqlite.exec(db, sql, def_name, branch, "");
+        if row == "" || row == "OK" || row.starts_with("ERROR") || row.contains("|") == false {
+            ""
+        } else {
+            let +parts = row.split("|");
+            let +other = parts.get_str(0);
+            let +co = Core.Str.str_to_u64(parts.get_str(1));
+            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) {
+                f"${other}|${co.to_str()}|${tot.to_str()}"
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    let +rat = Sqlite.exec(db, "SELECT intent FROM (SELECT intent, MAX(id) AS mid FROM provenance WHERE def_name = ?1 AND intent != '' GROUP BY intent ORDER BY mid DESC LIMIT 2)", def_name, "", "");
+    let +rat_one = rat.replace("\n", " | ");
+    let _r = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
+        Io.println(f"history_rationale: ${rat_one}")
+    } else { true };
+    let +co = Db.History.top_co_change(db, branch, def_name);
+    let _c = if co != "" {
+        let +cp = co.split("|");
+        Io.println(f"history_co_change: ${cp.get_str(0)} changed alongside ${def_name} in ${cp.get_str(1)}/${cp.get_str(2)} branches")
+    } else { true };
+    let +cc = Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", def_name, "", ""));
+    let +bc = Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", ""));
+    let _h = if cc >= 2 {
+        Io.println(f"history_hotspot: ${def_name} had ${cc.to_str()} merge/rebase conflicts — consider @register(Group, \"key\") + dispatch")
+    } else if bc >= 4 {
+        Io.println(f"history_hotspot: ${def_name} edited across ${bc.to_str()} branches")
+    } else { true };
+    let +fc = Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = ?1 AND (LOWER(intent) LIKE '%fix%' OR LOWER(intent) LIKE '%revert%' OR LOWER(intent) LIKE '%bug%')", def_name, "", ""));
+    let +lc = if fc >= 3 {
+        Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(*) FROM def_deps dd JOIN defs d ON d.branch = dd.branch AND d.name = dd.def_name WHERE dd.branch = ?1 AND dd.dep_name = ?2 AND d.kind = 'law'", branch, def_name, ""))
+    } else { 1 };
+    let _f = if fc >= 3 && lc == 0 {
+        Io.println(f"history_fragile: ${def_name} has ${fc.to_str()} fix-edits and 0 laws — consider adding a law")
+    } else { true };
+    0
+}
+
+fn Db.History.print_edit_notes_loop(
+    rem: U64,
+    idx: U64,
+    +db: String,
+    +branch: String,
+    +edited_csv: String,
+    +names: Array<String>,
+    printed: U64,
+) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() || printed >= 2 {
+        printed
+    } else {
+        let +nm = names.get_str(idx);
+        let +co = Db.History.top_co_change(db, branch, nm);
+        let +p1 = if co != "" && printed < 2 {
+            let +cp = co.split("|");
+            let +other = cp.get_str(0);
+            let +in_batch = edited_csv.contains(f",${other},");
+            let +on_br = Sqlite.exec(db, "SELECT COUNT(*) FROM defs s LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.name = ?2 AND s.hash != COALESCE(b.hash, '')", branch, other, "");
+            if in_batch == false && Core.Str.str_to_u64(on_br) == 0 {
+                let _p = Io.println(f"history_note: ${other} changed alongside ${nm} in ${cp.get_str(1)}/${cp.get_str(2)} branches — check if it needs updating");
+                printed.wrap_add(1)
+            } else {
+                printed
+            }
+        } else {
+            printed
+        };
+        let +p2 = if p1 < 2 {
+            let +cc = Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", ""));
+            if cc >= 2 {
+                let _p = Io.println(f"history_note: ${nm} is a conflict hotspot (${cc.to_str()} conflicts) — consider @register(Group, \"key\") + dispatch");
+                p1.wrap_add(1)
+            } else {
+                p1
+            }
+        } else {
+            p1
+        };
+        Db.History.print_edit_notes_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, edited_csv, names, p2)
+    }
+}
+
+fn Db.History.print_edit_notes(+db: String, +branch: String, +edited_csv: String, +names: Array<String>) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    Db.History.print_edit_notes_loop(names.len().wrap_add(1), 0, db, branch, edited_csv, names, 0)
+}
+
+fn Db.History.print_hotspots(+db: String) -> U64 needs { Sqlite, Io } {
+    let _et = Db.History.ensure_tables(db);
+    let +conf = Sqlite.exec(db, "SELECT def_name || ' (' || COUNT(*) || ' conflicts)' FROM conflict_events GROUP BY def_name ORDER BY COUNT(*) DESC, def_name ASC LIMIT 5", "", "", "");
+    let +brs = Sqlite.exec(db, "SELECT def_name || ' (' || COUNT(DISTINCT branch) || ' branches)' FROM provenance WHERE branch != 'main' GROUP BY def_name HAVING COUNT(DISTINCT branch) >= 3 ORDER BY COUNT(DISTINCT branch) DESC, def_name ASC LIMIT 5", "", "", "");
+    let +fix = Sqlite.exec(db, "SELECT def_name || ' (' || COUNT(*) || ' fix-edits)' FROM provenance WHERE LOWER(intent) LIKE '%fix%' OR LOWER(intent) LIKE '%revert%' OR LOWER(intent) LIKE '%bug%' GROUP BY def_name HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC, def_name ASC LIMIT 5", "", "", "");
+    let _p1 = if conf != "" && conf != "OK" && conf.starts_with("ERROR") == false {
+        Io.println(f"hotspots_conflicts:\n${conf}")
+    } else {
+        Io.println("hotspots_conflicts: none")
+    };
+    let _p2 = if brs != "" && brs != "OK" && brs.starts_with("ERROR") == false {
+        Io.println(f"hotspots_branches:\n${brs}")
+    } else {
+        Io.println("hotspots_branches: none")
+    };
+    let _p3 = if fix != "" && fix != "OK" && fix.starts_with("ERROR") == false {
+        Io.println(f"hotspots_churn:\n${fix}")
+    } else {
+        Io.println("hotspots_churn: none")
+    };
+    0
+}
+

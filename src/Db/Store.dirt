@@ -169,11 +169,12 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
         let _e = Io.println(f"error: InvalidDefName (${name}) | hint: pass '-' before '--msg' or omit def name to read from stdin");
         1
     } else {
-    let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
-    let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
-    let _p = Io.println(res);
-    let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-    if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+        let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Fs.read_file(file_path) };
+        let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
+        let _p = Io.println(res);
+        let _hn = if res.starts_with("stored:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
+        let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+        if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
     }
 }
 
@@ -299,6 +300,7 @@ fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: 
         } else {
             let +res = Db.Store.db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
             let _p = Io.println(res);
+            let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
             let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
             if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
         }
@@ -480,10 +482,13 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _st = Core.Str.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
                 let _rx = Core.Ast.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
                 let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
+                let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
                 let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
                 let _sn = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
                 let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
-                let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new())) } else { 0 };
+                let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
+                let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
+                let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
                 0
             }
         }

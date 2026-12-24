@@ -423,3 +423,44 @@ host_test Test.SelfAx.selftest_budget_dispatch_hint() {
     if ok { 0 } else { 1 }
 }
 
+host_test Test.SelfAx.selftest_history_analysis_signals() {
+    provide { RealFs } {
+        provide { RealSqlite } {
+            provide { RealIo } {
+                let +db = "/tmp/dt_hist_signals.db";
+                let _rm = Fs.remove_file(db);
+                let _init = Db.Store.db_init(db);
+                let _b1 = Db.Vcs.db_branch_create(db, "b1");
+                let _t1a = Db.Store.db_tee_src_core(db, "b1", "Pair.a", "fn Pair.a(x: U64) -> U64 { x.wrap_add(1) }", "add Pair.a");
+                let _t1b = Db.Store.db_tee_src_core(db, "b1", "Pair.b", "fn Pair.b(x: U64) -> U64 { x.wrap_add(1) }", "add Pair.b");
+                let +co_early = Db.History.top_co_change(db, "b1", "Pair.a");
+                let _b2 = Db.Vcs.db_branch_create(db, "b2");
+                let _t2a = Db.Store.db_tee_src_core(db, "b2", "Pair.a", "fn Pair.a(x: U64) -> U64 { x.wrap_add(2) }", "fix Pair.a overflow");
+                let _t2b = Db.Store.db_tee_src_core(db, "b2", "Pair.b", "fn Pair.b(x: U64) -> U64 { x.wrap_add(2) }", "sync Pair.b");
+                let _b3 = Db.Vcs.db_branch_create(db, "b3");
+                let _t3a = Db.Store.db_tee_src_core(db, "b3", "Pair.a", "fn Pair.a(x: U64) -> U64 { x.wrap_add(3) }", "fix Pair.a edge");
+                let _t3b = Db.Store.db_tee_src_core(db, "b3", "Pair.b", "fn Pair.b(x: U64) -> U64 { x.wrap_add(3) }", "sync Pair.b");
+                let _b4 = Db.Vcs.db_branch_create(db, "b4");
+                let _t4a = Db.Store.db_tee_src_core(db, "b4", "Pair.a", "fn Pair.a(x: U64) -> U64 { x.wrap_add(4) }", "fix Pair.a bug");
+                let _t4b = Db.Store.db_tee_src_core(db, "b4", "Pair.b", "fn Pair.b(x: U64) -> U64 { x.wrap_add(4) }", "sync Pair.b");
+                let +co_now = Db.History.top_co_change(db, "b4", "Pair.a");
+                let _c1 = Db.History.record_conflicts(db, "b2", "Hub.route", "merge");
+                let +p_c2 = Db.History.record_conflicts(db, "b3", "Hub.route", "rebase");
+                let +conf_cnt = Core.Str.str_to_u64(Sqlite.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = 'Hub.route'", "", "", ""));
+                let +p_edit = Db.History.print_edit_notes(db, "b4", ",Pair.a,", Core.Str.empty_strs().push("Pair.a"));
+                let +rc_ctx = Db.Inspect.db_context_contracts(db, "b4", "Pair.a", false);
+                let +rc_hs = Db.History.print_hotspots(db);
+                let _rm2 = Fs.remove_file(db);
+                let +ok = co_early == ""
+                    && co_now == "Pair.b|4|4"
+                    && conf_cnt == 2
+                    && p_c2 == 1
+                    && rc_ctx == 0
+                    && rc_hs == 0
+                    && p_edit <= 2;
+                if ok { 0 } else { 1 }
+            }
+        }
+    }
+}
+
