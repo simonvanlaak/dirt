@@ -247,3 +247,216 @@ fn Db.Mirror.ns_manifest_loop(rem: U64, +nss: Array<String>, idx: U64, acc: StrB
     }
 }
 
+fn Db.Mirror.resolve_git_mirror(+db: String, +exp_raw: String) -> String needs { Process } {
+    let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
+    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
+        ""
+    } else {
+        let +n = exp_path.len();
+        let +clean = if n > 1 && exp_path.slice(n.sat_sub(1), n) == "/" { exp_path.slice(0, n.sat_sub(1)) } else { exp_path };
+        let +p0 = Core.Str.path_dir(clean);
+        let +parent = if p0 == "" { "." } else { p0 };
+        let +base = clean.slice(p0.len(), clean.len());
+        let +script = r#"P="$1"; B="$2"; TAIL="$B"
+while [ ! -d "$P" ] && [ "$P" != "/" ] && [ "$P" != "." ] && [ -n "$P" ]; do
+  P="${P%/}"
+  SEG="${P##*/}"
+  TAIL="$SEG/$TAIL"
+  NEWP="${P%/*}"
+  [ "$NEWP" = "$P" ] && P="." || P="${NEWP:-/}"
+done
+TOP="$(git -C "$P" rev-parse --show-toplevel 2>/dev/null)" || exit 1
+TOP="$(cd "$TOP" && pwd -P)"
+ABS="$(cd "$P" 2>/dev/null && pwd -P)" || exit 1
+if [ "$ABS" = "$TOP" ]; then
+  REL="$TAIL"
+else
+  case "$ABS" in
+    "$TOP"/*) REL="${ABS#"$TOP"/}/$TAIL" ;;
+    *) exit 1 ;;
+  esac
+fi
+printf '%s\n%s' "$TOP" "$REL""#;
+        let +out = Process.run_bin_out("sh", "-c", script, "_", parent, base);
+        if out.starts_with("0\n") { out.slice(2, out.len()).trim() } else { "" }
+    }
+}
+
+fn Db.Mirror.git_hide_mirror_path(+repo_dir: String, +mirror_rel: String, is_dir: Bool) -> Bool needs { Process } {
+    if repo_dir == "" || mirror_rel == "" {
+        false
+    } else {
+        let +flag = if is_dir { "1" } else { "0" };
+        let +args = f"${repo_dir}\n${mirror_rel}\n${flag}";
+        let +script = r#"REPO="$(printf '%s\n' "$1" | sed -n '1p')"
+REL="$(printf '%s\n' "$1" | sed -n '2p')"
+IS_DIR="$(printf '%s\n' "$1" | sed -n '3p')"
+[ -n "$REPO" ] && [ -n "$REL" ] || exit 1
+git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 1
+GD="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null)" || exit 1
+case "$GD" in /*) ;; *) GD="$REPO/$GD" ;; esac
+SC="$GD/info/sparse-checkout"
+if [ "$IS_DIR" = "1" ]; then
+  PAT="!/$REL/"
+  P2=""
+else
+  PAT="!/$REL"
+  P2="!/$REL.why"
+fi
+if [ "$IS_DIR" = "1" ] && [ -f "$REPO/$REL/dirt.dirt" ] && ! git -C "$REPO" ls-files --error-unmatch -- "$REL/dirt.dirt" >/dev/null 2>&1; then
+  chmod u+w "$REPO/$REL/dirt.dirt" 2>/dev/null || true
+  rm -f "$REPO/$REL/dirt.dirt" 2>/dev/null || true
+fi
+ENABLED="$(git -C "$REPO" config --bool core.sparseCheckout 2>/dev/null || echo false)"
+if [ "$ENABLED" = "true" ] && [ -f "$SC" ] && grep -Fxq -- "$PAT" "$SC"; then
+  if [ -z "$P2" ] || grep -Fxq -- "$P2" "$SC"; then
+    if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
+      rmdir "$REPO/$REL" 2>/dev/null || true
+    fi
+    exit 0
+  fi
+fi
+{ [ -f "$SC" ] && cat "$SC" || printf '/*\n'; printf '%s\n' "$PAT"; [ -n "$P2" ] && printf '%s\n' "$P2"; } | awk '!seen[$0]++' | git -C "$REPO" sparse-checkout set --no-cone --stdin >/dev/null 2>&1 || exit 1
+if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
+  rmdir "$REPO/$REL" 2>/dev/null || true
+fi
+exit 0"#;
+        let +out = Process.run_bin_out("sh", "-c", script, "_", args, "");
+        out.starts_with("0\n")
+    }
+}
+
+fn Db.Mirror.git_mirror_ephemeral(+repo_dir: String, +stage_dir: String, +mirror_rel: String, is_dir: Bool, +msg: String, +remote: String, +branch: String) -> U64 needs { Fs, Process } {
+    if repo_dir == "" || stage_dir == "" || mirror_rel == "" || remote == "" || branch == "" {
+        1
+    } else {
+        let _hd = Db.Mirror.git_hide_mirror_path(repo_dir, mirror_rel, is_dir);
+        let +m = if msg != "" { msg } else { "dirt: merge main" };
+        let +is_s = if is_dir { "1" } else { "0" };
+        let +w1 = Fs.write_file(f"${stage_dir}/msg.txt", m.concat("\n"));
+        let +w2 = Fs.write_file(f"${stage_dir}/meta.txt", f"${repo_dir}\n${mirror_rel}\n${is_s}\n${remote}\n${branch}\n");
+        if w1 == false || w2 == false {
+            let _rm = Process.run_bin_out("rm", "-rf", stage_dir, "", "", "");
+            2
+        } else {
+            let +script = r#"set -u
+STAGE="$1"
+TREE_DIR="$STAGE/tree"
+MSG_FILE="$STAGE/msg.txt"
+REPO="$(sed -n '1p' "$STAGE/meta.txt")"
+REL="$(sed -n '2p' "$STAGE/meta.txt")"
+IS_DIR="$(sed -n '3p' "$STAGE/meta.txt")"
+REMOTE="$(sed -n '4p' "$STAGE/meta.txt")"
+BRANCH="$(sed -n '5p' "$STAGE/meta.txt")"
+cleanup() { chmod -R u+w "$STAGE" 2>/dev/null || true; rm -rf "$STAGE"; }
+trap cleanup EXIT
+
+COMMON="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)" || exit 2
+case "$COMMON" in /*) ;; *) COMMON="$REPO/$COMMON" ;; esac
+LOCK="$COMMON/dirt-mirror.lock"
+
+run_locked() {
+  TMP_IDX="$STAGE/.dirt_tmp_index"
+  rm -f "$TMP_IDX"
+
+  PARENT=""
+  HAS_BR="0"
+  if git -C "$REPO" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then
+    PARENT="$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")"
+    HAS_BR="1"
+  elif git -C "$REPO" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    PARENT="$(git -C "$REPO" rev-parse HEAD)"
+  fi
+
+  if [ -n "$PARENT" ]; then
+    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" read-tree "$PARENT" || return 2
+  fi
+
+  if [ "$IS_DIR" = "1" ]; then
+    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -rf --cached --quiet --ignore-unmatch -- "$REL" || return 2
+  else
+    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -f --cached --quiet --ignore-unmatch -- "$REL" "$REL.why" || return 2
+  fi
+
+  INDEX_INFO="$STAGE/.index_info"
+  : > "$INDEX_INFO"
+  (cd "$TREE_DIR" && find . -type f | LC_ALL=C sort) | while IFS= read -r f; do
+    rp="${f#./}"
+    oid="$(git -C "$REPO" hash-object -w "$TREE_DIR/$rp")" || exit 2
+    printf '100644 %s\t%s\n' "$oid" "$rp" >> "$INDEX_INFO"
+  done || return 2
+
+  GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" update-index --index-info < "$INDEX_INFO" || return 2
+  NEW_TREE="$(GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" write-tree)" || return 2
+
+  NEW_COMMIT="$PARENT"
+  OLD_TREE=""
+  if [ -n "$PARENT" ]; then
+    OLD_TREE="$(git -C "$REPO" rev-parse "$PARENT^{tree}")" || return 3
+  fi
+
+  if [ -z "$PARENT" ] || [ "$NEW_TREE" != "$OLD_TREE" ]; then
+    if [ -n "$PARENT" ]; then
+      NEW_COMMIT="$(git -C "$REPO" commit-tree "$NEW_TREE" -p "$PARENT" -F "$MSG_FILE")" || return 3
+    else
+      NEW_COMMIT="$(git -C "$REPO" commit-tree "$NEW_TREE" -F "$MSG_FILE")" || return 3
+    fi
+    if [ "$HAS_BR" = "1" ]; then
+      git -C "$REPO" update-ref "refs/heads/$BRANCH" "$NEW_COMMIT" "$PARENT" || return 3
+    else
+      git -C "$REPO" update-ref "refs/heads/$BRANCH" "$NEW_COMMIT" || return 3
+    fi
+
+    HEAD_REF="$(git -C "$REPO" symbolic-ref -q HEAD 2>/dev/null || true)"
+    if [ -z "$PARENT" ] && ! git -C "$REPO" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+      git -C "$REPO" symbolic-ref HEAD "refs/heads/$BRANCH" || true
+      HEAD_REF="refs/heads/$BRANCH"
+    fi
+
+    if [ "$HEAD_REF" = "refs/heads/$BRANCH" ]; then
+      if [ -n "$PARENT" ]; then
+        for aux in VERSION .agents/skills/dirt/SKILL.md; do
+          if [ -f "$TREE_DIR/$aux" ] && [ -f "$REPO/$aux" ] && cmp -s "$TREE_DIR/$aux" "$REPO/$aux"; then
+            if git -C "$REPO" ls-files --error-unmatch -- "$aux" >/dev/null 2>&1; then
+              git -C "$REPO" checkout -q "$PARENT" -- "$aux" 2>/dev/null || true
+            else
+              rm -f "$REPO/$aux" 2>/dev/null || true
+            fi
+          fi
+        done
+        git -C "$REPO" read-tree -mu "$PARENT" "$NEW_COMMIT" 2>/dev/null || true
+      else
+        git -C "$REPO" read-tree --reset -u "$NEW_COMMIT" 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" >/dev/null 2>&1 || return 4
+  return 0
+}
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK"
+  flock -x 9
+  run_locked
+  RC=$?
+  exec 9>&-
+  exit $RC
+else
+  run_locked
+  exit $?
+fi"#;
+            let +out = Process.run_bin_out("sh", "-c", script, "_", stage_dir, "");
+            if out.starts_with("0\n") {
+                0
+            } else if out.starts_with("2\n") {
+                2
+            } else if out.starts_with("3\n") {
+                3
+            } else {
+                4
+            }
+        }
+    }
+}
+

@@ -131,52 +131,85 @@ fn Db.Vcs.db_export(+db: String, +branch: String, +out_path: String) -> U64 need
     }
 }
 
-fn Db.Vcs.db_remote_set(+db: String, +export_path: String, +git_remote: String, +git_branch: String) -> U64 needs { Sqlite, Io } {
+fn Db.Vcs.db_remote_set(+db: String, +export_path: String, +git_remote: String, +git_branch: String) -> U64 needs { Process, Sqlite, Io } {
     let _c = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
     let +r = Sqlite.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, ?2, ?3)", export_path, git_remote, git_branch);
     if r.starts_with("ERROR") {
         let _e = Io.println("error: DbWriteFailed");
         3
     } else {
+        let +is_dir = export_path.len() > 0 && export_path.slice(export_path.len().sat_sub(1), export_path.len()) == "/";
+        let +gm = Db.Mirror.resolve_git_mirror(db, export_path);
+        let +gm_parts = gm.split("\n");
+        let _hd = if gm_parts.len() >= 2 && gm_parts.get_str(0) != "" && gm_parts.get_str(1) != "" {
+            Db.Mirror.git_hide_mirror_path(gm_parts.get_str(0), gm_parts.get_str(1), is_dir)
+        } else {
+            false
+        };
         let _p = Io.println(f"remote_set: main -> ${export_path} (${git_remote}/${git_branch})");
         0
     }
 }
 
 fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +exp_path = Core.Util.resolve_rel_to_db(db, Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
+    let +exp_raw = Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
         0
     } else {
         let +grem = Sqlite.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
         let +gbr = Sqlite.exec(db, "SELECT git_branch FROM remotes WHERE name = 'main'", "", "", "");
         let +src = Db.Store.db_load_branch_src(db, "main");
-        let +is_dir_mirror = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
+        let +is_dir = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
+        let +gm = Db.Mirror.resolve_git_mirror(db, exp_raw);
+        let +gm_parts = gm.split("\n");
+        let +repo_dir = if gm_parts.len() >= 2 { gm_parts.get_str(0) } else { "" };
+        let +mirror_rel = if gm_parts.len() >= 2 { gm_parts.get_str(1) } else { "" };
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
-        } else if is_dir_mirror == false && Db.Mirror.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else if is_dir_mirror && Db.Vcs.db_export_dir(db, "main", exp_path) != 0 {
-            let _e = Io.println("error: IoFailed");
-            3
+        } else if repo_dir == "" || mirror_rel == "" {
+            let _e = Io.println("error: GitPushFailed");
+            8
         } else {
-            let _wy = if is_dir_mirror { 0 } else { Db.Vcs.db_export_why(db, "main", exp_path) };
-            let _pr = if Db.Vcs.seed_is_stale(db) { Cli.Main.cmd_promote(db) } else { 0 };
-            let +skill_p = if is_dir_mirror { Db.Vcs.db_write_skill_mirror(db) } else { "" };
-            let +why_p = if is_dir_mirror == false && Process.run_bin_out("test", "-f", f"${exp_path}.why", "", "", "").starts_with("0\n") { f"${exp_path}.why" } else { "" };
-            let +f2_p = if is_dir_mirror { skill_p } else { why_p };
-            let +ver_p = if is_dir_mirror { Core.Util.resolve_rel_to_db(db, "VERSION") } else { "" };
-            let _wv = if ver_p != "" { Fs.write_file(ver_p, Db.Pkg.db_version_get(db).concat("\n")) } else { true };
-            let +rc = Db.Mirror.git_mirror_batch(exp_path, f2_p, ver_p, commit_msg, grem, gbr);
-            if rc == 0 {
-                let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
-                let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
-                0
+            let +sk = f"${db}|${src}|${gbr}";
+            let +stage = f"/tmp/dirt_mirror_${Core.Hash.content_hash(sk)}";
+            let _cl = Process.run_bin_out("rm", "-rf", stage, "", "", "");
+            let +tree_dir = f"${stage}/tree";
+            let +st_target = f"${tree_dir}/${mirror_rel}";
+            let _mk = Process.run_bin_out("mkdir", "-p", if is_dir { st_target } else { Core.Str.path_dir(st_target) }, "", "", "");
+            let +ok_exp = if is_dir {
+                Db.Vcs.db_export_dir(db, "main", f"${st_target}/") == 0
+            } else if Fs.write_file(st_target, src.concat("\n")) {
+                let _wy = Db.Vcs.db_export_why(db, "main", st_target);
+                true
             } else {
-                let _e = Io.println("error: GitPushFailed");
-                8
+                false
+            };
+            if ok_exp == false {
+                let _rm = Process.run_bin_out("rm", "-rf", stage, "", "", "");
+                let _e = Io.println("error: IoFailed");
+                3
+            } else {
+                let _pr = if Db.Vcs.seed_is_stale(db) { Cli.Main.cmd_promote(db) } else { 0 };
+                let _aux = if is_dir {
+                    let _mk2 = Process.run_bin_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
+                    let _ws = Fs.write_file(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Cli.Tools.dirt_skill_md().concat("\n"));
+                    let _wv = Fs.write_file(f"${tree_dir}/VERSION", Db.Pkg.db_version_get(db).concat("\n"));
+                    0
+                } else {
+                    0
+                };
+                let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
+                if rc == 0 {
+                    let _dm = Sqlite.exec(db, "DELETE FROM meta WHERE key = 'mirror_hash'", "", "", "");
+                    let _s = Sqlite.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'git-push', ?1)", f"${grem}/${gbr}", "", "");
+                    let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
+                    0
+                } else {
+                    let _e = Io.println("error: GitPushFailed");
+                    8
+                }
             }
         }
     }
@@ -456,27 +489,29 @@ fn Db.Vcs.db_drop_branch_quiet(+db: String, +b: String) -> U64 needs { Sqlite, I
 }
 
 fn Db.Vcs.db_write_mirror_local(+db: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +exp_path = Core.Util.resolve_rel_to_db(db, Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", ""));
+    let +exp_raw = Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
         0
     } else {
         let +is_dir = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
-        let +src = Db.Store.db_load_branch_src(db, "main");
-        if src.starts_with("ERROR") {
-            let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
-            3
-        } else if is_dir {
+        let +gm = Db.Mirror.resolve_git_mirror(db, exp_raw);
+        let +gm_parts = gm.split("\n");
+        let _hd = if gm_parts.len() >= 2 && gm_parts.get_str(0) != "" && gm_parts.get_str(1) != "" {
+            Db.Mirror.git_hide_mirror_path(gm_parts.get_str(0), gm_parts.get_str(1), is_dir)
+        } else {
+            false
+        };
+        let _aux = if is_dir {
             let _wv = Fs.write_file(Core.Util.resolve_rel_to_db(db, "VERSION"), Db.Pkg.db_version_get(db).concat("\n"));
             let _ws = Db.Vcs.db_write_skill_mirror(db);
-            Db.Vcs.db_export_dir(db, "main", exp_path)
-        } else if Db.Mirror.mirror_write_guarded(db, exp_path, src.concat("\n")) == false {
-            let _e = Io.println(f"error: MirrorWriteFailed (${exp_path})");
-            3
-        } else {
-            let _wy = Db.Vcs.db_export_why(db, "main", exp_path);
-            let _p = Io.println(f"exported: ${exp_path} (git push skipped)");
             0
-        }
+        } else {
+            0
+        };
+        let _dm = Sqlite.exec(db, "DELETE FROM meta WHERE key = 'mirror_hash'", "", "", "");
+        let _p = Io.println(f"mirror: ephemeral (${exp_path} deferred until 'dirt push')");
+        0
     }
 }
 

@@ -127,3 +127,84 @@ host_test Test.SelfVcs.selftest_tee_stdin_default_and_flag_guard() {
     } } } } }
 }
 
+host_test Test.SelfVcs.selftest_ephemeral_dir_mirror() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = "/tmp/dt_eph_dir_test";
+        let _rm0 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let +d_bare = f"${base}/bare.git";
+        let +d_work = f"${base}/work";
+        let +d_wt = f"${base}/wt";
+        let _mk1 = Process.run_bin_out("mkdir", "-p", d_bare, f"${d_work}/src", "", "");
+        let _i1 = Process.run_bin_out("git", "init", "--bare", d_bare, "", "");
+        let _i2 = Process.run_bin_out("git", "init", "-b", "main", d_work, "");
+        let _c1 = Process.run_bin_out("git", "-C", d_work, "config", "user.email", "t@t");
+        let _c2 = Process.run_bin_out("git", "-C", d_work, "config", "user.name", "T");
+        let _w0 = Fs.write_file(f"${d_work}/.gitignore", "dirt.db*\n");
+        let _w1 = Fs.write_file(f"${d_work}/README.md", "hello\n");
+        let _w2 = Fs.write_file(f"${d_work}/VERSION", "0.0.1\n");
+        let _w3 = Fs.write_file(f"${d_work}/src/Old.dirt", "fn Old.x() -> U64 { 1 }\n");
+        let _ch = Process.run_bin_out("chmod", "444", f"${d_work}/src/Old.dirt", "", "", "");
+        let _ga = Process.run_bin_out("git", "-C", d_work, "add", ".", "");
+        let _gc = Process.run_bin_out("git", "-C", d_work, "commit", "-m", "init");
+        let _gp = Process.run_bin_out("git", "-C", d_work, "push", d_bare, "main");
+        let +db1 = f"${d_work}/dirt.db";
+        let _di1 = Db.Store.db_init(db1);
+        let _dt1 = Sqlite.exec(db1, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Foo.bar', 'fn', 'h1', 0, 'fn Foo.bar() -> U64 { 42 }')", "", "", "");
+        let +rset1 = Db.Vcs.db_remote_set(db1, "src/", d_bare, "main");
+        let +hidden_set = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +loc1 = Db.Vcs.db_write_mirror_local(db1);
+        let +hidden_loc = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +push1 = Db.Vcs.db_push_mirror(db1, "ephemeral dir push");
+        let +hidden_push = Process.run_bin_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +st1 = Process.run_bin_out("git", "-C", d_work, "status", "--porcelain", "");
+        let +bare_tree = Process.run_bin_out("git", f"--git-dir=${d_bare}", "ls-tree", "-r", "--name-only", "main");
+        let +wt_add = Process.run_bin_out("git", "-C", d_work, "worktree", "add", d_wt);
+        let +wt_no_src = Process.run_bin_out("test", "-e", f"${d_wt}/src", "", "", "").starts_with("0\n") == false;
+        let +wt_readme = Process.run_bin_out("test", "-f", f"${d_wt}/README.md", "", "", "").starts_with("0\n");
+        let _rm1 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        assert_eq(rset1, 0, "dir remote_set ok")
+            .wrap_add(assert(hidden_set, "dir mirror hidden after remote_set"))
+            .wrap_add(assert_eq(loc1, 0, "db_write_mirror_local ok"))
+            .wrap_add(assert(hidden_loc, "dir mirror hidden after --no-push"))
+            .wrap_add(assert_eq(push1, 0, "ephemeral dir push ok"))
+            .wrap_add(assert(hidden_push, "dir mirror hidden after push"))
+            .wrap_add(assert_eq(st1.trim(), "0", f"work repo clean: ${st1}"))
+            .wrap_add(assert(bare_tree.contains("src/Foo.dirt"), f"bare has src/Foo.dirt: ${bare_tree}"))
+            .wrap_add(assert(bare_tree.contains("src/_manifest.txt"), "bare has src/_manifest.txt"))
+            .wrap_add(assert(bare_tree.contains("src/Old.dirt") == false, "bare pruned src/Old.dirt"))
+            .wrap_add(assert(bare_tree.contains(".agents/skills/dirt/SKILL.md"), "bare has SKILL.md"))
+            .wrap_add(assert(wt_add.starts_with("0\n"), f"worktree add ok: ${wt_add}"))
+            .wrap_add(assert(wt_no_src, "new worktree inherits hidden src/"))
+            .wrap_add(assert(wt_readme, "new worktree has README.md"))
+    } } } }
+}
+
+host_test Test.SelfVcs.selftest_ephemeral_file_mirror() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = "/tmp/dt_eph_file_test";
+        let _rm0 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        let +f_bare = f"${base}/bare.git";
+        let +f_work = f"${base}/work";
+        let _mk = Process.run_bin_out("mkdir", "-p", f_bare, f_work, "", "");
+        let _i1 = Process.run_bin_out("git", "init", "--bare", f_bare, "", "");
+        let _i2 = Process.run_bin_out("git", "init", f_work, "", "", "");
+        let _c1 = Process.run_bin_out("git", "-C", f_work, "config", "user.email", "t@t");
+        let _c2 = Process.run_bin_out("git", "-C", f_work, "config", "user.name", "T");
+        let _w0 = Fs.write_file(f"${f_work}/.gitignore", "dirt.db*\n");
+        let +db = f"${f_work}/dirt.db";
+        let _di = Db.Store.db_init(db);
+        let _dt = Sqlite.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'hi', 'fn', 'h1', 0, 'fn hi() -> U64 { 7 }')", "", "", "");
+        let +rset = Db.Vcs.db_remote_set(db, "app.dirt", f_bare, "main");
+        let +push = Db.Vcs.db_push_mirror(db, "ephemeral file push");
+        let +hidden = Process.run_bin_out("test", "-e", f"${f_work}/app.dirt", "", "", "").starts_with("0\n") == false;
+        let +st = Process.run_bin_out("git", "-C", f_work, "status", "--porcelain", "-uno");
+        let +tree = Process.run_bin_out("git", f"--git-dir=${f_bare}", "ls-tree", "-r", "--name-only", "main");
+        let _rm1 = Process.run_bin_out("rm", "-rf", base, "", "", "");
+        assert_eq(rset, 0, "file remote_set ok")
+            .wrap_add(assert_eq(push, 0, "ephemeral file push ok"))
+            .wrap_add(assert(hidden, "file mirror stays hidden on disk"))
+            .wrap_add(assert_eq(st.trim(), "0", f"file work repo clean: ${st}"))
+            .wrap_add(assert(tree.contains("app.dirt"), f"bare has app.dirt: ${tree}"))
+    } } } }
+}
+
