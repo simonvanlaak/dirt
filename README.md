@@ -31,7 +31,7 @@ dirt skill --install    # Install global SKILL.md (~/.agents/skills/dirt/SKILL.m
 npx skills add simonvanlaak/dirt
 ```
 
-*(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Prerequisites for full native/Z3 verification: `clang`, `z3`, `libsqlite3`, `libssl`; for clang-free builds, `dirt build --direct` and `dirt build-wasm --direct` emit standalone ELF-64 / WASM32 binaries directly.)*
+*(Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/simonvanlaak/dirt/releases), verifies its `SHA256SUMS` digest, and installs to `~/.local/bin/dirt` or `$DIRT_INSTALL_DIR`. Core prerequisites: `libsqlite3` (for `dirt.db`), `clang` (optional for `dirt build --direct` / `dirt build-wasm --direct`), and `z3` (fallback for complex laws not discharged by the built-in fast prover). Optional feature dependencies: `git` (GitHub mirror push & git-repo bags), `libssl`/`libcrypto` (HTTPS & RS256 Crypto), `libpq` (Postgres), `libz` (Archive).)*
 
 ### Run the Verified Examples
 
