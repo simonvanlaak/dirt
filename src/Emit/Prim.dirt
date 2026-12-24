@@ -33,8 +33,8 @@ fn Emit.Prim.emit_for(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +vt
                     } else {
                         ""
                     };
-                    let +upd = if has_acc { f"    ${acc_name} = ${br.expr};\n" } else { f"    (void)(${br.expr});\n" };
-                    let +code = f"${acc_decl}${sr.stmts}${er.stmts}  uint64_t ${fs} = (uint64_t)(${sr.expr});\n  uint64_t ${fe} = (uint64_t)(${er.expr});\n  for (uint64_t ${ivar} = ${fs}; ${ivar} < ${fe}; ${ivar}++) {\n${br.stmts}${upd}  }\n";
+                    let +lcode = Emit.Prim.emit_for_loop_code(has_acc, acc_name, acc_ty, ivar, fs, fe, br);
+                    let +code = f"${acc_decl}${sr.stmts}${er.stmts}  uint64_t ${fs} = (uint64_t)(${sr.expr});\n  uint64_t ${fe} = (uint64_t)(${er.expr});\n${lcode}";
                     let +out_e = if has_acc { acc_name } else { "0" };
                     ExprRes { pos: br.pos.wrap_add(1), stmts: code, expr: out_e, ty: acc_ty, counter: br.counter.wrap_add(2), err: "" }
                 }
@@ -414,6 +414,39 @@ fn Emit.Prim.emit_unary(fuel: U64, +ts: TokStream, pos: U64, +syms: SymTables, +
         ExprRes { pos: pos.wrap_add(2), stmts: "", expr: "0", ty: "U64", counter: counter, err: Cli.Main.fmt_diag("HoleGoal", ts, pos, "typed hole ?".concat(hname).concat(" in fn '").concat(vtypes.get_str("$cur_fn")).concat("' (expected '").concat(cur_ret).concat("')"), f"replace ?${hname} with a value of type ${cur_ret}") }
     } else {
         ExprRes { pos: pos, stmts: "", expr: "0", ty: "U64", counter: counter, err: "Unreachable" }
+    }
+}
+
+fn Emit.Prim.emit_for_loop_code(has_acc: Bool, +acc_name: String, +acc_ty: String, +ivar: String, +fs: String, +fe: String, +br: ExprRes) -> String {
+    let +upd = if has_acc { f"    ${acc_name} = ${br.expr};\n" } else { f"    (void)(${br.expr});\n" };
+    let +base = f"  for (uint64_t ${ivar} = ${fs}; ${ivar} < ${fe}; ${ivar}++) {\n${br.stmts}${upd}  }\n";
+    let +is_arr = has_acc && (acc_ty == "Array" || acc_ty.starts_with("Array<"));
+    let +push_pre = f"dirt_array_push(${acc_name}, ";
+    let +set_pre = f"dirt_array_set(${acc_name}, ${ivar}, ";
+    let +bel = br.expr.len();
+    let +has_rp = bel >= 1 && br.expr.slice(bel.sat_sub(1), bel) == ")";
+    if is_arr && br.stmts == "" && br.expr.starts_with(push_pre) && has_rp {
+        let +val_e = br.expr.slice(push_pre.len(), bel.sat_sub(1));
+        if val_e.contains(acc_name) == false {
+            f"  if (${fe} > ${fs} && dirt_rc_is_unique(${acc_name})) {\n    uint64_t _fn = ${fe} - ${fs};\n    dirt_array_reserve_uniq(${acc_name}, _fn);\n    uint64_t* _fd = ${acc_name}->data;\n    uint64_t _fl = ${acc_name}->len;\n    for (uint64_t ${ivar} = ${fs}; ${ivar} < ${fe}; ${ivar}++) {\n      _fd[_fl++] = ${val_e};\n    }\n    ${acc_name}->len = _fl;\n    dirt_reuse_add(_fn);\n  } else {\n${base}  }\n"
+        } else {
+            base
+        }
+    } else if is_arr && br.expr.starts_with(set_pre) && has_rp {
+        let +val_e = br.expr.slice(set_pre.len(), bel.sat_sub(1));
+        let +get_pre = f"dirt_array_get_u64(${acc_name}, ";
+        let +clean_st = br.stmts.replace(get_pre, "");
+        let +clean_v = val_e.replace(get_pre, "");
+        if clean_st.contains(acc_name) == false && clean_v.contains(acc_name) == false {
+            let +get_i = f"dirt_array_get_u64(${acc_name}, ${ivar})";
+            let +f_st = br.stmts.replace(get_i, f"_fd[${ivar}]");
+            let +f_v = val_e.replace(get_i, f"_fd[${ivar}]");
+            f"  if (${fe} > ${fs} && dirt_rc_is_unique(${acc_name}) && ${fe} <= ${acc_name}->len) {\n    uint64_t* _fd = ${acc_name}->data;\n    for (uint64_t ${ivar} = ${fs}; ${ivar} < ${fe}; ${ivar}++) {\n${f_st}      _fd[${ivar}] = ${f_v};\n    }\n    dirt_reuse_add(${fe} - ${fs});\n  } else {\n${base}  }\n"
+        } else {
+            base
+        }
+    } else {
+        base
     }
 }
 

@@ -176,6 +176,8 @@ fn Check.Types.count_uses_cf(fuel: U64, mode: U64, +ts: TokStream, pos: U64, end
             let +arm_mode = if mode == 2 { 3 } else { 1 };
             let +arms_u = Check.Types.count_uses_cf(fuel.sat_sub(1), arm_mode, ts, mb.wrap_add(1), m_end.sat_sub(1), vname, 0);
             Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, m_end, end_pos, vname, acc.wrap_add(s_u).wrap_add(arms_u))
+        } else if txt == "while" || txt == "for" {
+            Check.Types.count_uses_loop(fuel.sat_sub(1), mode, txt == "for", ts, pos, end_pos, vname, acc)
         } else if k == 6 {
             let +b_end = Core.Ast.skip_braced(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), 1);
             let +b_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), b_end.sat_sub(1), vname, 0);
@@ -449,6 +451,25 @@ fn Check.Types.count_non_len_uses(fuel: U64, +ts: TokStream, pos: U64, end_pos: 
         }
     } else {
         Check.Types.count_non_len_uses(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, vname, acc)
+    }
+}
+
+fn Check.Types.count_uses_loop(fuel: U64, mode: U64, is_for: Bool, +ts: TokStream, pos: U64, end_pos: U64, +vname: String, acc: U64) -> U64 {
+    if fuel == 0 || pos >= end_pos {
+        acc
+    } else {
+        let +lb = Core.Ast.skip_to_top_brace(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(1), end_pos, 0);
+        let +l_end = Core.Ast.skip_braced(end_pos.sat_sub(lb).wrap_add(1), ts, lb.wrap_add(1), 1);
+        let +mult = if mode == 2 { 2 } else { 1 };
+        let +hdr_u = Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, pos.wrap_add(1), lb, vname, 0);
+        let +acc_name = if is_for { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +b_u = if is_for && acc_name == vname {
+            0
+        } else {
+            Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, lb.wrap_add(1), l_end.sat_sub(1), vname, 0).wrap_mul(mult)
+        };
+        let +tot = if is_for { hdr_u.wrap_add(b_u) } else { hdr_u.wrap_mul(mult).wrap_add(b_u) };
+        Check.Types.count_uses_cf(fuel.sat_sub(1), mode, ts, l_end, end_pos, vname, acc.wrap_add(tot))
     }
 }
 
