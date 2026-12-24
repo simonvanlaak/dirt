@@ -79,6 +79,28 @@ host_test Test.SelfCollab.selftest_cache_export_import_and_urls() {
     }
 }
 
+host_test Test.SelfCollab.selftest_contract_gate_internal_helper() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cg_tight.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _m = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.run', 'fn', 'h0', 1, ?1)", "fn App.run() -> Bool needs { Fs, Io } {\n    Io.println(\"ok\")\n}", "", "");
+        let _b1 = Db.Vcs.db_branch_create(db, "int_ok");
+        let _t1 = Db.Store.db_tee_src_core(db, "int_ok", "App.helper", "fn App.helper() -> Bool needs { Fs } { Fs.exists(\"a\") }", "internal helper");
+        let +sh1 = Db.Mirror.branch_has_contract_shift(db, "int_ok");
+        let _b2 = Db.Vcs.db_branch_create(db, "cap_esc");
+        let _t2 = Db.Store.db_tee_src_core(db, "cap_esc", "App.net", "fn App.net() -> Bool needs { Http } { true }", "new Http cap");
+        let +sh2 = Db.Mirror.branch_has_contract_shift(db, "cap_esc");
+        let _b3 = Db.Vcs.db_branch_create(db, "pub_add");
+        let _t3 = Db.Store.db_tee_src_core(db, "pub_add", "App.api", "@public fn App.api(x: U64) -> U64 { x }", "new @public api");
+        let +sh3 = Db.Mirror.branch_has_contract_shift(db, "pub_add");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sh1 == false, "internal helper within existing namespace needs is not a contract shift")
+            .wrap_add(assert(sh2, "new capability not in namespace main is a contract shift"))
+            .wrap_add(assert(sh3, "new @public fn is a contract shift"))
+    }
+}
+
 host_test Test.SelfCollab.selftest_toml_bags_roundtrip() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +dir = "/tmp/dt_toml_bags/";
