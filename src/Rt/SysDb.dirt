@@ -385,3 +385,57 @@
     Rt.Core.rt__str_concat(p3, __dirt_str_ptr(".log"))
 }
 
+@runtime(sys) fn Rt.SysDb.rt_sqlite_exec_raw(db_path_in: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
+    let +db_path = Rt.Sys.rt_tmp_remap(db_path_in);
+    let +lib = Rt.Sys.rt_sq_lib();
+    if lib == 0 || db_path == 0 || sql == 0 {
+        __dirt_str_ptr("ERROR")
+    } else if __dirt_ld8(db_path, 0) == 0 && Rt.Core.rt__str_eq(sql, __dirt_str_ptr("__CLOSE_ALL__")) == 1 {
+        let _cl = Rt.Sys.rt_sq_close_path(0);
+        __dirt_str_ptr("OK")
+    } else {
+        let +syms = Rt.Sys.rt_sq_syms(lib);
+        let +f_open = __dirt_ld64(syms, 0);
+        let +f_close = __dirt_ld64(syms, 16);
+        let +f_exec = __dirt_ld64(syms, 32);
+        let +is_ro = Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("RO:")) == 1;
+        let +is_tx = is_ro == false && Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1;
+        let +body = if is_ro || is_tx { sql.wrap_add(3) } else { sql };
+        let +is_mem = Rt.Core.rt__str_eq(db_path, __dirt_str_ptr(":memory:")) == 1;
+        let +db = if is_mem {
+            let +db_p = __dirt_alloc(8);
+            let +orc = __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295);
+            let +d0 = __dirt_ld64(db_p, 0);
+            if orc != 0 || d0 == 0 {
+                let _c0 = if d0 != 0 { __dirt_ccall(f_close, d0, 0, 0, 0, 0, 0) } else { 0 };
+                0
+            } else {
+                d0
+            }
+        } else {
+            Rt.Sys.rt_sq_open_cached(syms, db_path, if is_ro { 1 } else { 0 })
+        };
+        if db == 0 {
+            __dirt_str_ptr("ERROR")
+        } else {
+            let +bg = if is_tx { __dirt_ccall(f_exec, db, __dirt_str_ptr("BEGIN IMMEDIATE;"), 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
+            if bg != 0 {
+                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                __dirt_str_ptr("ERROR")
+            } else {
+                let +sb = Rt.Coll.rt__strbuf_new();
+                let +pp1 = if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 };
+                let +pp2 = if p2 == 0 { Rt.Coll.rt_empty_str() } else { p2 };
+                let +pp3 = if p3 == 0 { Rt.Coll.rt_empty_str() } else { p3 };
+                let +err = Rt.Sys.rt_sq_run_stmts(1024, lib, db, body, pp1, pp2, pp3, sb);
+                let _en = if is_tx {
+                    let +tx_end = if err == 0 { __dirt_str_ptr("COMMIT;") } else { __dirt_str_ptr("ROLLBACK;") };
+                    __dirt_ccall(f_exec, db, tx_end, 0, 0, 0, 0)
+                } else { 0 };
+                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                if err != 0 { __dirt_str_ptr("ERROR") } else { Rt.Coll.rt__strbuf_finish(sb) }
+            }
+        }
+    }
+}
+

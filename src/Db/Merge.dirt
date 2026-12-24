@@ -1,12 +1,12 @@
 fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
     let +q = "WITH RECURSIVE my_mod(name) AS (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL), closure(name) AS (SELECT name FROM my_mod UNION SELECT d.dep_name FROM def_deps d JOIN closure c ON d.def_name = c.name WHERE d.branch = ?1 UNION SELECT d.def_name FROM def_deps d JOIN closure c ON d.dep_name = c.name WHERE d.branch = 'main'), main_chg(name) AS (SELECT m.name FROM defs m LEFT JOIN base_defs p ON p.branch = ?2 AND p.name = m.name WHERE m.branch = 'main' AND m.hash != COALESCE(p.hash, '') UNION SELECT p.name FROM base_defs p LEFT JOIN defs m ON m.branch = 'main' AND m.name = p.name WHERE p.branch = ?2 AND m.name IS NULL) SELECT c.name FROM closure c JOIN main_chg m ON m.name = c.name LIMIT 1";
-    let +ov = Sqlite.exec(db, q, src_branch, snap_br, "");
+    let +ov = Core.Sql.exec(db, q, src_branch, snap_br, "");
     ov == "" || ov == "OK"
 }
 
 fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +snap_br: String) -> String needs { Sqlite } {
     let +delta_tx = "TX:DELETE FROM defs WHERE branch = 'main' AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT 'main', d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, ''); INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3;";
-    Sqlite.exec(db, delta_tx, st, src_branch, snap_br)
+    Core.Sql.exec(db, delta_tx, st, src_branch, snap_br)
 }
 
 fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -22,26 +22,26 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
 }
 
 fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +cgate = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'contract_gate'", "", "", "") == "on";
+    let _tb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +cgate = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'contract_gate'", "", "", "") == "on";
     let +gate_block = if cgate && src_branch != "main" {
         let _pt0 = Db.Ops.pr_ensure_tables(db);
         let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
-        let +appr = Sqlite.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
+        let +appr = Core.Sql.exec(db, "SELECT p.id FROM proposals p JOIN pr_approvals a ON a.pr_id = p.id WHERE p.src_branch = ?1 AND p.status = 'approved' AND a.branch_hash = ?2 LIMIT 1", src_branch, src_h, "");
         (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && Db.Mirror.branch_has_contract_shift(db, src_branch)
     } else {
         false
     };
     if gate_block {
         let _pt = Db.Ops.pr_ensure_tables(db);
-        let _ip = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', 'auto-pr: boundary/capability shift')", src_branch, "", "");
-        let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", src_branch, "", "");
+        let _ip = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', 'auto-pr: boundary/capability shift')", src_branch, "", "");
+        let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", src_branch, "", "");
         let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; contract shift requires `dirt pr approve ${pid}`)");
         let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
         7
     } else {
         let +conflict_sql = "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash UNION SELECT b.name FROM base_defs b JOIN defs s ON s.branch = ?1 AND s.name = b.name LEFT JOIN defs m ON m.branch = 'main' AND m.name = b.name WHERE b.branch = ?1 AND m.name IS NULL AND s.hash != b.hash) ORDER BY name";
-        let +conflicts = Sqlite.exec(db, conflict_sql, src_branch, "", "");
+        let +conflicts = Core.Sql.exec(db, conflict_sql, src_branch, "", "");
         if conflicts.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -54,7 +54,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
             let +st = "_m_".concat(src_branch);
             let +snap_br = "_m0_".concat(src_branch);
             let +stage_tx = "TX:DELETE FROM base_defs WHERE branch = ?3; INSERT INTO base_defs(branch, name, hash) SELECT ?3, name, hash FROM defs WHERE branch = 'main'; DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT ?1, law_name, hash, status FROM verdicts WHERE branch = 'main'; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT ?1, law_name, hash, status FROM verdicts WHERE branch = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM defs WHERE branch = ?1 AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT ?1, d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, '');";
-            let +sr = Sqlite.exec(db, stage_tx, st, src_branch, snap_br);
+            let +sr = Core.Sql.exec(db, stage_tx, st, src_branch, snap_br);
             if sr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");
                 3
@@ -62,24 +62,24 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
                 let +crc = Db.Ops.branch_check_or_cached(db, st, src_branch);
                 let +grc = if crc == 0 { Db.Vcs.db_merge_gates(db, st) } else { crc };
                 if grc != 0 {
-                    let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2;", st, snap_br, "");
+                    let _cl = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2;", st, snap_br, "");
                     let _e = Io.println("error: UnverifiedMerge");
                     grc
                 } else {
                     let +old_main_src = Db.Store.db_load_branch_src(db, "main");
                     let +main_moved = Core.Hash.content_hash(old_main_src) != main_h0;
                     if main_moved && (src_branch == "main" || Db.Merge.is_commutative(db, src_branch, snap_br) == false) {
-                        let _cl = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2;", st, snap_br, "");
+                        let _cl = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2;", st, snap_br, "");
                         19
                     } else {
-                        let _rt0 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+                        let _rt0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
                         let _sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
                         let +pr = if main_moved {
                             let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
                             Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
                         } else {
                             let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3;";
-                            Sqlite.exec(db, prom_tx, st, src_branch, snap_br)
+                            Core.Sql.exec(db, prom_tx, st, src_branch, snap_br)
                         };
                         if pr.starts_with("ERROR") {
                             let _e = Io.println("error: DbMergeFailed");
@@ -122,6 +122,8 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
     if Cli.Main.cli_has_flag(av, "--no-push") {
         let _e = Io.println("error: UnknownFlag (--no-push) | hint: dirt merge always pushes when a remote is configured (CI filters full runs by SemVer)");
         1
+    } else if target == "main" {
+        Db.Vcs.db_push_mirror(db, "dirt: sync main")
     } else {
         let +keep = Cli.Main.cli_has_flag(av, "--keep");
         let +mode = if Cli.Main.cli_has_flag(av, "--ours") { "ours" } else if Cli.Main.cli_has_flag(av, "--theirs") { "theirs" } else { "" };

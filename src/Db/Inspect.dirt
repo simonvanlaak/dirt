@@ -3,7 +3,7 @@ fn Db.Inspect.db_context_loop(rem: U64, +db: String, +branch: String, +names: Ar
         0
     } else {
         let +nm = names.get_str(idx);
-        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
         let _p = if contracts_only {
             Io.println(f"${nm}\t${Db.Store.extract_contract_sig(src)}")
         } else {
@@ -15,7 +15,7 @@ fn Db.Inspect.db_context_loop(rem: U64, +db: String, +branch: String, +names: Ar
 
 fn Db.Inspect.db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
     let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
-    let +raw = Sqlite.exec(db, sql, branch, def_name, "");
+    let +raw = Core.Sql.exec(db, sql, branch, def_name, "");
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
         1
@@ -48,7 +48,7 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
     let +iters = if raw_iters == 0 { 1 } else { raw_iters };
     let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
     let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
-    let +fn_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, fn_name, "");
+    let +fn_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, fn_name, "");
     if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${fn_name})");
         1
@@ -81,11 +81,11 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
                         let +p50 = Core.Str.str_to_u64(line.slice(0, t1));
                         let +p95 = if t1 < line.len() { Core.Str.str_to_u64(line.slice(t1.wrap_add(1), t2)) } else { 0 };
                         let +p99 = if t2 < line.len() { Core.Str.str_to_u64(line.slice(t2.wrap_add(1), line.len())) } else { 0 };
-                        let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS bench_history (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, fn_name TEXT NOT NULL, iters INTEGER NOT NULL, p50_ns INTEGER NOT NULL, p95_ns INTEGER NOT NULL, p99_ns INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
-                        let +prev_s = Sqlite.exec(db, "SELECT p50_ns FROM bench_history WHERE branch = ?1 AND fn_name = ?2 ORDER BY id DESC LIMIT 1", branch, fn_name, "").trim();
+                        let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS bench_history (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, fn_name TEXT NOT NULL, iters INTEGER NOT NULL, p50_ns INTEGER NOT NULL, p95_ns INTEGER NOT NULL, p99_ns INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+                        let +prev_s = Core.Sql.exec(db, "SELECT p50_ns FROM bench_history WHERE branch = ?1 AND fn_name = ?2 ORDER BY id DESC LIMIT 1", branch, fn_name, "").trim();
                         let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { Core.Str.str_to_u64(prev_s) };
                         let +ins_sql = f"INSERT INTO bench_history(branch, fn_name, iters, p50_ns, p95_ns, p99_ns) VALUES (?1, ?2, ${iters.to_str()}, ${p50.to_str()}, ${p95.to_str()}, ${p99.to_str()})";
-                        let _ins = Sqlite.exec(db, ins_sql, branch, fn_name, "");
+                        let _ins = Core.Sql.exec(db, ins_sql, branch, fn_name, "");
                         let +reg = prev_p50 > 0 && p50.wrap_mul(100) > prev_p50.wrap_mul(120);
                         let +reg_s = if reg { "true" } else { "false" };
                         let _p = Io.println(f"{\"fn\":\"${fn_name.json_escape()}\",\"branch\":\"${branch.json_escape()}\",\"iters\":${iters.to_str()},\"p50_ns\":${p50.to_str()},\"p95_ns\":${p95.to_str()},\"p99_ns\":${p99.to_str()},\"prev_p50_ns\":${prev_p50.to_str()},\"regression\":${reg_s}}");
@@ -101,8 +101,8 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
     let +raw_iters = if iters_s == "" { 200 } else { Core.Str.str_to_u64(iters_s) };
     let +iters = if raw_iters == 0 { 1 } else { raw_iters };
     let +seed = if seed_s == "" { "42" } else { seed_s };
-    let +kind = Sqlite.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "").trim();
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "");
+    let +kind = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "").trim();
+    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "");
     if src == "" || src == "OK" || src.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${target})");
         1
@@ -474,30 +474,30 @@ fn Db.Inspect.print_cached_laws_loop(rem: U64, +laws: Array<String>, i: U64) -> 
 
 fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
     let +tx = "TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; INSERT INTO check_snap(branch, name, kind, hash, iface_hash) SELECT d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '') FROM defs d LEFT JOIN def_iface i ON i.branch = d.branch AND i.name = d.name WHERE d.branch = ?1;";
-    Sqlite.exec(db, tx, branch, "", "")
+    Core.Sql.exec(db, tx, branch, "", "")
 }
 
 fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
-    let _t1 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _t2 = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +has_br = Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
-    let +has_m = if has_br == "0" && branch != "main" { Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
+    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _t2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let +has_br = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
+    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
     let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
     if snap_br == "" {
         ""
     } else {
-        let +del_c = Sqlite.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
-        let +decl_c = Sqlite.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
-        let +if_c = Sqlite.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND (s.name IS NULL OR i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
+        let +del_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
+        let +decl_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+        let +if_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND (s.name IS NULL OR i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
         if del_c != "0" || decl_c != "0" || if_c != "0" {
             ""
         } else {
-            let +changed = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+            let +changed = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
             if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
                 ""
             } else {
                 let +sql = "WITH RECURSIVE ch(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0), rev_laws(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN rev_laws r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN ch c ON d.dep_name = c.name WHERE d.branch = ?1 UNION SELECT r.name FROM rev_laws r JOIN defs x ON x.branch = ?1 AND x.name = r.name WHERE x.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-                let +res = Sqlite.exec(db, sql, branch, f",${changed},", "");
+                let +res = Core.Sql.exec(db, sql, branch, f",${changed},", "");
                 if res == "OK" || res.starts_with("ERROR") { "" } else { res }
             }
         }

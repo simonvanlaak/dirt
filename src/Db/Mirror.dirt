@@ -7,7 +7,7 @@ fn Db.Mirror.db_reset_def(+db: String, +branch: String, +name: String) -> U64 ne
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +r = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name = ?2; INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name = ?2; INSERT OR REPLACE INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main' AND name = ?2;", branch, name, "");
+        let +r = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name = ?2; INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name = ?2; INSERT OR REPLACE INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main' AND name = ?2;", branch, name, "");
         if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
     }
 }
@@ -50,8 +50,8 @@ fn Db.Mirror.db_diff_src_loop(rem: U64, +db: String, +br1: String, +br2: String,
         0
     } else {
         let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
-        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+        let +s2r = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
         let +s2 = if s2r == "OK" || s2r.starts_with("ERROR") { "" } else { s2r };
         let _p = Io.println(Core.Text.line_diff(nm, s2, s1));
         Db.Mirror.db_diff_src_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1))
@@ -59,7 +59,7 @@ fn Db.Mirror.db_diff_src_loop(rem: U64, +db: String, +br1: String, +br2: String,
 }
 
 fn Db.Mirror.db_diff_src(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
+    let +raw = Core.Sql.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
     if raw.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -72,8 +72,8 @@ fn Db.Mirror.db_diff_src(+db: String, +br1: String, +br2: String) -> U64 needs {
 }
 
 fn Db.Mirror.db_history(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
-    let +rat = Sqlite.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
-    let +cur = Sqlite.exec(db, "SELECT kind || '  hash=' || substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    let +rat = Core.Sql.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
+    let +cur = Core.Sql.exec(db, "SELECT kind || '  hash=' || substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
     let _p0 = if cur != "OK" && cur != "" && cur.starts_with("ERROR") == false {
         Io.println(f"def: ${branch}/${def_name}  (${cur})")
     } else {
@@ -85,9 +85,9 @@ fn Db.Mirror.db_history(+db: String, +branch: String, +def_name: String) -> U64 
         true
     };
     let _tp = Core.Fmt.prov_ensure_table(db);
-    let +provs = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || actor || '/' || model || '\tcc=' || contract_changed || '\t' || intent FROM provenance WHERE def_name = ?1 ORDER BY id DESC LIMIT 20", def_name, "", "");
+    let +provs = Core.Sql.exec(db, "SELECT ts || '\t' || branch || '\t' || actor || '/' || model || '\tcc=' || contract_changed || '\t' || intent FROM provenance WHERE def_name = ?1 ORDER BY id DESC LIMIT 20", def_name, "", "");
     let _pp = if provs != "OK" && provs != "" && provs.starts_with("ERROR") == false { Io.println(provs) } else { true };
-    let +snaps = Sqlite.exec(db, "SELECT id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail FROM snapshots WHERE detail LIKE ?1 || '@%' OR detail LIKE '% ' || ?1 || ' %' ORDER BY id DESC LIMIT 20", def_name, "", "");
+    let +snaps = Core.Sql.exec(db, "SELECT id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail FROM snapshots WHERE detail LIKE ?1 || '@%' OR detail LIKE '% ' || ?1 || ' %' ORDER BY id DESC LIMIT 20", def_name, "", "");
     if snaps != "OK" && snaps != "" && snaps.starts_with("ERROR") == false {
         let _p2 = Io.println(snaps);
         0
@@ -103,8 +103,8 @@ fn Db.Mirror.db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: S
         0
     } else {
         let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
-        let +s2r = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
+        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br1, nm, "");
+        let +s2r = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br2, nm, "");
         let +ih1 = Db.Store.iface_hash_of(s1);
         let +ih2 = if s2r == "OK" || s2r == "" || s2r.starts_with("ERROR") { "MISSING" } else { Db.Store.iface_hash_of(s2r) };
         if ih1 == ih2 {
@@ -119,7 +119,7 @@ fn Db.Mirror.db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: S
 }
 
 fn Db.Mirror.db_diff_contracts(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {
-    let +raw = Sqlite.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
+    let +raw = Core.Sql.exec(db, "SELECT a.name FROM defs a LEFT JOIN defs b ON a.name = b.name AND b.branch = ?2 WHERE a.branch = ?1 AND a.hash != COALESCE(b.hash, '') ORDER BY a.name", br1, br2, "");
     if raw.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -137,8 +137,8 @@ fn Db.Mirror.mirror_write_guarded(+db: String, +exp_path: String, +content: Stri
     let +ok = Core.Fs.write_ok(exp_path, content);
     if ok {
         let _ro = Core.Proc.run_out("chmod", "444", exp_path, "", "", "");
-        let _tm = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-        let _mh = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', ?1)", Core.Hash.content_hash(content), "", "");
+        let _tm = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+        let _mh = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', ?1)", Core.Hash.content_hash(content), "", "");
         true
     } else {
         false
@@ -147,7 +147,7 @@ fn Db.Mirror.mirror_write_guarded(+db: String, +exp_path: String, +content: Stri
 
 fn Db.Mirror.db_log_contracts(+db: String) -> U64 needs { Sqlite, Io } {
     let _tp = Core.Fmt.prov_ensure_table(db);
-    let +rows = Sqlite.exec(db, "SELECT ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent FROM provenance WHERE contract_changed = 1 ORDER BY id DESC LIMIT 50", "", "", "");
+    let +rows = Core.Sql.exec(db, "SELECT ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent FROM provenance WHERE contract_changed = 1 ORDER BY id DESC LIMIT 50", "", "", "");
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         let _p = Io.println("contracts: (no contract shifts recorded)");
         0
@@ -162,8 +162,8 @@ fn Db.Mirror.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +nam
         false
     } else {
         let +nm = names.get_str(idx);
-        let +s1 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, nm, "");
-        let +s2 = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", nm, "", "");
+        let +s1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, nm, "");
+        let +s2 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", nm, "", "");
         if s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2) {
             true
         } else {
@@ -173,11 +173,11 @@ fn Db.Mirror.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +nam
 }
 
 fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> Bool needs { Sqlite } {
-    let +del_law = Sqlite.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND m.kind = 'law' AND s.name IS NULL LIMIT 1", br, "", "");
+    let +del_law = Core.Sql.exec(db, "SELECT m.name FROM defs m LEFT JOIN defs s ON s.branch = ?1 AND s.name = m.name WHERE m.branch = 'main' AND m.kind = 'law' AND s.name IS NULL LIMIT 1", br, "", "");
     if del_law != "" && del_law != "OK" && del_law.starts_with("ERROR") == false {
         true
     } else {
-        let +raw = Sqlite.exec(db, "SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash ORDER BY s.name", br, "", "");
+        let +raw = Core.Sql.exec(db, "SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.hash != m.hash ORDER BY s.name", br, "", "");
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             false
         } else {
@@ -421,7 +421,16 @@ run_locked() {
     fi
   fi
 
-  PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>&1)" || { printf '%s\n' "$PUSH_ERR"; return 4; }
+  if ! PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>&1)"; then
+    if printf '%s' "$PUSH_ERR" | grep -Eqi "non-fast-forward|fetch first|rejected"; then
+      git -C "$REPO" fetch "$REMOTE" "$BRANCH" >/dev/null 2>&1 || true
+      git -C "$REPO" rebase "$REMOTE/$BRANCH" >/dev/null 2>&1 || git -C "$REPO" rebase --abort >/dev/null 2>&1 || true
+      PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>&1)" || { printf '%s\n' "$PUSH_ERR"; return 4; }
+    else
+      printf '%s\n' "$PUSH_ERR"
+      return 4
+    fi
+  fi
   return 0
 }
 
@@ -465,7 +474,7 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +conflicts = Sqlite.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
+        let +conflicts = Core.Sql.exec(db, "SELECT name FROM (SELECT s.name FROM defs s JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.hash != COALESCE(b.hash, '') AND m.hash != COALESCE(b.hash, '') AND m.hash != s.hash UNION SELECT b.name FROM base_defs b JOIN defs m ON m.branch = 'main' AND m.name = b.name LEFT JOIN defs s ON s.branch = ?1 AND s.name = b.name WHERE b.branch = ?1 AND s.name IS NULL AND m.hash != b.hash) ORDER BY name", branch, "", "");
         if conflicts.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -478,9 +487,9 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 
                 let +cs = conflicts.split("\n");
                 Db.Mirror.reset_conflicts_loop(cs.len().wrap_add(1), db, branch, cs, 0)
             } else { 0 };
-            let +keep = Sqlite.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
+            let +keep = Core.Sql.exec(db, "SELECT s.name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash)", branch, "", "");
             let +tx = "TX:DROP TABLE IF EXISTS temp.rb_keep; DROP TABLE IF EXISTS temp.rb_del; CREATE TEMP TABLE rb_keep AS SELECT name FROM defs s WHERE s.branch = ?1 AND NOT EXISTS (SELECT 1 FROM base_defs b WHERE b.branch = ?1 AND b.name = s.name AND b.hash = s.hash); CREATE TEMP TABLE rb_del AS SELECT b.name FROM base_defs b WHERE b.branch = ?1 AND NOT EXISTS (SELECT 1 FROM defs s WHERE s.branch = ?1 AND s.name = b.name); DELETE FROM defs WHERE branch = ?1 AND name NOT IN (SELECT name FROM rb_keep); DELETE FROM def_deps WHERE branch = ?1 AND def_name NOT IN (SELECT name FROM rb_keep); INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main' AND name NOT IN (SELECT name FROM rb_keep) AND name NOT IN (SELECT name FROM rb_del); INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main' AND def_name NOT IN (SELECT name FROM rb_keep) AND def_name NOT IN (SELECT name FROM rb_del); DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'rebase', 'onto main'); DROP TABLE IF EXISTS temp.rb_keep; DROP TABLE IF EXISTS temp.rb_del;";
-            let +r = Sqlite.exec(db, tx, branch, "", "");
+            let +r = Core.Sql.exec(db, tx, branch, "", "");
             if r.starts_with("ERROR") {
                 let _e = Io.println("error: DbWriteFailed");
                 3

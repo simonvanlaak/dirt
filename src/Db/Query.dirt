@@ -6,7 +6,7 @@ fn Db.Query.db_grep_defs_loop(rem: U64, +db: String, +branch: String, +names: Ar
         let +nb = if dn == "" || dn == "OK" {
             buf
         } else {
-            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
+            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
             if src == "" || src == "OK" || src.starts_with("ERROR") {
                 buf
             } else {
@@ -20,7 +20,7 @@ fn Db.Query.db_grep_defs_loop(rem: U64, +db: String, +branch: String, +names: Ar
 }
 
 fn Db.Query.db_grep_core(+db: String, +branch: String, +pat: String) -> String needs { Sqlite } {
-    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 ORDER BY ord, name", branch, pat, "");
+    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 ORDER BY ord, name", branch, pat, "");
     if rows.starts_with("ERROR") {
         "error: DbReadFailed"
     } else if rows == "OK" || rows == "" {
@@ -45,7 +45,7 @@ fn Db.Query.db_grep(+db: String, +branch: String, +pat: String) -> U64 needs { S
 }
 
 fn Db.Query.db_deps(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    let +ex = Sqlite.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", branch, name, "");
+    let +ex = Core.Sql.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", branch, name, "");
     if ex.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -53,13 +53,13 @@ fn Db.Query.db_deps(+db: String, +branch: String, +name: String) -> U64 needs { 
         let _e = Io.println(f"error: DefNotFound (${name})");
         3
     } else {
-        let +rows = Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", branch, name, "");
+        let +rows = Core.Sql.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", branch, name, "");
         Core.Util.print_sql_rows(rows)
     }
 }
 
 fn Db.Query.db_callers(+db: String, +branch: String, +name: String) -> U64 needs { Sqlite, Io } {
-    let +ex = Sqlite.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", branch, name, "");
+    let +ex = Core.Sql.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", branch, name, "");
     if ex.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -67,7 +67,7 @@ fn Db.Query.db_callers(+db: String, +branch: String, +name: String) -> U64 needs
         let _e = Io.println(f"error: DefNotFound (${name})");
         3
     } else {
-        let +rows = Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", branch, name, "");
+        let +rows = Core.Sql.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", branch, name, "");
         Core.Util.print_sql_rows(rows)
     }
 }
@@ -77,7 +77,7 @@ fn Db.Query.db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, S
 }
 
 fn Db.Query.db_cat_why(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -86,7 +86,7 @@ fn Db.Query.db_cat_why(+db: String, +branch: String, +def_name: String) -> U64 n
         3
     } else {
         let _p1 = Io.println(src);
-        let +why = Sqlite.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
+        let +why = Core.Sql.exec(db, "SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", branch, def_name, "");
         let _p2 = if why != "" && why != "OK" && why.starts_with("ERROR") == false {
             Io.println("why: ".concat(why))
         } else {
@@ -98,23 +98,23 @@ fn Db.Query.db_cat_why(+db: String, +branch: String, +def_name: String) -> U64 n
 
 fn Db.Query.db_find(+db: String, +branch: String, +flag: String, +val: String) -> U64 needs { Sqlite, Io } {
     if flag == "--kind" {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, ""))
     } else if flag == "--needs" {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, ""))
     } else if flag == "--ns" {
         let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre))
     } else if flag == "--dup" {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", ""))
     } else if flag == "--complex" {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT name, kind, LENGTH(src) FROM defs WHERE branch = ?1 ORDER BY LENGTH(src) DESC LIMIT 20", branch, "", ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, kind, LENGTH(src) FROM defs WHERE branch = ?1 ORDER BY LENGTH(src) DESC LIMIT 20", branch, "", ""))
     } else if flag == "--unproved" {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", ""))
     } else if flag != "" {
         let _e = Io.println(f"error: UnknownFlag (${flag}) | hint: valid flags are --kind K, --needs E, --ns Ns, --dup, --complex, --unproved");
         1
     } else {
-        Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", ""))
+        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", ""))
     }
 }
 
@@ -123,7 +123,7 @@ fn Db.Query.db_eval(+db: String, +branch: String, +expr_str: String) -> U64 need
 }
 
 fn Db.Query.db_bundle(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Sqlite, Io } {
-    let +names = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+    let +names = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
     if names.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -142,42 +142,42 @@ fn Db.Query.db_bundle(+db: String, +branch: String, +out_path: String) -> U64 ne
 }
 
 fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
-    let _ctb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
+    let _ctb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
     let +full = Db.Store.db_load_branch_src(db, branch);
-    let +ht_total = Sqlite.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", branch, "", "");
+    let +ht_total = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", branch, "", "");
     if full.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
         let +th = Core.Hash.content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
-        let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_test' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
+        let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_test' AND hash = ?1 AND status = 'pass' LIMIT 1", th, "", "");
         if cached == "pass" {
             let _p = Io.println(f"test_cached: ${branch} (pass)");
             0
         } else {
             let +rc = Core.Runner.run_test_src(full);
-            let _u = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_test', ?2, 'pass')", branch, th, "") } else { "OK" };
+            let _u = if rc == 0 { Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_test', ?2, 'pass')", branch, th, "") } else { "OK" };
             rc
         }
     } else {
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-        let +prev_fp = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'last_test_host_fp'", "", "", "");
+        let +prev_fp = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'last_test_host_fp'", "", "", "");
         let +fp_changed = prev_fp != "" && prev_fp != "OK" && prev_fp.starts_with("ERROR") == false && prev_fp != hfp;
         let +sel = if fp_changed {
-            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
+            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test'", branch, "", "")
         } else {
-            Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.name)))", branch, "", "")
+            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d WHERE d.branch = ?1 AND d.kind = 'host_test' AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = ?1 AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = ?1 AND c.test = d.name AND c.def = r.name))) AND NOT (EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = d.name AND c.hash = d.hash) AND NOT EXISTS (SELECT 1 FROM test_cov_b c LEFT JOIN defs x ON x.branch = ?1 AND x.name = c.def WHERE c.branch = '$shared' AND c.test = d.name AND COALESCE(x.hash, '') != c.hash) AND NOT EXISTS (SELECT 1 FROM defs r WHERE r.branch = ?1 AND r.src LIKE '@runtime%' AND NOT EXISTS (SELECT 1 FROM test_cov_b c WHERE c.branch = '$shared' AND c.test = d.name AND c.def = r.name)))", branch, "", "")
         };
         if sel == "" || sel == "OK" {
-            let _uf = Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
+            let _uf = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "");
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
             0
         } else {
             let +nsel = sel.split(",").len();
             let +ht_total_u = Core.Str.str_to_u64(ht_total);
-            let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+            let +selfhost = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
             let +sl = if selfhost == false && nsel < ht_total_u { Core.Runner.test_slice_src(db, branch, sel) } else { "" };
             let +sl_ok = sl != "";
             let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change" });
@@ -198,8 +198,8 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
             let +cov = Core.Fs.read_or(covout, "");
             let _rm1 = Core.Fs.rm_quiet(covout);
             let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, rc == 0) } else { 0 };
-            let _prom = if rc == 0 { Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = '$shared' AND test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT '$shared', test, def, hash FROM test_cov_b WHERE branch = ?1; DELETE FROM test_cov WHERE test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT test, def, hash FROM test_cov_b WHERE branch = ?1;", branch, "", "") } else { "OK" };
-            let _uf = if rc == 0 { Sqlite.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
+            let _prom = if rc == 0 { Core.Sql.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = '$shared' AND test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT '$shared', test, def, hash FROM test_cov_b WHERE branch = ?1; DELETE FROM test_cov WHERE test IN (SELECT DISTINCT test FROM test_cov_b WHERE branch = ?1); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT test, def, hash FROM test_cov_b WHERE branch = ?1;", branch, "", "") } else { "OK" };
+            let _uf = if rc == 0 { Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_test_host_fp', ?1)", hfp, "", "") } else { "OK" };
             rc
         }
     }
@@ -305,7 +305,7 @@ fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> U64 nee
 }
 
 fn Db.Query.db_cat_lines(+db: String, +branch: String, +def_name: String, +range_s: String) -> U64 needs { Sqlite, Io } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
+    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, def_name, "");
     if src == "" || src == "OK" || src.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${def_name})");
         3
@@ -327,7 +327,7 @@ fn Db.Query.db_cat_lines(+db: String, +branch: String, +def_name: String, +range
 }
 
 fn Db.Query.db_grep_ctx_core(+db: String, +branch: String, +pat: String, bctx: U64, actx: U64, +only_def: String) -> String needs { Sqlite } {
-    let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 AND (?3 = '' OR name = ?3) ORDER BY ord, name", branch, pat, only_def);
+    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, ?2) > 0 AND (?3 = '' OR name = ?3) ORDER BY ord, name", branch, pat, only_def);
     if rows.starts_with("ERROR") {
         "error: DbReadFailed"
     } else if rows == "OK" || rows == "" {
@@ -355,7 +355,7 @@ fn Db.Query.db_grep_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
     let +br = av.get_str(3);
     let +pat = av.get_str(4);
     let +raw_out = if use_rx {
-        let +rows = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR name = ?2) ORDER BY ord, name", br, only_def, "");
+        let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR name = ?2) ORDER BY ord, name", br, only_def, "");
         if rows.starts_with("ERROR") {
             "error: DbReadFailed"
         } else if rows == "OK" || rows == "" {
@@ -388,7 +388,7 @@ fn Db.Query.db_grep_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
 }
 
 fn Db.Query.db_cat_prefix(+db: String, +branch: String, +prefix: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2 ORDER BY ord, name", branch, prefix, "");
+    let +rows = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2 ORDER BY ord, name", branch, prefix, "");
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${prefix}*)");
         3
@@ -407,7 +407,7 @@ fn Db.Query.db_refactor_fstrings_loop(rem: U64, +db: String, +branch: String, +n
         changed
     } else {
         let +n = names.get_str(idx);
-        let +src = if n == "" || n == "OK" { "" } else { Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, n, "") };
+        let +src = if n == "" || n == "OK" { "" } else { Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, n, "") };
         let +nsrc = if src == "" || src == "OK" { src } else { Core.Str.fstring_rewrite(src) };
         if nsrc != src && nsrc != "" {
             let +r = Db.Store.db_tee_src_core(db, branch, n, nsrc, "refactor: .concat chains -> f-strings");
@@ -424,7 +424,7 @@ fn Db.Query.db_refactor_fstrings(+db: String, +branch: String, +target: String) 
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +rows = if target == "--all" { Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, '.concat(') > 0 ORDER BY ord", branch, "", "") } else { target };
+        let +rows = if target == "--all" { Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND instr(src, '.concat(') > 0 ORDER BY ord", branch, "", "") } else { target };
         let +names = rows.split("\n");
         let +c = Db.Query.db_refactor_fstrings_loop(names.len().wrap_add(1), db, branch, names, 0, 0);
         let _p = Io.println(f"refactored: ${c.to_str()} defs");
@@ -448,7 +448,7 @@ fn Db.Query.db_explain_err(+db: String, +branch: String, +err: String) -> String
             let +colon = Core.Str.find_sub_loop(loc.len().wrap_add(1), loc, ":", 0);
             let +dname = loc.slice(0, colon);
             let +lno = Core.Str.str_to_u64(loc.slice(colon.wrap_add(1), loc.len()));
-            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
             let +ls = src.split("\n");
             let +snippet = if lno >= 1 && lno <= ls.len() { ls.get_str(lno.sat_sub(1)).trim() } else { "" };
             f"${err.slice(0, p)}${loc}${err.slice(le, err.len())}\n  --> ${dname} line ${lno}: ${snippet}"
@@ -457,8 +457,8 @@ fn Db.Query.db_explain_err(+db: String, +branch: String, +err: String) -> String
 }
 
 fn Db.Query.db_covers(+db: String, +def_name: String) -> U64 needs { Sqlite, Io } {
-    let _ct = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
-    let +rows = Sqlite.exec(db, "SELECT DISTINCT test FROM test_cov WHERE def = ?1 ORDER BY test", def_name, "", "");
+    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
+    let +rows = Core.Sql.exec(db, "SELECT DISTINCT test FROM test_cov WHERE def = ?1 ORDER BY test", def_name, "", "");
     if rows.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -472,7 +472,7 @@ fn Db.Query.db_covers(+db: String, +def_name: String) -> U64 needs { Sqlite, Io 
 }
 
 fn Db.Query.db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    let +selfhost = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
     let +sl = Core.Runner.test_slice_src(db, branch, only);
     let +needs_full = selfhost && sl.contains("suite_dirt_bin(");
     let +s_rc = if sl != "" && needs_full == false { Core.Runner.run_test_slice(sl, only) } else { 999 };
@@ -492,9 +492,9 @@ fn Db.Query.db_test_only(+db: String, +branch: String, +only: String) -> U64 nee
 }
 
 fn Db.Query.db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, Sqlite, Io } {
-    let +exp_raw = Sqlite.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
+    let +exp_raw = Core.Sql.exec(db, "SELECT export_path FROM remotes WHERE name = 'main'", "", "", "");
     let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
-    let +mh = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'mirror_hash'", "", "", "");
+    let +mh = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'mirror_hash'", "", "", "");
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") || mh == "" || mh == "OK" || mh.starts_with("ERROR") || (exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/") {
         0
     } else {
@@ -502,7 +502,7 @@ fn Db.Query.db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, 
         if disk != "" && Core.Hash.content_hash(disk) == mh {
             0
         } else {
-            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt push' to restore mirror)";
+            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt merge' on main to resync mirror)";
             if strict {
                 let _e = Io.println(f"error: ${msg}");
                 7
@@ -566,14 +566,14 @@ fn Db.Query.db_shovel_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
     let +db = if av.len() >= 4 { av.get_str(3) } else { "dirt.db" };
     let +a4 = if av.len() >= 5 { av.get_str(4) } else { "" };
     let +a5 = if av.len() >= 6 { av.get_str(5) } else { "" };
-    let +head0 = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
+    let +head0 = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
     let +cur_br = if head0 == "" || head0 == "OK" || head0.starts_with("ERROR") { "main" } else { head0 };
     if sub == "--help" || sub == "-h" || sub == "help" {
         let _p = Io.println("dirt shovel <subcommand>:\n  routes [branch]                         list @register(HttpRoute, ...) & HTTP routes\n  jobs [branch]                           list @register(Job, ...) background job handlers\n  migrate <app.db> <schema.sql> [--dry-run]  preview or apply SQL schema migrations\n  work <app.db> [--once]                  run pending background jobs from _dirt_jobs\n  eval <expr>                             evaluate expression against dirt.db");
         0
     } else if sub == "routes" {
         let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
-        let +raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND (src LIKE '%@register(HttpRoute%' OR name LIKE 'Route.%' OR name LIKE 'Api.%' OR name LIKE 'route_%' OR src LIKE '%Http.req_%') ORDER BY name", br, "", "");
+        let +raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND (src LIKE '%@register(HttpRoute%' OR name LIKE 'Route.%' OR name LIKE 'Api.%' OR name LIKE 'route_%' OR src LIKE '%Http.req_%') ORDER BY name", br, "", "");
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             let _p = Io.println("routes: (none)");
             0
@@ -583,7 +583,7 @@ fn Db.Query.db_shovel_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
         }
     } else if sub == "jobs" {
         let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
-        let +raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND src LIKE '%@register(Job%' ORDER BY name", br, "", "");
+        let +raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'fn' AND src LIKE '%@register(Job%' ORDER BY name", br, "", "");
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             let _p = Io.println("jobs: (none)");
             0
@@ -601,7 +601,7 @@ fn Db.Query.db_shovel_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
                 let _e = Io.println(f"error: FileNotFound (${a5})");
                 1
             } else {
-                let _tm = Sqlite.exec(a4, "CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
+                let _tm = Core.Sql.exec(a4, "CREATE TABLE IF NOT EXISTS _dirt_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
                 let +stmts = ddl.split(";");
                 Cli.Main.shovel_migrate_loop(stmts.len().wrap_add(1), a4, stmts, 0, Cli.Main.cli_has_flag(av, "--dry-run"))
             }
@@ -639,7 +639,7 @@ fn Db.Query.db_build_config(+db: String, +branch: String, +out_path: String, +pr
 
 fn Db.Query.db_guide_pkg(+db: String, +pkg_name: String) -> U64 needs { Sqlite, Io } {
     let _t = Db.Pkg.pkg_ensure_table(db);
-    let +row = Sqlite.exec(db, "SELECT namespace || '\t' || version || '\t' || needs_csv || '\t' || ffi_libs FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+    let +row = Core.Sql.exec(db, "SELECT namespace || '\t' || version || '\t' || needs_csv || '\t' || ffi_libs FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
     if row == "" || row == "OK" || row.starts_with("ERROR") {
         let _e = Io.println(f"error: PkgNotFound (${pkg_name})");
         1
@@ -649,7 +649,7 @@ fn Db.Query.db_guide_pkg(+db: String, +pkg_name: String) -> U64 needs { Sqlite, 
         let +ver = if ps.len() > 1 { ps.get_str(1) } else { "0.1.0" };
         let +ncsv = if ps.len() > 2 { ps.get_str(2) } else { "" };
         let +fcsv = if ps.len() > 3 { ps.get_str(3) } else { "" };
-        let +body = Sqlite.exec(db, "SELECT src FROM defs WHERE name = ?1 LIMIT 1", f"${ns}.bundle", "", "");
+        let +body = Core.Sql.exec(db, "SELECT src FROM defs WHERE name = ?1 LIMIT 1", f"${ns}.bundle", "", "");
         let +needs_lbl = if ncsv == "" { "pure (no needs)" } else { f"needs { ${ncsv} }" };
         let _h = Io.println(f"guide/${pkg_name} v${ver} | ${needs_lbl} | ffi=[${fcsv}]");
         let _c = if body != "" && body != "OK" && body.starts_with("ERROR") == false {
@@ -669,9 +669,9 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
         if tab < ln.len() {
             let +test = ln.slice(0, tab);
             let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-            let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
+            let _rb = Core.Sql.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv);
             let _rs = if update_shared {
-                Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv)
+                Core.Sql.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (instr(?3, ',' || d.name || ',') > 0 OR d.name = ?1 OR d.src LIKE '@runtime%'); INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, x.name, x.hash FROM def_deps p JOIN defs x ON x.branch = ?2 AND x.name = p.dep_name AND x.kind NOT IN ('fn', 'host_test', 'law', 'proof') WHERE p.branch = ?2 AND instr(?3, ',' || p.def_name || ',') > 0;", test, branch, csv)
             } else { "OK" };
             1
         } else {
@@ -679,9 +679,9 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
             if test == "" {
                 0
             } else {
-                let _rb = Sqlite.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "");
+                let _rb = Core.Sql.exec(db, "TX:DELETE FROM test_cov_b WHERE branch = ?2 AND test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov_b(branch, test, def, hash) SELECT ?2, ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "");
                 let _rs = if update_shared {
-                    Sqlite.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "")
+                    Core.Sql.exec(db, "TX:DELETE FROM test_cov WHERE test = ?1; WITH RECURSIVE need(name) AS (SELECT ?1 UNION SELECT p.dep_name FROM def_deps p JOIN need n ON p.def_name = n.name WHERE p.branch = ?2) INSERT OR IGNORE INTO test_cov(test, def, hash) SELECT ?1, d.name, d.hash FROM defs d WHERE d.branch = ?2 AND (d.name IN (SELECT name FROM need) OR d.src LIKE '@runtime%');", test, branch, "")
                 } else { "OK" };
                 1
             }
@@ -708,7 +708,7 @@ fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: 
         let _j = if as_json { Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"one or more laws failed verification\",\"hint\":\"\"}]}") } else { true };
         vrc
     } else {
-        let _v = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check_m', ?2, 'pass')", branch, ch, "");
+        let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$branch_check_m', ?2, 'pass')", branch, ch, "");
         let _sn = Db.Inspect.db_save_check_snap(db, branch);
         let _p = if as_json {
             Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}")
@@ -720,23 +720,23 @@ fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: 
 }
 
 fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +selfhost = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
+    let +selfhost = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'self_hosting'", "", "", "") == "on";
     let +sh_s = if selfhost { "1" } else { "0" };
     let +z3_ver = Db.Ops.probe_z3_version();
     let +comp_h = Db.Ops.probe_file_hash("/proc/self/exe");
-    let +manifest = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '') FROM (SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
+    let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '') FROM (SELECT name, kind, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
     if manifest.starts_with("ERROR") {
         let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
         3
     } else {
         let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
-        let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check_m' AND hash = ?1 AND status = 'pass' LIMIT 1", ch, "", "");
+        let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$branch_check_m' AND hash = ?1 AND status = 'pass' LIMIT 1", ch, "", "");
         if cached == "pass" {
             if as_json {
                 let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
                 0
             } else {
-                let +laws_raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' ORDER BY ord, name", branch, "", "");
+                let +laws_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' ORDER BY ord, name", branch, "", "");
                 let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
                     let +la = laws_raw.split("\n");
                     Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
@@ -799,7 +799,7 @@ fn Db.Query.shovel_jobs_loop(rem: U64, +db: String, +branch: String, +names: Arr
         0
     } else {
         let +nm = names.get_str(idx);
-        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
         let +sig = Db.Store.extract_contract_sig(src);
         let +jk = Db.Query.extract_reg_key(src, "Job");
         let _p = Io.println(f"${jk}\t${nm}\t${sig}");

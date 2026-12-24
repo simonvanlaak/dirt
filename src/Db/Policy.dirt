@@ -1,5 +1,5 @@
 fn Db.Policy.budget_ensure_table(+db: String) -> String needs { Sqlite } {
-    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS budgets (namespace TEXT PRIMARY KEY, max_defs INTEGER NOT NULL DEFAULT -1, max_depth INTEGER NOT NULL DEFAULT -1, max_tokens INTEGER NOT NULL DEFAULT -1, max_cone INTEGER NOT NULL DEFAULT -1, max_effect_ratio INTEGER NOT NULL DEFAULT -1, mode TEXT NOT NULL DEFAULT 'warn')", "", "", "")
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS budgets (namespace TEXT PRIMARY KEY, max_defs INTEGER NOT NULL DEFAULT -1, max_depth INTEGER NOT NULL DEFAULT -1, max_tokens INTEGER NOT NULL DEFAULT -1, max_cone INTEGER NOT NULL DEFAULT -1, max_effect_ratio INTEGER NOT NULL DEFAULT -1, mode TEXT NOT NULL DEFAULT 'warn')", "", "", "")
 }
 
 fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
@@ -97,7 +97,7 @@ fn Db.Policy.budget_scan_defs_loop(
         let +nm = names.get_str(idx);
         let +ns0 = Db.Vcs.ns_of(nm);
         let +ns = if ns0 == "" { "(root)" } else { ns0 };
-        let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
         let +prev_c = if ns_counts.contains(ns) { Core.Str.str_to_u64(ns_counts.get_str(ns)) } else { 0 };
         let +nlist = if prev_c == 0 { ns_list.push(ns) } else { ns_list };
         let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_str());
@@ -147,26 +147,26 @@ fn Db.Policy.budget_scan_ns_loop(
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
     let +cfg_raw = "lang_v2:40:8000:1000:8:40";
-    let +manifest = Sqlite.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
+    let +manifest = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '') FROM (SELECT name, hash FROM defs WHERE branch = ?1 ORDER BY ord, name)", branch, "", "");
     let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${manifest}");
-    let +cached = Sqlite.exec(db, "SELECT status FROM verdicts WHERE law_name = '$budgets' AND hash = ?1 AND status = 'pass' LIMIT 1", bh, "", "");
+    let +cached = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = '$budgets' AND hash = ?1 AND status = 'pass' LIMIT 1", bh, "", "");
     if cached == "pass" {
         let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"violations\":[]}") } else { true };
         0
     } else {
         let +cfg = Map::new();
-        let +cone_raw = Sqlite.exec(db, "SELECT def_name, COUNT(DISTINCT dep_name) FROM def_deps WHERE branch = ?1 GROUP BY def_name", branch, "", "");
+        let +cone_raw = Core.Sql.exec(db, "SELECT def_name, COUNT(DISTINCT dep_name) FROM def_deps WHERE branch = ?1 GROUP BY def_name", branch, "", "");
         let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
             Db.Policy.budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
         } else {
             Map::new()
         };
-        let +names_raw = Sqlite.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+        let +names_raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
         let +names = if names_raw == "OK" || names_raw == "" { Array::new() } else { names_raw.split("\n") };
         let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
         let (viols, has_block) = res;
         let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
-        let _v = Sqlite.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$budgets', ?2, ?3)", branch, bh, status);
+        let _v = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, '$budgets', ?2, ?3)", branch, bh, status);
         if as_json {
             let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
             let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"violations\":[${j}]}");
@@ -182,13 +182,13 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
 }
 
 fn Db.Policy.vis_ensure_table(+db: String) -> String needs { Sqlite } {
-    Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS visibility (target TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'public', allowlist TEXT NOT NULL DEFAULT '')", "", "", "")
+    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS visibility (target TEXT PRIMARY KEY, policy TEXT NOT NULL DEFAULT 'public', allowlist TEXT NOT NULL DEFAULT '')", "", "", "")
 }
 
 fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: String, +allowlist: String) -> U64 needs { Sqlite, Io } {
     let _t = Db.Policy.vis_ensure_table(db);
     if sub == "list" {
-        let +rows = Sqlite.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
+        let +rows = Core.Sql.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
         let _p = Io.println(if rows == "" || rows == "OK" { "visibility: (all public)" } else { rows });
         0
     } else if sub == "rm" {
@@ -196,7 +196,7 @@ fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: Str
             let _e = Io.println("usage: dirt vis rm [db] <def|Ns.>");
             1
         } else {
-            let _d = Sqlite.exec(db, "DELETE FROM visibility WHERE target = ?1", target, "", "");
+            let _d = Core.Sql.exec(db, "DELETE FROM visibility WHERE target = ?1", target, "", "");
             let _p = Io.println(f"vis_removed: ${target}");
             0
         }
@@ -205,7 +205,7 @@ fn Db.Policy.db_vis_cli(+db: String, +sub: String, +target: String, +policy: Str
             let _e = Io.println("usage: dirt vis set [db] <def|Ns.> <public|private|allowlist> [allow1,allow2]");
             1
         } else {
-            let _i = Sqlite.exec(db, "INSERT OR REPLACE INTO visibility(target, policy, allowlist) VALUES (?1, ?2, ?3)", target, policy, allowlist);
+            let _i = Core.Sql.exec(db, "INSERT OR REPLACE INTO visibility(target, policy, allowlist) VALUES (?1, ?2, ?3)", target, policy, allowlist);
             let _p = Io.println(f"vis_set: ${target} = ${policy}");
             0
         }
@@ -244,9 +244,9 @@ fn Db.Policy.vis_check_rules_loop(rem: U64, +db: String, +branch: String, +rules
             } else {
                 let +is_pfx = tgt.len() > 0 && tgt.slice(tgt.len().sat_sub(1), tgt.len()) == ".";
                 let +edges_raw = if is_pfx {
-                    Sqlite.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND substr(dep_name, 1, length(?2)) = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND substr(dep_name, 1, length(?2)) = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
                 } else {
-                    Sqlite.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
+                    Core.Sql.exec(db, "SELECT def_name || '\t' || dep_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 ORDER BY def_name, dep_name", branch, tgt, "")
                 };
                 let +nf = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") {
                     fails
@@ -283,7 +283,7 @@ fn Db.Policy.vis_check_edges_loop(rem: U64, +edges: Array<String>, idx: U64, +po
 
 fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
     let _t = Db.Policy.vis_ensure_table(db);
-    let +raw = Sqlite.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
+    let +raw = Core.Sql.exec(db, "SELECT target || '\t' || policy || '\t' || allowlist FROM visibility ORDER BY target", "", "", "");
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         0
     } else {

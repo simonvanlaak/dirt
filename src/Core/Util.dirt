@@ -96,16 +96,16 @@ fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Pro
     let +br = if br0 == "" { "main" } else { br0 };
     let +dname = Core.Str.extract_json_str(line, "def_name");
     if tname == "dirt_ls" {
-        Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+        Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
     } else if tname == "dirt_cat" {
-        Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
+        Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
     } else if tname == "dirt_deps" {
-        Sqlite.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
+        Core.Sql.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
     } else if tname == "dirt_callers" {
-        Sqlite.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
+        Core.Sql.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
     } else if tname == "dirt_sql" {
         let +q = Core.Str.extract_json_str(line, "query");
-        let +rows = Sqlite.exec(db, "RO:".concat(q), "", "", "");
+        let +rows = Core.Sql.exec(db, "RO:".concat(q), "", "", "");
         if rows.starts_with("ERROR") {
             "error: ReadOnlySql"
         } else {
@@ -119,9 +119,9 @@ fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Pro
         if bname == "" || bname == "main" {
             "error: InvalidBranch"
         } else {
-            let _tb = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+            let _tb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
             let +tx = "TX:INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'branch', 'from main');";
-            let +r = Sqlite.exec(db, tx, bname, "", "");
+            let +r = Core.Sql.exec(db, tx, bname, "", "");
             if r.starts_with("ERROR") { "error: DbWriteFailed" } else { "branch_created: ".concat(bname) }
         }
     } else if tname == "dirt_tee" {
@@ -144,12 +144,12 @@ fn Core.Util.mcp_tool_call(+db: String, +line: String) -> String needs { Fs, Pro
         Db.Store.db_patch_core(db, br, dname, old_s, new_s, msg, false)
     } else if tname == "dirt_propose" {
         let +msg = Core.Str.extract_json_str(line, "msg");
-        let _tp = Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-        let +r = Sqlite.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
+        let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
+        let +r = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
         if r.starts_with("ERROR") {
             "error: DbWriteFailed"
         } else {
-            let +pid = Sqlite.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
+            let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
             f"proposed: p${pid} (${br} -> main)"
         }
     } else if tname == "dirt_batch" {
@@ -188,12 +188,12 @@ fn Core.Util.guide_example_effects() -> String {
 }
 
 fn Core.Util.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
-    let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
     if src == "" || src == "OK" || src.starts_with("ERROR") {
         0
     } else {
         let +ts = Lex.lex_source(src);
-        let _d = Sqlite.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
         Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
     }
 }
@@ -330,7 +330,7 @@ fn Core.Util.patch_miss_hint(+db: String, +branch: String, +name: String, +cur: 
     let +target = Core.Text.first_nonempty_line(old_s.split("\n").len().wrap_add(1), old_s.split("\n"), 0);
     let +ls = cur.split("\n");
     let +bi = Core.Text.closest_line_loop(ls.len().wrap_add(1), ls, 0, target.split(" "), 0, 0);
-    let +main_src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", name, "", "");
+    let +main_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = ?1", name, "", "");
     let +on_main = if main_src.contains(old_s) && branch != "main" { " | note: the target text exists on main; this branch's version differs (rebase or re-read with dirt cat)" } else { "" };
     let +ws = if cur.replace(" ", "").replace("\n", "").contains(old_s.replace(" ", "").replace("\n", "")) { " | note: matches if whitespace is ignored; copy exact indentation from dirt cat --lines" } else { "" };
     f"closest: ${name} line ${bi.wrap_add(1)}: ${ls.get_str(bi).trim()}${ws}${on_main}"

@@ -11,7 +11,7 @@ fn Db.QueryCli.db_cat_many(rem: U64, +db: String, +branch: String, +av: Array<St
             let +rc = Db.Query.db_cat_prefix(db, branch, arg.slice(0, arg.len().sat_sub(1)));
             if rc != 0 { rc } else { Db.QueryCli.db_cat_many(rem.sat_sub(1), db, branch, av, idx.wrap_add(1), printed.wrap_add(1)) }
         } else {
-            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, arg, "");
+            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, arg, "");
             if src.starts_with("ERROR") {
                 let _e = Io.println("error: DbReadFailed");
                 3
@@ -35,9 +35,9 @@ fn Db.QueryCli.db_log_parse(rem: U64, +av: Array<String>, idx: U64, +br: String,
         } else {
             let +lim_s = if lim == 0 { "20" } else { lim.to_str() };
             if br != "" {
-                Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT CAST(?2 AS INTEGER)", br, lim_s, ""))
+                Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots WHERE branch = ?1 ORDER BY id DESC LIMIT CAST(?2 AS INTEGER)", br, lim_s, ""))
             } else {
-                Core.Util.print_sql_rows(Sqlite.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT CAST(?1 AS INTEGER)", lim_s, "", ""))
+                Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT 's' || id, branch, action, detail FROM snapshots ORDER BY id DESC LIMIT CAST(?1 AS INTEGER)", lim_s, "", ""))
             }
         }
     } else {
@@ -147,9 +147,9 @@ fn Db.QueryCli.db_find_parse(rem: U64, +av: Array<String>, idx: U64, +kind: Stri
             Db.Query.db_find(db, br, special, "")
         } else {
             let +raw = if needs_e != "" {
-                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", br, needs_e, "")
+                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", br, needs_e, "")
             } else {
-                Sqlite.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
             };
             if raw.starts_with("ERROR") {
                 let _e = Io.println("error: DbReadFailed");
@@ -236,7 +236,7 @@ fn Db.QueryCli.grep_regex_defs(rem: U64, +db: String, +branch: String, +names: A
         if skip {
             Db.QueryCli.grep_regex_defs(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, exc_ns, lim, hits, buf)
         } else {
-            let +src = Sqlite.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
+            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dn, "");
             if src == "" || src == "OK" || src.starts_with("ERROR") {
                 Db.QueryCli.grep_regex_defs(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, exc_ns, lim, hits, buf)
             } else {
@@ -427,7 +427,7 @@ fn Db.QueryCli.warn_ns_budget_loop(rem: U64, +db: String, +branch: String, +name
             Db.QueryCli.warn_ns_budget_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), seen)
         } else {
             let +pre = ns.concat(".");
-            let +bytes_s = Sqlite.exec(db, "SELECT COALESCE(SUM(LENGTH(src)), 0) FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2", branch, pre, "");
+            let +bytes_s = Core.Sql.exec(db, "SELECT COALESCE(SUM(LENGTH(src)), 0) FROM defs WHERE branch = ?1 AND substr(name, 1, length(?2)) = ?2", branch, pre, "");
             let +bytes = Core.Str.str_to_u64(bytes_s);
             let +est_toks = bytes.wrap_div(4);
             let _w = if est_toks >= 7200 {
@@ -452,10 +452,10 @@ fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: A
             let +diff_cnt = if is_batch {
                 "0"
             } else {
-                Sqlite.exec(db, "SELECT COUNT(*) FROM (SELECT name, hash FROM defs WHERE branch = ?1 EXCEPT SELECT name, hash FROM defs WHERE branch = 'main')", b, "", "")
+                Core.Sql.exec(db, "SELECT COUNT(*) FROM (SELECT name, hash FROM defs WHERE branch = ?1 EXCEPT SELECT name, hash FROM defs WHERE branch = 'main')", b, "", "")
             };
             if is_batch || diff_cnt == "0" {
-                let _d = Sqlite.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;", b, "", "");
+                let _d = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;", b, "", "");
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
             } else {
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
@@ -465,8 +465,8 @@ fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: A
 }
 
 fn Db.QueryCli.db_branch_prune(+db: String) -> U64 needs { Sqlite, Io } {
-    let +cur = Sqlite.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
-    let +raw = Sqlite.exec(db, "SELECT name FROM branches ORDER BY name", "", "", "");
+    let +cur = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'head'", "", "", "");
+    let +raw = Core.Sql.exec(db, "SELECT name FROM branches ORDER BY name", "", "", "");
     if raw.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3

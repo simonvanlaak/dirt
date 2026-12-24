@@ -136,7 +136,7 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
         let _1 = Io.println("guide/ci (how Dirt CI and GitHub Actions work together for verified, fast delivery)");
         let _2 = Io.println("local/agent gate: `dirt merge` runs types + native-proved laws + structural budgets + UncoveredDef + WeakLaw mutation + parallel `test_cov_b`-cached host_tests (`DIRT_TEST_JOBS`, default 8) + auto-SemVer");
         let _3 = Io.println("untrusted agents: push to `agent/*` + `dirt propose` + `dirt ci-worker` (merges only after all gates pass; `main` is protected)");
-        let _4 = Io.println("dirt + github ci split: let `dirt merge` verify routine patch/feature changes locally; mirror via `dirt push` (ephemeral src/ in /tmp); gate GitHub Actions to PRs, `0.x.0` boundary bumps, `release/v*` tags (`dirt release`), or `ci.yml` edits");
+        let _4 = Io.println("dirt + github ci split: `dirt merge` verifies and mirrors/pushes main (ephemeral src/ in /tmp); GitHub Actions gates full CI to PRs, `0.x.0` boundary bumps, `release/v*` tags (`dirt release`), or `ci.yml` edits");
         let _5 = Io.println("fast github ci cache: cache `.ci-cache` (`dirt.db` + `src.sha256`) via `actions/cache@v4` with `restore-keys`; copy to `/dev/shm/ci_dirt.db` (tmpfs avoids fsync); `dirt tee-batch` only changed `src/*.dirt` files into branch `ci` and prune removed defs");
         let _6 = Io.println("ci verify commands: `dirt check /dev/shm/ci_dirt.db ci --budgets` (reuses cached verdicts) + `dirt test /dev/shm/ci_dirt.db ci` (parallel + incremental `test_cov_b`); save `.ci-cache/` with `if: always()` so partial runs keep passed-test cache");
         let _7 = Io.println("app artifacts & release: build standalone outputs (`dirt build <bin>`, `dirt build-cf <dir>`, `dirt build-web <out.html>`, `dirt build-wasm <out.wasm>`) and publish via `dirt release` (pushes `release/vX.Y.Z` tag to trigger CI release job)");
@@ -375,15 +375,15 @@ fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { S
     } else if method == "shutdown" {
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":null}"
     } else if method == "textDocument/documentSymbol" {
-        let +rows = Sqlite.exec(db, "RO:SELECT name FROM defs WHERE branch = ?1 ORDER BY name", br, "", "");
+        let +rows = Core.Sql.exec(db, "RO:SELECT name FROM defs WHERE branch = ?1 ORDER BY name", br, "", "");
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":[{\"name\":\"${rows.json_escape()}\",\"kind\":12}]}"
     } else if method == "textDocument/hover" {
         let +sym = Core.Str.extract_json_str(line, "symbol");
-        let +src = Sqlite.exec(db, "RO:SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "");
+        let +src = Core.Sql.exec(db, "RO:SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "");
         let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Cli.Tools.lsp_sig_line(src) };
-        let +rat = Sqlite.exec(db, "RO:SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", br, sym, "").trim();
-        let +st_direct = Sqlite.exec(db, "RO:SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2", br, sym, "").trim();
-        let +st_laws = Sqlite.exec(db, "RO:SELECT group_concat(v.law_name || ':' || v.status, ', ') FROM verdicts v JOIN def_deps d ON d.branch = v.branch AND d.def_name = v.law_name WHERE v.branch = ?1 AND d.dep_name = ?2", br, sym, "").trim();
+        let +rat = Core.Sql.exec(db, "RO:SELECT msg FROM rationale WHERE branch = ?1 AND def_name = ?2", br, sym, "").trim();
+        let +st_direct = Core.Sql.exec(db, "RO:SELECT status FROM verdicts WHERE branch = ?1 AND law_name = ?2", br, sym, "").trim();
+        let +st_laws = Core.Sql.exec(db, "RO:SELECT group_concat(v.law_name || ':' || v.status, ', ') FROM verdicts v JOIN def_deps d ON d.branch = v.branch AND d.def_name = v.law_name WHERE v.branch = ?1 AND d.dep_name = ?2", br, sym, "").trim();
         let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
             st_direct
         } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {
@@ -400,8 +400,8 @@ fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { S
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"${info.json_escape()}\"}}}"
     } else if method == "textDocument/definition" {
         let +sym = Core.Str.extract_json_str(line, "symbol");
-        let +ord = Sqlite.exec(db, "RO:SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
-        let +kind = Sqlite.exec(db, "RO:SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        let +ord = Core.Sql.exec(db, "RO:SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
+        let +kind = Core.Sql.exec(db, "RO:SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", br, sym, "").trim();
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
     } else {
         f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
