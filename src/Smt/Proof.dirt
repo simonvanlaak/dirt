@@ -3,6 +3,8 @@ fn Smt.Proof.apply_rewrite(+step: String, +goal: String, +ih_lhs: String, +ih_rh
     if rest == "IH" {
         if ih_lhs == "" {
             (false, goal, bounds)
+        } else if ih_lhs == "$PROP" {
+            (true, f"(=> ${ih_rhs} ${goal})", Smt.fast_add_hyp(ih_rhs, bounds))
         } else if goal.contains(ih_lhs) {
             (true, goal.replace(ih_lhs, ih_rhs), bounds)
         } else if goal.contains(ih_rhs) {
@@ -132,11 +134,11 @@ fn Smt.Proof.check_match(
                 if h0 == "" || hs == "" {
                     false
                 } else {
-                    let +base_g = Smt.fast_inline_one(16, goal.replace(vsym, "0"), fdefs);
-                    let +step_g = Smt.fast_inline_one(16, goal.replace(vsym, f"(+ ${vsym} 1)"), fdefs);
+                    let +base_g = Smt.Proof.unfold_once(24, goal.replace(vsym, "0"), fdefs, vsym);
+                    let +step_g = Smt.Proof.unfold_once(24, goal.replace(vsym, f"(+ ${vsym} 1)"), fdefs, vsym);
                     let +gp = Core.Util.sexp_args(goal.trim());
-                    let +nih_l = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(1).trim() } else { ih_lhs };
-                    let +nih_r = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(2).trim() } else { ih_rhs };
+                    let +nih_l = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(1).trim() } else { "$PROP" };
+                    let +nih_r = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(2).trim() } else { goal.trim() };
                     let +sb = bounds.insert(vsym, "1");
                     Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(h0), base_g, ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
                         && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hs), step_g, nih_l, nih_r, fdefs, sb, lemmas, lines)
@@ -237,13 +239,15 @@ fn Smt.Proof.check_steps_loop(
     } else {
         let +st = steps.get_str(idx).trim();
         if st == "{ == }" || st == "{==}" {
-            Smt.Proof.discharge(goal, ih_lhs, ih_rhs, fdefs, bounds)
+            let +nrdefs = Smt.Proof.nonrec_defs(lines.len().wrap_add(1), lines, 0, Map::new());
+            Smt.Proof.discharge(goal, ih_lhs, ih_rhs, nrdefs, bounds)
         } else if st.starts_with("rewrite ") {
             let (ok, ng, nb) = Smt.Proof.apply_rewrite(st, goal, ih_lhs, ih_rhs, lemmas, bounds);
             if ok == false {
                 false
             } else if idx.wrap_add(1) >= steps.len() {
-                Smt.Proof.discharge(ng, ih_lhs, ih_rhs, fdefs, nb)
+                let +nrdefs = Smt.Proof.nonrec_defs(lines.len().wrap_add(1), lines, 0, Map::new());
+                Smt.Proof.discharge(ng, ih_lhs, ih_rhs, nrdefs, nb)
             } else {
                 Smt.Proof.check_steps_loop(fuel.sat_sub(1), idx.wrap_add(1), steps, ng, ih_lhs, ih_rhs, fdefs, nb, lemmas, lines)
             }
@@ -256,17 +260,24 @@ fn Smt.Proof.check_steps_loop(
 }
 
 fn Smt.Proof.discharge(+goal: String, +ih_lhs: String, +ih_rhs: String, +fdefs: Map<String, String>, +bounds: Map<String, String>) -> Bool {
-    let +g1 = if ih_lhs != "" && goal.contains(ih_lhs) { goal.replace(ih_lhs, ih_rhs) } else { goal };
+    let +g1 = if ih_lhs != "" && ih_lhs != "$PROP" && goal.contains(ih_lhs) {
+        goal.replace(ih_lhs, ih_rhs)
+    } else if ih_lhs == "$PROP" && goal.starts_with(f"(=> ${ih_rhs} ") == false {
+        f"(=> ${ih_rhs} ${goal})"
+    } else {
+        goal
+    };
     let +inl = Smt.fast_inline_one(48, g1, fdefs);
     let +stripped = Smt.Native.strip_safe_mod(16, inl, bounds);
-    if Smt.fast_prove_goal(32, stripped, bounds) || Smt.Eval.eval_expr(48, stripped, Map::new()) == "true" {
+    let +normed = Smt.Native.fast_norm_expr(64, stripped);
+    if Smt.fast_prove_goal(32, normed, bounds) || Smt.Eval.eval_expr(48, normed, Map::new()) == "true" {
         true
     } else {
         let +ps = Core.Util.sexp_args(inl.trim());
         if ps.len() == 3 && ps.get_str(0) == "=" && Smt.Kernel.poly_eq(ps.get_str(1), ps.get_str(2)) {
             true
         } else {
-            let +ps2 = Core.Util.sexp_args(stripped.trim());
+            let +ps2 = Core.Util.sexp_args(normed.trim());
             ps2.len() == 3 && ps2.get_str(0) == "=" && Smt.Kernel.poly_eq(ps2.get_str(1), ps2.get_str(2))
         }
     }
@@ -373,6 +384,21 @@ fn Smt.Proof.inst_lemma_args(rem: U64, +p_arr: Array<String>, +a_arr: Array<Stri
     }
 }
 
+fn Smt.Proof.nonrec_defs(rem: U64, +lines: Array<String>, idx: U64, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(idx).trim();
+        let +next = if ln.starts_with("(define-fun ") {
+            let +ps = Core.Util.sexp_args(ln);
+            if ps.len() == 5 { acc.insert(ps.get_str(1), ln) } else { acc }
+        } else {
+            acc
+        };
+        Smt.Proof.nonrec_defs(rem.sat_sub(1), lines, idx.wrap_add(1), next)
+    }
+}
+
 fn Smt.Proof.pat_bind_var(+pat: String) -> String {
     let +lp = Core.Str.find_sub_loop(pat.len().wrap_add(1), pat, "(", 0);
     if lp >= pat.len() {
@@ -411,6 +437,24 @@ fn Smt.Proof.scan_ctors(rem: U64, +ln: String, +pref: String, pos: U64, +acc: Ar
     }
 }
 
+fn Smt.Proof.simp_succ(+expr: String, +vsym: String) -> String {
+    let +succ = f"(+ ${vsym} 1)";
+    let +s1 = expr
+        .replace(f"(ite (< (- ${succ} 1) 0) 0 (- ${succ} 1))", vsym)
+        .replace(f"(ite (< (- (+ 1 ${vsym}) 1) 0) 0 (- (+ 1 ${vsym}) 1))", vsym)
+        .replace(f"(- ${succ} 1)", vsym)
+        .replace(f"(- (+ 1 ${vsym}) 1)", vsym)
+        .replace(f"(ite (> ${vsym} 18446744073709551615) 18446744073709551615 ${vsym})", vsym)
+        .replace(f"(= ${succ} 0)", "false")
+        .replace(f"(= (+ 1 ${vsym}) 0)", "false")
+        .replace(f"(= 0 ${succ})", "false")
+        .replace(f"(> ${succ} 0)", "true")
+        .replace(f"(<= ${succ} 0)", "false")
+        .replace(f"(< ${succ} 1)", "false")
+        .replace(f"(>= ${succ} 1)", "true");
+    Smt.Native.fast_norm_expr(24, s1)
+}
+
 fn Smt.Proof.split_top(rem: U64, +s: String, sep: U64, pos: U64, start: U64, depth: U64, +acc: Array<String>) -> Array<String> {
     if rem == 0 || pos >= s.len() {
         let +tail = s.slice(start, s.len()).trim();
@@ -427,6 +471,52 @@ fn Smt.Proof.split_top(rem: U64, +s: String, sep: U64, pos: U64, start: U64, dep
             Smt.Proof.split_top(rem.sat_sub(1), s, sep, pos.wrap_add(1), pos.wrap_add(1), 0, nacc)
         } else {
             Smt.Proof.split_top(rem.sat_sub(1), s, sep, pos.wrap_add(1), start, depth, acc)
+        }
+    }
+}
+
+fn Smt.Proof.unfold_args(fuel: U64, +ps: Array<String>, idx: U64, +fdefs: Map<String, String>, +vsym: String, +buf: StrBuf) -> String {
+    if fuel == 0 || idx >= ps.len() {
+        buf.finish()
+    } else {
+        let +ai = Smt.Proof.unfold_once(fuel.sat_sub(1), ps.get_str(idx), fdefs, vsym);
+        Smt.Proof.unfold_args(fuel.sat_sub(1), ps, idx.wrap_add(1), fdefs, vsym, buf.push(" ").push(ai))
+    }
+}
+
+fn Smt.Proof.unfold_once(fuel: U64, +expr: String, +fdefs: Map<String, String>, +vsym: String) -> String {
+    if fuel == 0 {
+        expr
+    } else {
+        let +tr = expr.trim();
+        let +ps = Core.Util.sexp_args(tr);
+        if ps.len() == 3 && ps.get_str(0) == "let" {
+            let +binds = Core.Util.sexp_args(ps.get_str(1));
+            let +sub = Smt.fast_inline_let(binds.len().wrap_add(1), binds, 0, ps.get_str(2));
+            Smt.Proof.unfold_once(fuel.sat_sub(1), sub, fdefs, vsym)
+        } else if ps.len() >= 2 {
+            let +head = ps.get_str(0);
+            if fdefs.contains(head) {
+                let +def_str = fdefs.get_str(head);
+                let +df = Core.Util.sexp_args(def_str);
+                if df.len() == 5 {
+                    let +params = Core.Util.sexp_args(df.get_str(2));
+                    let +inlined = Smt.fast_subst_params(params.len().wrap_add(1), df.get_str(4), params, ps, 0);
+                    let +simp = Smt.Proof.simp_succ(inlined, vsym);
+                    if def_str.starts_with("(define-fun-rec ") {
+                        simp
+                    } else {
+                        Smt.Proof.unfold_once(fuel.sat_sub(1), simp, fdefs, vsym)
+                    }
+                } else {
+                    tr
+                }
+            } else {
+                let +res = Smt.Proof.unfold_args(fuel.sat_sub(1), ps, 1, fdefs, vsym, StrBuf::new().push("(").push(head)).concat(")");
+                Smt.Proof.simp_succ(res, vsym)
+            }
+        } else {
+            tr
         }
     }
 }

@@ -91,12 +91,13 @@ fn Smt.fast_add_hyp(+hyp: String, +bounds: Map<String, String>) -> Map<String, S
         let +op = ps.get_str(0);
         let +a = Smt.Native.fast_norm_expr(8, ps.get_str(1));
         let +b = Smt.Native.fast_norm_expr(8, ps.get_str(2));
-        let +b0 = if op == "<=" { bounds.insert(f"le:${a}|${b}", "1") }
+        let +b00 = if op == "<=" { bounds.insert(f"le:${a}|${b}", "1") }
             else if op == "<" { bounds.insert(f"lt:${a}|${b}", "1") }
             else if op == ">=" { bounds.insert(f"le:${b}|${a}", "1") }
             else if op == ">" { bounds.insert(f"lt:${b}|${a}", "1") }
             else if op == "=" { bounds.insert(f"eq:${a}|${b}", "1") }
             else { bounds };
+        let +b0 = if (op == ">=" || op == ">") && Smt.Native.fast_is_nonneg(4, b, b00) { b00.insert(a, "1") } else { b00 };
         if op == ">=" && Lex.is_uint_str(b) && a.contains(" ") == false {
             Smt.Native.tighten_lb(a, Core.Str.str_to_u64(b), b0)
         } else if op == ">" && Lex.is_uint_str(b) && a.contains(" ") == false {
@@ -216,7 +217,8 @@ fn Smt.fast_inline_one(fuel: U64, +expr: String, +fdefs: Map<String, String>) ->
             }
         } else if ps.len() >= 2 {
             let +head = ps.get_str(0);
-            if fdefs.contains(head) {
+            let +is_rec = fdefs.contains(head) && fdefs.get_str(head).starts_with("(define-fun-rec ");
+            if fdefs.contains(head) && (is_rec == false || (fuel >= 24 && tr.len() < 16384)) {
                 let +df = Core.Util.sexp_args(fdefs.get_str(head));
                 if df.len() == 5 {
                     let +params = Core.Util.sexp_args(df.get_str(2));
