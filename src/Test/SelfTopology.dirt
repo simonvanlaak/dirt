@@ -189,3 +189,44 @@ host_test Test.SelfTopology.selftest_topology_hardening() {
     }
 }
 
+host_test Test.SelfTopology.selftest_topology_dx() {
+    provide { RealSqlite } {
+        provide { RealFs } {
+            provide { RealIo } {
+                let +srcs = Core.Str.empty_strs()
+                    .push("topology Autopilot = stream;")
+                    .push("topology Autopilot.Platform = platform;")
+                    .push("topology Core = platform;")
+                    .push("topology Prove = subsystem;")
+                    .push("topology Test = enabling;");
+                let (roles, has_ch) = Db.Topology.load_roles_loop(6, srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+                let +cands = Db.Topology.extract_ns_list_loop(6, srcs, 0, Array::new());
+                let +u_intake = Db.Topology.effective_unit_loop(16, "Autopilot.Intake", roles, has_ch);
+                let +l_intake = Db.Topology.format_unit_line(u_intake, cands, roles, has_ch);
+                let +l_core = Db.Topology.format_unit_line("Core", cands, roles, has_ch);
+                let +l_test = Db.Topology.format_unit_line("Test", cands, roles, has_ch);
+                let +db = "/tmp/dirt_selftest_topo_dx.db";
+                let _rm = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let _init = Db.Store.db_init(db);
+                let _br = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('dev')", "", "", "");
+                let _t1 = Db.Topology.db_topology_cli(db, "set", "dev", "Core", "platform");
+                let _t2 = Db.Topology.db_topology_cli(db, "set", "dev", "Billing", "stream");
+                let _s1 = Db.Store.db_tee_src_core(db, "dev", "Core.id", "fn Core.id(x: U64) -> U64 { x }", "core");
+                let _s2 = Db.Store.db_tee_src_core(db, "dev", "Billing.pay", "fn Billing.pay(x: U64) -> U64 { Core.id(x) }", "stream");
+                let +r_list = Db.Topology.db_topology_cli(db, "list", "dev", "", "");
+                let +r_ctx = Db.Inspect.db_context_contracts(db, "dev", "Billing.pay", false);
+                let _cl = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+                let +ok = u_intake == "Autopilot.Intake"
+                    && l_intake.contains("Autopilot.Platform")
+                    && l_intake.contains("Core")
+                    && l_intake.contains("Prove(@public)")
+                    && l_core.contains("platform")
+                    && l_test.contains("enabling")
+                    && r_list == 0
+                    && r_ctx == 0;
+                if ok { 0 } else { 1 }
+            }
+        }
+    }
+}
+

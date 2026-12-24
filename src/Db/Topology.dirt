@@ -330,8 +330,15 @@ fn Db.Topology.db_topology_cli(+db: String, +sub: String, +branch: String, +ns: 
     let +br = if branch == "" { "main" } else { branch };
     if sub == "" || sub == "list" {
         let +rows = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", br, "", "");
-        let _p = Io.println(if rows == "" || rows == "OK" { "topology: (none declared)" } else { rows });
-        0
+        if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+            let _p = Io.println("topology: (none declared)");
+            0
+        } else {
+            let +srcs = rows.split("\n");
+            let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+            let +units = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
+            Db.Topology.print_list_loop(units.len().wrap_add(1), units, 0, roles, has_ch)
+        }
     } else if sub == "set" {
         let +ok = role == "stream" || role == "platform" || role == "subsystem" || role == "enabling";
         if ns == "" || ok == false {
@@ -526,6 +533,137 @@ fn Db.Topology.check_ep_src_loop(
         let +err = Db.Topology.check_entrypoint_def(nm, dsrc, roles);
         let +v1 = if err == "" { viols } else { viols.push(err) };
         Db.Topology.check_ep_src_loop(rem.sat_sub(1), sr, idx.wrap_add(1), roles, v1)
+    }
+}
+
+fn Db.Topology.effective_unit_loop(rem: U64, +ns: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> String {
+    if rem == 0 || ns == "" {
+        ""
+    } else {
+        let +parent = Db.Vcs.ns_of(ns);
+        if roles.contains(ns) || has_ch.contains(parent) {
+            ns
+        } else {
+            Db.Topology.effective_unit_loop(rem.sat_sub(1), parent, roles, has_ch)
+        }
+    }
+}
+
+fn Db.Topology.can_unit_call(+caller_unit: String, +cand: String, +roles: Map<String, String>, +has_ch: Map<String, String>) -> Bool {
+    if cand == "" || cand == caller_unit {
+        false
+    } else {
+        let +c_role = Db.Topology.role_of(caller_unit, roles);
+        if c_role == "enabling" {
+            true
+        } else {
+            let +lca = Db.Topology.lca_ns(caller_unit, cand);
+            let +d_seg = Db.Topology.child_under(lca, cand);
+            if d_seg == "" || d_seg != cand {
+                false
+            } else {
+                let +d_role = Db.Topology.role_of(d_seg, roles);
+                if c_role == "platform" {
+                    d_role == "platform"
+                } else {
+                    d_role == "platform" || d_role == "subsystem"
+                }
+            }
+        }
+    }
+}
+
+fn Db.Topology.collect_allowed_loop(
+    rem: U64,
+    +caller_unit: String,
+    +cands: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+    acc: StrBuf,
+    cnt: U64,
+) -> String {
+    if rem == 0 || idx >= cands.len() {
+        if cnt == 0 { "(none)" } else { acc.finish() }
+    } else {
+        let +cand = cands.get_str(idx);
+        if Db.Topology.can_unit_call(caller_unit, cand, roles, has_ch) {
+            let +d_role = Db.Topology.role_of(cand, roles);
+            let +lbl = if d_role == "subsystem" { f"${cand}(@public)" } else { cand };
+            let +a1 = if cnt > 0 { acc.push(", ") } else { acc };
+            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, a1.push(lbl), cnt.wrap_add(1))
+        } else {
+            Db.Topology.collect_allowed_loop(rem.sat_sub(1), caller_unit, cands, idx.wrap_add(1), roles, has_ch, acc, cnt)
+        }
+    }
+}
+
+fn Db.Topology.format_unit_line(
+    +unit: String,
+    +cands: Array<String>,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> String {
+    let +role = Db.Topology.role_of(unit, roles);
+    if role == "enabling" {
+        f"${unit}\tenabling\tmay call: * (unreferenced by production)"
+    } else {
+        let +allowed = Db.Topology.collect_allowed_loop(cands.len().wrap_add(1), unit, cands, 0, roles, has_ch, StrBuf::new(), 0);
+        if role == "platform" {
+            f"${unit}\tplatform\tmay call: ${allowed} (DAG, no @register/@export)"
+        } else if role == "subsystem" {
+            f"${unit}\tsubsystem\tmay call: ${allowed} (external callers need @public)"
+        } else {
+            f"${unit}\tstream\tmay call: ${allowed}"
+        }
+    }
+}
+
+fn Db.Topology.extract_ns_list_loop(rem: U64, +srcs: Array<String>, idx: U64, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= srcs.len() {
+        out
+    } else {
+        let (ns, role) = Db.Topology.parse_decl(srcs.get_str(idx));
+        let +o1 = if ns != "" && role != "" { out.push(ns) } else { out };
+        Db.Topology.extract_ns_list_loop(rem.sat_sub(1), srcs, idx.wrap_add(1), o1)
+    }
+}
+
+fn Db.Topology.print_list_loop(
+    rem: U64,
+    +units: Array<String>,
+    idx: U64,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> U64 needs { Io } {
+    if rem == 0 || idx >= units.len() {
+        0
+    } else {
+        let _p = Io.println(Db.Topology.format_unit_line(units.get_str(idx), units, roles, has_ch));
+        Db.Topology.print_list_loop(rem.sat_sub(1), units, idx.wrap_add(1), roles, has_ch)
+    }
+}
+
+fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let +raw = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND kind = 'topology' ORDER BY name", branch, "", "");
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        0
+    } else {
+        let +ns = Db.Vcs.ns_of(def_name);
+        if ns == "" {
+            0
+        } else {
+            let +srcs = raw.split("\n");
+            let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+            let +cands = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
+            let +unit = Db.Topology.effective_unit_loop(16, ns, roles, has_ch);
+            if unit == "" {
+                0
+            } else {
+                let _p = Io.println(f"topology: ${Db.Topology.format_unit_line(unit, cands, roles, has_ch)}");
+                0
+            }
+        }
     }
 }
 
