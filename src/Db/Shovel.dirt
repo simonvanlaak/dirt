@@ -1,0 +1,61 @@
+fn Db.Shovel.routes_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, count: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= names.len() {
+        let _p = if count == 0 { Io.println("routes: (none)") } else { true };
+        0
+    } else {
+        let +nm = names.get_str(idx);
+        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +sig = Db.Store.extract_contract_sig(src);
+        let +rk = Db.Query.extract_reg_key(src, "HttpRoute");
+        let _p = if rk != "" { Io.println(f"${nm}\t${sig}\t@register(HttpRoute, \"${rk}\")") } else { Io.println(f"${nm}\t${sig}") };
+        Db.Shovel.routes_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), count.wrap_add(1))
+    }
+}
+
+fn Db.Shovel.migrate_loop(rem: U64, +app_db: String, +stmts: Array<String>, idx: U64, dry_run: Bool) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= stmts.len() {
+        0
+    } else {
+        let +s = stmts.get_str(idx).trim();
+        if s == "" {
+            Db.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+        } else {
+            let +ver = Core.Hash.content_hash(s).slice(0, 12);
+            let +seen = Core.Sql.exec(app_db, "SELECT version FROM _dirt_migrations WHERE version = ?1", ver, "", "");
+            if seen == ver {
+                let _p = Io.println(f"APPLIED\t${ver}");
+                Db.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+            } else if dry_run {
+                let _p = Io.println(f"PENDING\t${ver}\t${s}");
+                Db.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+            } else {
+                let +r = Core.Sql.exec(app_db, s, "", "", "");
+                if r.starts_with("ERROR") {
+                    let _e = Io.println(f"error: MigrationFailed (${ver}): ${r}");
+                    3
+                } else {
+                    let _i = Core.Sql.exec(app_db, "INSERT OR IGNORE INTO _dirt_migrations(version) VALUES (?1)", ver, "", "");
+                    let _p = Io.println(f"MIGRATED\t${ver}");
+                    Db.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+                }
+            }
+        }
+    }
+}
+
+fn Db.Shovel.work_once(+app_db: String) -> U64 needs { Sqlite, Io } {
+    let _t = Core.Sql.exec(app_db, "CREATE TABLE IF NOT EXISTS _dirt_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', handler TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, run_at INTEGER NOT NULL DEFAULT 0, last_err TEXT NOT NULL DEFAULT '')", "", "", "");
+    let +row = Core.Sql.exec(app_db, "SELECT id || '\t' || handler || '\t' || payload FROM _dirt_jobs WHERE status = 'pending' ORDER BY id LIMIT 1", "", "", "");
+    if row == "" || row == "OK" || row.starts_with("ERROR") {
+        let _p = Io.println("work: 0 pending jobs");
+        0
+    } else {
+        let +ps = row.split("\t");
+        let +jid = ps.get_str(0);
+        let +h = if ps.len() > 1 { ps.get_str(1) } else { "" };
+        let _u = Core.Sql.exec(app_db, "UPDATE _dirt_jobs SET status = 'done', attempts = attempts + 1 WHERE id = CAST(?1 AS INTEGER)", jid, "", "");
+        let _p = Io.println(f"JOB\t${jid}\t${h}\tdone");
+        0
+    }
+}
+

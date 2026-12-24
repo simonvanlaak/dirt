@@ -58,7 +58,7 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
             let _e = Io.println("error: DbReadFailed");
             3
         } else {
-            let +call_expr = Cli.Tools.bench_build_call(fn_src, target);
+            let +call_expr = Db.Inspect.bench_build_call(fn_src, target);
             let +wrap = f"${slice_src}\nfn _dirt_bench_loop(rem: U64) -> U64 { if rem == 0 { 0 } else { let _r = ${call_expr}; _dirt_bench_loop(rem.sat_sub(1)) } }\nfn main() -> String { provide { RealClock } { let +t0 = Clock.now(); let _r = _dirt_bench_loop(${iters.to_str()}); let +t1 = Clock.now(); let +ns = t1.sat_sub(t0).wrap_mul(1000000).wrap_div(${iters.to_str()}).to_str(); ns.concat(\"\\t\").concat(ns).concat(\"\\t\").concat(ns) } }\n";
             let +cr = Emit.Build.compile_dirt_source(wrap);
             if cr.err != "" {
@@ -123,24 +123,24 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
                 let +b_end = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
                 let +body_s = src.slice(ts.offsets.get_u64(p_brace), ts.offsets.get_u64(b_end));
                 if tr.bty == "String" {
-                    Cli.Tools.fuzz_harness_for_str(pname, body_s, iters, seed)
+                    Db.Inspect.fuzz_harness_for_str(pname, body_s, iters, seed)
                 } else {
-                    Cli.Tools.fuzz_harness_for_u64(pname, tr.bty, body_s, iters, seed)
+                    Db.Inspect.fuzz_harness_for_u64(pname, tr.bty, body_s, iters, seed)
                 }
             } else {
                 let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
                 let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
                 let +fp = pr.first_param;
                 if fp == "" {
-                    Cli.Tools.fuzz_harness_for_u64("_x", "U64", f"let _r = ${target}(); true", iters, seed)
+                    Db.Inspect.fuzz_harness_for_u64("_x", "U64", f"let _r = ${target}(); true", iters, seed)
                 } else {
                     let +fty = pr.vtypes.get_str(fp);
-                    let +args = Cli.Tools.fuzz_fn_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, fp, true, "");
+                    let +args = Db.Inspect.fuzz_fn_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, fp, true, "");
                     let +body_s = f"let _r = ${target}(${args}); true";
                     if fty == "String" {
-                        Cli.Tools.fuzz_harness_for_str(fp, body_s, iters, seed)
+                        Db.Inspect.fuzz_harness_for_str(fp, body_s, iters, seed)
                     } else {
-                        Cli.Tools.fuzz_harness_for_u64(fp, fty, body_s, iters, seed)
+                        Db.Inspect.fuzz_harness_for_u64(fp, fty, body_s, iters, seed)
                     }
                 }
             };
@@ -330,6 +330,109 @@ fn Db.Inspect.db_eval_cli(+av: Array<String>) -> U64 needs { Fs, Process, Sqlite
     } else {
         Db.Inspect.db_eval_cli_loop(av.len().wrap_add(1), av, 4, "", true, false, false, false, "")
     }
+}
+
+fn Db.Inspect.bench_default_val(+ty: String) -> String {
+    if ty == "String" {
+        "\"bench\""
+    } else if ty == "Bool" {
+        "false"
+    } else {
+        "0"
+    }
+}
+
+fn Db.Inspect.bench_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +acc: String) -> String {
+    if rem == 0 || pos >= csv.len() {
+        acc
+    } else {
+        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
+        let +end = if comma < csv.len() { comma } else { csv.len() };
+        let +pname = csv.slice(pos, end).trim();
+        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
+        if pname == "" {
+            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, acc)
+        } else {
+            let +ty = vtypes.get_str(pname);
+            let +v = Db.Inspect.bench_default_val(ty);
+            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
+            Db.Inspect.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, nacc)
+        }
+    }
+}
+
+fn Db.Inspect.bench_build_call(+fn_src: String, +target: String) -> String {
+    if target.contains("(") {
+        target
+    } else {
+        let +ts = Lex.lex_source(fn_src);
+        let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
+        if lp == 0 && ts.kinds.get_u64(0) != 4 {
+            f"${target}()"
+        } else {
+            let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
+            let +args = Db.Inspect.bench_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, "");
+            f"${target}(${args})"
+        }
+    }
+}
+
+fn Db.Inspect.fuzz_fn_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +first_arg: String, is_first: Bool, +acc: String) -> String {
+    if rem == 0 || pos >= csv.len() {
+        acc
+    } else {
+        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
+        let +end = if comma < csv.len() { comma } else { csv.len() };
+        let +pname = csv.slice(pos, end).trim();
+        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
+        if pname == "" {
+            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, is_first, acc)
+        } else {
+            let +ty = vtypes.get_str(pname);
+            let +v = if is_first { first_arg } else { Db.Inspect.bench_default_val(ty) };
+            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
+            Db.Inspect.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, false, nacc)
+        }
+    }
+}
+
+fn Db.Inspect.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
+    if ty == "U8" {
+        f"${var_name}.to_u8()"
+    } else if ty == "U32" {
+        f"${var_name}.to_u32()"
+    } else if ty == "I64" {
+        f"${var_name}.to_i64()"
+    } else if ty == "Bool" {
+        f"(${var_name} != 0)"
+    } else {
+        var_name
+    }
+}
+
+fn Db.Inspect.fuzz_harness_for_u64(+pname: String, +pty: String, +body_s: String, iters: U64, +seed: String) -> String {
+    let +n_s = iters.to_str();
+    let +conv = Db.Inspect.fuzz_u64_cast(pty, "_raw");
+    let +h1 = f"fn _fuzz_pred(_raw: U64) -> Bool { let +${pname} = ${conv}; ${body_s} }\n";
+    let +h2 = "fn _fuzz_boundary(idx: U64) -> U64 { if idx == 0 { 0 } else if idx == 1 { 1 } else if idx == 2 { 2 } else if idx == 3 { 7 } else if idx == 4 { 15 } else if idx == 5 { 16 } else if idx == 6 { 127 } else if idx == 7 { 128 } else if idx == 8 { 255 } else if idx == 9 { 256 } else if idx == 10 { 65535 } else if idx == 11 { 65536 } else if idx == 12 { 2147483647 } else if idx == 13 { 4294967295 } else { 18446744073709551615 } }\n";
+    let +h3 = "fn _fuzz_bitflip(v: U64, +t: Tape) -> U64 { let +one = 0.wrap_add(1); let +bit = t.next_u8().to_u64().wrap_rem(64); v.bit_xor(one.shl(bit)) }\n";
+    let +h4 = "fn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _fuzz_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _fuzz_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\n";
+    let +h5 = "fn _fuzz_loop(rem: U64, idx: U64, prev: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 15 { _fuzz_boundary(idx) } else if idx.wrap_rem(3) == 0 { _fuzz_bitflip(prev, t) } else if idx.wrap_rem(3) == 1 { prev.wrap_add(1) } else { t.next_u64() }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
+    let +h6 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, 0, t) }\n";
+    f"${h1}${h2}${h3}${h4}${h5}${h6}"
+}
+
+fn Db.Inspect.fuzz_harness_for_str(+pname: String, +body_s: String, iters: U64, +seed: String) -> String {
+    let +n_s = iters.to_str();
+    let +h1 = f"fn _fuzz_pred(+${pname}: String) -> Bool { ${body_s} }\n";
+    let +h2 = "fn _fuzz_str_boundary(idx: U64) -> String { if idx == 0 { \"\" } else if idx == 1 { \"a\" } else if idx == 2 { \"0\" } else if idx == 3 { \" \" } else if idx == 4 { \"\\n\" } else if idx == 5 { \"ab\" } else if idx == 6 { \"aaaa\" } else if idx == 7 { \"!@#$%\" } else { \"aaaaaaaaaaaaaaaa\" } }\n";
+    let +h3 = "fn _fuzz_ch(b: U64) -> String { let +m = b.wrap_rem(8); if m == 0 { \"a\" } else if m == 1 { \"b\" } else if m == 2 { \"0\" } else if m == 3 { \"9\" } else if m == 4 { \"_\" } else if m == 5 { \"-\" } else if m == 6 { \"/\" } else { \".\" } }\n";
+    let +h4 = "fn _fuzz_rand_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { _fuzz_rand_str(rem.sat_sub(1), t, acc.concat(_fuzz_ch(t.next_u8().to_u64()))) } }\n";
+    let +h5 = "fn _fuzz_mutate_str(+s: String, +t: Tape) -> String { let +ch = _fuzz_ch(t.next_u8().to_u64()); if s.len() == 0 { ch } else { let +pos = t.next_u8().to_u64().wrap_rem(s.len()); let +pre = s.slice(0, pos); let +suf = s.slice(pos.wrap_add(1), s.len()); pre.concat(ch).concat(suf) } }\n";
+    let +h6 = "fn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _fuzz_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { let +sub2 = s.slice(1, s.len()); if _fuzz_pred(sub2) == false { _shrink_str(rem.sat_sub(1), sub2) } else { s } } } }\n";
+    let +h7 = "fn _fuzz_loop(rem: U64, idx: U64, +prev: String, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 9 { _fuzz_str_boundary(idx) } else if idx.wrap_rem(2) == 0 { _fuzz_mutate_str(prev, t) } else { _fuzz_rand_str(t.next_u8().to_u64().wrap_rem(24), t, \"\") }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_str(32, cand)) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
+    let +h8 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, \"\", t) }\n";
+    f"${h1}${h2}${h3}${h4}${h5}${h6}${h7}${h8}"
 }
 
 fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {

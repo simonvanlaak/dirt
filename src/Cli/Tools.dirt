@@ -146,172 +146,12 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
     }
 }
 
-fn Cli.Tools.dirt_ebnf_text() -> String {
-    r#"# Dirt EBNF
-program   := decl*
-decl      := fn | law | host_test | struct | enum | error | effect | layer | const | type
-fn        := fn QIdent generics? (params) -> type (needs { Ident,* })? block
-law       := law QIdent (params) -> { expr } (proof block)?
-effect    := effect Ident { (@infallible? fn Ident (params) -> type;)* }
-type      := U8|U32|U64|I64|F64|Bool|String|Unit|Bytes|StrBuf|Array<T>|Map<K,V>|Option<T>|Result<T,E>|(A,B)|Ident
-expr      := let +? Ident = e; e | if e block (else block)? | match e { arms } | provide { Ident } block | for acc = e; i in e..e block | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | r"..." | f"...${e}..." | QIdent args?
-"#
-}
-
-fn Cli.Tools.dirt_skill_text() -> String {
-    let +ebnf = Cli.Tools.dirt_ebnf_text();
-    let +body = r#"
-# Examples
-fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }
-law clamp_monotone(x: U8, y: U8) -> { clamp_add(x, y) >= x }
-error Bad { code: U64 }
-fn pos(x: U64) -> Result<U64, Bad> { let +v = if x == 0 { Result::Err(Bad { code: 1 }) } else { Result::Ok(x) }?; Result::Ok(v.wrap_add(1)) }
-@register(HttpRoute, "GET /health") fn Api.health() -> String { "ok" }
-fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
-
-# NOT Rust / NOT TypeScript
-- ZERO COMMENTS (no // or /* */); pass --msg.
-- NO &/&mut/lifetimes/.clone(): Perceus; '+x' to reuse.
-- NO .unwrap()/.expect()/ignored Result (let _ = res fails DroppedResult): match or '?'; e.trace() gives return traces.
-- NO bare +-*/ on ints: wrap_add sat_add checked_add wrap_sub sat_sub wrap_mul wrap_div.
-- NO macros/pub/impl/trait/mod/use/async/await/null/return: dot namespaces; Io.println(f"${x}"); Array::new().push(...).
-- Termination: shrink 1st U64 param via rem.sat_sub(1) + if rem == 0, or needs { Diverge }.
-- Explicit effects: needs { ... } or provide { Real... / Mem... } { ... }; extern effects must return Result<T, E> or @infallible.
-- Topology: topology Ns = stream|platform|subsystem|enabling; (+ @public).
-
-# DB-First Loop (dirt.db; worktrees auto-share <git-common-dir>/dirt.db)
-1. Query: dirt status | log | grep | find | cat | context | deps | callers
-2. Branch: dirt branch create|prune <br> | switch <br>
-3. Edit: dirt tee | patch | rm | batch | batch-patch --msg "why"
-4. Verify: dirt check [--json] | test [--only T] | run
-5. Merge: dirt merge [--ours|--theirs] (gates + auto-SemVer)
-
-# Builtin Effects & Codecs (fallible -> Result<T, *Err>)
-- Io (RealIo): Io.println(s: String) -> Bool; Io.read_line() -> String
-- Fs (RealFs/ScopedFs/MemFs): read_file write_file mkdir_all remove_file rename file_size read_dir -> Result<T, FsErr>; exists -> Bool
-- Http (RealHttp/MemHttp): request request_stream listen accept respond_hdr close -> Result<T, HttpErr>
-- DbPool (RealDbPool): open query query_params tx_* migrate close -> Result<T, DbErr>; Sqlite (RealSqlite): exec -> Result<String, DbErr>
-- Queue (RealQueue/MemQueue): init enqueue claim* ack fail cron_register -> Result<T, QueueErr>
-- Archive (RealArchive): gzip_* tar_*_gz zip_extract -> Result<Bool, ArchiveErr>
-- Process (RealProcess): exec(argv,env,clear,cwd,ms,out,err) run_bin_* run_to_files -> Result<T, ProcErr>
-- Infallible: Crypto (blake3 hmac_sha256_* jwt_*), Ops (log_json span_* metric_inc *shutdown*), Web (fetch* ws_* push_route), Yaml (parse_flat get)
-- JSON: val.to_json() -> String; MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
-
-# Exit Codes
-0=ok 1=usage 2=syntax 3=io/db 4=compile 5=type/cap 6=law/test 7=budget/protected 9=conflict
-"#;
-    ebnf.concat(body)
-}
-
-fn Cli.Tools.bench_default_val(+ty: String) -> String {
-    if ty == "String" {
-        "\"bench\""
-    } else if ty == "Bool" {
-        "false"
-    } else {
-        "0"
-    }
-}
-
-fn Cli.Tools.bench_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +acc: String) -> String {
-    if rem == 0 || pos >= csv.len() {
-        acc
-    } else {
-        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
-        let +end = if comma < csv.len() { comma } else { csv.len() };
-        let +pname = csv.slice(pos, end).trim();
-        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
-        if pname == "" {
-            Cli.Tools.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, acc)
-        } else {
-            let +ty = vtypes.get_str(pname);
-            let +v = Cli.Tools.bench_default_val(ty);
-            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
-            Cli.Tools.bench_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, nacc)
-        }
-    }
-}
-
-fn Cli.Tools.bench_build_call(+fn_src: String, +target: String) -> String {
-    if target.contains("(") {
-        target
-    } else {
-        let +ts = Lex.lex_source(fn_src);
-        let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
-        if lp == 0 && ts.kinds.get_u64(0) != 4 {
-            f"${target}()"
-        } else {
-            let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
-            let +args = Cli.Tools.bench_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, "");
-            f"${target}(${args})"
-        }
-    }
-}
-
 fn Cli.Tools.bench_c_harness(iters: U64) -> String {
     let +n_s = iters.to_str();
     let +h1 = "static int _dirt_cmp_u64(const void* a, const void* b) {\n  uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;\n  return (x > y) - (x < y);\n}\nint main(void) {\n  dirt_install_crash_handler();\n";
     let +h2 = f"  const uint64_t iters = ${n_s}ULL;\n";
     let +h3 = "  uint64_t* samples = (uint64_t*)malloc(iters * sizeof(uint64_t));\n  if (!samples) return 2;\n  for (uint64_t w = 0; w < 10; w++) { (void)fn_u___dirt_bench_target(); }\n  volatile uint64_t sink = 0;\n  for (uint64_t i = 0; i < iters; i++) {\n    struct timespec t0, t1;\n    clock_gettime(CLOCK_MONOTONIC, &t0);\n    sink ^= fn_u___dirt_bench_target();\n    clock_gettime(CLOCK_MONOTONIC, &t1);\n    samples[i] = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL + (uint64_t)(t1.tv_nsec - t0.tv_nsec);\n  }\n  (void)sink;\n  qsort(samples, iters, sizeof(uint64_t), _dirt_cmp_u64);\n  uint64_t p50 = samples[(iters * 50) / 100];\n  uint64_t p95 = samples[(iters * 95) / 100];\n  uint64_t p99 = samples[(iters * 99) / 100];\n  printf(\"%llu\\t%llu\\t%llu\\n\", (unsigned long long)p50, (unsigned long long)p95, (unsigned long long)p99);\n  free(samples);\n  return 0;\n}\n";
     f"${h1}${h2}${h3}"
-}
-
-fn Cli.Tools.fuzz_fn_args_loop(rem: U64, +csv: String, pos: U64, +vtypes: Map<String, String>, +first_arg: String, is_first: Bool, +acc: String) -> String {
-    if rem == 0 || pos >= csv.len() {
-        acc
-    } else {
-        let +comma = Core.Str.find_sub_loop(csv.len().wrap_add(1), csv, ",", pos);
-        let +end = if comma < csv.len() { comma } else { csv.len() };
-        let +pname = csv.slice(pos, end).trim();
-        let +next_pos = if comma < csv.len() { comma.wrap_add(1) } else { csv.len() };
-        if pname == "" {
-            Cli.Tools.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, is_first, acc)
-        } else {
-            let +ty = vtypes.get_str(pname);
-            let +v = if is_first { first_arg } else { Cli.Tools.bench_default_val(ty) };
-            let +nacc = if acc == "" { v } else { f"${acc}, ${v}" };
-            Cli.Tools.fuzz_fn_args_loop(rem.sat_sub(1), csv, next_pos, vtypes, first_arg, false, nacc)
-        }
-    }
-}
-
-fn Cli.Tools.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
-    if ty == "U8" {
-        f"${var_name}.to_u8()"
-    } else if ty == "U32" {
-        f"${var_name}.to_u32()"
-    } else if ty == "I64" {
-        f"${var_name}.to_i64()"
-    } else if ty == "Bool" {
-        f"(${var_name} != 0)"
-    } else {
-        var_name
-    }
-}
-
-fn Cli.Tools.fuzz_harness_for_u64(+pname: String, +pty: String, +body_s: String, iters: U64, +seed: String) -> String {
-    let +n_s = iters.to_str();
-    let +conv = Cli.Tools.fuzz_u64_cast(pty, "_raw");
-    let +h1 = f"fn _fuzz_pred(_raw: U64) -> Bool { let +${pname} = ${conv}; ${body_s} }\n";
-    let +h2 = "fn _fuzz_boundary(idx: U64) -> U64 { if idx == 0 { 0 } else if idx == 1 { 1 } else if idx == 2 { 2 } else if idx == 3 { 7 } else if idx == 4 { 15 } else if idx == 5 { 16 } else if idx == 6 { 127 } else if idx == 7 { 128 } else if idx == 8 { 255 } else if idx == 9 { 256 } else if idx == 10 { 65535 } else if idx == 11 { 65536 } else if idx == 12 { 2147483647 } else if idx == 13 { 4294967295 } else { 18446744073709551615 } }\n";
-    let +h3 = "fn _fuzz_bitflip(v: U64, +t: Tape) -> U64 { let +one = 0.wrap_add(1); let +bit = t.next_u8().to_u64().wrap_rem(64); v.bit_xor(one.shl(bit)) }\n";
-    let +h4 = "fn _shrink_u64(rem: U64, v: U64) -> U64 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _fuzz_pred(h) == false { _shrink_u64(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _fuzz_pred(m) == false { _shrink_u64(rem.sat_sub(1), m) } else { v } } } }\n";
-    let +h5 = "fn _fuzz_loop(rem: U64, idx: U64, prev: U64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 15 { _fuzz_boundary(idx) } else if idx.wrap_rem(3) == 0 { _fuzz_bitflip(prev, t) } else if idx.wrap_rem(3) == 1 { prev.wrap_add(1) } else { t.next_u64() }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_u64(64, cand).to_str()) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
-    let +h6 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, 0, t) }\n";
-    f"${h1}${h2}${h3}${h4}${h5}${h6}"
-}
-
-fn Cli.Tools.fuzz_harness_for_str(+pname: String, +body_s: String, iters: U64, +seed: String) -> String {
-    let +n_s = iters.to_str();
-    let +h1 = f"fn _fuzz_pred(+${pname}: String) -> Bool { ${body_s} }\n";
-    let +h2 = "fn _fuzz_str_boundary(idx: U64) -> String { if idx == 0 { \"\" } else if idx == 1 { \"a\" } else if idx == 2 { \"0\" } else if idx == 3 { \" \" } else if idx == 4 { \"\\n\" } else if idx == 5 { \"ab\" } else if idx == 6 { \"aaaa\" } else if idx == 7 { \"!@#$%\" } else { \"aaaaaaaaaaaaaaaa\" } }\n";
-    let +h3 = "fn _fuzz_ch(b: U64) -> String { let +m = b.wrap_rem(8); if m == 0 { \"a\" } else if m == 1 { \"b\" } else if m == 2 { \"0\" } else if m == 3 { \"9\" } else if m == 4 { \"_\" } else if m == 5 { \"-\" } else if m == 6 { \"/\" } else { \".\" } }\n";
-    let +h4 = "fn _fuzz_rand_str(rem: U64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { _fuzz_rand_str(rem.sat_sub(1), t, acc.concat(_fuzz_ch(t.next_u8().to_u64()))) } }\n";
-    let +h5 = "fn _fuzz_mutate_str(+s: String, +t: Tape) -> String { let +ch = _fuzz_ch(t.next_u8().to_u64()); if s.len() == 0 { ch } else { let +pos = t.next_u8().to_u64().wrap_rem(s.len()); let +pre = s.slice(0, pos); let +suf = s.slice(pos.wrap_add(1), s.len()); pre.concat(ch).concat(suf) } }\n";
-    let +h6 = "fn _shrink_str(rem: U64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _fuzz_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { let +sub2 = s.slice(1, s.len()); if _fuzz_pred(sub2) == false { _shrink_str(rem.sat_sub(1), sub2) } else { s } } } }\n";
-    let +h7 = "fn _fuzz_loop(rem: U64, idx: U64, +prev: String, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = if idx < 9 { _fuzz_str_boundary(idx) } else if idx.wrap_rem(2) == 0 { _fuzz_mutate_str(prev, t) } else { _fuzz_rand_str(t.next_u8().to_u64().wrap_rem(24), t, \"\") }; if _fuzz_pred(cand) == false { \"FAIL:\".concat(_shrink_str(32, cand)) } else { _fuzz_loop(rem.sat_sub(1), idx.wrap_add(1), cand, t) } } }\n";
-    let +h8 = f"fn main() -> String { let +t = Tape::new(${seed}); _fuzz_loop(${n_s}, 0, \"\", t) }\n";
-    f"${h1}${h2}${h3}${h4}${h5}${h6}${h7}${h8}"
 }
 
 fn Cli.Tools.lsp_sig_line(+src: String) -> String {
@@ -362,22 +202,8 @@ fn Cli.Tools.lsp_format_response(+db: String, +line: String) -> String needs { S
     }
 }
 
-fn Cli.Tools.dirt_skill_md() -> String {
-    let +hdr = r#"---
-name: dirt
-description: >-
-  Work with Dirt codebases and dirt.db. Use whenever reading, searching,
-  editing, checking, testing, or explaining Dirt code, even for read-only
-  questions.
----
-<!-- generated: edit Cli.Tools.dirt_skill_text in dirt.db -->
-
-"#;
-    hdr.concat(Cli.Tools.dirt_skill_text().trim())
-}
-
 fn Cli.Tools.install_dirt_skill(+dest_opt: String) -> U64 needs { Fs, Process, Io } {
-    let +md = Cli.Tools.dirt_skill_md().concat("\n");
+    let +md = Core.Docs.dirt_skill_md().concat("\n");
     if dest_opt != "" && dest_opt.starts_with("-") == false {
         let +is_md = dest_opt.len() >= 3 && dest_opt.slice(dest_opt.len().sat_sub(3), dest_opt.len()) == ".md";
         let +has_sl = dest_opt.len() > 0 && dest_opt.slice(dest_opt.len().sat_sub(1), dest_opt.len()) == "/";

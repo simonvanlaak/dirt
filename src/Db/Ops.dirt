@@ -1,3 +1,93 @@
+fn Db.Ops.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +from_db = db_arg != "";
+    let +env_br = Env.get("DIRT_BRANCH");
+    let +env_exists = if from_db && env_br != "" && env_br != "main" {
+        Core.Sql.exec(db_arg, "SELECT 1 FROM branches WHERE name = ?1 LIMIT 1", env_br, "", "") == "1"
+    } else {
+        false
+    };
+    let _w = if env_exists {
+        Io.println(f"warn: promoting 'main' (ignoring DIRT_BRANCH='${env_br}'; merge your branch to main first)")
+    } else {
+        true
+    };
+    let +src = if from_db {
+        Db.Store.db_load_branch_src(db_arg, "main")
+    } else {
+        let +f = Core.Fs.read_or("src/dirt.dirt", "");
+        if f != "" { f } else { Db.Mirror.read_dirt_dir("src/") }
+    };
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println("error: FileNotFound (".concat(if from_db { db_arg } else { "src/dirt.dirt" }).concat(")"));
+        1
+    } else {
+        let +h = Core.Hash.content_hash(src);
+        let +d1 = f"/tmp/dirt_dp_${h}_s1";
+        let +d2 = f"/tmp/dirt_dp_${h}_s2";
+        let +d3 = f"/tmp/dirt_dp_${h}_s3";
+        let _mk = Core.Proc.run_out("mkdir", "-p", d1, d2, d3, "");
+        let +cs2 = f"/tmp/dirt_sh2_${h}";
+        let +cc2 = f"/tmp/dirt_sh2_${h}.c";
+        let +csp = f"/tmp/dirt_sh_${h}.dirt";
+        if from_db && Core.Proc.run_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Core.Fs.read_or(cc2, "") != "" && Core.Fs.read_or(csp, "") != "" {
+            Db.Ops.promote_finish(db_arg, from_db, src, cs2, csp, cc2, true)
+        } else {
+            let +src_path = f"${d1}/src_main.dirt";
+            let _ws = Core.Fs.write_ok(src_path, src);
+            let +c1 = Emit.Build.compile_file(src, f"${d1}/dirt");
+            if c1 != 0 {
+                c1
+            } else {
+                let +r2 = Core.Proc.run_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "", "", "");
+                if r2.starts_with("0\n") == false {
+                    let _e = Io.println(f"error: Stage2Failed => ${r2}");
+                    4
+                } else {
+                    Db.Ops.promote_finish(db_arg, from_db, src, f"${d2}/dirt", src_path, f"${d2}/dirt.c", false)
+                }
+            }
+        }
+    }
+}
+
+fn Db.Ops.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = Core.Hash.content_hash(src);
+    let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
+    let +r3 = Core.Proc.run_out(s2, src_path, s3, "", "", "");
+    if r3.starts_with("0\n") == false {
+        let _e = Io.println(f"error: Stage3Failed => ${r3}");
+        4
+    } else {
+        let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
+        let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
+        if cmp_r.starts_with("0\n") == false {
+            let _e = Io.println("error: FixpointDiverged");
+            4
+        } else {
+            let _seedh = if from_db { Core.Sql.exec(db_arg, "INSERT OR REPLACE INTO meta(key, value) VALUES ('seed_hash', ?1)", Core.Hash.content_hash(src), "", "") } else { "OK" };
+            let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
+            let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");
+            let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
+            if mv_r.starts_with("0\n") {
+                let +tag = if reused { " (reused merge stage-2)" } else { "" };
+                let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
+                let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };
+                let _ws = if skill_p != "" && Fs.exists(skill_p) {
+                    let +fresh = Core.Docs.dirt_skill_md().concat("\n");
+                    if Core.Fs.read_or(skill_p, "") != fresh { Core.Fs.write_ok(skill_p, fresh) } else { true }
+                } else {
+                    true
+                };
+                let _ok = Io.println(f"${base}${tag}");
+                0
+            } else {
+                let _e = Io.println("error: IoFailed");
+                3
+            }
+        }
+    }
+}
+
 fn Db.Ops.db_propose(+db: String, +src_branch: String, +target: String, is_refactor: Bool, +msg: String) -> U64 needs { Sqlite, Io } {
     let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
     let +rf = if is_refactor { "1" } else { "0" };
