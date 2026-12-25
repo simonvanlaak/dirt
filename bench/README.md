@@ -60,3 +60,31 @@ Measured on Linux `x86_64` with `python3 bench/run.py --runs 5 --warmup 1` using
 3. **High-ROI optimization opportunities surfaced:**
    - Pure compute (`sum_tco`, `fib`) is ~2.9–3.9x behind `clang -O2`, pointing to C optimization level / inlining flags in `compile_c` as an immediate win.
    - `effect_dispatch` emits a `136.2 KB` binary vs `17.7 KB` for `effect_pure`, highlighting dead-runtime stripping for effect-using standalone binaries.
+
+## Multi-Agent Swarm Benchmark (`bench/agent_swarm.py`)
+
+Emulates concurrent coding agents working simultaneously against an **isolated atomic SQLite snapshot** of the real `dirt.db` (strips `remotes`, runs in a fresh `/tmp` sandbox, never modifies live `dirt.db`, git history, or `bin/dirt`).
+
+Each writer agent executes a realistic Dirt dev loop (`status`, `find`, `grep`, `cat`, `deps`, `callers` → `branch create` → `tee-batch` with pure fns + native laws + boundary `host_test` → `check` → iterative `patch` → cached `check` → `test --only` → concurrent `merge`), while reader agents hammer read/query verbs concurrently until all writers complete, followed by `dirt branch prune` and full-repo reference probes (`full_compile`, `uncached_check`, `status`).
+
+Telemetry collected per run:
+- **Exact per-command kernel accounting** (`os.wait4`): wall ms, CPU ms, `ru_maxrss`, page faults, and exit/OOM/SQLITE_BUSY error flags.
+- **Process-tree aggregate RSS & WAL sampler** (`/proc` every 50 ms): true concurrent peak RAM across all agents + Z3 + Stage 1/2/3 self-host subprocesses, peak active process count, and peak SQLite WAL size.
+- **Hill-climbing scorecard & `--compare` verdict**: primary `hillclimb_cost_gb_s = makespan_s * (peak_aggregate_rss_mb / 1024)` plus per-pillar regression gates and hard guardrails (`0` errors, `0` OOMs, `100%` merge success, single-process RSS `< 3500 MB`).
+
+### Hill-Climbing Workflow
+
+```bash
+# 1. Freeze an isolated fixture DB once so every candidate is tested on the exact same repo state
+python3 bench/agent_swarm.py --snapshot-save /tmp/dirt-bench-fixture.db
+
+# 2. Capture the baseline scorecard (profiles: quick | stress | check-only | probes-only)
+python3 bench/agent_swarm.py --db /tmp/dirt-bench-fixture.db --profile quick --repeats 3 --json /tmp/base.json
+
+# 3. Evaluate a candidate binary against the frozen fixture & get PROMOTE / REJECT / TIE verdict
+python3 bench/agent_swarm.py --db /tmp/dirt-bench-fixture.db --profile quick --repeats 3 \
+  --dirt-bin /path/to/candidate/dirt --json /tmp/cand.json --compare /tmp/base.json
+
+# Fast inner loop without merge/promote (~40s)
+python3 bench/agent_swarm.py --db /tmp/dirt-bench-fixture.db --profile check-only --writers 2 --readers 1
+```
