@@ -120,6 +120,59 @@ host_test Rt.TestCli.selftest_commit_only_merge_lock_and_slots() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_merge_stage_guard_and_same_branch_lock() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_stage_guard_XXXXXX", "", "", "");
+        let +dir = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { "/tmp/dt_stage_guard_fallback" };
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Guard.a", "fn Guard.a(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "a");
+        let _l1 = Db.Store.db_tee_src_core(db, "seed", "Guard.a_law", "law Guard.a_law(x: U32) -> { Guard.a(x) >= x.to_u64().wrap_add(1) && Guard.a(x) <= x.to_u64().wrap_add(10) }", "la");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let +b1 = Db.Vcs.db_branch_create(db, "bad_st");
+        let _p1 = Db.Store.db_patch(db, "bad_st", "Guard.a", "wrap_add(1)", "wrap_add(5)", "a5", false);
+        let +h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let _sr = Core.Sql.run_tx(db, Db.Merge.stage_tx("_m_bad_st", "bad_st", "_m0_bad_st"));
+        let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "_m_bad_st"));
+        let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx("_m_bad_st", "_m0_bad_st"));
+        let +rc_empty = Db.Merge.commit_staged_direct(db, "bad_st", "_m_bad_st", "_m0_bad_st", f"${h0}|${st_h0}", false, false);
+        let +cnt_after_empty = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let _sr2 = Core.Sql.run_tx(db, Db.Merge.stage_tx("_m_bad_st", "bad_st", "_m0_bad_st"));
+        let +rc_stale = Db.Merge.commit_staged_direct(db, "bad_st", "_m_bad_st", "_m0_bad_st", f"${h0}|deadbeef", false, false);
+        let +cnt_after_stale = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let +src_still = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let _pr = Db.Ops.db_propose(db, "bad_st", "main", false, "pr merge test");
+        let +ap = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
+        let +pm = Db.Ops.db_pr_cli(db, "merge", "1", "", "");
+        let +src_merged = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let +b2 = Db.Vcs.db_branch_create(db, "same_br");
+        let _p2 = Db.Store.db_patch(db, "same_br", "Guard.a", "wrap_add(5)", "wrap_add(9)", "a9", false);
+        let +b0bin = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0bin != "" { b0bin } else { Db.Runner.self_exe_path() };
+        let +cmd = f"DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' same_br > '${dir}/m1.out' 2>&1 & p1=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' same_br > '${dir}/m2.out' 2>&1 & p2=$!; wait $p1; r1=$?; wait $p2; r2=$?; echo \"$r1:$r2\"";
+        let +cout = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
+        let +cnt_final = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let +src_final = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let +rc_gone = Db.Vcs.db_merge(db, "same_br", false, false);
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert_eq(rc_empty, 19, "empty stage refused before promote_tx")
+            .wrap_add(assert_eq(cnt_after_empty, "2", "main untouched after empty stage"))
+            .wrap_add(assert_eq(rc_stale, 19, "mismatched stage hash refused"))
+            .wrap_add(assert_eq(cnt_after_stale, "2", "main untouched after stale stage"))
+            .wrap_add(assert(src_still.contains("wrap_add(1)"), "main still has original def"))
+            .wrap_add(assert_eq(b1, 0, "b1 created"))
+            .wrap_add(assert_eq(ap, 0, "pr approve ok"))
+            .wrap_add(assert_eq(pm, 0, "pr merge via merge_cli ok"))
+            .wrap_add(assert(src_merged.contains("wrap_add(5)"), "pr merge landed on main"))
+            .wrap_add(assert_eq(b2, 0, "b2 created"))
+            .wrap_add(assert(cout.contains("0:1") || cout.contains("1:0"), f"same-branch concurrent merges serialize cleanly: ${cout}"))
+            .wrap_add(assert_eq(cnt_final, "2", "main never wiped under same-branch concurrent merge"))
+            .wrap_add(assert(src_final.contains("wrap_add(9)"), "same_br edit landed cleanly"))
+            .wrap_add(assert_eq(rc_gone, 1, "merging already-dropped branch fails with BranchNotFound"))
+    } } } }
+}
+
 host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");
