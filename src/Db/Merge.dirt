@@ -127,7 +127,7 @@ fn Db.Merge.commit_staged_direct(
             19
         } else {
             let _rt0 = Db.Schema.ensure_rationale(db);
-            let _sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
+            let +sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
             let +cmsg = Db.Repo.semantic_commit_msg(db, st, "main");
             let +pr = if main_moved {
                 let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
@@ -138,6 +138,10 @@ fn Db.Merge.commit_staged_direct(
             if pr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");
                 3
+            } else if main_moved && src_branch != "main" && Db.QueueRun.check_compose_invariants(db) == false {
+                let _rb = if sn0 != "0" && sn0 != "" { Db.Ops.db_rollback(db, f"s${sn0}") } else { 0 };
+                let _e = Io.println(f"error: GlobalInvariantViolationOnCompose (${src_branch}; rolled back main to s${sn0})");
+                7
             } else {
                 let _cs = Db.Inspect.db_save_check_snap(db, "main");
                 Db.Merge.finish_commit(db, src_branch, old_main_src, do_push, keep, cmsg)
@@ -184,24 +188,12 @@ fn Db.Merge.commit_staged_locked(
 
 fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let _p = Io.println(f"merged: ${src_branch} -> main");
+    let +new_main_src = Db.Store.db_load_branch_src(db, "main");
     let +old_ver = Db.Pkg.db_version_get(db);
-    let +new_ver = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { old_ver };
+    let +new_ver = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, new_main_src) } else { old_ver };
     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
     let _hs = Db.Compact.hygiene_sweep(db);
-    let +pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
-    if pr != 0 {
-        pr
-    } else if do_push {
-        let +pm = Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" });
-        if pm == 0 {
-            let _ci = Db.Version.maybe_dispatch_gh_ci(db, old_ver, new_ver, f"boundary v${new_ver} (${src_branch})");
-            0
-        } else {
-            pm
-        }
-    } else {
-        Db.Vcs.db_write_mirror_local(db)
-    }
+    Db.QueueRun.post_commit_mirror(db, src_branch, new_main_src, old_ver, new_ver, do_push, commit_msg)
 }
 
 fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
@@ -222,35 +214,12 @@ fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -
             .with_cte("main_chg", "name", main_chg)
             .select("c.name").join("main_chg", "m", "m.name = c.name").limit(1)
     );
-    ov == "" || ov == "OK"
+    (ov == "" || ov == "OK") && Db.QueueRun.reg_keys_disjoint(db, src_branch, snap_br)
 }
 
 fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +rc = if Core.Args.has_flag(av, "--commit-staged") {
-        let +h0 = Core.Args.flag_value(av, "--commit-staged");
-        let +keep = Core.Args.has_flag(av, "--keep");
-        let +do_push = Core.Args.has_flag(av, "--no-push-commit") == false;
-        Db.Merge.commit_staged_direct(db, target, "_m_".concat(target), "_m0_".concat(target), h0, do_push, keep)
-    } else if Core.Args.has_flag(av, "--no-push") {
-        let _e = Io.println("error: UnknownFlag (--no-push) | hint: dirt merge always pushes when a remote is configured (CI filters full runs by SemVer)");
-        1
-    } else if target == "main" {
-        Db.Vcs.db_push_mirror(db, "dirt: sync main")
-    } else {
-        let +keep = Core.Args.has_flag(av, "--keep");
-        let +mode = if Core.Args.has_flag(av, "--ours") { "ours" } else if Core.Args.has_flag(av, "--theirs") { "theirs" } else { "" };
-        let +vlocked = Env.get("DIRT_VERIFY_LOCKED") == db;
-        let +mlocked = Env.get("DIRT_MERGE_LOCKED") == db.concat(".merge.lock");
-        let +exe = if vlocked || mlocked { "" } else { Db.Runner.self_exe_path() };
-        if vlocked == false && mlocked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
-            Db.Merge.run_verify_slotted(exe, db, target, keep, mode)
-        } else if mode != "" {
-            Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
-        } else {
-            Db.Vcs.db_merge_entry(db, target, true, keep)
-        }
-    };
-    let _pr = if rc == 0 && target != "main" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "" {
+    let +rc = Db.QueueRun.dispatch_merge_cli(av, db, target);
+    let _pr = if rc == 0 && target != "main" && target != "--drain" && target != "--mirror-flush" && target != "--queue" && Env.get("DIRT_QUEUE_WORKER") == "" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "" {
         Db.Runner.prune_tmp_artifacts("/tmp", 120, 16)
     } else {
         0

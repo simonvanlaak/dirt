@@ -1,0 +1,107 @@
+fn Db.QueueRun.check_compose_invariants(+db: String) -> Bool needs { Fs, Process, Sqlite, Io } {
+    let +brc = Db.Policy.db_check_budgets(db, "main", false);
+    let +vrc = if brc == 0 { Db.Policy.db_check_visibility(db, "main") } else { brc };
+    let +trc = if vrc == 0 { Db.Topology.db_check_topology(db, "main") } else { vrc };
+    trc == 0
+}
+
+fn Db.QueueRun.dispatch_merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if Core.Args.has_flag(av, "--commit-staged") {
+        let +h0 = Core.Args.flag_value(av, "--commit-staged");
+        let +keep = Core.Args.has_flag(av, "--keep");
+        let +do_push = Core.Args.has_flag(av, "--no-push-commit") == false;
+        Db.Merge.commit_staged_direct(db, target, "_m_".concat(target), "_m0_".concat(target), h0, do_push, keep)
+    } else if target == "--drain" || Core.Args.has_flag(av, "--drain") {
+        Db.Queue.drain_entry(Db.Runner.self_exe_path(), db)
+    } else if Core.Args.has_flag(av, "--queue-worker") {
+        Db.Queue.run_worker(db, Core.Args.flag_value(av, "--queue-worker"))
+    } else if target == "--mirror-flush" || Core.Args.has_flag(av, "--mirror-flush") {
+        Db.Queue.mirror_flush_loop(16, db)
+    } else if target == "--queue" || Core.Args.has_flag(av, "--queue") {
+        Db.Queue.status_cli(db)
+    } else if Core.Args.has_flag(av, "--no-push") {
+        let _e = Io.println("error: UnknownFlag (--no-push) | hint: dirt merge always queues mirror sync when a remote is configured");
+        1
+    } else if target == "main" {
+        Db.Vcs.db_push_mirror(db, "dirt: sync main")
+    } else {
+        let +keep = Core.Args.has_flag(av, "--keep");
+        let +sync_m = Core.Args.has_flag(av, "--sync-mirror") || Env.get("DIRT_SYNC_MIRROR") == "1";
+        let +mode = if Core.Args.has_flag(av, "--ours") { "ours" } else if Core.Args.has_flag(av, "--theirs") { "theirs" } else { "" };
+        let +qworker = Env.get("DIRT_QUEUE_WORKER") == "1";
+        let +vlocked = Env.get("DIRT_VERIFY_LOCKED") == db;
+        let +mlocked = Env.get("DIRT_MERGE_LOCKED") == db.concat(".merge.lock");
+        let +exe = if qworker || vlocked || mlocked { "" } else { Db.Runner.self_exe_path() };
+        if qworker == false && vlocked == false && mlocked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+            Db.Queue.enqueue_and_wait(exe, db, target, mode, keep, true, sync_m)
+        } else if mode != "" {
+            Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
+        } else {
+            Db.Vcs.db_merge_entry(db, target, true, keep)
+        }
+    }
+}
+
+fn Db.QueueRun.post_commit_mirror(
+    +db: String,
+    +src_branch: String,
+    +new_main_src: String,
+    +old_ver: String,
+    +new_ver: String,
+    do_push: Bool,
+    +commit_msg: String,
+) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +is_bar = Env.get("DIRT_MERGE_BARRIER") == "1";
+    let +sync_m = Env.get("DIRT_SYNC_MIRROR") == "1";
+    let +pr = if (is_bar || sync_m) && Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
+    if pr != 0 {
+        pr
+    } else if do_push {
+        let +cmsg = if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" };
+        if sync_m {
+            let +pm = Db.Vcs.db_push_mirror(db, cmsg);
+            if pm == 0 {
+                let _ci = Db.Version.maybe_dispatch_gh_ci(db, old_ver, new_ver, f"boundary v${new_ver} (${src_branch})");
+                0
+            } else {
+                pm
+            }
+        } else {
+            let +exp_raw = Core.Sql.run(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
+            if exp_raw != "" && exp_raw != "OK" && exp_raw.starts_with("ERROR") == false {
+                let +new_h = Core.Hash.content_hash(new_main_src);
+                let _md = Db.Queue.mark_mirror_dirty(db, new_h, cmsg, old_ver, new_ver);
+                Db.Queue.spawn_mirror_flush(Db.Runner.self_exe_path(), db)
+            } else {
+                0
+            }
+        }
+    } else {
+        Db.Vcs.db_write_mirror_local(db)
+    }
+}
+
+fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
+    let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
+    let _ea2 = Db.Store.ensure_def_attrs(db, "main");
+    let +sq = Core.Query.sql_quote(src_branch);
+    let +pq = Core.Query.sql_quote(snap_br);
+    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name"));
+    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join("base_defs", "p", f"p.branch = ${pq} AND p.name = m.name").where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join("defs", "m", "m.branch = 'main' AND m.name = p.name").where_eq("p.branch", snap_br).where_null("m.name"));
+    let +my_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
+        .union(Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
+    let +main_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("main_chg", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main");
+    let +rov = Core.Sql.run(
+        db,
+        Core.Sql.from_as("my_reg", "r")
+            .with_cte("my_mod", "name", my_mod)
+            .with_cte("main_chg", "name", main_chg)
+            .with_cte("my_reg", "arg", my_reg)
+            .with_cte("main_reg", "arg", main_reg)
+            .select("r.arg").join("main_reg", "m", "m.arg = r.arg").limit(1)
+    );
+    rov == "" || rov == "OK"
+}
+

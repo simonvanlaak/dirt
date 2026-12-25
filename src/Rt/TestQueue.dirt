@@ -1,0 +1,135 @@
+host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
+    let +b1 = Db.Queue.footprint_is_barrier("Db.a\nEmit.b", true);
+    let +b2 = Db.Queue.footprint_is_barrier("Db.a\nCli.b", true) == false;
+    let +b3 = Db.Queue.footprint_is_barrier("Emit.b", false) == false;
+    let +b4 = Db.Queue.footprint_is_barrier("", true) == false;
+    let +b5 = Db.Queue.footprint_is_barrier("  \nRt.x", true);
+    let +o1 = Db.Queue.footprints_overlap("A\nB", "C\nB");
+    let +o2 = Db.Queue.footprints_overlap("A\nB", "C\nD") == false;
+    let +o3 = Db.Queue.footprints_overlap("", "A") == false;
+    let +o4 = Db.Queue.footprints_overlap("A", "") == false;
+    let +o5 = Db.Queue.footprints_overlap("@reg:Cli:a", "@reg:Cli:a");
+    let +o6 = Db.Queue.footprints_overlap(" \nA", "A");
+    let +e = Db.Queue.pick_wave_indices(Core.Str.empty_strs(), Core.Util.empty_u64s(), 4);
+    let +fps_b0 = Core.Str.empty_strs().push("A").push("B");
+    let +bar_b0 = Core.Util.empty_u64s().push(1).push(0);
+    let +w_b0 = Db.Queue.pick_wave_indices(fps_b0, bar_b0, 4);
+    let +fps_bm = Core.Str.empty_strs().push("A").push("B").push("C");
+    let +bar_bm = Core.Util.empty_u64s().push(0).push(1).push(0);
+    let +w_bm = Db.Queue.pick_wave_indices(fps_bm, bar_bm, 4);
+    let +fps_tr = Core.Str.empty_strs().push("A").push("A\nB").push("B").push("C");
+    let +bar_tr = Core.Util.empty_u64s().push(0).push(0).push(0).push(0);
+    let +w_tr = Db.Queue.pick_wave_indices(fps_tr, bar_tr, 4);
+    let +fps_cap = Core.Str.empty_strs().push("A").push("B").push("C");
+    let +bar_cap = Core.Util.empty_u64s().push(0).push(0).push(0);
+    let +w_cap = Db.Queue.pick_wave_indices(fps_cap, bar_cap, 2);
+    let +w_z = Db.Queue.pick_wave_indices(fps_cap, bar_cap, 0);
+    let +ids = Core.Str.empty_strs().push("7");
+    let +w1 = Core.Util.empty_u64s().push(0);
+    let +cmd = Db.Queue.build_wave_cmd_loop(2, "/bin/dirt", "/tmp/a.db", ids, w1, 0, "");
+    let +emp = Db.Queue.build_wave_cmd_loop(1, "/bin/dirt", "/tmp/a.db", ids, Core.Util.empty_u64s(), 0, "");
+    assert(b1 && b2 && b3 && b4 && b5, "footprint_is_barrier handles selfhost compiler prefixes")
+        .wrap_add(assert(o1 && o2 && o3 && o4 && o5 && o6, "footprints_overlap handles shared defs, empty, whitespace, and @reg keys"))
+        .wrap_add(assert(e.len() == 0 && w_z.len() == 0, "empty queue or 0 lanes yields empty wave"))
+        .wrap_add(assert(w_b0.len() == 1 && w_b0.get(0) == 0, "barrier at head runs alone"))
+        .wrap_add(assert(w_bm.len() == 1 && w_bm.get(0) == 0, "mid-queue barrier blocks later items from jumping ahead"))
+        .wrap_add(assert(w_tr.len() == 2 && w_tr.get(0) == 0 && w_tr.get(1) == 3, "transitive A-B-C overlap preserves FIFO while disjoint C runs in parallel"))
+        .wrap_add(assert(w_cap.len() == 2 && w_cap.get(0) == 0 && w_cap.get(1) == 1, "wave respects max_lanes cap"))
+        .wrap_add(assert(cmd.contains("--queue-worker '7'") && cmd.len() >= 4 && cmd.slice(cmd.len().sat_sub(4), cmd.len()) == "wait" && emp == "wait", f"build_wave_cmd_loop formats parallel worker command: ${cmd}"))
+}
+
+host_test Rt.TestQueue.selftest_dag_queue_parallel_hotspot_and_isolation() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_dag_q_conc.db";
+        let +qlk = db.concat(".queue.lock");
+        let +mlk = db.concat(".merge.lock");
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, qlk, mlk, "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "CliWork.a", "fn CliWork.a(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "CliWork.b", "fn CliWork.b(x: U32) -> U64 { CliWork.a(x).wrap_add(1) }", "b");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "SmtWork.c", "fn SmtWork.c(x: U32) -> U64 { x.to_u64().wrap_add(2) }", "c");
+        let _t4 = Db.Store.db_tee_src_core(db, "seed", "NetWork.d", "fn NetWork.d(x: U8) -> U8 { x.sat_add(1) }", "d");
+        let _l1 = Db.Store.db_tee_src_core(db, "seed", "CliWork.a_law", "law CliWork.a_law(x: U32) -> { CliWork.a(x) >= x.to_u64().wrap_add(1) && CliWork.a(x) <= x.to_u64().wrap_add(50) }", "la");
+        let _l2 = Db.Store.db_tee_src_core(db, "seed", "CliWork.b_law", "law CliWork.b_law(x: U32) -> { CliWork.b(x) >= CliWork.a(x) && CliWork.b(x) <= CliWork.a(x).wrap_add(50) }", "lb");
+        let _l3 = Db.Store.db_tee_src_core(db, "seed", "SmtWork.c_law", "law SmtWork.c_law(x: U32) -> { SmtWork.c(x) >= x.to_u64().wrap_add(1) && SmtWork.c(x) <= x.to_u64().wrap_add(50) }", "lc");
+        let _l4 = Db.Store.db_tee_src_core(db, "seed", "NetWork.d_law", "law NetWork.d_law(x: U8) -> { NetWork.d(x) >= x }", "ld");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let _ba = Db.Vcs.db_branch_create(db, "br_a");
+        let _bb = Db.Vcs.db_branch_create(db, "br_b");
+        let _bc = Db.Vcs.db_branch_create(db, "br_c");
+        let _bd = Db.Vcs.db_branch_create(db, "br_d");
+        let _pa = Db.Store.db_patch(db, "br_a", "CliWork.a", "wrap_add(1)", "wrap_add(10)", "a10", false);
+        let _pb = Db.Store.db_patch(db, "br_b", "CliWork.b", "wrap_add(1)", "wrap_add(5)", "b5", false);
+        let _pc = Db.Store.db_patch(db, "br_c", "SmtWork.c", "wrap_add(2)", "wrap_add(20)", "c20", false);
+        let _pd = Db.Store.db_tee_src_core(db, "br_d", "NetWork.d_law", "law NetWork.d_law(x: U8) -> { x.wrap_add(1) > x }", "bad law");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +cmd = f"DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=4 '${dirt}' merge '${db}' br_a > /tmp/dt_qa.out 2>&1 & p1=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=4 '${dirt}' merge '${db}' br_b > /tmp/dt_qb.out 2>&1 & p2=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=4 '${dirt}' merge '${db}' br_c > /tmp/dt_qc.out 2>&1 & p3=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=4 '${dirt}' merge '${db}' br_d > /tmp/dt_qd.out 2>&1 & p4=$!; wait $p1; r1=$?; wait $p2; r2=$?; wait $p3; r3=$?; wait $p4; r4=$?; echo \"$r1:$r2:$r3:$r4\"";
+        let +cout = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
+        let +qstat = Core.Proc.run_out(dirt, "merge", db, "--queue", "", "");
+        let +sa = Db.Schema.get_def_src(db, "main", "CliWork.a");
+        let +sb = Db.Schema.get_def_src(db, "main", "CliWork.b");
+        let +sc = Db.Schema.get_def_src(db, "main", "SmtWork.c");
+        let +sd = Db.Schema.get_def_src(db, "main", "NetWork.d_law");
+        let +has_qlk = Fs.exists(qlk);
+        let +has_mlk = Fs.exists(mlk);
+        let _cl = Core.Proc.run_out("rm", "-f", db, qlk, mlk, "");
+        assert(cout.contains("0:0:0:6"), f"3 valid concurrent merges (incl hotspot overlap) succeed while failing lane is isolated: ${cout}")
+            .wrap_add(assert(sa.contains("wrap_add(10)") && sb.contains("wrap_add(5)") && sc.contains("wrap_add(20)"), f"all 3 valid edits landed: a=${sa} b=${sb} c=${sc}"))
+            .wrap_add(assert(sd.contains("NetWork.d(x) >= x"), f"failing branch did not touch main: ${sd}"))
+            .wrap_add(assert(qstat.starts_with("0\n") && qstat.contains("done") && qstat.contains("failed"), f"queue status shows done and failed jobs: ${qstat}"))
+            .wrap_add(assert(has_qlk && has_mlk, "queue and commit locks used"))
+    } } } }
+}
+
+host_test Rt.TestQueue.selftest_queue_register_conflict_barrier_and_coalesced_mirror() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_dag_q_reg.db";
+        let +bare = "/tmp/dt_dag_q_bare.git";
+        let +work = "/tmp/dt_dag_q_work";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", db, bare, work, "");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db.concat(".queue.lock"), db.concat(".merge.lock"), db.concat(".mirror.lock"), "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t0 = Db.Store.db_tee_src_core(db, "seed", "Reg.base", "fn Reg.base(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "base");
+        let _l0 = Db.Store.db_tee_src_core(db, "seed", "Reg.base_law", "law Reg.base_law(x: U32) -> { Reg.base(x) >= x.to_u64().wrap_add(1) }", "law");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let _r1 = Db.Vcs.db_branch_create(db, "reg1");
+        let _r2 = Db.Vcs.db_branch_create(db, "reg2");
+        let _rt1 = Db.Store.db_tee_src_core(db, "reg1", "Reg.h1", "@register(DemoCmd, \"dup\") fn Reg.h1() -> U64 { 1 }", "h1");
+        let _rl1 = Db.Store.db_tee_src_core(db, "reg1", "Reg.h1_law", "law Reg.h1_law(x: Bool) -> { (x || x == false) && Reg.h1() == 1 }", "lh1");
+        let _rt2 = Db.Store.db_tee_src_core(db, "reg2", "Reg.h2", "@register(DemoCmd, \"dup\") fn Reg.h2() -> U64 { 2 }", "h2");
+        let _rl2 = Db.Store.db_tee_src_core(db, "reg2", "Reg.h2_law", "law Reg.h2_law(x: Bool) -> { (x || x == false) && Reg.h2() == 2 }", "lh2");
+        let +fp1 = Db.Queue.branch_footprint(db, "reg1");
+        let +fp2 = Db.Queue.branch_footprint(db, "reg2");
+        let +fp_ov = Db.Queue.footprints_overlap(fp1, fp2);
+        let _sn = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("base_defs").where_eq("branch", "_m0_reg2")).push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select("'_m0_reg2', name, hash").where_eq("branch", "main"))));
+        let _m1 = Db.Vcs.db_merge(db, "reg1", false, false);
+        let +reg_disj = Db.QueueRun.reg_keys_disjoint(db, "reg2", "_m0_reg2");
+        let +inv_ok = Db.QueueRun.check_compose_invariants(db);
+        let _pt = Db.Ops.pr_ensure_tables(db);
+        let _pi = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", "reg2").set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", "p"));
+        let +res_p = Db.Queue.resolve_branch_name(db, "p1");
+        let +qid = Db.Queue.enqueue(db, "reg2", "", false, false);
+        let +drc = Db.Queue.drain_entry("", db);
+        let +st_rc = Db.Queue.status_cli(db);
+        let _gi = Core.Proc.run_out("sh", "-c", f"git init --bare '${bare}' >/dev/null 2>&1 && mkdir -p '${work}' && git -C '${work}' init -b main >/dev/null 2>&1 && git -C '${work}' config user.email t@t && git -C '${work}' config user.name t", "", "", "");
+        let _rs = Db.Vcs.db_remote_set(db, f"${work}/app.dirt", bare, "main");
+        let _md = Db.Queue.mark_mirror_dirty(db, "h_coalesce_1", "dirt: coalesced queue test", "0.1.0", "0.1.1");
+        let +fl_rc = Db.Queue.mirror_flush_loop(4, db);
+        let +sync_h = Db.Schema.get_meta(db, "mirror_synced_hash");
+        let +glog = Core.Proc.run_out("git", f"--git-dir=${bare}", "log", "--oneline", "main", "");
+        let _cl0 = Core.Proc.run_out("rm", "-rf", db, bare, work, "");
+        let _cl1 = Core.Proc.run_out("rm", "-f", db.concat(".queue.lock"), db.concat(".merge.lock"), db.concat(".mirror.lock"), "");
+        assert(fp1.contains("@reg:DemoCmd") && fp_ov, f"@register key included in footprint and detected as overlap: fp1=${fp1} fp2=${fp2}")
+            .wrap_add(assert(reg_disj == false, "duplicate @register key detected as non-commutative"))
+            .wrap_add(assert(inv_ok, "global compose invariants pass on valid main"))
+            .wrap_add(assert_eq(res_p, "reg2", "resolve_branch_name maps proposal p1 to src_branch"))
+            .wrap_add(assert(qid > 0 && drc == 0 && st_rc == 0, "in-process queue enqueue, drain_entry, and status_cli succeed"))
+            .wrap_add(assert(fl_rc == 0 && sync_h == "h_coalesce_1" && glog.contains("coalesced queue test"), f"coalescing mirror flush pushes and updates mirror_synced_hash: rc=${fl_rc.to_str()} sync=${sync_h} log=${glog}"))
+    } } } }
+}
+
