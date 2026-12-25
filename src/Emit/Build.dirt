@@ -1,3 +1,8 @@
+struct Emit.Build.LowerResult {
+    im: IrMod,
+    syms: SymTables,
+}
+
 fn Emit.Build.c_split_fwd_loop(rem: u64, +lines: Vec<String>, idx: u64, hdr: StrBuf) -> String {
     if rem == 0 || idx >= lines.len() {
         hdr.finish()
@@ -306,8 +311,8 @@ fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { A
                 (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
             } else {
                 let _rcg = Arena.reset(mk_cg);
-                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
-                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
+                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__u8;\ntypedef struct { bool is_some; uint32_t val; } Opt__u32;\ntypedef struct { bool is_some; uint64_t val; } Opt__u64;\ntypedef struct { bool is_some; int64_t val; } Opt__i64;\ntypedef struct { bool is_some; double val; } Opt__f64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__u64__u64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__u64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__u64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__bool__u64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__u64__String__bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__u64__u64__u64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
+                let +seen0 = Core.Util.empty_u64_map().insert("Opt__u8", 1).insert("Opt__u32", 1).insert("Opt__u64", 1).insert("Opt__i64", 1).insert("Opt__f64", 1).insert("Opt__String", 1).insert("Tuple__u64__u64", 1).insert("Tuple__u64__String", 1).insert("Tuple__String__u64", 1).insert("Tuple__String__String", 1).insert("Tuple__bool__u64", 1).insert("Tuple__u64__String__bool", 1).insert("Tuple__u64__u64__u64", 1).insert("Opt__Tuple_String_String_", 1);
                 let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
                 if gt.err != "" {
                     (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
@@ -325,6 +330,15 @@ fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { A
 fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: bool, multi_err: bool) -> (IrMod, SymTables) {
     let +src1 = Ir.Coro.expand_source(src0);
     let +src = src1.concat(Emit.Core.std_prelude_for(src1));
+    let +out = Emit.Build.lower_tokens(src, Lex.lex_source(src), run_opt, multi_err);
+    (out.im, out.syms)
+}
+
+fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
+    Emit.Build.lower_dirt_ir_opts(src0, true, false)
+}
+
+fn Emit.Build.lower_tokens(+src: String, +ts: TokStream, run_opt: bool, multi_err: bool) -> Emit.Build.LowerResult {
     let +sf0 = if multi_err { Core.Str.empty_str_map().insert("$multi_err", "1").insert("$multi_cnt", "0") } else { Core.Str.empty_str_map() };
     let +init_syms = SymTables {
         eff_ret: Core.Str.empty_str_map(),
@@ -345,9 +359,8 @@ fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: bool, multi_err: bool) 
         main_ret: "",
         err: "",
     };
-    let +ts = Lex.lex_source(src);
     if ts.err != "" {
-        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
+        Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, syms: init_syms }
     } else {
         let +syms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
         let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
@@ -355,18 +368,18 @@ fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: bool, multi_err: bool) 
         let +d_err = Ir.LowMulti.join_err(d_err0, eff_res_err);
         let +d_cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(if eff_res_err != "" { 1 } else { 0 });
         if multi_err == false && d_err != "" {
-            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms)
+            Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms: syms }
         } else {
             let +cg = Parse.Decls.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, syms.fn_ret, Core.Str.empty_str_map());
             let +mrec_err = Ir.Term.check_rec_measures(ts, cg, syms.fn_ret);
             if multi_err == false && mrec_err != "" {
-                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms)
+                Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms: syms }
             } else {
-                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__U8;\ntypedef struct { bool is_some; uint32_t val; } Opt__U32;\ntypedef struct { bool is_some; uint64_t val; } Opt__U64;\ntypedef struct { bool is_some; int64_t val; } Opt__I64;\ntypedef struct { bool is_some; double val; } Opt__F64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__U64__U64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__U64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__U64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__Bool__U64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__U64__String__Bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__U64__U64__U64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
-                let +seen0 = Core.Util.empty_u64_map().insert("Opt__U8", 1).insert("Opt__U32", 1).insert("Opt__U64", 1).insert("Opt__I64", 1).insert("Opt__F64", 1).insert("Opt__String", 1).insert("Tuple__U64__U64", 1).insert("Tuple__U64__String", 1).insert("Tuple__String__U64", 1).insert("Tuple__String__String", 1).insert("Tuple__Bool__U64", 1).insert("Tuple__U64__String__Bool", 1).insert("Tuple__U64__U64__U64", 1).insert("Opt__Tuple_String_String_", 1);
+                let +std_opt_pre = "typedef struct { bool is_some; uint8_t val; } Opt__u8;\ntypedef struct { bool is_some; uint32_t val; } Opt__u32;\ntypedef struct { bool is_some; uint64_t val; } Opt__u64;\ntypedef struct { bool is_some; int64_t val; } Opt__i64;\ntypedef struct { bool is_some; double val; } Opt__f64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__u64__u64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__u64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__u64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__bool__u64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__u64__String__bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__u64__u64__u64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n";
+                let +seen0 = Core.Util.empty_u64_map().insert("Opt__u8", 1).insert("Opt__u32", 1).insert("Opt__u64", 1).insert("Opt__i64", 1).insert("Opt__f64", 1).insert("Opt__String", 1).insert("Tuple__u64__u64", 1).insert("Tuple__u64__String", 1).insert("Tuple__String__u64", 1).insert("Tuple__String__String", 1).insert("Tuple__bool__u64", 1).insert("Tuple__u64__String__bool", 1).insert("Tuple__u64__u64__u64", 1).insert("Opt__Tuple_String_String_", 1);
                 let +gt = Parse.Decls.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, seen0, std_opt_pre, "", syms.struct_fields);
                 if multi_err == false && gt.err != "" {
-                    (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms)
+                    Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms: syms }
                 } else {
                     let +syms2 = SymTables {
                         eff_ret: syms.eff_ret,
@@ -393,18 +406,14 @@ fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: bool, multi_err: bool) 
                     let +c1 = d_cnt.wrap_add(if mrec_err != "" { 1 } else { 0 }).wrap_add(if gt.err != "" { 1 } else { 0 });
                     let +raw = if multi_err { Ir.LowMulti.mod_multi(ts, syms3, e2, c1, 15) } else { Ir.LowMod.mod(ts, syms3) };
                     if raw.err != "" || run_opt == false {
-                        (raw, syms3)
+                        Emit.Build.LowerResult { im: raw, syms: syms3 }
                     } else {
-                        (Ir.Opt.run(raw), syms3)
+                        Emit.Build.LowerResult { im: Ir.Opt.run(raw), syms: syms3 }
                     }
                 }
             }
         }
     }
-}
-
-fn Emit.Build.lower_dirt_ir_with_syms(+src0: String) -> (IrMod, SymTables) {
-    Emit.Build.lower_dirt_ir_opts(src0, true, false)
 }
 
 fn Emit.Build.sleb128_i32_loop(rem: u64, v: u64, acc: StrBuf) -> String {

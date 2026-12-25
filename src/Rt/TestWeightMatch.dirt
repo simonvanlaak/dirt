@@ -12,31 +12,31 @@ fn Rt.TestWeightMatch.run_prog(+name: String, +src: String, +want: String) -> u6
 
 host_test Rt.TestWeightMatch.selftest_bare_prelude_ctors() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = r#"error Bad { code: U64 }
-fn maybe_inc(x: U64) -> Option<U64> {
+        let +src = r#"error Bad { code: u64 }
+fn maybe_inc(x: u64) -> Option<u64> {
     if x == 0 { None } else { Some(x.wrap_add(1)) }
 }
-fn check_pos(x: U64) -> Result<U64, Bad> {
+fn check_pos(x: u64) -> Result<u64, Bad> {
     if x == 0 { Err(Bad { code: 7 }) } else { Ok(x.wrap_mul(2)) }
 }
-fn nested_ok(x: U64) -> Result<Option<U64>, Bad> {
+fn nested_ok(x: u64) -> Result<Option<u64>, Bad> {
     if x == 0 { Err(Bad { code: 1 }) } else if x == 1 { Ok(None) } else { Ok(Some(x)) }
 }
-fn unwrap_let_else(o: Option<U64>) -> U64 {
+fn unwrap_let_else(o: Option<u64>) -> u64 {
     let Some(v) = o else { return 99; };
     v
 }
-fn unwrap_ok_else(r: Result<U64, Bad>) -> U64 {
+fn unwrap_ok_else(r: Result<u64, Bad>) -> u64 {
     let Ok(v) = r else { return 88; };
     v
 }
-law bare_some_eq(x: U64) -> {
+law bare_some_eq(x: u64) -> {
     match Some(x) { Some(v) => v == x, None => false }
 }
-law bare_maybe_zero(x: U64) -> {
+law bare_maybe_zero(x: u64) -> {
     if x == 0 { match maybe_inc(x) { Some(_) => false, None => true } } else { true }
 }
-fn main() -> U64 {
+fn main() -> u64 {
     let a = match maybe_inc(5) { Some(v) => v, None => 0 };
     let b = match maybe_inc(0) { Some(_) => 99, None => 10 };
     let c = match check_pos(4) { Ok(v) => v, Err(_) => 0 };
@@ -58,15 +58,15 @@ fn main() -> U64 {
 
 host_test Rt.TestWeightMatch.selftest_bounded_for_tuple_and_break() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = r#"struct Stat { sum: U64, cnt: U64 }
-fn find_first_gt(arr: Array<U64>, limit: U64) -> Option<U64> {
+        let +src = r#"struct Stat { sum: u64, cnt: u64 }
+fn find_first_gt(arr: Vec<u64>, limit: u64) -> Option<u64> {
     for acc = None; x in arr {
         if x > limit { break Some(x) } else { acc }
     }
 }
-fn main() -> U64 {
-    let arr = Array::new().push(2).push(5).push(8).push(11);
-    let (sum, doubled) = for (s, out) = (0, Array::new()); x in arr {
+fn main() -> u64 {
+    let arr = Vec::new().push(2).push(5).push(8).push(11);
+    let (sum, doubled) = for (s, out) = (0, Vec::new()); x in arr {
         (s.wrap_add(x), out.push(x.wrap_mul(2)))
     };
     let d2 = match doubled.get(2) { Some(v) => v, None => 0 };
@@ -94,7 +94,7 @@ fn main() -> U64 {
         outer.wrap_add(inner)
     };
     let r0 = MemStats::reuse_count();
-    let (tsum, tarr) = for (s, a) = (0, Array::new()); i in 0..1000 {
+    let (tsum, tarr) = for (s, a) = (0, Vec::new()); i in 0..1000 {
         (s.wrap_add(i), a.push(i))
     };
     let treuses = MemStats::reuse_count().sat_sub(r0);
@@ -107,19 +107,19 @@ fn main() -> U64 {
 
 host_test Rt.TestWeightMatch.selftest_default_reuse_and_perceus() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = r#"fn cow_param(a: Array<U64>) -> U64 {
+        let +src = r#"fn cow_param(a: Vec<u64>) -> u64 {
     let b = a.push(99);
     a.len().wrap_mul(10).wrap_add(b.len())
 }
-fn main() -> U64 {
+fn main() -> u64 {
     let s = "hello";
     let slen = s.len().wrap_add(s.len());
-    let a = Array::new().push(1);
+    let a = Vec::new().push(1);
     let b = a.push(2);
     let cow_local = a.len().wrap_mul(10).wrap_add(b.len());
-    let cow_p = cow_param(Array::new().push(5));
+    let cow_p = cow_param(Vec::new().push(5));
     let r0 = MemStats::reuse_count();
-    let big = for acc = Array::new(); i in 0..1000 { acc.push(i) };
+    let big = for acc = Vec::new(); i in 0..1000 { acc.push(i) };
     let reuses = MemStats::reuse_count().sat_sub(r0);
     let +legacy = "ok";
     let leg_len = legacy.len().wrap_add(legacy.len());
@@ -132,15 +132,15 @@ fn main() -> U64 {
 
 host_test Rt.TestWeightMatch.selftest_explicit_arith_ops() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = r#"fn sum_down(rem: U64, acc: U64) -> U64 {
+        let +src = r#"fn sum_down(rem: u64, acc: u64) -> u64 {
     if rem == 0 { acc } else { sum_down(rem -| 1, acc +% rem) }
 }
-law sat_add_monotone(x: U8, y: U8) -> { (x +| y) >= x }
-law sat_sub_le(x: U64, y: U64) -> { (x -| y) <= x }
-law wrap_add_comm(x: U64, y: U64) -> { (x +% y) == (y +% x) }
-law wrap_sub_self(x: U64) -> { (x -% x) == 0 }
-law prec_mul_over_add(x: U64) -> { (1 +% 2 *% 3) == 7 && (x *% 0 +% 5) == 5 }
-fn main() -> U64 {
+law sat_add_monotone(x: u8, y: u8) -> { (x +| y) >= x }
+law sat_sub_le(x: u64, y: u64) -> { (x -| y) <= x }
+law wrap_add_comm(x: u64, y: u64) -> { (x +% y) == (y +% x) }
+law wrap_sub_self(x: u64) -> { (x -% x) == 0 }
+law prec_mul_over_add(x: u64) -> { (1 +% 2 *% 3) == 7 && (x *% 0 +% 5) == 5 }
+fn main() -> u64 {
     let a = (255).to_u8();
     let b = (1).to_u8();
     let wa = (a +% b).to_u64();
@@ -159,7 +159,7 @@ fn main() -> U64 {
 
 host_test Rt.TestWeightMatch.selftest_rc_dump_and_buckets() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = "fn main() -> U64 { for acc = 0; i in 0..5 { if i == 3 { break acc } else { acc.wrap_add(i) } } }\n";
+        let +src = "fn main() -> u64 { for acc = 0; i in 0..5 { if i == 3 { break acc } else { acc.wrap_add(i) } } }\n";
         let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
         let (r1, _n1) = Ir.Dump.rc_mod(im, syms.struct_fields, "");
         let (r2, _n2) = Ir.DumpRc.mod(im, syms, "", false);
@@ -170,12 +170,12 @@ host_test Rt.TestWeightMatch.selftest_rc_dump_and_buckets() {
 
 host_test Rt.TestWeightMatch.selftest_stdlib_methods() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
-        let +src = r#"struct Pt { x: U64, y: U64 }
+        let +src = r#"struct Pt { x: u64, y: u64 }
 law str_is_empty_len(s: String) -> { s.is_empty() == (s.len() == 0) }
 law str_ends_with_concat(s: String) -> { s.concat(".dirt").ends_with(".dirt") }
-law arr_new_is_empty(x: U64) -> { Array::new().is_empty() && Array::new().push(x).is_empty() == false }
-law map_new_is_empty(x: U64) -> { if x == 0 { Map::new().is_empty() } else { Map::new().is_empty() } }
-fn main() -> U64 {
+law arr_new_is_empty(x: u64) -> { Vec::new().is_empty() && Vec::new().push(x).is_empty() == false }
+law map_new_is_empty(x: u64) -> { if x == 0 { Map::new().is_empty() } else { Map::new().is_empty() } }
+fn main() -> u64 {
     let s0 = "";
     let s1 = "hello.dirt";
     let e_str = s0.is_empty() && s1.is_empty() == false;
@@ -183,15 +183,15 @@ fn main() -> U64 {
     let b0 = Bytes::from_str("");
     let b1 = Bytes::from_str("hi");
     let e_bytes = b0.is_empty() && b1.is_empty() == false;
-    let a0 = Array::new();
-    let a1 = Array::new().push(10).push(20);
+    let a0 = Vec::new();
+    let a1 = Vec::new().push(10).push(20);
     let e_arr = a0.is_empty() && a1.is_empty() == false;
     let g_u1 = match a1.get(1) { Option::Some(v) => v, Option::None => 0 };
     let g_u2 = match a1.get(9) { Option::Some(v) => v, Option::None => 7 };
-    let astr = Array::new().push("aa").push("bb");
+    let astr = Vec::new().push("aa").push("bb");
     let g_s1 = match astr.get(0) { Option::Some(v) => v == "aa", Option::None => false };
     let g_s2 = match astr.get(5) { Option::Some(_) => false, Option::None => true };
-    let apts = Array::new().push(Pt { x: 3, y: 4 });
+    let apts = Vec::new().push(Pt { x: 3, y: 4 });
     let g_p1 = match apts.get(0) { Option::Some(p) => p.x.wrap_add(p.y), Option::None => 0 };
     let g_p2 = match apts.get(2) { Option::Some(_) => 99, Option::None => 1 };
     let m0 = Map::new();

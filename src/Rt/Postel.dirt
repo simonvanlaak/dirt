@@ -1,9 +1,22 @@
+host_test Rt.Postel.selftest_canonical_syntax() {
+    let +src = "fn main() -> String { let u64 = 9; let v = Vec::new().push(u64); v.get_u64(0).to_string() }";
+    let +ir = Core.Ingest.normalize_source(src, "");
+    let +old_ty = Emit.Build.compile_dirt_source("fn main() -> U64 { 7 }");
+    let +old_vec = Emit.Build.compile_dirt_source("fn main() -> u64 { Array::new().push(7).len() }");
+    let +old_str = Emit.Build.compile_dirt_source("fn main() -> String { let x = 7; x.to_str() }");
+    assert(ir.src == src && ir.norm_count == 0, "canonical source passes through ingestion unchanged")
+        .wrap_add(assert_eq(Emit.Build.compile_dirt_source(ir.src).err, "", "local u64 binding"))
+        .wrap_add(assert(old_ty.err.contains("lowercase"), "old primitive hint"))
+        .wrap_add(assert(old_vec.err.contains("Vec<T>"), "old collection hint"))
+        .wrap_add(assert(old_str.err.contains(".to_string()"), "old conversion hint"))
+}
+
 host_test Rt.Postel.selftest_check_fix_effect_propagation() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +db = "/tmp/dt_test_check_fix.db";
         let _rm0 = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
-        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn App.leaf() -> U64 needs { Clock } { Clock.now() }\nfn App.mid(\n    x: U64,\n) -> U64 {\n    App.leaf().wrap_add(x)\n}\nfn App.top(x: U64) -> U64 { App.mid(x) }\nfn App.wrapped() -> U64 { provide { FixedClock } { App.leaf() } }\n@public fn App.api() -> U64 { App.top(1) }\nfn Other.ext_caller() -> U64 { App.top(2) }\nlaw App.top_ok(x: U64) -> { provide { FixedClock } { App.top(x) } == x.wrap_add(42) }\nfn main() -> U64 { provide { FixedClock } { App.api().wrap_add(App.wrapped()) } }\n";
+        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> u64; }\nlayer FixedClock : Clock { fn now() -> u64 { 42 } }\nfn App.leaf() -> u64 needs { Clock } { Clock.now() }\nfn App.mid(\n    x: u64,\n) -> u64 {\n    App.leaf().wrap_add(x)\n}\nfn App.top(x: u64) -> u64 { App.mid(x) }\nfn App.wrapped() -> u64 { provide { FixedClock } { App.leaf() } }\n@public fn App.api() -> u64 { App.top(1) }\nfn Other.ext_caller() -> u64 { App.top(2) }\nlaw App.top_ok(x: u64) -> { provide { FixedClock } { App.top(x) } == x.wrap_add(42) }\nfn main() -> u64 { provide { FixedClock } { App.api().wrap_add(App.wrapped()) } }\n";
         let _sb = Db.Store.batch_tee(db, "dev", seed, "seed");
         let +rc_ro = Db.Query.db_check_opts(db, "dev", false);
         let +mid_ro = Db.Schema.get_def_src(db, "dev", "App.mid");
@@ -17,8 +30,8 @@ host_test Rt.Postel.selftest_check_fix_effect_propagation() {
         let +rat_mid = Core.Sql.run(db, Core.Sql.from("rationale").select("msg").where_eq("branch", "dev").where_eq("def_name", "App.mid"));
         let +snap_fix = Core.Sql.run(db, Core.Sql.from("snapshots").select("COUNT(*)").where_eq("branch", "dev").where_eq("action", "check-fix"));
         let +rc_after_fix = Db.Query.db_check_opts(db, "dev", false);
-        let _p_api = Db.Store.db_tee_src_core(db, "dev", "App.api", "@public fn App.api() -> U64 { provide { FixedClock } { App.top(1) } }\n", "wrap api");
-        let _p_oth = Db.Store.db_tee_src_core(db, "dev", "Other.ext_caller", "fn Other.ext_caller() -> U64 { provide { FixedClock } { App.top(2) } }\n", "wrap other");
+        let _p_api = Db.Store.db_tee_src_core(db, "dev", "App.api", "@public fn App.api() -> u64 { provide { FixedClock } { App.top(1) } }\n", "wrap api");
+        let _p_oth = Db.Store.db_tee_src_core(db, "dev", "Other.ext_caller", "fn Other.ext_caller() -> u64 { provide { FixedClock } { App.top(2) } }\n", "wrap other");
         let +rc_fix2 = Db.Build.db_check_fix(db, "dev");
         let +rc_clean = if rc_fix2 == 0 { Db.Query.db_check_opts(db, "dev", false) } else { rc_fix2 };
         let +rw_idem = Db.Canon.rewrite_fn_add_needs(mid_fix, "Clock");
@@ -53,9 +66,9 @@ host_test Rt.Postel.selftest_needs_ripple_and_propagate() {
         let +db = "/tmp/dt_test_needs_ripple.db";
         let _rm0 = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
-        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn App.leaf() -> U64 { 1 }\nfn App.mid() -> U64 { App.leaf() }\nfn App.top() -> U64 { App.mid() }\nfn App.wrapped() -> U64 { provide { FixedClock } { App.leaf() } }\nfn App.already() -> U64 needs { Clock } { App.leaf() }\n@public fn App.api() -> U64 { App.top() }\nfn Other.ext_caller() -> U64 { App.top() }\nfn main() -> U64 { provide { FixedClock } { App.api() } }\n";
+        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> u64; }\nlayer FixedClock : Clock { fn now() -> u64 { 42 } }\nfn App.leaf() -> u64 { 1 }\nfn App.mid() -> u64 { App.leaf() }\nfn App.top() -> u64 { App.mid() }\nfn App.wrapped() -> u64 { provide { FixedClock } { App.leaf() } }\nfn App.already() -> u64 needs { Clock } { App.leaf() }\n@public fn App.api() -> u64 { App.top() }\nfn Other.ext_caller() -> u64 { App.top() }\nfn main() -> u64 { provide { FixedClock } { App.api() } }\n";
         let _sb = Db.Store.batch_tee(db, "dev", seed, "seed");
-        let +p_out = Db.Store.db_patch_core(db, "dev", "App.leaf", "fn App.leaf() -> U64 { 1 }", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }", "add clock", false);
+        let +p_out = Db.Store.db_patch_core(db, "dev", "App.leaf", "fn App.leaf() -> u64 { 1 }", "fn App.leaf() -> u64 needs { Clock } { Clock.now() }", "add clock", false);
         let +mid_after_def = Db.Schema.get_def_src(db, "dev", "App.mid");
         let +top_after_def = Db.Schema.get_def_src(db, "dev", "App.top");
         let +prop_out = Db.History.propagate_from_def(db, "dev", "App.leaf", "Clock");
@@ -65,14 +78,14 @@ host_test Rt.Postel.selftest_needs_ripple_and_propagate() {
         let +oth_after_prop = Db.Schema.get_def_src(db, "dev", "Other.ext_caller");
         let +wrp_after_prop = Db.Schema.get_def_src(db, "dev", "App.wrapped");
         let _s2 = Db.Store.batch_tee(db, "dev2", seed, "seed2");
-        let +rc_pp = Db.Refactor.patch_propagate_cli(db, "dev2", "App.leaf", "fn App.leaf() -> U64 { 1 }", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }", "prop", false, false, false);
+        let +rc_pp = Db.Refactor.patch_propagate_cli(db, "dev2", "App.leaf", "fn App.leaf() -> u64 { 1 }", "fn App.leaf() -> u64 needs { Clock } { Clock.now() }", "prop", false, false, false);
         let +d2_mid = Db.Schema.get_def_src(db, "dev2", "App.mid");
         let +d2_api = Db.Schema.get_def_src(db, "dev2", "App.api");
         let _s3 = Db.Store.batch_tee(db, "dev3", seed, "seed3");
-        let +rc_tp = Db.Refactor.tee_propagate_src(db, "dev3", "App.leaf", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }\n", "prop-tee", false);
+        let +rc_tp = Db.Refactor.tee_propagate_src(db, "dev3", "App.leaf", "fn App.leaf() -> u64 needs { Clock } { Clock.now() }\n", "prop-tee", false);
         let +d3_top = Db.Schema.get_def_src(db, "dev3", "App.top");
         let _s4 = Db.Store.batch_tee(db, "dev4", seed, "seed4");
-        let +rc_tbp = Db.Refactor.tee_batch_propagate_src(db, "dev4", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }\n", "prop-bt", false);
+        let +rc_tbp = Db.Refactor.tee_batch_propagate_src(db, "dev4", "fn App.leaf() -> u64 needs { Clock } { Clock.now() }\n", "prop-bt", false);
         let +d4_mid = Db.Schema.get_def_src(db, "dev4", "App.mid");
         let _rm1 = Core.Fs.rm_quiet(db);
         assert(p_out.contains("needs_ripple(+Clock):"), f"ripple header: ${p_out}")
@@ -81,7 +94,7 @@ host_test Rt.Postel.selftest_needs_ripple_and_propagate() {
             .wrap_add(assert(p_out.contains("App.wrapped") == false && p_out.contains("App.already") == false, f"absorbed callers excluded: ${p_out}"))
             .wrap_add(assert(p_out.contains("hint: run 'dirt check --fix' to propagate to 2 internal callers, or wrap in 'provide { ... }'"), f"ripple hint: ${p_out}"))
             .wrap_add(assert(mid_after_def.contains("needs") == false && top_after_def.contains("needs") == false, "default patch did not mutate callers"))
-            .wrap_add(assert(prop_out.contains("App.mid: fn App.mid() -> U64 needs { Clock } {") && prop_out.contains("App.top: fn App.top() -> U64 needs { Clock } {"), f"propagate echoed sigs: ${prop_out}"))
+            .wrap_add(assert(prop_out.contains("App.mid: fn App.mid() -> u64 needs { Clock } {") && prop_out.contains("App.top: fn App.top() -> u64 needs { Clock } {"), f"propagate echoed sigs: ${prop_out}"))
             .wrap_add(assert(prop_out.contains("App.api (@public)") && prop_out.contains("Other.ext_caller (cross-topology: Other)"), f"propagate reported boundaries: ${prop_out}"))
             .wrap_add(assert(mid_after_prop.contains("needs { Clock }") && top_after_prop.contains("needs { Clock }"), "propagate updated internal callers"))
             .wrap_add(assert(api_after_prop.contains("needs") == false && oth_after_prop.contains("needs") == false && wrp_after_prop.contains("needs") == false, "propagate did not cross boundaries or touch provide"))
@@ -96,24 +109,24 @@ host_test Rt.Postel.selftest_needs_ripple_and_propagate() {
 
 host_test Rt.Postel.selftest_parse_foreign_hints() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +c_pub = Emit.Build.compile_dirt_source("pub fn f() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
-        let +c_imp = Emit.Build.compile_dirt_source("import std;\nfn main() -> U64 { 0 }\n");
-        let +c_func = Emit.Build.compile_dirt_source("func f() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
-        let +c_iface = Emit.Build.compile_dirt_source("interface Foo {}\nfn main() -> U64 { 0 }\n");
-        let +c_sub = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x - 1 }\nfn main() -> U64 { 0 }\n");
-        let +c_mul = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { (x * 2) }\nfn main() -> U64 { 0 }\n");
-        let +c_rem = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x % 2 }\nfn main() -> U64 { 0 }\n");
-        let +c_div = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x / 2 }\nfn main() -> U64 { 0 }\n");
-        let +c_arr = Emit.Build.compile_dirt_source("fn f() -> U64 { [1, 2]; 0 }\nfn main() -> U64 { 0 }\n");
-        let +c_hash = Emit.Build.compile_dirt_source("# comment\nfn main() -> U64 { 0 }\n");
-        let +c_bt = Emit.Build.compile_dirt_source("fn f() -> String { `hi` }\nfn main() -> U64 { 0 }\n");
-        let +c_mac = Emit.Build.compile_dirt_source("fn f() -> U64 { println!(\"hi\"); 0 }\nfn main() -> U64 { 0 }\n");
+        let +c_pub = Emit.Build.compile_dirt_source("pub fn f() -> u64 { 0 }\nfn main() -> u64 { 0 }\n");
+        let +c_imp = Emit.Build.compile_dirt_source("import std;\nfn main() -> u64 { 0 }\n");
+        let +c_func = Emit.Build.compile_dirt_source("func f() -> u64 { 0 }\nfn main() -> u64 { 0 }\n");
+        let +c_iface = Emit.Build.compile_dirt_source("interface Foo {}\nfn main() -> u64 { 0 }\n");
+        let +c_sub = Emit.Build.compile_dirt_source("fn f(x: u64) -> u64 { x - 1 }\nfn main() -> u64 { 0 }\n");
+        let +c_mul = Emit.Build.compile_dirt_source("fn f(x: u64) -> u64 { (x * 2) }\nfn main() -> u64 { 0 }\n");
+        let +c_rem = Emit.Build.compile_dirt_source("fn f(x: u64) -> u64 { x % 2 }\nfn main() -> u64 { 0 }\n");
+        let +c_div = Emit.Build.compile_dirt_source("fn f(x: u64) -> u64 { x / 2 }\nfn main() -> u64 { 0 }\n");
+        let +c_arr = Emit.Build.compile_dirt_source("fn f() -> u64 { [1, 2]; 0 }\nfn main() -> u64 { 0 }\n");
+        let +c_hash = Emit.Build.compile_dirt_source("# comment\nfn main() -> u64 { 0 }\n");
+        let +c_bt = Emit.Build.compile_dirt_source("fn f() -> String { `hi` }\nfn main() -> u64 { 0 }\n");
+        let +c_mac = Emit.Build.compile_dirt_source("fn f() -> u64 { println!(\"hi\"); 0 }\nfn main() -> u64 { 0 }\n");
         let +ts_sp = Lex.lex_source("class Foo {}");
         let +sp = Parse.Syntax.split_decls_loop(ts_sp.kinds.len().wrap_add(2), "class Foo {}", ts_sp, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         let +db = "/tmp/dirt_test_foreign_hints.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let +bad_tee = Db.Store.db_tee_src_core(db, "dev", "bad", "fn f() -> U64 { [1, 2]; 0 }\n", "bad");
+        let +bad_tee = Db.Store.db_tee_src_core(db, "dev", "bad", "fn f() -> u64 { [1, 2]; 0 }\n", "bad");
         let _rm2 = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert(c_pub.err.contains("no pub/mod/use"), "top-level pub hint")
             .wrap_add(assert(c_imp.err.contains("no import/export"), "top-level import hint"))
@@ -123,15 +136,15 @@ host_test Rt.Postel.selftest_parse_foreign_hints() {
             .wrap_add(assert(c_mul.err.contains(".wrap_mul"), "bare '*' in parens hint"))
             .wrap_add(assert(c_rem.err.contains(".wrap_rem"), "bare '%' hint"))
             .wrap_add(assert(c_div.err.contains(".wrap_div"), "bare '/' hint"))
-            .wrap_add(assert(c_arr.err.contains("Array::new().push"), "'[' array literal hint"))
+            .wrap_add(assert(c_arr.err.contains("Vec::new().push"), "'[' array literal hint"))
             .wrap_add(assert(c_hash.err.contains("@attr"), "'#' hint"))
             .wrap_add(assert(c_bt.err.contains("f-strings"), "backtick hint"))
             .wrap_add(assert(c_mac.err.contains("Io.println"), "macro hint"))
             .wrap_add(assert(sp.err.contains("use 'fn'"), "split_decls foreign hint"))
-            .wrap_add(assert(bad_tee.contains("Array::new().push"), "tee lex rejection preserves hint"))
+            .wrap_add(assert(bad_tee.contains("Vec::new().push"), "tee lex rejection preserves hint"))
             .wrap_add(assert(Core.Fmt.hallucination_hint("for").contains("for acc = init"), "updated for hint"))
-            .wrap_add(assert(Core.Fmt.hallucination_hint("Vec").contains("Array<T>"), "Vec hint"))
-            .wrap_add(assert(Core.Fmt.hallucination_hint("u64").contains("PascalCase"), "u64 hint"))
+            .wrap_add(assert(Core.Fmt.hallucination_hint("Array").contains("Vec<T>"), "Vec hint"))
+            .wrap_add(assert(Core.Fmt.hallucination_hint("U64").contains("lowercase"), "u64 hint"))
     } } } }
 }
 

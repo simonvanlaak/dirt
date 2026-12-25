@@ -1,9 +1,10 @@
 fn Ir.Amd64Meth.checked_int_op(ctx: DirectCtx, +opn: String, +rty: String, is_s: bool, lslot: u64) -> DirectCtx {
-    let (c0, rslot) = Ir.Bin.alloc_slot(ctx);
-    let +c1 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c0, Ir.Amd64.st_rax(c0.buf, rslot)), 2);
-    let (c2, ps) = Ir.Bin.alloc_slot(c1);
-    let +b0 = Ir.Amd64.st_rax(c2.buf, ps);
-    if opn == "checked_div" || opn == "checked_rem" {
+    let +rslot = ctx.n_locals;
+    let +ps = rslot.wrap_add(1);
+    let +next_slot = rslot.wrap_add(2);
+    let +c1 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(ctx, Ir.Amd64.st_rax(ctx.buf, rslot)), 2);
+    let +b0 = Ir.Amd64.st_rax(c1.buf, ps);
+    let +buf = if opn == "checked_div" || opn == "checked_rem" {
         let +is_rem = opn == "checked_rem";
         let +b1 = Ir.Amd64.ld_rax(b0, rslot);
         let (b2, p_zero) = Ir.Amd64.jz_placeholder(b1);
@@ -16,7 +17,7 @@ fn Ir.Amd64Meth.checked_int_op(ctx: DirectCtx, +opn: String, +rty: String, is_s:
         let +b5 = Ir.Amd64.mask_ty(if is_rem { Ir.Bin.p3(b4, 72, 137, 208) } else { b4 }, rty);
         let +b6 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(b5, ps), 8);
         let +b7 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(b6, 1), ps), 0);
-        Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(Ir.Amd64.patch_here(b7, p_zero), ps))
+        Ir.Amd64.ld_rax(Ir.Amd64.patch_here(b7, p_zero), ps)
     } else {
         let +b1 = Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(b0, lslot), rslot);
         let +b2 = if opn == "checked_add" {
@@ -31,8 +32,8 @@ fn Ir.Amd64Meth.checked_int_op(ctx: DirectCtx, +opn: String, +rty: String, is_s:
         let +jcc = if is_s { 128 } else { 130 };
         let +p_ovf = b2.len().wrap_add(2);
         let +b3 = Ir.Bin.u32_le(Ir.Bin.p2(b2, 15, jcc), 0);
-        let +b4 = if rty == "U8" || rty == "U32" {
-            let +mx = if rty == "U8" { 255 } else { 4294967295 };
+        let +b4 = if rty == "u8" || rty == "u32" {
+            let +mx = if rty == "u8" { 255 } else { 4294967295 };
             let +bc = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p1(b3, 186), mx), 72, 57, 208);
             let +p_hi = bc.len().wrap_add(2);
             let +bc2 = Ir.Bin.u32_le(Ir.Bin.p2(bc, 15, 135), 0);
@@ -43,8 +44,9 @@ fn Ir.Amd64Meth.checked_int_op(ctx: DirectCtx, +opn: String, +rty: String, is_s:
             let +bs1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(b3, ps), 8);
             Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(bs1, 1), ps), 0)
         };
-        Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(Ir.Amd64.patch_here(b4, p_ovf), ps))
-    }
+        Ir.Amd64.ld_rax(Ir.Amd64.patch_here(b4, p_ovf), ps)
+    };
+    Ir.Bin.with_locals(Ir.Bin.with_buf(c1, buf), ctx.locals, next_slot, ctx.tco_off)
 }
 
 fn Ir.Amd64Meth.emit_json_err(ctx: DirectCtx, f_s: u64, +reason: String, +site: String, +epi: String) -> DirectCtx {
@@ -106,11 +108,11 @@ fn Ir.Amd64Meth.emit_val_dbg(ctx: DirectCtx, val_s: u64, +ty: String, quote_str:
         } else {
             Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s))
         }
-    } else if ty == "Bool" {
+    } else if ty == "bool" {
         Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), "rt__bool_to_str")
-    } else if ty == "I64" {
+    } else if ty == "i64" {
         Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), "__dirt_i64_to_str")
-    } else if ty == "F64" {
+    } else if ty == "f64" {
         Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), "rt__f64_to_str")
     } else {
         Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), "__dirt_u64_to_str")
@@ -124,24 +126,24 @@ fn Ir.Amd64Meth.from_json_fields(rem: u64, +flds: Vec<String>, idx: u64, st_s: u
         let +ent = flds.get_str(idx);
         let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
         let +fnm = ent.slice(0, col);
-        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "u64" };
         let +c0 = Ir.Amd64Meth.emit_ro_lit(ctx, fnm);
         let (c1, ks) = Ir.Bin.alloc_slot(c0);
-        let +is_prim = fty == "String" || fty == "Bool" || fty == "I64" || fty == "U64" || fty == "U32" || fty == "U8" || fty == "F64"
-            || fty == "Option<String>" || fty == "Option<U64>" || fty == "Option<I64>" || fty == "Option<Bool>" || fty == "Option<F64>"
-            || fty == "Array<String>" || fty == "Array<U64>";
-        let +is_arr_struct = is_prim == false && fty.starts_with("Array<") && fty.len() > 7;
+        let +is_prim = fty == "String" || fty == "bool" || fty == "i64" || fty == "u64" || fty == "u32" || fty == "u8" || fty == "f64"
+            || fty == "Option<String>" || fty == "Option<u64>" || fty == "Option<i64>" || fty == "Option<bool>" || fty == "Option<f64>"
+            || fty == "Vec<String>" || fty == "Vec<u64>";
+        let +is_arr_struct = is_prim == false && fty.starts_with("Vec<") && fty.len() > 5;
         let +rt = if fty == "String" { "rt__json_get_str" }
-            else if fty == "Bool" { "rt__json_get_bool" }
-            else if fty == "I64" { "rt__json_get_i64" }
-            else if fty == "F64" { "rt__json_get_f64" }
+            else if fty == "bool" { "rt__json_get_bool" }
+            else if fty == "i64" { "rt__json_get_i64" }
+            else if fty == "f64" { "rt__json_get_f64" }
             else if fty == "Option<String>" { "rt__json_get_opt_str" }
-            else if fty == "Option<U64>" { "rt__json_get_opt_u64" }
-            else if fty == "Option<I64>" { "rt__json_get_opt_i64" }
-            else if fty == "Option<Bool>" { "rt__json_get_opt_bool" }
-            else if fty == "Option<F64>" { "rt__json_get_opt_f64" }
-            else if fty == "Array<String>" { "rt__json_get_arr_str" }
-            else if fty == "Array<U64>" { "rt__json_get_arr_u64" }
+            else if fty == "Option<u64>" { "rt__json_get_opt_u64" }
+            else if fty == "Option<i64>" { "rt__json_get_opt_i64" }
+            else if fty == "Option<bool>" { "rt__json_get_opt_bool" }
+            else if fty == "Option<f64>" { "rt__json_get_opt_f64" }
+            else if fty == "Vec<String>" { "rt__json_get_arr_str" }
+            else if fty == "Vec<u64>" { "rt__json_get_arr_u64" }
             else if is_prim { "rt__json_get_u64" }
             else if is_arr_struct { "rt__json_get_raw_arr_objs" }
             else { "rt__json_get_raw_obj" };
@@ -155,7 +157,7 @@ fn Ir.Amd64Meth.from_json_fields(rem: u64, +flds: Vec<String>, idx: u64, st_s: u
             let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b2, os), 8), st_s), idx.wrap_mul(8));
             Ir.Bin.with_buf(c4, b3)
         } else if is_arr_struct {
-            let +inner = fty.slice(6, fty.len().sat_sub(1));
+            let +inner = fty.slice(4, fty.len().sat_sub(1));
             Ir.Amd64Json.from_json_arr_field(Ir.Bin.with_buf(c4, b2), os, st_s, idx, ks, inner, site, epi)
         } else {
             let +cs1 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b2, os), 8)), "from_json__".concat(fty));
@@ -178,7 +180,7 @@ fn Ir.Amd64Meth.json_fields(rem: u64, +flds: Vec<String>, idx: u64, sv_s: u64, s
         let +ent = flds.get_str(idx);
         let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
         let +fnm = ent.slice(0, col);
-        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "U64" };
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "u64" };
         let +c0 = if idx > 0 { Ir.Amd64Meth.push_sb_lit(ctx, sb_s, ",") } else { ctx };
         let +c1 = Ir.Amd64Meth.push_sb_lit(c0, sb_s, f"\"${fnm}\":");
         let (c2, fv_s) = Ir.Bin.alloc_slot(c1);
@@ -207,19 +209,19 @@ fn Ir.Amd64Meth.json_val(rem: u64, ctx: DirectCtx, val_s: u64, sb_s: u64, +fty: 
         let (b3, p_end) = Ir.Amd64.jmp_placeholder(c_some.buf);
         let +c_null = Ir.Amd64Meth.push_sb_lit(Ir.Bin.with_buf(c_some, Ir.Amd64.patch_here(b3, p_none)), sb_s, "null");
         Ir.Bin.with_buf(c_null, Ir.Amd64.patch_here(c_null.buf, p_end))
-    } else if fty == "Array<String>" || fty == "Array<U64>" {
-        let +rt = if fty == "Array<String>" { "rt__json_arr_str" } else { "rt__json_arr_u64" };
+    } else if fty == "Vec<String>" || fty == "Vec<u64>" {
+        let +rt = if fty == "Vec<String>" { "rt__json_arr_str" } else { "rt__json_arr_u64" };
         let +ce = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), rt);
         let (cv, vs) = Ir.Bin.alloc_slot(ce);
         let +cp = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(cv, Ir.Amd64.st_rax(cv.buf, vs)), sb_s, vs, "rt__strbuf_push");
         Ir.Bin.with_buf(cp, Ir.Amd64.st_rax(cp.buf, sb_s))
-    } else if fty.starts_with("Array<") && fty.len() > 7 {
-        let +inner = fty.slice(6, fty.len().sat_sub(1));
+    } else if fty.starts_with("Vec<") && fty.len() > 5 {
+        let +inner = fty.slice(4, fty.len().sat_sub(1));
         Ir.Amd64Json.json_arr_val(rem.sat_sub(1), ctx, val_s, sb_s, inner)
-    } else if fty == "Bool" || fty == "F64" || fty == "I64" || fty == "U64" || fty == "U32" || fty == "U8" {
-        let +rt = if fty == "Bool" { "rt__bool_to_str" }
-            else if fty == "F64" { "rt__f64_to_str" }
-            else if fty == "I64" { "__dirt_i64_to_str" }
+    } else if fty == "bool" || fty == "f64" || fty == "i64" || fty == "u64" || fty == "u32" || fty == "u8" {
+        let +rt = if fty == "bool" { "rt__bool_to_str" }
+            else if fty == "f64" { "rt__f64_to_str" }
+            else if fty == "i64" { "__dirt_i64_to_str" }
             else { "__dirt_u64_to_str" };
         let +ce = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), rt);
         let (cv, vs) = Ir.Bin.alloc_slot(ce);
@@ -260,12 +262,12 @@ fn Ir.Amd64Meth.method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
                     let (cc1, s) = Ir.Bin.alloc_slot(cc);
                     (Ir.Bin.with_buf(cc1, Ir.Amd64.st_rax(cc1.buf, s)), s)
                 } else { (c3, 0) };
-                if c4.err != "" { c4 } else if mname == "to_str" {
+                if c4.err != "" { c4 } else if mname == "to_string" {
                     let +c5 = Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa));
                     if lhs_ty == "String" { c5 }
-                    else if lhs_ty == "I64" { Ir.Amd64Ext.call_rt1(c5, "__dirt_i64_to_str") }
-                    else if lhs_ty == "Bool" { Ir.Amd64Ext.call_rt1(c5, "__dirt_u64_to_str") }
-                    else if lhs_ty == "F64" { Ir.Amd64Ext.call_rt1(c5, "rt__f64_to_str") }
+                    else if lhs_ty == "i64" { Ir.Amd64Ext.call_rt1(c5, "__dirt_i64_to_str") }
+                    else if lhs_ty == "bool" { Ir.Amd64Ext.call_rt1(c5, "__dirt_u64_to_str") }
+                    else if lhs_ty == "f64" { Ir.Amd64Ext.call_rt1(c5, "rt__f64_to_str") }
                     else { Ir.Amd64Ext.call_rt1(c5, "__dirt_u64_to_str") }
                 } else if mname == "to_json" || (mname == "to_dbg" && ex != "") {
                     let +flds = ex.split(",");
@@ -425,7 +427,7 @@ fn Ir.Amd64Meth.method_p2(c4: DirectCtx, sa: u64, sb: u64, sc: u64, +mname: Stri
                 } else if mname == "contains" {
                     let +rt = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") { "rt__map_contains" }
                     else if lhs_ty == "Set<String>" || (lhs_ty == "Set" && ex == "String") { "rt__set_contains_str" }
-                    else if lhs_ty == "Set<U64>" || lhs_ty == "Set" { "rt__set_contains_u64" }
+                    else if lhs_ty == "Set<u64>" || lhs_ty == "Set" { "rt__set_contains_u64" }
                     else { "rt__str_contains" };
                     Ir.Amd64Ext.call_rt2(c4, sa, sb, rt)
                 } else if mname == "remove" {

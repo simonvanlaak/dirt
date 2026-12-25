@@ -3,7 +3,7 @@ host_test Rt.TestRt4.selftest_parallel_ht_runner() {
         provide { RealProcess } {
             provide { RealSqlite } {
                 provide { RealIo } {
-                    let +src = "host_test ht_ok1() { 0 }\nhost_test ht_ok2() { 0 }\nhost_test ht_fail() { 1 }\nfn main() -> U64 { 0 }\n";
+                    let +src = "host_test ht_ok1() { 0 }\nhost_test ht_ok2() { 0 }\nhost_test ht_fail() { 1 }\nfn main() -> u64 { 0 }\n";
                     let +bin = "/tmp/dt_par_ht_runner_bin";
                     let +cov1 = "/tmp/dt_par_ht_cov1.txt";
                     let +cov2 = "/tmp/dt_par_ht_cov2.txt";
@@ -29,21 +29,21 @@ host_test Rt.TestRt4.selftest_parallel_ht_runner() {
 
 host_test Rt.TestRt4.selftest_prover_exhaustiveness_and_collections() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +bad_enum_fn = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> U64 { match c { Color::Red => 1 } }\nfn main() -> U64 { f(Color::Red) }\n");
-        let +bad_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
-        let +ok_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> U64 { 0 }\n");
-        let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { let +p = id<Port>(0); p.value() }\n");
-        let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> U64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
-        let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Array<U64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> U64 { 0 }\n");
+        let +bad_enum_fn = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nfn f(c: Color) -> u64 { match c { Color::Red => 1 } }\nfn main() -> u64 { f(Color::Red) }\n");
+        let +bad_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw bad_c(c: Color) -> { match c { Color::Red => 1 } == 1 }\nfn main() -> u64 { 0 }\n");
+        let +ok_enum_law = Emit.Build.compile_dirt_source("enum Color { Red, Blue }\nlaw ok_c(c: Color) -> { match c { Color::Red => 1, Color::Blue => 1 } == 1 }\nfn main() -> u64 { 0 }\n");
+        let +bad_gen_ref = Emit.Build.compile_dirt_source("type Port = u64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> u64 { let +p = id<Port>(0); p.value() }\n");
+        let +ok_gen_ref = Emit.Build.compile_dirt_source("type Port = u64 where self >= 1;\nfn id<T>(x: T) -> T { x }\nfn main() -> u64 { match Port::new(80) { Option::Some(p) => id<Port>(p).value(), Option::None => 0 } }\n");
+        let +arr_law_cr = Emit.Build.compile_dirt_source("law push_inc(arr: Vec<u64>) -> { arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0 }\nfn main() -> u64 { 0 }\n");
         let +arr_ok = arr_law_cr.err == "" && arr_law_cr.law_smts.len() == 1 && Smt.fast_prove_smt(arr_law_cr.law_smts.get_str(0));
-        let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Array<U64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> U64 { 0 }\n");
+        let +arr_bad_cr = Emit.Build.compile_dirt_source("law push_same(arr: Vec<u64>) -> { arr.push(1).len() == arr.len() }\nfn main() -> u64 { 0 }\n");
         let +arr_bad_ce = if arr_bad_cr.err == "" && arr_bad_cr.law_smts.len() == 1 {
             Smt.Eval.find_counterexample(arr_bad_cr.law_smts.get_str(0))
         } else {
             "ERR:".concat(arr_bad_cr.err)
         };
-        let +bad_hof_cb = Emit.Build.compile_dirt_source("fn not_bool(x: U64) -> U64 { x }\nfn main() -> U64 { let +a = Array::new().push(1); a.filter(not_bool).len() }\n");
-        let +hof_src = "fn dbl(x: U64) -> U64 { x.wrap_mul(2) }\nfn gt4(x: U64) -> Bool { x > 4 }\nfn sum_u(acc: U64, x: U64) -> U64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> Bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Array::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Array::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_str()}|${joined}\"\n}\n";
+        let +bad_hof_cb = Emit.Build.compile_dirt_source("fn not_bool(x: u64) -> u64 { x }\nfn main() -> u64 { let +a = Vec::new().push(1); a.filter(not_bool).len() }\n");
+        let +hof_src = "fn dbl(x: u64) -> u64 { x.wrap_mul(2) }\nfn gt4(x: u64) -> bool { x > 4 }\nfn sum_u(acc: u64, x: u64) -> u64 { acc.wrap_add(x) }\nfn bang(+s: String) -> String { s.concat(\"!\") }\nfn non_empty(+s: String) -> bool { s.len() > 1 }\nfn join_s(+acc: String, +s: String) -> String { if acc == \"\" { s } else { acc.concat(\",\").concat(s) } }\nfn main() -> String {\n    let +nums = Vec::new().push(1).push(2).push(3).push(4);\n    let +tot = nums.map(dbl).filter(gt4).fold(0, sum_u);\n    let +strs = Vec::new().push(\"a\").push(\"hi\").push(\"yo\");\n    let +joined = strs.filter(non_empty).map(bang).fold(\"\", join_s);\n    f\"${tot.to_string()}|${joined}\"\n}\n";
         let +hof_cr = Emit.Build.compile_dirt_source(hof_src);
         let +hof_built = hof_cr.err == "" && Emit.Build.compile_direct_bin(hof_src, "/tmp/dt_hof_test.bin") == 0;
         let +hof_out = if hof_built { Core.Proc.run_out("/tmp/dt_hof_test.bin", "", "", "", "", "") } else { hof_cr.err };
@@ -56,7 +56,7 @@ host_test Rt.TestRt4.selftest_prover_exhaustiveness_and_collections() {
             .wrap_add(assert(arr_ok, "native prover proves arr.push(1).len() == arr.len().wrap_add(1) && arr.len() >= 0"))
             .wrap_add(assert(arr_bad_ce.starts_with("sat"), f"native evaluator falsifies false array length law: ${arr_bad_ce}"))
             .wrap_add(assert(bad_hof_cb.err.contains("TypeMismatch"), "filter callback returning non-Bool rejected"))
-            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Array map/filter/fold runtime output: ${hof_out}"))
+            .wrap_add(assert(hof_out.contains("14|hi!,yo!"), f"Vec map/filter/fold runtime output: ${hof_out}"))
     } } } }
 }
 
@@ -74,7 +74,7 @@ host_test Rt.TestRt4.selftest_queue_and_cron() {
     let _ak = Queue.ack(db, j1)?;
     let +p3 = Queue.pending_count(db, "mail");
     let +cr = Queue.cron_register(db, "nightly_cleanup", "0 2 * * *", "cleanup_old")?;
-    Result::Ok(f"${p1.to_str()}|${p2.to_str()}|${p3.to_str()}|${cr.to_str()}|${cl2}")
+    Result::Ok(f"${p1.to_string()}|${p2.to_string()}|${p3.to_string()}|${cr.to_string()}|${cl2}")
 }
 fn main() -> String {
     let +real_o = match provide { RealQueue } { run_jobs("/tmp/dt_jobs_test.db") } { Result::Ok(s) => s, Result::Err(e) => e.msg };
@@ -92,21 +92,21 @@ fn main() -> String {
 
 host_test Rt.TestRt4.selftest_runtime_hardening() {
     provide { RealFs } { provide { RealProcess } {
-        let +srv1_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
+        let +srv1_src = r#"fn serve() -> Result<u64, HttpErr> needs { Http } {
     let +sh = Http.listen(18991)?;
     let +c1 = Http.accept(sh)?;
     let _r1 = Http.respond_hdr(c1, 302, "Location: http://127.0.0.1:18992/target\r\n", "")?;
     let +c2 = Http.accept(sh)?;
     let +b2 = Http.req_body(c2);
-    let _r2 = Http.respond(c2, 200, f"len=${b2.len().to_str()}|tail=${b2.slice(b2.len().sat_sub(4), b2.len())}")?;
+    let _r2 = Http.respond(c2, 200, f"len=${b2.len().to_string()}|tail=${b2.slice(b2.len().sat_sub(4), b2.len())}")?;
     let _cl = Http.close(sh)?;
     Result::Ok(0)
 }
-fn main() -> U64 {
+fn main() -> u64 {
     match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
 }
 "#;
-        let +srv2_src = r#"fn serve() -> Result<U64, HttpErr> needs { Http } {
+        let +srv2_src = r#"fn serve() -> Result<u64, HttpErr> needs { Http } {
     let +sh = Http.listen(18992)?;
     let +c1 = Http.accept(sh)?;
     let +auth = Http.req_header(c1, "authorization");
@@ -116,11 +116,11 @@ fn main() -> U64 {
     let _cl = Http.close(sh)?;
     Result::Ok(0)
 }
-fn main() -> U64 {
+fn main() -> u64 {
     match provide { RealHttp } { serve() } { Result::Ok(v) => v, Result::Err(_e) => 1 }
 }
 "#;
-        let +cli_src = r#"fn retry_req(rem: U64, +url: String, +hdrs: String) -> String needs { Http, Clock } {
+        let +cli_src = r#"fn retry_req(rem: u64, +url: String, +hdrs: String) -> String needs { Http, Clock } {
     if rem == 0 { "ERROR:Timeout" } else {
         match Http.request_ex("GET", url, hdrs, "", 5000, 3) {
             Result::Ok(r) => r,
@@ -128,17 +128,17 @@ fn main() -> U64 {
         }
     }
 }
-fn make_big(rem: U64, acc: StrBuf) -> String {
+fn make_big(rem: u64, acc: StrBuf) -> String {
     if rem == 0 { acc.finish() } else { make_big(rem.sat_sub(1), acc.push("0123456789abcdef")) }
 }
-fn run_db_q() -> Result<Bool, DbErr> needs { Fs, DbPool } {
+fn run_db_q() -> Result<bool, DbErr> needs { Fs, DbPool } {
     let _rm = match Fs.remove_file("/tmp/dt_hard_pool.db") { Result::Ok(b) => b, Result::Err(_e) => false };
     let +pid = DbPool.open("sqlite:/tmp/dt_hard_pool.db", 4)?;
-    let +jm = DbPool.query_params(pid, "PRAGMA journal_mode;", Array::new())?;
+    let +jm = DbPool.query_params(pid, "PRAGMA journal_mode;", Vec::new())?;
     let _cl = DbPool.close(pid)?;
     Result::Ok(jm.contains("wal"))
 }
-fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue } {
+fn run_q() -> Result<bool, QueueErr> needs { Fs, Queue } {
     let _rm = match Fs.remove_file("/tmp/dt_hard_q.db") { Result::Ok(b) => b, Result::Err(_e) => false };
     let _i = Queue.init("/tmp/dt_hard_q.db")?;
     let +j1 = Queue.enqueue("/tmp/dt_hard_q.db", "q1", "h1", "{\"k\":1}")?;
@@ -164,7 +164,7 @@ fn main() -> String {
         let +ok_big = r_big.contains("len=40964|tail=END!");
         let +ok_wal = match run_db_q() { Result::Ok(b) => b, Result::Err(_e) => false };
         let +ok_q = match run_q() { Result::Ok(b) => b, Result::Err(_e) => false };
-        f"redir=${ok_redir.to_str()}|big=${ok_big.to_str()}|wal=${ok_wal.to_str()}|q=${ok_q.to_str()}"
+        f"redir=${ok_redir.to_string()}|big=${ok_big.to_string()}|wal=${ok_wal.to_string()}|q=${ok_q.to_string()}"
     } } } } } }
 }
 "#;
@@ -197,7 +197,7 @@ host_test Rt.TestRt4.selftest_rust_fs_str_num() {
         let +w2 = match Fs.write_file(fb, "world!") { Result::Ok(b) => b, Result::Err(_e) => false };
         let +ex1 = Fs.exists(fa);
         let +sz = match Fs.file_size(fb) { Result::Ok(n) => n, Result::Err(_e) => 0 };
-        let +ent = match Fs.read_dir(nested) { Result::Ok(a) => a, Result::Err(_e) => Array::new() };
+        let +ent = match Fs.read_dir(nested) { Result::Ok(a) => a, Result::Err(_e) => Vec::new() };
         let +d0 = if ent.len() == 2 { f"${ent.get_str(0)},${ent.get_str(1)}" } else { "BAD_DIR" };
         let +rn = match Fs.rename(fa, fc) { Result::Ok(b) => b, Result::Err(_e) => false };
         let +ex_old = Fs.exists(fa);
@@ -210,16 +210,16 @@ host_test Rt.TestRt4.selftest_rust_fs_str_num() {
         let +pd = Path.dirname("/a/b/c.txt");
         let +pb = Path.basename("/a/b/c.txt");
 
-        let +neg_s = (-42).to_str();
-        let +neg1_s = (-1).to_str();
-        let +pi_ok = match "-123".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +pi_bad = match "abc".parse_i64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +pf_ok = match "-3.5".parse_f64() { Option::Some(v) => v.abs().to_str(), Option::None => "NONE" };
-        let +pf_bad = match "nope".parse_f64() { Option::Some(v) => v.to_str(), Option::None => "NONE" };
-        let +fabs = (-3.5).abs().to_str();
-        let +ffloor = (3.7).floor().to_str();
-        let +fceil = (3.2).ceil().to_str();
-        let +fsqrt = (9.0).sqrt().to_str();
+        let +neg_s = (-42).to_string();
+        let +neg1_s = (-1).to_string();
+        let +pi_ok = match "-123".parse_i64() { Option::Some(v) => v.to_string(), Option::None => "NONE" };
+        let +pi_bad = match "abc".parse_i64() { Option::Some(v) => v.to_string(), Option::None => "NONE" };
+        let +pf_ok = match "-3.5".parse_f64() { Option::Some(v) => v.abs().to_string(), Option::None => "NONE" };
+        let +pf_bad = match "nope".parse_f64() { Option::Some(v) => v.to_string(), Option::None => "NONE" };
+        let +fabs = (-3.5).abs().to_string();
+        let +ffloor = (3.7).floor().to_string();
+        let +fceil = (3.2).ceil().to_string();
+        let +fsqrt = (9.0).sqrt().to_string();
 
         let +ls = "one\ntwo\r\nthree\n".lines();
         let +ls_s = if ls.len() == 3 { f"${ls.get_str(0)}/${ls.get_str(1)}/${ls.get_str(2)}" } else { "BAD_LINES" };
@@ -228,11 +228,11 @@ host_test Rt.TestRt4.selftest_rust_fs_str_num() {
         let +sp = "prefix_hi".strip_prefix("prefix_");
         let +ss = "file.dirt".strip_suffix(".dirt");
         let +cafe = "café";
-        let +clen = cafe.chars_len().to_str();
-        let +blen = cafe.len().to_str();
+        let +clen = cafe.chars_len().to_string();
+        let +blen = cafe.len().to_string();
         let +hx = 255.to_hex();
 
-        f"${mk.to_str()}|${w1.to_str()}|${w2.to_str()}|${ex1.to_str()}|${sz.to_str()}|${d0}|${rn.to_str()}|${ex_old.to_str()}|${ex_new.to_str()}|${rm1.to_str()}|${rm2.to_str()}|${ex_after.to_str()}|${pj}|${pd}|${pb}|${neg_s}|${neg1_s}|${pi_ok}|${pi_bad}|${pf_ok}|${pf_bad}|${fabs}|${ffloor}|${fceil}|${fsqrt}|${ls_s}|${so_ok}|${so_bad}|${sp}|${ss}|${clen}/${blen}|${hx}"
+        f"${mk.to_string()}|${w1.to_string()}|${w2.to_string()}|${ex1.to_string()}|${sz.to_string()}|${d0}|${rn.to_string()}|${ex_old.to_string()}|${ex_new.to_string()}|${rm1.to_string()}|${rm2.to_string()}|${ex_after.to_string()}|${pj}|${pd}|${pb}|${neg_s}|${neg1_s}|${pi_ok}|${pi_bad}|${pf_ok}|${pf_bad}|${fabs}|${ffloor}|${fceil}|${fsqrt}|${ls_s}|${so_ok}|${so_bad}|${sp}|${ss}|${clen}/${blen}|${hx}"
     }
 }
 "#;
@@ -248,7 +248,7 @@ host_test Rt.TestRt4.selftest_rust_fs_str_num() {
         let +sz = match Fs.file_size("dt_sc_dir/inner/x.txt") { Result::Ok(n) => n, Result::Err(_e) => 0 };
         let +esc = Fs.exists("../etc/passwd");
         let +rm = match Fs.remove_file("dt_sc_dir/inner/x.txt") { Result::Ok(b) => b, Result::Err(_e) => false };
-        f"${mk.to_str()}|${w.to_str()}|${ex.to_str()}|${sz.to_str()}|${esc.to_str()}|${rm.to_str()}"
+        f"${mk.to_string()}|${w.to_string()}|${ex.to_string()}|${sz.to_string()}|${esc.to_string()}|${rm.to_string()}"
     }
 }
 "#;

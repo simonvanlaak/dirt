@@ -1,8 +1,8 @@
 host_test Test.VirtualThreads.selftest_cpu_ffi_offload_and_pure_enforcement() {
     provide { RealFs } { provide { RealProcess } {
         let +bad_cpu = Emit.Build.compile_dirt_source("fn main() -> String {\n    provide { RealFs } { provide { RealAsync } {\n        let +sc = Async.scope_new(1000);\n        let +t = Async.scope_spawn_cpu(sc, || { if Fs.exists(\"/tmp\") { \"y\" } else { \"n\" } });\n        Async.scope_await(sc, t)\n    } }\n}\n");
-        let +bad_pmap = Emit.Build.compile_dirt_source("fn main() -> U64 {\n    provide { RealIo } { provide { RealAsync } {\n        let +arr = Array::new().push(\"a\");\n        let +out = Async.par_map(arr, |s| { let _p = Io.println(s); s });\n        out.len()\n    } }\n}\n");
-        let +src = r#"fn fib_iter(rem: U64, a: U64, b: U64) -> U64 {
+        let +bad_pmap = Emit.Build.compile_dirt_source("fn main() -> u64 {\n    provide { RealIo } { provide { RealAsync } {\n        let +arr = Vec::new().push(\"a\");\n        let +out = Async.par_map(arr, |s| { let _p = Io.println(s); s });\n        out.len()\n    } }\n}\n");
+        let +src = r#"fn fib_iter(rem: u64, a: u64, b: u64) -> u64 {
     if rem == 0 { a } else { fib_iter(rem.sat_sub(1), b, a.wrap_add(b)) }
 }
 
@@ -14,7 +14,7 @@ fn main() -> String {
     provide { RealClock } { provide { RealFs } { provide { RealSqlite } { provide { RealCrypto } { provide { RealAsync } {
         let +sc = Async.scope_new(10000);
         let +n = 30;
-        let +t_cpu = Async.scope_spawn_cpu(sc, || fib_iter(n, 0, 1).to_str());
+        let +t_cpu = Async.scope_spawn_cpu(sc, || fib_iter(n, 0, 1).to_string());
         let +t_fs = Async.scope_spawn(sc, || {
             let _w = match Fs.write_file("/tmp/dt_vt_offload.txt", "offload_disk_ok") { Result::Ok(b) => b, Result::Err(_e) => false };
             match Fs.read_file("/tmp/dt_vt_offload.txt") { Result::Ok(s) => s, Result::Err(e) => e.msg }
@@ -23,7 +23,7 @@ fn main() -> String {
             match Sqlite.exec("/tmp/dt_vt_offload.db", "SELECT 21 + 21;", "", "", "") { Result::Ok(s) => s.trim(), Result::Err(e) => e.msg }
         });
         let +t_cr = Async.scope_spawn(sc, || Crypto.pw_hash("pw1", "s1"));
-        let +items = Array::new().push("a").push("b").push("c").push("d").push("e");
+        let +items = Vec::new().push("a").push("b").push("c").push("d").push("e");
         let +pfx = "X-";
         let +pm1 = Async.par_map(items, |x| pfx.concat(x));
         let +pm2 = Async.par_map(items, pure_tag);
@@ -37,7 +37,7 @@ fn main() -> String {
         let +pm2_ok = pm2.len() == 5 && pm2.get_str(0) == "P:a" && pm2.get_str(4) == "P:e";
         let +mpm_ok = m_pm.len() == 5 && m_pm.get_str(0) == "M-a" && m_pm.get_str(4) == "M-e";
         let +cr_ok = r_cr.starts_with("$s256$s1$");
-        f"cpu=${r_cpu}|fs=${r_fs}|sq=${r_sq}|cr=${cr_ok.to_str()}|pm=${pm1_ok.to_str()}/${pm2_ok.to_str()}/${mpm_ok.to_str()}"
+        f"cpu=${r_cpu}|fs=${r_fs}|sq=${r_sq}|cr=${cr_ok.to_string()}|pm=${pm1_ok.to_string()}/${pm2_ok.to_string()}/${mpm_ok.to_string()}"
     } } } } }
 }
 "#;
@@ -45,11 +45,11 @@ fn main() -> String {
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
         let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
-        let (arm_im, arm_syms) = Emit.Build.lower_dirt_ir_with_syms("fn main() -> U64 { 42 }\n");
+        let (arm_im, arm_syms) = Emit.Build.lower_dirt_ir_with_syms("fn main() -> u64 { 42 }\n");
         let (arm_hex, arm_err) = Ir.Arm64Mod.compile(arm_im, arm_syms);
         let +arm_rc = if arm_err == "" && arm_hex.len() > 200 { 0 } else { 1 };
         let +meta = Ir.Thunk.pack_meta(3, 1, 1);
-        let +meta_ok = Ir.Thunk.meta_count(meta) == 3 && Ir.Thunk.meta_ret_kind(meta) == 1 && Ir.Thunk.meta_flags(meta) == 1 && Ir.Thunk.ret_kind_of("Unit") == 3 && Ir.Thunk.ret_kind_of("Bool") == 4;
+        let +meta_ok = Ir.Thunk.meta_count(meta) == 3 && Ir.Thunk.meta_ret_kind(meta) == 1 && Ir.Thunk.meta_flags(meta) == 1 && Ir.Thunk.ret_kind_of("Unit") == 3 && Ir.Thunk.ret_kind_of("bool") == 4;
         let +guide_rc = provide { RealSqlite } { provide { RealIo } { Cli.Tools.print_guide_topic("effects") } };
         assert(bad_cpu.err.contains("MissingCapability"), f"impure spawn_cpu rejected: ${bad_cpu.err}")
             .wrap_add(assert(bad_pmap.err.contains("MissingCapability"), f"impure par_map rejected: ${bad_pmap.err}"))
@@ -65,11 +65,11 @@ host_test Test.VirtualThreads.selftest_fibers_nursery_and_cancellation() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"error Boom { msg: String }
 
-fn spawn_many(rem: U64, sc: U64, ch: U64, i: U64) -> U64 needs { Async } {
+fn spawn_many(rem: u64, sc: u64, ch: u64, i: u64) -> u64 needs { Async } {
     if rem == 0 {
         i
     } else {
-        let +lbl = f"f${i.to_str()}";
+        let +lbl = f"f${i.to_string()}";
         let _t = Async.scope_spawn(sc, || {
             let _y = Async.yield_now();
             let _s = Async.chan_send(ch, lbl);
@@ -79,7 +79,7 @@ fn spawn_many(rem: U64, sc: U64, ch: U64, i: U64) -> U64 needs { Async } {
     }
 }
 
-fn drain_ch(rem: U64, ch: U64, acc: U64) -> U64 needs { Async } {
+fn drain_ch(rem: u64, ch: u64, acc: u64) -> u64 needs { Async } {
     if rem == 0 { acc } else {
         let +m = Async.chan_recv(ch);
         drain_ch(rem.sat_sub(1), ch, if m.starts_with("f") { acc.wrap_add(1) } else { acc })
@@ -94,7 +94,7 @@ fn test_basic_and_pool() -> String needs { Async } {
     let _cl = Async.scope_close(sc);
     let +act = Async.scope_active(sc);
     let _cc = Async.chan_close(ch);
-    f"pool=${got.to_str()}/${act.to_str()}"
+    f"pool=${got.to_string()}/${act.to_string()}"
 }
 
 fn test_sibling_err_cancel() -> String needs { Async, Clock } {
@@ -114,7 +114,7 @@ fn test_sibling_err_cancel() -> String needs { Async, Clock } {
     let +dt = Clock.now().sat_sub(t0);
     let +canc = Async.scope_is_cancelled(sc);
     let +fast = dt < 2000;
-    f"err=${r_err}|slow=${r_slow}|canc=${canc.to_str()}|fast=${fast.to_str()}"
+    f"err=${r_err}|slow=${r_slow}|canc=${canc.to_string()}|fast=${fast.to_string()}"
 }
 
 fn test_explicit_cancel_and_nested() -> String needs { Async, Clock } {
@@ -136,7 +136,7 @@ fn test_explicit_cancel_and_nested() -> String needs { Async, Clock } {
     let _co = Async.scope_close(outer);
     let +dt = Clock.now().sat_sub(t0);
     let +fast = dt < 2000;
-    f"nest=${rn}|fast=${fast.to_str()}|act=${Async.scope_active(outer).to_str()}"
+    f"nest=${rn}|fast=${fast.to_string()}|act=${Async.scope_active(outer).to_string()}"
 }
 
 fn test_cap_inherit() -> String needs { Async, Fs } {
@@ -174,7 +174,7 @@ fn main() -> String {
 
 host_test Test.VirtualThreads.selftest_http_slow_client_and_reuseport_workers() {
     provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn accept_n(rem: U64, sh: U64, sc: U64) -> U64 needs { Http, Async } {
+        let +src = r#"fn accept_n(rem: u64, sh: u64, sc: u64) -> u64 needs { Http, Async } {
     if rem == 0 { 0 } else {
         match Http.accept(sh) {
             Result::Ok(ch) => {
@@ -218,11 +218,11 @@ fn run_slow_client_test() -> String needs { Http, Net, Async, Clock } {
         let _ch = match Http.close(sh) { Result::Ok(b) => b, Result::Err(_e) => false };
         let +fast_ok = dt_fast < 1500;
         let +slow_ok = r_slow.contains("ok:/slow");
-        f"slow_test=${r1}|${r2}|slow=${slow_ok.to_str()}|fast=${fast_ok.to_str()}|${sd}"
+        f"slow_test=${r1}|${r2}|slow=${slow_ok.to_string()}|fast=${fast_ok.to_string()}|${sd}"
     }
 }
 
-fn accept_until_cancel(rem: U64, sh: U64, sc: U64) -> U64 needs { Http, Async } {
+fn accept_until_cancel(rem: u64, sh: u64, sc: u64) -> u64 needs { Http, Async } {
     if rem == 0 || Async.scope_is_cancelled(sc) {
         0
     } else {
@@ -240,9 +240,9 @@ fn accept_until_cancel(rem: U64, sh: U64, sc: U64) -> U64 needs { Http, Async } 
     }
 }
 
-fn send_n_gets(rem: U64, ok_cnt: U64) -> U64 needs { Http, Clock } {
+fn send_n_gets(rem: u64, ok_cnt: u64) -> u64 needs { Http, Clock } {
     if rem == 0 { ok_cnt } else {
-        let +res = match Http.get(f"http://127.0.0.1:19612/req${rem.to_str()}") {
+        let +res = match Http.get(f"http://127.0.0.1:19612/req${rem.to_string()}") {
             Result::Ok(s) => if s.starts_with("w:/req") { 1 } else { 0 },
             Result::Err(_e) => { let _z = Clock.sleep_ms(10); 0 },
         };
@@ -268,13 +268,13 @@ fn run_reuseport_workers_test() -> String needs { Http, Async, Clock } {
                 "worker_ok"
             }
         });
-        n.to_str()
+        n.to_string()
     });
     let _sl = Clock.sleep_ms(80);
     let +ok_n = send_n_gets(8, 0);
     let +w_done = Async.scope_await(sc, tw);
     let _cl = Async.scope_close(sc);
-    f"rp_workers=${w_done}|reqs=${ok_n.to_str()}"
+    f"rp_workers=${w_done}|reqs=${ok_n.to_string()}"
 }
 
 fn main() -> String {
@@ -297,21 +297,21 @@ fn main() -> String {
 
 host_test Test.VirtualThreads.selftest_max_concurrency_channels_and_memasync() {
     provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn spawn_bounded(rem: U64, sc: U64, ch: U64, i: U64) -> U64 needs { Async, Clock } {
+        let +src = r#"fn spawn_bounded(rem: u64, sc: u64, ch: u64, i: u64) -> u64 needs { Async, Clock } {
     if rem == 0 { i } else {
         let +id = i;
         let _t = Async.scope_spawn(sc, || {
             let +t0 = Clock.now();
             let _sl = Clock.sleep_ms(100);
             let +t1 = Clock.now();
-            let _s = Async.chan_send(ch, f"${id.to_str()}:${t0.to_str()}->${t1.to_str()}");
+            let _s = Async.chan_send(ch, f"${id.to_string()}:${t0.to_string()}->${t1.to_string()}");
             "ok"
         });
         spawn_bounded(rem.sat_sub(1), sc, ch, i.wrap_add(1))
     }
 }
 
-fn collect_ch(rem: U64, ch: U64, acc: StrBuf) -> String needs { Async } {
+fn collect_ch(rem: u64, ch: u64, acc: StrBuf) -> String needs { Async } {
     if rem == 0 { acc.finish() } else {
         let +m = Async.chan_recv(ch);
         let +a1 = if acc.len() > 0 { acc.push(",").push(m) } else { acc.push(m) };
@@ -337,7 +337,7 @@ fn run_bounded_and_chan() -> String needs { Async, Clock } {
     let +r_tmo = Async.scope_await(s_tmo, t_long);
     let _c_tmo = Async.scope_close(s_tmo);
     let +dt = t_end.sat_sub(t_start);
-    f"dt=${dt.to_str()}|tmo=${r_tmo}|closed=${after_close}|log=${log}"
+    f"dt=${dt.to_string()}|tmo=${r_tmo}|closed=${after_close}|log=${log}"
 }
 
 fn main() -> String {

@@ -1,3 +1,8 @@
+fn Ir.LowMulti.default_predicate(ar: IrArena, ds: IrDecls) -> IrLowRes {
+    let (ar0, tnid) = Ir.Arena.push(ar, 3, "bool", "", "", "", 1, 0, 0, 0);
+    Ir.Arena.low_ok(ar0, ds, tnid, 0, "bool", 1)
+}
+
 fn Ir.LowMulti.join_err(+acc: String, +e: String) -> String {
     if e == "" {
         acc
@@ -8,27 +13,25 @@ fn Ir.LowMulti.join_err(+acc: String, +e: String) -> String {
     }
 }
 
-fn Ir.LowMulti.lower_type(+ts: TokStream, pos: u64, +syms: SymTables, ar: IrArena, ds: IrDecls) -> IrLowRes {
+fn Ir.LowMulti.lower_type(+ts: TokStream, pos: u64, +btr: TypeRes, p_semi: u64, +syms: SymTables, ar: IrArena, ds: IrDecls) -> IrLowRes {
     let +tname = ts.texts.get_str(pos.wrap_add(1));
-    let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
-    let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
     let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
     let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(tname)));
     let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
     let +pr = if pstart > 0 {
         Ir.Low.expr(fuel, 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", btr.bty).insert("$reuse:self", "1"), ar, ds, 1, 0, "", 1)
     } else {
-        let (ar0, tnid) = Ir.Arena.push(ar, 3, "Bool", "", "", "", 1, 0, 0, 0);
-        Ir.Arena.low_ok(ar0, ds, tnid, 0, "Bool", 1)
+        Ir.LowMulti.default_predicate(ar, ds)
     };
-    if pr.err != "" {
-        Ir.Arena.low_err(pr.arena, pr.decls, next_pos, 0, pr.err)
-    } else if pr.ty != "Bool" {
-        Ir.Arena.low_err(pr.arena, pr.decls, next_pos, 0, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be Bool, got '${pr.ty}'", "return a Bool expression from 'where'"))
-    } else {
-        let +ds1 = Ir.Arena.decls_push(pr.decls, "ref", tname, btr.cty, "", "", "", btr.bty, "", pr.node, 0);
-        Ir.Arena.low_ok(pr.arena, ds1, 0, next_pos, "", 0)
-    }
+    let +err = if pr.err != "" {
+        pr.err
+    } else if pr.ty != "bool" {
+        Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be bool, got '${pr.ty}'", "return a bool expression from 'where'")
+    } else { "" };
+    let +decls = if err == "" {
+        Ir.Arena.decls_push(pr.decls, "ref", tname, btr.cty, "", "", "", btr.bty, "", pr.node, 0)
+    } else { pr.decls };
+    IrLowRes { arena: pr.arena, decls: decls, node: 0, pos: next_pos, ty: if err == "" { "" } else { "u64" }, counter: 0, err: err }
 }
 
 fn Ir.LowMulti.mod_loop_multi(
@@ -53,7 +56,9 @@ fn Ir.LowMulti.mod_loop_multi(
             let +next_pos = Parse.Syntax.topology_end(rem, ts, pos);
             Ir.LowMulti.mod_loop_multi(rem.sat_sub(1), ts, next_pos, syms, ar, ds, acc_err, err_cnt, cap)
         } else if kw == "type" {
-            let +tr = Ir.LowMulti.lower_type(ts, pos, syms, ar, ds);
+            let +btr = Parse.Syntax.parse_type_ref(ts, pos.wrap_add(3));
+            let +p_semi = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
+            let +tr = Ir.LowMulti.lower_type(ts, pos, btr, p_semi, syms, ar, ds);
             if tr.err != "" {
                 Ir.LowMulti.mod_loop_multi(rem.sat_sub(1), ts, tr.pos, syms, tr.arena, tr.decls, Ir.LowMulti.join_err(acc_err, tr.err), err_cnt.wrap_add(1), cap)
             } else {

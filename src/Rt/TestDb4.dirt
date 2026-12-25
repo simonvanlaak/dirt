@@ -5,13 +5,13 @@ host_test Rt.TestDb4.selftest_provenance_blame_and_contract_log() {
         let _i = Db.Store.db_init(db);
         let _a1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-1"));
         let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "gemini-4"));
-        let _t1 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "initial impl");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: u64) -> u64 { x.wrap_add(1) }", "initial impl");
         let +h1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
         let _a2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-2"));
         let _m2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "claude-4"));
-        let _t2 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "identical ast");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: u64) -> u64 { x.wrap_add(1) }", "identical ast");
         let +h2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
-        let _t3 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 needs { Io } { x.wrap_add(1) }", "cap shift");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: u64) -> u64 needs { Io } { x.wrap_add(1) }", "cap shift");
         let +p_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc"));
         let +cc_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc").where_int_eq("contract_changed", "1"));
         let +rc_log = Db.Mirror.db_log_contracts(db);
@@ -31,10 +31,10 @@ host_test Rt.TestDb4.selftest_readonly_mirror_guard() {
         let _rm = Core.Proc.run_out("rm", "-f", db, mp, "", "");
         let _i = Db.Store.db_init(db);
         let _r = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", mp).set("git_remote", "origin").set("git_branch", "main"));
-        let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
+        let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> u64 { 1 }\n");
         let +g_ok = Db.Query.db_check_mirror_guard(db, true);
         let _uw = Core.Proc.run_out("chmod", "u+w", mp, "", "", "");
-        let _tamper = Core.Fs.write_ok(mp, "fn tampered() -> U64 { 999 }\n");
+        let _tamper = Core.Fs.write_ok(mp, "fn tampered() -> u64 { 999 }\n");
         let +g_drift = Db.Query.db_check_mirror_guard(db, true);
         let +g_warn = Db.Query.db_check_mirror_guard(db, false);
         assert(w1, "mirror_write_guarded ok")
@@ -49,7 +49,7 @@ host_test Rt.TestDb4.selftest_review_tools() {
         let +db = "/tmp/dt_rev_tools.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: u64) -> u64 { x.wrap_add(1) }", "add one");
         let +r_diff = Db.Mirror.db_diff_src(db, "dev", "main");
         let +r_hist = Db.Mirror.db_history(db, "dev", "foo");
         let _cov = Db.Schema.ensure_test_cov(db);
@@ -63,11 +63,11 @@ host_test Rt.TestDb4.selftest_rust_collections_net_sync() {
     provide { RealFs } { provide { RealProcess } {
         let _rm = Core.Proc.run_out("rm", "-rf", "/tmp/dt_rcns_test", "", "", "");
         let _mk = Core.Proc.run_out("mkdir", "-p", "/tmp/dt_rcns_test", "", "", "");
-        let +src = r#"fn insert_many_set(rem: U64, s: Set<U64>) -> U64 {
+        let +src = r#"fn insert_many_set(rem: u64, s: Set<u64>) -> u64 {
     if rem == 0 { s.len() } else { insert_many_set(rem.sat_sub(1), s.insert(rem)) }
 }
-fn rc_churn() -> U64 {
-    let +a = Array::new();
+fn rc_churn() -> u64 {
+    let +a = Vec::new();
     let +m = Map::new();
     let +s = Set::new();
     let +sb = StrBuf::new();
@@ -75,7 +75,7 @@ fn rc_churn() -> U64 {
     let +sl = b.slice(1, 4);
     a.len().wrap_add(m.len()).wrap_add(s.len()).wrap_add(sb.len()).wrap_add(sl.len())
 }
-fn run_net() -> Result<Bool, NetErr> needs { Net } {
+fn run_net() -> Result<bool, NetErr> needs { Net } {
     let +ip = Net.dns_resolve("localhost")?;
     let +dns_ok = ip == "127.0.0.1" || ip == "::1";
     let +p0 = 19471;
@@ -127,13 +127,13 @@ fn run_all() -> String needs { Net, Async } {
     let _cl = Async.scope_close(sc);
     let _cc = Async.chan_close(ch);
     let +sync_ok = ch > 0 && msg == "shared_nothing_ok" && aw == "sent";
-    f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${net_ok.to_str()}|${sync_ok.to_str()}"
+    f"${s1_ok.to_string()}|${cow_ok.to_string()}|${s3_ok.to_string()}|${s4_ok.to_string()}|${u1_ok.to_string()}|${u2_ok.to_string()}|${sl_ok.to_string()}|${rc_ok.to_string()}|${reuse_ok.to_string()}|${net_ok.to_string()}|${sync_ok.to_string()}"
 }
 fn main() -> String {
     provide { RealNet } { provide { RealAsync } { run_all() } }
 }
 "#;
-        let +bad_sync = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { RealSync } { Sync.mutex_new() } }\n");
+        let +bad_sync = Emit.Build.compile_dirt_source("fn main() -> u64 { provide { RealSync } { Sync.mutex_new() } }\n");
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rcns_test/t.bin") == 0;
         let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
@@ -148,13 +148,13 @@ host_test Rt.TestDb4.selftest_semantic_merge_and_rollback() {
         let +db = "/tmp/dt_rb_test.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _m0 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.base").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn App.base() -> U64 { 1 }"));
+        let _m0 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.base").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn App.base() -> u64 { 1 }"));
         let _br1 = Db.Vcs.db_branch_create(db, "agent_a");
         let _br2 = Db.Vcs.db_branch_create(db, "agent_b");
-        let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a(x: U64) -> U64 { App.base().wrap_add(x) }", "add a");
-        let _l1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a_ok", "law App.a_ok(x: U8) -> { App.a(x.to_u64()) == x.to_u64().wrap_add(1) }", "law a");
-        let _t2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b", "fn App.b(x: U64) -> U64 { App.base().wrap_add(x).wrap_add(1) }", "add b");
-        let _l2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b_ok", "law App.b_ok(x: U8) -> { App.b(x.to_u64()) == x.to_u64().wrap_add(2) }", "law b");
+        let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a(x: u64) -> u64 { App.base().wrap_add(x) }", "add a");
+        let _l1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a_ok", "law App.a_ok(x: u8) -> { App.a(x.to_u64()) == x.to_u64().wrap_add(1) }", "law a");
+        let _t2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b", "fn App.b(x: u64) -> u64 { App.base().wrap_add(x).wrap_add(1) }", "add b");
+        let _l2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b_ok", "law App.b_ok(x: u8) -> { App.b(x.to_u64()) == x.to_u64().wrap_add(2) }", "law b");
         let +m1 = Db.Vcs.db_merge(db, "agent_a", false, false);
         let +m2 = Db.Vcs.db_merge(db, "agent_b", false, false);
         let +cnt_after = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));

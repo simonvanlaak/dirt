@@ -119,7 +119,7 @@ fn Ir.Coro.expand_source(+src: String) -> String {
         src
     } else {
         let (clean, gen) = Ir.Coro.expand_loop(64, src, 0, StrBuf::new(), StrBuf::new());
-        let +step_decl = if src.contains("struct CoroStep ") { "" } else { "\nstruct CoroStep { kind: U64, op: String, payload: String, result: String, frame: String }\n" };
+        let +step_decl = if src.contains("struct CoroStep ") { "" } else { "\nstruct CoroStep { kind: u64, op: String, payload: String, result: String, frame: String }\n" };
         clean.concat(step_decl).concat(gen)
     }
 }
@@ -170,31 +170,35 @@ fn Ir.Coro.frame_init_fields(rem: u64, +vars: Vec<String>, +pnames: Vec<String>,
 }
 
 fn Ir.Coro.gen_one_coro(+fn_src: String) -> String {
-    let +lp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, "(", 0);
-    let +rp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, ")", lp);
-    let +fname = fn_src.slice(3, lp).trim();
-    let +p_raw = fn_src.slice(lp.wrap_add(1), rp).trim();
-    let +pparts = Ir.Coro.split_args_top(p_raw.len().wrap_add(1), p_raw, 0, 0, 0, false, Core.Str.empty_strs());
-    let +pnames = Ir.Coro.parse_param_names(pparts.len().wrap_add(1), pparts, 0, Core.Str.empty_strs());
-    let +after_rp = fn_src.slice(rp.wrap_add(1), fn_src.len());
-    let +needs_pos = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "needs", 0);
-    let +search_from = if needs_pos < after_rp.len() {
-        let +nb_end = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "}", needs_pos);
-        nb_end.wrap_add(1)
+    if fn_src.contains("(") == false || fn_src.contains(")") == false {
+        ""
     } else {
-        0
-    };
-    let +lb = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", search_from);
-    let +rb = Ir.Coro.find_matching_brace(after_rp.len().wrap_add(1), after_rp, lb.wrap_add(1), 1);
-    let +body = after_rp.slice(lb.wrap_add(1), rb).trim();
-    let +stmts = Ir.Coro.split_top_stmts(body.len().wrap_add(1), body, 0, 0, 0, false, Core.Str.empty_strs());
-    let +lvars = Ir.Coro.collect_let_vars(stmts.len().wrap_add(1), stmts, 0, pnames);
-    let +fdecl = Ir.Coro.frame_fields_decl(lvars.len().wrap_add(1), lvars, 0, StrBuf::new());
-    let +finit = Ir.Coro.frame_init_fields(lvars.len().wrap_add(1), lvars, pnames, 0, StrBuf::new());
-    let +unpack0 = Ir.Coro.unpack_vars(pnames.len().wrap_add(1), pnames, 0, "", StrBuf::new());
-    let +states_c = Ir.Coro.emit_states_loop(stmts.len().wrap_add(1), stmts, 0, 0, fname, lvars, pnames, StrBuf::new().push(unpack0));
-    let +cname = fname.replace(".", "_");
-    f"\nstruct CoroFrame__${cname} { state: U64${fdecl} }\n@export fn coro_start__${cname}(${p_raw}) -> String {\n    CoroFrame__${cname} { state: 0${finit} }.to_json()\n}\n@export fn coro_step__${cname}(+_fjson: String, +_resume: String) -> String {\n    match CoroFrame__${cname}::from_json(_fjson) {\n        Result::Ok(_f) => if _f.state == 0 {\n${states_c}        } else {\n            CoroStep { kind: 0, op: \"\", payload: \"\", result: \"\", frame: _fjson }.to_json()\n        },\n        Result::Err(_) => CoroStep { kind: 0, op: \"\", payload: \"\", result: \"ERROR:BadFrame\", frame: \"\" }.to_json(),\n    }\n}\n"
+        let +lp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, "(", 0);
+        let +rp = Core.Str.find_sub_loop(fn_src.len().wrap_add(1), fn_src, ")", lp);
+        let +fname = fn_src.slice(3, lp).trim();
+        let +p_raw = fn_src.slice(lp.wrap_add(1), rp).trim();
+        let +pparts = Ir.Coro.split_args_top(p_raw.len().wrap_add(1), p_raw, 0, 0, 0, false, Core.Str.empty_strs());
+        let +pnames = Ir.Coro.parse_param_names(pparts.len().wrap_add(1), pparts, 0, Core.Str.empty_strs());
+        let +after_rp = fn_src.slice(rp.wrap_add(1), fn_src.len());
+        let +needs_pos = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "needs", 0);
+        let +search_from = if needs_pos < after_rp.len() {
+            let +nb_end = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "}", needs_pos);
+            nb_end.wrap_add(1)
+        } else {
+            0
+        };
+        let +lb = Core.Str.find_sub_loop(after_rp.len().wrap_add(1), after_rp, "{", search_from);
+        let +rb = Ir.Coro.find_matching_brace(after_rp.len().wrap_add(1), after_rp, lb.wrap_add(1), 1);
+        let +body = after_rp.slice(lb.wrap_add(1), rb).trim();
+        let +stmts = Ir.Coro.split_top_stmts(body.len().wrap_add(1), body, 0, 0, 0, false, Core.Str.empty_strs());
+        let +lvars = Ir.Coro.collect_let_vars(stmts.len().wrap_add(1), stmts, 0, pnames);
+        let +fdecl = Ir.Coro.frame_fields_decl(lvars.len().wrap_add(1), lvars, 0, StrBuf::new());
+        let +finit = Ir.Coro.frame_init_fields(lvars.len().wrap_add(1), lvars, pnames, 0, StrBuf::new());
+        let +unpack0 = Ir.Coro.unpack_vars(pnames.len().wrap_add(1), pnames, 0, "", StrBuf::new());
+        let +states_c = Ir.Coro.emit_states_loop(stmts.len().wrap_add(1), stmts, 0, 0, fname, lvars, pnames, StrBuf::new().push(unpack0));
+        let +cname = fname.replace(".", "_");
+        f"\nstruct CoroFrame__${cname} { state: u64${fdecl} }\n@export fn coro_start__${cname}(${p_raw}) -> String {\n    CoroFrame__${cname} { state: 0${finit} }.to_json()\n}\n@export fn coro_step__${cname}(+_fjson: String, +_resume: String) -> String {\n    match CoroFrame__${cname}::from_json(_fjson) {\n        Result::Ok(_f) => if _f.state == 0 {\n${states_c}        } else {\n            CoroStep { kind: 0, op: \"\", payload: \"\", result: \"\", frame: _fjson }.to_json()\n        },\n        Result::Err(_) => CoroStep { kind: 0, op: \"\", payload: \"\", result: \"ERROR:BadFrame\", frame: \"\" }.to_json(),\n    }\n}\n"
+    }
 }
 
 fn Ir.Coro.has_coro_attr_loop(rem: u64, +src: String, pos: u64) -> bool {
