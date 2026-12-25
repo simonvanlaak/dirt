@@ -1,24 +1,18 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ci.yml'
-    tags:
-      - 'release/v*'
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
       reason:
-        description: 'Optional reason for manual CI/release run (e.g. hotfix 0.9.1)'
+        description: 'Reason for CI/release run (e.g. boundary v0.90.0 or release v0.90.0)'
         required: false
         default: 'manual trigger'
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/release/v') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -62,7 +56,7 @@ jobs:
           mv bin/dirt-linux-x86_64 bin/dirt-stage0
           rm -f bin/SHA256SUMS
           chmod +x bin/dirt-stage0
-          ./bin/dirt-stage0 build --promote
+          ./bin/dirt-stage0 build --promote || ./bin/dirt-stage0 promote
           rm -f bin/dirt-stage0
 
       - name: Enforce language-level structural & dependency budgets (Axiom 5)
@@ -96,14 +90,14 @@ jobs:
           fi
 
       - name: Export verified proof cache and prebuilt dirt.db artifacts
-        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           ./bin/dirt db cache export /tmp/dirt-cache.tsv.gz
           sqlite3 dirt.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"
           gzip -c dirt.db > /tmp/dirt.db.gz
 
       - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: dirt-proof-cache
           path: |
@@ -112,13 +106,13 @@ jobs:
           retention-days: 1
 
       - name: Package verified Linux release artifact
-        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           mkdir -p dist
           cp bin/dirt dist/dirt-linux-x86_64
 
       - name: Upload verified Linux release artifact
-        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: dirt-release-linux-x86_64
@@ -127,7 +121,7 @@ jobs:
 
   release:
     needs: [gate]
-    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -173,13 +167,9 @@ jobs:
             dist/dirt-linux-x86_64
             dist/SHA256SUMS
 
-      - name: Clean up temporary release/v* trigger tag
-        if: startsWith(github.ref, 'refs/tags/release/v')
-        run: git push origin ":${{ github.ref }}" || true
-
   publish-cache:
     needs: [gate]
-    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/release/v')) && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
