@@ -1,0 +1,68 @@
+host_test Rt.TestSVcs3.suite_db_tee_batch_per_def() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "dirt" } } });
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_dag.dirt.db", "", "", "");
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_git.dirt.db", "", "", "");
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_3way.dirt.db", "", "", "");
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_bare.git", "", "", "");
+    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_work", "", "", "");
+    let +dag_src = "fn leaf(x: U64) -> U64 { x.wrap_add(1) }\nfn mid(x: U64) -> U64 { leaf(x) }\nlaw mid_law(x: U64) -> { mid(x) == x.wrap_add(1) }\nfn main() -> U64 { mid(41) }\n";
+    let _wdag = Core.Fs.write_ok("/tmp/dt_dag.dirt", dag_src);
+    let +ddb = "/tmp/dt_dag.dirt.db";
+    let _di = Core.Proc.run_out(dirt, "init", ddb, "", "", "");
+    let +f38 = Check.Types.check_out("db_tee_batch_per_def", Core.Proc.run_out(dirt, "tee", ddb, "dev", "/tmp/dt_dag.dirt", ""), "0\n", "stored_batch: dev (4 defs)");
+    let +f39 = Check.Types.check_out("db_callers_blast_radius", Core.Proc.run_out(dirt, "callers", ddb, "dev", "leaf", ""), "0\n", "mid_law");
+    let +f40 = Check.Types.check_out("db_deps_closure", Core.Proc.run_out(dirt, "deps", ddb, "dev", "main", ""), "0\n", "leaf");
+    let +f41 = Check.Types.check_out("db_check_first_runs_z3", Core.Proc.run_out(dirt, "check", ddb, "dev", "", ""), "0\n", "laws: 1/1 passed");
+    let +f42 = Check.Types.check_out("db_check_second_hits_cache", Core.Proc.run_out(dirt, "check", ddb, "dev", "", ""), "0\n", "laws: 1/1 passed (1 cached)");
+    let +f43 = Check.Types.check_out("db_build_from_per_def_cached", Core.Proc.run_out(dirt, "build", ddb, "dev", "/tmp/dt_dag_bin", ""), "0\n", "laws: 1/1 passed (1 cached)");
+    let +f44 = Check.Types.check_out("db_per_def_bin_exec_42", Core.Proc.run_out("/tmp/dt_dag_bin", "", "", "", "", ""), "42\n", "");
+    let +mcp_req = f"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"req-2\",\"method\":\"tools/list\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_callers\",\"arguments\":{\"branch\":\"dev\",\"def_name\":\"leaf\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":\"chk-4\",\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_check\",\"arguments\":{\"branch\":\"dev\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"dirt_sql\",\"arguments\":{\"query\":\"DELETE FROM defs\"}}}\n";
+    let +mcp_out = Core.Proc.run_stdin(dirt, "mcp", ddb, mcp_req);
+    let +f52 = Check.Types.check_out("mcp_initialize_numeric_id", mcp_out, "0\n", "\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"");
+    let +f53 = Check.Types.check_out("mcp_tools_list_string_id", mcp_out, "0\n", "\"id\":\"req-2\",\"result\":{\"tools\":[");
+    let +f54 = Check.Types.check_out("mcp_tool_callers_blast_radius", mcp_out, "0\n", "mid_law");
+    let +f55 = Check.Types.check_out("mcp_tool_check_z3_clean_json", mcp_out, "0\n", "\"id\":\"chk-4\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"check: ok\"}]}");
+    let +f56 = Check.Types.check_out("mcp_tool_sql_blocks_mutation", mcp_out, "0\n", "ReadOnlySql");
+    let _g1 = Core.Proc.run_out("git", "init", "--bare", "/tmp/dt_bare.git", "", "");
+    let _g2 = Core.Proc.run_out("git", "init", "/tmp/dt_work", "", "", "");
+    let _g3 = Core.Proc.run_out("git", "-C", "/tmp/dt_work", "config", "user.email", "dirt@test");
+    let _g4 = Core.Proc.run_out("git", "-C", "/tmp/dt_work", "config", "user.name", "Dirt");
+    f38.wrap_add(f39).wrap_add(f40).wrap_add(f41).wrap_add(f42).wrap_add(f43).wrap_add(f44).wrap_add(f52).wrap_add(f53).wrap_add(f54).wrap_add(f55).wrap_add(f56).wrap_add(0)
+}
+}
+
+host_test Rt.TestSVcs3.suite_dump_ast_desugars_if_to_match() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "dirt" } } });
+    let +adb = "/tmp/dt_alpha.dirt.db";
+    let _acl = Core.Proc.run_out("rm", "-rf", adb, "", "", "");
+    let _ai = Core.Proc.run_out(dirt, "init", adb, "", "", "");
+    let _asrc = Core.Fs.write_ok("/tmp/dt_alpha.dirt", "fn f(a: U64) -> U64 { let x = a.wrap_add(1); if x == 0 { 0 } else { x } }\nfn g(b: U64) -> U64 { let y = b.wrap_add(1); if y == 0 { 0 } else { y } }\nfn caller(n: U64) -> U64 { f(n) }\nlaw caller_ok(n: U64) -> { caller(n) == g(n) }\nfn main() -> U64 { caller(41) }\n");
+    let _at = Core.Proc.run_out(dirt, "tee", adb, "dev", "/tmp/dt_alpha.dirt", "");
+    let +hf = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f'", "", "");
+    let +hg = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'g'", "", "");
+    let +f98 = if hf == hg && hf.len() > 64 {
+        let _ok = Io.println("PASS: debruijn_alpha_equiv_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: debruijn_alpha_equiv_blake3_hash => ${hf} vs ${hg}");
+        1
+    };
+    let +f99 = Check.Types.check_out("dump_ast_desugars_if_to_match", Core.Proc.run_out(dirt, "dump", adb, "dev", "--ast", ""), "0\n", "(Match");
+    let +f100 = Check.Types.check_out("dump_norm_shows_v1_debruijn", Core.Proc.run_out(dirt, "dump", adb, "dev", "--norm", ""), "0\n", "@db(0)");
+    let _amv = Core.Proc.run_out(dirt, "mv", adb, "dev", "f", "f_renamed");
+    let +f101 = Check.Types.check_out("semantic_mv_rewrites_callers_and_checks_z3", Core.Proc.run_out(dirt, "check", adb, "dev", "", ""), "0\n", "check: ok");
+    let +hf2 = Core.Proc.run_out(dirt, "sql", adb, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'f_renamed'", "", "");
+    let +f102 = if hf == hf2 {
+        let _ok = Io.println("PASS: semantic_mv_preserves_canonical_blake3_hash");
+        0
+    } else {
+        let _fl = Io.println(f"FAIL: semantic_mv_preserves_canonical_blake3_hash => ${hf} vs ${hf2}");
+        1
+    };
+    let +f103 = Check.Types.check_out("semantic_mv_builds_and_runs_42", Core.Proc.run_out(dirt, "test", adb, "dev", "", ""), "42\n", "");
+    f98.wrap_add(f99).wrap_add(f100).wrap_add(f101).wrap_add(f102).wrap_add(f103).wrap_add(0)
+}
+}
+

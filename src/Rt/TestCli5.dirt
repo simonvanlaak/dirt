@@ -1,0 +1,101 @@
+host_test Rt.TestCli5.selftest_cli_bounded_output() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "dirt" } } });
+        let +bad_io_src = "@register(CliVerb, \"bad\")\nfn bad_v() -> (U64, String) needs { Io } { let _p = Io.println(\"x\"); (0, \"\") }\n";
+        let +bad_io_cr = Emit.Build.check_dirt_source(bad_io_src);
+        let +bad_ret_src = "@register(CliVerb, \"bad2\")\nfn bad_v2() -> U64 { 0 }\n";
+        let +bad_ret_cr = Emit.Build.check_dirt_source(bad_ret_src);
+        let +v1 = Core.Proc.run_out(dirt, "--version", "", "", "", "");
+        let +v2 = Core.Proc.run_out(dirt, "-V", "", "", "", "");
+        let +gr_u = Core.Proc.run_out(dirt, "grep", "", "", "", "");
+        let +ht_src = "host_test ht_noisy_pass() { provide { RealIo } { let _p = Io.println(\"PASS_NOISE_SHOULD_NOT_APPEAR\"); 0 } }\nhost_test ht_noisy_fail() { provide { RealIo } { let _p = Io.println(\"FAIL_REASON_XYZ\"); 1 } }\nfn main() -> U64 { 0 }\n";
+        let +ht_bin = "/tmp/dt_ht_iso_test_bin";
+        let _rm0 = Core.Fs.rm_quiet(ht_bin);
+        let +crc = Db.Build.compile_file(ht_src, ht_bin);
+        let +ht_out = if crc == 0 { Core.Proc.run_env(ht_bin, "DIRT_HOST_TESTS", "1", "DIRT_TEST_JOBS", "2") } else { "COMPILE_FAIL" };
+        let _rm1 = Core.Fs.rm_quiet(ht_bin);
+        assert(bad_io_cr.err.contains("CliVerbIoForbidden"), "CliVerb with needs { Io } rejected at compile time")
+            .wrap_add(assert(bad_ret_cr.err.contains("CliVerbReturnType"), "CliVerb returning non-(U64,String) rejected at compile time"))
+            .wrap_add(assert(v1.starts_with("0\n") && v1.contains("dirt ") && v2 == v1, "version CliVerb handlers work"))
+            .wrap_add(assert(gr_u.starts_with("1\n"), "grep usage error bounded"))
+            .wrap_add(assert_eq(crc, 0, "host_test isolation binary compiles"))
+            .wrap_add(assert(ht_out.contains("PASS_NOISE_SHOULD_NOT_APPEAR") == false, "passing host_test stdout is discarded"))
+            .wrap_add(assert(ht_out.contains("host_test_fail: ht_noisy_fail") && ht_out.contains("FAIL_REASON_XYZ"), "failing host_test prints bounded captured output"))
+            .wrap_add(assert(ht_out.contains("host_tests: 1/2 passed"), "host_test summary line preserved"))
+    }
+}
+
+host_test Rt.TestCli5.selftest_cli_ops_register() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "dirt" } } });
+        let +r1 = Core.Proc.run_out(dirt, "sql", "", "", "", "");
+        let +r2 = Core.Proc.run_out(dirt, "dump", "", "", "", "");
+        let +r3 = Core.Proc.run_out(dirt, "pr", "", "", "", "");
+        let +r4 = Core.Proc.run_out(dirt, "vis", "", "", "", "");
+        let +r5 = Core.Proc.run_out(dirt, "topology", "", "", "", "");
+        let +r6 = Core.Proc.run_out(dirt, "toolchain", "", "", "", "");
+        let +r7 = Core.Proc.run_out(dirt, "emit-ts", "", "", "", "");
+        let +r8 = Core.Proc.run_out(dirt, "budget", "", "", "", "");
+        let +r9 = Core.Proc.run_out(dirt, "shovel", "", "", "", "");
+        assert(r1.starts_with("1\n"), f"sql usage: ${r1}")
+            .wrap_add(assert(r2.starts_with("0\n") || r2.starts_with("1\n"), f"dump handled: ${r2}"))
+            .wrap_add(assert(r3.starts_with("1\n"), f"pr usage: ${r3}"))
+            .wrap_add(assert(r4.starts_with("1\n"), f"vis usage: ${r4}"))
+            .wrap_add(assert(r5.starts_with("1\n"), f"topology usage: ${r5}"))
+            .wrap_add(assert(r6.starts_with("1\n"), f"toolchain usage: ${r6}"))
+            .wrap_add(assert(r7.starts_with("0\n") || r7.starts_with("1\n"), f"emit-ts handled: ${r7}"))
+            .wrap_add(assert(r8.starts_with("1\n"), f"budget usage: ${r8}"))
+            .wrap_add(assert(r9.starts_with("0\n"), f"shovel help: ${r9}"))
+    }
+}
+
+host_test Rt.TestCli5.selftest_large_branch_status_and_merge_budget() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "dirt" } } });
+        let +c_ok = Core.Text.cap_line("abcdef", 0) == "abcdef"
+            && Core.Text.cap_line("abcdef", 6) == "abcdef"
+            && Core.Text.cap_line("abcdef", 2) == "ab"
+            && Core.Text.cap_line("abcdef", 5) == "ab...";
+        let +arr3 = Core.Str.empty_strs().push("a").push("b").push("c");
+        let +sl_ok = Core.Text.summarize_lines(arr3, 2, 10, "more") == "a\nb\n... (1 more of 3 total; more)"
+            && Core.Text.summarize_lines(arr3, 5, 10, "more") == "a\nb\nc";
+        let +sc_ok = Core.Text.summarize_csv(arr3, 2) == "a, b, ... (+1 more of 3 total)"
+            && Core.Text.summarize_csv(arr3, 5) == "a, b, c";
+        let +db = "/tmp/dt_large_budget.db";
+        let +f1 = "/tmp/dt_large_budget.dirt";
+        let +f2 = "/tmp/dt_large_uncov.dirt";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "big_br");
+        let +s1 = for acc = StrBuf::new(); i in 0..30 {
+            acc.push(f"struct Autopilot.Ns0.Rec${i.to_str()} { v: U64 }\n")
+                .push(f"struct Autopilot.Ns1.Rec${i.to_str()} { v: U64 }\n")
+                .push(f"struct Autopilot.Ns2.Rec${i.to_str()} { v: U64 }\n")
+        };
+        let +s2 = for acc = s1; j in 0..25 { acc.push(f"struct Autopilot.Ns3.Rec${j.to_str()} { v: U64 }\n") };
+        let +s3 = for acc = s2; k in 0..15 { acc.push(f"effect Eff${k.to_str()} { fn ping() -> Bool; }\n") };
+        let +big_src = s3.push("fn Autopilot.Ns0.inc(x: U64) -> U64 { x.wrap_add(1) }\nlaw Autopilot.Ns0.inc_law(x: U64) -> { Autopilot.Ns0.inc(x) == x.wrap_add(1) }\nfn main() -> U64 { 0 }\n").finish();
+        let _w1 = Core.Fs.write_ok(f1, big_src);
+        let _t1 = Db.Store.db_tee_batch_opt(db, "big_br", f1, "seed 133 defs", false);
+        let +st_res = Core.Proc.run_out(dirt, "status", db, "big_br", "", "");
+        let +dc_res = Core.Proc.run_out(dirt, "diff", db, "big_br", "main", "--contracts");
+        let +mg1 = Core.Proc.run_out(dirt, "merge", db, "big_br", "", "");
+        let _ap = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
+        let +mg2 = Core.Proc.run_out(dirt, "merge", db, "big_br", "", "");
+        let _b2 = Db.Vcs.db_branch_create(db, "uncov_big");
+        let +uncov_src = for acc = StrBuf::new(); i in 0..100 { acc.push(f"fn Uncov.f${i.to_str()}(x: U64) -> U64 { x }\n") }.finish();
+        let _w2 = Core.Fs.write_ok(f2, uncov_src);
+        let _t2 = Db.Store.db_tee_batch_opt(db, "uncov_big", f2, "seed 100 uncovered fns", false);
+        let +mg3 = Core.Proc.run_out(dirt, "merge", db, "uncov_big", "", "");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let _rm2 = Core.Fs.rm_quiet(f1);
+        let _rm3 = Core.Fs.rm_quiet(f2);
+        assert(c_ok && sl_ok && sc_ok, "Core.Text bounded summarization helpers work")
+            .wrap_add(assert(st_res.starts_with("0\n") && st_res.contains("namespaces:") && st_res.contains("more of 133 total"), f"large-branch status summarizes semantically: ${st_res}"))
+            .wrap_add(assert(dc_res.starts_with("0\n") && dc_res.contains("more contract_shifted") && dc_res.contains("summary: early_cutoff="), f"large-branch diff --contracts summarizes shifts: ${dc_res}"))
+            .wrap_add(assert(mg1.starts_with("7\n") && mg1.contains("auto_pr_opened: p1") && mg1.contains("OutputBudgetExceeded") == false, f"large-branch auto PR output stays under budget: ${mg1}"))
+            .wrap_add(assert(mg2.starts_with("0\n") && mg2.contains("merged: big_br -> main") && mg2.contains("version:"), f"approved large-branch merge succeeds: ${mg2}"))
+            .wrap_add(assert(mg3.starts_with("6\n") && (mg3.contains("UncoveredDef") || mg3.contains("LawRequired")) && mg3.contains("+88 more of 100 total") && mg3.contains("OutputBudgetExceeded") == false, f"large-branch gate failure stays compact: ${mg3}"))
+    }
+}
+
