@@ -119,17 +119,22 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
 }
 
 fn Cli.Cmd.dispatch_edit_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if cmd == "tee" && (argc == 4 || (argc >= 5 && (av.get_str(4) == "-" || av.get_str(4).contains(".dirt") || av.get_str(4).contains("/") || av.get_str(4).starts_with("--")))) {
-        let +src_arg = if argc >= 5 && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "-" };
+    if cmd == "tee" {
+        let +a4 = if argc >= 5 { av.get_str(4) } else { "" };
         let +msg = Core.Args.flag_value(av, "--msg");
-        Db.Store.db_tee_batch_opt(av.get_str(2), av.get_str(3), src_arg, msg, Core.Args.has_flag(av, "--no-check") == false)
-    } else if cmd == "tee" {
-        if argc < 6 {
-            let _p = Io.println("usage: dirt tee [db] [branch] [name] <file.dirt|-> [--msg <why>] [--no-check] (name inferred from the source when omitted)");
+        let +rc_flag = Core.Args.has_flag(av, "--no-check") == false;
+        let +prop = Core.Args.has_flag(av, "--propagate");
+        if argc == 4 || a4 == "-" || a4.contains(".dirt") || a4.contains("/") || a4.starts_with("--") {
+            let +fp = if argc >= 5 && a4.starts_with("--") == false { a4 } else { "-" };
+            if prop { Db.Refactor.tee_batch_propagate_src(av.get_str(2), av.get_str(3), if fp == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(fp, "") }, msg, rc_flag) } else { Db.Store.db_tee_batch_opt(av.get_str(2), av.get_str(3), fp, msg, rc_flag) }
+        } else if argc < 6 {
+            let _p = Io.println("usage: dirt tee [db] [branch] [name] <file.dirt|-> [--msg <why>] [--no-check] [--propagate]");
             1
+        } else if prop {
+            let +fp = av.get_str(5);
+            Db.Refactor.tee_propagate_src(av.get_str(2), av.get_str(3), a4, if fp == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(fp, "") }, msg, rc_flag)
         } else {
-            let +msg = Core.Args.flag_value(av, "--msg");
-            Db.Store.db_tee(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), msg, Core.Args.has_flag(av, "--no-check") == false)
+            Db.Store.db_tee(av.get_str(2), av.get_str(3), a4, av.get_str(5), msg, rc_flag)
         }
     } else if cmd == "switch" {
         if argc < 4 { let _p = Io.println("usage: dirt switch [db] <branch> (creates it from main if missing)"); 1 } else { Db.Vcs.db_switch(av.get_str(2), av.get_str(3)) }
@@ -180,15 +185,27 @@ fn Cli.Cmd.dispatch_edit_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         } else if argc < 6 || (av.get_str(5) != "-" && argc < 7) {
             let _p = Io.println("usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run]");
             1
-        } else if has_on {
-            let +bad = Core.Args.first_unknown_flag(av, 5, "--old,--new,--msg", "--all,--dry-run,--no-check");
-            if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run]"); 1 } else { Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.flag_value(av, "--old"), Core.Args.flag_value(av, "--new"), Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--all"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false) }
-        } else if av.get_str(5) == "-" {
-            let +bad = Core.Args.first_unknown_flag(av, 6, "--msg", "--all,--dry-run,--no-check");
-            if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run]"); 1 } else { Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), "-", "", Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--all"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false) }
         } else {
-            let +bad = Core.Args.first_unknown_flag(av, 7, "--msg", "--all,--dry-run,--no-check");
-            if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run]"); 1 } else { Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--all"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false) }
+            let +is_stdin = has_on == false && av.get_str(5) == "-";
+            let +fstart = if has_on { 5 } else if is_stdin { 6 } else { 7 };
+            let +vflags = if has_on { "--old,--new,--msg" } else { "--msg" };
+            let +bad = Core.Args.first_unknown_flag(av, fstart, vflags, "--all,--dry-run,--no-check,--propagate");
+            if bad != "" {
+                let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run] [--propagate]");
+                1
+            } else {
+                let +oa = if has_on { Core.Args.flag_value(av, "--old") } else if is_stdin { "-" } else { av.get_str(5) };
+                let +na = if has_on { Core.Args.flag_value(av, "--new") } else if is_stdin { "" } else { av.get_str(6) };
+                let +pm = Core.Args.flag_value(av, "--msg");
+                let +pa = Core.Args.has_flag(av, "--all");
+                let +pd = Core.Args.has_flag(av, "--dry-run");
+                let +pc = Core.Args.has_flag(av, "--no-check") == false;
+                if Core.Args.has_flag(av, "--propagate") {
+                    Db.Refactor.patch_propagate_cli(av.get_str(2), av.get_str(3), av.get_str(4), oa, na, pm, pa, pd, pc)
+                } else {
+                    Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), oa, na, pm, pa, pd, pc)
+                }
+            }
         }
     } else if cmd == "fill" {
         if argc < 7 {
@@ -549,8 +566,11 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         } else if argc >= 4 && av.get_str(2).starts_with("--full:") {
             Db.Mut.check_full_uncached(av.get_str(2).slice(7, av.get_str(2).len()), av.get_str(3))
         } else if argc < 4 {
-            let _p = Io.println("usage: dirt check [db] [branch] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--no-laws] [--no-tests] [--stats]");
+            let _p = Io.println("usage: dirt check [db] [branch] [--fix] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--no-laws] [--no-tests] [--stats]");
             1
+        } else if Core.Args.has_flag(av, "--fix") {
+            let +frc = Db.Build.db_check_fix(av.get_str(2), av.get_str(3));
+            if frc != 0 { frc } else { Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3)) }
         } else if Core.Args.has_flag(av, "--gates") {
             Db.Merge.check_gates_preflight(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else if Core.Args.has_flag(av, "--budgets") && Cli.Main.cli_looks_like_db(av.get_str(2)) == false {

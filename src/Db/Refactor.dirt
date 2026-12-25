@@ -239,6 +239,52 @@ fn Db.Refactor.mv_prefix_core_loop(
     }
 }
 
+fn Db.Refactor.patch_propagate_cli(
+    +db: String,
+    +branch: String,
+    +name: String,
+    +old_arg: String,
+    +new_arg: String,
+    +msg: String,
+    allow_multi: Bool,
+    dry: Bool,
+    run_check: Bool,
+) -> U64 needs { Sqlite, Io } {
+    if dry {
+        Db.Store.db_patch_cli(db, branch, name, old_arg, new_arg, msg, allow_multi, true, run_check)
+    } else {
+        let +pair = if old_arg == "-" { Parse.Syntax.parse_patch_block(Core.Util.read_stdin_all()) } else { (old_arg, new_arg) };
+        let (old_s, new_s) = pair;
+        if old_s == "" {
+            let _e = Io.println("error: InvalidPatchFormat (expected <<<OLD\\n...\\n===NEW\\n...\\n>>>END)");
+            5
+        } else {
+            let +cur = Db.Schema.get_def_src(db, branch, name);
+            let +prev_needs = if cur != "" && cur != "OK" && cur.starts_with("ERROR") == false { Db.Mirror.extract_needs_csv(cur) } else { "" };
+            let +cnt = if cur == "" || cur == "OK" || cur.starts_with("ERROR") { 0 } else { Core.Str.count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0) };
+            if cnt == 0 && cur != "" && cur != "OK" && cur.starts_with("ERROR") == false {
+                let _e = Io.println(f"error: PatchTargetNotFound (${name})\n  ${Core.Util.patch_miss_hint(db, branch, name, cur, old_s)}");
+                5
+            } else {
+                let +res = Db.Store.db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
+                if res.starts_with("patched:") {
+                    let _p = Io.println(Db.Refactor.strip_ripple_block(res));
+                    let +next_src = Db.Schema.get_def_src(db, branch, name);
+                    let +added = Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(next_src), prev_needs);
+                    let +prop = if added != "" { Db.History.propagate_from_def(db, branch, name, added) } else { "" };
+                    let _pp = if prop != "" { Io.println(prop) } else { true };
+                    let _hn = Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name));
+                    let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+                    0
+                } else {
+                    let _p = Io.println(res);
+                    if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
+                }
+            }
+        }
+    }
+}
+
 fn Db.Refactor.prepend_public_attr(+src: String) -> String {
     if src.starts_with("@public\n") || src.starts_with("@public ") {
         src
@@ -365,9 +411,85 @@ fn Db.Refactor.rename_prefix(+name: String, +oldp: String, +newp: String) -> Str
     }
 }
 
+fn Db.Refactor.strip_ripple_block(+out: String) -> String {
+    let +p = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\nneeds_ripple(", 0);
+    if p < out.len() { out.slice(0, p) } else { out }
+}
+
 fn Db.Refactor.sub_ns_under(+prefix: String, +def_name: String) -> String {
     let +ns = Db.Vcs.ns_of(def_name);
     Db.Topology.child_under(prefix, ns)
+}
+
+fn Db.Refactor.tee_batch_propagate_src(+db: String, +branch: String, +src: String, +msg: String, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +cs = Core.Ingest.normalize_source(src, msg);
+        let +ts = Lex.lex_source(cs.src);
+        if ts.err != "" {
+            let _e = Io.println("error: ".concat(ts.err));
+            if ts.err.starts_with("CommentsForbidden") { 2 } else { 5 }
+        } else {
+            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                let +bad_sql = Db.SqlPolicy.check_batch_raw_sql_loop(sr.names.len().wrap_add(1), sr.names, sr.srcs, 0);
+                if bad_sql != "" {
+                    let _e = Io.println(Db.SqlPolicy.fmt_raw_sql_err(bad_sql));
+                    7
+                } else {
+                    let +prev_map = Db.History.snapshot_needs_map(db, branch, sr.names);
+                    let +res = Db.Store.batch_tee(db, branch, src, msg);
+                    let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+                    let _p = Io.println(Db.Refactor.strip_ripple_block(res));
+                    let _pr = for cnt = 0; i in 0..sr.names.len() {
+                        if sr.kinds.get_str(i) != "fn" {
+                            cnt
+                        } else {
+                            let +nm = sr.names.get_str(i);
+                            let +added = Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(sr.srcs.get_str(i)), prev_map.get_str(nm));
+                            let +prop = if added != "" { Db.History.propagate_from_def(db, branch, nm, added) } else { "" };
+                            let _pp = if prop != "" { Io.println(prop) } else { true };
+                            cnt.wrap_add(1)
+                        }
+                    };
+                    let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
+                    let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
+                    let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
+                    let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
+                    0
+                }
+            }
+        }
+    }
+}
+
+fn Db.Refactor.tee_propagate_src(+db: String, +branch: String, +name: String, +src: String, +msg: String, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    if name.starts_with("-") {
+        let _e = Io.println(f"error: InvalidDefName (${name}) | hint: pass '-' before '--msg' or omit def name to read from stdin");
+        1
+    } else {
+        let +prev_src = Db.Schema.get_def_src(db, branch, name);
+        let +prev_needs = if prev_src != "" && prev_src != "OK" && prev_src.starts_with("ERROR") == false { Db.Mirror.extract_needs_csv(prev_src) } else { "" };
+        let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
+        if res.starts_with("stored:") {
+            let _p = Io.println(Db.Refactor.strip_ripple_block(res));
+            let +cur_src = Db.Schema.get_def_src(db, branch, name);
+            let +added = Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(cur_src), prev_needs);
+            let +prop = if added != "" { Db.History.propagate_from_def(db, branch, name, added) } else { "" };
+            let _pp = if prop != "" { Io.println(prop) } else { true };
+            let _hn = Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name));
+            let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+            0
+        } else {
+            let _p = Io.println(res);
+            if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+        }
+    }
 }
 
 fn Db.Refactor.topology_cycles(+db: String, +branch: String, +ns: String) -> U64 needs { Sqlite, Io } {

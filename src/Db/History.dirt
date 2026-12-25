@@ -1,6 +1,155 @@
+struct Db.History.RippleState {
+    queue: Array<String>,
+    visited: Map<String, U64>,
+    int_list: Array<String>,
+    int_effs: Map<String, String>,
+    bnd_list: Array<String>,
+    bnd_reasons: Map<String, String>,
+}
+
+fn Db.History.apply_fn_needs_update(+db: String, +branch: String, +name: String, +add_csv: String, +rationale: String) -> String needs { Sqlite } {
+    let +cur = Db.Schema.get_def_src(db, branch, name);
+    if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
+        ""
+    } else {
+        let +next_src = Db.Canon.rewrite_fn_add_needs(cur, add_csv);
+        if next_src == cur {
+            ""
+        } else {
+            let +h = Core.Hash.content_hash(Db.Canon.canon_decl_norm(next_src));
+            let _ti = Db.Schema.ensure_def_iface(db);
+            let +prev_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
+            let _u1 = Core.Sql.run(db, Core.Sql.update("defs").set("src", next_src).where_eq("branch", branch).where_eq("name", name));
+            let _u2 = Core.Sql.run(db, Core.Sql.update("defs").set("hash", h).where_eq("branch", branch).where_eq("name", name));
+            let _ih = Db.Store.db_record_iface(db, branch, name, next_src, h);
+            let +cur_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
+            let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, rationale);
+            let _rt = Db.Schema.ensure_rationale(db);
+            let _rm = Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", rationale));
+            Db.Canon.fn_sig_line(next_src)
+        }
+    }
+}
+
+fn Db.History.boundary_reason(
+    +cname: String,
+    +ckind: String,
+    +csrc: String,
+    +base_unit: String,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> String {
+    if ckind != "fn" {
+        ckind
+    } else if cname == "main" {
+        "entrypoint"
+    } else if Db.Topology.is_public_src(csrc) {
+        "@public"
+    } else if Db.Topology.has_entrypoint_src(csrc) {
+        "@register"
+    } else {
+        let +c_unit = Db.Topology.effective_unit_loop(16, Db.Vcs.ns_of(cname), roles, has_ch);
+        if c_unit != base_unit {
+            if c_unit != "" { f"cross-topology: ${c_unit}" } else { "cross-topology" }
+        } else {
+            ""
+        }
+    }
+}
+
+fn Db.History.collect_needs_ripple(
+    +db: String,
+    +branch: String,
+    +name: String,
+    +added_csv: String,
+) -> Db.History.RippleState needs { Sqlite } {
+    let +empty = Db.History.RippleState {
+        queue: Core.Str.empty_strs(),
+        visited: Core.Util.empty_u64_map(),
+        int_list: Core.Str.empty_strs(),
+        int_effs: Core.Str.empty_str_map(),
+        bnd_list: Core.Str.empty_strs(),
+        bnd_reasons: Core.Str.empty_str_map(),
+    };
+    if added_csv == "" {
+        empty
+    } else {
+        let (roles, has_ch) = Db.History.load_topo_roles(db, branch);
+        let +layer_effs = Db.History.load_layer_effs(db, branch);
+        let +base_unit = Db.Topology.effective_unit_loop(16, Db.Vcs.ns_of(name), roles, has_ch);
+        let +effs = added_csv.split(",");
+        for acc = empty; i in 0..effs.len() {
+            let +ef = effs.get_str(i).trim();
+            if ef == "" {
+                acc
+            } else {
+                let +st0 = Db.History.RippleState {
+                    queue: Core.Str.empty_strs().push(name),
+                    visited: Core.Util.empty_u64_map().insert(name, 1),
+                    int_list: acc.int_list,
+                    int_effs: acc.int_effs,
+                    bnd_list: acc.bnd_list,
+                    bnd_reasons: acc.bnd_reasons,
+                };
+                Db.History.ripple_bfs_loop(512, db, branch, 0, ef, base_unit, roles, has_ch, layer_effs, st0)
+            }
+        }
+    }
+}
+
 fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
     let _tp = Core.Fmt.prov_ensure_table(db);
     Core.Sql.run(db, Core.Sql.create_table("conflict_events").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL"))
+}
+
+fn Db.History.fmt_batch_needs_ripple(
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    +kinds: Array<String>,
+    +srcs: Array<String>,
+    +prev_map: Map<String, String>,
+) -> String needs { Sqlite } {
+    let (_has, sb) = for st = (false, StrBuf::new()); i in 0..names.len() {
+        let (h0, s0) = st;
+        if kinds.get_str(i) != "fn" {
+            (h0, s0)
+        } else {
+            let +nm = names.get_str(i);
+            let +added = Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(srcs.get_str(i)), prev_map.get_str(nm));
+            let +rep = if added != "" { Db.History.fmt_needs_ripple(db, branch, nm, added) } else { "" };
+            if rep == "" { (h0, s0) } else if h0 == false { (true, s0.push(rep)) } else { (true, s0.push("\n").push(rep)) }
+        }
+    };
+    sb.finish()
+}
+
+fn Db.History.fmt_batch_tee_out(
+    +db: String,
+    +branch: String,
+    +prefix: String,
+    +orig_src: String,
+    +cs: IngestRes,
+    +sr: SplitRes,
+    +prev_map: Map<String, String>,
+) -> String needs { Sqlite } {
+    let +base = Core.Ingest.fmt_ingest_diff(prefix, orig_src, cs);
+    let +rip = Db.History.fmt_batch_needs_ripple(db, branch, sr.names, sr.kinds, sr.srcs, prev_map);
+    if rip != "" { f"${base}\n${rip}" } else { base }
+}
+
+fn Db.History.fmt_capped_names(+names: Array<String>, +reasons: Map<String, String>, max_show: U64) -> String {
+    let +lim = if names.len() < max_show { names.len() } else { max_show };
+    let +head = for sb = StrBuf::new(); i in 0..lim {
+        let +nm = names.get_str(i);
+        let +entry = if reasons.contains(nm) { f"${nm} (${reasons.get_str(nm)})" } else { nm };
+        if i == 0 { sb.push(entry) } else { sb.push(", ").push(entry) }
+    }.finish();
+    if names.len() > lim {
+        f"${head}, ... (+${names.len().sat_sub(lim)} more)"
+    } else {
+        head
+    }
 }
 
 fn Db.History.fmt_check_law_fail_json(+db: String, +branch: String) -> String needs { Sqlite } {
@@ -9,6 +158,87 @@ fn Db.History.fmt_check_law_fail_json(+db: String, +branch: String) -> String ne
     let +fdef = if has_fl { fl.split(", ").get_str(0) } else { "" };
     let +fmsg = if has_fl { f"law verification failed: ${fl}" } else { "one or more laws failed verification" };
     f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"${fdef.json_escape()}\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"${fmsg.json_escape()}\",\"hint\":\"run dirt check without --json for full prover trace\"}]}"
+}
+
+fn Db.History.fmt_needs_ripple(+db: String, +branch: String, +name: String, +added_csv: String) -> String needs { Sqlite } {
+    if added_csv == "" {
+        ""
+    } else {
+        let +r = Db.History.collect_needs_ripple(db, branch, name, added_csv);
+        if r.int_list.len() == 0 && r.bnd_list.len() == 0 {
+            ""
+        } else {
+            let +sb0 = StrBuf::new().push(f"needs_ripple(+${added_csv}):");
+            let +sb1 = if r.int_list.len() > 0 {
+                sb0.push(f"\n  internal (${r.int_list.len()}): ${Db.History.fmt_capped_names(r.int_list, Core.Str.empty_str_map(), 12)}")
+            } else {
+                sb0
+            };
+            let +sb2 = if r.bnd_list.len() > 0 {
+                sb1.push(f"\n  boundary (${r.bnd_list.len()}): ${Db.History.fmt_capped_names(r.bnd_list, r.bnd_reasons, 12)}")
+            } else {
+                sb1
+            };
+            let +hint = if r.int_list.len() > 0 {
+                f"\n  hint: run 'dirt check --fix' to propagate to ${r.int_list.len()} internal callers, or wrap in 'provide { ... }'"
+            } else {
+                "\n  hint: update boundary callers explicitly or wrap in 'provide { ... }'"
+            };
+            sb2.push(hint).finish()
+        }
+    }
+}
+
+fn Db.History.fmt_tee_out(
+    +db: String,
+    +branch: String,
+    +name: String,
+    +dkind: String,
+    +orig_src: String,
+    +cs: IngestRes,
+    +prev_needs: String,
+) -> String needs { Sqlite } {
+    let +base = Core.Ingest.fmt_ingest_diff(f"stored: ${branch}/${name}", orig_src, cs);
+    let +added = if dkind == "fn" { Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(cs.src), prev_needs) } else { "" };
+    let +rip = if added != "" { Db.History.fmt_needs_ripple(db, branch, name, added) } else { "" };
+    if rip != "" { f"${base}\n${rip}" } else { base }
+}
+
+fn Db.History.load_layer_effs(+db: String, +branch: String) -> Map<String, String> needs { Sqlite } {
+    let +ks = Core.Str.empty_strs().push("layer").push("extern");
+    let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_in("kind", ks).order_by("name", ""));
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        Core.Str.empty_str_map()
+    } else {
+        let +names = raw.split("\n");
+        for acc = Core.Str.empty_str_map(); i in 0..names.len() {
+            let +nm = names.get_str(i);
+            let +src = Db.Schema.get_def_src(db, branch, nm);
+            if src.contains("layer ") == false {
+                acc
+            } else {
+                let +ts = Lex.lex_source_unexpanded(src);
+                let +n = ts.kinds.len();
+                for m = acc; j in 0..n {
+                    if ts.texts.get_str(j) == "layer" && j.wrap_add(3) < n && ts.texts.get_str(j.wrap_add(2)) == ":" {
+                        m.insert(ts.texts.get_str(j.wrap_add(1)), ts.texts.get_str(j.wrap_add(3)))
+                    } else {
+                        m
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.History.load_topo_roles(+db: String, +branch: String) -> (Map<String, String>, Map<String, String>) needs { Sqlite } {
+    let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        (Core.Str.empty_str_map(), Core.Str.empty_str_map())
+    } else {
+        let +lines = raw.split("\n");
+        Db.Topology.load_roles_loop(lines.len().wrap_add(1), lines, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map())
+    }
 }
 
 fn Db.History.mv_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
@@ -114,6 +344,11 @@ fn Db.History.mv_sync_meta(+db: String, +branch: String, +old_name: String, +new
     0
 }
 
+fn Db.History.prev_needs_of(+db: String, +branch: String, +name: String) -> String needs { Sqlite } {
+    let +ps = Db.Schema.get_def_src(db, branch, name);
+    if ps != "" && ps != "OK" && ps.starts_with("ERROR") == false { Db.Mirror.extract_needs_csv(ps) } else { "" }
+}
+
 fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
     let +rat_sub = Core.Sql.from("provenance").select("intent, MAX(id) AS mid").where_eq("def_name", def_name).where_ne("intent", "").group_by("intent").order_by("mid", "DESC").limit(2);
@@ -182,6 +417,41 @@ fn Db.History.print_hotspots(+db: String) -> U64 needs { Sqlite, Io } {
     0
 }
 
+fn Db.History.propagate_from_def(+db: String, +branch: String, +name: String, +added_csv: String) -> String needs { Sqlite } {
+    if added_csv == "" {
+        ""
+    } else {
+        let +r = Db.History.collect_needs_ripple(db, branch, name, added_csv);
+        if r.int_list.len() == 0 && r.bnd_list.len() == 0 {
+            ""
+        } else {
+            let (cnt, lines) = for st = (0, StrBuf::new()); i in 0..r.int_list.len() {
+                let (c0, sb0) = st;
+                let +cn = r.int_list.get_str(i);
+                let +ef = r.int_effs.get_str(cn);
+                let +sig = Db.History.apply_fn_needs_update(db, branch, cn, ef, f"propagate needs { ${ef} } from ${name}");
+                if sig != "" { (c0.wrap_add(1), sb0.push(f"\n  ${cn}: ${sig}")) } else { (c0, sb0) }
+            };
+            let _sn = if cnt > 0 {
+                Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "propagate").set("detail", f"${name} -> ${cnt} caller(s)"))
+            } else {
+                "OK"
+            };
+            let +part1 = if cnt > 0 { f"propagated needs (+${added_csv}) to ${cnt} internal caller(s):${lines.finish()}" } else { "" };
+            let +part2 = if r.bnd_list.len() > 0 {
+                let +blines = for sb = StrBuf::new(); i in 0..r.bnd_list.len() {
+                    let +bn = r.bnd_list.get_str(i);
+                    sb.push(f"\n  ${bn} (${r.bnd_reasons.get_str(bn)})")
+                }.finish();
+                f"propagate: stopped at ${r.bnd_list.len()} boundary caller(s) (edit explicitly or wrap in 'provide { ... }'):${blines}"
+            } else {
+                ""
+            };
+            if part1 != "" && part2 != "" { f"${part1}\n${part2}" } else if part1 != "" { part1 } else { part2 }
+        }
+    }
+}
+
 fn Db.History.record_batch_prov_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +msg: String) -> U64 needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         0
@@ -215,6 +485,70 @@ fn Db.History.record_conflicts_loop(rem: U64, idx: U64, +db: String, +branch: St
                 printed.wrap_add(1)
             } else { printed };
             Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
+        }
+    }
+}
+
+fn Db.History.ripple_bfs_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    qidx: U64,
+    +eff: String,
+    +base_unit: String,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+    +layer_effs: Map<String, String>,
+    +st: Db.History.RippleState,
+) -> Db.History.RippleState needs { Sqlite } {
+    if rem == 0 || qidx >= st.queue.len() {
+        st
+    } else {
+        let +cur = st.queue.get_str(qidx);
+        let +raw = Core.Sql.run(db, Core.Sql.from("def_deps").distinct().select("def_name").where_eq("branch", branch).where_eq("dep_name", cur).order_by("def_name", ""));
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            Db.History.ripple_bfs_loop(rem.sat_sub(1), db, branch, qidx.wrap_add(1), eff, base_unit, roles, has_ch, layer_effs, st)
+        } else {
+            let +callers = raw.split("\n");
+            let +st2 = for acc = st; i in 0..callers.len() {
+                let +c = callers.get_str(i);
+                if c == "" || acc.visited.contains(c) {
+                    acc
+                } else {
+                    let +v1 = acc.visited.insert(c, 1);
+                    let +ckind = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", branch).where_eq("name", c));
+                    let +csrc = Db.Schema.get_def_src(db, branch, c);
+                    if csrc == "" || csrc == "OK" || csrc.starts_with("ERROR") {
+                        Db.History.RippleState { queue: acc.queue, visited: v1, int_list: acc.int_list, int_effs: acc.int_effs, bnd_list: acc.bnd_list, bnd_reasons: acc.bnd_reasons }
+                    } else if Db.Canon.eff_csv_has(Db.Mirror.extract_needs_csv(csrc), eff) || Db.Canon.src_provides_eff(csrc, eff, layer_effs) {
+                        Db.History.RippleState { queue: acc.queue, visited: v1, int_list: acc.int_list, int_effs: acc.int_effs, bnd_list: acc.bnd_list, bnd_reasons: acc.bnd_reasons }
+                    } else {
+                        let +reason = Db.History.boundary_reason(c, ckind, csrc, base_unit, roles, has_ch);
+                        if reason == "" {
+                            let +il1 = if acc.int_effs.contains(c) { acc.int_list } else { acc.int_list.push(c) };
+                            let +ie1 = acc.int_effs.insert(c, Db.Canon.eff_csv_merge(acc.int_effs.get_str(c), eff));
+                            Db.History.RippleState { queue: acc.queue.push(c), visited: v1, int_list: il1, int_effs: ie1, bnd_list: acc.bnd_list, bnd_reasons: acc.bnd_reasons }
+                        } else {
+                            let +bl1 = if acc.bnd_reasons.contains(c) { acc.bnd_list } else { acc.bnd_list.push(c) };
+                            let +br1 = if acc.bnd_reasons.contains(c) { acc.bnd_reasons } else { acc.bnd_reasons.insert(c, reason) };
+                            Db.History.RippleState { queue: acc.queue, visited: v1, int_list: acc.int_list, int_effs: acc.int_effs, bnd_list: bl1, bnd_reasons: br1 }
+                        }
+                    }
+                }
+            };
+            Db.History.ripple_bfs_loop(rem.sat_sub(1), db, branch, qidx.wrap_add(1), eff, base_unit, roles, has_ch, layer_effs, st2)
+        }
+    }
+}
+
+fn Db.History.snapshot_needs_map(+db: String, +branch: String, +names: Array<String>) -> Map<String, String> needs { Sqlite } {
+    for acc = Core.Str.empty_str_map(); i in 0..names.len() {
+        let +nm = names.get_str(i);
+        let +ps = Db.Schema.get_def_src(db, branch, nm);
+        if ps != "" && ps != "OK" && ps.starts_with("ERROR") == false {
+            acc.insert(nm, Db.Mirror.extract_needs_csv(ps))
+        } else {
+            acc
         }
     }
 }

@@ -1,3 +1,99 @@
+host_test Rt.Postel.selftest_check_fix_effect_propagation() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_test_check_fix.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn App.leaf() -> U64 needs { Clock } { Clock.now() }\nfn App.mid(\n    x: U64,\n) -> U64 {\n    App.leaf().wrap_add(x)\n}\nfn App.top(x: U64) -> U64 { App.mid(x) }\nfn App.wrapped() -> U64 { provide { FixedClock } { App.leaf() } }\n@public fn App.api() -> U64 { App.top(1) }\nfn Other.ext_caller() -> U64 { App.top(2) }\nlaw App.top_ok(x: U64) -> { provide { FixedClock } { App.top(x) } == x.wrap_add(42) }\nfn main() -> U64 { provide { FixedClock } { App.api().wrap_add(App.wrapped()) } }\n";
+        let _sb = Db.Store.batch_tee(db, "dev", seed, "seed");
+        let +rc_ro = Db.Query.db_check_opts(db, "dev", false);
+        let +mid_ro = Db.Schema.get_def_src(db, "dev", "App.mid");
+        let +rc_main = Db.Build.db_check_fix(db, "main");
+        let +rc_fix = Db.Build.db_check_fix(db, "dev");
+        let +mid_fix = Db.Schema.get_def_src(db, "dev", "App.mid");
+        let +top_fix = Db.Schema.get_def_src(db, "dev", "App.top");
+        let +api_fix = Db.Schema.get_def_src(db, "dev", "App.api");
+        let +oth_fix = Db.Schema.get_def_src(db, "dev", "Other.ext_caller");
+        let +wrp_fix = Db.Schema.get_def_src(db, "dev", "App.wrapped");
+        let +rat_mid = Core.Sql.run(db, Core.Sql.from("rationale").select("msg").where_eq("branch", "dev").where_eq("def_name", "App.mid"));
+        let +snap_fix = Core.Sql.run(db, Core.Sql.from("snapshots").select("COUNT(*)").where_eq("branch", "dev").where_eq("action", "check-fix"));
+        let +rc_after_fix = Db.Query.db_check_opts(db, "dev", false);
+        let _p_api = Db.Store.db_tee_src_core(db, "dev", "App.api", "@public fn App.api() -> U64 { provide { FixedClock } { App.top(1) } }\n", "wrap api");
+        let _p_oth = Db.Store.db_tee_src_core(db, "dev", "Other.ext_caller", "fn Other.ext_caller() -> U64 { provide { FixedClock } { App.top(2) } }\n", "wrap other");
+        let +rc_fix2 = Db.Build.db_check_fix(db, "dev");
+        let +rc_clean = if rc_fix2 == 0 { Db.Query.db_check_opts(db, "dev", false) } else { rc_fix2 };
+        let +rw_idem = Db.Canon.rewrite_fn_add_needs(mid_fix, "Clock");
+        let +rw_multi = Db.Canon.rewrite_fn_add_needs(top_fix, "Io");
+        let +sig_ml = Db.Canon.fn_sig_line(mid_fix);
+        let (pe1, pc1) = Db.Canon.parse_missing_cap_err("MissingCapability at 3:5: callee 'App.leaf' requires effects {Clock}");
+        let (pe2, pc2) = Db.Canon.parse_missing_cap_err("MissingCapability at 3:5: effect 'Fs' not in scope");
+        let (pe3, _pc3) = Db.Canon.parse_missing_cap_err("MissingCapability at 3:5: 'while' loop requires capability 'Diverge'");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_ro, 5, "default check remains strict MissingCapability error")
+            .wrap_add(assert(mid_ro.contains("needs") == false, "default check is strictly read-only"))
+            .wrap_add(assert_eq(rc_main, 7, "check --fix rejects protected main"))
+            .wrap_add(assert_eq(rc_fix, 0, "check --fix ran cleanly"))
+            .wrap_add(assert(mid_fix.contains("needs { Clock }"), f"multiline App.mid propagated: ${mid_fix}"))
+            .wrap_add(assert(top_fix.contains("needs { Clock }"), f"transitive App.top propagated: ${top_fix}"))
+            .wrap_add(assert(api_fix.contains("needs") == false, "check --fix stopped hard at @public"))
+            .wrap_add(assert(oth_fix.contains("needs") == false, "check --fix stopped hard at topology wall"))
+            .wrap_add(assert(wrp_fix.contains("needs") == false, "check --fix skipped provide-wrapped fn"))
+            .wrap_add(assert(rat_mid.contains("check --fix"), f"rationale recorded: ${rat_mid}"))
+            .wrap_add(assert(snap_fix != "0", "check-fix snapshot recorded"))
+            .wrap_add(assert_eq(rc_after_fix, 5, "boundaries still fail check until resolved"))
+            .wrap_add(assert_eq(rc_clean, 0, "check passes once boundaries wrap in provide"))
+            .wrap_add(assert_eq(rw_idem, mid_fix, "rewrite_fn_add_needs is idempotent"))
+            .wrap_add(assert(rw_multi.contains("needs { Clock, Io }"), f"appends to existing needs: ${rw_multi}"))
+            .wrap_add(assert(sig_ml.contains("fn App.mid") && sig_ml.contains("needs { Clock }"), f"multiline sig line: ${sig_ml}"))
+            .wrap_add(assert(pe1 == "Clock" && pc1 == "App.leaf" && pe2 == "Fs" && pc2 == "" && pe3 == "Diverge", "parse_missing_cap_err covers all forms"))
+    } } } } }
+}
+
+host_test Rt.Postel.selftest_needs_ripple_and_propagate() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_test_needs_ripple.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let +seed = "topology App = stream\ntopology Other = stream\neffect Clock { @infallible fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn App.leaf() -> U64 { 1 }\nfn App.mid() -> U64 { App.leaf() }\nfn App.top() -> U64 { App.mid() }\nfn App.wrapped() -> U64 { provide { FixedClock } { App.leaf() } }\nfn App.already() -> U64 needs { Clock } { App.leaf() }\n@public fn App.api() -> U64 { App.top() }\nfn Other.ext_caller() -> U64 { App.top() }\nfn main() -> U64 { provide { FixedClock } { App.api() } }\n";
+        let _sb = Db.Store.batch_tee(db, "dev", seed, "seed");
+        let +p_out = Db.Store.db_patch_core(db, "dev", "App.leaf", "fn App.leaf() -> U64 { 1 }", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }", "add clock", false);
+        let +mid_after_def = Db.Schema.get_def_src(db, "dev", "App.mid");
+        let +top_after_def = Db.Schema.get_def_src(db, "dev", "App.top");
+        let +prop_out = Db.History.propagate_from_def(db, "dev", "App.leaf", "Clock");
+        let +mid_after_prop = Db.Schema.get_def_src(db, "dev", "App.mid");
+        let +top_after_prop = Db.Schema.get_def_src(db, "dev", "App.top");
+        let +api_after_prop = Db.Schema.get_def_src(db, "dev", "App.api");
+        let +oth_after_prop = Db.Schema.get_def_src(db, "dev", "Other.ext_caller");
+        let +wrp_after_prop = Db.Schema.get_def_src(db, "dev", "App.wrapped");
+        let _s2 = Db.Store.batch_tee(db, "dev2", seed, "seed2");
+        let +rc_pp = Db.Refactor.patch_propagate_cli(db, "dev2", "App.leaf", "fn App.leaf() -> U64 { 1 }", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }", "prop", false, false, false);
+        let +d2_mid = Db.Schema.get_def_src(db, "dev2", "App.mid");
+        let +d2_api = Db.Schema.get_def_src(db, "dev2", "App.api");
+        let _s3 = Db.Store.batch_tee(db, "dev3", seed, "seed3");
+        let +rc_tp = Db.Refactor.tee_propagate_src(db, "dev3", "App.leaf", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }\n", "prop-tee", false);
+        let +d3_top = Db.Schema.get_def_src(db, "dev3", "App.top");
+        let _s4 = Db.Store.batch_tee(db, "dev4", seed, "seed4");
+        let +rc_tbp = Db.Refactor.tee_batch_propagate_src(db, "dev4", "fn App.leaf() -> U64 needs { Clock } { Clock.now() }\n", "prop-bt", false);
+        let +d4_mid = Db.Schema.get_def_src(db, "dev4", "App.mid");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert(p_out.contains("needs_ripple(+Clock):"), f"ripple header: ${p_out}")
+            .wrap_add(assert(p_out.contains("internal (2):") && p_out.contains("App.mid") && p_out.contains("App.top"), f"internal callers: ${p_out}"))
+            .wrap_add(assert(p_out.contains("boundary (2):") && p_out.contains("App.api (@public)") && p_out.contains("Other.ext_caller (cross-topology: Other)"), f"boundary callers: ${p_out}"))
+            .wrap_add(assert(p_out.contains("App.wrapped") == false && p_out.contains("App.already") == false, f"absorbed callers excluded: ${p_out}"))
+            .wrap_add(assert(p_out.contains("hint: run 'dirt check --fix' to propagate to 2 internal callers, or wrap in 'provide { ... }'"), f"ripple hint: ${p_out}"))
+            .wrap_add(assert(mid_after_def.contains("needs") == false && top_after_def.contains("needs") == false, "default patch did not mutate callers"))
+            .wrap_add(assert(prop_out.contains("App.mid: fn App.mid() -> U64 needs { Clock } {") && prop_out.contains("App.top: fn App.top() -> U64 needs { Clock } {"), f"propagate echoed sigs: ${prop_out}"))
+            .wrap_add(assert(prop_out.contains("App.api (@public)") && prop_out.contains("Other.ext_caller (cross-topology: Other)"), f"propagate reported boundaries: ${prop_out}"))
+            .wrap_add(assert(mid_after_prop.contains("needs { Clock }") && top_after_prop.contains("needs { Clock }"), "propagate updated internal callers"))
+            .wrap_add(assert(api_after_prop.contains("needs") == false && oth_after_prop.contains("needs") == false && wrp_after_prop.contains("needs") == false, "propagate did not cross boundaries or touch provide"))
+            .wrap_add(assert_eq(rc_pp, 0, "patch --propagate ok"))
+            .wrap_add(assert(d2_mid.contains("needs { Clock }") && d2_api.contains("needs") == false, "patch_propagate_cli propagated internal only"))
+            .wrap_add(assert_eq(rc_tp, 0, "tee --propagate ok"))
+            .wrap_add(assert(d3_top.contains("needs { Clock }"), "tee_propagate_src propagated transitive internal"))
+            .wrap_add(assert_eq(rc_tbp, 0, "tee batch --propagate ok"))
+            .wrap_add(assert(d4_mid.contains("needs { Clock }"), "tee_batch_propagate_src propagated internal"))
+    } } } } }
+}
+
 host_test Rt.Postel.selftest_parse_foreign_hints() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +c_pub = Emit.Build.compile_dirt_source("pub fn f() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
@@ -88,6 +184,38 @@ host_test Rt.Postel.selftest_postel_ingest() {
             .wrap_add(assert_eq(t3, "stored: dev/Math.clean", "canonical input has no warns"))
             .wrap_add(assert_eq(rc_b, 0, "db_tee_batch_opt succeeded"))
             .wrap_add(assert(stored3.contains("fn Math.triple(x: U64) -> U64"), "db_tee_batch_opt stored canonical src"))
+    } } } }
+}
+
+host_test Rt.Postel.selftest_postel_line_diff_echo() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_test_postel_diff_echo.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let +t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.add", "// add one\npub fn Demo::add(x: u64) -> u64 {\n    let +s = x.to_string();\n    x.wrap_add(1)\n}\n", "");
+        let +p1 = Db.Store.db_patch_core(db, "dev", "Demo.add", "x.wrap_add(1)", "// bump\n    let +v: Vec<u32> = Vec::new();\n    x.wrap_add(2)", "", false);
+        let +bt = Db.Store.batch_tee(db, "dev", "/* multi\nline */\npub fn Demo::id(x: bool) -> bool { x }\n", "m");
+        let +bp = Db.Store.db_batch_core(db, "dev", "@@patch Demo.id\n<<<OLD\n{ x }\n===NEW\n{ let +_v = Vec::new(); x }\n>>>END\n", "bp", false, false);
+        let +clean = Db.Store.db_tee_src_core(db, "dev", "Demo.clean", "fn Demo.clean(x: U64) -> U64 { x }\n", "ok");
+        let +huge_in = for sb = StrBuf::new().push("pub fn Demo::big(x: u64) -> u64 {\n"); j in 0..22 {
+            sb.push(f"    let +s${j} = x.to_string();\n")
+        }.push("    x\n}\n").finish();
+        let +huge_ir = Core.Ingest.normalize_source(huge_in, "big");
+        let +huge_out = Core.Ingest.fmt_ingest_diff("stored: dev/Demo.big", huge_in, huge_ir);
+        let +f_in = "/tmp/dt_test_postel_diff_batch.dirt";
+        let _wf = Core.Fs.write_ok(f_in, "// batch\npub fn Demo::b(x: u32) -> u32 { x }\n");
+        let +rc_b = Db.Store.db_tee_batch_opt(db, "dev", f_in, "", false);
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let _rm2 = Core.Fs.rm_quiet(f_in);
+        assert(t1.contains("-1: // add one") && t1.contains("+1: "), f"tee dropped comment diff: ${t1}")
+            .wrap_add(assert(t1.contains("-2: pub fn Demo::add(x: u64) -> u64 {") && t1.contains("+2: fn Demo.add(x: U64) -> U64 {"), f"tee postel line diff: ${t1}"))
+            .wrap_add(assert(t1.contains("-3:     let +s = x.to_string();") && t1.contains("+3:     let +s = x.to_str();"), f"tee body postel diff: ${t1}"))
+            .wrap_add(assert(p1.starts_with("patched:") && p1.contains("Vec<u32>") && p1.contains("Array<U32>"), f"patch postel diff: ${p1}"))
+            .wrap_add(assert(bt.contains("-1: /* multi") && bt.contains("+2: fn Demo.id(x: Bool) -> Bool { x }"), f"batch_tee multiline comment diff: ${bt}"))
+            .wrap_add(assert(bp.contains("Vec::new()") && bp.contains("Array::new()"), f"batch-patch postel diff: ${bp}"))
+            .wrap_add(assert_eq(clean, "stored: dev/Demo.clean", "canonical write has no diff"))
+            .wrap_add(assert(huge_out.contains("more normalized line(s); use 'dirt cat <def>' to inspect"), f"large diff bounded: ${huge_out}"))
+            .wrap_add(assert_eq(rc_b, 0, "db_tee_batch_opt ok"))
     } } } }
 }
 

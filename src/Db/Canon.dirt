@@ -288,6 +288,47 @@ fn Db.Canon.dump_norm_loop(rem: U64, idx: U64, +sr: SplitRes, mode_ast: Bool, +a
     }
 }
 
+fn Db.Canon.eff_csv_diff(+new_csv: String, +old_csv: String) -> String {
+    if new_csv == "" {
+        ""
+    } else {
+        let +parts = new_csv.split(",");
+        for acc = ""; i in 0..parts.len() {
+            let +it = parts.get_str(i).trim();
+            if it == "" || Db.Canon.eff_csv_has(old_csv, it) || Db.Canon.eff_csv_has(acc, it) {
+                acc
+            } else if acc == "" {
+                it
+            } else {
+                f"${acc}, ${it}"
+            }
+        }
+    }
+}
+
+fn Db.Canon.eff_csv_has(+csv: String, +eff: String) -> Bool {
+    if csv == "" || eff == "" {
+        false
+    } else {
+        let +parts = csv.split(",");
+        for found = false; i in 0..parts.len() {
+            found || parts.get_str(i).trim() == eff
+        }
+    }
+}
+
+fn Db.Canon.eff_csv_merge(+a: String, +b: String) -> String {
+    let +base = Db.Canon.eff_csv_diff(a, "");
+    let +extra = Db.Canon.eff_csv_diff(b, base);
+    if base == "" {
+        extra
+    } else if extra == "" {
+        base
+    } else {
+        f"${base}, ${extra}"
+    }
+}
+
 fn Db.Canon.extract_contract_sig(+src: String) -> String {
     let +ts = Lex.lex_source_unexpanded(src);
     if ts.kinds.len() == 0 {
@@ -338,6 +379,56 @@ fn Db.Canon.extract_why_loop(rem: U64, +ts: TokStream, pos: U64) -> String {
     }
 }
 
+fn Db.Canon.fn_sig_line(+src: String) -> String {
+    let +nl = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "\n", 0);
+    let +line1 = src.slice(0, nl).trim();
+    if line1.contains("{") {
+        line1
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        let +p0 = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
+        let +bi = Core.Scan.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, p0, 0, false);
+        if bi >= ts.kinds.len() {
+            line1
+        } else {
+            let +hdr = src.slice(0, ts.offsets.get_u64(bi).wrap_add(1));
+            let +parts = hdr.replace("\n", " ").replace("\t", " ").split(" ");
+            let (_has, sb) = for st = (false, StrBuf::new()); i in 0..parts.len() {
+                let (h0, s0) = st;
+                let +tok = parts.get_str(i).trim();
+                if tok == "" {
+                    (h0, s0)
+                } else if h0 == false {
+                    (true, s0.push(tok))
+                } else {
+                    (true, s0.push(" ").push(tok))
+                }
+            };
+            sb.finish()
+        }
+    }
+}
+
+fn Db.Canon.parse_missing_cap_err(+err: String) -> (String, String) {
+    if err.contains("MissingCapability") == false {
+        ("", "")
+    } else if err.contains("requires effects {") {
+        let +effs = Db.Canon.slice_between(err, "requires effects {", "}", 0);
+        let +c1 = Db.Canon.slice_between(err, "callee '", "'", 0);
+        let +c2 = if c1 != "" { c1 } else { Db.Canon.slice_between(err, "callback '", "'", 0) };
+        let +c3 = if c2 != "" { c2 } else { Db.Canon.slice_between(err, "handler '", "'", 0) };
+        (effs, c3)
+    } else if err.contains("effect '") && err.contains("' not in scope") {
+        (Db.Canon.slice_between(err, "effect '", "'", 0), "")
+    } else if err.contains("requires capability 'Diverge'") {
+        ("Diverge", "")
+    } else if err.contains("effectful fn '") && err.contains("needs {") {
+        (Db.Canon.slice_between(err, "needs {", "}", 0), Db.Canon.slice_between(err, "effectful fn '", "'", 0))
+    } else {
+        ("", "")
+    }
+}
+
 fn Db.Canon.pull_parse_loop(
     rem: U64,
     +text: String,
@@ -376,6 +467,58 @@ fn Db.Canon.pull_parse_loop(
                         "ERR:MissingEndDef"
                     } else {
                         Db.Canon.pull_parse_loop(rem.sat_sub(1), text, s_end.wrap_add(9), end_pos, f"${acc_src}${dsrc}\n\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Canon.rewrite_fn_add_needs(+src: String, +add_csv: String) -> String {
+    if add_csv == "" {
+        src
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        let +p0 = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
+        if p0 >= ts.kinds.len() || ts.texts.get_str(p0) != "fn" {
+            src
+        } else {
+            let +bi = Core.Scan.find_body_brace_loop(ts.kinds.len().wrap_add(1), ts, p0, 0, false);
+            if bi >= ts.kinds.len() {
+                src
+            } else {
+                let +existing = Db.Mirror.extract_needs_csv(src);
+                let +to_add = Db.Canon.eff_csv_diff(add_csv, existing);
+                if to_add == "" {
+                    src
+                } else {
+                    let +ni = for found = bi; idx in p0..bi {
+                        if found < bi {
+                            found
+                        } else if ts.texts.get_str(idx) == "needs" && idx.wrap_add(1) < bi && ts.kinds.get_u64(idx.wrap_add(1)) == 6 {
+                            idx
+                        } else {
+                            found
+                        }
+                    };
+                    if ni < bi {
+                        let +rb = for ridx = bi; j in ni.wrap_add(2)..bi {
+                            if ridx < bi { ridx } else if ts.kinds.get_u64(j) == 7 { j } else { ridx }
+                        };
+                        if rb >= bi {
+                            src
+                        } else {
+                            let +prev = rb.sat_sub(1);
+                            let +pk = ts.kinds.get_u64(prev);
+                            let +ins_off = ts.offsets.get_u64(prev).wrap_add(ts.texts.get_str(prev).len());
+                            let +ins = if pk == 6 { f" ${to_add} " } else if pk == 9 { f" ${to_add}" } else { f", ${to_add}" };
+                            src.slice(0, ins_off).concat(ins).concat(src.slice(ins_off, src.len()))
+                        }
+                    } else {
+                        let +b_off = ts.offsets.get_u64(bi);
+                        let +prev_ws = b_off > 0 && (src.byte_at(b_off.sat_sub(1)) == 32 || src.byte_at(b_off.sat_sub(1)) == 9 || src.byte_at(b_off.sat_sub(1)) == 10);
+                        let +ins = if prev_ws { f"needs { ${to_add} } " } else { f" needs { ${to_add} } " };
+                        src.slice(0, b_off).concat(ins).concat(src.slice(b_off, src.len()))
                     }
                 }
             }
@@ -435,11 +578,78 @@ fn Db.Canon.skip_ht_body(rem: U64, +src: String, pos: U64, depth: U64, str_mode:
     }
 }
 
+fn Db.Canon.slice_between(+s: String, +open_s: String, +close_s: String, start: U64) -> String {
+    let +p = Core.Str.find_sub_loop(s.len().sat_sub(start).wrap_add(1), s, open_s, start);
+    if p >= s.len() {
+        ""
+    } else {
+        let +st = p.wrap_add(open_s.len());
+        let +en = Core.Str.find_sub_loop(s.len().sat_sub(st).wrap_add(1), s, close_s, st);
+        if en < s.len() { s.slice(st, en) } else { "" }
+    }
+}
+
 fn Db.Canon.split_has_host_tests(+src: String) -> Bool {
     let +ts = Lex.lex_source(src);
     if ts.err != "" { false } else {
         let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         sr.err == "" && Core.Str.split_has_kind_loop(sr.kinds.len().wrap_add(1), sr.kinds, 0, "host_test")
+    }
+}
+
+fn Db.Canon.src_provides_eff(+src: String, +eff: String, +layer_effs: Map<String, String>) -> Bool {
+    if src.contains("provide") == false || eff == "" {
+        false
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        let +n = ts.kinds.len();
+        let (found, _in_p) = for st = (false, false); i in 0..n {
+            let (ok, in_p) = st;
+            if ok {
+                (true, false)
+            } else if in_p {
+                let +k = ts.kinds.get_u64(i);
+                if k == 7 {
+                    (false, false)
+                } else if k == 1 {
+                    let +ln = ts.texts.get_str(i);
+                    let +ef = if layer_effs.contains(ln) { layer_effs.get_str(ln) } else { Db.Canon.std_layer_effect(ln) };
+                    (ef == eff, true)
+                } else {
+                    (false, true)
+                }
+            } else if ts.texts.get_str(i) == "provide" && i.wrap_add(1) < n && ts.kinds.get_u64(i.wrap_add(1)) == 6 {
+                (false, true)
+            } else {
+                (false, false)
+            }
+        };
+        found
+    }
+}
+
+fn Db.Canon.std_layer_effect(+lname: String) -> String {
+    if lname == "CapIo" || lname == "RealIoCap" {
+        "Io"
+    } else if lname == "MemHttp" {
+        "HttpClient"
+    } else if lname == "ScopedFs" {
+        "Fs"
+    } else {
+        let +stem = if lname.starts_with("Real") {
+            lname.slice(4, lname.len())
+        } else if lname.starts_with("Mem") {
+            lname.slice(3, lname.len())
+        } else if lname.starts_with("Browser") {
+            lname.slice(7, lname.len())
+        } else {
+            ""
+        };
+        if stem != "" && (Lex.Ns.std_effect(stem) || stem == "Arena" || stem == "Net" || stem == "Sync" || stem == "Dom" || stem == "Web" || stem == "GpuUi") {
+            stem
+        } else {
+            ""
+        }
     }
 }
 

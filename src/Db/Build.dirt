@@ -1,3 +1,11 @@
+struct Db.Build.FixScanRes {
+    fix_list: Array<String>,
+    fix_effs: Map<String, String>,
+    bnd_list: Array<String>,
+    bnd_reasons: Map<String, String>,
+    bnd_effs: Map<String, String>,
+}
+
 fn Db.Build.build_direct_arm64(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     Db.Build.build_direct_target(src, out_path, "aarch64-linux-gnu")
 }
@@ -51,6 +59,115 @@ fn Db.Build.build_direct_target(+src: String, +out_path: String, +target: String
 
 fn Db.Build.build_direct_wasm(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     Db.Build.build_direct_target(src, out_path, "wasm32")
+}
+
+fn Db.Build.check_fix_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    selfhost: Bool,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+    +acc: Db.Build.FixScanRes,
+) -> Db.Build.FixScanRes needs { Sqlite } {
+    if rem == 0 {
+        acc
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        if src == "" || src.starts_with("ERROR") {
+            acc
+        } else {
+            let +err = Emit.Build.typecheck_dirt_source(if selfhost { Db.Canon.blank_host_tests(src) } else { src });
+            if err == "" || err.contains("MissingCapability") == false {
+                acc
+            } else {
+                let +rows = Core.Text.defs_line_counts(db, branch).split("\n");
+                let +errs = err.split("\n@@ERR@@\n");
+                let +sc = Db.Build.check_fix_scan_errs(db, branch, rows, errs, roles, has_ch);
+                let +acc_b = for bs = acc; j in 0..sc.bnd_list.len() {
+                    let +bn = sc.bnd_list.get_str(j);
+                    let +b1 = if bs.bnd_reasons.contains(bn) { bs.bnd_list } else { bs.bnd_list.push(bn) };
+                    let +r1 = if bs.bnd_reasons.contains(bn) { bs.bnd_reasons } else { bs.bnd_reasons.insert(bn, sc.bnd_reasons.get_str(bn)) };
+                    let +e1 = bs.bnd_effs.insert(bn, Db.Canon.eff_csv_merge(bs.bnd_effs.get_str(bn), sc.bnd_effs.get_str(bn)));
+                    Db.Build.FixScanRes { fix_list: bs.fix_list, fix_effs: bs.fix_effs, bnd_list: b1, bnd_reasons: r1, bnd_effs: e1 }
+                };
+                if sc.fix_list.len() == 0 {
+                    acc_b
+                } else {
+                    let (applied, acc_u) = for us = (0, acc_b); k in 0..sc.fix_list.len() {
+                        let (a0, u0) = us;
+                        let +nm = sc.fix_list.get_str(k);
+                        let +add = sc.fix_effs.get_str(nm);
+                        let +sig = Db.History.apply_fn_needs_update(db, branch, nm, add, f"check --fix: propagate needs { ${add} }");
+                        if sig != "" {
+                            let +ul1 = if u0.fix_effs.contains(nm) { u0.fix_list } else { u0.fix_list.push(nm) };
+                            let +u1 = Db.Build.FixScanRes { fix_list: ul1, fix_effs: u0.fix_effs.insert(nm, sig), bnd_list: u0.bnd_list, bnd_reasons: u0.bnd_reasons, bnd_effs: u0.bnd_effs };
+                            (a0.wrap_add(1), u1)
+                        } else {
+                            (a0, u0)
+                        }
+                    };
+                    if applied == 0 {
+                        acc_u
+                    } else {
+                        Db.Build.check_fix_loop(rem.sat_sub(1), db, branch, selfhost, roles, has_ch, acc_u)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Build.check_fix_scan_errs(
+    +db: String,
+    +branch: String,
+    +rows: Array<String>,
+    +errs: Array<String>,
+    +roles: Map<String, String>,
+    +has_ch: Map<String, String>,
+) -> Db.Build.FixScanRes needs { Sqlite } {
+    let +init = Db.Build.FixScanRes {
+        fix_list: Core.Str.empty_strs(),
+        fix_effs: Core.Str.empty_str_map(),
+        bnd_list: Core.Str.empty_strs(),
+        bnd_reasons: Core.Str.empty_str_map(),
+        bnd_effs: Core.Str.empty_str_map(),
+    };
+    for st = init; i in 0..errs.len() {
+        let +e = errs.get_str(i);
+        let (effs, callee) = Db.Canon.parse_missing_cap_err(e);
+        if effs == "" {
+            st
+        } else {
+            let +caller = Db.Build.locate_err_def(rows, e);
+            if caller == "" {
+                st
+            } else {
+                let +ckind = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", branch).where_eq("name", caller));
+                let +csrc = Db.Schema.get_def_src(db, branch, caller);
+                if csrc == "" || csrc == "OK" || csrc.starts_with("ERROR") {
+                    st
+                } else {
+                    let +base_ns = if callee != "" { Db.Vcs.ns_of(callee) } else { Db.Vcs.ns_of(caller) };
+                    let +base_unit = Db.Topology.effective_unit_loop(16, base_ns, roles, has_ch);
+                    let +reason = Db.History.boundary_reason(caller, ckind, csrc, base_unit, roles, has_ch);
+                    let +missing = Db.Canon.eff_csv_diff(effs, Db.Mirror.extract_needs_csv(csrc));
+                    if missing == "" {
+                        st
+                    } else if reason == "" {
+                        let +fl1 = if st.fix_effs.contains(caller) { st.fix_list } else { st.fix_list.push(caller) };
+                        let +fe1 = st.fix_effs.insert(caller, Db.Canon.eff_csv_merge(st.fix_effs.get_str(caller), missing));
+                        Db.Build.FixScanRes { fix_list: fl1, fix_effs: fe1, bnd_list: st.bnd_list, bnd_reasons: st.bnd_reasons, bnd_effs: st.bnd_effs }
+                    } else {
+                        let +bl1 = if st.bnd_reasons.contains(caller) { st.bnd_list } else { st.bnd_list.push(caller) };
+                        let +br1 = if st.bnd_reasons.contains(caller) { st.bnd_reasons } else { st.bnd_reasons.insert(caller, reason) };
+                        let +be1 = st.bnd_effs.insert(caller, Db.Canon.eff_csv_merge(st.bnd_effs.get_str(caller), missing));
+                        Db.Build.FixScanRes { fix_list: st.fix_list, fix_effs: st.fix_effs, bnd_list: bl1, bnd_reasons: br1, bnd_effs: be1 }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn Db.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io } {
@@ -150,6 +267,13 @@ fn Db.Build.compile_file_opts(+src: String, +out_path: String, verify_laws: Bool
     }
 }
 
+fn Db.Build.count_fixable_missing_caps(+db: String, +branch: String, +errs: Array<String>) -> U64 needs { Sqlite } {
+    let (roles, has_ch) = Db.History.load_topo_roles(db, branch);
+    let +rows = Core.Text.defs_line_counts(db, branch).split("\n");
+    let +sc = Db.Build.check_fix_scan_errs(db, branch, rows, errs, roles, has_ch);
+    sc.fix_list.len()
+}
+
 fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verify_laws: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
@@ -194,6 +318,85 @@ fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verif
                 }
             }
         }
+    }
+}
+
+fn Db.Build.db_check_fix(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let (roles, has_ch) = Db.History.load_topo_roles(db, branch);
+        let +selfhost = Db.Policy.is_self_hosting(db);
+        let +init = Db.Build.FixScanRes {
+            fix_list: Core.Str.empty_strs(),
+            fix_effs: Core.Str.empty_str_map(),
+            bnd_list: Core.Str.empty_strs(),
+            bnd_reasons: Core.Str.empty_str_map(),
+            bnd_effs: Core.Str.empty_str_map(),
+        };
+        let +res = Db.Build.check_fix_loop(32, db, branch, selfhost, roles, has_ch, init);
+        let _sn = if res.fix_list.len() > 0 {
+            Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "check-fix").set("detail", f"propagated needs to ${res.fix_list.len()} def(s)"))
+        } else {
+            "OK"
+        };
+        let _pu = if res.fix_list.len() > 0 {
+            let +lines = for sb = StrBuf::new().push(f"fix: propagated needs to ${res.fix_list.len()} internal def(s):"); i in 0..res.fix_list.len() {
+                let +nm = res.fix_list.get_str(i);
+                sb.push(f"\n  ${nm}: ${res.fix_effs.get_str(nm)}")
+            }.finish();
+            Io.println(lines)
+        } else if res.bnd_list.len() == 0 {
+            Io.println("fix: 0 internal missing capabilities to propagate")
+        } else {
+            true
+        };
+        let _pb = if res.bnd_list.len() > 0 {
+            let +blines = for sb = StrBuf::new().push(f"fix: stopped at ${res.bnd_list.len()} boundary caller(s) (edit explicitly or wrap in 'provide { ... }'):"); i in 0..res.bnd_list.len() {
+                let +bn = res.bnd_list.get_str(i);
+                sb.push(f"\n  ${bn} (${res.bnd_reasons.get_str(bn)}): missing { ${res.bnd_effs.get_str(bn)} }")
+            }.finish();
+            Io.println(blines)
+        } else {
+            true
+        };
+        0
+    }
+}
+
+fn Db.Build.finish_tee_batch(
+    +db: String,
+    +branch: String,
+    +src: String,
+    +cs: IngestRes,
+    +sr: SplitRes,
+    +prev_needs_map: Map<String, String>,
+    run_check: Bool,
+) -> U64 needs { Sqlite, Io } {
+    let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+    let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+    let +det = if cs.lifted_msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(cs.lifted_msg) };
+    let _sn = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "tee-batch").set("detail", det));
+    let _p = Io.println(Db.History.fmt_batch_tee_out(db, branch, f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)", src, cs, sr, prev_needs_map));
+    let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
+    let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
+    let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
+    let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
+    0
+}
+
+fn Db.Build.locate_err_def(+rows: Array<String>, +err: String) -> String {
+    let +at = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " at ", 0);
+    let +p = at.wrap_add(4);
+    if at >= err.len() || p >= err.len() || Lex.is_digit(err.byte_at(p)) == false {
+        ""
+    } else {
+        let +le = Lex.digits_end(err.len().wrap_add(1), err, p);
+        let +line = Core.Str.str_to_u64(err.slice(p, le));
+        let +loc = Core.Text.locate_line_loop(rows.len().wrap_add(1), rows, 0, 1, line);
+        let +colon = Core.Str.find_sub_loop(loc.len().wrap_add(1), loc, ":", 0);
+        if colon < loc.len() { loc.slice(0, colon) } else { "" }
     }
 }
 

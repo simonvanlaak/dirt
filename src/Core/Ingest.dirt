@@ -1,3 +1,10 @@
+struct Core.Ingest.NormSpan {
+    emitted: U64,
+    omitted: U64,
+    used: U64,
+    sb: StrBuf,
+}
+
 fn Core.Ingest.add_note(+notes: String, +tag: String) -> String {
     if notes == "" {
         tag
@@ -24,6 +31,16 @@ fn Core.Ingest.at_kw(+s: String, pos: U64, +kw: String) -> Bool {
     }
 }
 
+fn Core.Ingest.fmt_ingest_diff(+prefix: String, +orig: String, +ir: IngestRes) -> String {
+    let +head = Core.Ingest.with_warns(prefix, ir, ir.dropped.to_str(), ir.norm_count.to_str(), "\n", "(", ")");
+    if ir.dropped > 0 || ir.norm_count > 0 {
+        let +diff = Core.Ingest.norm_diff_lines(orig, ir.src, 16, 2400);
+        if diff != "" { f"${head}\n${diff}" } else { head }
+    } else {
+        head
+    }
+}
+
 fn Core.Ingest.is_ident_byte(b: U64) -> Bool {
     (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
 }
@@ -44,6 +61,96 @@ fn Core.Ingest.norm_decl_colon_loop(rem: U64, +s: String, pos: U64, +acc: String
             } else {
                 IngestRes { src: a1, dropped: end, lifted_msg: "", norm_count: if changed { 1 } else { 0 }, norm_notes: "" }
             }
+        }
+    }
+}
+
+fn Core.Ingest.norm_diff_lines(+orig: String, +norm: String, max_pairs: U64, max_bytes: U64) -> String {
+    if orig == norm {
+        ""
+    } else {
+        let +ol = orig.split("\n");
+        let +nl = norm.split("\n");
+        if ol.len() == nl.len() {
+            Core.Ingest.norm_diff_same_loop(ol.len().wrap_add(1), ol, nl, 0, max_pairs, max_bytes, 0, 0, 0, StrBuf::new())
+        } else {
+            let +pre = Core.Text.common_prefix_lines(ol.len().wrap_add(1), ol, nl, 0);
+            let +suf = Core.Text.common_suffix_lines(ol.len().wrap_add(1), ol, nl, 0, pre);
+            let +oe = ol.len().sat_sub(suf);
+            let +ne = nl.len().sat_sub(suf);
+            let +ml = max_pairs.wrap_mul(2);
+            let +s1 = Core.Ingest.norm_diff_span_loop(oe.sat_sub(pre).wrap_add(1), ol, pre, oe, "-", ml, max_bytes, 0, 0, 0, StrBuf::new());
+            let +s2 = Core.Ingest.norm_diff_span_loop(ne.sat_sub(pre).wrap_add(1), nl, pre, ne, "+", ml, max_bytes, s1.emitted, s1.omitted, s1.used, s1.sb);
+            if s2.omitted > 0 {
+                s2.sb.push(f"\n... (${s2.omitted} more normalized line(s); use 'dirt cat <def>' to inspect)").finish()
+            } else {
+                s2.sb.finish()
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_diff_same_loop(
+    rem: U64,
+    +ol: Array<String>,
+    +nl: Array<String>,
+    idx: U64,
+    max_pairs: U64,
+    max_bytes: U64,
+    emitted: U64,
+    omitted: U64,
+    used: U64,
+    +sb: StrBuf,
+) -> String {
+    if rem == 0 || idx >= ol.len() {
+        if omitted > 0 {
+            sb.push(f"\n... (${omitted} more normalized line(s); use 'dirt cat <def>' to inspect)").finish()
+        } else {
+            sb.finish()
+        }
+    } else {
+        let +a = ol.get_str(idx);
+        let +b = nl.get_str(idx);
+        if a == b {
+            Core.Ingest.norm_diff_same_loop(rem.sat_sub(1), ol, nl, idx.wrap_add(1), max_pairs, max_bytes, emitted, omitted, used, sb)
+        } else {
+            let +lno = idx.wrap_add(1).to_str();
+            let +chunk = f"-${lno}: ${a}\n+${lno}: ${b}";
+            let +sep = if emitted > 0 { "\n" } else { "" };
+            let +next_used = used.wrap_add(sep.len()).wrap_add(chunk.len());
+            if emitted < max_pairs && (emitted == 0 || next_used <= max_bytes) {
+                Core.Ingest.norm_diff_same_loop(rem.sat_sub(1), ol, nl, idx.wrap_add(1), max_pairs, max_bytes, emitted.wrap_add(1), omitted, next_used, sb.push(sep).push(chunk))
+            } else {
+                Core.Ingest.norm_diff_same_loop(rem.sat_sub(1), ol, nl, idx.wrap_add(1), max_pairs, max_bytes, emitted, omitted.wrap_add(1), used, sb)
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_diff_span_loop(
+    rem: U64,
+    +lines: Array<String>,
+    idx: U64,
+    end_i: U64,
+    +pfx: String,
+    max_lines: U64,
+    max_bytes: U64,
+    emitted: U64,
+    omitted: U64,
+    used: U64,
+    +sb: StrBuf,
+) -> Core.Ingest.NormSpan {
+    if rem == 0 || idx >= end_i || idx >= lines.len() {
+        Core.Ingest.NormSpan { emitted: emitted, omitted: omitted, used: used, sb: sb }
+    } else {
+        let +lno = idx.wrap_add(1).to_str();
+        let +chunk = f"${pfx}${lno}: ${lines.get_str(idx)}";
+        let +sep = if emitted > 0 { "\n" } else { "" };
+        let +next_used = used.wrap_add(sep.len()).wrap_add(chunk.len());
+        if emitted < max_lines && (emitted == 0 || next_used <= max_bytes) {
+            Core.Ingest.norm_diff_span_loop(rem.sat_sub(1), lines, idx.wrap_add(1), end_i, pfx, max_lines, max_bytes, emitted.wrap_add(1), omitted, next_used, sb.push(sep).push(chunk))
+        } else {
+            Core.Ingest.norm_diff_span_loop(rem.sat_sub(1), lines, idx.wrap_add(1), end_i, pfx, max_lines, max_bytes, emitted, omitted.wrap_add(1), used, sb)
         }
     }
 }
