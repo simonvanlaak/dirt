@@ -155,13 +155,20 @@ fn Db.Merge.commit_staged_locked(
 
 fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let _p = Io.println(f"merged: ${src_branch} -> main");
-    let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
+    let +old_ver = Db.Pkg.db_version_get(db);
+    let +new_ver = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { old_ver };
     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
     let +pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
     if pr != 0 {
         pr
     } else if do_push {
-        Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" })
+        let +pm = Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" });
+        if pm == 0 {
+            let _ci = Db.Version.maybe_dispatch_gh_ci(db, old_ver, new_ver, f"boundary v${new_ver} (${src_branch})");
+            0
+        } else {
+            pm
+        }
     } else {
         Db.Vcs.db_write_mirror_local(db)
     }

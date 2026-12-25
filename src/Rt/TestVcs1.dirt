@@ -69,6 +69,9 @@ host_test Rt.TestVcs1.selftest_dirt_release_tag() {
         let +root = "/tmp/dt_rel_tag_test";
         let +bare = f"${root}/bare.git";
         let +work = f"${root}/work";
+        let +fake_gh = f"${root}/fake_gh.sh";
+        let +probe_file = f"${root}/probe.txt";
+        let +log_file = f"${root}/dispatch.log";
         let _rm = Core.Proc.run_out("rm", "-rf", root, "", "", "");
         let _mk = Core.Proc.run_out("mkdir", "-p", bare, work, "", "");
         let _ib = Core.Proc.run_out("git", "init", "--bare", bare, "", "");
@@ -78,15 +81,41 @@ host_test Rt.TestVcs1.selftest_dirt_release_tag() {
         let _wf = Core.Fs.write_ok(f"${work}/VERSION", "0.1.0\n");
         let _ga = Core.Proc.run_out("git", "-C", work, "add", "VERSION", "");
         let _gc = Core.Proc.run_out("git", "-C", work, "commit", "-m", "init");
+        let +sh = f"#!/bin/sh\nif [ \"$1\" = \"run\" ]; then cat '${probe_file}'; exit 0; fi\nif [ \"$1\" = \"workflow\" ]; then echo \"$*\" >> '${log_file}'; exit 0; fi\nexit 1\n";
+        let _ws = Core.Fs.write_ok(fake_gh, sh);
+        let _cm = Core.Proc.run_out("chmod", "+x", fake_gh, "", "", "");
         let +db = f"${work}/dirt.db";
         let _di = Db.Store.db_init(db);
         let _rmt = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", "src/").set("git_remote", bare).set("git_branch", "main"));
         let +rc_dry = Db.Version.db_release(db, "test", true);
-        let +rc_rel = Db.Version.db_release(db, "hotfix", false);
-        let +tags = Core.Proc.run_out("git", "-C", bare, "tag", "-l", "");
+        let +rc_nogh = Db.Version.db_release(db, "test", false);
+        let +rc_rel = Db.Version.db_release_with(db, "hotfix", false, fake_gh);
         let +snap = Core.Sql.run(db, Core.Sql.from("snapshots").select("detail").where_eq("action", "release").order_by("id", "DESC").limit(1));
+        let +rc_pat = Db.Version.maybe_dispatch_gh_ci(db, "0.1.0", "0.1.1", "patch");
+        let +rc_cd1 = Db.Version.maybe_dispatch_gh_ci_with(db, "0.1.1", "0.2.0", "boundary v0.2.0 (cd)", fake_gh);
+        let _dm1 = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "gh_ci_last_dispatch_s"));
+        let _wp1 = Core.Fs.write_ok(probe_file, "1 1000\n");
+        let +rc_act = Db.Version.maybe_dispatch_gh_ci_with(db, "0.1.1", "0.2.0", "boundary v0.2.0 (act)", fake_gh);
+        let +now_s = Db.Version.gh_now_secs();
+        let _wp2 = Core.Fs.write_ok(probe_file, f"0 ${now_s.sat_sub(60).to_str()}\n");
+        let +rc_rcd = Db.Version.maybe_dispatch_gh_ci_with(db, "0.1.1", "0.2.0", "boundary v0.2.0 (rcd)", fake_gh);
+        let _dm2 = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "gh_ci_last_dispatch_s"));
+        let _wp3 = Core.Fs.write_ok(probe_file, "0 1000\n");
+        let +rc_ok = Db.Version.maybe_dispatch_gh_ci_with(db, "0.1.1", "0.2.0", "boundary v0.2.0 (ok)", fake_gh);
+        let +log = Core.Fs.read_or(log_file, "");
+        let +csnap = Core.Sql.run(db, Core.Sql.from("snapshots").select("detail").where_eq("action", "ci-dispatch").order_by("id", "DESC").limit(1));
+        let +pure_ok = Db.Version.is_boundary_version("0.2.0") && Db.Version.is_boundary_version("0.2.1") == false && Db.Version.is_boundary_version("0.2") == false && Db.Version.parse_gh_probe_active("1 1000") && Db.Version.parse_gh_probe_active("0 1000") == false && Db.Version.parse_gh_probe_last_s("0 1798137127") == 1798137127 && Db.Version.parse_gh_probe_last_s("") == 0;
         let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
-        if rc_dry == 0 && rc_rel == 0 && tags.contains("release/v0.1.0") && snap.contains("release/v0.1.0 -> ") && snap.contains("| hotfix") { 0 } else { 1 }
+        assert_eq(rc_dry, 0, "release dry-run ok")
+            .wrap_add(assert_eq(rc_nogh, 8, "release fails cleanly without github remote"))
+            .wrap_add(assert_eq(rc_rel, 0, "release dispatches workflow"))
+            .wrap_add(assert(snap.contains("v0.1.0 -> ci.yml@main") && snap.contains("release v0.1.0: hotfix"), f"release snapshot: ${snap}"))
+            .wrap_add(assert_eq(rc_pat.wrap_add(rc_cd1).wrap_add(rc_act).wrap_add(rc_rcd).wrap_add(rc_ok), 0, "maybe_dispatch_gh_ci non-fatal"))
+            .wrap_add(assert(log.contains("workflow run ci.yml --ref main -f reason=release v0.1.0: hotfix"), f"release log: ${log}"))
+            .wrap_add(assert(log.contains("workflow run ci.yml --ref main -f reason=boundary v0.2.0 (ok)"), f"boundary log: ${log}"))
+            .wrap_add(assert(log.contains("(cd)") == false && log.contains("(act)") == false && log.contains("(rcd)") == false, f"skipped cases did not dispatch: ${log}"))
+            .wrap_add(assert(csnap.contains("ci.yml@main | boundary v0.2.0 (ok)"), f"ci-dispatch snapshot: ${csnap}"))
+            .wrap_add(assert(pure_ok, "pure boundary and probe parsers ok"))
     } } } } }
 }
 

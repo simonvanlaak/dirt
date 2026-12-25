@@ -129,7 +129,7 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
         let _2 = Io.println("syntax: effect E { fn op(a: T) -> R; } | layer PureE : E { ... } | extern layer RealE : E { ... } | fn f() -> R needs { E } | provide { PureE } { ... }");
         let _3 = Io.println("Diverge: required for while loops and non-decreasing recursion; forbidden in pure fns, laws, and proofs");
         let _4 = Io.println("host extern layers: RealFs (Result<T, FsErr>; exists -> Bool) | RealIo (println, read_line) | RealArgs (arg_count, arg) | RealClock (now) | RealEnv (get)");
-        let _5 = Io.println("host stdlib: RealCrypto (blake3, sha256, hmac_sha256, random_u64) | RealHttp (get, get_tls, serve_once, listen, listen_reuseport, accept, req_method, req_path, req_body, respond, close) | RealAsync/MemAsync (scope_new/bounded, scope_spawn/cpu/exec, scope_await/cancel/close, par_map, spawn_workers, chan_new/send/recv/close, yield_now)");
+        let _5 = Io.println("host stdlib: RealCrypto (blake3, sha256, hmac_sha256, random_u64) | RealHttp (get, get_tls, serve_once, listen, accept, req_method, req_path, req_body, respond, close) | RealTasks (chan_new/send/recv, spawn_exec)");
         let _5b = Io.println("std prelude: std layers need no declarations; provide { RealHttp } auto-declares effect Http + the layer (declare your own effect to narrow it to a subset)");
         let _5c = Io.println("least privilege: RealFsRead (FsRead.read_file) | RealFsWrite (FsWrite.write_file) | RealHttpClient (HttpClient.get, get_tls) | ScopedFs (Fs, relative paths under $DIRT_FS_ROOT only; absolute and .. are CapabilityDenied)");
         let _5d = Io.println("hermetic test layers (no disk/network): MemFs (Fs) | MemKv (Kv.get, put) | MemHttp (HttpClient) | MemTestCtl (TestCtl.stub_http, fail_next(n) makes the next n Mem* ops fail)");
@@ -170,10 +170,10 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> U64 needs { Fs, Process, Sqlit
         let _1 = Io.println("guide/ci (how Dirt CI and GitHub Actions work together for verified, fast delivery)");
         let _2 = Io.println("local/agent gate: `dirt merge` runs types + native-proved laws + structural budgets + UncoveredDef + WeakLaw mutation + parallel `test_cov_b`-cached host_tests (`DIRT_TEST_JOBS`, default 8) + auto-SemVer");
         let _3 = Io.println("untrusted agents: push to `agent/*` + `dirt pr open` + `dirt db ci-worker` (merges only after all gates pass; `main` is protected)");
-        let _4 = Io.println("dirt + github ci split: `dirt merge` verifies and mirrors/pushes main (ephemeral src/ in /tmp); GitHub Actions gates full CI to PRs, `0.x.0` boundary bumps, `release/v*` tags (`dirt release`), or `ci.yml` edits");
+        let _4 = Io.println("dirt + github ci split: `dirt merge` verifies and mirrors/pushes main (ephemeral src/ in /tmp); GitHub Actions runs on PRs and `workflow_dispatch` (auto-dispatched by Dirt on `0.x.0` boundary bumps when idle and outside the 30m cooldown, or forced via `dirt release`)");
         let _5 = Io.println("fast github ci cache: cache `.ci-cache` (`dirt.db` + `src.sha256`) via `actions/cache@v4` with `restore-keys`; copy to `/dev/shm/ci_dirt.db` (tmpfs avoids fsync); `dirt tee` only changed `src/*.dirt` files into branch `ci` and prune removed defs");
         let _6 = Io.println("ci verify commands: `dirt check /dev/shm/ci_dirt.db ci --budgets` (reuses cached verdicts) + `dirt test /dev/shm/ci_dirt.db ci` (parallel + incremental `test_cov_b`); save `.ci-cache/` with `if: always()` so partial runs keep passed-test cache");
-        let _7 = Io.println("app artifacts & release: build standalone outputs (`dirt build <bin>`, `dirt build <out.wasm> --target coro-wasm`, `dirt build <out.html> --target web`, `dirt build <out.wasm> --target wasm`) and publish via `dirt release` (pushes `release/vX.Y.Z` tag to trigger CI release job)");
+        let _7 = Io.println("app artifacts & release: build standalone outputs (`dirt build <bin>`, `dirt build <out.wasm> --target coro-wasm`, `dirt build <out.html> --target web`, `dirt build <out.wasm> --target wasm`) and publish via `dirt release` (dispatches `ci.yml` on `main` via `gh workflow run`)");
         0
     } else {
         Cli.Tools.print_quickstart()
@@ -207,5 +207,11 @@ fn Cli.Tools.verify_one_guide_example(+label: String, +src: String, +expect_code
             1
         }
     }
+}
+
+host_test Cli.Tools.selftest_guide_ci() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        assert_eq(Cli.Tools.print_guide_topic("ci"), 0, "guide ci topic returns 0")
+    } } } }
 }
 
