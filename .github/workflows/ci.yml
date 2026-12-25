@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 25
     env:
       DIRT_TEST_TIMEOUT: "240"
+      # Full compiler verification and host tests exceed the 4 GiB default.
+      DIRT_MAX_MEM_MB: "12000"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +61,24 @@ jobs:
           mv bin/dirt-linux-x86_64 bin/dirt-stage0
           rm -f bin/SHA256SUMS
           chmod +x bin/dirt-stage0
-          if [ "${BOOTSTRAP_TAG}" = "v0.57.0" ]; then
+          if [ "${BOOTSTRAP_TAG}" = "v0.96.1" ]; then
+            # The release predates String.is_empty and SMT support for DirectCtx.
+            # Build those first, then the compiler that accepts both type spellings.
+            bridge="$(mktemp -d "$RUNNER_TEMP/dirt-bridge-XXXXXX")"
+            seed="$PWD/bin/dirt-stage0"
+            for rev in aa8c095018e5c7d2e93d64280dd585b81ac4bbc0 410edb2c1776da52a59f27f23dd027ae39cee2b1; do
+              mkdir "$bridge/$rev"
+              git archive "$rev" src | tar -x -C "$bridge/$rev"
+              (
+                cd "$bridge/$rev"
+                export DIRT_DB="$PWD/dirt.db"
+                "$seed" -b main remote export "$PWD/flat.dirt"
+                "$seed" flat.dirt "$PWD/dirt" --no-laws --no-budgets
+              )
+              seed="$bridge/$rev/dirt"
+            done
+            cp "$seed" bin/dirt-stage0
+          elif [ "${BOOTSTRAP_TAG}" = "v0.57.0" ]; then
             echo "Bridging legacy v0.57.0 -> ed224df -> 83d6274 -> HEAD stage-1..."
             python3 - <<'PY'
           import pathlib, shutil, subprocess
