@@ -24,21 +24,21 @@ fn Db.Policy.budget_ensure_table(+db: String) -> String needs { Sqlite } {
     Core.Sql.run(db, Core.Sql.create_table("budgets").col("namespace", "TEXT", "PRIMARY KEY").col("max_defs", "INTEGER", "NOT NULL DEFAULT -1").col("max_depth", "INTEGER", "NOT NULL DEFAULT -1").col("max_tokens", "INTEGER", "NOT NULL DEFAULT -1").col("max_cone", "INTEGER", "NOT NULL DEFAULT -1").col("max_effect_ratio", "INTEGER", "NOT NULL DEFAULT -1").col("mode", "TEXT", "NOT NULL DEFAULT 'warn'"))
 }
 
-fn Db.Policy.budget_fmt_viol(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64) -> String {
+fn Db.Policy.budget_fmt_viol(as_json: bool, +mode: String, +metric: String, +target: String, actual: u64, limit: u64) -> String {
     if as_json {
-        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()}}"
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_string()},\"limit\":${limit.to_string()}}"
     } else {
-        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()})"
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_string()} (limit ${limit.to_string()})"
     }
 }
 
-fn Db.Policy.budget_fmt_viol_hint(as_json: Bool, +mode: String, +metric: String, +target: String, actual: U64, limit: U64, dispatch_hint: Bool) -> String {
+fn Db.Policy.budget_fmt_viol_hint(as_json: bool, +mode: String, +metric: String, +target: String, actual: u64, limit: u64, dispatch_hint: bool) -> String {
     if dispatch_hint == false {
         Db.Policy.budget_fmt_viol(as_json, mode, metric, target, actual, limit)
     } else if as_json {
-        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_str()},\"limit\":${limit.to_str()},\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"}"
+        f"{\"mode\":\"${mode}\",\"metric\":\"${metric}\",\"target\":\"${target}\",\"actual\":${actual.to_string()},\"limit\":${limit.to_string()},\"hint\":\"consider @register(Group, \\\"key\\\") + dispatch\"}"
     } else {
-        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_str()} (limit ${limit.to_str()}) | hint: consider @register(Group, \"key\") + dispatch"
+        f"budget_violation [${mode}]: ${metric} in ${target} = ${actual.to_string()} (limit ${limit.to_string()}) | hint: consider @register(Group, \"key\") + dispatch"
     }
 }
 
@@ -74,20 +74,20 @@ fn Db.Policy.budget_load_cone_loop(rem: U64, +rows: Array<String>, idx: U64, +ac
 }
 
 fn Db.Policy.budget_scan_defs_loop(
-    rem: U64,
+    rem: u64,
     +db: String,
     +branch: String,
-    +names: Array<String>,
-    idx: U64,
+    +names: Vec<String>,
+    idx: u64,
     +cfg: Map<String, String>,
     +cones: Map<String, String>,
-    as_json: Bool,
+    as_json: bool,
     +ns_counts: Map<String, String>,
     +ns_effs: Map<String, String>,
-    +ns_list: Array<String>,
-    +viols: Array<String>,
-    has_block: Bool,
-) -> (Array<String>, Bool) needs { Sqlite } {
+    +ns_list: Vec<String>,
+    +viols: Vec<String>,
+    has_block: bool,
+) -> (Vec<String>, bool) needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         Db.Policy.budget_scan_ns_loop(ns_list.len().wrap_add(1), ns_list, 0, cfg, as_json, ns_counts, ns_effs, viols, has_block)
     } else {
@@ -101,18 +101,18 @@ fn Db.Policy.budget_scan_defs_loop(
             let +src = Db.Schema.get_def_src(db, branch, nm);
             let +prev_c = if ns_counts.contains(ns) { Core.Str.str_to_u64(ns_counts.get_str(ns)) } else { 0 };
             let +nlist = if prev_c == 0 { ns_list.push(ns) } else { ns_list };
-            let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_str());
+            let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_string());
             let +d = Db.Mirror.ns_depth(nm);
             let +v1 = if d > 8 { viols.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_depth", nm, d, 8)) } else { viols };
             let +b1 = has_block || d > 8;
             let +dts = Lex.lex_source_unexpanded(src);
             let +toks = dts.kinds.len();
             let +prev_t = if ns_effs.contains(ns) { Core.Str.str_to_u64(ns_effs.get_str(ns)) } else { 0 };
-            let +nt0 = ns_effs.insert(ns, prev_t.wrap_add(toks).to_str());
+            let +nt0 = ns_effs.insert(ns, prev_t.wrap_add(toks).to_string());
             let +wcnt = Core.Doc.count_why_notes(src);
             let +wk = "$why:".concat(ns);
             let +prev_w = if nt0.contains(wk) { Core.Str.str_to_u64(nt0.get_str(wk)) } else { 0 };
-            let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_str()) } else { nt0 };
+            let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_string()) } else { nt0 };
             let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
             let +b2 = b1 || toks > 1000;
             let +v2w = if wcnt > 2 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_why_per_def", nm, wcnt, 2)) } else { v2 };
@@ -205,7 +205,7 @@ fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, 
     }
 }
 
-fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
+fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: bool) -> u64 needs { Sqlite, Io } {
     let +is_sh = Db.Policy.is_self_hosting(db);
     let +sh_tag = if is_sh && branch != "main" { "sh_ratchet" } else if is_sh { "sh_main" } else { "full" };
     let +cfg_raw = f"lang_v3:40:8000:1000:8:40:2:6:3:${sh_tag}";
@@ -226,8 +226,8 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
         let +pkg_sub = Core.Sql.from_as("packages", "p").select("1").where_col("defs.name", "=", "p.namespace || '.bundle'");
         let +q_n = Core.Sql.from("defs").select("name").where_eq("branch", branch);
         let +names_raw = Core.Sql.run(db, (if has_pkgs { q_n.where_not_exists(pkg_sub) } else { q_n }).order_by("ord", "").order_by("name", ""));
-        let +names = if names_raw == "OK" || names_raw == "" { Array::new() } else { names_raw.split("\n") };
-        let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
+        let +names = if names_raw == "OK" || names_raw == "" { Vec::new() } else { names_raw.split("\n") };
+        let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
         let (viols, has_block) = res;
         let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
         let _v = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set_str_lit("law_name", "$budgets").set("hash", bh).set("status", status));
@@ -256,7 +256,7 @@ fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> U64 needs { Sq
     }
 }
 
-fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
     let _vt = Db.Policy.vis_ensure_table(db);
     let _tt = Db.Ops.toolchain_ensure_table(db);
     let +ver = Db.Repo.meta_or(db, "version", "0.1.0");
@@ -277,7 +277,7 @@ fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs 
     let +j_rev = if ctrl_lvl == 2 { "none" } else { ctrl_rev };
     let +trow = Core.Sql.run(db, Core.Sql.from("toolchain").select("z3_version || char(9) || target_triple || char(9) || host_fp").where_int_eq("id", "1"));
     let +has_tc = trow != "" && trow != "OK" && trow.starts_with("ERROR") == false;
-    let +tparts = if has_tc { trow.trim().split("\t") } else { Array::new() };
+    let +tparts = if has_tc { trow.trim().split("\t") } else { Vec::new() };
     let +pin_z3 = if tparts.len() > 0 { tparts.get_str(0) } else { "" };
     let +pin_tri = if tparts.len() > 1 { tparts.get_str(1) } else { "" };
     let +pin_fp = if tparts.len() > 2 { tparts.get_str(2) } else { "" };
@@ -421,18 +421,18 @@ fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: Bool) -> Bool
 }
 
 fn Db.Policy.src_budget_scan_loop(
-    rem: U64,
+    rem: u64,
     +ts: TokStream,
     +sr: SplitRes,
-    idx: U64,
-    +defined: Map<String, U64>,
-    as_json: Bool,
+    idx: u64,
+    +defined: Map<String, u64>,
+    as_json: bool,
     +ns_counts: Map<String, String>,
     +ns_toks: Map<String, String>,
-    +ns_list: Array<String>,
-    +viols: Array<String>,
-    has_block: Bool,
-) -> (Array<String>, Bool) {
+    +ns_list: Vec<String>,
+    +viols: Vec<String>,
+    has_block: bool,
+) -> (Vec<String>, bool) {
     if rem == 0 || idx >= sr.names.len() {
         Db.Policy.budget_scan_ns_loop(ns_list.len().wrap_add(1), ns_list, 0, Map::new(), as_json, ns_counts, ns_toks, viols, has_block)
     } else {
@@ -442,7 +442,7 @@ fn Db.Policy.src_budget_scan_loop(
         let +dsrc = sr.srcs.get_str(idx);
         let +prev_c = if ns_counts.contains(ns) { Core.Str.str_to_u64(ns_counts.get_str(ns)) } else { 0 };
         let +nlist = if prev_c == 0 { ns_list.push(ns) } else { ns_list };
-        let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_str());
+        let +nc = ns_counts.insert(ns, prev_c.wrap_add(1).to_string());
         let +d = Db.Mirror.ns_depth(nm);
         let +v1 = if d > 8 { viols.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_depth", nm, d, 8)) } else { viols };
         let +b1 = has_block || d > 8;
@@ -451,11 +451,11 @@ fn Db.Policy.src_budget_scan_loop(
         let +t_cnt = t_en.sat_sub(t_st);
         let +toks = t_cnt.wrap_add(1);
         let +prev_t = if ns_toks.contains(ns) { Core.Str.str_to_u64(ns_toks.get_str(ns)) } else { 0 };
-        let +nt0 = ns_toks.insert(ns, prev_t.wrap_add(toks).to_str());
+        let +nt0 = ns_toks.insert(ns, prev_t.wrap_add(toks).to_string());
         let +wcnt = Core.Doc.count_why_notes(dsrc);
         let +wk = "$why:".concat(ns);
         let +prev_w = if nt0.contains(wk) { Core.Str.str_to_u64(nt0.get_str(wk)) } else { 0 };
-        let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_str()) } else { nt0 };
+        let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_string()) } else { nt0 };
         let +dts = Lex.lex_source_unexpanded(dsrc);
         let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
         let +b2 = b1 || toks > 1000;
@@ -473,11 +473,11 @@ fn Db.Policy.src_budget_scan_loop(
     }
 }
 
-fn Db.Policy.src_check_budgets(+src: String, as_json: Bool) -> U64 needs { Io } {
+fn Db.Policy.src_check_budgets(+src: String, as_json: bool) -> u64 needs { Io } {
     let +ts = Lex.lex_source_unexpanded(src);
     let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
     let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
-    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Array::new(), Array::new(), false);
+    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
     let (viols, has_block) = res;
     if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");

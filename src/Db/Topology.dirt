@@ -236,7 +236,7 @@ fn Db.Topology.collect_allowed_loop(
     }
 }
 
-fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+fn Db.Topology.db_check_topology(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
     let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         0
@@ -251,24 +251,24 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sq
             let (roles, has_ch) = Db.Topology.load_roles_loop(raw.split("\n").len().wrap_add(1), raw.split("\n"), 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
             let +mv = if has_ch.contains("") {
                 let +ns_raw = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").distinct().select("substr(name, 1, instr(name || '.', '.') - 1)").where_eq("branch", branch).where_ne("kind", "impl"), "AND", "name", "", "CINSTR", ".").order_by("1", ""));
-                let +ns_list = if ns_raw == "" || ns_raw == "OK" || ns_raw.starts_with("ERROR") { Array::new() } else { ns_raw.split("\n") };
-                Db.Topology.check_missing_roles_loop(ns_list.len().wrap_add(1), ns_list, 0, roles, Array::new())
+                let +ns_list = if ns_raw == "" || ns_raw == "OK" || ns_raw.starts_with("ERROR") { Vec::new() } else { ns_raw.split("\n") };
+                Db.Topology.check_missing_roles_loop(ns_list.len().wrap_add(1), ns_list, 0, roles, Vec::new())
             } else {
-                Array::new()
+                Vec::new()
             };
             let _ea = Db.Store.ensure_def_attrs(db, branch);
             let +ep_attrs = Core.Str.empty_strs().push("register").push("export");
             let +ep_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", ep_attrs).order_by("def_name", ""));
-            let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Array::new() } else { ep_raw.split("\n") };
+            let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Vec::new() } else { ep_raw.split("\n") };
             let +epv = Db.Topology.check_ep_db_loop(ep_names.len().wrap_add(1), db, branch, ep_names, 0, roles, mv);
             let +pub_attrs = Core.Str.empty_strs().push("public").push("export");
             let +pnames_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", pub_attrs).order_by("def_name", ""));
-            let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
+            let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Vec::new() } else { pnames_raw.split("\n") };
             let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
             let +skip_k = Core.Str.empty_strs().push("host_test").push("law");
             let +edges_raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", branch).where_not_in("s.kind", skip_k).order_by("d.def_name", "").order_by("d.dep_name", ""));
-            let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
+            let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Vec::new() } else { edges_raw.split("\n") };
+            let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map(), epv);
             let +st = if viols.len() == 0 { "pass" } else { "fail" };
             let _v = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set_str_lit("law_name", "$topology").set("hash", th).set("status", st));
             if viols.len() == 0 {
@@ -282,7 +282,7 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> U64 needs { Sq
     }
 }
 
-fn Db.Topology.db_topology_cli(+db: String, +sub: String, +branch: String, +ns: String, +role: String) -> U64 needs { Sqlite, Io } {
+fn Db.Topology.db_topology_cli(+db: String, +sub: String, +branch: String, +ns: String, +role: String) -> u64 needs { Sqlite, Io } {
     let +br = if branch == "" { "main" } else { branch };
     if sub == "" || sub == "list" {
         let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", br).where_eq("kind", "topology").order_by("name", ""));
@@ -292,7 +292,7 @@ fn Db.Topology.db_topology_cli(+db: String, +sub: String, +branch: String, +ns: 
         } else {
             let +srcs = rows.split("\n");
             let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
-            let +units = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
+            let +units = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Vec::new());
             Db.Topology.print_list_loop(units.len().wrap_add(1), units, 0, roles, has_ch)
         }
     } else if sub == "set" {
@@ -521,7 +521,7 @@ fn Db.Topology.parse_decl(+src: String) -> (String, String) {
     }
 }
 
-fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: String) -> u64 needs { Sqlite, Io } {
     let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         0
@@ -532,7 +532,7 @@ fn Db.Topology.print_context_topology(+db: String, +branch: String, +def_name: S
         } else {
             let +srcs = raw.split("\n");
             let (roles, has_ch) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
-            let +cands = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Array::new());
+            let +cands = Db.Topology.extract_ns_list_loop(srcs.len().wrap_add(1), srcs, 0, Vec::new());
             let +unit = Db.Topology.effective_unit_loop(16, ns, roles, has_ch);
             if unit == "" {
                 0
@@ -603,14 +603,14 @@ fn Db.Topology.src_check_topology(+src: String) -> U64 needs { Io } {
     }
 }
 
-fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Map<String, U64>) -> U64 needs { Io } {
-    let (topo_srcs, pub_map, edges) = Db.Topology.src_scan_decls(sr.names.len().wrap_add(1), ts, sr, 0, defined, Array::new(), Map::new(), Array::new());
+fn Db.Topology.src_check_topology_sr(+ts: TokStream, +sr: SplitRes, +defined: Map<String, u64>) -> u64 needs { Io } {
+    let (topo_srcs, pub_map, edges) = Db.Topology.src_scan_decls(sr.names.len().wrap_add(1), ts, sr, 0, defined, Vec::new(), Map::new(), Vec::new());
     if topo_srcs.len() == 0 {
         0
     } else {
         let (roles, has_ch) = Db.Topology.load_roles_loop(topo_srcs.len().wrap_add(1), topo_srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
-        let +epv = Db.Topology.check_ep_src_loop(sr.names.len().wrap_add(1), sr, 0, roles, Array::new());
-        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
+        let +epv = Db.Topology.check_ep_src_loop(sr.names.len().wrap_add(1), sr, 0, roles, Vec::new());
+        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map(), epv);
         if viols.len() == 0 {
             0
         } else {

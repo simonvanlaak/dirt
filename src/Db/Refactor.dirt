@@ -150,18 +150,18 @@ fn Db.Refactor.map_add_edge(+adj: Map<String, String>, +src_nd: String, +dst_nd:
 }
 
 fn Db.Refactor.mv_many_core_loop(
-    rem: U64,
+    rem: u64,
     +db: String,
     +branch: String,
-    +hp: Array<String>,
-    idx: U64,
-    end_idx: U64,
+    +hp: Vec<String>,
+    idx: u64,
+    end_idx: u64,
     +target_ns: String,
     +msg: String,
-    count: U64,
+    count: u64,
 ) -> String needs { Sqlite } {
     if rem == 0 || idx >= end_idx {
-        f"moved: ${count.to_str()} defs -> ${target_ns}"
+        f"moved: ${count.to_string()} defs -> ${target_ns}"
     } else {
         let +old_name = hp.get_str(idx);
         let +parts = old_name.split(".");
@@ -212,18 +212,18 @@ fn Db.Refactor.mv_one_core(+db: String, +branch: String, +old_name: String, +new
 }
 
 fn Db.Refactor.mv_prefix_core_loop(
-    rem: U64,
+    rem: u64,
     +db: String,
     +branch: String,
-    +names: Array<String>,
-    idx: U64,
+    +names: Vec<String>,
+    idx: u64,
     +oldp: String,
     +newp: String,
     +msg: String,
-    count: U64,
+    count: u64,
 ) -> String needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
-        f"renamed_prefix: ${oldp} -> ${newp} (${count.to_str()} defs)"
+        f"renamed_prefix: ${oldp} -> ${newp} (${count.to_string()} defs)"
     } else {
         let +n = names.get_str(idx);
         if n == "" || n == "OK" {
@@ -329,7 +329,7 @@ fn Db.Refactor.public_tag_loop(
     }
 }
 
-fn Db.Refactor.refactor_public(+db: String, +branch: String, +ns: String, dry: Bool) -> U64 needs { Sqlite, Io } {
+fn Db.Refactor.refactor_public(+db: String, +branch: String, +ns: String, dry: bool) -> u64 needs { Sqlite, Io } {
     if dry == false && branch == "main" {
         let _e = Io.println("error: ProtectedBranch");
         7
@@ -350,14 +350,14 @@ fn Db.Refactor.refactor_public(+db: String, +branch: String, +ns: String, dry: B
         } else {
             let +names = rows.split("\n");
             let +cnt = Db.Refactor.public_tag_loop(names.len().wrap_add(1), db, branch, names, 0, dry, 0);
-            let _s = if dry == false && cnt > 0 { Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "refactor").set("detail", f"public ${ns} (${cnt.to_str()})")) } else { "OK" };
-            let _p = if dry { Io.println(f"public_dry: ${cnt.to_str()} defs in ${ns}") } else { Io.println(f"public: tagged ${cnt.to_str()} defs in ${ns}") };
+            let _s = if dry == false && cnt > 0 { Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "refactor").set("detail", f"public ${ns} (${cnt.to_string()})")) } else { "OK" };
+            let _p = if dry { Io.println(f"public_dry: ${cnt.to_string()} defs in ${ns}") } else { Io.println(f"public: tagged ${cnt.to_string()} defs in ${ns}") };
             0
         }
     }
 }
 
-fn Db.Refactor.refactor_refs(+db: String, +branch: String, +needle: String) -> U64 needs { Sqlite, Io } {
+fn Db.Refactor.refactor_refs(+db: String, +branch: String, +needle: String) -> u64 needs { Sqlite, Io } {
     if needle == "" {
         let _e = Io.println("usage: dirt refactor [db] [branch] refs <target>");
         1
@@ -368,13 +368,13 @@ fn Db.Refactor.refactor_refs(+db: String, +branch: String, +needle: String) -> U
             0
         } else {
             let +names = rows.split("\n");
-            let +hits = Db.Refactor.refs_check_loop(names.len().wrap_add(1), db, branch, names, 0, needle, Array::new());
+            let +hits = Db.Refactor.refs_check_loop(names.len().wrap_add(1), db, branch, names, 0, needle, Vec::new());
             if hits.len() == 0 {
                 let _p = Io.println(f"refs: 0 string-literal refs to '${needle}'");
                 0
             } else {
                 let +out = Core.Text.summarize_lines(hits, 40, 120, "narrow target prefix to see all matches");
-                let _p = Io.println(f"refs (${hits.len().to_str()} string-literal hits for '${needle}'):\n${out}");
+                let _p = Io.println(f"refs (${hits.len().to_string()} string-literal hits for '${needle}'):\n${out}");
                 0
             }
         }
@@ -493,44 +493,44 @@ fn Db.Refactor.tee_propagate_src(+db: String, +branch: String, +name: String, +s
     }
 }
 
-fn Db.Refactor.topology_cycles(+db: String, +branch: String, +ns: String) -> U64 needs { Sqlite, Io } {
+fn Db.Refactor.topology_cycles(+db: String, +branch: String, +ns: String) -> u64 needs { Sqlite, Io } {
     let +br = if branch == "" { "main" } else { branch };
     let +edges_raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", br).where_not_in("s.kind", Core.Str.empty_strs().push("host_test").push("law")).order_by("d.def_name", "").order_by("d.dep_name", ""));
-    let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-    let (adj, indeg, nodes) = Db.Refactor.build_sub_graph_loop(edges.len().wrap_add(1), edges, 0, ns, Core.Str.empty_str_map(), Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map());
+    let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Vec::new() } else { edges_raw.split("\n") };
+    let (adj, indeg, nodes) = Db.Refactor.build_sub_graph_loop(edges.len().wrap_add(1), edges, 0, ns, Core.Str.empty_str_map(), Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map());
     let +cycs = Db.Refactor.cycles_print_loop(nodes.len().wrap_add(1), nodes, 0, adj, indeg, 0);
     let +scope = if ns == "" { "(top-level)" } else { ns };
-    let _p = Io.println(f"cycles[${scope}]: ${nodes.len().to_str()} units, ${cycs.to_str()} cyclic");
+    let _p = Io.println(f"cycles[${scope}]: ${nodes.len().to_string()} units, ${cycs.to_string()} cyclic");
     0
 }
 
-fn Db.Refactor.topology_whatif(+db: String, +branch: String, +ns: String, +role: String) -> U64 needs { Sqlite, Io } {
+fn Db.Refactor.topology_whatif(+db: String, +branch: String, +ns: String, +role: String) -> u64 needs { Sqlite, Io } {
     let +ok = role == "stream" || role == "platform" || role == "subsystem" || role == "enabling";
     if ns == "" || ok == false {
         let _e = Io.println("usage: dirt topology whatif [db] <branch> <Ns> <stream|platform|subsystem|enabling>");
         1
     } else {
         let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
-        let +srcs = if raw == "" || raw == "OK" || raw.starts_with("ERROR") { Array::new() } else { raw.split("\n") };
+        let +srcs = if raw == "" || raw == "OK" || raw.starts_with("ERROR") { Vec::new() } else { raw.split("\n") };
         let (r0, h0) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
         let +roles = r0.insert(ns, role);
         let +has_ch = h0.insert(Db.Vcs.ns_of(ns), "1");
         let _ea = Db.Store.ensure_def_attrs(db, branch);
         let +ep_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("register").push("export")).order_by("def_name", ""));
-        let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Array::new() } else { ep_raw.split("\n") };
-        let +epv = Db.Topology.check_ep_db_loop(ep_names.len().wrap_add(1), db, branch, ep_names, 0, roles, Array::new());
+        let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Vec::new() } else { ep_raw.split("\n") };
+        let +epv = Db.Topology.check_ep_db_loop(ep_names.len().wrap_add(1), db, branch, ep_names, 0, roles, Vec::new());
         let +pnames_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("public").push("export")).order_by("def_name", ""));
-        let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Array::new() } else { pnames_raw.split("\n") };
+        let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Vec::new() } else { pnames_raw.split("\n") };
         let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
         let +edges_raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", branch).where_not_in("s.kind", Core.Str.empty_strs().push("host_test").push("law")).order_by("d.def_name", "").order_by("d.dep_name", ""));
-        let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Array::new() } else { edges_raw.split("\n") };
-        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Array::new(), Core.Str.empty_str_map(), epv);
+        let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Vec::new() } else { edges_raw.split("\n") };
+        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map(), epv);
         if viols.len() == 0 {
             let _p = Io.println(f"whatif ok: ${ns} = ${role} (0 violations)");
             0
         } else {
             let +out = Core.Text.summarize_lines(viols, 25, 140, "resolve listed violations before setting role");
-            let _p = Io.println(f"whatif fail: ${ns} = ${role} (${viols.len().to_str()} violations)\n${out}");
+            let _p = Io.println(f"whatif fail: ${ns} = ${role} (${viols.len().to_string()} violations)\n${out}");
             7
         }
     }

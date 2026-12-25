@@ -30,7 +30,7 @@ fn Db.Version.db_release(+db: String, +msg: String, dry_run: Bool) -> U64 needs 
     Db.Version.db_release_with(db, msg, dry_run, "")
 }
 
-fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: Bool, +gh_override: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: bool, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     let +ver = Db.Pkg.db_version_derive(db);
     let +r0 = Core.Sql.run(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
     let +grem = if r0 == "" || r0 == "OK" || r0.starts_with("ERROR") { "origin" } else { r0 };
@@ -55,7 +55,7 @@ fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: Bool, +gh_over
                 let +drc = Db.Version.gh_dispatch_workflow(gh_bin, dir, gbr, reason);
                 if drc == 0 {
                     let +now_s = Db.Version.gh_now_secs();
-                    let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_str()));
+                    let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_string()));
                     let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "release").set("detail", f"v${ver} -> ci.yml@${gbr} | ${reason}"));
                     let _p = Io.println(f"released: v${ver} -> ci.yml@${gbr} (GitHub CI dispatched)");
                     0
@@ -87,12 +87,12 @@ fn Db.Version.gh_cooldown_secs() -> U64 needs { Env } {
     if raw == "" { 1800 } else { Core.Str.str_to_u64(raw) }
 }
 
-fn Db.Version.gh_dispatch_workflow(+gh_bin: String, +dir: String, +gbr: String, +reason: String) -> U64 needs { Fs, Process } {
+fn Db.Version.gh_dispatch_workflow(+gh_bin: String, +dir: String, +gbr: String, +reason: String) -> u64 needs { Fs, Process } {
     let +h = Core.Hash.content_hash(f"${gh_bin}|${dir}|${gbr}|${reason}").slice(0, 12);
     let +out_f = f"/tmp/dirt_gh_disp_${h}.out";
     let +err_f = f"/tmp/dirt_gh_disp_${h}.err";
-    let +av = Array::new().push(gh_bin).push("workflow").push("run").push("ci.yml").push("--ref").push(gbr).push("-f").push(f"reason=${reason}");
-    let +rc = match Process.exec(av, Array::new(), false, dir, 15000, out_f, err_f) { Result::Ok(c) => c, Result::Err(_e) => -1 };
+    let +av = Vec::new().push(gh_bin).push("workflow").push("run").push("ci.yml").push("--ref").push(gbr).push("-f").push(f"reason=${reason}");
+    let +rc = match Process.exec(av, Vec::new(), false, dir, 15000, out_f, err_f) { Result::Ok(c) => c, Result::Err(_e) => -1 };
     let _r1 = Core.Fs.rm_quiet(out_f);
     let _r2 = Core.Fs.rm_quiet(err_f);
     if rc == 0 { 0 } else { 8 }
@@ -107,8 +107,8 @@ fn Db.Version.gh_probe_ci(+gh_bin: String, +dir: String, +gbr: String) -> String
     let +out_f = f"/tmp/dirt_gh_probe_${h}.out";
     let +err_f = f"/tmp/dirt_gh_probe_${h}.err";
     let +jq = "(([.[] | select(.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\" or .status == \"requested\")] | length) | tostring) + \" \" + ((if length > 0 then (.[0].createdAt | fromdateiso8601) else 0 end) | tostring)";
-    let +av = Array::new().push(gh_bin).push("run").push("list").push("--workflow").push("ci.yml").push("--branch").push(gbr).push("--limit").push("5").push("--json").push("status,createdAt").push("--jq").push(jq);
-    let +rc = match Process.exec(av, Array::new(), false, dir, 10000, out_f, err_f) { Result::Ok(c) => c, Result::Err(_e) => -1 };
+    let +av = Vec::new().push(gh_bin).push("run").push("list").push("--workflow").push("ci.yml").push("--branch").push(gbr).push("--limit").push("5").push("--json").push("status,createdAt").push("--jq").push(jq);
+    let +rc = match Process.exec(av, Vec::new(), false, dir, 10000, out_f, err_f) { Result::Ok(c) => c, Result::Err(_e) => -1 };
     let +out = if rc == 0 { Core.Fs.read_or(out_f, "").trim() } else { "" };
     let _r1 = Core.Fs.rm_quiet(out_f);
     let _r2 = Core.Fs.rm_quiet(err_f);
@@ -186,7 +186,7 @@ fn Db.Version.maybe_dispatch_gh_ci(+db: String, +old_ver: String, +new_ver: Stri
     Db.Version.maybe_dispatch_gh_ci_with(db, old_ver, new_ver, reason, "")
 }
 
-fn Db.Version.maybe_dispatch_gh_ci_with(+db: String, +old_ver: String, +new_ver: String, +reason: String, +gh_override: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Version.maybe_dispatch_gh_ci_with(+db: String, +old_ver: String, +new_ver: String, +reason: String, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     if Env.get("DIRT_CI_TRIGGER") == "0" || old_ver == new_ver || Db.Version.is_boundary_version(new_ver) == false {
         0
     } else {
@@ -203,7 +203,7 @@ fn Db.Version.maybe_dispatch_gh_ci_with(+db: String, +old_ver: String, +new_ver:
             let +cooldown_s = Db.Version.gh_cooldown_secs();
             let +local_s = Core.Str.str_to_u64(Db.Repo.meta_or(db, "gh_ci_last_dispatch_s", "0"));
             if Db.Version.should_dispatch_gh_ci(false, true, false, now_s, local_s, cooldown_s) != 0 {
-                let _p = Io.println(f"ci: skipped (cooldown, last dispatch < ${cooldown_s.to_str()}s ago; run 'dirt release' to force)");
+                let _p = Io.println(f"ci: skipped (cooldown, last dispatch < ${cooldown_s.to_string()}s ago; run 'dirt release' to force)");
                 0
             } else {
                 let +probe = Db.Version.gh_probe_ci(gh_bin, dir, gbr);
@@ -215,13 +215,13 @@ fn Db.Version.maybe_dispatch_gh_ci_with(+db: String, +old_ver: String, +new_ver:
                     let _p = Io.println("ci: skipped (github ci run already active; run 'dirt release' to force)");
                     0
                 } else if dec == 3 {
-                    let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", last_s.to_str()));
-                    let _p = Io.println(f"ci: skipped (cooldown, last github ci run < ${cooldown_s.to_str()}s ago; run 'dirt release' to force)");
+                    let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", last_s.to_string()));
+                    let _p = Io.println(f"ci: skipped (cooldown, last github ci run < ${cooldown_s.to_string()}s ago; run 'dirt release' to force)");
                     0
                 } else {
                     let +drc = Db.Version.gh_dispatch_workflow(gh_bin, dir, gbr, reason);
                     if drc == 0 {
-                        let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_str()));
+                        let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_string()));
                         let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "ci-dispatch").set("detail", f"ci.yml@${gbr} | ${reason}"));
                         let _p = Io.println(f"ci: dispatched ci.yml@${gbr} (${reason})");
                         0

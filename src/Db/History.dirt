@@ -1,9 +1,9 @@
 struct Db.History.RippleState {
-    queue: Array<String>,
-    visited: Map<String, U64>,
-    int_list: Array<String>,
+    queue: Vec<String>,
+    visited: Map<String, u64>,
+    int_list: Vec<String>,
     int_effs: Map<String, String>,
-    bnd_list: Array<String>,
+    bnd_list: Vec<String>,
     bnd_reasons: Map<String, String>,
 }
 
@@ -349,7 +349,7 @@ fn Db.History.prev_needs_of(+db: String, +branch: String, +name: String) -> Stri
     if ps != "" && ps != "OK" && ps.starts_with("ERROR") == false { Db.Mirror.extract_needs_csv(ps) } else { "" }
 }
 
-fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> u64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
     let +rat_sub = Core.Sql.from("provenance").select("intent, MAX(id) AS mid").where_eq("def_name", def_name).where_ne("intent", "").group_by("intent").order_by("mid", "DESC").limit(2);
     let +rat = Core.Sql.run(db, Core.Sql.from_sub(rat_sub).select("intent"));
@@ -360,16 +360,16 @@ fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: Strin
     let +cc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", def_name)));
     let +bc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(DISTINCT branch)").where_eq("def_name", def_name).where_ne("branch", "main")));
     let _h = if cc >= 2 {
-        Io.println(f"history_hotspot: ${def_name} had ${cc.to_str()} merge/rebase conflicts — consider @register(Group, \"key\") + dispatch")
+        Io.println(f"history_hotspot: ${def_name} had ${cc.to_string()} merge/rebase conflicts — consider @register(Group, \"key\") + dispatch")
     } else if bc >= 4 {
-        Io.println(f"history_hotspot: ${def_name} edited across ${bc.to_str()} branches")
+        Io.println(f"history_hotspot: ${def_name} edited across ${bc.to_string()} branches")
     } else { true };
     let +fix_p = Core.Sql.pred().where_contains("LOWER(intent)", "fix").where_contains("LOWER(intent)", "revert").where_contains("LOWER(intent)", "bug");
     let +fc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", def_name).where_or(fix_p)));
     let +lc = if fc >= 3 {
         Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from_as("def_deps", "dd").select("COUNT(*)").join("defs", "d", "d.branch = dd.branch AND d.name = dd.def_name").where_eq("dd.branch", branch).where_eq("dd.dep_name", def_name).where_eq("d.kind", "law")))
     } else { 1 };
-    let _f = if fc >= 3 && lc == 0 { Io.println(f"history_fragile: ${def_name} has ${fc.to_str()} fix-edits and 0 laws — consider adding a law") } else { true };
+    let _f = if fc >= 3 && lc == 0 { Io.println(f"history_fragile: ${def_name} has ${fc.to_string()} fix-edits and 0 laws — consider adding a law") } else { true };
     0
 }
 
@@ -378,7 +378,7 @@ fn Db.History.print_edit_notes(+db: String, +branch: String, +edited_csv: String
     Db.History.print_edit_notes_loop(names.len().wrap_add(1), 0, db, branch, edited_csv, names, 0)
 }
 
-fn Db.History.print_edit_notes_loop(rem: U64, idx: U64, +db: String, +branch: String, +edited_csv: String, +names: Array<String>, printed: U64) -> U64 needs { Sqlite, Io } {
+fn Db.History.print_edit_notes_loop(rem: u64, idx: u64, +db: String, +branch: String, +edited_csv: String, +names: Vec<String>, printed: u64) -> u64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() || printed >= 2 {
         printed
     } else {
@@ -397,7 +397,7 @@ fn Db.History.print_edit_notes_loop(rem: U64, idx: U64, +db: String, +branch: St
         let +p2 = if p1 < 2 {
             let +cc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", nm)));
             if cc >= 2 {
-                let _p = Io.println(f"history_note: ${nm} is a conflict hotspot (${cc.to_str()} conflicts) — consider @register(Group, \"key\") + dispatch");
+                let _p = Io.println(f"history_note: ${nm} is a conflict hotspot (${cc.to_string()} conflicts) — consider @register(Group, \"key\") + dispatch");
                 p1.wrap_add(1)
             } else { p1 }
         } else { p1 };
@@ -470,7 +470,7 @@ fn Db.History.record_conflicts(+db: String, +branch: String, +conflicts_raw: Str
     Db.History.record_conflicts_loop(names.len().wrap_add(1), 0, db, branch, names, kind, 0)
 }
 
-fn Db.History.record_conflicts_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +kind: String, printed: U64) -> U64 needs { Sqlite, Io } {
+fn Db.History.record_conflicts_loop(rem: u64, idx: u64, +db: String, +branch: String, +names: Vec<String>, +kind: String, printed: u64) -> u64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() {
         printed
     } else {
@@ -481,7 +481,7 @@ fn Db.History.record_conflicts_loop(rem: U64, idx: U64, +db: String, +branch: St
             let _ins = Core.Sql.run(db, Core.Sql.insert_into("conflict_events").set("branch", branch).set("def_name", nm).set("kind", kind));
             let +cnt = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", nm)));
             let +p2 = if cnt >= 2 && printed < 2 {
-                let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_str()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
+                let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_string()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
                 printed.wrap_add(1)
             } else { printed };
             Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
@@ -576,7 +576,7 @@ fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> 
             let +parts = row.split("|");
             let +other = parts.get_str(0);
             let +co = Core.Str.str_to_u64(parts.get_str(1));
-            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) { f"${other}|${co.to_str()}|${tot.to_str()}" } else { "" }
+            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) { f"${other}|${co.to_string()}|${tot.to_string()}" } else { "" }
         }
     }
 }
