@@ -35,8 +35,8 @@ Measured on Linux `x86_64` with `python3 bench/run.py --runs 5 --warmup 1` using
 |---|---|---|---:|---:|---:|---:|---:|---|
 | `sum_tco` | compute | 25M tail-recursive LCG iterations | 135.6 ms | 17.6 KB | 61.78 ms | **62.83 ms** | 65.10 ms | 2.94x slower vs `C -O2` (21.4 ms) |
 | `fib` | compute | recursive `fib(35)` (~29.9M calls) | 127.4 ms | 17.6 KB | 64.25 ms | **68.72 ms** | 80.76 ms | 3.85x slower vs `C -O2` (18.0 ms), **1.39x faster** vs `Node.js` (95.2 ms) |
-| `array_push` | collections | 2M `Array::push` + 2M Perceus `Array::set` + sum | 153.7 ms | 22.2 KB | 34.45 ms | **36.03 ms** | 39.88 ms | 4.35x slower vs `C -O2` (8.4 ms), **2.40x faster** vs `Node.js` (86.6 ms), **11.94x faster** vs `Python 3` (430.2 ms) |
-| `map_lookup` | collections | 10k `Map<String, U64>` inserts + 500k lookups w/ Arena | 147.6 ms | 22.5 KB | 101.54 ms | **109.05 ms** | 154.37 ms | `sha256:50ced1b57b22` |
+| `array_push` | collections | 2M `Vec::push` + 2M Perceus `Vec::set` + sum | 153.7 ms | 22.2 KB | 34.45 ms | **36.03 ms** | 39.88 ms | 4.35x slower vs `C -O2` (8.4 ms), **2.40x faster** vs `Node.js` (86.6 ms), **11.94x faster** vs `Python 3` (430.2 ms) |
+| `map_lookup` | collections | 10k `Map<String, u64>` inserts + 500k lookups w/ Arena | 147.6 ms | 22.5 KB | 101.54 ms | **109.05 ms** | 154.37 ms | `sha256:50ced1b57b22` |
 | `json_roundtrip` | codec | 50k struct `to_json`/`from_json` w/ O(1) Arena | 176.9 ms | 26.7 KB | 46.47 ms | **61.14 ms** | 76.05 ms | **1.00x** (parity) vs `Node.js` (61.4 ms), **2.87x faster** vs `Python 3` (175.6 ms) |
 | `blake3_bench` | crypto | 2.5k x 4 KB BLAKE3 (10 MB) + 500 x 4 KB HMAC-SHA256 (2 MB) | 144.2 ms | 41.3 KB | 199.89 ms | **209.91 ms** | 222.63 ms | `sha256:090303f9a982` |
 | `effect_pure` | effects | 25M pure step iterations (baseline) | 118.5 ms | 17.7 KB | 78.11 ms | **80.33 ms** | 92.28 ms | `sha256:06f91bd3b50b` |
