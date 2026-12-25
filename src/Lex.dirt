@@ -286,6 +286,10 @@ fn Lex.one_char_text(b: U64) -> String {
     else if b == 47 { "/" } else if b == 37 { "%" } else { "" }
 }
 
+fn Lex.pack_meta(k: u64, line: u64, col: u64) -> u64 {
+    k.bit_or(line.shl(8)).bit_or(col.shl(28))
+}
+
 fn Lex.step_raw_str(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> ExprRes {
     let +off = if is_f { 1 } else { 0 };
     let +b1 = if pos.wrap_add(off).wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(off).wrap_add(1)) } else { 0 };
@@ -307,7 +311,7 @@ fn Lex.step_raw_str(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> 
     }
 }
 
-fn Lex.step_str_lit(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> ExprRes {
+fn Lex.step_str_lit(+src: String, pos: u64, line: u64, col: u64, is_f: bool) -> ExprRes {
     if is_f {
         let +end = Core.Str.scan_fstr(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(2), false, 0, false);
         if end == 0 {
@@ -315,7 +319,7 @@ fn Lex.step_str_lit(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> 
         } else {
             let +content = src.slice(pos.wrap_add(2), end.sat_sub(1));
             let +nc = col.wrap_add(end.sat_sub(pos));
-            ExprRes { pos: end, stmts: "", expr: "F".concat(content), ty: "", counter: 35.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+            ExprRes { pos: end, stmts: "", expr: "F".concat(content), ty: "", counter: Lex.pack_meta(35, line, nc), err: "" }
         }
     } else {
         let +end = Core.Str.scan_str(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(1), false);
@@ -325,16 +329,16 @@ fn Lex.step_str_lit(+src: String, pos: U64, line: U64, col: U64, is_f: Bool) -> 
             let +raw = src.slice(pos, end);
             let +be = Lex.bad_escape_loop(raw.len(), raw, 1);
             if be != "" {
-                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_str()}:${col.to_str()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_string()}:${col.to_string()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
             } else {
                 let +nc = col.wrap_add(end.sat_sub(pos));
-                ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: 3.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+                ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: Lex.pack_meta(3, line, nc), err: "" }
             }
         }
     }
 }
 
-fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
+fn Lex.step_token(+src: String, pos: u64, line: u64, col: u64) -> ExprRes {
     let +b = src.byte_at(pos);
     let +b2 = if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 };
     let +b3 = if pos.wrap_add(2) < src.len() { src.byte_at(pos.wrap_add(2)) } else { 0 };
@@ -349,43 +353,43 @@ fn Lex.step_token(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
     } else if Lex.is_ident_start(b) {
         let +end = Lex.Util.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos);
         let +nc = col.wrap_add(end.sat_sub(pos));
-        ExprRes { pos: end, stmts: "", expr: src.slice(pos, end), ty: "", counter: 1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+        ExprRes { pos: end, stmts: "", expr: src.slice(pos, end), ty: "", counter: Lex.pack_meta(1, line, nc), err: "" }
     } else if Lex.is_digit(b) {
         let +end = Lex.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos);
         let +is_flt = end < src.len() && src.byte_at(end) == 46 && end.wrap_add(1) < src.len() && Lex.is_digit(src.byte_at(end.wrap_add(1)));
         let +fend = if is_flt { Lex.digits_end(src.len().sat_sub(end).wrap_add(1), src, end.wrap_add(1)) } else { end };
         let +kd = if is_flt { 34 } else { 2 };
         let +nc = col.wrap_add(fend.sat_sub(pos));
-        ExprRes { pos: fend, stmts: "", expr: src.slice(pos, fend), ty: "", counter: kd.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+        ExprRes { pos: fend, stmts: "", expr: src.slice(pos, fend), ty: "", counter: Lex.pack_meta(kd, line, nc), err: "" }
     } else {
         let +k2 = Lex.two_char_kind(b, b2);
         if k2 > 0 {
             let +nc = col.wrap_add(2);
-            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: src.slice(pos, pos.wrap_add(2)), ty: "", counter: k2.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: src.slice(pos, pos.wrap_add(2)), ty: "", counter: Lex.pack_meta(k2, line, nc), err: "" }
         } else {
             let +k1 = Lex.one_char_kind(b);
             if k1 > 0 && k1 != 99 {
                 let +nc = col.wrap_add(1);
-                let +ot = Lex.one_char_text(b); ExprRes { pos: pos.wrap_add(1), stmts: "", expr: if ot != "" { ot } else { src.slice(pos, pos.wrap_add(1)) }, ty: "", counter: k1.bit_or(line.shl(8)).bit_or(nc.shl(28)), err: "" }
+                let +ot = Lex.one_char_text(b); ExprRes { pos: pos.wrap_add(1), stmts: "", expr: if ot != "" { ot } else { src.slice(pos, pos.wrap_add(1)) }, ty: "", counter: Lex.pack_meta(k1, line, nc), err: "" }
             } else {
                 let +cmsg = if b == 38 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
                 } else if b == 39 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use U8/String instead"
                 } else if b == 47 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: bare '/' is not a binary int operator | hint: use .wrap_div(), .sat_div(), or .checked_div() (and no // comments)"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: bare '/' is not a binary int operator | hint: use .wrap_div(), .sat_div(), or .checked_div() (and no // comments)"
                 } else if b == 91 || b == 93 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: '[' / ']' syntax is not part of Dirt | hint: use Array::new().push(...) and .get_u64(i) / .get_str(i)"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '[' / ']' syntax is not part of Dirt | hint: use Array::new().push(...) and .get_u64(i) / .get_str(i)"
                 } else if b == 35 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: '#' is not valid Dirt syntax | hint: use '@attr' for attributes and '--msg' for rationale (no # comments or #[attr])"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '#' is not valid Dirt syntax | hint: use '@attr' for attributes and '--msg' for rationale (no # comments or #[attr])"
                 } else if b == 96 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: backtick strings are not part of Dirt | hint: use f-strings or r\"...\""
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: backtick strings are not part of Dirt | hint: use f-strings or r\"...\""
                 } else if b == 126 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: '~' is not part of Dirt | hint: use .bit_xor(...) or '!'"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '~' is not part of Dirt | hint: use .bit_xor(...) or '!'"
                 } else if b == 36 {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: bare '$' outside string | hint: '$' interpolation is only valid inside f-strings"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: bare '$' outside string | hint: '$' interpolation is only valid inside f-strings"
                 } else {
-                    f"SyntaxError at ${line.to_str()}:${col.to_str()}: unexpected character"
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: unexpected character"
                 };
                 ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: cmsg }
             }
