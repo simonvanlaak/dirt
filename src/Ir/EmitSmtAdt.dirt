@@ -139,6 +139,36 @@ fn Ir.EmitSmtAdt.fmt_while_scripts(
     }
 }
 
+fn Ir.EmitSmtAdt.method_coll(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>, +lr: ExprRes) -> ExprRes {
+    let +ar = m.arena;
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +ty = ar.ty.get_str(nid);
+    let +b = ar.b.get_u64(nid);
+    if s2 == "StrBuf" {
+        if s1 == "finish" { ExprRes { pos: 0, stmts: "", expr: lr.expr, ty: "String", counter: 0, err: "" } }
+        else if s1 == "len" { ExprRes { pos: 0, stmts: "", expr: f"(str.len ${lr.expr})", ty: "U64", counter: 0, err: "" } }
+        else if s1 == "is_empty" { ExprRes { pos: 0, stmts: "", expr: f"(= (str.len ${lr.expr}) 0)", ty: "Bool", counter: 0, err: "" } }
+        else if s1 == "push" {
+            let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+            if rr.err != "" { rr } else { ExprRes { pos: 0, stmts: "", expr: f"(str.++ ${lr.expr} ${rr.expr})", ty: "StrBuf", counter: 0, err: "" } }
+        } else { ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" } }
+    } else if s2 == "Array" || s2.starts_with("Array<") {
+        if s1 == "push" { ExprRes { pos: 0, stmts: "", expr: f"(mod (+ ${lr.expr} 1) 18446744073709551616)", ty: ty, counter: 0, err: "" } }
+        else if s1 == "is_empty" { ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" } }
+        else if s1 == "get_str" || s1 == "get_u64" {
+            let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+            if rr.err != "" { rr } else { ExprRes { pos: 0, stmts: "", expr: f"(arr.${s1} ${lr.expr} ${rr.expr})", ty: ty, counter: 0, err: "" } }
+        } else { ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" } }
+    } else if s2 == "Map" || s2.starts_with("Map<") {
+        if s1 == "len" { ExprRes { pos: 0, stmts: "", expr: lr.expr, ty: "U64", counter: 0, err: "" } }
+        else if s1 == "is_empty" { ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" } }
+        else { ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" } }
+    } else {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+    }
+}
+
 fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
     let +ar = m.arena;
     let +s1 = ar.s1.get_str(nid);
@@ -151,18 +181,13 @@ fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +l
     if lr.err != "" {
         lr
     } else if s2 == "String" {
-        if s1 == "len" {
-            ExprRes { pos: 0, stmts: "", expr: f"(str.len ${lr.expr})", ty: "U64", counter: 0, err: "" }
-        } else if s1 == "is_empty" {
-            ExprRes { pos: 0, stmts: "", expr: f"(= (str.len ${lr.expr}) 0)", ty: "Bool", counter: 0, err: "" }
-        } else if s1 == "trim" {
-            ExprRes { pos: 0, stmts: "", expr: f"(str.trim ${lr.expr})", ty: "String", counter: 0, err: "" }
-        } else if s1 == "slice" {
+        if s1 == "len" { ExprRes { pos: 0, stmts: "", expr: f"(str.len ${lr.expr})", ty: "U64", counter: 0, err: "" } }
+        else if s1 == "is_empty" { ExprRes { pos: 0, stmts: "", expr: f"(= (str.len ${lr.expr}) 0)", ty: "Bool", counter: 0, err: "" } }
+        else if s1 == "trim" { ExprRes { pos: 0, stmts: "", expr: f"(str.trim ${lr.expr})", ty: "String", counter: 0, err: "" } }
+        else if s1 == "slice" {
             let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
             let +cr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, c, syms, lmap);
-            if br.err != "" { br } else if cr.err != "" { cr } else {
-                ExprRes { pos: 0, stmts: "", expr: f"(str.slice ${lr.expr} ${br.expr} ${cr.expr})", ty: "String", counter: 0, err: "" }
-            }
+            if br.err != "" { br } else if cr.err != "" { cr } else { ExprRes { pos: 0, stmts: "", expr: f"(str.slice ${lr.expr} ${br.expr} ${cr.expr})", ty: "String", counter: 0, err: "" } }
         } else if s1 == "concat" || s1 == "starts_with" || s1 == "ends_with" || s1 == "contains" || s1 == "byte_at" {
             let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
             if rr.err != "" { rr } else {
@@ -173,32 +198,9 @@ fn Ir.EmitSmtAdt.method_str(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +l
                     else { f"(str.at_byte ${lr.expr} ${rr.expr})" };
                 ExprRes { pos: 0, stmts: "", expr: se, ty: ty, counter: 0, err: "" }
             }
-        } else {
-            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
-        }
-    } else if s2 == "Array" || s2.starts_with("Array<") {
-        if s1 == "push" {
-            ExprRes { pos: 0, stmts: "", expr: f"(mod (+ ${lr.expr} 1) 18446744073709551616)", ty: ty, counter: 0, err: "" }
-        } else if s1 == "is_empty" {
-            ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" }
-        } else if s1 == "get_str" || s1 == "get_u64" {
-            let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
-            if rr.err != "" { rr } else {
-                ExprRes { pos: 0, stmts: "", expr: f"(arr.${s1} ${lr.expr} ${rr.expr})", ty: ty, counter: 0, err: "" }
-            }
-        } else {
-            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
-        }
-    } else if s2 == "Map" || s2.starts_with("Map<") {
-        if s1 == "len" {
-            ExprRes { pos: 0, stmts: "", expr: lr.expr, ty: "U64", counter: 0, err: "" }
-        } else if s1 == "is_empty" {
-            ExprRes { pos: 0, stmts: "", expr: f"(= ${lr.expr} 0)", ty: "Bool", counter: 0, err: "" }
-        } else {
-            ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
-        }
+        } else { ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" } }
     } else {
-        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt" }
+        Ir.EmitSmtAdt.method_coll(fuel, m, nid, syms, lmap, lr)
     }
 }
 
