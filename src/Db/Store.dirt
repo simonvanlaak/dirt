@@ -27,9 +27,13 @@ fn Db.Store.batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<S
         let +res = if header == "" {
             "skip"
         } else if op == "patch" {
-            let +pr = Parse.Syntax.parse_patch_block(body);
-            let (o, n) = pr;
-            if o == "" { "error: InvalidPatchFormat" } else { Db.Store.db_patch_core(db, tmp, arg, o, n, msg, header.contains("--all")) }
+            if Core.Patch.looks_unified(body) {
+                Db.Patch.db_patch_unified_batch_op(db, tmp, arg, body, msg)
+            } else {
+                let +pr = Parse.Syntax.parse_patch_block(body);
+                let (o, n) = pr;
+                if o == "" { "error: InvalidPatchFormat" } else { Db.Store.db_patch_core(db, tmp, arg, o, n, msg, header.contains("--all")) }
+            }
         } else if op == "tee" {
             Db.Store.batch_tee(db, tmp, body, msg)
         } else if op == "rm" {
@@ -88,8 +92,7 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
     if branch == "main" {
         "error: ProtectedBranch"
     } else {
-        let +raw = "\n".concat(raw_in);
-        let +secs = raw.split("\n@@");
+        let +secs = Core.Patch.split_batch_secs(raw_in);
         let +tmp = f"_batch_${branch}";
         let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
         let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
@@ -236,34 +239,7 @@ fn Db.Store.db_patch(+db: String, +branch: String, +name: String, +old_arg: Stri
 }
 
 fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
-    let +pair = if old_arg == "-" { Parse.Syntax.parse_patch_block(Core.Util.read_stdin_all()) } else { (old_arg, new_arg) };
-    let (old_s, new_s) = pair;
-    if old_s == "" {
-        let _e = Io.println("error: InvalidPatchFormat (expected <<<OLD\\n...\\n===NEW\\n...\\n>>>END)");
-        5
-    } else {
-        let +cur = Db.Schema.get_def_src(db, branch, name);
-        let +cnt = if cur == "" || cur == "OK" || cur.starts_with("ERROR") { 0 } else { Core.Str.count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0) };
-        if cnt == 0 && cur != "" && cur != "OK" && cur.starts_with("ERROR") == false {
-            let _e = Io.println(f"error: PatchTargetNotFound (${name})\n  ${Core.Util.patch_miss_hint(db, branch, name, cur, old_s)}");
-            5
-        } else if dry {
-            if cnt > 1 && allow_multi == false {
-                let _e = Io.println(f"error: PatchTargetAmbiguous (${cnt} matches in ${name} | pass --all or add context)");
-                5
-            } else {
-                let _p = Io.println(Core.Text.line_diff(name, cur, cur.replace(old_s, new_s)));
-                let _q = Io.println("dry-run: nothing written");
-                0
-            }
-        } else {
-            let +res = Db.Store.db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
-            let _p = Io.println(res);
-            let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
-            let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-            if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
-        }
-    }
+    Db.Patch.db_patch_cli_impl(db, branch, name, old_arg, new_arg, msg, allow_multi, dry, run_check)
 }
 
 fn Db.Store.db_patch_core(+db: String, +branch: String, +name: String, +old_s: String, +new_s: String, +msg: String, allow_multi: Bool) -> String needs { Sqlite } {

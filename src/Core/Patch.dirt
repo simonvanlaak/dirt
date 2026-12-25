@@ -1,0 +1,297 @@
+fn Core.Patch.apply_hunks_loop(rem: U64, +def_name: String, +dls: Array<String>, i: U64, hnum: U64, +cur: Array<String>) -> (String, (U64, Array<String>)) {
+    if rem == 0 || i >= dls.len() {
+        ("", (hnum, cur))
+    } else {
+        let +ln = dls.get_str(i);
+        if ln.starts_with("@@") {
+            let (next_i, pair) = Core.Patch.collect_hunk_loop(dls.len().sat_sub(i).wrap_add(1), dls, i.wrap_add(1), Core.Str.empty_strs(), Core.Str.empty_strs());
+            let (old_ls, new_ls) = pair;
+            let +hn = hnum.wrap_add(1);
+            let (herr, next_cur) = Core.Patch.apply_single_hunk(def_name, hn, cur, old_ls, new_ls);
+            if herr != "" {
+                (herr, (hn, cur))
+            } else {
+                Core.Patch.apply_hunks_loop(rem.sat_sub(1), def_name, dls, next_i, hn, next_cur)
+            }
+        } else if ln.starts_with("*** End Patch") {
+            ("", (hnum, cur))
+        } else {
+            Core.Patch.apply_hunks_loop(rem.sat_sub(1), def_name, dls, i.wrap_add(1), hnum, cur)
+        }
+    }
+}
+
+fn Core.Patch.apply_single_hunk(+def_name: String, hunk_num: U64, +cur: Array<String>, +old_ls: Array<String>, +new_ls: Array<String>) -> (String, Array<String>) {
+    if old_ls.len() == 0 {
+        if cur.len() == 0 || (cur.len() == 1 && cur.get_str(0) == "") {
+            ("", new_ls)
+        } else {
+            (f"error: InvalidPatchHunk (${def_name} hunk #${hunk_num} has no context or removed lines)", cur)
+        }
+    } else {
+        let (cnt, first) = Core.Patch.find_hunk_matches(cur, old_ls);
+        if cnt == 1 {
+            ("", Core.Patch.splice_lines(cur, first, old_ls.len(), new_ls))
+        } else if cnt > 1 {
+            (f"error: PatchHunkAmbiguous (${cnt} matches for hunk #${hunk_num} in ${def_name} | add more context lines)", cur)
+        } else {
+            let +target = Core.Text.first_nonempty_line(old_ls.len().wrap_add(1), old_ls, 0);
+            let +bi = Core.Text.closest_line_loop(cur.len().wrap_add(1), cur, 0, target.split(" "), 0, 0);
+            let +cur_s = Core.Patch.join_lines(cur);
+            let +old_s = Core.Patch.join_lines(old_ls);
+            let +ws = if cur_s.replace(" ", "").replace("\n", "").contains(old_s.replace(" ", "").replace("\n", "")) {
+                " | note: matches if whitespace is ignored; copy exact indentation from dirt cat --lines"
+            } else {
+                ""
+            };
+            let +closest_txt = if bi < cur.len() { cur.get_str(bi).trim() } else { "" };
+            (f"error: PatchHunkNotFound (${def_name} hunk #${hunk_num} did not match | closest: ${def_name} line ${bi.wrap_add(1)}: ${closest_txt}${ws})", cur)
+        }
+    }
+}
+
+fn Core.Patch.apply_unified_single(+def_name: String, +cur_src: String, +diff_raw: String) -> (String, String) {
+    let +dls = diff_raw.replace("\r\n", "\n").split("\n");
+    let +cur_ls = cur_src.split("\n");
+    let (err, res) = Core.Patch.apply_hunks_loop(dls.len().wrap_add(1), def_name, dls, 0, 0, cur_ls);
+    let (hnum, next_ls) = res;
+    if err != "" {
+        (err, "")
+    } else if hnum == 0 {
+        ("error: InvalidPatchFormat (no @@ hunks found in unified diff)", "")
+    } else {
+        ("", Core.Patch.join_lines(next_ls))
+    }
+}
+
+fn Core.Patch.collect_hunk_loop(rem: U64, +ls: Array<String>, i: U64, +old_ls: Array<String>, +new_ls: Array<String>) -> (U64, (Array<String>, Array<String>)) {
+    if rem == 0 || i >= ls.len() || Core.Patch.is_section_boundary(ls, i) {
+        (i, (old_ls, new_ls))
+    } else {
+        let +ln = ls.get_str(i);
+        if ln.starts_with("@@") || ln.starts_with("*** ") {
+            (i, (old_ls, new_ls))
+        } else if ln.starts_with(" ") {
+            let +s = ln.slice(1, ln.len());
+            Core.Patch.collect_hunk_loop(rem.sat_sub(1), ls, i.wrap_add(1), old_ls.push(s), new_ls.push(s))
+        } else if ln.starts_with("-") {
+            let +s = ln.slice(1, ln.len());
+            Core.Patch.collect_hunk_loop(rem.sat_sub(1), ls, i.wrap_add(1), old_ls.push(s), new_ls)
+        } else if ln.starts_with("+") {
+            let +s = ln.slice(1, ln.len());
+            Core.Patch.collect_hunk_loop(rem.sat_sub(1), ls, i.wrap_add(1), old_ls, new_ls.push(s))
+        } else if ln.starts_with("\\") {
+            Core.Patch.collect_hunk_loop(rem.sat_sub(1), ls, i.wrap_add(1), old_ls, new_ls)
+        } else if ln == "" && Core.Patch.is_hunk_content_line(ls, i.wrap_add(1)) {
+            Core.Patch.collect_hunk_loop(rem.sat_sub(1), ls, i.wrap_add(1), old_ls.push(""), new_ls.push(""))
+        } else {
+            (i, (old_ls, new_ls))
+        }
+    }
+}
+
+fn Core.Patch.find_hunk_matches(+cur: Array<String>, +old_ls: Array<String>) -> (U64, U64) {
+    if old_ls.len() == 0 || old_ls.len() > cur.len() {
+        (0, 0)
+    } else {
+        let +lim = cur.len().sat_sub(old_ls.len()).wrap_add(1);
+        for st = (0, 0); k in 0..lim {
+            let (cnt, first) = st;
+            if Core.Patch.match_at(cur, k, old_ls) {
+                if cnt == 0 { (1, k) } else { (cnt.wrap_add(1), first) }
+            } else {
+                (cnt, first)
+            }
+        }
+    }
+}
+
+fn Core.Patch.is_batch_op_line(+ln: String) -> Bool {
+    if ln.starts_with("@@") && ln.len() > 2 {
+        let +b = ln.byte_at(2);
+        (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+    } else {
+        false
+    }
+}
+
+fn Core.Patch.is_hunk_content_line(+ls: Array<String>, idx: U64) -> Bool {
+    if idx >= ls.len() || Core.Patch.is_section_boundary(ls, idx) {
+        false
+    } else {
+        let +ln = ls.get_str(idx);
+        if ln.starts_with("@@") || ln.starts_with("*** ") {
+            false
+        } else {
+            ln.starts_with(" ") || ln.starts_with("-") || ln.starts_with("+") || ln.starts_with("\\")
+        }
+    }
+}
+
+fn Core.Patch.is_section_boundary(+ls: Array<String>, idx: U64) -> Bool {
+    if idx >= ls.len() {
+        true
+    } else {
+        let +ln = ls.get_str(idx);
+        if ln.starts_with("diff --git ")
+            || ln.starts_with("*** Update File:")
+            || ln.starts_with("*** Begin Patch")
+            || ln.starts_with("*** End Patch") {
+            true
+        } else if ln.starts_with("--- ") {
+            let +nxt = idx.wrap_add(1);
+            nxt < ls.len() && ls.get_str(nxt).starts_with("+++ ")
+        } else {
+            false
+        }
+    }
+}
+
+fn Core.Patch.join_lines(+ls: Array<String>) -> String {
+    let +sb = for b = StrBuf::new(); i in 0..ls.len() {
+        if i == 0 { b.push(ls.get_str(i)) } else { b.push("\n").push(ls.get_str(i)) }
+    };
+    sb.finish()
+}
+
+fn Core.Patch.looks_unified(+raw: String) -> Bool {
+    if raw.starts_with("<<<OLD\n") || raw.starts_with("<<<OLD\r\n") {
+        false
+    } else {
+        let +ls = raw.replace("\r\n", "\n").split("\n");
+        for found = false; ln in ls {
+            if found {
+                true
+            } else {
+                ln.starts_with("@@")
+                    || ln.starts_with("--- ")
+                    || ln.starts_with("+++ ")
+                    || ln.starts_with("*** Update File:")
+                    || ln.starts_with("*** Begin Patch")
+                    || ln.starts_with("diff --git ")
+            }
+        }
+    }
+}
+
+fn Core.Patch.match_at(+cur: Array<String>, start: U64, +old_ls: Array<String>) -> Bool {
+    if start.wrap_add(old_ls.len()) > cur.len() {
+        false
+    } else {
+        for ok = true; j in 0..old_ls.len() {
+            if ok { cur.get_str(start.wrap_add(j)) == old_ls.get_str(j) } else { false }
+        }
+    }
+}
+
+fn Core.Patch.splice_lines(+cur: Array<String>, start: U64, old_len: U64, +new_ls: Array<String>) -> Array<String> {
+    let +out0 = for acc = Core.Str.empty_strs(); i in 0..start {
+        acc.push(cur.get_str(i))
+    };
+    let +out1 = for acc = out0; nl in new_ls {
+        acc.push(nl)
+    };
+    let +tail_start = start.wrap_add(old_len);
+    for acc = out1; i in tail_start..cur.len() {
+        acc.push(cur.get_str(i))
+    }
+}
+
+fn Core.Patch.split_batch_secs(+raw_in: String) -> Array<String> {
+    let +ls = raw_in.replace("\r\n", "\n").split("\n");
+    Core.Patch.split_batch_secs_loop(ls.len().wrap_add(1), ls, 0, false, StrBuf::new(), Core.Str.empty_strs())
+}
+
+fn Core.Patch.split_batch_secs_loop(rem: U64, +ls: Array<String>, i: U64, active: Bool, +cur: StrBuf, +out: Array<String>) -> Array<String> {
+    if rem == 0 || i >= ls.len() {
+        if active { out.push(cur.finish()) } else { out }
+    } else {
+        let +ln = ls.get_str(i);
+        if Core.Patch.is_batch_op_line(ln) {
+            let +out2 = if active { out.push(cur.finish()) } else { out };
+            let +nb = StrBuf::new().push(ln.slice(2, ln.len()));
+            Core.Patch.split_batch_secs_loop(rem.sat_sub(1), ls, i.wrap_add(1), true, nb, out2)
+        } else if active {
+            Core.Patch.split_batch_secs_loop(rem.sat_sub(1), ls, i.wrap_add(1), true, cur.push("\n").push(ln), out)
+        } else {
+            Core.Patch.split_batch_secs_loop(rem.sat_sub(1), ls, i.wrap_add(1), false, cur, out)
+        }
+    }
+}
+
+fn Core.Patch.split_multi_diff(+diff_raw: String) -> (String, (Array<String>, Array<String>)) {
+    let +ls = diff_raw.replace("\r\n", "\n").split("\n");
+    let (err, res) = Core.Patch.split_multi_loop(ls.len().wrap_add(1), ls, 0, "", StrBuf::new(), Core.Str.empty_strs(), Core.Str.empty_strs());
+    let (names, diffs) = res;
+    if err != "" {
+        (err, (names, diffs))
+    } else if names.len() == 0 {
+        ("error: InvalidPatchFormat (expected multi-def unified diff with ---/+++ or *** Update File: headers)", (names, diffs))
+    } else {
+        ("", (names, diffs))
+    }
+}
+
+fn Core.Patch.split_multi_loop(rem: U64, +ls: Array<String>, i: U64, +cur_name: String, +cur_buf: StrBuf, +names: Array<String>, +diffs: Array<String>) -> (String, (Array<String>, Array<String>)) {
+    if rem == 0 || i >= ls.len() {
+        if cur_name != "" {
+            ("", (names.push(cur_name), diffs.push(cur_buf.finish())))
+        } else {
+            ("", (names, diffs))
+        }
+    } else {
+        let +ln = ls.get_str(i);
+        if ln.starts_with("*** End Patch") {
+            if cur_name != "" {
+                ("", (names.push(cur_name), diffs.push(cur_buf.finish())))
+            } else {
+                ("", (names, diffs))
+            }
+        } else if ln.starts_with("*** Begin Patch") {
+            Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), cur_name, cur_buf, names, diffs)
+        } else if ln.starts_with("*** Update File:") {
+            let +n0 = ln.slice(16, ln.len()).trim();
+            if n0 == "" {
+                ("error: InvalidPatchFormat (empty def name in *** Update File: header)", (names, diffs))
+            } else {
+                let (ns2, ds2) = if cur_name != "" { (names.push(cur_name), diffs.push(cur_buf.finish())) } else { (names, diffs) };
+                Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), n0, StrBuf::new(), ns2, ds2)
+            }
+        } else if ln.starts_with("diff --git ") {
+            let (ns2, ds2) = if cur_name != "" { (names.push(cur_name), diffs.push(cur_buf.finish())) } else { (names, diffs) };
+            Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), "", StrBuf::new(), ns2, ds2)
+        } else if ln.starts_with("--- ") && i.wrap_add(1) < ls.len() && ls.get_str(i.wrap_add(1)).starts_with("+++ ") {
+            let +p_old = Core.Patch.strip_header_path(ln.slice(4, ln.len()));
+            let +p_new = Core.Patch.strip_header_path(ls.get_str(i.wrap_add(1)).slice(4, ls.get_str(i.wrap_add(1)).len()));
+            let +tgt = if p_new != "" { p_new } else { p_old };
+            if tgt == "" {
+                ("error: InvalidPatchFormat (missing def name in ---/+++ header)", (names, diffs))
+            } else {
+                let (ns2, ds2) = if cur_name != "" { (names.push(cur_name), diffs.push(cur_buf.finish())) } else { (names, diffs) };
+                Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(2), tgt, StrBuf::new(), ns2, ds2)
+            }
+        } else if cur_name == "" {
+            Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), cur_name, cur_buf, names, diffs)
+        } else {
+            let +nb = cur_buf.push(ln).push("\n");
+            Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), cur_name, nb, names, diffs)
+        }
+    }
+}
+
+fn Core.Patch.strip_header_path(+raw: String) -> String {
+    let +tab = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\t", 0);
+    let +s0 = if tab < raw.len() { raw.slice(0, tab).trim() } else { raw.trim() };
+    let +s1 = if s0.starts_with("a/") || s0.starts_with("b/") { s0.slice(2, s0.len()) } else { s0 };
+    if s1 == "/dev/null" { "" } else { s1 }
+}
+
+law Core.Patch.is_batch_op_line_cases(x: U64) -> {
+    Core.Patch.is_batch_op_line("@@patch Foo.bar")
+    && Core.Patch.is_batch_op_line("@@tee")
+    && Core.Patch.is_batch_op_line("@@ -1,3 +1,3 @@") == false
+    && Core.Patch.is_batch_op_line("@@") == false
+    && Core.Patch.is_batch_op_line("normal") == false
+    && (x == x)
+}
+

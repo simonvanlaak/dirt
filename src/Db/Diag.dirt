@@ -1,0 +1,24 @@
+fn Db.Diag.print_errs_budgeted(rem: U64, +db: String, +branch: String, +errs: Array<String>, i: U64, +prefix: String, explain: Bool, used: U64, shown: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || i >= errs.len() {
+        let _s = if explain && errs.len() > 1 {
+            Io.println(f"error: aborting due to ${errs.len()} previous errors")
+        } else {
+            true
+        };
+        shown
+    } else {
+        let +e = errs.get_str(i);
+        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { prefix.concat(e) };
+        let +et = Core.Diag.est_tokens(txt);
+        if shown > 0 && used.wrap_add(et) > 850 {
+            let +om = errs.len().sat_sub(shown);
+            let _s = Io.println(f"error: aborting due to ${errs.len()} previous errors (${shown} shown, ${om} omitted to fit output budget; fix above and re-run dirt check)");
+            shown
+        } else {
+            let +out = if explain && shown > 0 { "\n".concat(txt) } else { txt };
+            let _p = Io.println(out);
+            Db.Diag.print_errs_budgeted(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain, used.wrap_add(et), shown.wrap_add(1))
+        }
+    }
+}
+

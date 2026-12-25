@@ -1,0 +1,116 @@
+host_test Rt.TestPatch.selftest_rustc_diags_and_json_compat() {
+    provide { RealFs, RealEnv, RealProcess, RealSqlite, RealIo, RealArena } {
+        let +db = "/tmp/dt_rustc_diags.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _e0 = Db.Store.db_tee_src_core(db, "dev", "Io", "effect Io { fn println(msg: String) -> Bool; }", "io");
+        let +cap_src = "fn Diag.Cap.miss(x: U64) -> U64 {\n    let +a = x.wrap_add(1);\n    let _p = Io.println(\"hi\");\n    a\n}";
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Diag.Cap.miss", cap_src, "cap miss");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +r_txt = Core.Proc.run_out(dirt, "check", db, "dev", "--no-tests", "");
+        let +r_json = Core.Proc.run_out(dirt, "check", db, "dev", "--json", "");
+        let +cat_l = Core.Proc.run_out(dirt, "cat", db, "dev", "Diag.Cap.miss", "--lines");
+        let +many_ok = for acc = 0; i in 0..16 {
+            let +dn = f"Diag.Many.f${i}";
+            let +ds = f"fn ${dn}(x: U64) -> String {\n    let +y = x.wrap_add(${i});\n    y\n}";
+            let _x = Db.Store.db_tee_src_core(db, "dev", dn, ds, "many");
+            acc.wrap_add(1)
+        };
+        let +r_many = Core.Proc.run_out(dirt, "check", db, "dev", "--no-tests", "");
+        let +cf = "/tmp/dt_rustc_comment.dirt";
+        let _wc = Core.Fs.write_ok(cf, "fn c_ok() -> U64 {\n    // nope\n    1\n}\n");
+        let +r_cmt = Core.Proc.run_out(dirt, cf, "/tmp/dt_rustc_comment.bin", "", "", "");
+        let +rc_cfa = Db.Build.compile_file_arena("fn c_ok() -> U64 {\n    // nope\n    1\n}\n", cf, "/tmp/dt_rustc_comment.bin");
+        let +rc_bs = Db.Stats.db_build_stats(db, "dev", "/tmp/dt_rustc_bs.bin", false);
+        let +rc_web = Db.Inspect.db_build_web(db, "dev", "/tmp/dt_rustc_web");
+        let +rc_rr = Db.Runner.record_or_replay(db, "dev", "/tmp/dt_rustc_rr.trace", false);
+        let _cl = Core.Fs.rm_quiet(db);
+        let _cl2 = Core.Fs.rm_quiet(cf);
+        assert(r_txt.starts_with("5\n") && r_txt.contains("Diag.Cap.miss:3:14: error[MissingCapability]:") && r_txt.contains("  3 |     let _p = Io.println(\"hi\");") && r_txt.contains("    |              ^^") && r_txt.contains("  help:"), f"rustc-style diag format matches exact line/col/caret/help: ${r_txt}")
+            .wrap_add(assert(cat_l.contains("3:     let _p = Io.println(\"hi\");"), f"line 3 matches dirt cat --lines: ${cat_l}"))
+            .wrap_add(assert(r_json.starts_with("5\n") && r_json.contains("\"ok\":false") && r_json.contains("\"def\":\"Diag.Cap.miss\"") && r_json.contains("\"line\":3") && r_json.contains("\"col\":14") && r_json.contains("\"code\":\"MissingCapability\"") && r_json.contains("\"hint\":"), f"--json schema intact: ${r_json}"))
+            .wrap_add(assert(r_many.starts_with("5\n") && r_many.contains("OutputBudgetExceeded") == false && r_many.contains("aborting due to"), f"multi-error output stays within Cli.Out budget: ${r_many}"))
+            .wrap_add(assert(r_cmt.starts_with("2\n") && r_cmt.contains(":2:5: error[CommentsForbidden]:") && r_cmt.contains("  2 |     // nope") && r_cmt.contains("    |     ^^") && r_cmt.contains("  help:") && rc_cfa == 2 && rc_bs == 5 && rc_web == 5 && rc_rr == 5, f"CommentsForbidden rustc diag matches: ${r_cmt}"))
+    }
+}
+
+host_test Rt.TestPatch.selftest_unified_patch_multi_and_codex() {
+    provide { RealFs, RealEnv, RealProcess, RealSqlite, RealIo } {
+        let +db = "/tmp/dt_upatch_multi.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let +s1 = "fn Mod.one(x: U64) -> U64 {\n    x.wrap_add(1)\n}";
+        let +s2 = "fn Mod.two(x: U64) -> U64 {\n    x.wrap_add(2)\n}";
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Mod.one", s1, "s1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Mod.two", s2, "s2");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +multi_ok = "--- a/Mod.one\n+++ b/Mod.one\n@@ -1,3 +1,3 @@\n fn Mod.one(x: U64) -> U64 {\n-    x.wrap_add(1)\n+    x.wrap_add(11)\n }\n--- Mod.two\n+++ Mod.two\n@@ -1,3 +1,3 @@\n fn Mod.two(x: U64) -> U64 {\n-    x.wrap_add(2)\n+    x.wrap_add(22)\n }\n";
+        let +r_ok = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev - --msg 'multi' --no-check", "_", multi_ok, "");
+        let +m1_ok = Db.Schema.get_def_src(db, "dev", "Mod.one");
+        let +m2_ok = Db.Schema.get_def_src(db, "dev", "Mod.two");
+        let +multi_fail = "--- a/Mod.one\n+++ b/Mod.one\n@@ -1,3 +1,3 @@\n fn Mod.one(x: U64) -> U64 {\n-    x.wrap_add(11)\n+    x.wrap_add(999)\n }\n--- a/Mod.two\n+++ b/Mod.two\n@@ -1,3 +1,3 @@\n fn Mod.two(x: U64) -> U64 {\n-    x.wrap_add(WRONG)\n+    x.wrap_add(888)\n }\n";
+        let +r_rb = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev - --no-check", "_", multi_fail, "");
+        let +m1_rb = Db.Schema.get_def_src(db, "dev", "Mod.one");
+        let +codex_p = "*** Begin Patch\n*** Update File: Mod.one\n@@\n fn Mod.one(x: U64) -> U64 {\n-    x.wrap_add(11)\n+    x.wrap_add(100)\n }\n*** Update File: Mod.two\n@@\n fn Mod.two(x: U64) -> U64 {\n-    x.wrap_add(22)\n+    x.wrap_add(200)\n }\n*** End Patch\n";
+        let +r_cx = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev - --msg 'codex' --no-check", "_", codex_p, "");
+        let +m1_cx = Db.Schema.get_def_src(db, "dev", "Mod.one");
+        let +m2_cx = Db.Schema.get_def_src(db, "dev", "Mod.two");
+        let +r_prot = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" main - --no-check", "_", codex_p, "");
+        let +b_res = Db.Store.db_batch_core(db, "dev", "@@patch Mod.one\n@@ -1,3 +1,3 @@\n fn Mod.one(x: U64) -> U64 {\n-    x.wrap_add(100)\n+    x.wrap_add(101)\n }\n", "batch unified", false, false);
+        let +m1_b = Db.Schema.get_def_src(db, "dev", "Mod.one");
+        let +d_res = Db.Patch.db_patch_multi_core(db, "dev", "--- a/Mod.one\n+++ b/Mod.one\n@@ -1,3 +1,3 @@\n fn Mod.one(x: U64) -> U64 {\n-    x.wrap_add(101)\n+    x.wrap_add(102)\n }\n", "direct multi", false, false);
+        let +rc_cli_main = Db.Patch.db_patch_multi_cli(db, "main", "", false, false);
+        let _cl = Core.Fs.rm_quiet(db);
+        assert(r_ok.starts_with("0\n") && m1_ok.contains("wrap_add(11)") && m2_ok.contains("wrap_add(22)"), f"multi-def unified diff applies both: ${r_ok}")
+            .wrap_add(assert(r_rb.starts_with("5\n") && r_rb.contains("PatchHunkNotFound") && r_rb.contains("rolled back") && m1_rb == m1_ok, f"atomic rollback keeps Mod.one intact: ${r_rb} / ${m1_rb}"))
+            .wrap_add(assert(r_cx.starts_with("0\n") && m1_cx.contains("wrap_add(100)") && m2_cx.contains("wrap_add(200)"), f"Codex *** Update File patch applies: ${r_cx}"))
+            .wrap_add(assert(r_prot.starts_with("7\n") && r_prot.contains("ProtectedBranch"), f"multi-def patch rejects main: ${r_prot}"))
+            .wrap_add(assert(b_res.contains("batch: applied") && m1_b.contains("wrap_add(101)"), f"batch @@patch supports unified diff: ${b_res}"))
+            .wrap_add(assert(d_res.contains("patched:") && rc_cli_main == 7, f"direct multi-def core & cli guard: ${d_res}"))
+    }
+}
+
+host_test Rt.TestPatch.selftest_unified_patch_single_and_legacy() {
+    provide { RealFs, RealEnv, RealProcess, RealSqlite, RealIo } {
+        let +db = "/tmp/dt_upatch_single.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let +src0 = "fn Demo.calc(x: U64) -> U64 {\n    let +a = x.wrap_add(1);\n    let +b = a.wrap_add(2);\n    b\n}";
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.calc", src0, "init");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Demo.dup2", "fn Demo.dup2(x: U64) -> U64 {\n    let +a = x;\n    let +a = x;\n    a\n}", "init dup2");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +u_dry = "@@ -1,4 +1,4 @@\n fn Demo.calc(x: U64) -> U64 {\n-    let +a = x.wrap_add(1);\n+    let +a = x.wrap_add(10);\n     let +b = a.wrap_add(2);\n";
+        let +r_dry = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --dry-run --no-check", "_", u_dry, "");
+        let +s_after_dry = Db.Schema.get_def_src(db, "dev", "Demo.calc");
+        let +r_ok = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --msg 'bump a' --no-check", "_", u_dry, "");
+        let +s_after_ok = Db.Schema.get_def_src(db, "dev", "Demo.calc");
+        let +u_hdr = "--- a/Demo.calc\n+++ b/Demo.calc\n@@ -2,3 +2,3 @@\n     let +a = x.wrap_add(10);\n-    let +b = a.wrap_add(2);\n+    let +b = a.wrap_add(20);\n     b\n";
+        let +r_hdr = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --no-check", "_", u_hdr, "");
+        let +s_after_hdr = Db.Schema.get_def_src(db, "dev", "Demo.calc");
+        let +u_miss = "@@ -1,2 +1,2 @@\n-    let +a = x.wrap_add(999);\n+    let +a = x.wrap_add(0);\n";
+        let +r_miss = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --no-check", "_", u_miss, "");
+        let +u_amb = "@@ -1,1 +1,1 @@\n-    let +a = x;\n+    let +a = x.wrap_add(1);\n";
+        let +r_amb = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.dup2 - --no-check", "_", u_amb, "");
+        let +leg = "<<<OLD\n    let +b = a.wrap_add(20);\n===NEW\n    let +b = a.wrap_add(30);\n>>>END\n";
+        let +r_leg = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --no-check", "_", leg, "");
+        let +s_after_leg = Db.Schema.get_def_src(db, "dev", "Demo.calc");
+        let +u_norm = "@@ -1,3 +1,3 @@\n-fn Demo.calc(x: U64) -> U64 {\n+pub fn Demo.calc(x: u64) -> u64 {\n     let +a = x.wrap_add(10);\n-    let +b = a.wrap_add(30);\n+    let +b = a.wrap_add(40);\n";
+        let +r_norm = Core.Proc.run_out("sh", "-c", f"printf '%s' \"$1\" | \"${dirt}\" patch \"${db}\" dev Demo.calc - --no-check", "_", u_norm, "");
+        let +s_after_norm = Db.Schema.get_def_src(db, "dev", "Demo.calc");
+        let _cl = Core.Fs.rm_quiet(db);
+        assert(r_dry.starts_with("0\n") && r_dry.contains("dry-run: nothing written") && s_after_dry == src0, f"dry-run leaves def unchanged: ${r_dry}")
+            .wrap_add(assert(r_ok.starts_with("0\n") && r_ok.contains("patched:") && s_after_ok.contains("wrap_add(10)"), f"single-def unified diff works: ${r_ok}"))
+            .wrap_add(assert(r_hdr.starts_with("0\n") && s_after_hdr.contains("wrap_add(20)"), f"single-def unified diff with ---/+++ works: ${r_hdr}"))
+            .wrap_add(assert(r_miss.starts_with("5\n") && r_miss.contains("PatchHunkNotFound") && r_miss.contains("closest:"), f"mismatch reports PatchHunkNotFound: ${r_miss}"))
+            .wrap_add(assert(r_amb.starts_with("5\n") && r_amb.contains("PatchHunkAmbiguous"), f"ambiguous hunk reports PatchHunkAmbiguous: ${r_amb}"))
+            .wrap_add(assert(r_leg.starts_with("0\n") && s_after_leg.contains("wrap_add(30)"), f"legacy <<<OLD block preserved: ${r_leg}"))
+            .wrap_add(assert(r_norm.starts_with("0\n") && s_after_norm.starts_with("fn Demo.calc(x: U64) -> U64 {") && s_after_norm.contains("wrap_add(40)"), f"Core.Ingest normalization applied: ${s_after_norm}"))
+    }
+}
+

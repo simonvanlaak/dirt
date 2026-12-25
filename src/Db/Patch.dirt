@@ -1,0 +1,175 @@
+fn Db.Patch.db_patch_cli_impl(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    let +raw_in = if old_arg == "-" { Core.Util.read_stdin_all() } else { "" };
+    if old_arg == "-" && Core.Patch.looks_unified(raw_in) {
+        Db.Patch.db_patch_unified_single(db, branch, name, raw_in, msg, dry, run_check)
+    } else {
+        let +pair = if old_arg == "-" { Parse.Syntax.parse_patch_block(raw_in) } else { (old_arg, new_arg) };
+        let (old_s, new_s) = pair;
+        if old_s == "" {
+            let _e = Io.println("error: InvalidPatchFormat (expected unified diff @@ ... @@ or <<<OLD\\n...\\n===NEW\\n...\\n>>>END)");
+            5
+        } else {
+            let +cur = Db.Schema.get_def_src(db, branch, name);
+            let +cnt = if cur == "" || cur == "OK" || cur.starts_with("ERROR") { 0 } else { Core.Str.count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0) };
+            if cnt == 0 && cur != "" && cur != "OK" && cur.starts_with("ERROR") == false {
+                let _e = Io.println(f"error: PatchTargetNotFound (${name})\n  ${Core.Util.patch_miss_hint(db, branch, name, cur, old_s)}");
+                5
+            } else if dry {
+                if cnt > 1 && allow_multi == false {
+                    let _e = Io.println(f"error: PatchTargetAmbiguous (${cnt} matches in ${name} | pass --all or add context)");
+                    5
+                } else {
+                    let _p = Io.println(Core.Text.line_diff(name, cur, cur.replace(old_s, new_s)));
+                    let _q = Io.println("dry-run: nothing written");
+                    0
+                }
+            } else {
+                let +res = Db.Store.db_patch_core(db, branch, name, old_s, new_s, msg, allow_multi);
+                let _p = Io.println(res);
+                let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
+                let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+                if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
+            }
+        }
+    }
+}
+
+fn Db.Patch.db_patch_multi_cli(+db: String, +branch: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +raw = Core.Util.read_stdin_all();
+        let +out = Db.Patch.db_patch_multi_core(db, branch, raw, msg, dry, run_check);
+        let _p = Io.println(out);
+        if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") {
+            7
+        } else if out.starts_with("error:") || out.contains("patch: nothing applied") {
+            5
+        } else {
+            0
+        }
+    }
+}
+
+fn Db.Patch.db_patch_multi_core(+db: String, +branch: String, +raw: String, +msg: String, dry: Bool, run_check: Bool) -> String needs { Sqlite } {
+    if branch == "main" {
+        "error: ProtectedBranch"
+    } else {
+        let (perr, pair) = Core.Patch.split_multi_diff(raw);
+        let (names, diffs) = pair;
+        if perr != "" {
+            perr
+        } else {
+            let +tmp = f"_batch_patch_${branch}";
+            let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
+            let +res = if cp.starts_with("ERROR") {
+                "error: DbWriteFailed"
+            } else {
+                Db.Patch.multi_apply_loop(names.len().wrap_add(1), db, tmp, names, diffs, 0, msg, dry, StrBuf::new())
+            };
+            let +ok = res.starts_with("ok\n");
+            let +changed = if ok && run_check {
+                Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
+            } else {
+                ""
+            };
+            let _sw = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
+            let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+                let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
+                if sl != "" { Emit.Build.typecheck_dirt_source(sl) } else { "" }
+            } else {
+                ""
+            };
+            let _cl = Db.Refactor.batch_clean_tmp(db, tmp);
+            let +pc_fmt = pc_err.replace("\n@@ERR@@\n", "\ncheck_warn: ");
+            let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
+            if ok {
+                let +body = res.slice(3, res.len()).trim();
+                if dry {
+                    f"${warn_s}${body}\ndry-run: nothing written"
+                } else {
+                    f"${warn_s}${body}"
+                }
+            } else {
+                f"${res}\npatch: nothing applied (rolled back)"
+            }
+        }
+    }
+}
+
+fn Db.Patch.db_patch_unified_batch_op(+db: String, +tmp: String, +name: String, +body: String, +msg: String) -> String needs { Sqlite } {
+    let +cur = Db.Schema.get_def_src(db, tmp, name);
+    if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
+        f"error: DefNotFound (${name})"
+    } else {
+        let (herr, next_src) = Core.Patch.apply_unified_single(name, cur, body);
+        if herr != "" {
+            herr
+        } else {
+            let +res = Db.Store.db_tee_src_core(db, tmp, name, next_src, msg);
+            if res.starts_with("stored: ") { "patched: ".concat(res.slice(8, res.len())) } else { res }
+        }
+    }
+}
+
+fn Db.Patch.db_patch_unified_single(+db: String, +branch: String, +name: String, +raw: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let +cur = Db.Schema.get_def_src(db, branch, name);
+        if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
+            let _e = Io.println(f"error: DefNotFound (${name})");
+            5
+        } else {
+            let (herr, next_src) = Core.Patch.apply_unified_single(name, cur, raw);
+            if herr != "" {
+                let _e = Io.println(herr);
+                5
+            } else if dry {
+                let +norm = Core.Ingest.normalize_source(next_src, msg).src;
+                let _p = Io.println(Core.Text.line_diff(name, cur, norm));
+                let _q = Io.println("dry-run: nothing written");
+                0
+            } else {
+                let +res0 = Db.Store.db_tee_src_core(db, branch, name, next_src, msg);
+                let +res = if res0.starts_with("stored: ") { "patched: ".concat(res0.slice(8, res0.len())) } else { res0 };
+                let _p = Io.println(res);
+                let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
+                let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
+                if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
+            }
+        }
+    }
+}
+
+fn Db.Patch.multi_apply_loop(rem: U64, +db: String, +tmp: String, +names: Array<String>, +diffs: Array<String>, i: U64, +msg: String, dry: Bool, +log: StrBuf) -> String needs { Sqlite } {
+    if rem == 0 || i >= names.len() {
+        f"ok\n${log.finish()}"
+    } else {
+        let +dname = names.get_str(i);
+        let +cur = Db.Schema.get_def_src(db, tmp, dname);
+        if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
+            f"error: DefNotFound (${dname})"
+        } else {
+            let (herr, next_src) = Core.Patch.apply_unified_single(dname, cur, diffs.get_str(i));
+            if herr != "" {
+                herr
+            } else {
+                let +tres = Db.Store.db_tee_src_core(db, tmp, dname, next_src, msg);
+                if tres.starts_with("stored: ") == false {
+                    f"error: PatchApplyFailed (${dname}): ${tres}"
+                } else {
+                    let +entry = if dry {
+                        Core.Text.line_diff(dname, cur, Core.Ingest.normalize_source(next_src, msg).src).concat("\n")
+                    } else {
+                        f"patched: ${tres.slice(8, tres.len())}\n"
+                    };
+                    Db.Patch.multi_apply_loop(rem.sat_sub(1), db, tmp, names, diffs, i.wrap_add(1), msg, dry, log.push(entry))
+                }
+            }
+        }
+    }
+}
+

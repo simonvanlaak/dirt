@@ -1,0 +1,161 @@
+fn Core.Diag.caret_width(+code: String, +tok: String, +raw_line: String, col0: U64) -> U64 {
+    let +avail = if col0 < raw_line.len() { raw_line.len().sat_sub(col0) } else { 1 };
+    let +w0 = if tok.len() > 0 { tok.len() } else if code == "CommentsForbidden" && avail >= 2 { 2 } else { 1 };
+    let +w1 = if w0 > avail { avail } else { w0 };
+    if w1 == 0 { 1 } else if w1 > 40 { 40 } else { w1 }
+}
+
+fn Core.Diag.code_end(rem: U64, +s: String, p: U64) -> U64 {
+    if rem == 0 || p >= s.len() || Core.Diag.is_code_char(s.byte_at(p)) == false {
+        p
+    } else {
+        Core.Diag.code_end(rem.sat_sub(1), s, p.wrap_add(1))
+    }
+}
+
+fn Core.Diag.digits_end(rem: U64, +s: String, p: U64) -> U64 {
+    if rem == 0 || p >= s.len() || Core.Diag.is_digit(s.byte_at(p)) == false {
+        p
+    } else {
+        Core.Diag.digits_end(rem.sat_sub(1), s, p.wrap_add(1))
+    }
+}
+
+fn Core.Diag.est_tokens(+s: String) -> U64 {
+    let +n = s.len();
+    if n == 0 { 0 } else { n.wrap_div(2).wrap_add(12) }
+}
+
+fn Core.Diag.fmt_file_errs(+in_path: String, +src: String, +raw_err: String) -> String {
+    let +errs = raw_err.split("\n@@ERR@@\n");
+    Core.Diag.fmt_file_errs_loop(errs.len().wrap_add(1), in_path, src, errs, 0, 0, 0, StrBuf::new())
+}
+
+fn Core.Diag.fmt_file_errs_loop(rem: U64, +in_path: String, +src: String, +errs: Array<String>, i: U64, used: U64, shown: U64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= errs.len() {
+        let +out = buf.finish();
+        if errs.len() > 1 {
+            f"${out}\nerror: aborting due to ${errs.len()} previous errors"
+        } else {
+            out
+        }
+    } else {
+        let +blk = Core.Diag.fmt_rustc(in_path, 0, src, errs.get_str(i));
+        let +et = Core.Diag.est_tokens(blk);
+        if shown > 0 && used.wrap_add(et) > 850 {
+            let +om = errs.len().sat_sub(shown);
+            f"${buf.finish()}\nerror: aborting due to ${errs.len()} previous errors (${shown} shown, ${om} omitted to fit output budget)"
+        } else {
+            let +nb = if shown == 0 { buf.push(blk) } else { buf.push("\n\n").push(blk) };
+            Core.Diag.fmt_file_errs_loop(rem.sat_sub(1), in_path, src, errs, i.wrap_add(1), used.wrap_add(et), shown.wrap_add(1), nb)
+        }
+    }
+}
+
+fn Core.Diag.fmt_rustc(+loc_name: String, lno_override: U64, +src: String, +err: String) -> String {
+    let +hp = Core.Str.find_sub_loop(err.len().wrap_add(1), err, " | hint: ", 0);
+    let +hint = if hp < err.len() { err.slice(hp.wrap_add(9), err.len()).trim() } else { "" };
+    let +body = if hp < err.len() { err.slice(0, hp) } else { err };
+    let +at = Core.Str.find_sub_loop(body.len().wrap_add(1), body, " at ", 0);
+    let +p = at.wrap_add(4);
+    if at >= body.len() || p >= body.len() || Core.Diag.is_digit(body.byte_at(p)) == false {
+        Core.Diag.fmt_unlocated(body, hint)
+    } else {
+        let +code = body.slice(0, at).trim();
+        let +le = Core.Diag.digits_end(body.len().wrap_add(1), body, p);
+        let +parsed_line = Core.Str.str_to_u64(body.slice(p, le));
+        let +lno = if lno_override > 0 { lno_override } else { parsed_line };
+        let +has_col = le < body.len() && body.byte_at(le) == 58;
+        let +ce = if has_col { Core.Diag.digits_end(body.len().wrap_add(1), body, le.wrap_add(1)) } else { le };
+        let +col = if has_col { Core.Str.str_to_u64(body.slice(le.wrap_add(1), ce)) } else { 0 };
+        let +rest = body.slice(ce, body.len());
+        let (tok, msg) = if rest.starts_with(" (token '") {
+            let +tp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "'): ", 9);
+            if tp < rest.len() {
+                (rest.slice(9, tp), rest.slice(tp.wrap_add(4), rest.len()))
+            } else {
+                ("", rest.trim())
+            }
+        } else if rest.starts_with(": ") {
+            ("", rest.slice(2, rest.len()))
+        } else {
+            ("", rest.trim())
+        };
+        let +loc_hdr = if loc_name != "" {
+            if col > 0 { f"${loc_name}:${lno}:${col}" } else { f"${loc_name}:${lno}" }
+        } else if col > 0 {
+            f"${lno}:${col}"
+        } else {
+            f"${lno}"
+        };
+        let +hdr = f"${loc_hdr}: error[${code}]: ${msg}";
+        let +snip = Core.Diag.fmt_snippet(lno, col, code, tok, src);
+        let +help_s = if hint != "" { f"\n  help: ${hint}" } else { "" };
+        f"${hdr}${snip}${help_s}"
+    }
+}
+
+fn Core.Diag.fmt_snippet(lno: U64, col: U64, +code: String, +tok: String, +src: String) -> String {
+    if src == "" || lno == 0 {
+        ""
+    } else {
+        let +ls = src.split("\n");
+        if lno > ls.len() {
+            ""
+        } else {
+            let +raw_line = ls.get_str(lno.sat_sub(1)).replace("\r", "");
+            let +ln_s = lno.to_str();
+            let +pad = Core.Diag.repeat_str(ln_s.len(), " ");
+            let +c0 = if col > 0 { col.sat_sub(1) } else { 0 };
+            let +cw = Core.Diag.caret_width(code, tok, raw_line, c0);
+            let +caret_pad = Core.Diag.repeat_str(c0, " ");
+            let +carets = Core.Diag.repeat_str(cw, "^");
+            f"\n  ${ln_s} | ${raw_line}\n  ${pad} | ${caret_pad}${carets}"
+        }
+    }
+}
+
+fn Core.Diag.fmt_unlocated(+body: String, +hint: String) -> String {
+    let +ce = Core.Diag.code_end(body.len().wrap_add(1), body, 0);
+    let +hdr = if ce > 0 && ce < body.len() && (body.byte_at(ce) == 58 || body.byte_at(ce) == 32 || body.byte_at(ce) == 40) {
+        let +code = body.slice(0, ce);
+        let +rest0 = body.slice(ce, body.len()).trim();
+        let +msg = if rest0.starts_with(":") { rest0.slice(1, rest0.len()).trim() } else { rest0 };
+        f"error[${code}]: ${msg}"
+    } else if ce > 0 && ce == body.len() {
+        f"error[${body}]: ${body}"
+    } else {
+        f"error: ${body}"
+    };
+    if hint != "" { f"${hdr}\n  help: ${hint}" } else { hdr }
+}
+
+fn Core.Diag.is_code_char(b: U64) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn Core.Diag.is_digit(b: U64) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn Core.Diag.repeat_str(n: U64, +ch: String) -> String {
+    let +lim = if n > 200 { 200 } else { n };
+    let +sb = for b = StrBuf::new(); _i in 0..lim {
+        b.push(ch)
+    };
+    sb.finish()
+}
+
+law Core.Diag.char_and_scan_cases(b: U64) -> {
+    Core.Diag.is_digit(48) && Core.Diag.is_digit(57)
+    && (Core.Diag.is_digit(47) == false) && (Core.Diag.is_digit(58) == false)
+    && Core.Diag.is_code_char(65) && Core.Diag.is_code_char(95) && (Core.Diag.is_code_char(32) == false)
+    && Core.Diag.digits_end(4, "12a", 0) == 2
+    && Core.Diag.code_end(5, "Ab_1:", 0) == 4
+    && Core.Diag.est_tokens("") == 0
+    && Core.Diag.est_tokens("abcd") == 14
+    && Core.Diag.caret_width("TypeMismatch", "foo", "  foo", 2) == 3
+    && Core.Diag.caret_width("CommentsForbidden", "", "// x", 0) == 2
+    && (b == b)
+}
+
