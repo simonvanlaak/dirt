@@ -1,0 +1,39 @@
+host_test Rt.TestSysMetrics.selftest_real_sys_metrics_and_sqlite_backup() {
+    provide { RealFs, RealSqlite, RealClock, RealSys } {
+        let +pid = Sys.getpid();
+        let +t0 = Sys.monotonic_ms();
+        let _sl = Clock.sleep_ms(10);
+        let +t1 = Sys.monotonic_ms();
+        let +in_p = "/tmp/dt_sysm_in.txt";
+        let +out_p = "/tmp/dt_sysm_out.txt";
+        let +err_p = "/tmp/dt_sysm_err.txt";
+        let +wi_ok = match Fs.write_file(in_p, "hello_sys_metrics") { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +av = Array::new().push("cat");
+        let +ev = Array::new().push("DIRT_SYS_TEST_K=override_val");
+        let +m = match Sys.exec_metrics(av, ev, "", 5000, in_p, f"${out_p}\n${err_p}") {
+            Result::Ok(s) => s,
+            Result::Err(_e) => "",
+        };
+        let +parts = m.split("\t");
+        let +out_txt = match Fs.read_file(out_p) { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let +rc_ok = wi_ok && parts.len() == 8 && parts.get_str(0) == "0" && parts.get_str(6) == "0" && out_txt == "hello_sys_metrics";
+        let +rss_kb = if parts.len() == 8 { Core.Str.str_to_u64(parts.get_str(3)) } else { 0 };
+        let +src_db = "/tmp/dt_sysm_src.db";
+        let +dst_db = "/tmp/dt_sysm_dst.db";
+        let _rm1 = match Fs.remove_file(src_db) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let _rm2 = match Fs.remove_file(dst_db) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let +sq1_ok = match Sqlite.exec(src_db, "CREATE TABLE t(k TEXT, v INT); INSERT INTO t VALUES ('ok', 42);", "", "", "") { Result::Ok(_s) => true, Result::Err(_e) => false };
+        let +bk_ok = match Sys.sqlite_backup(src_db, dst_db) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +qv = match Sqlite.exec(dst_db, "SELECT v FROM t WHERE k = 'ok'", "", "", "") { Result::Ok(s) => s, Result::Err(_e) => "" };
+        let _c1 = match Fs.remove_file(in_p) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let _c2 = match Fs.remove_file(out_p) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let _c3 = match Fs.remove_file(err_p) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let _c4 = match Fs.remove_file(src_db) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let _c5 = match Fs.remove_file(dst_db) { Result::Ok(_b) => true, Result::Err(_e) => false };
+        let +e0 = assert(pid > 0, "Sys.getpid > 0");
+        let +e1 = e0.wrap_add(assert(t1 >= t0.wrap_add(5), f"monotonic_ms advances: ${t0} -> ${t1}"));
+        let +e2 = e1.wrap_add(assert(rc_ok && rss_kb > 0, f"exec_metrics ok: ${m} out=${out_txt}"));
+        e2.wrap_add(assert(sq1_ok && bk_ok && qv.trim() == "42", f"sqlite_backup ok: sq=${sq1_ok} bk=${bk_ok} qv=${qv}"))
+    }
+}
+
