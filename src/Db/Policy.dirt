@@ -125,8 +125,8 @@ fn Db.Policy.budget_scan_defs_loop(
             let +b2b = b2a || bbytes > 65536;
             let +cone = if cones.contains(nm) { Core.Str.str_to_u64(cones.get_str(nm)) } else { 0 };
             let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
-            let +b3 = b2b || cone > 40;
-            Db.Policy.budget_scan_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), cfg, cones, as_json, nc, nt, nlist, v3, b3)
+            let (v4, b4) = Db.PolicyHub.check_def_hub(db, branch, nm, dts, cfg, as_json, v3, b2b || cone > 40);
+            Db.Policy.budget_scan_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), cfg, cones, as_json, nc, nt, nlist, v4, b4)
         }
     }
 }
@@ -194,7 +194,7 @@ fn Db.Policy.check_gates_post_cov(+db: String, +br: String) -> U64 needs { Fs, P
 
 fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
     if sub == "" || sub == "list" {
-        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  max_why_per_def=2  max_why_per_ns=6  mode=block");
+        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  max_why_per_def=2  max_why_per_ns=6  max_dispatch_arms=3  mode=block");
         0
     } else if sub == "set" || sub == "rm" {
         let _e = Io.println("error: BudgetsImmutable (structural & dependency budgets are hardcoded at the language level per Axiom 5 and cannot be modified via CLI)");
@@ -206,7 +206,9 @@ fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, 
 }
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
-    let +cfg_raw = "lang_v2:40:8000:1000:8:40:2:6";
+    let +is_sh = Db.Policy.is_self_hosting(db);
+    let +sh_tag = if is_sh && branch != "main" { "sh_ratchet" } else if is_sh { "sh_main" } else { "full" };
+    let +cfg_raw = f"lang_v3:40:8000:1000:8:40:2:6:3:${sh_tag}";
     let +sub = Core.Sql.from("defs").select("name, hash, length(src) AS sl, length(replace(src, '// WHY:', '')) AS wl").where_eq("branch", branch).order_by("ord", "").order_by("name", "");
     let +manifest = Core.Sql.run(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || hash || ':' || sl || ':' || wl, ','), '')"));
     let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${manifest}");
@@ -215,7 +217,7 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U6
         let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"violations\":[]}") } else { true };
         0
     } else {
-        let +cfg = Map::new();
+        let +cfg = Map::new().insert("_sh", if is_sh { "1" } else { "0" });
         let +cone_raw = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name, COUNT(DISTINCT dep_name)").where_eq("branch", branch).group_by("def_name"));
         let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
             Db.Policy.budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
@@ -391,7 +393,7 @@ fn Db.Policy.is_self_hosting(+db: String) -> Bool needs { Sqlite } {
 }
 
 fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
-    Db.Policy.dispatch_hub_scan_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
+    Db.PolicyHub.dispatch_hub_arms(ts) >= 4
 }
 
 fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: Bool) -> Bool {
@@ -447,7 +449,8 @@ fn Db.Policy.src_budget_scan_loop(
         let +wk = "$why:".concat(ns);
         let +prev_w = if nt0.contains(wk) { Core.Str.str_to_u64(nt0.get_str(wk)) } else { 0 };
         let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_str()) } else { nt0 };
-        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v1 };
+        let +dts = Lex.lex_source_unexpanded(dsrc);
+        let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
         let +b2 = b1 || toks > 1000;
         let +v2w = if wcnt > 2 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_why_per_def", nm, wcnt, 2)) } else { v2 };
         let +b2w = b2 || wcnt > 2;
@@ -455,11 +458,11 @@ fn Db.Policy.src_budget_scan_loop(
         let +v2b = if bbytes > 65536 { v2w.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2w };
         let +b2b = b2w || bbytes > 65536;
         let +cone = Db.Policy.src_cone_count_loop(t_cnt, ts, t_st, nm, defined, Core.Util.empty_u64_map(), 0);
-        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v2b };
+        let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
         let +bad_attr = Db.Policy.has_attr_like_scrape(nm, dsrc);
         let +v4 = if bad_attr { v3.push(Db.Policy.budget_fmt_viol(as_json, "block", "attr_text_scrape", nm, 1, 0)) } else { v3 };
-        let +b3 = b2b || cone > 40 || bad_attr;
-        Db.Policy.src_budget_scan_loop(rem.sat_sub(1), ts, sr, idx.wrap_add(1), defined, as_json, nc, nt, nlist, v4, b3)
+        let (v5, b3) = Db.PolicyHub.check_src_hub(nm, dts, defined, as_json, v4, b2b || cone > 40 || bad_attr);
+        Db.Policy.src_budget_scan_loop(rem.sat_sub(1), ts, sr, idx.wrap_add(1), defined, as_json, nc, nt, nlist, v5, b3)
     }
 }
 

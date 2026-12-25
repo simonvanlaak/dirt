@@ -1,0 +1,116 @@
+fn Db.PolicyHub.check_def_hub(
+    +db: String,
+    +branch: String,
+    +nm: String,
+    +dts: TokStream,
+    +cfg: Map<String, String>,
+    as_json: Bool,
+    +viols: Array<String>,
+    has_block: Bool,
+) -> (Array<String>, Bool) needs { Sqlite } {
+    let +hub_arms = if nm.starts_with("Test.") || nm.starts_with("Rt.Test") { 0 } else { Db.PolicyHub.dispatch_hub_arms(dts) };
+    if Db.PolicyHub.is_hub_viol(db, branch, nm, cfg, hub_arms) {
+        (viols.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_dispatch_arms", nm, hub_arms, 3, true)), true)
+    } else {
+        (viols, has_block)
+    }
+}
+
+fn Db.PolicyHub.check_src_hub(
+    +nm: String,
+    +dts: TokStream,
+    +defined: Map<String, U64>,
+    as_json: Bool,
+    +viols: Array<String>,
+    has_block: Bool,
+) -> (Array<String>, Bool) {
+    let +hub_arms = if nm.starts_with("Test.") || nm.starts_with("Rt.Test") || defined.contains("Emit.Build.compile_dirt_source") { 0 } else { Db.PolicyHub.dispatch_hub_arms(dts) };
+    if hub_arms > 3 {
+        (viols.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_dispatch_arms", nm, hub_arms, 3, true)), true)
+    } else {
+        (viols, has_block)
+    }
+}
+
+fn Db.PolicyHub.dispatch_hub_arms(+ts: TokStream) -> U64 {
+    if Db.PolicyHub.tok_is_fn_decl_loop(ts.kinds.len().wrap_add(1), ts, 0, 0) == false {
+        0
+    } else {
+        Db.PolicyHub.dispatch_hub_count_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
+    }
+}
+
+fn Db.PolicyHub.dispatch_hub_count_loop(
+    rem: U64,
+    +ts: TokStream,
+    idx: U64,
+    arms: U64,
+    +callees: Map<String, U64>,
+    callee_cnt: U64,
+) -> U64 {
+    let +n = ts.kinds.len();
+    if rem == 0 || idx >= n {
+        if arms >= 4 && callee_cnt >= 4 { arms } else { 0 }
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        let +k1 = if idx.wrap_add(1) < n { ts.kinds.get_u64(idx.wrap_add(1)) } else { 0 };
+        let +k2 = if idx.wrap_add(2) < n { ts.kinds.get_u64(idx.wrap_add(2)) } else { 0 };
+        let +is_arm = (k == 1 && k1 == 18 && k2 == 3) || (k == 3 && k1 == 18 && k2 == 1) || (k == 3 && k1 == 16);
+        let +arms2 = if is_arm { arms.wrap_add(1) } else { arms };
+        let +prev_k = if idx > 0 { ts.kinds.get_u64(idx.sat_sub(1)) } else { 0 };
+        let +prev_t = if idx > 0 { ts.texts.get_str(idx.sat_sub(1)) } else { "" };
+        let +is_decl = prev_k == 1 && (prev_t == "fn" || prev_t == "law" || prev_t == "host_test");
+        if k == 1 && k1 == 4 && prev_k != 14 && prev_k != 12 && is_decl == false {
+            let +t = ts.texts.get_str(idx);
+            let +is_kw = t == "if" || t == "while" || t == "match" || t == "let" || t == "provide";
+            if is_kw == false && callees.contains(t) == false {
+                Db.PolicyHub.dispatch_hub_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees.insert(t, 1), callee_cnt.wrap_add(1))
+            } else {
+                Db.PolicyHub.dispatch_hub_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
+            }
+        } else {
+            Db.PolicyHub.dispatch_hub_count_loop(rem.sat_sub(1), ts, idx.wrap_add(1), arms2, callees, callee_cnt)
+        }
+    }
+}
+
+fn Db.PolicyHub.is_hub_viol(+db: String, +branch: String, +nm: String, +cfg: Map<String, String>, hub_arms: U64) -> Bool needs { Sqlite } {
+    if hub_arms <= 3 {
+        false
+    } else if cfg.contains("_sh") == false || cfg.get_str("_sh") != "1" {
+        true
+    } else if branch == "main" {
+        false
+    } else {
+        let +msrc = Db.Schema.get_def_src(db, "main", nm);
+        if msrc == "" || msrc == "OK" || msrc.starts_with("ERROR") {
+            true
+        } else {
+            hub_arms > Db.PolicyHub.dispatch_hub_arms(Lex.lex_source_unexpanded(msrc))
+        }
+    }
+}
+
+fn Db.PolicyHub.tok_is_fn_decl_loop(rem: U64, +ts: TokStream, idx: U64, depth: U64) -> Bool {
+    if rem == 0 || idx >= ts.kinds.len() {
+        false
+    } else {
+        let +t = ts.texts.get_str(idx);
+        if t == "(" {
+            Db.PolicyHub.tok_is_fn_decl_loop(rem.sat_sub(1), ts, idx.wrap_add(1), depth.wrap_add(1))
+        } else if t == ")" {
+            Db.PolicyHub.tok_is_fn_decl_loop(rem.sat_sub(1), ts, idx.wrap_add(1), depth.sat_sub(1))
+        } else if depth == 0 && ts.kinds.get_u64(idx) == 1 {
+            if t == "fn" {
+                true
+            } else if t == "law" || t == "host_test" || t == "struct" || t == "enum" || t == "error" || t == "effect" || t == "layer" || t == "const" || t == "type" || t == "topology" {
+                false
+            } else {
+                Db.PolicyHub.tok_is_fn_decl_loop(rem.sat_sub(1), ts, idx.wrap_add(1), depth)
+            }
+        } else {
+            Db.PolicyHub.tok_is_fn_decl_loop(rem.sat_sub(1), ts, idx.wrap_add(1), depth)
+        }
+    }
+}
+
