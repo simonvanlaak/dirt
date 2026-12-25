@@ -1,0 +1,419 @@
+fn Db.Agent.append_handle(+acc: String, +scheme: String, +id: String) -> String {
+    if id == "" || scheme == "" {
+        acc
+    } else {
+        let +tok = scheme.concat(":").concat(id);
+        if acc == "" {
+            tok
+        } else if ",".concat(acc).concat(",").contains(",".concat(tok).concat(",")) {
+            acc
+        } else {
+            acc.concat(",").concat(tok)
+        }
+    }
+}
+
+fn Db.Agent.branch_agents_summary(+db: String, +branch: String) -> String needs { Sqlite } {
+    if Db.Agent.should_track_branch(branch) == false {
+        ""
+    } else {
+        let +r = Core.Sql.run_ro(
+            db,
+            Core.Sql.from_sub(
+                Core.Sql.from("branch_agents")
+                    .select("handles")
+                    .where_eq("branch", branch)
+                    .order_by("last_seen_ts", "DESC")
+                    .order_by("handles", "ASC")
+            ).select("COALESCE(GROUP_CONCAT(handles, ' ; '), '')")
+        );
+        if r == "" || r == "OK" || r.starts_with("ERROR") { "" } else { r.trim() }
+    }
+}
+
+fn Db.Agent.cli_write_branch(+cmd: String, argc: U64, +br: String) -> String {
+    if Db.Agent.is_cli_write_cmd(cmd) && argc >= 4 && Db.Agent.should_track_branch(br) {
+        br
+    } else {
+        ""
+    }
+}
+
+fn Db.Agent.detect_handles() -> String needs { Env } {
+    let +c0 = Env.get("CLAUDE_CODE_SESSION_ID").trim();
+    let +claude_id = if c0 != "" { c0 } else { Env.get("CLAUDE_SESSION_ID").trim() };
+    let +x0 = Env.get("CODEX_THREAD_ID").trim();
+    let +codex_id = if x0 != "" { x0 } else { Env.get("CODEX_SESSION_ID").trim() };
+    Db.Agent.resolve_handles_raw(
+        Env.get("DIRT_AGENT_HANDLES").trim(),
+        Env.get("DIRT_AGENT_ID").trim(),
+        Env.get("T3CODE_THREAD_ID").trim(),
+        Env.get("ANTIGRAVITY_CONVERSATION_ID").trim(),
+        claude_id,
+        codex_id,
+        Env.get("OPENCODE_SESSION_ID").trim(),
+        Env.get("CURSOR_TRACE_ID").trim(),
+        Env.get("PI_SESSION_ID").trim()
+    )
+}
+
+fn Db.Agent.ensure_table(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run(
+        db,
+        Core.Sql.create_table("branch_agents")
+            .col("branch", "TEXT", "NOT NULL")
+            .col("handles", "TEXT", "NOT NULL")
+            .col("first_seen_ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+            .col("last_seen_ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+            .primary_key("branch, handles")
+    )
+}
+
+fn Db.Agent.fmt_conflict_owner(+def_name: String, +branch: String, +agents: String, +ts: String, +intent: String) -> String {
+    let +ag = if agents == "" { "unknown" } else { agents };
+    let +b0 = "conflict_owner: ".concat(def_name).concat(" | branch=").concat(branch).concat(" | agents=").concat(ag);
+    let +b1 = if ts == "" { b0 } else { b0.concat(" | at=").concat(ts) };
+    if intent == "" { b1 } else { b1.concat(" | intent=").concat(intent) }
+}
+
+fn Db.Agent.fmt_overlap_line(+def_name: String, +other_branch: String, +agents: String, +ts: String) -> String {
+    let +ag = if agents == "" { "unknown" } else { agents };
+    let +b0 = "overlap: ".concat(def_name).concat(" | other_branch=").concat(other_branch).concat(" | agents=").concat(ag);
+    if ts == "" { b0 } else { b0.concat(" | last_seen=").concat(ts) }
+}
+
+fn Db.Agent.is_cli_write_cmd(+cmd: String) -> Bool {
+    cmd == "tee" || cmd == "tee-batch" || cmd == "patch" || cmd == "rm" || cmd == "mv" || cmd == "batch" || cmd == "rebase" || cmd == "reset" || cmd == "switch" || cmd == "merge"
+}
+
+fn Db.Agent.latest_handles_for_branch(+db: String, +branch: String) -> String needs { Sqlite } {
+    if Db.Agent.should_track_branch(branch) == false {
+        ""
+    } else {
+        let +r = Core.Sql.run_ro(
+            db,
+            Core.Sql.from("branch_agents")
+                .select("handles")
+                .where_eq("branch", branch)
+                .order_by("last_seen_ts", "DESC")
+                .order_by("handles", "ASC")
+                .limit(1)
+        );
+        if r == "" || r == "OK" || r.starts_with("ERROR") { "" } else { r.trim() }
+    }
+}
+
+fn Db.Agent.print_branch_agents(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    let _et = Db.Agent.ensure_table(db);
+    if branch == "" {
+        let +rows = Core.Sql.run_ro(
+            db,
+            Core.Sql.from("branch_agents")
+                .select("branch, handles, first_seen_ts, last_seen_ts")
+                .order_by("last_seen_ts", "DESC")
+                .order_by("branch", "ASC")
+        );
+        if rows.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if rows == "" || rows == "OK" {
+            let _p = Io.println("branch_agents: none");
+            0
+        } else {
+            let _p = Io.println(rows);
+            0
+        }
+    } else {
+        let +rows = Core.Sql.run_ro(
+            db,
+            Core.Sql.from("branch_agents")
+                .select("handles, first_seen_ts, last_seen_ts")
+                .where_eq("branch", branch)
+                .order_by("last_seen_ts", "DESC")
+                .order_by("handles", "ASC")
+        );
+        if rows.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if rows != "" && rows != "OK" {
+            let _p = Io.println(f"branch: ${branch}\n${rows}");
+            0
+        } else {
+            let +provs = Core.Sql.run_ro(
+                db,
+                Core.Sql.from("provenance")
+                    .select("harness, MIN(ts), MAX(ts)")
+                    .where_eq("branch", branch)
+                    .where_ne("harness", "")
+                    .where_ne("harness", "dirt-cli")
+                    .group_by("harness")
+                    .order_by("MAX(ts)", "DESC")
+            );
+            if provs != "" && provs != "OK" && provs.starts_with("ERROR") == false {
+                let _p = Io.println(f"branch: ${branch}\n${provs}");
+                0
+            } else {
+                let _p = Io.println(f"branch: ${branch}\nbranch_agents: none");
+                0
+            }
+        }
+    }
+}
+
+fn Db.Agent.print_branch_list(+db: String, show_agents: Bool) -> U64 needs { Sqlite, Io } {
+    if show_agents == false {
+        Core.Util.print_sql_rows(Core.Sql.run_ro(db, Core.Sql.from("branches").select("name").order_by("name", "")))
+    } else {
+        let _et = Db.Agent.ensure_table(db);
+        let +q = Core.Sql.from_as("branches", "b")
+            .select("b.name, COALESCE(GROUP_CONCAT(a.handles, ' ; '), '-'), COALESCE(MAX(a.last_seen_ts), '-')")
+            .left_join("branch_agents", "a", "a.branch = b.name")
+            .group_by("b.name")
+            .order_by("b.name", "ASC");
+        Core.Util.print_sql_rows(Core.Sql.run_ro(db, q))
+    }
+}
+
+fn Db.Agent.print_branch_overlaps(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    if Db.Agent.should_track_branch(branch) == false {
+        0
+    } else {
+        let +bq = Core.Query.sql_quote(branch);
+        let +q = Core.Sql.from_as("defs", "s")
+            .select("DISTINCT s.name, o.branch")
+            .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+            .join("defs", "o", f"o.name = s.name AND o.branch != 'main' AND o.branch != ${bq} AND substr(o.branch, 1, 1) != '_'")
+            .left_join("base_defs", "ob", "ob.branch = o.branch AND ob.name = o.name")
+            .where_eq("s.branch", branch)
+            .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+            .where_col("o.hash", "!=", "COALESCE(ob.hash, '')")
+            .where_col("o.hash", "!=", "COALESCE(m.hash, '')")
+            .order_by("s.name", "ASC")
+            .order_by("o.branch", "ASC")
+            .limit(12);
+        let +raw = Core.Sql.run_ro(db, q);
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            0
+        } else {
+            let +rows = raw.trim().split("\n");
+            Db.Agent.print_branch_overlaps_loop(rows.len().wrap_add(1), db, rows, 0, 0)
+        }
+    }
+}
+
+fn Db.Agent.print_branch_overlaps_loop(rem: U64, +db: String, +rows: Array<String>, idx: U64, shown: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= rows.len() || shown >= 12 {
+        shown
+    } else {
+        let +line = rows.get_str(idx).trim();
+        let +cols = line.split("\t");
+        if cols.len() >= 2 {
+            let +dn = cols.get_str(0).trim();
+            let +obr = cols.get_str(1).trim();
+            let +ag = Db.Agent.branch_agents_summary(db, obr);
+            let +ts0 = Core.Sql.run_ro(db, Core.Sql.from("branch_agents").select("COALESCE(MAX(last_seen_ts), '')").where_eq("branch", obr));
+            let +ts = if ts0 == "OK" || ts0.starts_with("ERROR") { "" } else { ts0.trim() };
+            let _p = Io.println(Db.Agent.fmt_overlap_line(dn, obr, ag, ts));
+            Db.Agent.print_branch_overlaps_loop(rem.sat_sub(1), db, rows, idx.wrap_add(1), shown.wrap_add(1))
+        } else {
+            Db.Agent.print_branch_overlaps_loop(rem.sat_sub(1), db, rows, idx.wrap_add(1), shown)
+        }
+    }
+}
+
+fn Db.Agent.print_conflict_owner_one(+db: String, +cur_branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
+    let +mh0 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("hash").where_eq("branch", "main").where_eq("name", def_name).limit(1));
+    let +mh = if mh0 == "OK" || mh0.starts_with("ERROR") { "" } else { mh0.trim() };
+    let +p_exact = if mh == "" {
+        ""
+    } else {
+        Core.Sql.run_ro(
+            db,
+            Core.Sql.from("provenance")
+                .select("branch, harness, ts, intent")
+                .where_eq("def_name", def_name)
+                .where_ne("branch", "main")
+                .where_ne("branch", cur_branch)
+                .where_eq("ast_hash", mh)
+                .order_by("id", "DESC")
+                .limit(1)
+        )
+    };
+    let +row = if p_exact != "" && p_exact != "OK" && p_exact.starts_with("ERROR") == false {
+        p_exact
+    } else {
+        let +p_any = Core.Sql.run_ro(
+            db,
+            Core.Sql.from("provenance")
+                .select("branch, harness, ts, intent")
+                .where_eq("def_name", def_name)
+                .where_ne("branch", "main")
+                .where_ne("branch", cur_branch)
+                .order_by("id", "DESC")
+                .limit(1)
+        );
+        if p_any != "" && p_any != "OK" && p_any.starts_with("ERROR") == false { p_any } else { "" }
+    };
+    if row == "" {
+        0
+    } else {
+        let +cols = row.split("\t");
+        let +obr = if cols.len() >= 1 { cols.get_str(0).trim() } else { "" };
+        let +ph = if cols.len() >= 2 { cols.get_str(1).trim() } else { "" };
+        let +ts = if cols.len() >= 3 { cols.get_str(2).trim() } else { "" };
+        let +intent = if cols.len() >= 4 { cols.get_str(3).trim() } else { "" };
+        let +ag = if ph != "" && ph != "dirt-cli" { ph } else { Db.Agent.branch_agents_summary(db, obr) };
+        if obr == "" {
+            0
+        } else {
+            let _p = Io.println(Db.Agent.fmt_conflict_owner(def_name, obr, ag, ts, intent));
+            1
+        }
+    }
+}
+
+fn Db.Agent.print_conflict_owners(+db: String, +cur_branch: String, +conflicts_raw: String) -> U64 needs { Sqlite, Io } {
+    let +defs = conflicts_raw.split("\n");
+    Db.Agent.print_conflict_owners_loop(defs.len().wrap_add(1), db, cur_branch, defs, 0, 0)
+}
+
+fn Db.Agent.print_conflict_owners_loop(rem: U64, +db: String, +cur_branch: String, +defs: Array<String>, idx: U64, shown: U64) -> U64 needs { Sqlite, Io } {
+    if rem == 0 || idx >= defs.len() || shown >= 12 {
+        shown
+    } else {
+        let +dn = defs.get_str(idx).trim();
+        let +inc = if dn == "" { 0 } else { Db.Agent.print_conflict_owner_one(db, cur_branch, dn) };
+        Db.Agent.print_conflict_owners_loop(rem.sat_sub(1), db, cur_branch, defs, idx.wrap_add(1), shown.wrap_add(inc))
+    }
+}
+
+fn Db.Agent.record_branch_handles(+db: String, +branch: String, +handles: String) -> String needs { Sqlite } {
+    let +h = handles.trim();
+    if Db.Agent.should_track_branch(branch) == false || h == "" {
+        "OK"
+    } else {
+        let _et = Db.Agent.ensure_table(db);
+        let +tx = Core.Sql.tx()
+            .push(Core.Sql.insert_or_ignore("branch_agents").set("branch", branch).set("handles", h))
+            .push(Core.Sql.update("branch_agents").set_lit("last_seen_ts", "CURRENT_TIMESTAMP").where_eq("branch", branch).where_eq("handles", h));
+        Core.Sql.run_tx(db, tx)
+    }
+}
+
+fn Db.Agent.resolve_handles_raw(
+    +explicit_handles: String,
+    +explicit_id: String,
+    +t3_id: String,
+    +agy_id: String,
+    +claude_id: String,
+    +codex_id: String,
+    +opencode_id: String,
+    +cursor_id: String,
+    +pi_id: String
+) -> String {
+    if explicit_handles != "" {
+        explicit_handles
+    } else if explicit_id != "" {
+        explicit_id
+    } else {
+        let +h1 = Db.Agent.append_handle("", "t3code", t3_id);
+        let +h2 = Db.Agent.append_handle(h1, "antigravity", agy_id);
+        let +h3 = Db.Agent.append_handle(h2, "claude-code", claude_id);
+        let +h4 = Db.Agent.append_handle(h3, "codex", codex_id);
+        let +h5 = Db.Agent.append_handle(h4, "opencode", opencode_id);
+        let +h6 = Db.Agent.append_handle(h5, "cursor", cursor_id);
+        Db.Agent.append_handle(h6, "pi", pi_id)
+    }
+}
+
+fn Db.Agent.should_track_branch(+branch: String) -> Bool {
+    branch != "" && branch != "main" && branch.starts_with("_") == false
+}
+
+fn Db.Agent.touch_branch_from_env(+db: String, +branch: String) -> String needs { Sqlite, Env } {
+    Db.Agent.record_branch_handles(db, branch, Db.Agent.detect_handles())
+}
+
+fn Db.Agent.touch_cli_write(+av: Array<String>, +cmd: String) -> String needs { Sqlite, Env } {
+    let +br = Db.Agent.cli_write_branch(cmd, av.len(), if av.len() >= 4 { av.get_str(3) } else { "" });
+    if br == "" {
+        "OK"
+    } else {
+        let +db = av.get_str(2);
+        if db == "" || Db.Store.branch_exists(db, br) == false {
+            "OK"
+        } else {
+            Db.Agent.touch_branch_from_env(db, br)
+        }
+    }
+}
+
+law Db.Agent.append_handle_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.append_handle("", "t3code", "") == ""
+        && Db.Agent.append_handle("a:1", "", "2") == "a:1"
+        && Db.Agent.append_handle("", "t3code", "thr_1") == "t3code:thr_1"
+        && Db.Agent.append_handle("t3code:thr_1", "t3code", "thr_1") == "t3code:thr_1"
+        && Db.Agent.append_handle("t3code:thr_1", "antigravity", "conv_2") == "t3code:thr_1,antigravity:conv_2"
+        && Db.Agent.append_handle("t3code:thr_1,antigravity:conv_2", "antigravity", "conv_2") == "t3code:thr_1,antigravity:conv_2"
+}
+
+law Db.Agent.cli_write_target_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.cli_write_branch("tee", 4, "dev") == "dev"
+        && Db.Agent.cli_write_branch("tee", 4, "main") == ""
+        && Db.Agent.cli_write_branch("status", 4, "dev") == ""
+        && Db.Agent.cli_write_branch("tee", 3, "dev") == ""
+        && Db.Agent.cli_write_branch("merge", 4, "_m_x") == ""
+}
+
+law Db.Agent.fmt_lines_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.fmt_conflict_owner("Demo.f", "feat-a", "", "", "") == "conflict_owner: Demo.f | branch=feat-a | agents=unknown"
+        && Db.Agent.fmt_conflict_owner("Demo.f", "feat-a", "t3code:1", "2026-01-01", "why") == "conflict_owner: Demo.f | branch=feat-a | agents=t3code:1 | at=2026-01-01 | intent=why"
+        && Db.Agent.fmt_overlap_line("Demo.f", "feat-b", "", "") == "overlap: Demo.f | other_branch=feat-b | agents=unknown"
+        && Db.Agent.fmt_overlap_line("Demo.f", "feat-b", "codex:9", "2026-01-01") == "overlap: Demo.f | other_branch=feat-b | agents=codex:9 | last_seen=2026-01-01"
+}
+
+law Db.Agent.is_cli_write_cmd_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.is_cli_write_cmd("tee") == true
+        && Db.Agent.is_cli_write_cmd("tee-batch") == true
+        && Db.Agent.is_cli_write_cmd("patch") == true
+        && Db.Agent.is_cli_write_cmd("rm") == true
+        && Db.Agent.is_cli_write_cmd("mv") == true
+        && Db.Agent.is_cli_write_cmd("batch") == true
+        && Db.Agent.is_cli_write_cmd("rebase") == true
+        && Db.Agent.is_cli_write_cmd("reset") == true
+        && Db.Agent.is_cli_write_cmd("switch") == true
+        && Db.Agent.is_cli_write_cmd("merge") == true
+        && Db.Agent.is_cli_write_cmd("status") == false
+}
+
+law Db.Agent.resolve_handles_harnesses_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.resolve_handles_raw("", "", "", "", "cl", "cx", "oc", "cu", "pi") == "claude-code:cl,codex:cx,opencode:oc,cursor:cu,pi:pi"
+        && Db.Agent.resolve_handles_raw("", "", "", "", "", "", "", "", "") == ""
+}
+
+law Db.Agent.resolve_handles_nested_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.resolve_handles_raw("", "", "t3", "ag", "", "", "", "", "") == "t3code:t3,antigravity:ag"
+}
+
+law Db.Agent.resolve_handles_raw_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.resolve_handles_raw("custom:1", "id:2", "t3", "ag", "cl", "cx", "oc", "cu", "pi") == "custom:1"
+        && Db.Agent.resolve_handles_raw("", "id:2", "t3", "ag", "cl", "cx", "oc", "cu", "pi") == "id:2"
+}
+
+law Db.Agent.should_track_branch_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Agent.should_track_branch("") == false
+        && Db.Agent.should_track_branch("main") == false
+        && Db.Agent.should_track_branch("_m_foo") == false
+        && Db.Agent.should_track_branch("_batch_x") == false
+        && Db.Agent.should_track_branch("feat-a") == true
+        && Db.Agent.should_track_branch("dev") == true
+}
+

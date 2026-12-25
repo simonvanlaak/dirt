@@ -17,13 +17,16 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Fs, Process, 
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
-        } else if Db.Vcs.save_worktree_branch(db, b) {
-            let _p = Io.println(f"branch_created: ${b} (checkout-local)");
-            0
         } else {
-            let _hd = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "head").set("value", b));
-            let _p = Io.println(f"branch_created: ${b} (now current)");
-            0
+            let _ag = Db.Agent.touch_branch_from_env(db, b);
+            if Db.Vcs.save_worktree_branch(db, b) {
+                let _p = Io.println(f"branch_created: ${b} (checkout-local)");
+                0
+            } else {
+                let _hd = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "head").set("value", b));
+                let _p = Io.println(f"branch_created: ${b} (now current)");
+                0
+            }
         }
     }
 }
@@ -491,7 +494,14 @@ fn Db.Vcs.db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
     let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] contract_gate=on[locked]\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
     let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
     let _mg = Db.Query.db_check_mirror_guard(db, false);
-    if b == "main" { 0 } else { Db.Vcs.db_diff(db, b, "main") }
+    if b == "main" {
+        0
+    } else {
+        let +ag = Db.Agent.branch_agents_summary(db, b);
+        let _pa = if ag != "" { Io.println(f"agents: ${ag}") } else { true };
+        let _ov = Db.Agent.print_branch_overlaps(db, b);
+        Db.Vcs.db_diff(db, b, "main")
+    }
 }
 
 fn Db.Vcs.db_switch(+db: String, +b: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {

@@ -1,0 +1,66 @@
+fn Rt.TestAgent.run_clean_env(+env_assign: String, +cmd_args: String) -> String needs { Process } {
+    let +clr = "unset DIRT_AGENT_HANDLES DIRT_AGENT_ID T3CODE_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID OPENCODE_SESSION_ID CURSOR_TRACE_ID PI_SESSION_ID DIRT_BRANCH";
+    let +full = if env_assign == "" { f"${clr}; ${cmd_args}" } else { f"${clr}; export ${env_assign}; ${cmd_args}" };
+    Core.Proc.run_out("sh", "-c", full, "", "", "")
+}
+
+host_test Rt.TestAgent.selftest_branch_agent_attribution() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "./bin/dirt" };
+        let +db = "/tmp/dt_agent_attr_test.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let _m0 = Db.Vcs.db_branch_create(db, "seed_br");
+        let _s1 = Db.Store.db_tee_src_core(db, "seed_br", "Demo.calc", "fn Demo.calc(x: U64) -> U64 { x.sat_add(1) }", "seed calc");
+        let _s2 = Db.Store.db_tee_src_core(db, "seed_br", "Demo.calc_ok", "law Demo.calc_ok(x: U64) -> { Demo.calc(x) >= x }", "seed law");
+        let _s3 = Db.Store.db_tee_src_core(db, "seed_br", "Demo.shared", "fn Demo.shared(x: U64) -> U64 { x.sat_add(1) }", "seed shared");
+        let _s4 = Db.Store.db_tee_src_core(db, "seed_br", "Demo.shared_ok", "law Demo.shared_ok(x: U64) -> { Demo.shared(x) >= x }", "seed shared law");
+        let +rc_seed = Db.Vcs.db_merge(db, "seed_br", false, false);
+        let +r_ca = Rt.TestAgent.run_clean_env("T3CODE_THREAD_ID=thr_alpha ANTIGRAVITY_CONVERSATION_ID=conv_alpha", f"'${dirt}' branch create '${db}' feat_a");
+        let +r_cb = Rt.TestAgent.run_clean_env("CLAUDE_CODE_SESSION_ID=sess_beta", f"'${dirt}' branch create '${db}' feat_b");
+        let +r_cc = Rt.TestAgent.run_clean_env("DIRT_AGENT_HANDLES=custom:gamma_99", f"'${dirt}' branch create '${db}' feat_c");
+        let +r_ea = Rt.TestAgent.run_clean_env("T3CODE_THREAD_ID=thr_alpha ANTIGRAVITY_CONVERSATION_ID=conv_alpha", f"printf '%s\\n' 'fn Demo.calc(x: U64) -> U64 { x.sat_add(2) }' | '${dirt}' tee '${db}' feat_a Demo.calc - --msg 'alpha bump' --no-check");
+        let +r_ma = Rt.TestAgent.run_clean_env("T3CODE_THREAD_ID=thr_alpha ANTIGRAVITY_CONVERSATION_ID=conv_alpha", f"'${dirt}' merge '${db}' feat_a");
+        let +r_eb = Rt.TestAgent.run_clean_env("CLAUDE_CODE_SESSION_ID=sess_beta", f"printf '%s\\n' 'fn Demo.calc(x: U64) -> U64 { x.sat_add(3) }' | '${dirt}' tee '${db}' feat_b Demo.calc - --msg 'beta bump' --no-check");
+        let +r_eb2 = Rt.TestAgent.run_clean_env("CLAUDE_CODE_SESSION_ID=sess_beta", f"printf '%s\\n' 'fn Demo.shared(x: U64) -> U64 { x.sat_add(4) }' | '${dirt}' tee '${db}' feat_b Demo.shared - --msg 'beta shared' --no-check");
+        let +r_ec = Rt.TestAgent.run_clean_env("DIRT_AGENT_HANDLES=custom:gamma_99", f"printf '%s\\n' 'fn Demo.shared(x: U64) -> U64 { x.sat_add(5) }' | '${dirt}' tee '${db}' feat_c Demo.shared - --msg 'gamma shared' --no-check");
+        let +r_ag_a = Rt.TestAgent.run_clean_env("", f"'${dirt}' branch agents '${db}' feat_a");
+        let +r_ag_all = Rt.TestAgent.run_clean_env("", f"'${dirt}' branch agents '${db}'");
+        let +r_bl = Rt.TestAgent.run_clean_env("", f"'${dirt}' branch list '${db}' --agents");
+        let +r_st = Rt.TestAgent.run_clean_env("", f"'${dirt}' status '${db}' feat_b");
+        let +r_mc = Rt.TestAgent.run_clean_env("CLAUDE_CODE_SESSION_ID=sess_beta", f"'${dirt}' merge '${db}' feat_b");
+        let +r_rb = Rt.TestAgent.run_clean_env("CLAUDE_CODE_SESSION_ID=sess_beta", f"'${dirt}' rebase '${db}' feat_b");
+        let +r_hi = Rt.TestAgent.run_clean_env("", f"'${dirt}' log '${db}' feat_b Demo.calc");
+        let _d0 = Db.Agent.detect_handles();
+        let _d1 = Db.Agent.touch_cli_write(Core.Str.empty_strs().push("dirt").push("tee").push(db).push("feat_b"), "tee");
+        let _d2 = Db.Agent.latest_handles_for_branch(db, "feat_a");
+        let _d3 = Db.Agent.print_branch_list(db, false);
+        let _d4 = Db.Agent.print_branch_list(db, true);
+        let _d5 = Db.Agent.print_branch_agents(db, "feat_a");
+        let _d6 = Db.Agent.print_branch_agents(db, "");
+        let _d7 = Db.Agent.print_conflict_owners(db, "feat_b", "Demo.calc");
+        let _d8 = Db.Agent.print_branch_overlaps(db, "feat_b");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_init, 0, "init ok")
+            .wrap_add(assert_eq(rc_seed, 0, "seed merge ok"))
+            .wrap_add(assert(r_ca.starts_with("0\n"), f"create feat_a: ${r_ca}"))
+            .wrap_add(assert(r_cb.starts_with("0\n"), f"create feat_b: ${r_cb}"))
+            .wrap_add(assert(r_cc.starts_with("0\n"), f"create feat_c: ${r_cc}"))
+            .wrap_add(assert(r_ea.starts_with("0\n"), f"edit feat_a: ${r_ea}"))
+            .wrap_add(assert(r_ma.starts_with("0\n"), f"merge feat_a: ${r_ma}"))
+            .wrap_add(assert(r_eb.starts_with("0\n"), f"edit feat_b: ${r_eb}"))
+            .wrap_add(assert(r_eb2.starts_with("0\n"), f"edit feat_b shared: ${r_eb2}"))
+            .wrap_add(assert(r_ec.starts_with("0\n"), f"edit feat_c shared: ${r_ec}"))
+            .wrap_add(assert(r_ag_a.contains("t3code:thr_alpha,antigravity:conv_alpha"), f"merged branch agents retained: ${r_ag_a}"))
+            .wrap_add(assert(r_ag_all.contains("feat_b") && r_ag_all.contains("claude-code:sess_beta"), f"all branch agents: ${r_ag_all}"))
+            .wrap_add(assert(r_bl.contains("feat_c") && r_bl.contains("custom:gamma_99"), f"branch list --agents: ${r_bl}"))
+            .wrap_add(assert(r_st.contains("agents: claude-code:sess_beta"), f"status shows branch agents: ${r_st}"))
+            .wrap_add(assert(r_st.contains("overlap: Demo.shared | other_branch=feat_c | agents=custom:gamma_99"), f"status shows active overlap: ${r_st}"))
+            .wrap_add(assert(r_mc.starts_with("9\n") && r_mc.contains("conflict_owner: Demo.calc | branch=feat_a | agents=t3code:thr_alpha,antigravity:conv_alpha") && r_mc.contains("intent=alpha bump"), f"merge conflict shows owner: ${r_mc}"))
+            .wrap_add(assert(r_rb.starts_with("9\n") && r_rb.contains("conflict_owner: Demo.calc | branch=feat_a | agents=t3code:thr_alpha,antigravity:conv_alpha"), f"rebase conflict shows owner: ${r_rb}"))
+            .wrap_add(assert(r_hi.contains("t3code:thr_alpha,antigravity:conv_alpha"), f"history shows agent handle: ${r_hi}"))
+    }
+}
+
