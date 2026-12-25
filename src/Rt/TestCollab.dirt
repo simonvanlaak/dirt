@@ -1,0 +1,226 @@
+host_test Rt.TestCollab.selftest_auto_hydrate_clone_and_pull() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = "/tmp/dt_collab_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${base}/bare.git", f"${base}/seed/src", "", "");
+        let _g0 = Core.Proc.run_out("git", "init", "--bare", "-b", "main", f"${base}/bare.git");
+        let _g1 = Core.Proc.run_out("git", "init", "-b", "main", f"${base}/seed", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f"${base}/seed", "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/seed/src/_manifest.txt", "Math.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/seed/src/Math.dirt", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\n");
+        let _w3 = Core.Fs.write_ok(f"${base}/seed/dirt.toml", "[dirt]\nversion = \"1\"\nsrc = \"src/\"\n\n[policy]\ncoverage_policy = \"off\"\nmutate_policy = \"off\"\n\n[remote]\ngit_remote = \"origin\"\ngit_branch = \"main\"\n");
+        let _ga = Core.Proc.run_out("git", "-C", f"${base}/seed", "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", f"${base}/seed", "commit", "-m", "seed repo");
+        let _gr = Core.Proc.run_out("sh", "-c", f"git -C '${base}/seed' remote add origin '${base}/bare.git' && git -C '${base}/seed' push -u origin main", "", "", "");
+        let +cl_rc = Db.Repo.cmd_clone(f"${base}/bare.git", f"${base}/work");
+        let +wdb = f"${base}/work/dirt.db";
+        let +c1_def = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let +c1_pol = Core.Sql.exec(wdb, "SELECT value FROM meta WHERE key = 'coverage_policy'", "", "", "");
+        let +src_hidden = Core.Proc.run_out("test", "-d", f"${base}/work/src", "", "", "").starts_with("0\n") == false;
+        let _rmdb = Core.Proc.run_out("rm", "-f", wdb, "", "", "");
+        let +ah_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +c2_def = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let _br = Db.Vcs.db_branch_create(wdb, "feat_opt");
+        let _ed = Db.Store.db_tee_src_core(wdb, "feat_opt", "Math.inc", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(2).sat_sub(1) }", "");
+        let +msg = Db.Repo.semantic_commit_msg(wdb, "feat_opt", "main");
+        let _w4 = Core.Fs.write_ok(f"${base}/seed/src/Math.dirt", "@why(\"stage0 invariant\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n\nfn Math.dec(x: U64) -> U64 { x.sat_sub(1) }\n\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\n");
+        let _ga2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "commit", "-m", "add dec");
+        let _gp2 = Core.Proc.run_out("git", "-C", f"${base}/seed", "push", "origin", "main");
+        let +pull_rc = Db.Repo.cmd_git_pull(wdb);
+        let +pulled_dec = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.dec'", "", "", "");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(cl_rc, 0, "dirt clone succeeds")
+            .wrap_add(assert_eq(c1_def, "Math.inc", "clone hydrated main directly"))
+            .wrap_add(assert(c1_pol != "off", "clone ignores dirt.toml coverage_policy=off"))
+            .wrap_add(assert(src_hidden, "clone hides src/ via sparse-checkout"))
+            .wrap_add(assert_eq(ah_rc, 0, "auto-hydrate succeeds even when src/ is sparse-hidden"))
+            .wrap_add(assert_eq(c2_def, "Math.inc", "auto-hydrate restored main from git HEAD"))
+            .wrap_add(assert(msg.contains("early_cutoff=1, contract_shifted=0"), f"semantic msg: ${msg}"))
+            .wrap_add(assert_eq(pull_rc, 0, "dirt pull succeeds with sparse-hidden src/"))
+            .wrap_add(assert_eq(pulled_dec, "Math.dec", "dirt pull incrementally added Math.dec"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_contract_gate_internal_helper() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cg_tight.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _m = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.run', 'fn', 'h0', 1, ?1)", "fn App.run() -> Bool needs { Fs, Io } {\n    Io.println(\"ok\")\n}", "", "");
+        let _b1 = Db.Vcs.db_branch_create(db, "int_ok");
+        let _t1 = Db.Store.db_tee_src_core(db, "int_ok", "App.helper", "fn App.helper() -> Bool needs { Fs } { Fs.exists(\"a\") }", "internal helper");
+        let +sh1 = Db.Mirror.branch_has_contract_shift(db, "int_ok");
+        let _b2 = Db.Vcs.db_branch_create(db, "cap_esc");
+        let _t2 = Db.Store.db_tee_src_core(db, "cap_esc", "App.net", "fn App.net() -> Bool needs { Http } { true }", "new Http cap");
+        let +sh2 = Db.Mirror.branch_has_contract_shift(db, "cap_esc");
+        let _b3 = Db.Vcs.db_branch_create(db, "pub_add");
+        let _t3 = Db.Store.db_tee_src_core(db, "pub_add", "App.api", "@public fn App.api(x: U64) -> U64 { x }", "new @public api");
+        let +sh3 = Db.Mirror.branch_has_contract_shift(db, "pub_add");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sh1 == false, "internal helper within existing namespace needs is not a contract shift")
+            .wrap_add(assert(sh2, "new capability not in namespace main is a contract shift"))
+            .wrap_add(assert(sh3, "new @public fn is a contract shift"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_hydrate_failclosed_and_race_guards() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = "/tmp/dt_hydrate_race_test";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk0 = Core.Proc.run_out("mkdir", "-p", f"${base}/partial", f"${base}/repo/src", "", "");
+        let _p1 = Core.Fs.write_ok(f"${base}/partial/_manifest.txt", "Alpha.dirt\nBeta.dirt\n");
+        let _p2 = Core.Fs.write_ok(f"${base}/partial/Alpha.dirt", "fn Alpha.f(x: U64) -> U64 { x }\n");
+        let +miss_src = Db.Mirror.read_dirt_dir(f"${base}/partial/");
+        let _p3 = Core.Fs.write_ok(f"${base}/partial/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let +full_src = Db.Mirror.read_dirt_dir(f"${base}/partial/");
+        let _g0 = Core.Proc.run_out("git", "init", "-b", "main", f"${base}/repo", "");
+        let _g1 = Core.Proc.run_out("git", "-C", f"${base}/repo", "config", "user.email", "t@t");
+        let _g2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/repo/src/_manifest.txt", "Alpha.dirt\nBeta.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/repo/src/Alpha.dirt", "fn Alpha.f(x: U64) -> U64 { x }\n");
+        let _w3 = Core.Fs.write_ok(f"${base}/repo/src/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _ga = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "v1");
+        let +wdb = f"${base}/repo/dirt.db";
+        let (hrc1, _hm1) = Db.Repo.hydrate_main_core(wdb, f"${base}/repo/");
+        let _rm_b = Core.Proc.run_out("rm", "-f", f"${base}/repo/src/Beta.dirt", "", "", "");
+        let _ga2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "broken manifest");
+        let (hrc_bad, _hm_bad) = Db.Repo.hydrate_main_core(wdb, f"${base}/repo/");
+        let +b_kept = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Beta.g'", "", "", "");
+        let _w4 = Core.Fs.write_ok(f"${base}/repo/src/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(2) }\n");
+        let _ga3 = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc3 = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "v2");
+        let _rm_src = Core.Proc.run_out("rm", "-rf", f"${base}/repo/src", "", "", "");
+        let _stale = Core.Sql.exec(wdb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', 'deadbeef')", "", "", "");
+        let +mlock = wdb.concat(".merge.lock");
+        let _mk_lk = Core.Fs.write_ok(mlock, "");
+        let +lk_out = Core.Proc.run_out("sh", "-c", f"exec 9>'${mlock}'; flock -x 9; (sleep 1) </dev/null >/dev/null 2>&1 & echo $!", "", "", "");
+        let +skip_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +head_while_locked = Db.Repo.meta_or(wdb, "git_head", "");
+        let _wait = Core.Proc.run_out("sh", "-c", f"flock -w 5 '${mlock}' true", "", "", "");
+        let +sync_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +head_after = Db.Repo.meta_or(wdb, "git_head", "");
+        let +b_v2 = Core.Sql.exec(wdb, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Beta.g'", "", "", "");
+        let +th_cnt = Core.Sql.exec(wdb, "SELECT COUNT(*) FROM trunk_history WHERE msg = 'before hydrate'", "", "", "");
+        let +sn_cnt = Core.Sql.exec(wdb, "SELECT COUNT(*) FROM snapshots WHERE branch = 'main' AND action = 'hydrate'", "", "", "");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(miss_src, "", "read_dirt_dir fails closed when manifest file is missing")
+            .wrap_add(assert(full_src.contains("fn Alpha.f") && full_src.contains("fn Beta.g"), "read_dirt_dir reads complete manifest"))
+            .wrap_add(assert_eq(hrc1, 0, "initial hydrate succeeds"))
+            .wrap_add(assert(hrc_bad != 0, "hydrate rejects broken manifest"))
+            .wrap_add(assert_eq(b_kept, "Beta.g", "failed hydrate preserves existing main defs"))
+            .wrap_add(assert(lk_out.starts_with("0\n"), "background merge lock acquired"))
+            .wrap_add(assert_eq(skip_rc, 0, "ensure_repo_db_synced returns 0 while merge lock held"))
+            .wrap_add(assert_eq(head_while_locked, "deadbeef", "ensure_repo_db_synced skips hydrate while merge lock held"))
+            .wrap_add(assert_eq(sync_rc, 0, "ensure_repo_db_synced hydrates after merge lock released"))
+            .wrap_add(assert(head_after != "deadbeef" && head_after != "", "git_head updated after sync"))
+            .wrap_add(assert(b_v2.contains("wrap_add(2)"), "sparse-hidden hydrate updated Beta.g from git archive"))
+            .wrap_add(assert(th_cnt != "0" && th_cnt != "", "hydrate snapshots main in trunk_history"))
+            .wrap_add(assert(sn_cnt != "0" && sn_cnt != "", "hydrate writes audit row in snapshots"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_pull_prebuilt_db_gz() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +base = "/tmp/dt_prebuilt_db_gz";
+        let +repo = f"${base}/repo";
+        let +db = f"${repo}/dirt.db";
+        let +gz = f"${base}/dirt.db.gz";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${repo}/src", "", "", "");
+        let _gi = Core.Proc.run_out("git", "init", "-b", "main", repo, "");
+        let _c1 = Core.Proc.run_out("git", "-C", repo, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", repo, "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${repo}/src/_manifest.txt", "Math.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${repo}/src/Math.dirt", "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _ga = Core.Proc.run_out("git", "-C", repo, "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "v1");
+        let +hrc = Db.Repo.hydrate_main_from_src(db, f"${repo}/", true);
+        let _cp = Core.Sql.exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", "", "", "");
+        let _gz = Core.Proc.run_out("sh", "-c", f"gzip -c '${db}' > '${gz}'", "", "", "");
+        let _rmdb = Core.Fs.rm_quiet(db);
+        let +rc_exact = Db.Repo.pull_db_gz(db, gz, f"${repo}/");
+        let +got_def = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Math.inc'", "", "", "");
+        let _w3 = Core.Fs.write_ok(f"${repo}/src/Math.dirt", "fn Math.inc(x: U64) -> U64 { x.wrap_add(2) }\n");
+        let _ga2 = Core.Proc.run_out("git", "-C", repo, "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "v2");
+        let _rmdb2 = Core.Fs.rm_quiet(db);
+        let +rc_stale = Db.Repo.pull_db_gz(db, gz, f"${repo}/");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(hrc, 0, "hydrate ok")
+            .wrap_add(assert_eq(rc_exact, 0, "pull_db_gz exact match returns 0"))
+            .wrap_add(assert_eq(got_def, "Math.inc", "pull_db_gz restored defs"))
+            .wrap_add(assert_eq(rc_stale, 2, "pull_db_gz stale HEAD returns 2"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_toml_bags_roundtrip() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = "/tmp/dt_toml_bags/";
+        let +db1 = "/tmp/dt_toml_bags/a.db";
+        let +db2 = "/tmp/dt_toml_bags/b.db";
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+        let _i1 = Db.Store.db_init(db1);
+        let _i2 = Db.Store.db_init(db2);
+        let _p1 = Db.Pkg.pkg_ensure_table(db1);
+        let _ins = Core.Sql.exec(db1, "INSERT INTO packages(pkg_name, root_hash, namespace, version, needs_csv, ffi_libs) VALUES ('@dirt/ui', 'abc123def456', 'Ui', '0.2.0', 'Io,Fs', 'libssl')", "", "", "");
+        let +wrc = Db.Repo.write_dirt_toml(db1, dir);
+        let +toml = Core.Fs.read_or(f"${dir}dirt.toml", "");
+        let +lrc1 = Db.Repo.load_dirt_toml(db2, dir);
+        let +got = Core.Sql.exec(db2, "SELECT version || '|' || namespace || '|' || root_hash || '|' || needs_csv || '|' || ffi_libs FROM packages WHERE pkg_name = '@dirt/ui'", "", "", "");
+        let +lrc_list = Db.Bags.list_installed(db2);
+        let _tamper = Core.Fs.write_ok(f"${dir}dirt.toml", toml.replace("abc123def456", "evil999").replace("Io,Fs", "Io,Fs,Process"));
+        let +lrc2 = Db.Repo.load_dirt_toml(db2, dir);
+        let +after_tamper = Core.Sql.exec(db2, "SELECT root_hash || '|' || needs_csv FROM packages WHERE pkg_name = '@dirt/ui'", "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert_eq(wrc, 0, "write_dirt_toml ok")
+            .wrap_add(assert(toml.contains("[bags]"), "toml has [bags]"))
+            .wrap_add(assert(toml.contains("@dirt/ui = \"0.2.0|Ui|abc123def456|Io,Fs|libssl\""), f"toml bag line: ${toml}"))
+            .wrap_add(assert_eq(lrc1, 0, "load_dirt_toml ok"))
+            .wrap_add(assert_eq(got, "0.2.0|Ui|abc123def456|Io,Fs|libssl", "bag metadata hydrated"))
+            .wrap_add(assert_eq(lrc_list, 0, "dirt bag list succeeds"))
+            .wrap_add(assert_eq(lrc2, 0, "ratchet reload ok"))
+            .wrap_add(assert_eq(after_tamper, "abc123def456|Io,Fs", "ratchet blocks bag tamper/escalation via dirt.toml"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_why_attr_hash_invariant() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +plain = "fn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +with_why = "@why(\"avoid underflow on empty slice\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +with_why2 = "@why(\"updated prose note\")\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +exp_plain = "@export\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +exp_why = "@why(\"c abi symbol\")\n@export\nfn Math.inc(x: U64) -> U64 { x.wrap_add(1) }";
+        let +h_plain = Core.Hash.content_hash(Db.Canon.canon_decl_norm(plain));
+        let +h_why = Core.Hash.content_hash(Db.Canon.canon_decl_norm(with_why));
+        let +h_why2 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(with_why2));
+        let +ih_plain = Db.Store.iface_hash_of(plain);
+        let +ih_why = Db.Store.iface_hash_of(with_why);
+        let +h_exp = Core.Hash.content_hash(Db.Canon.canon_decl_norm(exp_plain));
+        let +h_exp_why = Core.Hash.content_hash(Db.Canon.canon_decl_norm(exp_why));
+        let +ih_exp = Db.Store.iface_hash_of(exp_plain);
+        let +ih_exp_why = Db.Store.iface_hash_of(exp_why);
+        let +extracted = Db.Canon.extract_why_attr(with_why);
+        let +cr = Emit.Build.compile_dirt_source(f"${with_why}\nlaw Math.inc_ok(x: U8) -> { Math.inc(x.to_u64()) == x.to_u64().wrap_add(1) }\nfn main() -> U64 { Math.inc(41) }\n");
+        let +db = "/tmp/dt_why_attr.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "dev", "Math.inc", with_why, "");
+        let +cat_rc = Db.Query.db_cat_why(db, "dev", "Math.inc");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(h_plain, h_why, "@why ignored by AST hash")
+            .wrap_add(assert_eq(h_why, h_why2, "editing @why keeps AST hash identical"))
+            .wrap_add(assert_eq(ih_plain, ih_why, "@why ignored by iface_hash"))
+            .wrap_add(assert_eq(h_exp, h_exp_why, "stacked @why @export keeps AST hash"))
+            .wrap_add(assert_eq(ih_exp, ih_exp_why, "stacked @why @export keeps iface_hash"))
+            .wrap_add(assert(ih_plain != ih_exp, "@export still changes iface_hash"))
+            .wrap_add(assert_eq(extracted, "avoid underflow on empty slice", "extract_why_attr unescapes string"))
+            .wrap_add(assert_eq(cr.err, "", "@why decl compiles cleanly"))
+            .wrap_add(assert_eq(cat_rc, 0, "db_cat_why succeeds"))
+    }
+}
+

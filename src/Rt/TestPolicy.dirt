@@ -1,0 +1,70 @@
+host_test Rt.TestPolicy.selftest_dag_visibility() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_vis_test.db";
+        let +sf = "/tmp/dt_vis_test.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, sf, "", "");
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(sf, "fn Auth.Internal.secret(x: U64) -> U64 { x }\nfn Auth.Internal.ok(x: U64) -> U64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: U64) -> U64 { Auth.Internal.secret(x) }\n");
+        let _t = Db.Store.db_tee_batch(db, "dev", sf, "vis test");
+        let _s1 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
+        let +r_allow = Db.Policy.db_check_visibility(db, "dev");
+        let _s2 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Admin.");
+        let +r_deny = Db.Policy.db_check_visibility(db, "dev");
+        let _s3 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "private", "");
+        let +r_priv = Db.Policy.db_check_visibility(db, "dev");
+        let +r_weak = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
+        assert_eq(r_allow, 0, "allowlist permits Billing.")
+            .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
+            .wrap_add(assert_eq(r_priv, 7, "private blocks cross-namespace caller"))
+            .wrap_add(assert_eq(r_weak, 7, "cannot weaken private back to allowlist"))
+    } } } }
+}
+
+host_test Rt.TestPolicy.selftest_policy_gates_locked_down() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_lockdown_test.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let +c_cov = Db.Store.db_config(db, "coverage_policy", "off");
+        let +c_mut = Db.Store.db_config(db, "mutate_policy", "off");
+        let +c_cg = Db.Store.db_config(db, "contract_gate", "off");
+        let +c_sh = Db.Store.db_config(db, "self_hosting", "off");
+        let +c_act = Db.Store.db_config(db, "actor", "agent-1");
+        let +c_dn = Db.Store.db_config(db, "actor", "human");
+        let +is_auto = Db.Policy.is_automated_actor(db);
+        let +v_set = Db.Policy.db_vis_cli(db, "set", "Sec.", "private", "");
+        let +v_weak = Db.Policy.db_vis_cli(db, "set", "Sec.", "public", "");
+        let +v_rm = Db.Policy.db_vis_cli(db, "rm", "Sec.", "", "");
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let +t_set = Db.Topology.db_topology_cli(db, "set", "b1", "App", "stream");
+        let +t_rm = Db.Topology.db_topology_cli(db, "rm", "b1", "App", "");
+        let _u1 = Db.Store.db_tee_src_core(db, "b1", "_hidden", "fn _hidden(x: U64) -> U64 { x.wrap_add(1) }", "underscore fn");
+        let +m_und = Db.Vcs.db_merge(db, "b1", false, false);
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _r1 = Db.Store.db_tee_src_core(db, "b2", "App.sneaky", "@runtime(core)\nfn App.sneaky(x: U64) -> U64 { x.wrap_add(1) }", "fake runtime");
+        let +m_rt = Db.Vcs.db_merge(db, "b2", false, false);
+        let _pr = Db.Ops.db_propose(db, "b1", "main", false, "test pr");
+        let +pr_app = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
+        let +tc_p1 = Db.Ops.db_toolchain_pin(db);
+        let +tc_p2 = Db.Ops.db_toolchain_pin(db);
+        let _cl = Core.Fs.rm_quiet(db);
+        assert_eq(c_cov, 7, "config blocks coverage_policy")
+            .wrap_add(assert_eq(c_mut, 7, "config blocks mutate_policy"))
+            .wrap_add(assert_eq(c_cg, 7, "config blocks contract_gate"))
+            .wrap_add(assert_eq(c_sh, 7, "config blocks self_hosting"))
+            .wrap_add(assert_eq(c_act, 0, "config allows actor provenance"))
+            .wrap_add(assert_eq(c_dn, 7, "config blocks downgrading automated actor"))
+            .wrap_add(assert(is_auto, "is_automated_actor detects agent-1"))
+            .wrap_add(assert_eq(v_set, 0, "vis set private succeeds"))
+            .wrap_add(assert_eq(v_weak, 7, "vis set cannot weaken private -> public"))
+            .wrap_add(assert_eq(v_rm, 7, "vis rm blocked"))
+            .wrap_add(assert_eq(t_set, 0, "topology set succeeds"))
+            .wrap_add(assert_eq(t_rm, 7, "topology rm blocked"))
+            .wrap_add(assert_eq(m_und, 6, "underscore-prefixed fn cannot bypass coverage"))
+            .wrap_add(assert_eq(m_rt, 6, "non-Rt @runtime fn cannot bypass coverage"))
+            .wrap_add(assert_eq(pr_app, 7, "automated actor cannot self-approve PR"))
+            .wrap_add(assert_eq(tc_p1, 0, "initial toolchain pin succeeds"))
+            .wrap_add(assert_eq(tc_p2, 7, "automated actor cannot re-pin toolchain"))
+    }
+}
+
