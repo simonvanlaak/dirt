@@ -198,11 +198,19 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, S
     let _ea = Db.Store.ensure_def_attrs(db, st);
     let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
     let +rt_skip = Core.Sql.pred().where("s.name", "LIKE", "Rt.%").where_exists(rt_attr);
-    let +uq0 = Core.Sql.from_as("defs", "s").with_recursive("cov", "name", Db.Schema.lcov_base(st, true), Db.Schema.cov_rec(st, "cov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("cov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main");
+    let +cov_ks = Core.Str.empty_strs().push("law").push("host_test");
+    let +mod_law = Core.Sql.pred().where("ltrim(src, char(9, 10, 13, 32))", "LIKE", "law %").where_col("instr(src, char(10) || 'law ')", ">", "0");
+    let +mod_p = Core.Sql.pred().where_eq("kind", "module").where_or(mod_law);
+    let +cov_base = Core.Sql.from("defs").select("name").where_eq("branch", st).where_or(Core.Query.where_group(Core.Sql.pred().where_in("kind", cov_ks), "AND", mod_p, "AND"));
+    let +uq0 = Core.Sql.from_as("defs", "s").with_recursive("cov", "name", cov_base, Db.Schema.cov_rec(st, "cov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("cov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main");
     let +uncov = Core.Sql.run(db, Core.Query.where_not(uq0, "AND", rt_skip).where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_null("c.name").order_by("s.name", ""));
     let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
+    let +orph = Db.Mut.check_orphan_proofs(db, st);
     let (law_req, pure_ht) = ("", "");
-    if has_uncov {
+    if orph != "" {
+        let _e = Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'");
+        6
+    } else if has_uncov {
         let _e = Io.println("error: UncoveredDef (".concat(Core.Text.summarize_csv(uncov.split("\n"), 12)).concat(") | hint: cover every changed fn with a law or host_test"));
         6
     } else if law_req != "" {
@@ -235,6 +243,8 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String) -> U64 needs { Fs, Process, S
             if ht_rc != 0 {
                 let _e = Io.println("error: HostTestFailed");
                 ht_rc
+            } else if Db.Mut.stage2_selfcheck(db, st) != 0 {
+                5
             } else {
                 let +lcov_fns = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", ""));
                 if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {

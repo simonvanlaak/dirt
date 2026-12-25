@@ -51,15 +51,17 @@ fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: Bool) -> U6
                 .where_null("c.name").order_by("s.name", "")
         );
         let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
+        let +orph = Db.Mut.check_orphan_proofs(db, br);
         let +law_req = Db.LawReq.check(db, br);
         let +pure_ht = Db.LawReq.check_host_tests(db, br);
+        let _e0 = if orph != "" { Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'") } else { true };
         let _e1 = if has_uncov { Io.println(f"error: UncoveredDef (${Core.Text.summarize_csv(uncov.split("\n"), 12)}) | hint: cover every changed fn with a law or host_test") } else { true };
         let _e2 = if law_req != "" { Io.println(f"error: LawRequired (${Core.Text.summarize_csv(law_req.split(", "), 12)}) | hint: pure/provable-effect functions require a 'law' (not just a host_test)") } else { true };
         let _e3 = if pure_ht != "" { Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test is restricted to external-boundary glue") } else { true };
         let +brc = Db.Policy.db_check_budgets(db, br, as_json);
         let +vrc = Db.Policy.db_check_visibility(db, br);
         let +trc = Db.Topology.db_check_topology(db, br);
-        if has_uncov || law_req != "" || pure_ht != "" {
+        if orph != "" || has_uncov || law_req != "" || pure_ht != "" {
             6
         } else if brc != 0 {
             brc
@@ -155,8 +157,10 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
     let _p = Io.println(f"merged: ${src_branch} -> main");
     let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
     let _dr = if keep || src_branch == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, src_branch) };
-    let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
-    if do_push {
+    let +pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
+    if pr != 0 {
+        pr
+    } else if do_push {
         Db.Vcs.db_push_mirror(db, if commit_msg != "" { commit_msg } else { f"dirt: merge ${src_branch} -> main" })
     } else {
         Db.Vcs.db_write_mirror_local(db)

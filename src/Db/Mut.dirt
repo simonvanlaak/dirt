@@ -41,6 +41,25 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
     }
 }
 
+fn Db.Mut.check_full_uncached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +selfhost = Db.Policy.is_self_hosting(db);
+        let +cr = Emit.Build.check_dirt_source(if selfhost { Db.Canon.blank_host_tests(src) } else { src });
+        if cr.err != "" {
+            let +errs = cr.err.split("\n@@ERR@@\n");
+            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
+            5
+        } else {
+            let _p = Io.println("selfcheck: ok");
+            0
+        }
+    }
+}
+
 fn Db.Mut.check_merge_mutants_all(
     rem: U64,
     +db: String,
@@ -176,6 +195,20 @@ fn Db.Mut.check_mut_src_inproc(+ms: String) -> U64 needs { Fs, Process, Sqlite }
     }
 }
 
+fn Db.Mut.check_orphan_proofs(+db: String, +br: String) -> String needs { Sqlite } {
+    let +has_law = Core.Sql.from_as("defs", "l").select("1").where_eq("l.branch", br).where_eq("l.kind", "law").where_col("s.name", "=", "l.name || '.$proof'");
+    let +q = Core.Sql.from_as("defs", "s")
+        .select("s.name")
+        .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+        .where_eq("s.branch", br)
+        .where_eq("s.kind", "proof")
+        .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        .where_not_exists(has_law)
+        .order_by("s.name", "");
+    let +raw = Core.Sql.run(db, q);
+    if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
+}
+
 fn Db.Mut.find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +target_fn: String) -> Array<String> {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
         Core.Str.empty_strs()
@@ -302,6 +335,38 @@ fn Db.Mut.run_mutations_loop(rem: U64, idx: U64, +muts: Array<String>, killed: U
             if vrc == 6 { 1 } else { 0 }
         };
         Db.Mut.run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
+    }
+}
+
+fn Db.Mut.selfcheck_candidate_bin(+bin_path: String, +db: String, +branch: String) -> U64 needs { Process, Sqlite, Io } {
+    if db == "" || Db.Policy.is_self_hosting(db) == false {
+        0
+    } else {
+        let +r = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", bin_path, "check-only", f"--full:${db}", branch);
+        if r.starts_with("0\n") {
+            0
+        } else {
+            let _e = Io.println(f"error: SelfCheckFailed (candidate compiler failed full self-check on ${branch}; refusing to promote) => ${r}");
+            5
+        }
+    }
+}
+
+fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> U64 needs { Process, Sqlite, Io } {
+    if Db.Policy.is_self_hosting(db) == false {
+        0
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, st);
+        if src == "" || src.starts_with("ERROR") {
+            0
+        } else {
+            let +s2 = f"/tmp/dirt_sh2_${Core.Hash.content_hash(src)}";
+            if Core.Proc.run_out("test", "-x", s2, "", "", "").starts_with("0\n") {
+                Db.Mut.selfcheck_candidate_bin(s2, db, st)
+            } else {
+                0
+            }
+        }
     }
 }
 

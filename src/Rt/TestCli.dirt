@@ -26,6 +26,38 @@ host_test Rt.TestCli.selftest_alloc_oom_and_merge_lock() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_blank_ht_orphan_proof_and_selfcheck() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +tricky = "host_test T.raw_quotes() {\n    let +a = r#\"fn x() { \"{\\\"k\\\":\\\"v\\\"}\" }\"#;\n    let +b = fr#\"${a} \"}\" }\"#;\n    let +c = r\"}\";\n    let +d = \"\\\"}\\\"\";\n    0\n}\nfn Keep.inc(x: U64) -> U64 { x.wrap_add(1) }\n";
+        let +bl = Db.Canon.blank_host_tests(tricky);
+        let +cr_bl = Emit.Build.check_dirt_source(bl);
+        let +bl_ok = cr_bl.err == "" && bl.contains("fn Keep.inc") && bl.contains("host_test") == false && bl.split("\n").len() == tricky.split("\n").len();
+        let +db = "/tmp/dt_selfcheck_orphan.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, db.concat(".merge.lock"), "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "ok_br");
+        let _t0 = Db.Store.db_tee_src_core(db, "ok_br", "Sc.ok", "fn Sc.ok(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "ok");
+        let _l0 = Db.Store.db_tee_src_core(db, "ok_br", "Sc.ok_law", "law Sc.ok_law(x: U32) -> { Sc.ok(x) == x.to_u64().wrap_add(1) }", "law");
+        let +m0 = Db.Vcs.db_merge(db, "ok_br", false, false);
+        let _b1 = Db.Vcs.db_branch_create(db, "orphan_br");
+        let _t1 = Db.Store.db_tee_src_core(db, "orphan_br", "Orph.f", "fn Orph.f(s: String) -> U64 { s.len() }", "f");
+        let _p1 = Db.Store.db_tee_src_core(db, "orphan_br", "Orph.f_p.$proof", "proof Orph.f_p(x: U64) { let _r = Orph.f(\"a\"); {==} }", "orphan");
+        let +rc_pre = Db.Merge.check_gates_preflight(db, "orphan_br", false);
+        let +b_bin = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b_bin != "" { b_bin } else { Db.Runner.self_exe_path() };
+        let +m_orph = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "merge", db, "orphan_br");
+        let +sc_ok = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "check-only", f"--full:${db}", "main");
+        let _b2 = Db.Vcs.db_branch_create(db, "bad_br");
+        let _t2 = Db.Store.db_tee_src_core(db, "bad_br", "Bad.f", "fn Bad.f(x: U64) -> U64 { unknown_sym(x) }", "bad");
+        let +sc_bad = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "check-only", f"--full:${db}", "bad_br");
+        let _cl = Core.Proc.run_out("rm", "-f", db, db.concat(".merge.lock"), "", "");
+        assert(bl_ok, f"blank_host_tests handles r#\"...\"#/fr#\"...\"#/r\"...\"/escaped quotes cleanly: err=${cr_bl.err}")
+            .wrap_add(assert(m0 == 0 && rc_pre == 6, f"preflight rejects orphan proof with exit 6: m0=${m0} pre=${rc_pre}"))
+            .wrap_add(assert(m_orph.starts_with("6\n") && (m_orph.contains("OrphanProof") || m_orph.contains("UncoveredDef")), f"merge rejects orphan proof: ${m_orph}"))
+            .wrap_add(assert(sc_ok.starts_with("0\n") && sc_bad.starts_with("5\n"), f"check-only --full:<db> passes on main and fails on bad_br: ok=${sc_ok} bad=${sc_bad}"))
+    } } } }
+}
+
 host_test Rt.TestCli.selftest_commit_only_merge_lock_and_slots() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_commit_lock_slots.db";
