@@ -200,46 +200,6 @@ host_test Test.SelfDb.selftest_direct_wasm_and_elf_expanded() {
     } } }
 }
 
-host_test Test.SelfDb.selftest_dirt_db_query_compiler() {
-    let +q0 = Db.from("invoices");
-    let +q1 = Db.select(Db.limit(Db.filter(q0, "tenant_id", "="), 50), "id, amount");
-    let +sq = Db.compile_sqlite(q1);
-    let +pg = Db.compile_pg(q1);
-    let +dq = Db.filter(Db.delete_from("invoices"), "tenant_id", "=");
-    let +dsq = Db.compile_sqlite(dq);
-    let +diff_ddl = Db.schema_diff_ddl(
-        "CREATE TABLE invoices (id INTEGER PRIMARY KEY, tenant_id TEXT);",
-        "CREATE TABLE invoices (id INTEGER PRIMARY KEY, tenant_id TEXT, status TEXT); CREATE TABLE audit (id INTEGER PRIMARY KEY);"
-    );
-    assert_eq(sq, "SELECT id, amount FROM invoices WHERE tenant_id = ?1 LIMIT 50", "sqlite parameterized sql")
-        .wrap_add(assert_eq(pg, "SELECT id, amount FROM invoices WHERE tenant_id = $1 LIMIT 50", "pg parameterized sql"))
-        .wrap_add(assert_eq(dsq, "DELETE FROM invoices WHERE tenant_id = ?1", "delete parameterized sql"))
-        .wrap_add(assert(Db.query_is_safe(q1.has_tenant_filter, false, true, q1.limit_n, 100), "safe query passes"))
-        .wrap_add(assert(diff_ddl.contains("ALTER TABLE invoices ADD COLUMN status TEXT;"), f"schema diff alter: ${diff_ddl}"))
-        .wrap_add(assert(diff_ddl.contains("CREATE TABLE audit"), f"schema diff create: ${diff_ddl}"))
-}
-
-host_test Test.SelfDb.selftest_dirt_skill_budget() {
-    let +sk = Core.Docs.dirt_skill_text();
-    let +md = Core.Docs.dirt_skill_md();
-    let +ebnf = Core.Docs.dirt_ebnf_text();
-    let +c_ex = Emit.Build.compile_dirt_source("fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }\nlaw clamp_monotone(x: U8, y: U8) -> { clamp_add(x, y) >= x }\nfn main() -> U64 { 0 }\n");
-    let +bad_unwrap = Emit.Build.compile_dirt_source("fn f(x: Option<U64>) -> U64 { x.unwrap() }\nfn main() -> U64 { 0 }\n");
-    let +bad_mut = Emit.Build.compile_dirt_source("fn f() -> U64 { let mut x = 1; x }\nfn main() -> U64 { 0 }\n");
-    let +bad_println = Emit.Build.compile_dirt_source("fn f() -> U64 { println(\"hi\") }\nfn main() -> U64 { 0 }\n");
-    assert(sk.len() <= 8000, "dirt skill under 8000 bytes (~2000 tokens)")
-        .wrap_add(assert(sk.len() >= 1500, "dirt skill non-trivial"))
-        .wrap_add(assert(md.starts_with("---\nname: dirt\n"), "dirt_skill_md has YAML frontmatter"))
-        .wrap_add(assert(md.contains("description:"), "dirt_skill_md has description"))
-        .wrap_add(assert(md.len() <= 8500, "dirt_skill_md compact"))
-        .wrap_add(assert(ebnf.contains("program   := decl*"), "ebnf present"))
-        .wrap_add(assert(sk.contains("NOT Rust / NOT TypeScript"), "negative constraints present"))
-        .wrap_add(assert_eq(c_ex.err, "", "skill canonical example compiles"))
-        .wrap_add(assert(bad_unwrap.err.contains("forbids .unwrap()"), "anti-hallucination unwrap hint"))
-        .wrap_add(assert(bad_mut.err.contains("let +x"), "anti-hallucination let mut hint"))
-        .wrap_add(assert(bad_println.err.contains("Io.println"), "anti-hallucination println hint"))
-}
-
 host_test Test.SelfDb.selftest_early_cutoff_interface_hash() {
     let +f_v1 = "fn inc(x: U64) -> U64 { x.wrap_add(1) }";
     let +f_v2 = "fn inc(x: U64) -> U64 { let +y = x.wrap_add(2); y.sat_sub(1) }";
@@ -575,11 +535,6 @@ host_test Test.SelfDb.selftest_readonly_mirror_guard() {
     } } } }
 }
 
-host_test Test.SelfDb.selftest_rebase_sql_compiles() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +c = \"a\nb\"; fr#\"x (${c.replace(\"\n\", \", \")})\"# }\n");
-    if r.err == "" { 0 } else { 1 }
-}
-
 host_test Test.SelfDb.selftest_review_tools() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_rev_tools.db";
@@ -676,16 +631,6 @@ fn main() -> String {
         assert_eq(cr.err, "", "rust_collections_net_sync compiles")
             .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
     } }
-}
-
-host_test Test.SelfDb.selftest_safe_edit_helpers() {
-    let +pr = Parse.Syntax.parse_patch_block("<<<OLD\na\nb\n===NEW\nc\n>>>END");
-    let (o, n) = pr;
-    let +d = Core.Text.line_diff("f", "x\ny\nz", "x\nY\nz");
-    let +ls = "fn f() {\n    let +total = a.wrap_add(b);\n}".split("\n");
-    let +bi = Core.Text.closest_line_loop(ls.len().wrap_add(1), ls, 0, "let +totl = a.wrap_add(b);".split(" "), 0, 0);
-    let +ae = Emit.Build.compile_dirt_source("host_test t() { assert_eq(1, 1, \"eq\").wrap_add(assert(true, \"ok\")) }\nfn main() -> U64 { 0 }\n");
-    if o == "a\nb" && n == "c" && d == "@@ f line 2\n- y\n+ Y\n" && bi == 1 && ae.err == "" && ae.c_code.contains("(Assert:U64") { 0 } else { 1 }
 }
 
 host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {

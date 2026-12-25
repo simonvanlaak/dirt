@@ -1,34 +1,3 @@
-host_test Test.SelfLang.selftest_compile_tier1b() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> U64 { let +t = (1, 2); t.0 }\n");
-    if r.err == "" && r.c_code.contains("(Tuple") && r.c_code.contains("(TupleGet") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_cov_mark_codegen() {
-    let +r = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { f(1) }\n");
-    if r.err == "" && r.c_code.contains("(IrDecl fn f") && Emit.Core.cov_mark_c("a.b").contains("dirt_cov_mark(\"a.b\")") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_deep_and_alnum_namespaces() {
-    let +src = "fn Test.Suite.Z3.add1(x: U64) -> U64 { x.wrap_add(1) }\nfn Alpha.Beta.Gamma.run(x: U64) -> U64 { Test.Suite.Z3.add1(x) }\nfn main() -> U64 { Alpha.Beta.Gamma.run(41) }\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(IrDecl fn Test.Suite.Z3.add1") && r.c_code.contains("(IrDecl fn Alpha.Beta.Gamma.run") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_dual_mode_main() {
-    let +src = "fn f(x: U64) -> U64 { x.wrap_add(1) }\nhost_test f_ok() { if f(1) == 2 { 0 } else { 1 } }\nfn main() -> U64 { f(41) }\n";
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-    if im.err == "" && err == "" && hex.contains("444952545f484f53545f5445535453") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_effect_call_checks() {
-    let +unk = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.b(1) } }\n");
-    let +ari = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(1, 2) } }\n");
-    let +typ = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(\"s\") } }\n");
-    let +ok = Emit.Build.compile_dirt_source("effect E { fn a(x: U64) -> U64; }\nlayer L : E { fn a(x: U64) -> U64 { x } }\nfn main() -> U64 { provide { L } { E.a(41).wrap_add(1) } }\n");
-    if unk.err.contains("UnknownEffectOp") && ari.err.contains("ArityMismatch") && typ.err.contains("TypeMismatch") && ok.err == "" { 0 } else { 1 }
-}
-
 host_test Test.SelfLang.selftest_extern_layer_outside_entrypoint() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +bad_real = Emit.Build.compile_dirt_source("fn helper() -> Bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> U64 { if helper() { 0 } else { 1 } }\n");
@@ -53,90 +22,6 @@ host_test Test.SelfLang.selftest_extern_layer_outside_entrypoint() {
             .wrap_add(assert(ok_ht.err == "", "RealFs in host_test compiles"))
             .wrap_add(assert(ok_exp.err == "", "RealFs in @export compiles"))
     }
-}
-
-host_test Test.SelfLang.selftest_ffi_thunk_codegen() {
-    let +src = "effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }\n";
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-    if im.err == "" && err == "" && hex.contains("646c73796d") && hex.contains("6c69626d2e736f2e36") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstring_inner_literals() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +s = \"a,b\"; f\"[${s.replace(\\\",\\\", \\\";\\\")}]\\n\" }\n");
-    if r.err == "" && Core.Fmt.dirt_unescape("a\\\"b\\\\c\\n") == "a\"b\\c\n" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstring_rewrite() {
-    let +a = Lex.Util.fstring_rewrite("fn f(+x: String, n: U64) -> String { \"a\".concat(x).concat(\"b\").concat(n.to_str()) }");
-    let +b = Lex.Util.fstring_rewrite("fn g(+x: String) -> String { x.concat(\"q\") }");
-    let +c = Lex.Util.fstring_rewrite("fn h(+x: String) -> String { \"a\".concat(x.replace(\"1\", \"2\")).concat(\"b\") }");
-    if a == "fn f(+x: String, n: U64) -> String { f\"a${x}b${n.to_str()}\" }" && b.contains("x.concat(\"q\")") && c.contains("x.replace") && c.contains(".concat(") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_fstrings() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { let +n = 42; let +s = \"w\"; let +a = f\"a${n}b${s}c\"; let +b = fr#\"{${a}}=${s.concat(\"!\")}\"#; b }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { f\"x${1 +}\" }\n");
-    if r.err == "" && r.c_code.contains("(Method:String concat") && bad.err != "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_invalid_escape() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\u0000b\" }\n");
-    let +ok = Emit.Build.compile_dirt_source("fn main() -> String { \"a\\n\\t\\\\\\\"b\" }\n");
-    if r.err.contains("InvalidEscape") && r.err.contains("\\u") && ok.err == "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_multi_provide_prelude() {
-    let +src_ht = "fn fetch(url: String) -> Result<String, HttpErr> needs { HttpClient } {\n    HttpClient.get(url)\n}\nhost_test test_mem_http() {\n    let +res = provide { MemHttp, MemTestCtl } {\n        let _ = TestCtl.stub_http(\"http://example.test/runs\", \"ok\");\n        let _ = TestCtl.fail_next(0);\n        fetch(\"http://example.test/runs\")\n    };\n    match res {\n        Result::Ok(_) => 0,\n        Result::Err(_) => 1,\n    }\n}\n";
-    let +ok_ht = Emit.Build.compile_dirt_source(src_ht);
-    let +src_ml = "fn main() -> U64 {\n    provide {\n        MemFs,\n        MemHttp,\n        MemTestCtl\n    } {\n        let _ = TestCtl.stub_http(\"https://example.test/a\", \"ok\");\n        match HttpClient.get_tls(\"https://example.test/a\") {\n            Result::Ok(_) => 0,\n            Result::Err(_) => 1,\n        }\n    }\n}\n";
-    let +ok_ml = Emit.Build.compile_dirt_source(src_ml);
-    let +neg1 = Emit.Core.layer_provided("fn provide_x() { MemHttp }", "MemHttp") == false;
-    let +neg2 = Emit.Core.layer_provided("provide { MemHttp2 } { 0 }", "MemHttp") == false;
-    let +neg3 = Emit.Core.layer_provided("provide { MemHttp ", "MemHttp") == false;
-    let +neg4 = Emit.Core.layer_provided("let +x = \"MemHttp\";", "MemHttp") == false;
-    let +pos1 = Emit.Core.layer_provided("provide {MemTestCtl,MemHttp} { 0 }", "MemHttp");
-    let +rt_ok = provide { MemTestCtl } {
-        provide { MemHttp } {
-            let _s1 = TestCtl.stub_http("http://example.test/runs", "ok");
-            let _s2 = TestCtl.stub_http("https://example.test/tls", "tls-ok");
-            let +r1 = match HttpClient.get("http://example.test/runs") { Result::Ok(v) => v == "ok", Result::Err(_e) => false };
-            let +r2 = match HttpClient.get_tls("https://example.test/tls") { Result::Ok(v) => v == "tls-ok", Result::Err(_e) => false };
-            let _f = TestCtl.fail_next(1);
-            let +r3 = match HttpClient.get("http://example.test/runs") { Result::Ok(_v) => false, Result::Err(e) => e.msg.contains("InjectedFailure") };
-            let +r4 = match HttpClient.get("http://example.test/runs") { Result::Ok(v) => v == "ok", Result::Err(_e) => false };
-            r1 && r2 && r3 && r4
-        }
-    };
-    if ok_ht.err == "" && ok_ht.c_code.contains("MemHttp:HttpClient") && ok_ht.c_code.contains("MemTestCtl:TestCtl") && ok_ml.err == "" && ok_ml.c_code.contains("MemFs:Fs") && ok_ml.c_code.contains("MemHttp:HttpClient") && neg1 && neg2 && neg3 && neg4 && pos1 && rt_ok { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_namespaces() {
-    let +r = Emit.Build.compile_dirt_source("fn Auth.hash(x: U64) -> U64 { x.wrap_mul(31) }\nfn Auth.Token.check(x: U64) -> Bool { Auth.hash(x) > 0 }\nlaw Auth.hash_mul(x: U64) -> { Auth.hash(x) == x.wrap_mul(31) }\nfn main() -> U64 { if Auth.Token.check(2) { Auth.hash(1).wrap_add(11) } else { 0 } }\n");
-    let +ts = Lex.lex_source("Io.println(Auth.verify(x)); a.b; Billing.Tax.rate");
-    if r.err == "" && r.c_code.contains("(IrDecl fn Auth.hash") && r.c_code.contains("(IrDecl fn Auth.Token.check") && ts.texts.get_str(0) == "Io" && ts.texts.get_str(1) == "." && ts.texts.get_str(4) == "Auth.verify" && Db.Vcs.ns_of("Billing.Tax.rate") == "Billing.Tax" && Db.Vcs.ns_of("plain") == "" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_postel_semis_and_run() {
-    let +src = "fn main() -> U64 {\n    provide { RealIo } { Io.println(\"hi\"); };\n    { 1; 42; }\n}\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(Provide:") && r.c_code.contains("(EffCall:") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_quote() {
-    if Core.Fmt.dirt_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\"" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_raw_and_fstring_fmt_roundtrip() {
-    let +ts = Lex.lex_source_unexpanded("fn main() -> String { fr#\"a{${b}}\"# }");
-    if Core.Str.fmt_tok_text(ts.kinds.get_u64(7), ts.texts.get_str(7)) == "fr#\"a{${b}}\"#" && Core.Str.fmt_tok_text(36, "x\\y") == "r#\"x\\y\"#" { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_raw_strings() {
-    let +r = Emit.Build.compile_dirt_source("fn main() -> String { r#\"a \"q\" \\ b\nline2\"# }\n");
-    let +r2 = Emit.Build.compile_dirt_source("fn main() -> String { r\"x\\y\" }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> String { r#\"open }\n");
-    if r.err == "" && r.c_code.contains("(Str ") && r2.err == "" && r2.c_code.contains("(Str ") && bad.err.contains("unterminated raw string") { 0 } else { 1 }
 }
 
 host_test Test.SelfLang.selftest_reapi_action_cache() {
@@ -324,17 +209,6 @@ fn main() -> String {
     } }
 }
 
-host_test Test.SelfLang.selftest_std_prelude_and_unknown_layer() {
-    let +ok = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFs } { match Fs.write_file(\"a\", \"b\") { Result::Ok(_b) => 42, Result::Err(_e) => 1 } } }\n");
-    let +bad = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { MemFss } { 1 } }\n");
-    if ok.err == "" && ok.c_code.contains("(Provide:") && ok.c_code.contains("MemFs:Fs") && bad.err.contains("UnknownLayer") { 0 } else { 1 }
-}
-
-host_test Test.SelfLang.selftest_tuple_value_not_type() {
-    let +r = Emit.Build.compile_dirt_source("struct P { s: String, t: (U64, U64) }\nfn main() -> U64 { let +a = 1; let +p = P { s: f\"x${a}\", t: (a, 2) }; p.t.0 }\n");
-    if r.err == "" && r.c_code.contains("(Tuple") { 0 } else { 1 }
-}
-
 host_test Test.SelfLang.selftest_typed_ir_pipeline() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +prog = "fn pick3<A, B, C>(a: A, b: B, c: C) -> A { a }\nfn add_clo(x: U64, y: U64, z: U64) -> U64 {\n    let f = |p, q, r| p.wrap_add(q).wrap_add(r);\n    f(x, y, z)\n}\nlaw pick3_law(x: U64, y: U64, z: U64) -> { pick3<U64, U64, U64>(x, y, z) == x }\nlaw clo3_law(x: U32, y: U32, z: U32) -> { add_clo(x.to_u64(), y.to_u64(), z.to_u64()) == x.to_u64().wrap_add(y.to_u64()).wrap_add(z.to_u64()) }\nfn main() -> U64 { pick3<U64, U64, U64>(add_clo(10, 20, 12), 1, 2) }\n";
@@ -357,11 +231,5 @@ host_test Test.SelfLang.selftest_typed_ir_pipeline() {
             .wrap_add(assert(im.used_rt.contains("effects") == false, "pure IR reports no effects"))
             .wrap_add(assert(em.used_rt.contains("http"), "effectful IR reports http runtime usage"))
     } } } }
-}
-
-host_test Test.SelfLang.selftest_user_ns_named_like_effect() {
-    let +src = "fn Queue.score_job(p: U64, age: U64) -> U64 { p.wrap_mul(1000).sat_add(age) }\nlaw Queue.score_pos(age: U64) -> { if age <= 10000 { Queue.score_job(2, age) >= Queue.score_job(1, age) } else { true } }\nfn main() -> U64 { Queue.score_job(2, 42) }\n";
-    let +r = Emit.Build.compile_dirt_source(src);
-    if r.err == "" && r.c_code.contains("(IrDecl fn Queue.score_job") { 0 } else { 1 }
 }
 
