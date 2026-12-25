@@ -390,6 +390,7 @@ fn Db.Merge.stage_tx(+st: String, +src_branch: String, +snap_br: String) -> DbQu
     let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name");
     let +mod_sub = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
     let +mod_defs = Core.Sql.from_as("defs", "s").select(f"${stq}, s.name, s.kind, s.hash, s.ord, s.src").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    let +cos_defs = Core.Sql.from_as("defs", "s").select(f"${stq}, s.name, s.kind, s.hash, s.ord, s.src").join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "=", "b.hash").where_col("m.hash", "=", "b.hash").where_col("s.src", "!=", "m.src");
     let +mod_deps = Core.Sql.from_as("def_deps", "d").select(f"${stq}, d.def_name, d.dep_name").join("defs", "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
     Core.Sql.tx()
         .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
@@ -406,11 +407,12 @@ fn Db.Merge.stage_tx(+st: String, +src_branch: String, +snap_br: String) -> DbQu
         .push(Core.Sql.delete_from("defs").where_eq("branch", st).where_in_sub("name", del_sub))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", del_sub))
         .push(Core.Sql.insert_or_replace("defs").from_select("branch, name, kind, hash, ord, src", mod_defs))
+        .push(Core.Sql.insert_or_replace("defs").from_select("branch, name, kind, hash, ord, src", cos_defs))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", mod_sub))
         .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", mod_deps))
 }
 
-fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_blobs: Bool) -> DbQuery {
+fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_blobs: bool) -> DbQuery {
     if use_blobs == false {
         Db.Merge.stage_tx(st, src_branch, snap_br)
     } else {
@@ -420,6 +422,8 @@ fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_
         let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs_rows", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name");
         let +mod_sub = Core.Sql.from_as("defs_rows", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
         let +mod_defs = Core.Sql.from_as("defs_rows", "s").select(f"${stq}, s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+        let +src_diff = Core.Sql.pred().where_col("COALESCE(s.blob_hash, '')", "!=", "COALESCE(m.blob_hash, '')").where_col("s.src_inline", "!=", "COALESCE(m.src_inline, '')");
+        let +cos_defs = Core.Sql.from_as("defs_rows", "s").select(f"${stq}, s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline").join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").join("defs_rows", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "=", "b.hash").where_col("m.hash", "=", "b.hash").where_or(src_diff);
         let +mod_deps = Core.Sql.from_as("def_deps", "d").select(f"${stq}, d.def_name, d.dep_name").join("defs_rows", "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
         Core.Sql.tx()
             .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
@@ -436,6 +440,7 @@ fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_
             .push(Core.Sql.delete_from("defs_rows").where_eq("branch", st).where_in_sub("name", del_sub))
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", del_sub))
             .push(Core.Sql.insert_or_replace("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", mod_defs))
+            .push(Core.Sql.insert_or_replace("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", cos_defs))
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", mod_sub))
             .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", mod_deps))
     }
