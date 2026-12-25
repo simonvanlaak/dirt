@@ -91,8 +91,8 @@ host_test Test.SelfDb.selftest_bag_native_libs() {
         let _w3 = Core.Fs.write_ok(good_bag, f"DIRT_BAG_V1\nPKG:@acme/math\nVER:0.1.0\nROOT:${rh}\nNEEDS:\nNATIVE:libm.so.6|apt=libc6\n---BODY---\n${body}");
         let +rc_ok = Db.Pkg.db_pkg_add(db, "dev", good_bag, "MathNat");
         let +fp_after = Db.Ops.probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
-        let +rec_hash = Core.Sql.exec(db, "SELECT lib_hash FROM native_libs WHERE soname = 'libm.so.6'", "", "", "");
-        let _upg = Core.Sql.exec(db, "UPDATE native_libs SET lib_hash = 'deadbeef00000001' WHERE soname = 'libm.so.6'", "", "", "");
+        let +rec_hash = Core.Sql.run(db, Core.Sql.from("native_libs").select("lib_hash").where_eq("soname", "libm.so.6"));
+        let _upg = Core.Sql.run(db, Core.Sql.update("native_libs").set("lib_hash", "deadbeef00000001").where_eq("soname", "libm.so.6"));
         let +fp_upgraded = Db.Ops.probe_host_fp_db(db, "x86_64-linux-gnu", "clang 18");
         let +rc_chk = Db.Pkg.db_bag_check_libs(db);
         let _cl = Core.Proc.run_out("rm", "-f", db, bad_script, bad_lib, good_bag);
@@ -109,16 +109,16 @@ host_test Test.SelfDb.selftest_contract_gated_pr_workflow() {
         let +db = "/tmp/dt_pr_wf.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _m = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'f', 'fn', 'h0', 1, 'fn f(x: U64) -> U64 { x }')", "", "", "");
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "f").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn f(x: U64) -> U64 { x }"));
         let _b1 = Db.Store.db_tee_src_core(db, "refactor_br", "f", "fn f(x: U64) -> U64 { x.wrap_add(0) }", "body refactor");
         let _b2 = Db.Store.db_tee_src_core(db, "shift_br", "f", "fn f(x: U64) -> U64 needs { Fs } { x }", "cap shift");
         let +s_ref = Db.Mirror.branch_has_contract_shift(db, "refactor_br");
         let +s_shf = Db.Mirror.branch_has_contract_shift(db, "shift_br");
         let _pr = Db.Ops.db_propose(db, "shift_br", "main", false, "needs Fs");
         let +rc_c = Db.Ops.db_pr_cli(db, "comment", "1", "f", "justify Fs cap");
-        let +c_cur = Core.Sql.exec(db, "SELECT CASE WHEN COALESCE(d.hash,'') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END FROM pr_comments c LEFT JOIN defs d ON d.branch='shift_br' AND d.name=c.def_name WHERE c.id=1", "", "", "");
+        let +c_cur = Core.Sql.run(db, Core.Sql.from_as("pr_comments", "c").select("CASE WHEN COALESCE(d.hash,'') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END").left_join("defs", "d", "d.branch='shift_br' AND d.name=c.def_name").where_int_eq("c.id", "1"));
         let _upd = Db.Store.db_tee_src_core(db, "shift_br", "f", "fn f(x: U64) -> U64 needs { Fs } { x.wrap_add(1) }", "update body");
-        let +c_out = Core.Sql.exec(db, "SELECT CASE WHEN COALESCE(d.hash,'') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END FROM pr_comments c LEFT JOIN defs d ON d.branch='shift_br' AND d.name=c.def_name WHERE c.id=1", "", "", "");
+        let +c_out = Core.Sql.run(db, Core.Sql.from_as("pr_comments", "c").select("CASE WHEN COALESCE(d.hash,'') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END").left_join("defs", "d", "d.branch='shift_br' AND d.name=c.def_name").where_int_eq("c.id", "1"));
         let +rc_app = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
         let +rc_shw = Db.Ops.db_pr_cli(db, "show", "1", "", "");
         assert(s_ref == false, "body refactor has no contract shift")
@@ -307,7 +307,7 @@ host_test Test.SelfDb.selftest_hash_sync_and_ci_worker() {
         let +p1 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
         let +p2 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
         let +ci = Db.Ops.db_ci_worker_once(hdb);
-        let +h_main = Core.Sql.exec(hdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'add1'", "", "", "");
+        let +h_main = Core.Sql.run(hdb, Core.Sql.from("defs").select("name").where_eq("branch", "main").where_eq("name", "add1"));
         let +rbac = Core.Fmt.pg_rbac_schema_sql();
         assert_eq(bad_main, 7, "untrusted push to main blocked")
             .wrap_add(assert_eq(p1, 0, "first push succeeds"))
@@ -361,10 +361,10 @@ host_test Test.SelfDb.selftest_namespace_budgets() {
         let _w1 = Core.Fs.write_ok(srcf, "fn Auth.a(x: U64) -> U64 { x }\nfn Auth.b(x: U64) -> U64 { Auth.a(x) }\n");
         let _t1 = Db.Store.db_tee_batch(db, "ok_br", srcf, "clean");
         let +rc_ok = Db.Policy.db_check_budgets(db, "ok_br", true);
-        let +v_ok = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE branch = 'ok_br' AND law_name = '$budgets'", "", "", "");
+        let +v_ok = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "ok_br").where_eq("law_name", "$budgets"));
         let _t2 = Db.Store.db_tee_src_core(db, "bad_br", "A.B.C.D.E.F.G.H.I.deep", "fn A.deep(x: U64) -> U64 { x }", "too deep");
         let +rc_bad = Db.Policy.db_check_budgets(db, "bad_br", true);
-        let +v_bad = Core.Sql.exec(db, "SELECT status FROM verdicts WHERE branch = 'bad_br' AND law_name = '$budgets'", "", "", "");
+        let +v_bad = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "bad_br").where_eq("law_name", "$budgets"));
         let _cl = Core.Proc.run_out("rm", "-f", db, srcf, srcf2, "");
         assert(rc_list == 0, "budget list ok")
             .wrap_add(assert(rc_set == 7, "budget set rejected as immutable"))
@@ -394,7 +394,7 @@ host_test Test.SelfDb.selftest_pkg_add_git_and_http() {
         let _gc = Core.Proc.run_out("git", "-C", repo, "commit", "-m", "add bag");
         let +r1 = Db.Pkg.db_pkg_add(con_db, "dev", repo, "");
         let +r2 = Db.Pkg.db_pkg_add(con_db, "dev", repo, "");
-        let +cnt = Core.Sql.exec(con_db, "SELECT COUNT(*) FROM packages WHERE pkg_name = '@acme/util'", "", "", "");
+        let +cnt = Core.Sql.run(con_db, Core.Sql.from("packages").select("COUNT(*)").where_eq("pkg_name", "@acme/util"));
         assert_eq(r1, 0, "dirt add from git repo ok")
             .wrap_add(assert_eq(r2, 0, "re-running dirt add is instant no-op"))
             .wrap_add(assert_eq(cnt, "1", "pinned once in packages"))
@@ -414,7 +414,7 @@ host_test Test.SelfDb.selftest_pkg_blake3_namespaces() {
         let +p2 = Db.Pkg.db_pkg_publish(pub_db, "v2", "@acme/math", "Math.", "/tmp/dt_v2.bag");
         let +m1 = Db.Pkg.db_pkg_import(con_db, "dev", "/tmp/dt_v1.bag", "");
         let +m2 = Db.Pkg.db_pkg_import(con_db, "dev", "/tmp/dt_v2.bag", "");
-        let +cnt = Core.Sql.exec(con_db, "SELECT COUNT(*) FROM packages WHERE pkg_name = '@acme/math'", "", "", "");
+        let +cnt = Core.Sql.run(con_db, Core.Sql.from("packages").select("COUNT(*)").where_eq("pkg_name", "@acme/math"));
         assert_eq(p1, 0, "publish v1")
             .wrap_add(assert_eq(p2, 0, "publish v2"))
             .wrap_add(assert_eq(m1, 0, "import v1"))
@@ -494,17 +494,17 @@ host_test Test.SelfDb.selftest_provenance_blame_and_contract_log() {
         let +db = "/tmp/dt_prov_test.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _a1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('actor', 'agent-1')", "", "", "");
-        let _m1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('model', 'gemini-4')", "", "", "");
+        let _a1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-1"));
+        let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "gemini-4"));
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "initial impl");
-        let +h1 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'calc'", "", "", "");
-        let _a2 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('actor', 'agent-2')", "", "", "");
-        let _m2 = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('model', 'claude-4')", "", "", "");
+        let +h1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
+        let _a2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-2"));
+        let _m2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "claude-4"));
         let _t2 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "identical ast");
-        let +h2 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'dev' AND name = 'calc'", "", "", "");
+        let +h2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
         let _t3 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 needs { Io } { x.wrap_add(1) }", "cap shift");
-        let +p_cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc'", "", "", "");
-        let +cc_cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = 'calc' AND contract_changed = 1", "", "", "");
+        let +p_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc"));
+        let +cc_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc").where_int_eq("contract_changed", "1"));
         let +rc_log = Db.Mirror.db_log_contracts(db);
         let +rc_bl = Db.Mirror.db_history(db, "dev", "calc");
         assert_eq(h1, h2, "identical ASTs from different models hash identically")
@@ -521,7 +521,7 @@ host_test Test.SelfDb.selftest_readonly_mirror_guard() {
         let +mp = "/tmp/dt_ro_mirror.dirt";
         let _rm = Core.Proc.run_out("rm", "-f", db, mp, "", "");
         let _i = Db.Store.db_init(db);
-        let _r = Core.Sql.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', ?1, 'origin', 'main')", mp, "", "");
+        let _r = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", mp).set("git_remote", "origin").set("git_branch", "main"));
         let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
         let +g_ok = Db.Query.db_check_mirror_guard(db, true);
         let _uw = Core.Proc.run_out("chmod", "u+w", mp, "", "", "");
@@ -543,8 +543,8 @@ host_test Test.SelfDb.selftest_review_tools() {
         let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
         let +r_diff = Db.Mirror.db_diff_src(db, "dev", "main");
         let +r_hist = Db.Mirror.db_history(db, "dev", "foo");
-        let _cov = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov (test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (test, def))", "", "", "");
-        let _ins = Core.Sql.exec(db, "INSERT OR REPLACE INTO test_cov(test, def, hash) VALUES ('test_foo', 'foo', 'h1')", "", "", "");
+        let _cov = Db.Schema.ensure_test_cov(db);
+        let _ins = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov").set("test", "test_foo").set("def", "foo").set("hash", "h1"));
         let +r_cov = Db.Query.db_covers(db, "foo");
         assert_eq(r_diff, 0, "diff --src").wrap_add(assert_eq(r_hist, 0, "history")).wrap_add(assert_eq(r_cov, 0, "covers"))
     } } } }
@@ -638,7 +638,7 @@ host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {
         let +db = "/tmp/dt_rb_test.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
-        let _m0 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'App.base', 'fn', 'h0', 1, 'fn App.base() -> U64 { 1 }')", "", "", "");
+        let _m0 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.base").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn App.base() -> U64 { 1 }"));
         let _br1 = Db.Vcs.db_branch_create(db, "agent_a");
         let _br2 = Db.Vcs.db_branch_create(db, "agent_b");
         let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a(x: U64) -> U64 { App.base().wrap_add(x) }", "add a");
@@ -647,9 +647,9 @@ host_test Test.SelfDb.selftest_semantic_merge_and_rollback() {
         let _l2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b_ok", "law App.b_ok(x: U8) -> { App.b(x.to_u64()) == x.to_u64().wrap_add(2) }", "law b");
         let +m1 = Db.Vcs.db_merge(db, "agent_a", false, false);
         let +m2 = Db.Vcs.db_merge(db, "agent_b", false, false);
-        let +cnt_after = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
+        let +cnt_after = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
         let +rb = Db.Ops.db_rollback(db, "s1");
-        let +cnt_rb = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "");
+        let +cnt_rb = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
         assert_eq(m1, 0, "agent_a merges cleanly")
             .wrap_add(assert_eq(m2, 0, "agent_b merges cleanly without conflict"))
             .wrap_add(assert_eq(cnt_after, "5", "main has base + a + a_ok + b + b_ok"))
@@ -664,14 +664,14 @@ host_test Test.SelfDb.selftest_test_cov_b_branch_cleanup() {
         let _rm = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
         let _b1 = Db.Vcs.db_branch_create(db, "tmp_br");
-        let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
-        let _ins = Core.Sql.exec(db, "INSERT INTO test_cov_b(branch, test, def, hash) VALUES ('tmp_br', 't1', 'd1', 'h1')", "", "", "");
+        let _ct = Db.Schema.ensure_test_cov(db);
+        let _ins = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").set("branch", "tmp_br").set("test", "t1").set("def", "d1").set("hash", "h1"));
         let +rc_rm = Db.Vcs.db_branch_rm(db, "tmp_br");
-        let +rem_rm = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'tmp_br'", "", "", "");
+        let +rem_rm = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "tmp_br"));
         let _b2 = Db.Vcs.db_branch_create(db, "tmp_drop");
-        let _ins2 = Core.Sql.exec(db, "INSERT INTO test_cov_b(branch, test, def, hash) VALUES ('tmp_drop', 't1', 'd1', 'h1')", "", "", "");
+        let _ins2 = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").set("branch", "tmp_drop").set("test", "t1").set("def", "d1").set("hash", "h1"));
         let _dr = Db.Vcs.db_drop_branch_quiet(db, "tmp_drop");
-        let +rem_dr = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'tmp_drop'", "", "", "");
+        let +rem_dr = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "tmp_drop"));
         let _rm2 = Core.Fs.rm_quiet(db);
         assert_eq(rc_rm, 0, "db_branch_rm succeeds")
             .wrap_add(assert_eq(rem_rm, "0", "db_branch_rm purges test_cov_b rows"))
@@ -696,7 +696,7 @@ host_test Test.SelfDb.selftest_toolchain_contract() {
         let +no_lib = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libdirt_does_not_exist.so.0");
         let +rc_pin = Db.Ops.db_toolchain_pin(db);
         let +rc_ok = Db.Ops.db_toolchain_check(db, true);
-        let _m = Core.Sql.exec(db, "UPDATE toolchain SET z3_version = 'Z3 0.0.0' WHERE id = 1", "", "", "");
+        let _m = Core.Sql.run(db, Core.Sql.update("toolchain").set("z3_version", "Z3 0.0.0").where_int_eq("id", "1"));
         let +rc_strict = Db.Ops.db_toolchain_check(db, true);
         let +rc_warn = Db.Ops.db_toolchain_check(db, false);
         assert(k1 != k2, "prover upgrade invalidates verdict key")

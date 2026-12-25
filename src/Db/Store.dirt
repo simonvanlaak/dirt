@@ -4,7 +4,7 @@ fn Db.Store.backfill_attrs_loop(rem: U64, +db: String, +branch: String, +names: 
     } else {
         let +nm = names.get_str(idx);
         let _x = if nm != "" && nm != "OK" {
-            let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
+            let +src = Db.Schema.get_def_src(db, branch, nm);
             Db.Store.index_def_attrs_loop(32, db, branch, nm, src, 0)
         } else {
             0
@@ -33,7 +33,8 @@ fn Db.Store.batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<S
         } else if op == "tee" {
             Db.Store.batch_tee(db, tmp, body, msg)
         } else if op == "rm" {
-            let +r = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1 AND name = ?2; DELETE FROM def_deps WHERE branch = ?1 AND (def_name = ?2 OR dep_name = ?2);", tmp, arg, "");
+            let +or_p = Core.Sql.pred().where_eq("def_name", arg).where_eq("dep_name", arg);
+            let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("defs").where_eq("branch", tmp).where_eq("name", arg)).push(Core.Sql.delete_from("def_deps").where_eq("branch", tmp).where_or(or_p)));
             if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${arg}" }
         } else if op == "mv" {
             Db.Refactor.batch_mv(db, tmp, header, msg)
@@ -63,7 +64,7 @@ fn Db.Store.batch_tee(+db: String, +branch: String, +src: String, +msg: String) 
 }
 
 fn Db.Store.branch_exists(+db: String, +b: String) -> Bool needs { Sqlite } {
-    b == "main" || Core.Sql.exec(db, "SELECT 1 FROM branches WHERE name = ?1", b, "", "") == "1"
+    b == "main" || Core.Sql.run(db, Core.Sql.from("branches").select("1").where_eq("name", b)) == "1"
 }
 
 fn Db.Store.db_batch(+db: String, +branch: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
@@ -93,7 +94,7 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
         let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
         let +ok = res.starts_with("ok\n");
         let +changed = if ok && run_check {
-            Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(t.name, ','), '') FROM defs t LEFT JOIN defs o ON o.branch = ?2 AND o.name = t.name WHERE t.branch = ?1 AND t.hash != COALESCE(o.hash, '')", tmp, branch, "")
+            Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
         } else {
             ""
         };
@@ -122,9 +123,9 @@ fn Db.Store.db_batch_src(+db: String, +branch: String, +raw_in: String, +msg: St
 }
 
 fn Db.Store.db_config(+db: String, +key: String, +val: String) -> U64 needs { Sqlite, Io } {
-    let _tm = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
+    let _tm = Db.Schema.ensure_meta(db);
     if val == "" {
-        Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT key, value FROM meta WHERE key = ?1", key, "", ""))
+        Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("meta").select("key, value").where_eq("key", key)))
     } else if key != "actor" && key != "model" && key != "harness" {
         let _e = Io.println(f"error: ConfigImmutable (key '${key}' cannot be modified via CLI; only provenance keys actor/model/harness are writable)");
         7
@@ -132,7 +133,7 @@ fn Db.Store.db_config(+db: String, +key: String, +val: String) -> U64 needs { Sq
         let _e = Io.println("error: ConfigImmutable (cannot downgrade automated actor provenance)");
         7
     } else {
-        let +r = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)", key, val, "");
+        let +r = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", key).set("value", val));
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
@@ -150,7 +151,7 @@ fn Db.Store.db_fill_cli(+db: String, +branch: String, +name: String, +hole: Stri
 }
 
 fn Db.Store.db_fill_core(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> String needs { Fs, Process, Sqlite } {
-    let +cur = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+    let +cur = Db.Schema.get_def_src(db, branch, name);
     if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
         f"error: DefNotFound (${branch}/${name})"
     } else {
@@ -166,20 +167,7 @@ fn Db.Store.db_fill_core(+db: String, +branch: String, +name: String, +hole: Str
 }
 
 fn Db.Store.db_init(+db: String) -> U64 needs { Sqlite, Io } {
-    let _wal = Core.Sql.exec(db, "PRAGMA journal_mode=WAL", "", "", "");
-    let +r1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS defs (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'module', hash TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r1b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_deps (branch TEXT NOT NULL, def_name TEXT NOT NULL, dep_name TEXT NOT NULL, PRIMARY KEY (branch, def_name, dep_name))", "", "", ""); let _r1a = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
-    let +r1c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +r2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS verdicts (branch TEXT NOT NULL, law_name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, PRIMARY KEY (branch, law_name))", "", "", "");
-    let +r3 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS branches (name TEXT PRIMARY KEY)", "", "", "");
-    let +r4 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL)", "", "", "");
-    let +r4b = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, export_path TEXT NOT NULL, git_remote TEXT NOT NULL, git_branch TEXT NOT NULL)", "", "", "");
-    let +r4c = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-    let +r4d = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-    let +r4e = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "", "", "");
-    let +r5 = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES ('main')", "", "", "");
-    let _v0 = Core.Sql.exec(db, "INSERT OR IGNORE INTO meta(key, value) VALUES ('version', '0.1.0')", "", "", "");
-    if r1.starts_with("ERROR") || r1b.starts_with("ERROR") || r1c.starts_with("ERROR") || r2.starts_with("ERROR") || r3.starts_with("ERROR") || r4.starts_with("ERROR") || r4b.starts_with("ERROR") || r4c.starts_with("ERROR") || r4d.starts_with("ERROR") || r4e.starts_with("ERROR") || r5.starts_with("ERROR") {
+    if Db.Schema.init_core_tables(db) == false {
         let _e = Io.println("error: DbInitFailed");
         3
     } else {
@@ -189,7 +177,7 @@ fn Db.Store.db_init(+db: String) -> U64 needs { Sqlite, Io } {
 }
 
 fn Db.Store.db_load_branch_names_map(+db: String, +branch: String) -> Map<String, U64> needs { Sqlite } {
-    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1", branch, "", "");
+    let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch));
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         Core.Util.empty_u64_map()
     } else {
@@ -198,15 +186,23 @@ fn Db.Store.db_load_branch_names_map(+db: String, +branch: String) -> Map<String
 }
 
 fn Db.Store.db_load_branch_src(+db: String, +branch: String) -> String needs { Sqlite } {
-    Core.Sql.exec(db, "SELECT src || char(10) FROM defs WHERE branch = ?1 ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name", branch, "", "")
+    Core.Sql.run(
+        db,
+        Core.Sql.from("defs")
+            .select("src || char(10)")
+            .where_eq("branch", branch)
+            .order_by(Core.Query.decl_kind_order(), "")
+            .order_by("ord", "")
+            .order_by("name", "")
+    )
 }
 
 fn Db.Store.db_next_or_keep_ord(+db: String, +branch: String, +dname: String) -> String needs { Sqlite } {
-    let +ex = Core.Sql.exec(db, "SELECT ord FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    let +ex = Core.Sql.run(db, Core.Sql.from("defs").select("ord").where_eq("branch", branch).where_eq("name", dname));
     if ex != "" && ex != "OK" && ex.starts_with("ERROR") == false {
         ex
     } else {
-        let +mx = Core.Sql.exec(db, "SELECT COALESCE(MAX(ord), 0) + 1 FROM defs WHERE branch = ?1", branch, "", "");
+        let +mx = Core.Sql.run(db, Core.Sql.from("defs").select("COALESCE(MAX(ord), 0) + 1").where_eq("branch", branch));
         if mx != "" && mx != "OK" && mx.starts_with("ERROR") == false { mx } else { "1" }
     }
 }
@@ -245,7 +241,7 @@ fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: 
         let _e = Io.println("error: InvalidPatchFormat (expected <<<OLD\\n...\\n===NEW\\n...\\n>>>END)");
         5
     } else {
-        let +cur = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +cur = Db.Schema.get_def_src(db, branch, name);
         let +cnt = if cur == "" || cur == "OK" || cur.starts_with("ERROR") { 0 } else { Core.Str.count_sub_loop(cur.len().wrap_add(1), cur, old_s, 0, 0) };
         if cnt == 0 && cur != "" && cur != "OK" && cur.starts_with("ERROR") == false {
             let _e = Io.println(f"error: PatchTargetNotFound (${name})\n  ${Core.Util.patch_miss_hint(db, branch, name, cur, old_s)}");
@@ -275,7 +271,7 @@ fn Db.Store.db_patch_core(+db: String, +branch: String, +name: String, +old_s: S
     } else if old_s == "" {
         "error: PatchTargetEmpty"
     } else {
-        let +cur = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +cur = Db.Schema.get_def_src(db, branch, name);
         if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
             f"error: DefNotFound (${name})"
         } else {
@@ -287,11 +283,7 @@ fn Db.Store.db_patch_core(+db: String, +branch: String, +name: String, +old_s: S
             } else {
                 let +next_src = cur.replace(old_s, new_s);
                 let +res = Db.Store.db_tee_src_core(db, branch, name, next_src, msg);
-                if res.starts_with("stored: ") {
-                    "patched: ".concat(res.slice(8, res.len()))
-                } else {
-                    res
-                }
+                if res.starts_with("stored: ") { "patched: ".concat(res.slice(8, res.len())) } else { res }
             }
         }
     }
@@ -314,8 +306,8 @@ fn Db.Store.db_put_core(+db: String, +branch: String, +name: String, +src: Strin
     if res.starts_with("stored:") == false {
         res
     } else {
-        let +stored_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
-        let +h = Core.Sql.exec(db, "SELECT substr(hash, 1, 12) FROM defs WHERE branch = ?1 AND name = ?2", branch, name, "");
+        let +stored_src = Db.Schema.get_def_src(db, branch, name);
+        let +h = Core.Sql.run(db, Core.Sql.from("defs").select("substr(hash, 1, 12)").where_eq("branch", branch).where_eq("name", name));
         let +bsrc = Db.Store.db_load_branch_src(db, branch);
         let +cr = Emit.Build.compile_dirt_source(bsrc);
         let +vstat = if cr.err == "" { "ok" } else { Db.Query.db_explain_err(db, branch, cr.err) };
@@ -324,66 +316,31 @@ fn Db.Store.db_put_core(+db: String, +branch: String, +name: String, +src: Strin
 }
 
 fn Db.Store.db_record_iface(+db: String, +branch: String, +name: String, +src: String, +impl_h: String) -> String needs { Sqlite } {
-    let _ti = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
+    let _ti = Db.Schema.ensure_def_iface(db);
     let +ts = Lex.lex_source_unexpanded(src);
     let +p0 = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
     let +kw = if p0 < ts.kinds.len() { ts.texts.get_str(p0) } else { "" };
-    let +ih = if kw == "fn" || kw == "extern" {
-        Db.Store.iface_hash_of(src)
-    } else {
-        Core.Hash.content_hash("iface-v1\n".concat(impl_h))
-    };
-    let _u1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES (?1, ?2, ?3, '')", branch, name, ih);
-    Core.Sql.exec(db, "UPDATE def_iface SET impl_hash = ?1 WHERE branch = ?2 AND name = ?3", impl_h, branch, name)
+    let +ih = if kw == "fn" || kw == "extern" { Db.Store.iface_hash_of(src) } else { Core.Hash.content_hash("iface-v1\n".concat(impl_h)) };
+    Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", branch).set("name", name).set("iface_hash", ih).set("impl_hash", impl_h))
 }
 
 fn Db.Store.db_record_or_replay(+db: String, +branch: String, +trace_path: String, is_record: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +cr = Emit.Build.compile_dirt_source(src);
-        if cr.err != "" {
-            let _e = Io.println("error: ".concat(Db.Query.db_explain_err(db, branch, cr.err)));
-            5
-        } else {
-            let +bin = "/tmp/dirt_fl_".concat(Core.Hash.content_hash(src));
-            if Emit.Build.compile_direct_bin(src, bin) == 0 {
-                let _cl = if is_record { Core.Fs.write_ok(trace_path, "") } else { true };
-                let +ek = if is_record { "DIRT_RECORD_PATH" } else { "DIRT_REPLAY_PATH" };
-                let +res = Core.Proc.run_env(bin, ek, trace_path, "", "");
-                let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-                let +code = Core.Str.str_to_u64(res.slice(0, nl));
-                let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-                let _p = if body != "" { Io.println(body) } else { true };
-                code
-            } else {
-                let _e = Io.println("error: CompileError");
-                4
-            }
-        }
-    }
+    Db.Runner.record_or_replay(db, branch, trace_path, is_record)
 }
 
 fn Db.Store.db_record_provenance(+db: String, +branch: String, +name: String, +ast_h: String, +ih: String, +prev_ih: String, +intent: String) -> String needs { Sqlite } {
     let _tp = Core.Fmt.prov_ensure_table(db);
-    let +actor0 = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'actor'", "", "", "");
-    let +model0 = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'model'", "", "", "");
-    let +harn0 = Core.Sql.exec(db, "SELECT value FROM meta WHERE key = 'harness'", "", "", "");
+    let +actor0 = Db.Schema.get_meta(db, "actor");
+    let +model0 = Db.Schema.get_meta(db, "model");
+    let +harn0 = Db.Schema.get_meta(db, "harness");
     let +actor = if actor0 == "" || actor0 == "OK" || actor0.starts_with("ERROR") { "agent" } else { actor0 };
     let +model = if model0 == "" || model0 == "OK" || model0.starts_with("ERROR") { "default" } else { model0 };
     let +harn = if harn0 == "" || harn0 == "OK" || harn0.starts_with("ERROR") { "dirt-cli" } else { harn0 };
-    let +cc = if prev_ih != ih { "1" } else { "0" };
-    let _i1 = Core.Sql.exec(db, "INSERT INTO provenance(branch, def_name, ast_hash, iface_hash, contract_changed, actor, model, harness, intent) VALUES (?1, ?2, ?3, '', 0, '', '', '', '')", branch, name, ast_h);
-    let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM provenance", "", "", "");
-    let _u1 = Core.Sql.exec(db, "UPDATE provenance SET iface_hash = ?1, contract_changed = CAST(?2 AS INTEGER) WHERE id = CAST(?3 AS INTEGER)", ih, cc, pid);
-    let _u2 = Core.Sql.exec(db, "UPDATE provenance SET actor = ?1, model = ?2 WHERE id = CAST(?3 AS INTEGER)", actor, model, pid);
-    Core.Sql.exec(db, "UPDATE provenance SET harness = ?1, intent = ?2 WHERE id = CAST(?3 AS INTEGER)", harn, intent, pid)
+    Db.Schema.insert_prov(db, branch, name, ast_h, ih, if prev_ih != ih { "1" } else { "0" }, actor, model, harn, intent)
 }
 
 fn Db.Store.db_reindex(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 ORDER BY ord, name", branch, "", "");
+    let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).order_by("ord", "").order_by("name", ""));
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         let _e = Io.println(f"error: BranchEmpty (${branch})");
         3
@@ -397,7 +354,7 @@ fn Db.Store.db_reindex(+db: String, +branch: String) -> U64 needs { Sqlite, Io }
 }
 
 fn Db.Store.db_sql(+db: String, +query: String) -> U64 needs { Sqlite, Io } {
-    let +rows = Core.Sql.exec(db, "RO:".concat(query), "", "", "");
+    let +rows = Core.Sql.run_user_ro(db, query);
     if rows.starts_with("ERROR") {
         Db.QueryCli.db_sql_err(query)
     } else {
@@ -441,14 +398,14 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _e = Io.println("error: ".concat(sr.err));
                 5
             } else {
-                let _rt = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-                let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
+                let _rt = Db.Schema.ensure_rationale(db);
+                let _b = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", branch));
                 let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
                 let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
                 let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
                 let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
                 let +det = if cs.lifted_msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(cs.lifted_msg) };
-                let _sn = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
+                let _sn = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "tee-batch").set("detail", det));
                 let _p = Io.println(Db.QueryCli.fmt_ingest(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)", cs));
                 let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
                 let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
@@ -473,23 +430,23 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
             let +h = if cs.src.len() > 65536 || dkind == "module" { Core.Hash.content_hash(cs.src) } else { Core.Hash.content_hash(Db.Canon.canon_decl_norm(cs.src)) };
             let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, name);
-            let _rt = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-            let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
-            let +r = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, name, dkind);
-            let +r2 = Core.Sql.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
-            let +r2b = Core.Sql.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
-            let +r3 = Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", cs.src, branch, name);
-            let _ti0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-            let +prev_ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
+            let _rt = Db.Schema.ensure_rationale(db);
+            let _b = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", branch));
+            let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.insert_or_replace("defs").set("branch", branch).set("name", name).set("kind", dkind).set("hash", "").set_int("ord", "0").set("src", "")).push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name)));
+            let +r2 = Core.Sql.run(db, Core.Sql.update("defs").set("hash", h).where_eq("branch", branch).where_eq("name", name));
+            let +r2b = Core.Sql.run(db, Core.Sql.update("defs").set_int("ord", ord_s).where_eq("branch", branch).where_eq("name", name));
+            let +r3 = Core.Sql.run(db, Core.Sql.update("defs").set("src", cs.src).where_eq("branch", branch).where_eq("name", name));
+            let _ti0 = Db.Schema.ensure_def_iface(db);
+            let +prev_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
             let _ih = Db.Store.db_record_iface(db, branch, name, cs.src, h);
-            let +cur_ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
+            let +cur_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
             let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, cs.lifted_msg);
             let +nset = Db.Store.db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map());
             let _rx = Db.Store.reindex_mentions_loop(2, db, branch, Core.Str.empty_strs().push(name), 0, nset, 0);
-            let _rm = if cs.lifted_msg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, cs.lifted_msg) } else { "OK" };
+            let _rm = if cs.lifted_msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", cs.lifted_msg)) } else { "OK" };
             let +det = if cs.lifted_msg == "" { name } else { f"${name} | ${cs.lifted_msg}" };
-            let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
+            let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "tee").set("detail", det));
             if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
                 "error: DbWriteFailed"
             } else {
@@ -500,11 +457,11 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
 }
 
 fn Db.Store.ensure_def_attrs(+db: String, +branch: String) -> U64 needs { Sqlite } {
-    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
-    if Core.Sql.exec(db, "SELECT 1 FROM def_attrs WHERE branch = ?1 LIMIT 1", branch, "", "") == "1" {
+    let _ct = Db.Schema.ensure_def_attrs(db);
+    if Core.Sql.run(db, Core.Sql.from("def_attrs").select("1").where_eq("branch", branch).limit(1)) == "1" {
         0
     } else {
-        let +raw = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND substr(ltrim(src), 1, 1) = '@' ORDER BY name", branch, "", "");
+        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("substr(ltrim(src), 1, 1)", "@").order_by("name", ""));
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             0
         } else {
@@ -519,8 +476,8 @@ fn Db.Store.iface_hash_of(+src: String) -> String {
 }
 
 fn Db.Store.index_def_attrs(+db: String, +branch: String, +dname: String, +src: String) -> U64 needs { Sqlite } {
-    let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg))", "", "", "");
-    let _del = Core.Sql.exec(db, "DELETE FROM def_attrs WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+    let _ct = Db.Schema.ensure_def_attrs(db);
+    let _del = Core.Sql.run(db, Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_eq("def_name", dname));
     Db.Store.index_def_attrs_loop(32, db, branch, dname, src, 0)
 }
 
@@ -541,12 +498,11 @@ fn Db.Store.index_def_attrs_loop(rem: U64, +db: String, +branch: String, +dname:
                 let +raw_args = if cp < src.len() { src.slice(a_end.wrap_add(1), cp) } else { "" };
                 let +cm = Core.Str.find_sub_loop(raw_args.len().wrap_add(1), raw_args, ",", 0);
                 let +arg = (if cm < raw_args.len() { raw_args.slice(0, cm) } else { raw_args }).trim();
-                let +pair = f"${attr}:${arg}";
-                let _ins = Core.Sql.exec(db, "INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) VALUES (?1, ?2, substr(?3, 1, instr(?3, ':') - 1), substr(?3, instr(?3, ':') + 1))", branch, dname, pair);
+                let _ins = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", branch).set("def_name", dname).set("attr", attr).set("arg", arg));
                 let +npos = if cp < src.len() { cp.wrap_add(1) } else { src.len() };
                 Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, npos)
             } else {
-                let _ins = Core.Sql.exec(db, "INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) VALUES (?1, ?2, ?3, '')", branch, dname, attr);
+                let _ins = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", branch).set("def_name", dname).set("attr", attr).set_str_lit("arg", ""));
                 Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, a_end)
             }
         }
@@ -564,46 +520,44 @@ fn Db.Store.index_def_deps_loop(
     +name_set: Map<String, U64>,
     +seen: Map<String, U64>,
 ) -> U64 needs { Sqlite } {
-    let +sql_body = Db.Store.index_def_deps_sql_loop(rem, dname, ts, pos, end_pos, name_set, seen, StrBuf::new());
-    if sql_body == "" {
-        0
-    } else {
-        let _r = Core.Sql.exec(db, "TX:".concat(sql_body), branch, dname, "");
-        0
-    }
+    let +tx = Db.Store.index_def_deps_tx_loop(rem, branch, dname, ts, pos, end_pos, name_set, seen, Core.Sql.tx());
+    let _r = Core.Sql.run(db, tx);
+    0
 }
 
-fn Db.Store.index_def_deps_sql_loop(
+fn Db.Store.index_def_deps_tx_loop(
     rem: U64,
+    +branch: String,
     +dname: String,
     +ts: TokStream,
     pos: U64,
     end_pos: U64,
     +name_set: Map<String, U64>,
     +seen: Map<String, U64>,
-    +buf: StrBuf,
-) -> String {
+    +tx: DbQuery,
+) -> DbQuery {
     if rem == 0 || pos >= end_pos {
-        buf.finish()
+        tx
     } else {
         let +k = ts.kinds.get_u64(pos);
         let +txt = ts.texts.get_str(pos);
         if k == 1 && txt != dname && name_set.contains(txt) && seen.contains(txt) == false {
-            let +nb = buf.push("INSERT OR IGNORE INTO def_deps(branch, def_name, dep_name) VALUES (?1, ?2, '").push(txt).push("');");
-            Db.Store.index_def_deps_sql_loop(rem.sat_sub(1), dname, ts, pos.wrap_add(1), end_pos, name_set, seen.insert(txt, 1), nb)
+            let +ntx = tx.push(Core.Sql.insert_or_ignore("def_deps").set("branch", branch).set("def_name", dname).set("dep_name", txt));
+            Db.Store.index_def_deps_tx_loop(rem.sat_sub(1), branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen.insert(txt, 1), ntx)
         } else {
-            Db.Store.index_def_deps_sql_loop(rem.sat_sub(1), dname, ts, pos.wrap_add(1), end_pos, name_set, seen, buf)
+            Db.Store.index_def_deps_tx_loop(rem.sat_sub(1), branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen, tx)
         }
     }
 }
 
 fn Db.Store.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map<String, U64>) -> U64 needs { Sqlite } {
-    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, dname, "");
+    let +src = Db.Schema.get_def_src(db, branch, dname);
     if src == "" || src == "OK" || src.starts_with("ERROR") {
         0
     } else {
         let +ts = Lex.lex_source(src);
-        let _a = Db.Store.index_def_attrs(db, branch, dname, src); let _d = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, dname, "");
+        let _a = Db.Store.index_def_attrs(db, branch, dname, src);
+        let _d = Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", dname));
         Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
     }
 }
@@ -613,7 +567,8 @@ fn Db.Store.reindex_mentions_loop(rem: U64, +db: String, +branch: String, +names
         acc
     } else {
         let +nm = names.get_str(idx);
-        let +rows = Core.Sql.exec(db, "SELECT d.name FROM defs d WHERE d.branch = ?1 AND d.name != ?2 AND instr(d.src, ?2) > 0 AND NOT EXISTS (SELECT 1 FROM def_deps x WHERE x.branch = ?1 AND x.def_name = d.name AND x.dep_name = ?2)", branch, nm, "");
+        let +sub = Core.Sql.from_as("def_deps", "x").select("1").where_eq("x.branch", branch).where_col("x.def_name", "=", "d.name").where_eq("x.dep_name", nm);
+        let +rows = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from_as("defs", "d").select("d.name").where_eq("d.branch", branch).where_ne("d.name", nm), "AND", "d.src", "", "CINSTR", nm).where_not_exists(sub));
         let +n = if rows == "" || rows == "OK" || rows.starts_with("ERROR") { 0 } else {
             let +rs = rows.split("\n");
             Db.Store.reindex_rows_loop(rs.len().wrap_add(1), db, branch, rs, 0, nset, 0)
@@ -649,10 +604,11 @@ fn Db.Store.store_split_defs_loop(
         let +dsrc = sr.srcs.get_str(idx);
         let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
         let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
-        let _r1 = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, dname, dkind);
-        let _r2a = Core.Sql.exec(db, "TX:UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3;", dh, branch, dname);
-        let _r2b = Core.Sql.exec(db, "TX:UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3;", ord_s, branch, dname);
-        let _r3 = Core.Sql.exec(db, "TX:UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3;", dsrc, branch, dname); let _ia = Db.Store.index_def_attrs(db, branch, dname, dsrc);
+        let +wtx = Core.Sql.tx()
+            .push(Core.Sql.insert_or_replace("defs").set("branch", branch).set("name", dname).set("kind", dkind).set("hash", dh).set_int("ord", ord_s).set("src", dsrc))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", dname));
+        let _r1 = Core.Sql.run(db, wtx);
+        let _ia = Db.Store.index_def_attrs(db, branch, dname, dsrc);
         let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
         let +t0 = sr.tstarts.get_u64(idx);
         let +t1 = sr.tends.get_u64(idx);

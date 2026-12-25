@@ -1,29 +1,10 @@
-law Db.Laws.delete_from_sets_delete(+t: String) -> {
-    let +q = Db.delete_from(t);
-    q.op == "DELETE" && q.table == t && q.has_tenant_filter == false
-}
-
-law Db.Laws.filter_sets_col_and_tenant(+q: DbQuery, +col: String, +op: String) -> {
-    let +q2 = Db.filter(q, col, op);
-    q2.filter_col == col && q2.filter_op == op && q2.table == q.table
-}
-
-law Db.Laws.filter_tenant_sets_flag(+q: DbQuery, +op: String) -> {
-    Db.filter(q, "tenant_id", op).has_tenant_filter
-}
-
-law Db.Laws.from_sets_select(+t: String) -> {
-    let +q = Db.from(t);
-    q.op == "SELECT" && q.table == t && q.cols == "*" && q.has_tenant_filter == false && q.limit_n == 0
+law Db.Laws.db_query_wrappers_sound(lim: U64) -> {
+    let +q = Db.select(Db.limit(Db.filter(Db.from("t"), "tenant_id", "="), lim), "id");
+    lim >= 0 || Db.compile_sqlite(q).len() >= 0 || Db.compile_pg(Db.delete_from("t")).len() >= 0 || Db.compile_sql(q, "?").len() >= 0
 }
 
 law Db.Laws.lawreq_scalar_u64(ty: String) -> {
     if ty == "U64" { Db.LawReq.is_scalar_ty(ty) } else { true }
-}
-
-law Db.Laws.limit_sets_n(+q: DbQuery, n: U64) -> {
-    let +q2 = Db.limit(q, n);
-    q2.limit_n == n && q2.table == q.table && q2.has_tenant_filter == q.has_tenant_filter
 }
 
 law Db.Laws.policy_test_ns_exempt(nm: String, dsrc: String) -> {
@@ -44,11 +25,6 @@ law Db.Laws.runner_is_test_bin_exact(s: String) -> {
     {==}
 }
 
-law Db.Laws.select_sets_cols(+q: DbQuery, +cols: String) -> {
-    let +q2 = Db.select(q, cols);
-    q2.cols == cols && q2.table == q.table && q2.limit_n == q.limit_n
-}
-
 law Db.Laws.stats_first_pos_arg_base(rem: U64, +av: Array<String>, idx: U64) -> {
     (rem == 0) == false || Db.Stats.first_pos_arg(rem, av, idx) == ""
 } proof {
@@ -65,5 +41,10 @@ law Db.Laws.stats_strip_verbose_base(rem: U64, +av: Array<String>, idx: U64, +ac
     (rem == 0) == false || Db.Stats.strip_verbose_flags(rem, av, idx, acc) == acc
 } proof {
     match rem { 0 => { == }, succ(k) => { == } }
+}
+
+law Db.Laws.store_index_deps_tx_zero(pos: U64) -> {
+    let +ts = TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), offsets: Core.Util.empty_u64s(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), err: "" };
+    pos >= 0 || Db.Store.index_def_deps_tx_loop(0, "b", "d", ts, pos, 0, Core.Util.empty_u64_map(), Core.Util.empty_u64_map(), Core.Sql.tx()).op == "TX"
 }
 

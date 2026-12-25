@@ -1,0 +1,259 @@
+const Core.QueryCompile.LP: String = "(";
+
+const Core.QueryCompile.RP: String = ")";
+
+fn Core.QueryCompile.collect_params(+q: DbQuery) -> Array<String> {
+    Core.QueryCompile.collect_params_parts(q.set_vals, q.set_kinds, q.where_clauses, q.where_vals)
+}
+
+fn Core.QueryCompile.collect_params_parts(+sv: Array<String>, +sk: Array<String>, +wc: Array<String>, +wv: Array<String>) -> Array<String> {
+    Core.QueryCompile.collect_where_params_loop(wc.len().wrap_add(1), wc, wv, 0, Core.QueryCompile.collect_set_params_loop(sv.len().wrap_add(1), sv, sk, 0, Core.Str.empty_strs()))
+}
+
+fn Core.QueryCompile.collect_set_params_loop(rem: U64, +vals: Array<String>, +kinds: Array<String>, idx: U64, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= vals.len() {
+        out
+    } else {
+        let +k = kinds.get_str(idx);
+        let +nout = if k == "P" || k == "I" { out.push(vals.get_str(idx)) } else { out };
+        Core.QueryCompile.collect_set_params_loop(rem.sat_sub(1), vals, kinds, idx.wrap_add(1), nout)
+    }
+}
+
+fn Core.QueryCompile.collect_where_params_loop(rem: U64, +clauses: Array<String>, +vals: Array<String>, idx: U64, +out: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= clauses.len() {
+        out
+    } else {
+        let +parts = clauses.get_str(idx).split("\t");
+        let +k = parts.get_str(3);
+        let +nout = if k == "P" || k == "INT" || k == "INSTR" || k == "CINSTR" || k == "PFX" || k == "CONTAINS" { out.push(vals.get_str(idx)) } else { out };
+        Core.QueryCompile.collect_where_params_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), nout)
+    }
+}
+
+fn Core.QueryCompile.compile_group(+sub: DbQuery, +force_conj: String) -> String {
+    let (body, _p) = Core.QueryCompile.compile_where_body_loop(sub.where_clauses.len().wrap_add(1), sub.where_clauses, sub.where_vals, 0, "?", 1, 0, force_conj, StrBuf::new());
+    f"(${body})"
+}
+
+fn Core.QueryCompile.compile_pg(+q: DbQuery) -> String { Core.QueryCompile.compile_sql_mode(q, "$", 999999) }
+
+fn Core.QueryCompile.compile_set_vals_loop(
+    rem: U64,
+    +cols: Array<String>,
+    +vals: Array<String>,
+    +kinds: Array<String>,
+    idx: U64,
+    is_update: Bool,
+    +pfx: String,
+    pidx: U64,
+    inline_after: U64,
+    +cbuf: StrBuf,
+    +vbuf: StrBuf,
+) -> (String, String, U64) {
+    if rem == 0 || idx >= cols.len() {
+        (cbuf.finish(), vbuf.finish(), pidx)
+    } else {
+        let +col = cols.get_str(idx);
+        let +val = vals.get_str(idx);
+        let +kind = kinds.get_str(idx);
+        let +sep = if idx == 0 { "" } else { ", " };
+        let (rhs, npidx) = if kind == "L" {
+            (val, pidx)
+        } else if kind == "SL" {
+            (Core.QueryCompile.sql_quote(val), pidx)
+        } else if kind == "I" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, val);
+            (f"CAST(${ph} AS INTEGER)", pidx.wrap_add(1))
+        } else {
+            (Core.QueryCompile.fmt_param(pfx, pidx, inline_after, val), pidx.wrap_add(1))
+        };
+        if is_update {
+            Core.QueryCompile.compile_set_vals_loop(rem.sat_sub(1), cols, vals, kinds, idx.wrap_add(1), true, pfx, npidx, inline_after, cbuf, vbuf.push(sep).push(col).push(" = ").push(rhs))
+        } else {
+            Core.QueryCompile.compile_set_vals_loop(rem.sat_sub(1), cols, vals, kinds, idx.wrap_add(1), false, pfx, npidx, inline_after, cbuf.push(sep).push(col), vbuf.push(sep).push(rhs))
+        }
+    }
+}
+
+fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: U64) -> String {
+    if q.op == "PRAGMA" {
+        if q.cols == "" { f"PRAGMA ${q.table}" } else { f"PRAGMA ${q.table}=${q.cols}" }
+    } else if q.op == "DROP TABLE IF EXISTS" {
+        f"DROP TABLE IF EXISTS ${q.table}"
+    } else if q.op == "CREATE TEMP TABLE" {
+        f"CREATE TEMP TABLE ${q.table} AS ${q.cte_sql}"
+    } else if q.op == "SELECT_VAL" {
+        let +us = if q.meta.contains("union") { q.meta.get_str("union") } else { "" };
+        f"SELECT ${q.cols}${us}"
+    } else if q.op == "CREATE TABLE IF NOT EXISTS" {
+        let +cstr = Core.Str.join_strs_loop(q.ddl_cols.len().wrap_add(1), q.ddl_cols, 0, ", ", "");
+        let +pk = if q.meta.contains("ddl_pk") { q.meta.get_str("ddl_pk") } else { "" };
+        let +body = if pk == "" { cstr } else { f"${cstr}, PRIMARY KEY (${pk})" };
+        f"CREATE TABLE IF NOT EXISTS ${q.table} (${body})"
+    } else if q.op == "INSERT" || q.op == "INSERT OR REPLACE" || q.op == "INSERT OR IGNORE" {
+        if q.cte_sql != "" {
+            f"${q.op} INTO ${q.table}(${q.cols}) ${q.cte_sql}"
+        } else {
+            let (cs, vs, _p) = Core.QueryCompile.compile_set_vals_loop(q.set_cols.len().wrap_add(1), q.set_cols, q.set_vals, q.set_kinds, 0, false, pfx, 1, inline_after, StrBuf::new(), StrBuf::new());
+            f"${q.op} INTO ${q.table}(${cs}) VALUES (${vs})"
+        }
+    } else if q.op == "UPDATE" {
+        let (_cs, ss, np) = Core.QueryCompile.compile_set_vals_loop(q.set_cols.len().wrap_add(1), q.set_cols, q.set_vals, q.set_kinds, 0, true, pfx, 1, inline_after, StrBuf::new(), StrBuf::new());
+        let (wb, _p2) = Core.QueryCompile.compile_where_body_loop(q.where_clauses.len().wrap_add(1), q.where_clauses, q.where_vals, 0, pfx, np, inline_after, "", StrBuf::new());
+        let +ws = if wb == "" { "" } else { " WHERE ".concat(wb) };
+        f"UPDATE ${q.table} SET ${ss}${ws}"
+    } else if q.op == "DELETE" {
+        let (wb, _p) = Core.QueryCompile.compile_where_body_loop(q.where_clauses.len().wrap_add(1), q.where_clauses, q.where_vals, 0, pfx, 1, inline_after, "", StrBuf::new());
+        let +ws = if wb == "" { "" } else { " WHERE ".concat(wb) };
+        f"DELETE FROM ${q.table}${ws}"
+    } else {
+        let +dist = if q.meta.contains("distinct") { "DISTINCT " } else { "" };
+        let +js = if q.joins.len() > 0 { " ".concat(Core.Str.join_strs_loop(q.joins.len().wrap_add(1), q.joins, 0, " ", "")) } else { "" };
+        let (wb, _p) = Core.QueryCompile.compile_where_body_loop(q.where_clauses.len().wrap_add(1), q.where_clauses, q.where_vals, 0, pfx, 1, inline_after, "", StrBuf::new());
+        let +ws = if wb == "" { "" } else { " WHERE ".concat(wb) };
+        let +gb = if q.meta.contains("group_by") { q.meta.get_str("group_by") } else { "" };
+        let +gs = if gb != "" { " GROUP BY ".concat(gb) } else { "" };
+        let +hv = if q.meta.contains("having") { q.meta.get_str("having") } else { "" };
+        let +hs = if hv != "" { " HAVING ".concat(hv) } else { "" };
+        let +us = if q.meta.contains("union") { q.meta.get_str("union") } else { "" };
+        let +ord_s = if q.order_clauses.len() > 0 { " ORDER BY ".concat(Core.Str.join_strs_loop(q.order_clauses.len().wrap_add(1), q.order_clauses, 0, ", ", "")) } else { "" };
+        let +lim_s = if q.limit_n > 0 { f" LIMIT ${q.limit_n.to_str()}" } else { "" };
+        let +cs = if q.cte_sql == "" { "" } else { q.cte_sql.concat(" ") };
+        f"${cs}SELECT ${dist}${q.cols} FROM ${q.table}${js}${ws}${gs}${hs}${us}${ord_s}${lim_s}"
+    }
+}
+
+fn Core.QueryCompile.compile_sqlite(+q: DbQuery) -> String { Core.QueryCompile.compile_sql_mode(q, "?", 999999) }
+
+fn Core.QueryCompile.compile_sqlite_inline(+q: DbQuery) -> String {
+    Core.QueryCompile.compile_sql_mode(q, "?", 0)
+}
+
+fn Core.QueryCompile.compile_tx(+tx: DbQuery) -> String {
+    Core.QueryCompile.compile_tx_stmts(tx.ddl_cols)
+}
+
+fn Core.QueryCompile.compile_tx_stmts(+stmts: Array<String>) -> String {
+    if stmts.len() == 0 { "" } else { "TX:".concat(Core.Str.join_strs_loop(stmts.len().wrap_add(1), stmts, 0, "; ", "")).concat(";") }
+}
+
+fn Core.QueryCompile.compile_where_body_loop(
+    rem: U64,
+    +clauses: Array<String>,
+    +vals: Array<String>,
+    idx: U64,
+    +pfx: String,
+    pidx: U64,
+    inline_after: U64,
+    +force_conj: String,
+    +buf: StrBuf,
+) -> (String, U64) {
+    if rem == 0 || idx >= clauses.len() {
+        (buf.finish(), pidx)
+    } else {
+        let +parts = clauses.get_str(idx).split("\t");
+        let +conj = if force_conj != "" { force_conj } else { parts.get_str(0) };
+        let +col = parts.get_str(1);
+        let +wop = parts.get_str(2);
+        let +kind = parts.get_str(3);
+        let +sep = if idx == 0 { "" } else { f" ${conj} " };
+        if kind == "N" {
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx, inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop))
+        } else if kind == "E" {
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx, inline_after, force_conj, buf.push(sep).push(col))
+        } else if kind == "C" {
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx, inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop).push(" ").push(vals.get_str(idx)))
+        } else if kind == "INT" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop).push(" CAST(").push(ph).push(" AS INTEGER)"))
+        } else if kind == "INSTR" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push("instr(").push(ph).push(", ").push(col).push(") > 0"))
+        } else if kind == "CINSTR" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push("instr(").push(col).push(", ").push(ph).push(") > 0"))
+        } else if kind == "PFX" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push("substr(").push(col).push(", 1, length(").push(ph).push(")) ").push(wop).push(" ").push(ph))
+        } else if kind == "CONTAINS" {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push(col).push(" LIKE ('%' || ").push(ph).push(" || '%')"))
+        } else if kind == "S" {
+            let +ph = f"${pfx}${pidx.to_str()}";
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop).push(" ").push(ph))
+        } else {
+            let +ph = Core.QueryCompile.fmt_param(pfx, pidx, inline_after, vals.get_str(idx));
+            Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop).push(" ").push(ph))
+        }
+    }
+}
+
+fn Core.QueryCompile.create_temp_as(+table: String, +subq: DbQuery) -> DbQuery {
+    Core.Query.with_from_select(Core.Query.new("CREATE TEMP TABLE", table, ""), "", subq)
+}
+
+fn Core.QueryCompile.drop_table(+table: String) -> DbQuery { Core.Query.new("DROP TABLE IF EXISTS", table, "") }
+
+fn Core.QueryCompile.exists_kw(negated: Bool) -> String {
+    if negated { "NOT EXISTS" } else { "EXISTS" }
+}
+
+fn Core.QueryCompile.fmt_cte(+prev: String, +cname: String, +ccols: String, +bs: String) -> String {
+    if prev == "" {
+        "WITH RECURSIVE ".concat(cname).concat(Core.QueryCompile.LP).concat(ccols).concat(Core.QueryCompile.RP).concat(" AS ").concat(Core.QueryCompile.LP).concat(bs).concat(Core.QueryCompile.RP)
+    } else {
+        prev.concat(", ").concat(cname).concat(Core.QueryCompile.LP).concat(ccols).concat(Core.QueryCompile.RP).concat(" AS ").concat(Core.QueryCompile.LP).concat(bs).concat(Core.QueryCompile.RP)
+    }
+}
+
+fn Core.QueryCompile.fmt_ddl_col(+name: String, +sql_type: String, +opts: String) -> String {
+    if opts == "" { name.concat(" ").concat(sql_type) } else { name.concat(" ").concat(sql_type).concat(" ").concat(opts) }
+}
+
+fn Core.QueryCompile.fmt_join(+jkind: String, +table: String, +alias: String, +on_expr: String) -> String {
+    jkind.concat(" ").concat(if alias == "" { table } else { table.concat(" ").concat(alias) }).concat(" ON ").concat(on_expr)
+}
+
+fn Core.QueryCompile.fmt_order(+col: String, +dir: String) -> String {
+    if dir == "" { col } else { col.concat(" ").concat(dir) }
+}
+
+fn Core.QueryCompile.fmt_param(+pfx: String, pidx: U64, inline_after: U64, +val: String) -> String {
+    if pidx > inline_after {
+        Core.QueryCompile.sql_quote(val)
+    } else {
+        f"${pfx}${pidx.to_str()}"
+    }
+}
+
+fn Core.QueryCompile.placeholder_pfx(+ph: String) -> String {
+    if ph.starts_with("$") { "$" } else { "?" }
+}
+
+fn Core.QueryCompile.quote_list(+vals: Array<String>) -> String {
+    Core.QueryCompile.LP.concat(Core.QueryCompile.quote_list_loop(vals.len().wrap_add(1), vals, 0, "")).concat(Core.QueryCompile.RP)
+}
+
+fn Core.QueryCompile.quote_list_loop(rem: U64, +vals: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= vals.len() {
+        acc
+    } else {
+        let +sep = if idx == 0 { "" } else { ", " };
+        Core.QueryCompile.quote_list_loop(rem.sat_sub(1), vals, idx.wrap_add(1), acc.concat(sep).concat(Core.QueryCompile.sql_quote(vals.get_str(idx))))
+    }
+}
+
+fn Core.QueryCompile.sql_quote(+s: String) -> String {
+    "'".concat(s.replace("'", "''")).concat("'")
+}
+
+fn Core.QueryCompile.where_not_in_sub(+q: DbQuery, +conj: String, +col: String, +subq: DbQuery) -> DbQuery {
+    Core.Query.with_where(q, conj, col, "NOT IN", "C", f"(${Core.QueryCompile.compile_sqlite_inline(subq)})")
+}
+
+fn Core.QueryCompile.with_except(+q: DbQuery, +other: DbQuery) -> DbQuery {
+    let +os = Core.QueryCompile.compile_sqlite_inline(other);
+    Core.Query.with_meta(q, "union", q.meta.get_str("union").concat(" EXCEPT ").concat(os))
+}
+

@@ -29,7 +29,7 @@ fn Db.Version.collect_ns_loop(rem: U64, +sr: SplitRes, idx: U64, +acc: Map<Strin
 fn Db.Version.db_release(+db: String, +msg: String, dry_run: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +ver = Db.Pkg.db_version_derive(db);
     let +tag = f"release/v${ver}";
-    let +r0 = Core.Sql.exec(db, "SELECT git_remote FROM remotes WHERE name = 'main'", "", "", "");
+    let +r0 = Core.Sql.run(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
     let +grem = if r0 == "" || r0 == "OK" || r0.starts_with("ERROR") { "origin" } else { r0 };
     let +dir = Core.Util.resolve_rel_to_db(db, ".");
     let +refspec = f"+HEAD:refs/tags/${tag}";
@@ -37,21 +37,21 @@ fn Db.Version.db_release(+db: String, +msg: String, dry_run: Bool) -> U64 needs 
         let _p = Io.println(f"release_dry_run: tag=${tag} remote=${grem} refspec=${refspec}");
         0
     } else {
-        let +has_defs = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'main'", "", "", "") != "0";
+        let +has_defs = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main")) != "0";
         let +pm = if has_defs { Db.Vcs.db_push_mirror(db, f"dirt: release v${ver}") } else { 0 };
         if pm != 0 {
             pm
         } else {
-        let +pr = Core.Proc.run_out("git", "-C", dir, "push", grem, refspec);
-        if pr.starts_with("0\n") {
-            let +det = if msg != "" { f"${tag} -> ${grem} | ${msg}" } else { f"${tag} -> ${grem}" };
-            let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'release', ?1)", det, "", "");
-            let _p = Io.println(f"released: ${tag} -> ${grem} (CI triggered)");
-            0
-        } else {
-            let _e = Io.println(f"error: GitReleaseFailed (${tag} -> ${grem})");
-            8
-        }
+            let +pr = Core.Proc.run_out("git", "-C", dir, "push", grem, refspec);
+            if pr.starts_with("0\n") {
+                let +det = if msg != "" { f"${tag} -> ${grem} | ${msg}" } else { f"${tag} -> ${grem}" };
+                let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "release").set("detail", det));
+                let _p = Io.println(f"released: ${tag} -> ${grem} (CI triggered)");
+                0
+            } else {
+                let _e = Io.println(f"error: GitReleaseFailed (${tag} -> ${grem})");
+                8
+            }
         }
     }
 }

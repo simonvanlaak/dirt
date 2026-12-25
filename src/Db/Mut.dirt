@@ -5,10 +5,10 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
     } else {
         let +ckey = f"$fn_mut:${fname}";
         let +fmh = Core.Hash.content_hash(f"dirt-fn-mut-v1|prover=${prover}|fn=${fname}\n${slice_src}");
-        if Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", ckey, fmh, "") == "pass" {
+        if Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1)) == "pass" {
             ""
         } else {
-            let +fn_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", st, fname, "");
+            let +fn_src = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", st).where_eq("name", fname).limit(1));
             if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
                 ""
             } else {
@@ -16,7 +16,7 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
                 let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
                 let +total = mut_fns.len();
                 if total == 0 {
-                    let _c0 = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('$shared', ?1, ?2, 'pass')", ckey, fmh, "");
+                    let _c0 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
                     ""
                 } else {
                     let +padded = "\n".concat(slice_src).concat("\n");
@@ -29,7 +29,7 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
                         let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
                         let +killed = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe);
                         if killed > 0 {
-                            let _c1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('$shared', ?1, ?2, 'pass')", ckey, fmh, "");
+                            let _c1 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
                             ""
                         } else {
                             f"${fname}: killed=0/${total.to_str()}"
@@ -78,7 +78,16 @@ fn Db.Mut.check_merge_mutants_all(
             if total == 0 {
                 Db.Mut.check_merge_mutants_all(rem.sat_sub(1), db, st, src, ts, fn_rows, ni, weak)
             } else {
-                let +rel = Core.Sql.exec(db, "WITH RECURSIVE rev(name) AS (SELECT ?1 UNION SELECT d.def_name FROM def_deps d JOIN rev r ON d.dep_name = r.name WHERE d.branch = ?2) SELECT COALESCE(',' || GROUP_CONCAT(d.name, ',') || ',', '') FROM defs d JOIN rev r ON d.name = r.name WHERE d.branch = ?2 AND d.kind = 'law'", fname, st, "");
+                let +rev_r = Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", st);
+                let +rel = Core.Sql.run(
+                    db,
+                    Core.Sql.from_as("defs", "d")
+                        .with_recursive("rev", "name", Core.Sql.select_val(fname), rev_r)
+                        .select("COALESCE(',' || GROUP_CONCAT(d.name, ',') || ',', '')")
+                        .join("rev", "r", "d.name = r.name")
+                        .where_eq("d.branch", st)
+                        .where_eq("d.kind", "law")
+                );
                 let +rel_ok = if rel.starts_with(",") { rel } else { "" };
                 let +killed = Db.Mut.run_mutations_any_loop(total.wrap_add(1), 0, muts, db, "RO:".concat(Core.Hash.probe_z3_version()), rel_ok);
                 let +nweak = if killed == 0 { weak.push(f"${fname}: killed=0/${total.to_str()}") } else { weak };
@@ -187,8 +196,15 @@ fn Db.Mut.find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +t
 }
 
 fn Db.Mut.fn_mut_slice_src(+db: String, +st: String, +fname: String) -> String needs { Sqlite } {
-    let +sql = "WITH RECURSIVE rev(name) AS (SELECT ?2 UNION SELECT d.def_name FROM def_deps d JOIN rev r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT ?2 UNION SELECT x.name FROM defs x JOIN rev r ON r.name = x.name WHERE x.branch = ?1 AND x.kind IN ('law', 'proof') UNION SELECT p.name FROM defs p JOIN defs l ON l.branch = ?1 AND l.kind = 'law' JOIN rev r ON r.name = l.name WHERE p.branch = ?1 AND p.kind = 'proof' AND p.name = l.name || '.$proof' UNION SELECT l.name FROM defs l JOIN rev r ON r.name = l.name || '.$proof' WHERE l.branch = ?1 AND l.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND kind != 'host_test' AND (name = ?2 OR name != 'main') AND (kind IN ('effect','extern','enum','struct','error','const','type','module') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-    let +res = Core.Sql.exec(db, sql, st, fname, "");
+    let +sq = Core.Query.sql_quote(st);
+    let +rev = Core.Sql.select_val(fname).union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", st));
+    let +lp_k = Core.Str.empty_strs().push("law").push("proof");
+    let +seeds = Core.Sql.select_val(fname).union(Core.Sql.from_as("defs", "x").select("x.name").join("rev", "r", "r.name = x.name").where_eq("x.branch", st).where_in("x.kind", lp_k)).union(Core.Sql.from_as("defs", "p").select("p.name").join("defs", "l", f"l.branch = ${sq} AND l.kind = 'law'").join("rev", "r", "r.name = l.name").where_eq("p.branch", st).where_eq("p.kind", "proof").where_col("p.name", "=", "l.name || '.$proof'")).union(Core.Sql.from_as("defs", "l").select("l.name").join("rev", "r", "r.name = l.name || '.$proof'").where_eq("l.branch", st).where_eq("l.kind", "law"));
+    let +need = Core.Sql.from("seeds").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", st)).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", st).where_eq("d.kind", "impl"));
+    let +nm_or = Core.Sql.pred().where_eq("name", fname).where_ne("name", "main");
+    let +mut_dk = Core.Query.decl_kinds().push("module");
+    let +keep = Core.Sql.pred().where_in("kind", mut_dk).where_in_sub("name", Core.Sql.from("need").select("name"));
+    let +res = Core.Sql.run(db, Core.Sql.from("defs").with_cte("rev", "name", rev).with_cte("seeds", "name", seeds).with_cte("need", "name", need).select("src || char(10)").where_eq("branch", st).where_ne("kind", "host_test").where_or(nm_or).where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
     if res == "OK" || res.starts_with("ERROR") { "" } else { res }
 }
 

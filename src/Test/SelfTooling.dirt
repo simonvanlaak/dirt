@@ -31,24 +31,24 @@ host_test Test.SelfTooling.selftest_astra_b_vcs_safety() {
         let +b1 = Db.Vcs.db_branch_create(db, "feat");
         let _t1 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 1 }", "init");
         let +b_dup = Db.Vcs.db_branch_create(db, "feat");
-        let +still = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = 'feat' AND name = 'keep_me'", "", "", "");
+        let +still = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", "feat").where_eq("name", "keep_me"));
         let _m1 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 2 }\n", "v1");
-        let +h1 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let +h1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "mod1"));
         let _m2 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 99 }\n", "v2");
-        let +h2 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'mod1'", "", "", "");
+        let +h2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "mod1"));
         let _mv_a = Db.Store.db_tee_src_core(db, "feat", "callee", "fn callee() -> U64 { 1 }", "init");
         let _mv_b = Db.Store.db_tee_src_core(db, "feat", "caller", "fn caller() -> U64 { callee() }", "init");
-        let +ch1 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let +ch1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "caller"));
         let _mv = Db.Vcs.db_mv(db, "feat", "callee", "callee2");
-        let +ch2 = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = 'feat' AND name = 'caller'", "", "", "");
+        let +ch2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "caller"));
         let _tp = Db.Ops.db_toolchain_pin(db);
         let +tc_ok = Db.Ops.db_toolchain_check(db, true);
         let _p1 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg1.bag");
         let _t2 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 2 }", "bump");
         let _p2 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg2.bag");
-        let +v_latest = Core.Sql.exec(db, "SELECT version FROM packages WHERE pkg_name = '@acme/ver' ORDER BY rowid DESC LIMIT 1", "", "", "");
+        let +v_latest = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", "@acme/ver").order_by("rowid", "DESC").limit(1));
         let _rm_rem = Db.Vcs.db_remote_set(db, "main", "origin", "/tmp/dt_b_mir.dirt");
-        let _mh = Core.Sql.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('mirror_hash', 'abc123')", "", "", "");
+        let _mh = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_hash").set("value", "abc123"));
         let +mg_miss = Db.Query.db_check_mirror_guard(db, true);
         let _cl = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
         assert(b1 == 0, "first branch create ok")
@@ -83,7 +83,7 @@ host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
         let +sh_cmd = f"cd ${d_repo} && DIRT_BRANCH= \"${bin}\" branch create feat1 && DIRT_BRANCH= \"${bin}\" status && DIRT_BRANCH= \"${bin}\" -b main status";
         let +out = Core.Proc.run_out("sh", "-c", sh_cmd, "", "", "");
         let +saved = Core.Fs.read_or(d_repo.concat("/.git/dirt_branch"), "").trim();
-        let +head = Core.Sql.exec(db_repo, "SELECT value FROM meta WHERE key = 'head'", "", "", "").trim();
+        let +head = Core.Sql.run(db_repo, Core.Sql.from("meta").select("value").where_eq("key", "head")).trim();
         let _cl = Core.Proc.run_out("rm", "-rf", db, d_repo, "", "");
         assert(n_short.len() == 5 && n_short.get_str(1) == "cat" && n_short.get_str(3) == "main" && n_short.get_str(4) == "Foo.bar", "short -b flag")
             .wrap_add(assert(n_long.len() == 4 && n_long.get_str(1) == "status" && n_long.get_str(3) == "feat1", "long --branch flag"))
@@ -186,7 +186,7 @@ host_test Test.SelfTooling.selftest_dirt_shovel_cli() {
         let +r_rt = Shovel.cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
         let +r_dry = Shovel.cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch).push("--dry-run"));
         let +r_mig = Shovel.cli(Array::new().push("dirt").push("shovel").push("migrate").push(db).push(app_db).push(sch));
-        let +tbl_chk = Core.Sql.exec(app_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='items'", "", "", "");
+        let +tbl_chk = Core.Sql.run(app_db, Core.Sql.from("sqlite_master").select("name").where_eq("type", "table").where_eq("name", "items"));
         let +r_wrk = Shovel.work_once(app_db);
         let +r_sh = Shovel.cmd_shovel(Array::new().push("dirt").push("shovel").push("--help"), 3);
         let +r_mcp = Mcp.cmd_mcp(Array::new().push("dirt").push("mcp"), 2);
@@ -271,15 +271,15 @@ host_test Test.SelfTooling.selftest_rust_tooling_bench_fuzz_lsp() {
         let +tdb = "/tmp/dirt_selftest_tooling_bench_fuzz.db";
         let _rm = Core.Proc.run_out("rm", "-f", tdb, "", "", "");
         let +init_rc = Db.Store.db_init(tdb);
-        let _s1 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'double_u64', 'fn', 'h1', 1, 'fn double_u64(x: U64) -> U64 {\n    x.wrap_add(x)\n}')", "", "", "");
-        let _s2 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'law_double_ok', 'law', 'h2', 2, 'law law_double_ok(x: U64) -> Bool { double_u64(x) == x.wrap_add(x) }')", "", "", "");
-        let _s3 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'law_double_bad', 'law', 'h3', 3, 'law law_double_bad(x: U64) -> Bool { x < 5 }')", "", "", "");
-        let _s4 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) VALUES ('main', 'law_double_ok', 'double_u64')", "", "", "");
-        let _s5 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES ('main', 'double_u64', 'doubles a u64')", "", "", "");
-        let _s6 = Core.Sql.exec(tdb, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('main', 'law_double_ok', 'h2', 'proved(z3)')", "", "", "");
+        let _s1 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "double_u64").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn double_u64(x: U64) -> U64 {\n    x.wrap_add(x)\n}"));
+        let _s2 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "law_double_ok").set("kind", "law").set("hash", "h2").set_int("ord", "2").set("src", "law law_double_ok(x: U64) -> Bool { double_u64(x) == x.wrap_add(x) }"));
+        let _s3 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "law_double_bad").set("kind", "law").set("hash", "h3").set_int("ord", "3").set("src", "law law_double_bad(x: U64) -> Bool { x < 5 }"));
+        let _s4 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("def_deps").set("branch", "main").set("def_name", "law_double_ok").set("dep_name", "double_u64"));
+        let _s5 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("rationale").set("branch", "main").set("def_name", "double_u64").set("msg", "doubles a u64"));
+        let _s6 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("verdicts").set("branch", "main").set("law_name", "law_double_ok").set("hash", "h2").set("status", "proved(z3)"));
 
         let +bench_rc = Db.Inspect.db_bench(tdb, "main", "double_u64", "20");
-        let +bh_cnt = Core.Sql.exec(tdb, "SELECT count(*) FROM bench_history WHERE branch = 'main' AND fn_name = 'double_u64' AND iters = 20", "", "", "").trim();
+        let +bh_cnt = Core.Sql.run(tdb, Core.Sql.from("bench_history").select("count(*)").where_eq("branch", "main").where_eq("fn_name", "double_u64").where_int_eq("iters", "20")).trim();
         let +fuzz_fn_rc = Db.Inspect.db_fuzz(tdb, "main", "double_u64", "25", "42");
         let +fuzz_ok_rc = Db.Inspect.db_fuzz(tdb, "main", "law_double_ok", "25", "42");
         let +fuzz_bad_rc = Db.Inspect.db_fuzz(tdb, "main", "law_double_bad", "25", "42");

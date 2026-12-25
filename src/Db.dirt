@@ -1,26 +1,14 @@
 topology Db = platform;
 
-fn Db.compile_pg(+q: DbQuery) -> String {
-    Db.compile_sql(q, "$1")
-}
+fn Db.compile_pg(+q: DbQuery) -> String { Core.QueryCompile.compile_pg(q) }
 
 fn Db.compile_sql(+q: DbQuery, +placeholder: String) -> String {
-    let +where_s = if q.filter_col != "" { f" WHERE ${q.filter_col} ${q.filter_op} ${placeholder}" } else { "" };
-    let +lim_s = if q.op == "SELECT" && q.limit_n > 0 { f" LIMIT ${q.limit_n.to_str()}" } else { "" };
-    if q.op == "DELETE" {
-        f"DELETE FROM ${q.table}${where_s}"
-    } else {
-        f"SELECT ${q.cols} FROM ${q.table}${where_s}${lim_s}"
-    }
+    Core.QueryCompile.compile_sql_mode(q, Core.QueryCompile.placeholder_pfx(placeholder), 999999)
 }
 
-fn Db.compile_sqlite(+q: DbQuery) -> String {
-    Db.compile_sql(q, "?1")
-}
+fn Db.compile_sqlite(+q: DbQuery) -> String { Core.QueryCompile.compile_sqlite(q) }
 
-fn Db.delete_from(+table: String) -> DbQuery {
-    DbQuery { op: "DELETE", table: table, cols: "", filter_col: "", filter_op: "", has_tenant_filter: false, limit_n: 0 }
-}
+fn Db.delete_from(+table: String) -> DbQuery { Core.Query.delete_from(table) }
 
 fn Db.diff_cols_loop(rem: U64, +tbl: String, +old_cols: String, +new_cols: Array<String>, idx: U64, acc: StrBuf) -> String {
     if rem == 0 || idx >= new_cols.len() {
@@ -36,18 +24,11 @@ fn Db.diff_cols_loop(rem: U64, +tbl: String, +old_cols: String, +new_cols: Array
     }
 }
 
-fn Db.filter(+q: DbQuery, +col: String, +op: String) -> DbQuery {
-    let +ht = q.has_tenant_filter || col == "tenant_id";
-    DbQuery { op: q.op, table: q.table, cols: q.cols, filter_col: col, filter_op: op, has_tenant_filter: ht, limit_n: q.limit_n }
-}
+fn Db.filter(+q: DbQuery, +col: String, +op: String) -> DbQuery { Core.Query.with_where(q, "AND", col, op, "S", "") }
 
-fn Db.from(+table: String) -> DbQuery {
-    DbQuery { op: "SELECT", table: table, cols: "*", filter_col: "", filter_op: "", has_tenant_filter: false, limit_n: 0 }
-}
+fn Db.from(+table: String) -> DbQuery { Core.Query.from(table) }
 
-fn Db.limit(+q: DbQuery, n: U64) -> DbQuery {
-    DbQuery { op: q.op, table: q.table, cols: q.cols, filter_col: q.filter_col, filter_op: q.filter_op, has_tenant_filter: q.has_tenant_filter, limit_n: n }
-}
+fn Db.limit(+q: DbQuery, n: U64) -> DbQuery { Core.Query.with_limit(q, n) }
 
 fn Db.query_is_safe(has_tenant: Bool, is_delete: Bool, has_filter: Bool, limit_n: U64, max_limit: U64) -> Bool {
     has_tenant && (is_delete == false || has_filter) && (is_delete || (limit_n > 0 && limit_n <= max_limit))
@@ -86,9 +67,7 @@ fn Db.schema_diff_loop(rem: U64, +old_sch: Map<String, String>, +new_stmts: Arra
     }
 }
 
-fn Db.select(+q: DbQuery, +cols: String) -> DbQuery {
-    DbQuery { op: q.op, table: q.table, cols: cols, filter_col: q.filter_col, filter_op: q.filter_op, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n }
-}
+fn Db.select(+q: DbQuery, +cols: String) -> DbQuery { Core.Query.with_select(q, cols) }
 
 law Db.missing_tenant_rejected(is_del: Bool, has_f: Bool, lim: U64) -> {
     Db.query_is_safe(false, is_del, has_f, lim, 100) == false

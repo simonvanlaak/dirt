@@ -37,19 +37,19 @@ host_test Test.SelfVcs.selftest_def_attrs_and_no_wildcard_scrape() {
         let +db = "/tmp/dt_def_attrs_test.db";
         let _rm = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
-        let _s1 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Rt.core_f', 'fn', 'hc1', 1, '@runtime(core) fn Rt.core_f() -> U64 { 1 }')", "", "", "");
-        let _s2 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Rt.wasm_f', 'fn', 'hw1', 2, '@runtime(wasm) fn Rt.wasm_f() -> U64 { 2 }')", "", "", "");
-        let _s3 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Api.h', 'fn', 'ha1', 3, '@public @register(HttpRoute, \"GET /h\") fn Api.h() -> U64 { 0 }')", "", "", "");
-        let _s4 = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 't_pure', 'host_test', 'ht1', 4, 'host_test t_pure() { 0 }')", "", "", "");
+        let _s1 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Rt.core_f").set("kind", "fn").set("hash", "hc1").set_int("ord", "1").set("src", "@runtime(core) fn Rt.core_f() -> U64 { 1 }"));
+        let _s2 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Rt.wasm_f").set("kind", "fn").set("hash", "hw1").set_int("ord", "2").set("src", "@runtime(wasm) fn Rt.wasm_f() -> U64 { 2 }"));
+        let _s3 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Api.h").set("kind", "fn").set("hash", "ha1").set_int("ord", "3").set("src", "@public @register(HttpRoute, \"GET /h\") fn Api.h() -> U64 { 0 }"));
+        let _s4 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "t_pure").set("kind", "host_test").set("hash", "ht1").set_int("ord", "4").set("src", "host_test t_pure() { 0 }"));
         let _ea = Db.Store.ensure_def_attrs(db, "main");
-        let +a_core = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Rt.core_f' AND attr = 'runtime'", "", "", "");
-        let +a_wasm = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Rt.wasm_f' AND attr = 'runtime'", "", "", "");
-        let +a_reg = Core.Sql.exec(db, "SELECT arg FROM def_attrs WHERE branch = 'main' AND def_name = 'Api.h' AND attr = 'register'", "", "", "");
-        let +a_pub = Core.Sql.exec(db, "SELECT COUNT(*) FROM def_attrs WHERE branch = 'main' AND def_name = 'Api.h' AND attr = 'public'", "", "", "");
-        let _ctb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def))", "", "", "");
+        let +a_core = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Rt.core_f").where_eq("attr", "runtime"));
+        let +a_wasm = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Rt.wasm_f").where_eq("attr", "runtime"));
+        let +a_reg = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Api.h").where_eq("attr", "register"));
+        let +a_pub = Core.Sql.run(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "main").where_eq("def_name", "Api.h").where_eq("attr", "public"));
+        let _ctb = Core.Sql.run(db, Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"));
         let _rec = Db.Query.record_cov_entry(db, "main", "t_pure\tApi.h", false);
-        let +has_core = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'main' AND test = 't_pure' AND def = 'Rt.core_f'", "", "", "");
-        let +has_wasm = Core.Sql.exec(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch = 'main' AND test = 't_pure' AND def = 'Rt.wasm_f'", "", "", "");
+        let +has_core = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "main").where_eq("test", "t_pure").where_eq("def", "Rt.core_f"));
+        let +has_wasm = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "main").where_eq("test", "t_pure").where_eq("def", "Rt.wasm_f"));
         let +bad_src = "fn Bad.q() -> String { \"SELECT name FROM defs WHERE src LIKE '@runtime%'\" }\n";
         let +brc = Db.Policy.src_check_budgets(bad_src, false);
         let _rm2 = Core.Fs.rm_quiet(db);
@@ -79,11 +79,11 @@ host_test Test.SelfVcs.selftest_dirt_release_tag() {
         let _gc = Core.Proc.run_out("git", "-C", work, "commit", "-m", "init");
         let +db = f"${work}/dirt.db";
         let _di = Db.Store.db_init(db);
-        let _rmt = Core.Sql.exec(db, "INSERT OR REPLACE INTO remotes(name, export_path, git_remote, git_branch) VALUES ('main', 'src/', ?1, 'main')", bare, "", "");
+        let _rmt = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", "src/").set("git_remote", bare).set("git_branch", "main"));
         let +rc_dry = Db.Version.db_release(db, "test", true);
         let +rc_rel = Db.Version.db_release(db, "hotfix", false);
         let +tags = Core.Proc.run_out("git", "-C", bare, "tag", "-l", "");
-        let +snap = Core.Sql.exec(db, "SELECT detail FROM snapshots WHERE action = 'release' ORDER BY id DESC LIMIT 1", "", "", "");
+        let +snap = Core.Sql.run(db, Core.Sql.from("snapshots").select("detail").where_eq("action", "release").order_by("id", "DESC").limit(1));
         let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
         if rc_dry == 0 && rc_rel == 0 && tags.contains("release/v0.1.0") && snap.contains("release/v0.1.0 -> ") && snap.contains("| hotfix") { 0 } else { 1 }
     } } } } }
@@ -134,7 +134,7 @@ host_test Test.SelfVcs.selftest_ephemeral_dir_mirror() {
         let _gp = Core.Proc.run_out("git", "-C", d_work, "push", d_bare, "main");
         let +db1 = f"${d_work}/dirt.db";
         let _di1 = Db.Store.db_init(db1);
-        let _dt1 = Core.Sql.exec(db1, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Foo.bar', 'fn', 'h1', 0, 'fn Foo.bar() -> U64 { 42 }')", "", "", "");
+        let _dt1 = Core.Sql.run(db1, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> U64 { 42 }"));
         let +rset1 = Db.Vcs.db_remote_set(db1, "src/", d_bare, "main");
         let +hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
         let +bags_hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
@@ -184,7 +184,7 @@ host_test Test.SelfVcs.selftest_ephemeral_file_mirror() {
         let _w0 = Core.Fs.write_ok(f"${f_work}/.gitignore", "dirt.db*\n");
         let +db = f"${f_work}/dirt.db";
         let _di = Db.Store.db_init(db);
-        let _dt = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'hi', 'fn', 'h1', 0, 'fn hi() -> U64 { 7 }')", "", "", "");
+        let _dt = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "hi").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn hi() -> U64 { 7 }"));
         let +rset = Db.Vcs.db_remote_set(db, "app.dirt", f_bare, "main");
         let +push = Db.Vcs.db_push_mirror(db, "ephemeral file push");
         let +hidden = Core.Proc.run_out("test", "-e", f"${f_work}/app.dirt", "", "", "").starts_with("0\n") == false;
@@ -278,7 +278,7 @@ host_test Test.SelfVcs.selftest_tee_stdin_default_and_flag_guard() {
         let +dirt = Test.SuiteLang.suite_dirt_bin();
         let +r1 = Core.Proc.run_stdin(dirt, "tee", f"${db}", "");
         let +bad = Db.Store.db_tee(db, "dev", "--msg", "-", "oops", false);
-        let +cnt = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = 'dev' AND name = '--msg'", "", "", "");
+        let +cnt = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "dev").where_eq("name", "--msg"));
         let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
         if bad != 0 && cnt == "0" && r1 != "" { 0 } else { 1 }
     } } } } }
@@ -289,12 +289,12 @@ host_test Test.SelfVcs.selftest_trunk_defs_cap() {
         let +db = "/tmp/dt_trunk_cap.db";
         let _rm = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
-        let _s = Core.Sql.exec(db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'f', 'fn', 'h1', 1, 'fn f() -> U64 { 1 }')", "", "", "");
+        let _s = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "f").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn f() -> U64 { 1 }"));
         let _sn = for acc = 0; i in 0..35 {
             let _id = Db.Ops.db_snapshot_main(db, f"m${i.to_str()}");
             acc.wrap_add(1)
         };
-        let +cnt = Core.Sql.exec(db, "SELECT COUNT(DISTINCT snap_id) FROM trunk_defs", "", "", "");
+        let +cnt = Core.Sql.run(db, Core.Sql.from("trunk_defs").select("COUNT(DISTINCT snap_id)"));
         let _rm2 = Core.Fs.rm_quiet(db);
         assert_eq(cnt, "30", f"trunk_defs capped at 30 snapshots (got ${cnt})")
     } } }
@@ -312,7 +312,7 @@ host_test Test.SelfVcs.selftest_version_derive_replay() {
         let _v3 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(2) }");
         let _s1 = Db.Pkg.db_version_set(db, "1.0.0");
         let _v4 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(3) }");
-        let _del = Core.Sql.exec(db, "DELETE FROM meta WHERE key = 'version'", "", "", "");
+        let _del = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "version"));
         let +derived = Db.Pkg.db_version_derive(db);
         let +got = Db.Pkg.db_version_get(db);
         let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");

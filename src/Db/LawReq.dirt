@@ -89,7 +89,11 @@ fn Db.LawReq.callee_ok(fuel: U64, +m: IrMod, +cname: String, +syms: SymTables, +
 
 fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
     let _ea = Db.Store.ensure_def_attrs(db, st);
-    let +cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND kind = 'law' UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND NOT (s.name LIKE 'Rt.%' AND EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime')) AND s.name NOT LIKE 'Test.%' AND c.name IS NULL ORDER BY s.name", st, "", "");
+    let +base = Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law");
+    let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
+    let +rt_skip = Core.Sql.pred().where("s.name", "LIKE", "Rt.%").where_exists(rt_attr);
+    let +q0 = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", base, Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main");
+    let +cands = Core.Sql.run(db, Core.Query.where_not(q0, "AND", rt_skip).where("s.name", "NOT LIKE", "Test.%").where_null("c.name").order_by("s.name", ""));
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
@@ -111,8 +115,10 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
 
 fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { Sqlite } {
     let _ea = Db.Store.ensure_def_attrs(db, st);
-    let +lr_cands = Core.Sql.exec(db, "WITH RECURSIVE lcov(name) AS (SELECT name FROM defs WHERE branch = ?1 AND (kind IN ('law', 'proof') OR (kind = 'module' AND (ltrim(src, char(9, 10, 13, 32)) LIKE 'law %' OR instr(src, char(10) || 'law ') > 0))) UNION SELECT d.dep_name FROM def_deps d JOIN lcov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name LEFT JOIN lcov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn' AND s.name != 'main' AND substr(s.name, 1, 1) != '_' AND NOT EXISTS (SELECT 1 FROM def_attrs a WHERE a.branch = ?1 AND a.def_name = s.name AND a.attr = 'runtime') AND s.name NOT LIKE 'Test.%' AND s.name NOT LIKE 'Rt.%' AND s.hash != COALESCE(m.hash, '') AND c.name IS NULL ORDER BY s.name", st, "", "");
-    let +ht_cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR m.name IS NULL) ORDER BY s.name", st, "", "");
+    let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
+    let +lr_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_ne("substr(s.name, 1, 1)", "_").where_not_exists(rt_attr).where("s.name", "NOT LIKE", "Test.%").where("s.name", "NOT LIKE", "Rt.%").where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_null("c.name").order_by("s.name", ""));
+    let +ht_or = Core.Sql.pred().where("s.name", "NOT LIKE", "Test.%").where_null("m.name");
+    let +ht_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").where_or(ht_or).order_by("s.name", ""));
     let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
     let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
     if has_lr == false && has_ht == false {
@@ -156,7 +162,8 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
 }
 
 fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
-    let +cands = Core.Sql.exec(db, "SELECT s.name FROM defs s LEFT JOIN defs m ON m.branch = 'main' AND m.name = s.name WHERE s.branch = ?1 AND s.kind = 'host_test' AND (s.name NOT LIKE 'Test.%' OR s.hash != COALESCE(m.hash, '')) ORDER BY s.name", st, "", "");
+    let +ht_or = Core.Sql.pred().where("s.name", "NOT LIKE", "Test.%").where_col("s.hash", "!=", "COALESCE(m.hash, '')");
+    let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").where_or(ht_or).order_by("s.name", ""));
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
@@ -261,11 +268,12 @@ fn Db.LawReq.ht_boundary_loop(rem: U64, +db: String, +st: String, +m: IrMod, +sy
         let +bad = if nm != "" && nm != "OK" && nm.contains(".") && nm.starts_with("Rt.") == false {
             let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
             let +top = nm.slice(0, dot);
-            let +has_ext = Core.Sql.exec(db, "SELECT 1 FROM defs WHERE branch = ?1 AND kind = 'extern' AND (name = ?2 OR name LIKE ?2 || '.%') LIMIT 1", st, top, "");
+            let +ext_or = Core.Sql.pred().where_eq("name", top).where("name", "LIKE", f"${top}.%");
+    let +has_ext = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("kind", "extern").where_or(ext_or).limit(1));
             if has_ext == "1" {
                 false
             } else {
-                let +deps_s = Core.Sql.exec(db, "WITH RECURSIVE cov(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN cov c ON d.def_name = c.name WHERE d.branch = ?1) SELECT s.name FROM defs s JOIN cov c ON c.name = s.name WHERE s.branch = ?1 AND s.kind = 'fn'", st, nm, "");
+                let +deps_s = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("cov", "name", Core.Sql.select_val(nm), Db.Schema.cov_rec(st, "cov")).select("s.name").join("cov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn"));
                 if deps_s != "OK" && deps_s != "" && deps_s.starts_with("ERROR") == false {
                     let +dnames = deps_s.split("\n");
                     let +all_pure = Db.LawReq.new_pure_fns_loop(dnames.len().wrap_add(1), syms, dnames, 0, "");
@@ -493,8 +501,10 @@ fn Db.LawReq.slice_cands_src(+db: String, +st: String, +cands_nl: String) -> Str
         ""
     } else {
         let +csv = ",".concat(cands_nl.replace("\n", ",")).concat(",");
-        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
-        let +res = Core.Sql.exec(db, sql, st, csv, "");
+        let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", st), "AND", "',' || name || ','", "", "INSTR", csv);
+        let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", st).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", st).where_eq("d.kind", "impl"));
+        let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+        let +res = Core.Sql.run(db, Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", st).where_ne("name", "main").where_ne("kind", "law").where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
         if res == "OK" || res.starts_with("ERROR") { "" } else { res }
     }
 }

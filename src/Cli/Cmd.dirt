@@ -250,7 +250,7 @@ fn Cli.Cmd.dispatch_info(+av: Array<String>, +cmd: String, argc: U64) -> U64 nee
             let +dbp = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { "dirt.db" };
             let +v = Db.Pkg.db_version_derive(dbp);
             let _sy = if Core.Args.has_flag(av, "--sync") {
-                let _w1 = Core.Sql.exec(dbp, "INSERT OR REPLACE INTO meta(key, value) VALUES ('version', ?1)", v, "", "");
+                let _w1 = Core.Sql.run(dbp, Core.Sql.insert_or_replace("meta").set_str_lit("key", "version").set("value", v));
                 Core.Fs.write_ok(Core.Util.resolve_rel_to_db(dbp, "VERSION"), v.concat("\n"))
             } else { true };
             let _p = Io.println(v);
@@ -343,7 +343,15 @@ fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 need
 
 fn Cli.Cmd.dispatch_query(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
     if cmd == "ls" {
-        if argc < 4 { let _p = Io.println("usage: dirt ls [db] [branch] [Ns.prefix]"); 1 } else { Core.Util.print_sql_rows(Core.Sql.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "")) }
+        if argc < 4 {
+            let _p = Io.println("usage: dirt ls [db] [branch] [Ns.prefix]");
+            1
+        } else {
+            let +pfx = if argc >= 5 { av.get_str(4) } else { "" };
+            let +q0 = Core.Sql.from("defs").select("name").where_eq("branch", av.get_str(3));
+            let +q = (if pfx != "" { q0.where_starts_with("name", pfx) } else { q0 }).order_by("name", "");
+            Core.Util.print_sql_rows(Core.Sql.run(av.get_str(2), q))
+        }
     } else if cmd == "cat" {
         if argc < 5 {
             let _p = Io.println("usage: dirt cat [db] [branch] <def...> [--why|--lines [start..end]]");
@@ -414,7 +422,7 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
             let +sub = av.get_str(2);
             let +db = av.get_str(3);
             if sub == "list" {
-                Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name FROM branches ORDER BY name", "", "", ""))
+                Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("branches").select("name").order_by("name", "")))
             } else if sub == "create" && argc >= 5 {
                 Db.Vcs.db_branch_create(db, av.get_str(4))
             } else if sub == "rm" && argc >= 5 {
@@ -433,9 +441,9 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         } else {
             let +db = av.get_str(2);
             if argc == 3 {
-                Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""))
+                Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("remotes").select("name, export_path, git_remote, git_branch").order_by("name", "")))
             } else if argc == 4 && av.get_str(3) == "--rm" {
-                let _r = Core.Sql.exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
+                let _r = Core.Sql.run(db, Core.Sql.delete_from("remotes").where_eq("name", "main"));
                 let _p = Io.println("remote_removed: main");
                 0
             } else if argc >= 6 {
@@ -453,9 +461,9 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
             let +sub = av.get_str(2);
             let +db = av.get_str(3);
             if sub == "list" {
-                Core.Util.print_sql_rows(Core.Sql.exec(db, "SELECT name, export_path, git_remote, git_branch FROM remotes ORDER BY name", "", "", ""))
+                Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("remotes").select("name, export_path, git_remote, git_branch").order_by("name", "")))
             } else if sub == "rm" {
-                let _r = Core.Sql.exec(db, "DELETE FROM remotes WHERE name = 'main'", "", "", "");
+                let _r = Core.Sql.run(db, Core.Sql.delete_from("remotes").where_eq("name", "main"));
                 let _p = Io.println("remote_removed: main");
                 0
             } else if sub == "set" && argc >= 7 {
@@ -675,7 +683,7 @@ fn Cli.Cmd.run_test_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Proces
 
 fn Cli.Cmd.run_unified_check(+av: Array<String>, +db: String, +br: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _nc = if Core.Args.has_flag(av, "--no-cache") {
-        Core.Sql.exec(db, "DELETE FROM verdicts WHERE branch = ?1 OR law_name = '$branch_check_m'", br, "", "")
+        Core.Sql.run(db, Core.Query.with_where(Core.Sql.delete_from("verdicts").where_eq("branch", br), "OR", "law_name", "=", "P", "$branch_check_m"))
     } else {
         "OK"
     };
@@ -696,7 +704,7 @@ fn Cli.Cmd.run_unified_check(+av: Array<String>, +db: String, +br: String) -> U6
     };
     let +brc = if crc == 0 { Db.Policy.db_check_budgets(db, br, as_json) } else { crc };
     let +trc = if brc == 0 { Db.Topology.db_check_topology(db, br) } else { brc };
-    let +has_ht = as_json == false && trc == 0 && Core.Args.has_flag(av, "--no-tests") == false && Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1 AND kind = 'host_test'", br, "", "") != "0";
+    let +has_ht = as_json == false && trc == 0 && Core.Args.has_flag(av, "--no-tests") == false && Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", br).where_eq("kind", "host_test")) != "0";
     if has_ht { Db.Query.db_test_cached(db, br) } else { trc }
 }
 

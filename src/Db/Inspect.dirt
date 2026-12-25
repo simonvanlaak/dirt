@@ -48,7 +48,7 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
     let +iters = if raw_iters == 0 { 1 } else { raw_iters };
     let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
     let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
-    let +fn_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, fn_name, "");
+    let +fn_src = Db.Schema.get_def_src(db, branch, fn_name);
     if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${fn_name})");
         1
@@ -78,11 +78,10 @@ fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: 
                     } else {
                         let +line = res.slice(2, res.len()).trim();
                         let +p50 = Db.Stats.tab_u64(line, 0);
-                        let _ct = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS bench_history (id INTEGER PRIMARY KEY AUTOINCREMENT, branch TEXT NOT NULL, fn_name TEXT NOT NULL, iters INTEGER NOT NULL, p50_ns INTEGER NOT NULL, p95_ns INTEGER NOT NULL, p99_ns INTEGER NOT NULL, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)", "", "", "");
-                        let +prev_s = Core.Sql.exec(db, "SELECT p50_ns FROM bench_history WHERE branch = ?1 AND fn_name = ?2 ORDER BY id DESC LIMIT 1", branch, fn_name, "").trim();
+                        let _ct = Core.Sql.run(db, Core.Sql.create_table("bench_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("fn_name", "TEXT", "NOT NULL").col("iters", "INTEGER", "NOT NULL").col("p50_ns", "INTEGER", "NOT NULL").col("p95_ns", "INTEGER", "NOT NULL").col("p99_ns", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+                        let +prev_s = Core.Sql.run(db, Core.Sql.from("bench_history").select("p50_ns").where_eq("branch", branch).where_eq("fn_name", fn_name).order_by("id", "DESC").limit(1)).trim();
                         let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { Core.Str.str_to_u64(prev_s) };
-                        let +ins_sql = f"INSERT INTO bench_history(branch, fn_name, iters, p50_ns, p95_ns, p99_ns) VALUES (?1, ?2, ${it_s}, ${p50.to_str()}, ${p50.to_str()}, ${p50.to_str()})";
-                        let _ins = Core.Sql.exec(db, ins_sql, branch, fn_name, "");
+                        let _ins = Core.Sql.run(db, Core.Sql.insert_into("bench_history").set("branch", branch).set("fn_name", fn_name).set_int("iters", it_s).set_int("p50_ns", p50.to_str()).set_int("p95_ns", p50.to_str()).set_int("p99_ns", p50.to_str()));
                         let _p = Io.println(Db.Stats.bench_format_json(fn_name, branch, it_s, line, prev_p50));
                         0
                     }
@@ -197,26 +196,35 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> U
 }
 
 fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
-    let _t1 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let _t2 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-    let +has_br = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = ?1", branch, "", "");
-    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap WHERE branch = 'main'", "", "", "") } else { "0" };
+    let _t1 = Db.Schema.ensure_check_snap(db);
+    let _t2 = Db.Schema.ensure_def_iface(db);
+    let +has_br = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", branch));
+    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "main")) } else { "0" };
     let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
     if snap_br == "" {
         ""
     } else {
-        let +del_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM check_snap s LEFT JOIN defs d ON d.branch = ?1 AND d.name = s.name WHERE s.branch = ?2 AND d.name IS NULL", branch, snap_br, "");
-        let +decl_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND d.kind NOT IN ('fn','host_test','law','proof') AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
-        let +if_c = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name LEFT JOIN def_iface i ON i.branch = ?1 AND i.name = d.name WHERE d.branch = ?1 AND d.kind = 'fn' AND s.name IS NOT NULL AND (i.iface_hash IS NULL OR i.iface_hash = '' OR i.iface_hash != s.iface_hash)", branch, snap_br, "");
+        let +bq = Core.Query.sql_quote(branch);
+        let +sq = Core.Query.sql_quote(snap_br);
+        let +del_c = Core.Sql.run(db, Core.Sql.from_as("check_snap", "s").select("COUNT(*)").left_join("defs", "d", f"d.branch = ${bq} AND d.name = s.name").where_eq("s.branch", snap_br).where_null("d.name"));
+        let +skip_k = Core.Str.empty_strs().push("fn").push("host_test").push("law").push("proof");
+        let +chg_or = Core.Sql.pred().where_null("s.name").where_col("s.hash", "!=", "d.hash");
+        let +decl_c = Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COUNT(*)").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").where_eq("d.branch", branch).where_not_in("d.kind", skip_k).where_or(chg_or));
+        let +if_or = Core.Sql.pred().where_null("i.iface_hash").where_eq("i.iface_hash", "").where_col("i.iface_hash", "!=", "s.iface_hash");
+        let +if_c = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from_as("defs", "d").select("COUNT(*)").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").left_join("def_iface", "i", f"i.branch = ${bq} AND i.name = d.name").where_eq("d.branch", branch).where_eq("d.kind", "fn"), "AND", "s.name", "IS NOT NULL", "N", "").where_or(if_or));
         if del_c != "0" || decl_c != "0" || if_c != "0" {
             ""
         } else {
-            let +changed = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(d.name, ','), '') FROM defs d LEFT JOIN check_snap s ON s.branch = ?2 AND s.name = d.name WHERE d.branch = ?1 AND (s.name IS NULL OR s.hash != d.hash)", branch, snap_br, "");
+            let +changed = Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").where_eq("d.branch", branch).where_or(chg_or));
             if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
                 ""
             } else {
-                let +sql = "WITH RECURSIVE ch(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0), rev_laws(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN rev_laws r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT name FROM ch UNION SELECT d.def_name FROM def_deps d JOIN ch c ON d.dep_name = c.name WHERE d.branch = ?1 UNION SELECT r.name FROM rev_laws r JOIN defs x ON x.branch = ?1 AND x.name = r.name WHERE x.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-                let +res = Core.Sql.exec(db, sql, branch, f",${changed},", "");
+                let +ch = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", f",${changed},");
+                let +rev_l = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev_laws", "r", "d.dep_name = r.name").where_eq("d.branch", branch));
+                let +seeds = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("ch", "c", "d.dep_name = c.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("rev_laws", "r").select("r.name").join("defs", "x", f"x.branch = ${bq} AND x.name = r.name").where_eq("x.kind", "law"));
+                let +need = Core.Sql.from("seeds").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", branch).where_eq("d.kind", "impl"));
+                let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+                let +res = Core.Sql.run(db, Core.Sql.from("defs").with_cte("ch", "name", ch).with_cte("rev_laws", "name", rev_l).with_cte("seeds", "name", seeds).with_cte("need", "name", need).select("src || char(10)").where_eq("branch", branch).where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
                 if res == "OK" || res.starts_with("ERROR") { "" } else { res }
             }
         }
@@ -224,8 +232,8 @@ fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs 
 }
 
 fn Db.Inspect.db_context_contracts(+db: String, +branch: String, +def_name: String, contracts_only: Bool) -> U64 needs { Sqlite, Io } {
-    let +sql = "WITH RECURSIVE r(name) AS (SELECT ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.name WHERE d.branch = ?1) SELECT name FROM r ORDER BY name";
-    let +raw = Core.Sql.exec(db, sql, branch, def_name, "");
+    let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("r", "", "d.def_name = r.name").where_eq("d.branch", branch);
+    let +raw = Core.Sql.run(db, Core.Sql.from("r").with_recursive("r", "name", Core.Sql.select_val(def_name), rec).select("name").order_by("name", ""));
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${branch}/${def_name})");
         1
@@ -243,12 +251,8 @@ fn Db.Inspect.db_context_loop(rem: U64, +db: String, +branch: String, +names: Ar
         0
     } else {
         let +nm = names.get_str(idx);
-        let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let _p = if contracts_only {
-            Io.println(Db.Canon.extract_contract_sig(src))
-        } else {
-            Io.println(src)
-        };
+        let +src = Db.Schema.get_def_src(db, branch, nm);
+        let _p = if contracts_only { Io.println(Db.Canon.extract_contract_sig(src)) } else { Io.println(src) };
         Db.Inspect.db_context_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), contracts_only)
     }
 }
@@ -383,8 +387,8 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
     let +raw_iters = if iters_s == "" { 200 } else { Core.Str.str_to_u64(iters_s) };
     let +iters = if raw_iters == 0 { 1 } else { raw_iters };
     let +seed = if seed_s == "" { "42" } else { seed_s };
-    let +kind = Core.Sql.exec(db, "SELECT kind FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "").trim();
-    let +src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", branch, target, "");
+    let +kind = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", branch).where_eq("name", target)).trim();
+    let +src = Db.Schema.get_def_src(db, branch, target);
     if src == "" || src == "OK" || src.starts_with("ERROR") {
         let _e = Io.println(f"error: DefNotFound (${target})");
         1
@@ -404,11 +408,7 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
                 let +p_brace = if ts.texts.get_str(p_b0) == "{" { p_b0.wrap_add(1) } else { p_b0 };
                 let +b_end = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_brace, 1).sat_sub(1);
                 let +body_s = src.slice(ts.offsets.get_u64(p_brace), ts.offsets.get_u64(b_end));
-                if tr.bty == "String" {
-                    Db.Inspect.fuzz_harness_for_str(pname, body_s, iters, seed)
-                } else {
-                    Db.Inspect.fuzz_harness_for_u64(pname, tr.bty, body_s, iters, seed)
-                }
+                if tr.bty == "String" { Db.Inspect.fuzz_harness_for_str(pname, body_s, iters, seed) } else { Db.Inspect.fuzz_harness_for_u64(pname, tr.bty, body_s, iters, seed) }
             } else {
                 let +lp = Lex.find_tok_kind(ts.kinds.len().wrap_add(1), ts, 0, ts.kinds.len(), 4);
                 let +pr = Parse.Syntax.parse_params(ts, lp, Core.Util.empty_u64_map());
@@ -419,11 +419,7 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
                     let +fty = pr.vtypes.get_str(fp);
                     let +args = Db.Inspect.fuzz_fn_args_loop(pr.param_names_csv.len().wrap_add(2), pr.param_names_csv, 0, pr.vtypes, fp, true, "");
                     let +body_s = f"let _r = ${target}(${args}); true";
-                    if fty == "String" {
-                        Db.Inspect.fuzz_harness_for_str(fp, body_s, iters, seed)
-                    } else {
-                        Db.Inspect.fuzz_harness_for_u64(fp, fty, body_s, iters, seed)
-                    }
+                    if fty == "String" { Db.Inspect.fuzz_harness_for_str(fp, body_s, iters, seed) } else { Db.Inspect.fuzz_harness_for_u64(fp, fty, body_s, iters, seed) }
                 }
             };
             let +full_src = f"${base_src}\n${harness}";
@@ -481,8 +477,12 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> U64 needs { Fs, Process, S
 }
 
 fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
-    let +tx = "TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; INSERT INTO check_snap(branch, name, kind, hash, iface_hash) SELECT d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '') FROM defs d LEFT JOIN def_iface i ON i.branch = d.branch AND i.name = d.name WHERE d.branch = ?1;";
-    Core.Sql.exec(db, tx, branch, "", "")
+    let +tx = Core.Sql.tx()
+        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
+        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
+    Core.Sql.run(db, tx)
 }
 
 fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {

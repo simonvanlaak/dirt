@@ -1,0 +1,155 @@
+fn Core.Query.create_table(+table: String) -> DbQuery {
+    Core.Query.new("CREATE TABLE IF NOT EXISTS", table, "")
+}
+
+fn Core.Query.decl_kind_order() -> String {
+    "CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END"
+}
+
+fn Core.Query.decl_kinds() -> Array<String> {
+    Core.Str.empty_strs().push("effect").push("extern").push("enum").push("struct").push("error").push("layer").push("const").push("type").push("trait")
+}
+
+fn Core.Query.delete_from(+table: String) -> DbQuery {
+    Core.Query.new("DELETE", table, "")
+}
+
+fn Core.Query.from(+table: String) -> DbQuery {
+    Core.Query.new("SELECT", table, "*")
+}
+
+fn Core.Query.from_as(+table: String, +alias: String) -> DbQuery {
+    Core.Query.new("SELECT", f"${table} ${alias}", "*")
+}
+
+fn Core.Query.from_sub(+subq: DbQuery) -> DbQuery {
+    Core.Query.new("SELECT", f"(${Core.QueryCompile.compile_sqlite_inline(subq)})", "*")
+}
+
+fn Core.Query.insert_into(+table: String) -> DbQuery {
+    Core.Query.new("INSERT", table, "")
+}
+
+fn Core.Query.insert_or_ignore(+table: String) -> DbQuery {
+    Core.Query.new("INSERT OR IGNORE", table, "")
+}
+
+fn Core.Query.insert_or_replace(+table: String) -> DbQuery {
+    Core.Query.new("INSERT OR REPLACE", table, "")
+}
+
+fn Core.Query.new(+op: String, +table: String, +cols: String) -> DbQuery {
+    DbQuery {
+        op: op, table: table, cols: cols, cte_sql: "",
+        joins: Core.Str.empty_strs(), where_clauses: Core.Str.empty_strs(), where_vals: Core.Str.empty_strs(),
+        set_cols: Core.Str.empty_strs(), set_vals: Core.Str.empty_strs(), set_kinds: Core.Str.empty_strs(),
+        order_clauses: Core.Str.empty_strs(), has_tenant_filter: false, limit_n: 0,
+        ddl_cols: Core.Str.empty_strs(), meta: Core.Str.empty_str_map(),
+    }
+}
+
+fn Core.Query.pragma(+key: String, +val: String) -> DbQuery {
+    Core.Query.new("PRAGMA", key, val)
+}
+
+fn Core.Query.select_val(+val: String) -> DbQuery { Core.Query.new("SELECT_VAL", "", Core.QueryCompile.sql_quote(val)) }
+
+fn Core.Query.sql_quote(+s: String) -> String { Core.QueryCompile.sql_quote(s) }
+
+fn Core.Query.tx() -> DbQuery {
+    Core.Query.new("TX", "", "")
+}
+
+fn Core.Query.tx_push(+tx: DbQuery, +q: DbQuery) -> DbQuery {
+    DbQuery { op: tx.op, table: tx.table, cols: tx.cols, cte_sql: tx.cte_sql, joins: tx.joins, where_clauses: tx.where_clauses, where_vals: tx.where_vals, set_cols: tx.set_cols, set_vals: tx.set_vals, set_kinds: tx.set_kinds, order_clauses: tx.order_clauses, has_tenant_filter: tx.has_tenant_filter, limit_n: tx.limit_n, ddl_cols: tx.ddl_cols.push(Core.QueryCompile.compile_sqlite_inline(q)), meta: tx.meta }
+}
+
+fn Core.Query.update(+table: String) -> DbQuery {
+    Core.Query.new("UPDATE", table, "")
+}
+
+fn Core.Query.where_exists(+q: DbQuery, +conj: String, negated: Bool, +subq: DbQuery) -> DbQuery {
+    Core.Query.with_where(q, conj, Core.QueryCompile.exists_kw(negated).concat(" ").concat(Core.QueryCompile.LP).concat(Core.QueryCompile.compile_sqlite_inline(subq)).concat(Core.QueryCompile.RP), "", "E", "")
+}
+
+fn Core.Query.where_group(+q: DbQuery, +conj: String, +sub: DbQuery, +inner_conj: String) -> DbQuery {
+    Core.Query.with_where(q, conj, Core.QueryCompile.compile_group(sub, inner_conj), "", "E", "")
+}
+
+fn Core.Query.where_in(+q: DbQuery, +conj: String, +col: String, +vals: Array<String>) -> DbQuery {
+    Core.Query.with_where(q, conj, col, "IN", "C", Core.QueryCompile.quote_list(vals))
+}
+
+fn Core.Query.where_in_sub(+q: DbQuery, +conj: String, +col: String, +subq: DbQuery) -> DbQuery {
+    Core.Query.with_where(q, conj, col, "IN", "C", f"(${Core.QueryCompile.compile_sqlite_inline(subq)})")
+}
+
+fn Core.Query.where_not(+q: DbQuery, +conj: String, +sub: DbQuery) -> DbQuery {
+    Core.Query.with_where(q, conj, "NOT ".concat(Core.QueryCompile.compile_group(sub, "AND")), "", "E", "")
+}
+
+fn Core.Query.where_not_in(+q: DbQuery, +conj: String, +col: String, +vals: Array<String>) -> DbQuery {
+    Core.Query.with_where(q, conj, col, "NOT IN", "C", Core.QueryCompile.quote_list(vals))
+}
+
+fn Core.Query.with_cte(+q: DbQuery, +cname: String, +ccols: String, +body_q: DbQuery) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: Core.QueryCompile.fmt_cte(q.cte_sql, cname, ccols, Core.QueryCompile.compile_sqlite_inline(body_q)), joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_ddl_col(+q: DbQuery, +name: String, +sql_type: String, +opts: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols.push(Core.QueryCompile.fmt_ddl_col(name, sql_type, opts)), meta: q.meta }
+}
+
+fn Core.Query.with_ddl_pk(+q: DbQuery, +pk_cols: String) -> DbQuery { Core.Query.with_meta(q, "ddl_pk", pk_cols) }
+
+fn Core.Query.with_distinct(+q: DbQuery) -> DbQuery { Core.Query.with_meta(q, "distinct", "1") }
+
+fn Core.Query.with_from_select(+q: DbQuery, +cols: String, +subq: DbQuery) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: cols, cte_sql: Core.QueryCompile.compile_sqlite_inline(subq), joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_group(+q: DbQuery, +gcols: String) -> DbQuery { Core.Query.with_meta(q, "group_by", gcols) }
+
+fn Core.Query.with_having(+q: DbQuery, +hav: String) -> DbQuery { Core.Query.with_meta(q, "having", hav) }
+
+fn Core.Query.with_join(+q: DbQuery, +jkind: String, +table: String, +alias: String, +on_expr: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins.push(Core.QueryCompile.fmt_join(jkind, table, alias, on_expr)), where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_limit(+q: DbQuery, n: U64) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_meta(+q: DbQuery, +k: String, +v: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta.insert(k, v) }
+}
+
+fn Core.Query.with_order(+q: DbQuery, +col: String, +dir: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses.push(Core.QueryCompile.fmt_order(col, dir)), has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_recursive(+q: DbQuery, +cname: String, +ccols: String, +base_q: DbQuery, +rec_q: DbQuery) -> DbQuery {
+    Core.Query.with_cte(q, cname, ccols, Core.Query.with_union(base_q, rec_q))
+}
+
+fn Core.Query.with_ro(+q: DbQuery) -> DbQuery { Core.Query.with_meta(q, "ro", "1") }
+
+fn Core.Query.with_select(+q: DbQuery, +cols: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_set(+q: DbQuery, +col: String, +kind: String, +val: String) -> DbQuery {
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses, where_vals: q.where_vals, set_cols: q.set_cols.push(col), set_vals: q.set_vals.push(val), set_kinds: q.set_kinds.push(kind), order_clauses: q.order_clauses, has_tenant_filter: q.has_tenant_filter, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+
+fn Core.Query.with_union(+q: DbQuery, +other: DbQuery) -> DbQuery {
+    let +os = Core.QueryCompile.compile_sqlite_inline(other);
+    Core.Query.with_meta(q, "union", q.meta.get_str("union").concat(" UNION ").concat(os))
+}
+
+fn Core.Query.with_where(+q: DbQuery, +conj: String, +col: String, +op: String, +kind: String, +val: String) -> DbQuery {
+    let +ht = q.has_tenant_filter || col == "tenant_id";
+    let +cl = f"${conj}\t${col}\t${op}\t${kind}";
+    DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses.push(cl), where_vals: q.where_vals.push(val), set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: ht, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
+}
+

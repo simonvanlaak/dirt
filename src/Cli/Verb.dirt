@@ -16,31 +16,32 @@ fn Cli.Verb.find(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
             Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: pass a name pattern or --kind K, --needs E, --ns Ns, --exclude-ns Ns, --no-tests, --count, --group-by-ns, --limit N, --dup, --complex, --unproved")
         } else {
             let +rows = if is_pos {
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND name LIKE ('%' || ?2 || '%') ORDER BY name", branch, flag, "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, kind").where_eq("branch", branch).where_contains("name", flag).order_by("name", ""))
             } else if flag == "--kind" {
-                Core.Sql.exec(db, "SELECT name, hash FROM defs WHERE branch = ?1 AND kind = ?2 ORDER BY name", branch, val, "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, hash").where_eq("branch", branch).where_eq("kind", val).order_by("name", ""))
             } else if flag == "--needs" {
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND src LIKE '%needs%' AND src LIKE ('%' || ?2 || '%') ORDER BY name", branch, val, "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, kind").where_eq("branch", branch).where_contains("src", "needs").where_contains("src", val).order_by("name", ""))
             } else if flag == "--ns" {
                 let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND (name = ?2 OR substr(name, 1, length(?3)) = ?3) ORDER BY name", branch, val, pre)
+                let +p = Core.Sql.pred().where_eq("name", val).where_starts_with("name", pre);
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, kind").where_eq("branch", branch).where_or(p).order_by("name", ""))
             } else if flag == "--exclude-ns" {
                 let +pre = if val.len() > 0 && val.slice(val.len().sat_sub(1), val.len()) == "." { val } else { val.concat(".") };
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND name != ?2 AND substr(name, 1, length(?3)) != ?3 ORDER BY name", branch, val, pre)
+                Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").select("name, kind").where_eq("branch", branch).where_ne("name", val), "AND", "name", "!=", "PFX", pre).order_by("name", ""))
             } else if flag == "--no-tests" {
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 AND substr(name, 1, 5) != 'Test.' ORDER BY name", branch, "", "")
+                Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").select("name, kind").where_eq("branch", branch), "AND", "name", "!=", "PFX", "Test.").order_by("name", ""))
             } else if flag == "--count" {
-                Core.Sql.exec(db, "SELECT COUNT(*) FROM defs WHERE branch = ?1", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch))
             } else if flag == "--group-by-ns" {
-                Core.Sql.exec(db, "SELECT CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*) FROM defs WHERE branch = ?1 GROUP BY ns ORDER BY COUNT(*) DESC, ns", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*)").where_eq("branch", branch).group_by("ns").order_by("COUNT(*)", "DESC").order_by("ns", ""))
             } else if flag == "--dup" {
-                Core.Sql.exec(db, "SELECT hash, GROUP_CONCAT(name, ',') FROM defs WHERE branch = ?1 GROUP BY hash HAVING COUNT(*) > 1 ORDER BY hash", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("hash, GROUP_CONCAT(name, ',')").where_eq("branch", branch).group_by("hash").having("COUNT(*) > 1").order_by("hash", ""))
             } else if flag == "--complex" {
-                Core.Sql.exec(db, "SELECT name, kind, LENGTH(src) FROM defs WHERE branch = ?1 ORDER BY LENGTH(src) DESC LIMIT 20", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, kind, LENGTH(src)").where_eq("branch", branch).order_by("LENGTH(src)", "DESC").limit(20))
             } else if flag == "--unproved" {
-                Core.Sql.exec(db, "SELECT d.name, d.hash FROM defs d LEFT JOIN verdicts v ON v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass' WHERE d.branch = ?1 AND d.kind = 'law' AND v.law_name IS NULL ORDER BY d.name", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("d.name, d.hash").left_join("verdicts", "v", "v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass'").where_eq("d.branch", branch).where_eq("d.kind", "law").where_null("v.law_name").order_by("d.name", ""))
             } else {
-                Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", branch, "", "")
+                Core.Sql.run(db, Core.Sql.from("defs").select("name, kind").where_eq("branch", branch).order_by("name", ""))
             };
             if rows.starts_with("ERROR") {
                 Cli.Out.err(3, "find", rows)
@@ -76,7 +77,9 @@ fn Cli.Verb.grep(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlit
         let +use_rx = Core.Args.has_flag(av, "-E") || Core.Args.has_flag(av, "--regex") || pat.contains("\\|");
         let +out = if use_rx {
             let +rx_pat = pat.replace("\\|", "|");
-            let +rows = Core.Sql.exec(db, "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR name = ?2) ORDER BY ord, name", br, only_def, "");
+            let +q0 = Core.Sql.from("defs").select("name").where_eq("branch", br);
+            let +q = (if only_def != "" { q0.where_eq("name", only_def) } else { q0 }).order_by("ord", "").order_by("name", "");
+            let +rows = Core.Sql.run(db, q);
             if rows.starts_with("ERROR") {
                 "error: DbReadFailed"
             } else if rows == "OK" || rows == "" {
@@ -127,7 +130,10 @@ fn Cli.Verb.ls(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite 
     if argc < 4 {
         Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix]")
     } else {
-        let +rows = Core.Sql.exec(av.get_str(2), "SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) ORDER BY name", av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" }, "");
+        let +pfx = if argc >= 5 { av.get_str(4) } else { "" };
+        let +q0 = Core.Sql.from("defs").select("name").where_eq("branch", av.get_str(3));
+        let +q = (if pfx != "" { q0.where_starts_with("name", pfx) } else { q0 }).order_by("name", "");
+        let +rows = Core.Sql.run(av.get_str(2), q);
         if rows.starts_with("ERROR") {
             Cli.Out.err(3, "ls", rows)
         } else if rows == "" || rows == "OK" {
@@ -151,7 +157,7 @@ fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) ne
         let _tel = if tpath == "" {
             false
         } else {
-            let +ts = Core.Sql.exec(":memory:", "SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')", "", "", "").trim();
+            let +ts = Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", "strftime('%Y-%m-%dT%H:%M:%SZ','now')")).trim();
             let +ev = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
             let +dir = Core.Str.path_dir(tpath);
             let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };

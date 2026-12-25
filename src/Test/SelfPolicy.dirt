@@ -1,3 +1,70 @@
+fn Test.SelfPolicy.add_branch(+db: String, +br: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.insert_into("branches").set("name", br))
+}
+
+fn Test.SelfPolicy.check_dbquery_and_raw_sql_policy() -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +q_sel = Core.Sql.from_as("defs", "d")
+        .distinct()
+        .select("d.name")
+        .left_join("verdicts", "v", "v.law_name = d.name")
+        .where_eq("d.branch", "main")
+        .where_ne("d.kind", "law")
+        .where_or(Core.Sql.pred().where_starts_with("d.name", "Core.").where_contains("d.name", "Sql"))
+        .group_by("d.name")
+        .having("COUNT(*) >= 1")
+        .order_by("d.name", "ASC")
+        .limit(5);
+    let +sql_sel = Core.QueryCompile.compile_sql_mode(q_sel, "?", 3);
+    let +q_tx = Core.Sql.tx()
+        .push(Core.Sql.create_table("items").col("id", "INTEGER", "PRIMARY KEY").col("label", "TEXT", "NOT NULL"))
+        .push(Core.Sql.insert_or_replace("items").set_int("id", "1").set("label", "O'Brien"))
+        .push(Core.Sql.update("items").set("label", "Ada's").where_int_eq("id", "1"));
+    let +sql_tx = Core.QueryCompile.compile_tx(q_tx);
+    let +db = "/tmp/dt_sql_policy_test.db";
+    let _rm0 = Core.Fs.rm_quiet(db);
+    let _init = Db.Store.db_init(db);
+    let _tx_res = Core.Sql.run_tx(db, q_tx);
+    let +got_lbl = Core.Sql.run(db, Core.Sql.from("items").select("label").where_int_eq("id", "1"));
+    let _br_ok = Db.Vcs.db_branch_create(db, "clean_br");
+    let _t_ok = Db.Store.db_tee_src_core(db, "clean_br", "App.read", "fn App.read(+d: String) -> String needs { Sqlite } { let +s = \"Sqlite.exec\"; Core.Sql.run(d, Core.Sql.from(\"items\").select(\"label\").where_eq(\"label\", s)) }", "clean query");
+    let +rc_clean = Db.SqlPolicy.check_no_raw_sql(db, "clean_br");
+    let _br_e1 = Db.Vcs.db_branch_create(db, "bad_exec");
+    let _t_e1 = Db.Store.db_tee_src_core(db, "bad_exec", "App.bad1", "fn App.bad1(+d: String) -> String needs { Sqlite } { Core.Sql.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "raw exec");
+    let +rc_exec = Db.SqlPolicy.check_no_raw_sql(db, "bad_exec");
+    let _br_e2 = Db.Vcs.db_branch_create(db, "bad_sq");
+    let _t_e2 = Db.Store.db_tee_src_core(db, "bad_sq", "App.bad2", "fn App.bad2(+d: String) -> Result<String, DbErr> needs { Sqlite } { Sqlite.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "direct sqlite");
+    let +rc_sq = Db.SqlPolicy.check_no_raw_sql(db, "bad_sq");
+    let _br_e3 = Db.Vcs.db_branch_create(db, "bad_pool");
+    let _t_e3 = Db.Store.db_tee_src_core(db, "bad_pool", "App.bad3", "fn App.bad3(p: U64) -> Result<String, DbErr> needs { DbPool } { DbPool.query(p, \"SELECT 1\", \"\", \"\", \"\") }", "direct pool");
+    let +rc_pool = Db.SqlPolicy.check_no_raw_sql(db, "bad_pool");
+    let +rc_mut0 = Db.Mut.check_merge_mutants_all(0, db, "clean_br", "", Lex.lex_source(""), "", 0, Core.Str.empty_strs());
+    let _rm1 = Core.Fs.rm_quiet(db);
+    let +ok_sel = sql_sel.contains("SELECT DISTINCT d.name FROM defs d LEFT JOIN verdicts v");
+    let +ok_tail = sql_sel.contains("GROUP BY d.name HAVING COUNT(*) >= 1 ORDER BY d.name ASC LIMIT 5");
+    let +ok_tx = sql_tx.starts_with("TX:") && sql_tx.contains("'O''Brien'");
+    assert(ok_sel, "fluent select sql")
+        .wrap_add(assert(ok_tail, "fluent tail sql"))
+        .wrap_add(assert(ok_tx, "tx quotes single quote"))
+        .wrap_add(assert_eq(got_lbl, "Ada's", "tx roundtrip preserved single quote"))
+        .wrap_add(assert_eq(rc_clean, 0, "clean DbQuery + string literal passes RawSqlPolicy"))
+        .wrap_add(assert_eq(rc_exec, 7, "Core.Sql.exec blocked by RawSqlPolicy"))
+        .wrap_add(assert_eq(rc_sq, 7, "Sqlite.exec blocked by RawSqlPolicy"))
+        .wrap_add(assert_eq(rc_pool, 7, "DbPool.query blocked by RawSqlPolicy"))
+        .wrap_add(assert_eq(rc_mut0, 0, "empty mut check ok"))
+}
+
+fn Test.SelfPolicy.put_def(+db: String, +br: String, +nm: String, +kind: String, +h: String, +ord: String, +src: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", br).set("name", nm).set("kind", kind).set("hash", h).set_int("ord", ord).set("src", src))
+}
+
+fn Test.SelfPolicy.put_iface(+db: String, +br: String, +nm: String, +ih: String, +mh: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", br).set("name", nm).set("iface_hash", ih).set("impl_hash", mh))
+}
+
+fn Test.SelfPolicy.put_meta(+db: String, +k: String, +v: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", k).set("value", v))
+}
+
 host_test Test.SelfPolicy.selftest_state_and_toml_mirror() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +base = "/tmp/dt_state_mirror_test";
@@ -8,7 +75,7 @@ host_test Test.SelfPolicy.selftest_state_and_toml_mirror() {
         let _i1 = Db.Store.db_init(db1);
         let _i2 = Db.Store.db_init(db2);
         let +sh_off = Db.Policy.is_self_hosting(db1) == false;
-        let _sh = Core.Sql.exec(db1, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'Emit.Build.compile_dirt_source', 'fn', 'h1', 1, 'fn Emit.Build.compile_dirt_source() -> U64 { 0 }')", "", "", "");
+        let _sh = Core.Sql.run(db1, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn Emit.Build.compile_dirt_source() -> U64 { 0 }"));
         let +sh_on = Db.Policy.is_self_hosting(db1);
         let _ac = Db.Store.db_config(db1, "actor", "agent-state");
         let _v1 = Db.Policy.db_vis_cli(db1, "set", "Sec.", "private", "");
@@ -23,9 +90,9 @@ host_test Test.SelfPolicy.selftest_state_and_toml_mirror() {
         let +toml = Db.Repo.dirt_toml_text(db1);
         let _wt = Core.Fs.write_ok(f"${base}/dirt.toml", toml);
         let +ld_rc = Db.Repo.load_dirt_toml(db2, f"${base}/");
-        let +b_v1 = Core.Sql.exec(db2, "SELECT policy FROM visibility WHERE target = 'Sec.'", "", "", "");
-        let +b_v2 = Core.Sql.exec(db2, "SELECT policy || ':' || allowlist FROM visibility WHERE target = 'Api.'", "", "", "");
-        let +b_tc = Core.Sql.exec(db2, "SELECT COUNT(*) FROM toolchain WHERE id = 1", "", "", "");
+        let +b_v1 = Core.Sql.run(db2, Core.Sql.from("visibility").select("policy").where_eq("target", "Sec."));
+        let +b_v2 = Core.Sql.run(db2, Core.Sql.from("visibility").select("policy || ':' || allowlist").where_eq("target", "Api."));
+        let +b_tc = Core.Sql.run(db2, Core.Sql.from("toolchain").select("COUNT(*)").where_int_eq("id", "1"));
         let _cl = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         assert(sh_off, "fresh db is not self-hosting")
             .wrap_add(assert(sh_on, "db with Emit.Build.compile_dirt_source auto-detects self-hosting"))
@@ -42,6 +109,7 @@ host_test Test.SelfPolicy.selftest_state_and_toml_mirror() {
             .wrap_add(assert_eq(b_v1, "private", "private visibility hydrated from dirt.toml"))
             .wrap_add(assert_eq(b_v2, "allowlist:Web.,Cli.", "allowlist visibility hydrated from dirt.toml"))
             .wrap_add(assert_eq(b_tc, "1", "toolchain hydrated from dirt.toml"))
+            .wrap_add(Test.SelfPolicy.check_dbquery_and_raw_sql_policy())
     }
 }
 

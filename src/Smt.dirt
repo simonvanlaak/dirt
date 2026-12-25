@@ -425,12 +425,8 @@ fn Smt.find_law_layer(rem: U64, +ts: TokStream, pos: U64, end_pos: U64) -> Strin
     }
 }
 
-fn Smt.flush_verdicts(+db_path: String, batch: StrBuf) -> String needs { Sqlite } {
-    if db_path != "" && batch.len() > 0 {
-        Core.Sql.exec(db_path, "TX:".concat(batch.finish()), "", "", "")
-    } else {
-        "OK"
-    }
+fn Smt.flush_verdicts(+db_path: String, +batch: DbQuery) -> String needs { Sqlite } {
+    if db_path != "" { Core.Sql.run(db_path, batch) } else { "OK" }
 }
 
 fn Smt.print_law_summary(passed: U64, cached: U64, +extra: String, +fail_lines: Array<String>, err_rc: U64) -> U64 needs { Io } {
@@ -462,14 +458,17 @@ fn Smt.print_law_summary(passed: U64, cached: U64, +extra: String, +fail_lines: 
     }
 }
 
-fn Smt.push_verdict_sql(+db_path: String, +branch: String, +lname: String, +sh: String, batch: StrBuf) -> StrBuf needs { Sqlite } {
+fn Smt.push_verdict_sql(+db_path: String, +branch: String, +lname: String, +sh: String, +batch: DbQuery) -> DbQuery needs { Sqlite } {
     if db_path == "" {
         batch
-    } else if branch.contains("'") || lname.contains("'") || sh.contains("'") {
-        let _u = Core.Sql.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'pass')", branch, lname, sh);
-        batch
     } else {
-        batch.push(f"INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('${branch}', '${lname}', '${sh}', 'pass');")
+        batch.push(
+            Core.Sql.insert_or_replace("verdicts")
+                .set("branch", branch)
+                .set("law_name", lname)
+                .set("hash", sh)
+                .set_str_lit("status", "pass")
+        )
     }
 }
 
@@ -548,7 +547,7 @@ fn Smt.verify_laws_inner(
     +branch: String,
     +z3_ver: String,
     +compiler_hash: String,
-    batch: StrBuf,
+    +batch: DbQuery,
     passed: U64,
     cached: U64,
     +extra: String,
@@ -564,7 +563,7 @@ fn Smt.verify_laws_inner(
         let +lbl = law_labels.get_str(idx);
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
         let +is_cached = if db_path != "" {
-            Core.Sql.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "") == "pass"
+            Core.Sql.run(db_path, Core.Sql.from("verdicts").select("status").where_eq("law_name", lname).where_eq("hash", sh).where_eq("status", "pass").limit(1)) == "pass"
         } else {
             false
         };
@@ -586,7 +585,7 @@ fn Smt.verify_laws_inner(
         } else {
             let +native_ce = Smt.Eval.find_counterexample(smt);
             let _u = if db_path != "" {
-                Core.Sql.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
+                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
             } else {
                 "OK"
             };
@@ -618,7 +617,7 @@ fn Smt.verify_laws_loop(
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Core.Hash.probe_file_hash("/proc/self/exe") } else { "" };
-        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, StrBuf::new(), 0, 0, "", Core.Str.empty_strs(), 0)
+        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0)
     }
 }
 
@@ -649,7 +648,7 @@ fn Smt.verify_laws_quiet_loop(
             ""
         };
         let +cached = if skip_unrel == false && db_path != "" {
-            Core.Sql.exec(db_path, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", lname, sh, "")
+            Core.Sql.run(db_path, Core.Sql.from("verdicts").select("status").where_eq("law_name", lname).where_eq("hash", sh).where_eq("status", "pass").limit(1))
         } else {
             ""
         };
@@ -657,7 +656,7 @@ fn Smt.verify_laws_quiet_loop(
             Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch, compiler_hash)
         } else {
             let _u = if db_path != "" && ro == false {
-                Core.Sql.exec(db_path, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES (?1, ?2, ?3, 'fail')", branch, lname, sh)
+                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
             } else {
                 "OK"
             };

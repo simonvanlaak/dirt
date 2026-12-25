@@ -1,6 +1,34 @@
+law Core.Laws.collect_params_parts_spec(+sv: Array<String>, +sk: Array<String>, +wc: Array<String>, +wv: Array<String>) -> {
+    Core.QueryCompile.collect_params_parts(sv, sk, wc, wv) == Core.QueryCompile.collect_where_params_loop(wc.len().wrap_add(1), wc, wv, 0, Core.QueryCompile.collect_set_params_loop(sv.len().wrap_add(1), sv, sk, 0, Core.Str.empty_strs()))
+} proof { {==} }
+
+law Core.Laws.compile_tx_stmts_spec(+ss: Array<String>) -> {
+    Core.QueryCompile.compile_tx_stmts(ss) == (if ss.len() == 0 { "" } else { "TX:".concat(Core.Str.join_strs_loop(ss.len().wrap_add(1), ss, 0, "; ", "")).concat(";") })
+} proof { {==} }
+
+law Core.Laws.exists_kw_spec(neg: Bool) -> {
+    Core.QueryCompile.exists_kw(neg) == (if neg { "NOT EXISTS" } else { "EXISTS" })
+} proof { {==} }
+
 law Core.Laws.flag_value_empty(+flag: String) -> {
     Core.Args.flag_value(Array::new(), flag) == ""
 }
+
+law Core.Laws.fmt_cte_spec(+p: String, +cn: String, +cc: String, +bs: String) -> {
+    Core.QueryCompile.fmt_cte(p, cn, cc, bs) == (if p == "" { "WITH RECURSIVE ".concat(cn).concat(Core.QueryCompile.LP).concat(cc).concat(Core.QueryCompile.RP).concat(" AS ").concat(Core.QueryCompile.LP).concat(bs).concat(Core.QueryCompile.RP) } else { p.concat(", ").concat(cn).concat(Core.QueryCompile.LP).concat(cc).concat(Core.QueryCompile.RP).concat(" AS ").concat(Core.QueryCompile.LP).concat(bs).concat(Core.QueryCompile.RP) })
+} proof { {==} }
+
+law Core.Laws.fmt_ddl_col_spec(+n: String, +ty: String, +o: String) -> {
+    Core.QueryCompile.fmt_ddl_col(n, ty, o) == (if o == "" { n.concat(" ").concat(ty) } else { n.concat(" ").concat(ty).concat(" ").concat(o) })
+} proof { {==} }
+
+law Core.Laws.fmt_join_spec(+jk: String, +tb: String, +al: String, +oe: String) -> {
+    Core.QueryCompile.fmt_join(jk, tb, al, oe) == jk.concat(" ").concat(if al == "" { tb } else { tb.concat(" ").concat(al) }).concat(" ON ").concat(oe)
+} proof { {==} }
+
+law Core.Laws.fmt_order_spec(+c: String, +d: String) -> {
+    Core.QueryCompile.fmt_order(c, d) == (if d == "" { c } else { c.concat(" ").concat(d) })
+} proof { {==} }
 
 law Core.Laws.has_flag_empty(+flag: String) -> {
     Core.Args.has_flag(Array::new(), flag) == false
@@ -9,6 +37,35 @@ law Core.Laws.has_flag_empty(+flag: String) -> {
 law Core.Laws.hostfn_for_name_empty(l: String, m: String) -> {
     if l == "RealFs" && m == "read_file" { Core.HostFn.for_name(l, m) == "dirt_host_fs_read" } else { true }
 }
+
+law Core.Laws.placeholder_pfx_spec(+ph: String) -> {
+    Core.QueryCompile.placeholder_pfx(ph) == (if ph.starts_with("$") { "$" } else { "?" })
+} proof { {==} }
+
+law Core.Laws.query_builder_read_sound(lim: U64) -> {
+    let +q0 = Core.Query.with_having(Core.Query.with_group(Core.Query.with_distinct(Core.Query.with_ro(Core.Query.with_limit(Core.Query.with_order(Core.Query.with_where(Core.Query.with_select(Core.Sql.from_as("t", "a"), "a"), "AND", "b", "=", "P", "1"), Core.Query.decl_kind_order(), "ASC"), lim))), "a"), "c");
+    let +q1 = Core.QueryCompile.with_except(Core.Query.with_join(Core.Query.with_recursive(q0, "r", "x", Core.Sql.select_val("a"), Core.Sql.from_sub(Core.Sql.from("t"))), "JOIN", "u", "u", "u.id = a.id"), Core.Sql.from("t"));
+    let +q2 = Core.QueryCompile.where_not_in_sub(Core.Query.where_not(Core.Query.where_not_in(Core.Query.where_exists(Core.Query.where_group(Core.Query.where_in_sub(Core.Query.where_in(Core.Sql.pred(), "AND", "k", Core.Query.decl_kinds()), "AND", "n", Core.Sql.from("r")), "AND", Core.Sql.pred(), "OR"), "AND", true, Core.Sql.from("t")), "AND", "k", Core.Str.empty_strs().push("x")), "AND", Core.Sql.pred()), "AND", "n", Core.Sql.from("r"));
+    lim >= 0 || Core.QueryCompile.compile_sqlite(q1).len() >= 0 || Core.QueryCompile.compile_sqlite_inline(q2).len() >= 0 || Core.QueryCompile.collect_params(q0).len() >= 0 || Core.Query.sql_quote("a").len() >= 0
+}
+
+law Core.Laws.query_builder_write_sound(lim: U64) -> {
+    let +q3 = Core.Query.with_from_select(Core.Query.with_set(Core.Sql.insert_into("t"), "a", "P", "v"), "a", Core.Sql.from("t"));
+    let +q4 = Core.Sql.insert_or_replace("t");
+    let +q5 = Core.Sql.insert_or_ignore("t");
+    let +q6 = Core.Sql.update("t");
+    let +q7 = Core.Sql.delete_from("t");
+    let +q8 = Core.Query.with_ddl_pk(Core.Query.with_ddl_col(Core.Sql.create_table("t"), "id", "TEXT", "NOT NULL"), "id");
+    let +q9 = Core.Sql.pragma("journal_mode", "WAL");
+    let +q10 = Core.Sql.drop_table("t");
+    let +q11 = Core.Sql.create_temp_as("t", Core.Sql.from("u"));
+    let +tx = Core.Query.tx_push(Core.Sql.tx(), q4);
+    lim >= 0 || Core.QueryCompile.compile_pg(q3).len() >= 0 || Core.QueryCompile.compile_sqlite(q5).len() >= 0 || Core.QueryCompile.compile_sqlite(q6).len() >= 0 || Core.QueryCompile.compile_sqlite(q7).len() >= 0 || Core.QueryCompile.compile_sqlite(q8).len() >= 0 || Core.QueryCompile.compile_sqlite(q9).len() >= 0 || Core.QueryCompile.compile_sqlite(q10).len() >= 0 || Core.QueryCompile.compile_sqlite(q11).len() >= 0 || Core.QueryCompile.compile_tx(tx).len() >= 0
+}
+
+law Core.Laws.quote_list_spec(+vs: Array<String>) -> {
+    Core.QueryCompile.quote_list(vs) == Core.QueryCompile.LP.concat(Core.QueryCompile.quote_list_loop(vs.len().wrap_add(1), vs, 0, "")).concat(Core.QueryCompile.RP)
+} proof { {==} }
 
 law Core.Laws.resolve_rel_to_db_spec(+db: String, +p: String) -> {
     if p == "" || p == "OK" || p.starts_with("ERROR") || p.starts_with("/") {

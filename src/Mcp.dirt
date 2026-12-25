@@ -62,16 +62,16 @@ fn Mcp.tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqli
     let +br = if br0 == "" { "main" } else { br0 };
     let +dname = Core.Str.extract_json_str(line, "def_name");
     if tname == "dirt_ls" {
-        Core.Sql.exec(db, "SELECT name, kind FROM defs WHERE branch = ?1 ORDER BY name", br, "", "")
+        Core.Sql.run(db, Core.Sql.from("defs").select("name, kind").where_eq("branch", br).order_by("name", ""))
     } else if tname == "dirt_cat" {
-        Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2", br, dname, "")
+        Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", br).where_eq("name", dname))
     } else if tname == "dirt_deps" {
-        Core.Sql.exec(db, "WITH RECURSIVE r(dep) AS (SELECT dep_name FROM def_deps WHERE branch = ?1 AND def_name = ?2 UNION SELECT d.dep_name FROM def_deps d JOIN r ON d.def_name = r.dep WHERE d.branch = ?1) SELECT dep FROM r ORDER BY dep", br, dname, "")
+        Core.Sql.run(db, Core.Sql.from("r").with_recursive("r", "dep", Core.Sql.from("def_deps").select("dep_name").where_eq("branch", br).where_eq("def_name", dname), Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("r", "", "d.def_name = r.dep").where_eq("d.branch", br)).select("dep").order_by("dep", ""))
     } else if tname == "dirt_callers" {
-        Core.Sql.exec(db, "WITH RECURSIVE r(caller) AS (SELECT def_name FROM def_deps WHERE branch = ?1 AND dep_name = ?2 UNION SELECT d.def_name FROM def_deps d JOIN r ON d.dep_name = r.caller WHERE d.branch = ?1) SELECT caller FROM r ORDER BY caller", br, dname, "")
+        Core.Sql.run(db, Core.Sql.from("r").with_recursive("r", "caller", Core.Sql.from("def_deps").select("def_name").where_eq("branch", br).where_eq("dep_name", dname), Core.Sql.from_as("def_deps", "d").select("d.def_name").join("r", "", "d.dep_name = r.caller").where_eq("d.branch", br)).select("caller").order_by("caller", ""))
     } else if tname == "dirt_sql" {
         let +q = Core.Str.extract_json_str(line, "query");
-        let +rows = Core.Sql.exec(db, "RO:".concat(q), "", "", "");
+        let +rows = Core.Sql.run_user_ro(db, q);
         if rows.starts_with("ERROR") {
             "error: ReadOnlySql"
         } else {
@@ -85,9 +85,8 @@ fn Mcp.tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqli
         if bname == "" || bname == "main" {
             "error: InvalidBranch"
         } else {
-            let _tb = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS base_defs (branch TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
-            let +tx = "TX:INSERT OR IGNORE INTO branches(name) VALUES (?1); DELETE FROM defs WHERE branch = ?1; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT ?1, name, kind, hash, ord, src FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT ?1, def_name, dep_name FROM def_deps WHERE branch = 'main'; DELETE FROM base_defs WHERE branch = ?1; INSERT INTO base_defs(branch, name, hash) SELECT ?1, name, hash FROM defs WHERE branch = 'main'; INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'branch', 'from main');";
-            let +r = Core.Sql.exec(db, tx, bname, "", "");
+            let _tb = Db.Schema.ensure_base_defs(db);
+            let +r = Core.Sql.run_tx(db, Db.Schema.branch_create_tx(bname));
             if r.starts_with("ERROR") { "error: DbWriteFailed" } else { "branch_created: ".concat(bname) }
         }
     } else if tname == "dirt_tee" {
@@ -110,12 +109,12 @@ fn Mcp.tool_call(+db: String, +line: String) -> String needs { Fs, Process, Sqli
         Db.Store.db_patch_core(db, br, dname, old_s, new_s, msg, false)
     } else if tname == "dirt_propose" {
         let +msg = Core.Str.extract_json_str(line, "msg");
-        let _tp = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY AUTOINCREMENT, src_branch TEXT NOT NULL, target_branch TEXT NOT NULL, is_refactor INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', msg TEXT NOT NULL DEFAULT '')", "", "", "");
-        let +r = Core.Sql.exec(db, "INSERT INTO proposals(src_branch, target_branch, is_refactor, status, msg) VALUES (?1, 'main', 0, 'open', ?2)", br, msg, "");
+        let _tp = Db.Schema.ensure_proposals(db);
+        let +r = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", br).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", msg));
         if r.starts_with("ERROR") {
             "error: DbWriteFailed"
         } else {
-            let +pid = Core.Sql.exec(db, "SELECT MAX(id) FROM proposals WHERE src_branch = ?1", br, "", "");
+            let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", br));
             f"proposed: p${pid} (${br} -> main)"
         }
     } else if tname == "dirt_batch" {

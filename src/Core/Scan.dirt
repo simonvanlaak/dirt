@@ -154,13 +154,26 @@ fn Core.Scan.hex_idx(+h: String) -> U64 {
 }
 
 fn Core.Scan.precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
-    if names_csv == "" || names_csv == "," || names_csv == ",," {
-        ""
-    } else {
-        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need) OR (kind = 'proof' AND name IN (SELECT name || '.$proof' FROM need))) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
-        let +res = Core.Sql.exec(db, sql, branch, names_csv, "");
-        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-    }
+    let +decl_kinds = Core.Query.decl_kinds();
+    let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", names_csv);
+    let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch)
+        .union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", branch).where_eq("d.kind", "impl"));
+    let +proof_pred = Core.Sql.pred().where_eq("kind", "fn").where("name", "LIKE", "Proof.%");
+    let +keep_pred = Core.Query.where_group(Core.Sql.pred().where_in("kind", decl_kinds).where_in_sub("name", Core.Sql.from("need").select("name")), "AND", proof_pred, "AND");
+    let +res = Core.Sql.run(
+        db,
+        Core.Sql.from("defs")
+            .with_recursive("need", "name", base, rec)
+            .select("src || char(10)")
+            .where_eq("branch", branch)
+            .where_ne("kind", "law")
+            .where_ne("kind", "host_test")
+            .where_or(keep_pred)
+            .order_by(Core.Query.decl_kind_order(), "")
+            .order_by("ord", "")
+            .order_by("name", "")
+    );
+    if res == "OK" || res.starts_with("ERROR") { "" } else { res }
 }
 
 fn Core.Scan.skip_block_comment_loop(rem: U64, +s: String, pos: U64) -> U64 {

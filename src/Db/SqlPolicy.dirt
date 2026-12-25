@@ -1,0 +1,109 @@
+fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
+    let +raw1 = Core.Sql.run(
+        db,
+        Core.Sql.from("def_deps")
+            .select("def_name")
+            .where_eq("branch", branch)
+            .where_eq("dep_name", "Core.Sql.exec")
+            .where("def_name", "NOT LIKE", "Core.Sql.%")
+            .where("def_name", "NOT LIKE", "Rt.%")
+            .order_by("def_name", "ASC")
+    );
+    let +v1 = if raw1 == "" || raw1 == "OK" || raw1.starts_with("ERROR") {
+        Core.Str.empty_strs()
+    } else {
+        raw1.split("\n")
+    };
+    let +raw_or = Core.Sql.pred()
+        .where("src", "LIKE", "%Core.Sql.exec%")
+        .where("src", "LIKE", "%Sqlite.exec%")
+        .where("src", "LIKE", "%DbPool.query%")
+        .where("src", "LIKE", "%Pg.exec%");
+    let +cands_raw = Core.Sql.run(
+        db,
+        Core.Sql.from("defs")
+            .select("name")
+            .where_eq("branch", branch)
+            .where("name", "NOT LIKE", "Core.Sql.%")
+            .where("name", "NOT LIKE", "Rt.%")
+            .where_or(raw_or)
+            .order_by("name", "ASC")
+    );
+    let +cands = if cands_raw == "" || cands_raw == "OK" || cands_raw.starts_with("ERROR") {
+        Core.Str.empty_strs()
+    } else {
+        cands_raw.split("\n")
+    };
+    let +all = Db.SqlPolicy.scan_direct_raw_sql_loop(cands.len().wrap_add(1), db, branch, cands, 0, v1);
+    if all.len() == 0 {
+        0
+    } else {
+        let _e = Io.println(f"error: RawSqlForbidden (${Core.Text.summarize_csv(all, 12)}) | hint: use Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run instead of raw SQL");
+        7
+    }
+}
+
+fn Db.SqlPolicy.has_direct_raw_sql_loop(rem: U64, +ts: TokStream, idx: U64) -> Bool {
+    if rem == 0 || idx >= ts.kinds.len() {
+        false
+    } else {
+        let +k0 = ts.kinds.get_u64(idx);
+        let +t0 = ts.texts.get_str(idx);
+        let +is_raw1 = k0 == 1 && t0 == "Core.Sql.exec";
+        let +is_raw3 = idx.wrap_add(2) < ts.kinds.len()
+            && k0 == 1
+            && ts.kinds.get_u64(idx.wrap_add(1)) == 14
+            && ts.kinds.get_u64(idx.wrap_add(2)) == 1
+            && (
+                (t0 == "Sqlite" && ts.texts.get_str(idx.wrap_add(2)) == "exec") ||
+                (t0 == "DbPool" && (ts.texts.get_str(idx.wrap_add(2)) == "query" || ts.texts.get_str(idx.wrap_add(2)) == "query_params")) ||
+                (t0 == "Pg" && ts.texts.get_str(idx.wrap_add(2)) == "exec")
+            );
+        if is_raw1 || is_raw3 {
+            true
+        } else {
+            Db.SqlPolicy.has_direct_raw_sql_loop(rem.sat_sub(1), ts, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Db.SqlPolicy.scan_direct_raw_sql_loop(
+    rem: U64,
+    +db: String,
+    +branch: String,
+    +names: Array<String>,
+    idx: U64,
+    +acc: Array<String>,
+) -> Array<String> needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let +skip = nm == "" || nm == "OK" || nm.starts_with("Core.Sql.") || nm.starts_with("Rt.");
+        let +nacc = if skip {
+            acc
+        } else {
+            let +src = Core.Sql.run(
+                db,
+                Core.Sql.from("defs")
+                    .select("src")
+                    .where_eq("branch", branch)
+                    .where_eq("name", nm)
+                    .limit(1)
+            );
+            let +ts = Lex.lex_source_unexpanded(src);
+            if Db.SqlPolicy.has_direct_raw_sql_loop(ts.kinds.len().wrap_add(1), ts, 0) {
+                acc.push(nm)
+            } else {
+                acc
+            }
+        };
+        Db.SqlPolicy.scan_direct_raw_sql_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), nacc)
+    }
+}
+
+law Db.SqlPolicy.direct_scan_zero_false(idx: U64) -> {
+    let +ts = TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), offsets: Core.Util.empty_u64s(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), err: "" };
+    Db.SqlPolicy.has_direct_raw_sql_loop(0, ts, idx) == false
+}
+

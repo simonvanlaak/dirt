@@ -1,10 +1,10 @@
 fn Db.History.ensure_tables(+db: String) -> String needs { Sqlite } {
     let _tp = Core.Fmt.prov_ensure_table(db);
-    Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS conflict_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, branch TEXT NOT NULL, def_name TEXT NOT NULL, kind TEXT NOT NULL)", "", "", "")
+    Core.Sql.run(db, Core.Sql.create_table("conflict_events").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL"))
 }
 
 fn Db.History.fmt_check_law_fail_json(+db: String, +branch: String) -> String needs { Sqlite } {
-    let +fl = Core.Sql.exec(db, "SELECT COALESCE(GROUP_CONCAT(law_name, ', '), '') FROM verdicts WHERE branch = ?1 AND status = 'fail' ORDER BY law_name", branch, "", "");
+    let +fl = Core.Sql.run(db, Core.Sql.from("verdicts").select("COALESCE(GROUP_CONCAT(law_name, ', '), '')").where_eq("branch", branch).where_eq("status", "fail").order_by("law_name", ""));
     let +has_fl = fl != "" && fl != "OK" && fl.starts_with("ERROR") == false;
     let +fdef = if has_fl { fl.split(", ").get_str(0) } else { "" };
     let +fmsg = if has_fl { f"law verification failed: ${fl}" } else { "one or more laws failed verification" };
@@ -50,11 +50,7 @@ fn Db.History.mv_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
                     Db.History.mv_many_loop(plen, db, branch, pos, 0, plen.sat_sub(1), last, msg)
                 } else if plen == 2 {
                     let +rc = Db.Vcs.db_mv(db, branch, first, last);
-                    let _rm = if rc == 0 && msg != "" {
-                        Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, last, msg)
-                    } else {
-                        "OK"
-                    };
+                    let _rm = if rc == 0 && msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", last).set("msg", msg)) } else { "OK" };
                     rc
                 } else {
                     let _e = Io.println("error: InvalidTarget (moving multiple defs requires a trailing-dot target namespace like TargetNs. or --to TargetNs.)");
@@ -93,32 +89,16 @@ fn Db.History.mv_find_bad_flag(rem: U64, +av: Array<String>, idx: U64) -> String
     }
 }
 
-fn Db.History.mv_many_loop(
-    rem: U64,
-    +db: String,
-    +branch: String,
-    +defs: Array<String>,
-    idx: U64,
-    count: U64,
-    +target_ns: String,
-    +msg: String,
-) -> U64 needs { Sqlite, Io } {
+fn Db.History.mv_many_loop(rem: U64, +db: String, +branch: String, +defs: Array<String>, idx: U64, count: U64, +target_ns: String, +msg: String) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= count {
         0
     } else {
         let +old_name = defs.get_str(idx);
         let +parts = old_name.split(".");
-        let +leaf = parts.get_str(parts.len().sat_sub(1));
-        let +new_name = target_ns.concat(leaf);
+        let +new_name = target_ns.concat(parts.get_str(parts.len().sat_sub(1)));
         let +rc = Db.Vcs.db_mv(db, branch, old_name, new_name);
-        if rc != 0 {
-            rc
-        } else {
-            let _rm = if msg != "" {
-                Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, new_name, msg)
-            } else {
-                "OK"
-            };
+        if rc != 0 { rc } else {
+            let _rm = if msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", new_name).set("msg", msg)) } else { "OK" };
             Db.History.mv_many_loop(rem.sat_sub(1), db, branch, defs, idx.wrap_add(1), count, target_ns, msg)
         }
     }
@@ -126,44 +106,35 @@ fn Db.History.mv_many_loop(
 
 fn Db.History.mv_sync_meta(+db: String, +branch: String, +old_name: String, +new_name: String, +nsrc: String, +msg: String) -> U64 needs { Sqlite } {
     let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(nsrc));
-    let _wh = Core.Sql.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", nh, branch, new_name);
-    let _wr = Core.Sql.exec(db, "UPDATE rationale SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
-    let _wi = Core.Sql.exec(db, "UPDATE def_iface SET name = ?1 WHERE branch = ?2 AND name = ?3", new_name, branch, old_name);
-    let _wa = Core.Sql.exec(db, "UPDATE def_attrs SET def_name = ?1 WHERE branch = ?2 AND def_name = ?3", new_name, branch, old_name);
-    let _wm = if msg != "" {
-        Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, new_name, msg)
-    } else {
-        "OK"
-    };
+    let _wh = Core.Sql.run(db, Core.Sql.update("defs").set("hash", nh).where_eq("branch", branch).where_eq("name", new_name));
+    let _wr = Core.Sql.run(db, Core.Sql.update("rationale").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
+    let _wi = Core.Sql.run(db, Core.Sql.update("def_iface").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name));
+    let _wa = Core.Sql.run(db, Core.Sql.update("def_attrs").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
+    let _wm = if msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", new_name).set("msg", msg)) } else { "OK" };
     0
 }
 
 fn Db.History.print_context_notes(+db: String, +branch: String, +def_name: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
-    let +rat = Core.Sql.exec(db, "SELECT intent FROM (SELECT intent, MAX(id) AS mid FROM provenance WHERE def_name = ?1 AND intent != '' GROUP BY intent ORDER BY mid DESC LIMIT 2)", def_name, "", "");
+    let +rat_sub = Core.Sql.from("provenance").select("intent, MAX(id) AS mid").where_eq("def_name", def_name).where_ne("intent", "").group_by("intent").order_by("mid", "DESC").limit(2);
+    let +rat = Core.Sql.run(db, Core.Sql.from_sub(rat_sub).select("intent"));
     let +rat_one = rat.replace("\n", " | ");
-    let _r = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
-        Io.println(f"history_rationale: ${rat_one}")
-    } else { true };
+    let _r = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false { Io.println(f"history_rationale: ${rat_one}") } else { true };
     let +co = Db.History.top_co_change(db, branch, def_name);
-    let _c = if co != "" {
-        let +cp = co.split("|");
-        Io.println(f"history_co_change: ${cp.get_str(0)} changed alongside ${def_name} in ${cp.get_str(1)}/${cp.get_str(2)} branches")
-    } else { true };
-    let +cc = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", def_name, "", ""));
-    let +bc = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", ""));
+    let _c = if co != "" { let +cp = co.split("|"); Io.println(f"history_co_change: ${cp.get_str(0)} changed alongside ${def_name} in ${cp.get_str(1)}/${cp.get_str(2)} branches") } else { true };
+    let +cc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", def_name)));
+    let +bc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(DISTINCT branch)").where_eq("def_name", def_name).where_ne("branch", "main")));
     let _h = if cc >= 2 {
         Io.println(f"history_hotspot: ${def_name} had ${cc.to_str()} merge/rebase conflicts — consider @register(Group, \"key\") + dispatch")
     } else if bc >= 4 {
         Io.println(f"history_hotspot: ${def_name} edited across ${bc.to_str()} branches")
     } else { true };
-    let +fc = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM provenance WHERE def_name = ?1 AND (LOWER(intent) LIKE '%fix%' OR LOWER(intent) LIKE '%revert%' OR LOWER(intent) LIKE '%bug%')", def_name, "", ""));
+    let +fix_p = Core.Sql.pred().where_contains("LOWER(intent)", "fix").where_contains("LOWER(intent)", "revert").where_contains("LOWER(intent)", "bug");
+    let +fc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", def_name).where_or(fix_p)));
     let +lc = if fc >= 3 {
-        Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM def_deps dd JOIN defs d ON d.branch = dd.branch AND d.name = dd.def_name WHERE dd.branch = ?1 AND dd.dep_name = ?2 AND d.kind = 'law'", branch, def_name, ""))
+        Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from_as("def_deps", "dd").select("COUNT(*)").join("defs", "d", "d.branch = dd.branch AND d.name = dd.def_name").where_eq("dd.branch", branch).where_eq("dd.dep_name", def_name).where_eq("d.kind", "law")))
     } else { 1 };
-    let _f = if fc >= 3 && lc == 0 {
-        Io.println(f"history_fragile: ${def_name} has ${fc.to_str()} fix-edits and 0 laws — consider adding a law")
-    } else { true };
+    let _f = if fc >= 3 && lc == 0 { Io.println(f"history_fragile: ${def_name} has ${fc.to_str()} fix-edits and 0 laws — consider adding a law") } else { true };
     0
 }
 
@@ -172,15 +143,7 @@ fn Db.History.print_edit_notes(+db: String, +branch: String, +edited_csv: String
     Db.History.print_edit_notes_loop(names.len().wrap_add(1), 0, db, branch, edited_csv, names, 0)
 }
 
-fn Db.History.print_edit_notes_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +edited_csv: String,
-    +names: Array<String>,
-    printed: U64,
-) -> U64 needs { Sqlite, Io } {
+fn Db.History.print_edit_notes_loop(rem: U64, idx: U64, +db: String, +branch: String, +edited_csv: String, +names: Array<String>, printed: U64) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() || printed >= 2 {
         printed
     } else {
@@ -190,68 +153,42 @@ fn Db.History.print_edit_notes_loop(
             let +cp = co.split("|");
             let +other = cp.get_str(0);
             let +in_batch = edited_csv.contains(f",${other},");
-            let +on_br = Core.Sql.exec(db, "SELECT COUNT(*) FROM defs s LEFT JOIN base_defs b ON b.branch = ?1 AND b.name = s.name WHERE s.branch = ?1 AND s.name = ?2 AND s.hash != COALESCE(b.hash, '')", branch, other, "");
+            let +on_br = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("COUNT(*)").left_join("base_defs", "b", f"b.branch = ${Core.Query.sql_quote(branch)} AND b.name = s.name").where_eq("s.branch", branch).where_eq("s.name", other).where_col("s.hash", "!=", "COALESCE(b.hash, '')"));
             if in_batch == false && Core.Str.str_to_u64(on_br) == 0 {
                 let _p = Io.println(f"history_note: ${other} changed alongside ${nm} in ${cp.get_str(1)}/${cp.get_str(2)} branches — check if it needs updating");
                 printed.wrap_add(1)
-            } else {
-                printed
-            }
-        } else {
-            printed
-        };
+            } else { printed }
+        } else { printed };
         let +p2 = if p1 < 2 {
-            let +cc = Core.Str.str_to_u64(Core.Sql.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", ""));
+            let +cc = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", nm)));
             if cc >= 2 {
                 let _p = Io.println(f"history_note: ${nm} is a conflict hotspot (${cc.to_str()} conflicts) — consider @register(Group, \"key\") + dispatch");
                 p1.wrap_add(1)
-            } else {
-                p1
-            }
-        } else {
-            p1
-        };
+            } else { p1 }
+        } else { p1 };
         Db.History.print_edit_notes_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, edited_csv, names, p2)
     }
 }
 
 fn Db.History.print_hotspots(+db: String) -> U64 needs { Sqlite, Io } {
     let _et = Db.History.ensure_tables(db);
-    let +conf = Core.Sql.exec(db, "SELECT def_name || ' (' || COUNT(*) || ' conflicts)' FROM conflict_events GROUP BY def_name ORDER BY COUNT(*) DESC, def_name ASC LIMIT 5", "", "", "");
-    let +brs = Core.Sql.exec(db, "SELECT def_name || ' (' || COUNT(DISTINCT branch) || ' branches)' FROM provenance WHERE branch != 'main' GROUP BY def_name HAVING COUNT(DISTINCT branch) >= 3 ORDER BY COUNT(DISTINCT branch) DESC, def_name ASC LIMIT 5", "", "", "");
-    let +fix = Core.Sql.exec(db, "SELECT def_name || ' (' || COUNT(*) || ' fix-edits)' FROM provenance WHERE LOWER(intent) LIKE '%fix%' OR LOWER(intent) LIKE '%revert%' OR LOWER(intent) LIKE '%bug%' GROUP BY def_name HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC, def_name ASC LIMIT 5", "", "", "");
-    let _p1 = if conf != "" && conf != "OK" && conf.starts_with("ERROR") == false {
-        Io.println(f"hotspots_conflicts:\n${conf}")
-    } else {
-        Io.println("hotspots_conflicts: none")
-    };
-    let _p2 = if brs != "" && brs != "OK" && brs.starts_with("ERROR") == false {
-        Io.println(f"hotspots_branches:\n${brs}")
-    } else {
-        Io.println("hotspots_branches: none")
-    };
-    let _p3 = if fix != "" && fix != "OK" && fix.starts_with("ERROR") == false {
-        Io.println(f"hotspots_churn:\n${fix}")
-    } else {
-        Io.println("hotspots_churn: none")
-    };
+    let +conf = Core.Sql.run(db, Core.Sql.from("conflict_events").select("def_name || ' (' || COUNT(*) || ' conflicts)'").group_by("def_name").order_by("COUNT(*)", "DESC").order_by("def_name", "ASC").limit(5));
+    let +brs = Core.Sql.run(db, Core.Sql.from("provenance").select("def_name || ' (' || COUNT(DISTINCT branch) || ' branches)'").where_ne("branch", "main").group_by("def_name").having("COUNT(DISTINCT branch) >= 3").order_by("COUNT(DISTINCT branch)", "DESC").order_by("def_name", "ASC").limit(5));
+    let +fix_p = Core.Sql.pred().where_contains("LOWER(intent)", "fix").where_contains("LOWER(intent)", "revert").where_contains("LOWER(intent)", "bug");
+    let +fix = Core.Sql.run(db, Core.Sql.from("provenance").select("def_name || ' (' || COUNT(*) || ' fix-edits)'").where_or(fix_p).group_by("def_name").having("COUNT(*) >= 3").order_by("COUNT(*)", "DESC").order_by("def_name", "ASC").limit(5));
+    let _p1 = if conf != "" && conf != "OK" && conf.starts_with("ERROR") == false { Io.println(f"hotspots_conflicts:\n${conf}") } else { Io.println("hotspots_conflicts: none") };
+    let _p2 = if brs != "" && brs != "OK" && brs.starts_with("ERROR") == false { Io.println(f"hotspots_branches:\n${brs}") } else { Io.println("hotspots_branches: none") };
+    let _p3 = if fix != "" && fix != "OK" && fix.starts_with("ERROR") == false { Io.println(f"hotspots_churn:\n${fix}") } else { Io.println("hotspots_churn: none") };
     0
 }
 
-fn Db.History.record_batch_prov_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +names: Array<String>,
-    +msg: String,
-) -> U64 needs { Sqlite } {
+fn Db.History.record_batch_prov_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +msg: String) -> U64 needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         0
     } else {
         let +nm = names.get_str(idx);
-        let +h = Core.Sql.exec(db, "SELECT hash FROM defs WHERE branch = ?1 AND name = ?2", branch, nm, "");
-        let +ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, nm, "");
+        let +h = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", branch).where_eq("name", nm));
+        let +ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", nm));
         let _pv = Db.Store.db_record_provenance(db, branch, nm, h, ih, ih, msg);
         Db.History.record_batch_prov_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
     }
@@ -263,15 +200,7 @@ fn Db.History.record_conflicts(+db: String, +branch: String, +conflicts_raw: Str
     Db.History.record_conflicts_loop(names.len().wrap_add(1), 0, db, branch, names, kind, 0)
 }
 
-fn Db.History.record_conflicts_loop(
-    rem: U64,
-    idx: U64,
-    +db: String,
-    +branch: String,
-    +names: Array<String>,
-    +kind: String,
-    printed: U64,
-) -> U64 needs { Sqlite, Io } {
+fn Db.History.record_conflicts_loop(rem: U64, idx: U64, +db: String, +branch: String, +names: Array<String>, +kind: String, printed: U64) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() {
         printed
     } else {
@@ -279,39 +208,41 @@ fn Db.History.record_conflicts_loop(
         if nm == "" {
             Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, printed)
         } else {
-            let _ins = Core.Sql.exec(db, "INSERT INTO conflict_events(branch, def_name, kind) VALUES (?1, ?2, ?3)", branch, nm, kind);
-            let +cnt_s = Core.Sql.exec(db, "SELECT COUNT(*) FROM conflict_events WHERE def_name = ?1", nm, "", "");
-            let +cnt = Core.Str.str_to_u64(cnt_s);
+            let _ins = Core.Sql.run(db, Core.Sql.insert_into("conflict_events").set("branch", branch).set("def_name", nm).set("kind", kind));
+            let +cnt = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", nm)));
             let +p2 = if cnt >= 2 && printed < 2 {
                 let _p = Io.println(f"conflict_history: ${nm} has ${cnt.to_str()} conflicts — consider splitting with @register(Group, \"key\") + dispatch");
                 printed.wrap_add(1)
-            } else {
-                printed
-            };
+            } else { printed };
             Db.History.record_conflicts_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, kind, p2)
         }
     }
 }
 
 fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> String needs { Sqlite } {
-    let +tot_s = Core.Sql.exec(db, "SELECT COUNT(DISTINCT branch) FROM provenance WHERE def_name = ?1 AND branch != 'main'", def_name, "", "");
-    let +tot = Core.Str.str_to_u64(tot_s);
+    let +tot = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(DISTINCT branch)").where_eq("def_name", def_name).where_ne("branch", "main")));
     if tot < 4 {
         ""
     } else {
-        let +sql = "SELECT p2.def_name || '|' || COUNT(DISTINCT p2.branch) FROM provenance p1 JOIN provenance p2 ON p1.branch = p2.branch AND p1.def_name != p2.def_name WHERE p1.def_name = ?1 AND p1.branch != 'main' AND NOT EXISTS (SELECT 1 FROM def_deps d WHERE d.branch = ?2 AND ((d.def_name = p1.def_name AND d.dep_name = p2.def_name) OR (d.def_name = p2.def_name AND d.dep_name = p1.def_name))) GROUP BY p2.def_name ORDER BY COUNT(DISTINCT p2.branch) DESC, p2.def_name ASC LIMIT 1";
-        let +row = Core.Sql.exec(db, sql, def_name, branch, "");
+        let +e1 = Core.Sql.pred().where_col("d.def_name", "=", "p1.def_name").where_col("d.dep_name", "=", "p2.def_name");
+        let +e2 = Core.Sql.pred().where_col("d.def_name", "=", "p2.def_name").where_col("d.dep_name", "=", "p1.def_name");
+        let +dep_sub = Core.Sql.from_as("def_deps", "d").select("1").where_eq("d.branch", branch).where_or(Core.Query.where_group(Core.Query.where_group(Core.Sql.pred(), "AND", e1, "AND"), "AND", e2, "AND"));
+        let +row = Core.Sql.run(
+            db,
+            Core.Sql.from_as("provenance", "p1")
+                .select("p2.def_name || '|' || COUNT(DISTINCT p2.branch)")
+                .join("provenance", "p2", "p1.branch = p2.branch AND p1.def_name != p2.def_name")
+                .where_eq("p1.def_name", def_name).where_ne("p1.branch", "main")
+                .where_not_exists(dep_sub)
+                .group_by("p2.def_name").order_by("COUNT(DISTINCT p2.branch)", "DESC").order_by("p2.def_name", "ASC").limit(1)
+        );
         if row == "" || row == "OK" || row.starts_with("ERROR") || row.contains("|") == false {
             ""
         } else {
             let +parts = row.split("|");
             let +other = parts.get_str(0);
             let +co = Core.Str.str_to_u64(parts.get_str(1));
-            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) {
-                f"${other}|${co.to_str()}|${tot.to_str()}"
-            } else {
-                ""
-            }
+            if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) { f"${other}|${co.to_str()}|${tot.to_str()}" } else { "" }
         }
     }
 }

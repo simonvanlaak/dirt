@@ -62,7 +62,7 @@ fn Db.Bags.import_resolved(+db: String, +branch: String, +spec: String, +bag_pat
         let +bag = Core.Fs.read_or(bag_path, "");
         let +rh = Db.Pkg.bag_header_val(bag, "ROOT");
         let +pkg_nm = Db.Pkg.bag_header_val(bag, "PKG");
-        let +seen = if rh != "" { Core.Sql.exec(db, "SELECT namespace FROM packages WHERE root_hash = ?1 LIMIT 1", rh, "", "") } else { "" };
+        let +seen = if rh != "" { Core.Sql.run(db, Core.Sql.from("packages").select("namespace").where_eq("root_hash", rh).limit(1)) } else { "" };
         if seen != "" && seen != "OK" && seen.starts_with("ERROR") == false {
             let _p = Io.println(f"pkg_cached: ${pkg_nm} (already pinned in ${seen})");
             0
@@ -74,7 +74,7 @@ fn Db.Bags.import_resolved(+db: String, +branch: String, +spec: String, +bag_pat
 
 fn Db.Bags.list_installed(+db: String) -> U64 needs { Sqlite, Io } {
     let _t = Db.Pkg.pkg_ensure_table(db);
-    let +rows = Core.Sql.exec(db, "SELECT pkg_name || '  v' || version || '  ns=' || namespace || '  root=' || substr(root_hash, 1, 12) || '  needs=[' || needs_csv || ']' FROM packages ORDER BY pkg_name, rowid DESC", "", "", "");
+    let +rows = Core.Sql.run(db, Core.Sql.from("packages").select("pkg_name || '  v' || version || '  ns=' || namespace || '  root=' || substr(root_hash, 1, 12) || '  needs=[' || needs_csv || ']'").order_by("pkg_name", "").order_by("rowid", "DESC"));
     if rows == "" || rows == "OK" {
         let _p = Io.println("(no bags installed)");
         0
@@ -89,8 +89,10 @@ fn Db.Bags.list_installed(+db: String) -> U64 needs { Sqlite, Io } {
 
 fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String, +deps_csv: String) -> U64 needs { Fs, Sqlite, Io } {
     let _t = Db.Pkg.pkg_ensure_table(db);
-    let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND (?2 = '' OR substr(name, 1, length(?2)) = ?2) UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name IN (SELECT name FROM need) ORDER BY ord, name";
-    let +body = Core.Sql.exec(db, sql, branch, ns_pfx, "");
+    let +b0 = Core.Sql.from("defs").select("name").where_eq("branch", branch);
+    let +base = if ns_pfx != "" { b0.where_starts_with("name", ns_pfx) } else { b0 };
+    let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch);
+    let +body = Core.Sql.run(db, Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("need").select("name")).order_by("ord", "").order_by("name", ""));
     if body == "" || body == "OK" || body.starts_with("ERROR") {
         let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
         3
@@ -98,7 +100,7 @@ fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +n
         let +rh = Core.Hash.content_hash(body);
         let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
         let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
-        let +prev_v = Core.Sql.exec(db, "SELECT version FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+        let +prev_v = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
         let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { Db.Pkg.semver_bump(prev_v, "patch") };
         let +dline = if deps_csv != "" { f"DEPS:${deps_csv}\n" } else { "" };
         let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n${dline}---BODY---\n${body}";
@@ -106,9 +108,7 @@ fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +n
             let _e = Io.println("error: IoFailed");
             3
         } else {
-            let _i1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO packages(pkg_name, root_hash, namespace, needs_csv) VALUES (?1, ?2, ?3, '')", pkg_name, rh, ns_pfx);
-            let _u1 = Core.Sql.exec(db, "UPDATE packages SET needs_csv = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ncsv, pkg_name, rh);
-            let _uv = Core.Sql.exec(db, "UPDATE packages SET version = ?1 WHERE pkg_name = ?2 AND root_hash = ?3", ver, pkg_name, rh);
+            let _i1 = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", pkg_name).set("root_hash", rh).set("namespace", ns_pfx).set("needs_csv", ncsv).set("version", ver));
             let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
             0
         }
@@ -124,16 +124,17 @@ fn Db.Bags.remove_bag(+db: String, +branch: String, +target: String) -> U64 need
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +pkg = Core.Sql.exec(db, "SELECT pkg_name FROM packages WHERE pkg_name = ?1 OR namespace = ?1 ORDER BY rowid DESC LIMIT 1", target, "", "");
-        let +ns = Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 OR namespace = ?1 ORDER BY rowid DESC LIMIT 1", target, "", "");
+        let +p = Core.Sql.pred().where_eq("pkg_name", target).where_eq("namespace", target);
+        let +pkg = Core.Sql.run(db, Core.Sql.from("packages").select("pkg_name").where_or(p).order_by("rowid", "DESC").limit(1));
+        let +ns = Core.Sql.run(db, Core.Sql.from("packages").select("namespace").where_or(p).order_by("rowid", "DESC").limit(1));
         if pkg == "" || pkg == "OK" || pkg.starts_with("ERROR") || ns == "" || ns == "OK" || ns.starts_with("ERROR") {
             let _e = Io.println(f"error: BagNotInstalled (${target})");
             3
         } else {
             let +def_nm = f"${ns}.bundle";
-            let _d1 = Core.Sql.exec(db, "DELETE FROM defs WHERE branch = ?1 AND name = ?2", branch, def_nm, "");
-            let _d2 = Core.Sql.exec(db, "DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2", branch, def_nm, "");
-            let _d3 = Core.Sql.exec(db, "DELETE FROM packages WHERE pkg_name = ?1", pkg, "", "");
+            let _d1 = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", branch).where_eq("name", def_nm));
+            let _d2 = Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", def_nm));
+            let _d3 = Core.Sql.run(db, Core.Sql.delete_from("packages").where_eq("pkg_name", pkg));
             let _p = Io.println(f"removed_bag: ${pkg} (ns=${ns})");
             0
         }
@@ -267,7 +268,7 @@ fn Db.Bags.toml_bags_emit_loop(rem: U64, +rows: Array<String>, i: U64, +acc: Str
 }
 
 fn Db.Bags.toml_bags_section(+db: String) -> String needs { Sqlite } {
-    let +brows = Core.Sql.exec(db, "SELECT pkg_name || char(9) || version || char(9) || namespace || char(9) || root_hash || char(9) || needs_csv || char(9) || ffi_libs FROM packages ORDER BY pkg_name, root_hash", "", "", "");
+    let +brows = Core.Sql.run(db, Core.Sql.from("packages").select("pkg_name || char(9) || version || char(9) || namespace || char(9) || root_hash || char(9) || needs_csv || char(9) || ffi_libs").order_by("pkg_name", "").order_by("root_hash", ""));
     if brows != "" && brows != "OK" && brows.starts_with("ERROR") == false {
         let +ba = brows.split("\n");
         let +bb = Db.Bags.toml_bags_emit_loop(ba.len().wrap_add(1), ba, 0, "");
@@ -283,8 +284,7 @@ fn Db.Bags.toml_load_bags_loop(rem: U64, +db: String, +ls: Array<String>, i: U64
     } else {
         let +raw = ls.get_str(i).trim();
         if raw.starts_with("[") {
-            let +nb = raw == "[bags]";
-            Db.Bags.toml_load_bags_loop(rem.sat_sub(1), db, ls, i.wrap_add(1), nb)
+            Db.Bags.toml_load_bags_loop(rem.sat_sub(1), db, ls, i.wrap_add(1), raw == "[bags]")
         } else if in_bags && raw != "" && raw.starts_with("#") == false && raw.contains("=") {
             let +kv = raw.split("=");
             let +pkg = if kv.len() >= 2 { kv.get_str(0).trim() } else { "" };
@@ -292,23 +292,14 @@ fn Db.Bags.toml_load_bags_loop(rem: U64, +db: String, +ls: Array<String>, i: U64
             let +v = if v0.len() >= 2 && v0.byte_at(0) == 34 && v0.byte_at(v0.len().sat_sub(1)) == 34 { v0.slice(1, v0.len().sat_sub(1)) } else { v0 };
             let +ps = v.split("|");
             let +exists = if pkg != "" {
-                let +c = Core.Sql.exec(db, "SELECT COUNT(*) FROM packages WHERE pkg_name = ?1", pkg, "", "");
+                let +c = Core.Sql.run(db, Core.Sql.from("packages").select("COUNT(*)").where_eq("pkg_name", pkg));
                 c != "" && c != "0" && c != "OK" && c.starts_with("ERROR") == false
-            } else {
-                true
-            };
+            } else { true };
             let _ins = if pkg != "" && exists == false && ps.len() >= 3 {
-                let +ver = ps.get_str(0);
-                let +ns = ps.get_str(1);
-                let +rh = ps.get_str(2);
                 let +nd = if ps.len() >= 4 { ps.get_str(3) } else { "" };
                 let +ff = if ps.len() >= 5 { ps.get_str(4) } else { "" };
-                let _r1 = Core.Sql.exec(db, "INSERT OR IGNORE INTO packages(pkg_name, root_hash, namespace, version, needs_csv, ffi_libs) VALUES (?1, ?2, ?3, '0.1.0', '', '')", pkg, rh, ns);
-                let _r2 = Core.Sql.exec(db, "UPDATE packages SET version = ?2, needs_csv = ?3 WHERE pkg_name = ?1", pkg, ver, nd);
-                Core.Sql.exec(db, "UPDATE packages SET ffi_libs = ?2 WHERE pkg_name = ?1", pkg, ff, "")
-            } else {
-                "OK"
-            };
+                Core.Sql.run(db, Core.Sql.insert_or_ignore("packages").set("pkg_name", pkg).set("root_hash", ps.get_str(2)).set("namespace", ps.get_str(1)).set("version", ps.get_str(0)).set("needs_csv", nd).set("ffi_libs", ff))
+            } else { "OK" };
             Db.Bags.toml_load_bags_loop(rem.sat_sub(1), db, ls, i.wrap_add(1), in_bags)
         } else {
             Db.Bags.toml_load_bags_loop(rem.sat_sub(1), db, ls, i.wrap_add(1), in_bags)
@@ -335,14 +326,14 @@ fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_cap
                 let +pkg_name = Db.Pkg.bag_header_val(bag, "PKG");
                 let +rh = Db.Pkg.bag_header_val(bag, "ROOT");
                 let +ver = Db.Pkg.bag_header_val(bag, "VER");
-                let +seen = if rh != "" { Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 AND root_hash = ?2 LIMIT 1", pkg_name, rh, "") } else { "" };
+                let +seen = if rh != "" { Core.Sql.run(db, Core.Sql.from("packages").select("namespace").where_eq("pkg_name", pkg_name).where_eq("root_hash", rh).limit(1)) } else { "" };
                 if seen != "" && seen != "OK" && seen.starts_with("ERROR") == false {
                     let _p = Io.println(f"pkg_up_to_date: ${pkg_name} v${ver} (root=${rh.slice(0, 12)}, ns=${seen})");
                     0
                 } else {
                     let +body = Db.Pkg.bag_body(bag);
                     let +new_needs = Db.Pkg.pkg_extract_needs_csv(body);
-                    let +old_needs0 = Core.Sql.exec(db, "SELECT needs_csv FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+                    let +old_needs0 = Core.Sql.run(db, Core.Sql.from("packages").select("needs_csv").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
                     let +old_needs = if old_needs0 == "OK" || old_needs0.starts_with("ERROR") { "" } else { old_needs0 };
                     let +added = Db.Pkg.pkg_cap_diff(old_needs, new_needs);
                     if added != "" && approve_caps == false {
@@ -353,16 +344,11 @@ fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_cap
                         7
                     } else {
                         let +dcsv = Db.Pkg.bag_header_val(bag, "DEPS");
-                        let +drc = if dcsv != "" {
-                            let +deps = dcsv.split(",");
-                            Db.Bags.add_deps_loop(deps.len().wrap_add(1), db, branch, deps, 0)
-                        } else {
-                            0
-                        };
+                        let +drc = if dcsv != "" { let +deps = dcsv.split(","); Db.Bags.add_deps_loop(deps.len().wrap_add(1), db, branch, deps, 0) } else { 0 };
                         if drc != 0 {
                             drc
                         } else {
-                            let +old_ns0 = Core.Sql.exec(db, "SELECT namespace FROM packages WHERE pkg_name = ?1 ORDER BY rowid DESC LIMIT 1", pkg_name, "", "");
+                            let +old_ns0 = Core.Sql.run(db, Core.Sql.from("packages").select("namespace").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
                             let +old_ns = if old_ns0 == "OK" || old_ns0.starts_with("ERROR") { "" } else { old_ns0 };
                             let +eff_ns = if ns_alias != "" { ns_alias } else if old_ns != "" { old_ns } else { Db.Bags.default_ns(spec) };
                             Db.Pkg.db_pkg_import(db, branch, bag_path, eff_ns)
