@@ -95,7 +95,7 @@ fn Check.Types.check_binop_ok(k: U64, +lty: String, +rty: String) -> Bool {
         lty == "Bool" && rty == "Bool"
     } else if k == 24 {
         (lty == "Nat" && (rty == "Nat" || rty == "IntLit")) || (rty == "Nat" && lty == "IntLit")
-    } else if k == 8 || k == 9 || k == 20 || k == 21 {
+    } else if k == 8 || k == 9 || k == 20 || k == 21 || (k >= 37 && k <= 41) {
         Lex.is_int_type(lty) && Lex.is_int_type(rty) && Check.Types.types_compat(lty, rty)
     } else {
         Check.Types.types_compat(lty, rty)
@@ -373,6 +373,22 @@ fn Check.Types.count_var_uses(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, 
     count.wrap_add(Check.Types.count_uses_cf(rem.wrap_mul(4).wrap_add(16), 0, ts, pos, end_pos, vname, 0))
 }
 
+fn Check.Types.elem_compat(+a: String, +b: String) -> Bool {
+    if a == b || a == "$Never" || b == "$Never" {
+        true
+    } else if (a == "IntLit" && Lex.is_int_type(b)) || (b == "IntLit" && Lex.is_int_type(a)) {
+        true
+    } else if (a == "Array" && b.starts_with("Array<")) || (b == "Array" && a.starts_with("Array<")) {
+        true
+    } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
+        true
+    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
+        true
+    } else {
+        false
+    }
+}
+
 fn Check.Types.err_union_fields_loop(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
     if rem == 0 || idx >= parts.len() {
         acc
@@ -411,7 +427,7 @@ fn Check.Types.gfn_arg_ok(+syms: SymTables, +param_ty: String, +arg_ty: String) 
 }
 
 fn Check.Types.is_rc_ro_method(+m: String) -> Bool {
-    m == "len" || m == "get" || m == "get_u64" || m == "get_str" || m == "get_opt_u64" || m == "get_opt_str" || m == "contains" || m == "byte_at" || m == "finish"
+    m == "len" || m == "is_empty" || m == "ends_with" || m == "get" || m == "get_u64" || m == "get_str" || m == "get_opt_u64" || m == "get_opt_str" || m == "contains" || m == "byte_at" || m == "finish"
 }
 
 fn Check.Types.map_val_ty(+bty: String) -> String {
@@ -512,6 +528,16 @@ fn Check.Types.tup_arity_loop(rem: U64, +inner: String, start: U64, acc: U64) ->
     }
 }
 
+fn Check.Types.tup_compat_loop(rem: U64, +a: String, +b: String, idx: U64, n: U64) -> Bool {
+    if rem == 0 || idx >= n {
+        true
+    } else if Check.Types.elem_compat(Check.Types.tup_elem_at(a, idx), Check.Types.tup_elem_at(b, idx)) {
+        Check.Types.tup_compat_loop(rem.sat_sub(1), a, b, idx.wrap_add(1), n)
+    } else {
+        false
+    }
+}
+
 fn Check.Types.tup_elem_at(+bty: String, idx: U64) -> String {
     if bty.starts_with("Tuple<") && bty.len() > 7 {
         let +inner = bty.slice(6, bty.len().sat_sub(1));
@@ -545,16 +571,11 @@ fn Check.Types.tup_second(+bty: String) -> String {
 }
 
 fn Check.Types.types_compat(+a: String, +b: String) -> Bool {
-    if a == b {
+    if Check.Types.elem_compat(a, b) {
         true
-    } else if (a == "IntLit" && Lex.is_int_type(b)) || (b == "IntLit" && Lex.is_int_type(a)) {
-        true
-    } else if (a == "Array" && b.starts_with("Array<")) || (b == "Array" && a.starts_with("Array<")) {
-        true
-    } else if (a == "Map" && b.starts_with("Map<")) || (b == "Map" && a.starts_with("Map<")) {
-        true
-    } else if (a == "Set" && b.starts_with("Set<")) || (b == "Set" && a.starts_with("Set<")) {
-        true
+    } else if a.starts_with("Tuple<") && b.starts_with("Tuple<") {
+        let +n = Check.Types.tup_arity(a);
+        n > 0 && n == Check.Types.tup_arity(b) && Check.Types.tup_compat_loop(n.wrap_add(1), a, b, 0, n)
     } else {
         false
     }

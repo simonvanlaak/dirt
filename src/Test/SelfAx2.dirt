@@ -34,3 +34,49 @@ fn Test.SelfAx2.build_uncov_branch_src() -> String {
     }.finish()
 }
 
+host_test Test.SelfAx2.selftest_large_branch_status_and_merge_budget() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealHttp } { provide { CapIo } { provide { RealIoCap } {
+        let +c_ok = Core.Text.cap_line("abcdef", 0) == "abcdef"
+            && Core.Text.cap_line("abcdef", 6) == "abcdef"
+            && Core.Text.cap_line("abcdef", 2) == "ab"
+            && Core.Text.cap_line("abcdef", 5) == "ab...";
+        let +arr3 = Core.Str.empty_strs().push("a").push("b").push("c");
+        let +sl_ok = Core.Text.summarize_lines(arr3, 2, 10, "more") == "a\nb\n... (1 more of 3 total; more)"
+            && Core.Text.summarize_lines(arr3, 5, 10, "more") == "a\nb\nc";
+        let +sc_ok = Core.Text.summarize_csv(arr3, 2) == "a, b, ... (+1 more of 3 total)"
+            && Core.Text.summarize_csv(arr3, 5) == "a, b, c";
+        let +db = "/tmp/dt_self_ax2_large_budget.db";
+        let +f1 = "/tmp/dt_self_ax2_large_budget.dirt";
+        let +f2 = "/tmp/dt_self_ax2_large_uncov.dirt";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "big_br");
+        let _w1 = Core.Fs.write_ok(f1, Test.SelfAx2.build_large_branch_src());
+        let _t1 = Db.Store.db_tee_batch_opt(db, "big_br", f1, "seed 133 defs", false);
+        let +st_res = Cli.Verb.run_legacy_cli(Core.Str.empty_strs().push("dirt").push("status").push(db).push("big_br"), "status");
+        let +dc_res = Cli.Verb.run_legacy_cli(Core.Str.empty_strs().push("dirt").push("diff").push(db).push("big_br").push("main").push("--contracts"), "diff");
+        let +mg1 = Cli.Verb.run_legacy_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("big_br"), "merge");
+        let _ap = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
+        let +mg2 = Cli.Verb.run_legacy_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("big_br"), "merge");
+        let _b2 = Db.Vcs.db_branch_create(db, "uncov_big");
+        let _w2 = Core.Fs.write_ok(f2, Test.SelfAx2.build_uncov_branch_src());
+        let _t2 = Db.Store.db_tee_batch_opt(db, "uncov_big", f2, "seed 100 uncovered fns", false);
+        let +mg3 = Cli.Verb.run_legacy_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("uncov_big"), "merge");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let _rm2 = Core.Fs.rm_quiet(f1);
+        let _rm3 = Core.Fs.rm_quiet(f2);
+        assert(c_ok && sl_ok && sc_ok, "Core.Text bounded summarization helpers work")
+            .wrap_add(assert_eq(st_res.0, 0, "large-branch dirt status succeeds without OutputBudgetExceeded"))
+            .wrap_add(assert(Cli.Out.fits(st_res.1) && st_res.1.contains("namespaces:") && st_res.1.contains("more of 133 total"), "large-branch status summarizes semantically"))
+            .wrap_add(assert_eq(dc_res.0, 0, "large-branch diff --contracts succeeds"))
+            .wrap_add(assert(Cli.Out.fits(dc_res.1) && dc_res.1.contains("more contract_shifted") && dc_res.1.contains("summary: early_cutoff="), "large-branch diff --contracts summarizes shifts"))
+            .wrap_add(assert_eq(mg1.0, 7, "large-branch merge opens auto PR for contract shift"))
+            .wrap_add(assert(mg1.1.contains("auto_pr_opened: p1") && mg1.1.contains("OutputBudgetExceeded") == false && Cli.Out.fits(mg1.1), "large-branch auto PR output stays under CLI output budget"))
+            .wrap_add(assert_eq(mg2.0, 0, "approved large-branch merge succeeds cleanly"))
+            .wrap_add(assert(mg2.1.contains("merged: big_br -> main") && mg2.1.contains("version:") && Cli.Out.fits(mg2.1), "approved large-branch merge reports version bump within budget"))
+            .wrap_add(assert_eq(mg3.0, 6, "large-branch uncovered merge fails with exit 6"))
+            .wrap_add(assert((mg3.1.contains("UncoveredDef") || mg3.1.contains("LawRequired")) && mg3.1.contains("+88 more of 100 total") && mg3.1.contains("OutputBudgetExceeded") == false, "large-branch UncoveredDef/LawRequired gate failure stays compact"))
+            .wrap_add(assert_eq(Cli.Tools.print_guide_topic("methods"), 0, "guide methods prints ok"))
+    } } } } } } }
+}
+

@@ -106,7 +106,7 @@ fn Ir.Alias.has_mut_op(fuel: U64, +ar: IrArena, nid: U64) -> Bool {
             Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.a.get_u64(nid)) || Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.b.get_u64(nid)) || Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.c.get_u64(nid)) || Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.d.get_u64(nid))
         } else if op == 15 || op == 32 || op == 33 {
             Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.a.get_u64(nid)) || Ir.Alias.has_mut_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid))
-        } else if op == 13 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+        } else if op == 13 || op == 57 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
             Ir.Alias.has_mut_op(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
         } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
             Ir.Alias.has_mut_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid))
@@ -153,6 +153,8 @@ fn Ir.Alias.param_needs_retain(+ar: IrArena, root: U64, +pt: String, +pn: String
     let +t = tr.slice(0, tr.len().sat_sub(pn.len())).trim();
     if t == "DirtMap*" {
         Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, root, pn, 0) > 1
+    } else if t == "DirtArray*" || t == "DirtSet*" || t == "DirtStrBuf*" {
+        Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, root, pn, 0) > 1 && Ir.Alias.var_has_direct_mut(ar.op.len().wrap_add(16), ar, root, pn)
     } else if Ir.Amd64Op.is_retainable_cty(p0r.contains("$fields:".concat(t)), t) && t.contains("*") == false {
         Ir.Alias.scan_uses(ar.op.len().wrap_add(16), ar, root, pn, p0r, "") == "!"
     } else {
@@ -265,7 +267,7 @@ fn Ir.Alias.scan_uses_p2(fuel: U64, +ar: IrArena, nid: U64, +v: String, +p0r: Ma
             Ir.Alias.scan_uses(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v, p0r, Ir.Alias.scan_uses(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, p0r, n1))
         } else if op == 15 || op == 32 || op == 33 {
             Ir.Alias.scan_uses_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v, p0r, Ir.Alias.scan_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, p0r, acc))
-        } else if op == 13 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+        } else if op == 13 || op == 57 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
             Ir.Alias.scan_uses(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, p0r, acc)
         } else if op == 31 || op == 40 || op == 43 {
             Ir.Alias.scan_uses_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v, p0r, acc)
@@ -286,6 +288,51 @@ fn Ir.Alias.union_fields(rem: U64, +a: String, +bs: Array<String>, idx: U64) -> 
             a
         };
         Ir.Alias.union_fields(rem.sat_sub(1), na, bs, idx.wrap_add(1))
+    }
+}
+
+fn Ir.Alias.var_has_direct_mut(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 55 {
+            let +m = ar.s1.get_str(nid);
+            let +recv = ar.a.get_u64(nid);
+            if (m == "push" || m == "set" || m == "insert" || m == "remove") && ar.op.get_u64(recv) == 6 && ar.s2.get_str(recv) == v {
+                true
+            } else {
+                Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, recv, v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+            }
+        } else if op == 10 {
+            if Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) { true }
+            else if ar.s2.get_str(nid) == v { false }
+            else { Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) }
+        } else if op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 {
+            Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 12 || op == 14 || op == 20 || op == 36 {
+            Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+        } else if op == 19 {
+            Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v) || Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.d.get_u64(nid), v)
+        } else if op == 15 || op == 33 {
+            Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.Alias.var_has_direct_mut_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 13 || op == 57 || op == 22 || op == 24 || op == 32 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.Alias.var_has_direct_mut_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.Alias.var_has_direct_mut_list(fuel: U64, +ar: IrArena, head: U64, +v: String) -> Bool {
+    if fuel == 0 || head == 0 {
+        false
+    } else if Ir.Alias.var_has_direct_mut(fuel.sat_sub(1), ar, ar.list_val.get_u64(head), v) {
+        true
+    } else {
+        Ir.Alias.var_has_direct_mut_list(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(head), v)
     }
 }
 

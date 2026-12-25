@@ -247,9 +247,8 @@ fn Ir.Amd64Meth.method(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx:
         let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
         let +c0 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
-        if c0.err != "" { c0 } else if mname == "len" && b == 0 && c == 0 && lhs_ty != "String" && lhs_ty != "Set" && lhs_ty.starts_with("Set<") == false {
-            let +bl = Ir.Bin.p4(Ir.Bin.p4(c0.buf, 72, 133, 192, 116), 3, 72, 139, 0);
-            Ir.Bin.with_buf(c0, bl)
+        if c0.err != "" { c0 } else if (mname == "len" || mname == "is_empty") && b == 0 && c == 0 && lhs_ty != "String" && lhs_ty != "Set" && lhs_ty.starts_with("Set<") == false {
+            Ir.Amd64Loop.inline_len_or_empty(c0, mname == "is_empty")
         } else {
             let (c1, sa) = Ir.Bin.alloc_slot(c0);
             let +c2 = Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, sa));
@@ -388,11 +387,12 @@ fn Ir.Amd64Meth.method_p1(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: Stri
                     let +ct6 = Ir.Amd64.call_with_args(ct5, ts, "rt__trace_push_for", false, 0);
                     let +bf = Ir.Amd64.ld_rax(Ir.Amd64.patch_here(ct6.buf, p_ok), sa);
                     Ir.Bin.with_buf(ct6, bf)
-                } else if mname == "len" {
+                } else if mname == "len" || mname == "is_empty" {
                     let +rt = if lhs_ty == "String" { "rt__str_len" }
                     else if lhs_ty == "Set" || lhs_ty.starts_with("Set<") { "rt__set_len" }
                     else { "rt__array_len" };
-                    Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa)), rt)
+                    let +cl = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa)), rt);
+                    if mname == "is_empty" { Ir.Bin.with_buf(cl, Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(cl.buf, 72, 133, 192), 15, 148, 192), 15, 182, 192)) } else { cl }
                 } else if mname == "push" {
                     let +rt = if lhs_ty == "StrBuf" { "rt__strbuf_push" } else { "rt__array_push" };
                     Ir.Amd64Ext.call_rt2(c4, sa, sb, rt)
@@ -406,7 +406,7 @@ fn Ir.Amd64Meth.method_p1(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: Stri
 }
 
 fn Ir.Amd64Meth.method_p2(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: String, +lhs_ty: String, +ex: String, d: U64) -> DirectCtx {
-                if mname == "get_u64" || mname == "get_str" || mname == "get" {
+                if mname == "get_u64" || mname == "get_str" {
                     let +is_m = lhs_ty == "Map" || lhs_ty.starts_with("Map<");
                     let +is_s = mname == "get_str" || (mname == "get" && ex == "String");
                     if is_m == false && is_s == false {
@@ -434,7 +434,7 @@ fn Ir.Amd64Meth.method_p2(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: Stri
                 } else if mname == "remove" {
                     let +rt = if lhs_ty == "Set<String>" || (lhs_ty == "Set" && ex == "String") { "rt__set_remove_str" } else { "rt__set_remove_u64" };
                     Ir.Amd64Ext.call_rt2(c4, sa, sb, rt)
-                } else if mname == "concat" || mname == "starts_with" || mname == "split" || mname == "strip_prefix" || mname == "strip_suffix" || mname == "split_once" {
+                } else if mname == "concat" || mname == "starts_with" || mname == "ends_with" || mname == "split" || mname == "strip_prefix" || mname == "strip_suffix" || mname == "split_once" {
                     Ir.Amd64Ext.call_rt2(c4, sa, sb, "rt__str_".concat(mname))
                 } else if mname == "slice" {
                     let +rt = if lhs_ty == "Bytes" { "rt__bytes_slice" } else { "rt__str_slice" };
@@ -458,6 +458,10 @@ fn Ir.Amd64Meth.method_p2(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: Stri
 fn Ir.Amd64Meth.method_p3(c4: DirectCtx, sa: U64, sb: U64, sc: U64, +mname: String, +lhs_ty: String, +ex: String, d: U64) -> DirectCtx {
                 if lhs_ty == "Tape" {
                     Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa)), "rt__tape_".concat(mname))
+                } else if mname == "get" {
+                    let +is_m = lhs_ty == "Map" || lhs_ty.starts_with("Map<");
+                    let +rt = if is_m { "rt__map_get_opt_u64" } else { "rt__array_get_opt_u64" };
+                    Ir.Amd64Ext.call_rt2(c4, sa, sb, rt)
                 } else if mname == "get_opt_u64" || mname == "get_opt_str" {
                     let +is_m = lhs_ty == "Map" || lhs_ty.starts_with("Map<");
                     let +rt = if is_m { "rt__map_".concat(mname) } else { "rt__array_".concat(mname) };

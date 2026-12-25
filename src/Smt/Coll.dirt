@@ -1,0 +1,161 @@
+fn Smt.Coll.distinct_lits(+a: String, +b: String) -> Bool {
+    a != b && ((Smt.Str.is_lit(a) && Smt.Str.is_lit(b)) || (Lex.is_uint_str(a) && Lex.is_uint_str(b)))
+}
+
+fn Smt.Coll.eval_len(+op: String, +v: String) -> String {
+    if op == "arr.len" || op == "map.len" {
+        if v == "arr__empty" || v == "map__empty" { "0" } else if Lex.is_uint_str(v) { v } else { "" }
+    } else {
+        ""
+    }
+}
+
+fn Smt.Coll.eval_push(+va: String) -> String {
+    let +la = if va == "arr__empty" { "0" } else { va };
+    if Lex.is_uint_str(la) && Core.Str.str_to_u64(la) <= 9223372036854775807 { Core.Str.str_to_u64(la).wrap_add(1).to_str() } else { "" }
+}
+
+fn Smt.Coll.is_bound_term(+s: String) -> Bool {
+    s.contains(" ") == false || s.starts_with("(arr.len ") || s.starts_with("(map.len ") || s.starts_with("(str.len ")
+}
+
+fn Smt.Coll.norm_arr_get(fuel: U64, +op: String, +a: String, +b: String) -> String {
+    let +defv = if op == "arr.get_str" { "\"\"" } else { "0" };
+    if fuel == 0 {
+        f"(${op} ${a} ${b})"
+    } else if a == "arr__empty" {
+        defv
+    } else {
+        let +ap = Core.Util.sexp_args(a);
+        if ap.len() == 3 && ap.get_str(0) == "arr.push" {
+            let +inner = ap.get_str(1).trim();
+            let +val = ap.get_str(2).trim();
+            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), inner);
+            if b == il { val }
+            else if Lex.is_uint_str(b) && Lex.is_uint_str(il) {
+                if Core.Str.str_to_u64(b) < Core.Str.str_to_u64(il) { Smt.Coll.norm_arr_get(fuel.sat_sub(1), op, inner, b) } else { defv }
+            } else { f"(${op} ${a} ${b})" }
+        } else {
+            f"(${op} ${a} ${b})"
+        }
+    }
+}
+
+fn Smt.Coll.norm_arr_len(fuel: U64, +sub: String) -> String {
+    if fuel == 0 {
+        f"(arr.len ${sub})"
+    } else if sub == "arr__empty" {
+        "0"
+    } else {
+        let +sp = Core.Util.sexp_args(sub);
+        if sp.len() == 4 && sp.get_str(0) == "ite" {
+            let +t = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(2).trim());
+            let +el = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(3).trim());
+            if t == el { t } else { f"(ite ${sp.get_str(1)} ${t} ${el})" }
+        } else if sp.len() == 3 && sp.get_str(0) == "arr.push_n" {
+            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(1).trim());
+            let +kn = sp.get_str(2).trim();
+            if Lex.is_uint_str(il) && Lex.is_uint_str(kn) { Core.Str.str_to_u64(il).wrap_add(Core.Str.str_to_u64(kn)).to_str() } else { f"(+ ${il} ${kn})" }
+        } else if sp.len() == 3 && sp.get_str(0) == "arr.push" {
+            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(1).trim());
+            if Lex.is_uint_str(il) { Core.Str.str_to_u64(il).wrap_add(1).to_str() } else { f"(+ ${il} 1)" }
+        } else {
+            f"(arr.len ${sub})"
+        }
+    }
+}
+
+fn Smt.Coll.norm_binop(fuel: U64, +op: String, +a: String, +b: String) -> String {
+    if op == "str.split" {
+        if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
+            let +ps = Smt.Str.unquote(a).split(Smt.Str.unquote(b));
+            Smt.Coll.split_to_arr(ps.len().wrap_add(1), ps, 0, "arr__empty")
+        } else { f"(str.split ${a} ${b})" }
+    } else if op == "arr.push" {
+        Smt.Coll.norm_push(a, b)
+    } else if op.starts_with("arr.get_") {
+        Smt.Coll.norm_arr_get(fuel, op, a, b)
+    } else if op.starts_with("map.") {
+        if op == "map.del" { f"(map.del ${a} ${b})" } else { Smt.Coll.norm_map_op(fuel, op, a, b) }
+    } else if op.starts_with("arr.push_") {
+        f"(${op} ${a} ${b})"
+    } else {
+        Smt.Native.fast_norm_bool(op, a, b)
+    }
+}
+
+fn Smt.Coll.norm_map_len(fuel: U64, +sub: String) -> String {
+    if fuel == 0 {
+        f"(map.len ${sub})"
+    } else if sub == "map__empty" {
+        "0"
+    } else {
+        let +sp = Core.Util.sexp_args(sub);
+        if sp.len() == 4 && sp.get_str(0) == "map.store" {
+            let +im = sp.get_str(1).trim();
+            let +ik = sp.get_str(2).trim();
+            let +has = Smt.Coll.norm_map_op(fuel.sat_sub(1), "map.has", im, ik);
+            let +il = Smt.Coll.norm_map_len(fuel.sat_sub(1), im);
+            if has == "true" { il }
+            else if has == "false" { if Lex.is_uint_str(il) { Core.Str.str_to_u64(il).wrap_add(1).to_str() } else { f"(+ ${il} 1)" } }
+            else { f"(map.len ${sub})" }
+        } else {
+            f"(map.len ${sub})"
+        }
+    }
+}
+
+fn Smt.Coll.norm_map_op(fuel: U64, +op: String, +a: String, +b: String) -> String {
+    let +defv = if op == "map.has" { "false" } else if op == "map.get_str" { "\"\"" } else { "0" };
+    if fuel == 0 {
+        f"(${op} ${a} ${b})"
+    } else if a == "map__empty" {
+        defv
+    } else {
+        let +ap = Core.Util.sexp_args(a);
+        if ap.len() == 4 && ap.get_str(0) == "map.store" {
+            let +im = ap.get_str(1).trim();
+            let +ik = ap.get_str(2).trim();
+            if ik == b { if op == "map.has" { "true" } else { ap.get_str(3).trim() } }
+            else if Smt.Coll.distinct_lits(ik, b) { Smt.Coll.norm_map_op(fuel.sat_sub(1), op, im, b) }
+            else { f"(${op} ${a} ${b})" }
+        } else if ap.len() == 3 && ap.get_str(0) == "map.del" {
+            let +im = ap.get_str(1).trim();
+            let +ik = ap.get_str(2).trim();
+            if ik == b { defv }
+            else if Smt.Coll.distinct_lits(ik, b) { Smt.Coll.norm_map_op(fuel.sat_sub(1), op, im, b) }
+            else { f"(${op} ${a} ${b})" }
+        } else {
+            f"(${op} ${a} ${b})"
+        }
+    }
+}
+
+fn Smt.Coll.norm_push(+a: String, +b: String) -> String {
+    if b == "arr__opaque" {
+        let +ap = Core.Util.sexp_args(a);
+        if ap.len() == 3 && ap.get_str(0) == "arr.push_n" && Lex.is_uint_str(ap.get_str(2).trim()) {
+            f"(arr.push_n ${ap.get_str(1).trim()} ${Core.Str.str_to_u64(ap.get_str(2).trim()).wrap_add(1).to_str()})"
+        } else {
+            f"(arr.push_n ${a} 1)"
+        }
+    } else {
+        f"(arr.push ${a} ${b})"
+    }
+}
+
+fn Smt.Coll.norm_unary(fuel: U64, +op: String, +sub: String) -> String {
+    if op == "arr.len" { Smt.Coll.norm_arr_len(fuel, sub) }
+    else if op == "map.len" { Smt.Coll.norm_map_len(fuel, sub) }
+    else { f"(${op} ${sub})" }
+}
+
+fn Smt.Coll.split_to_arr(rem: U64, +parts: Array<String>, idx: U64, +acc: String) -> String {
+    if rem == 0 || idx >= parts.len() {
+        acc
+    } else {
+        let +q = Smt.Str.quote(parts.get_str(idx));
+        Smt.Coll.split_to_arr(rem.sat_sub(1), parts, idx.wrap_add(1), f"(arr.push ${acc} ${q})")
+    }
+}
+

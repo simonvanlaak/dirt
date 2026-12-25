@@ -21,49 +21,43 @@ fn Ir.LowStmt.for_expr(
 ) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if ts.kinds.get_u64(pos.wrap_add(1)) == 4 {
+        Ir.LowLoop.for_tup_expr(fuel, ts, pos, syms, vtypes, ar, ds, counter)
     } else {
-        let +has_acc = ts.kinds.get_u64(pos.wrap_add(2)) == 17;
-        let +acc_name = if has_acc { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
+        let +plus_acc = ts.kinds.get_u64(pos.wrap_add(1)) == 24 && ts.kinds.get_u64(pos.wrap_add(3)) == 17;
+        let +has_acc = plus_acc || ts.kinds.get_u64(pos.wrap_add(2)) == 17;
+        let +acc_name = if plus_acc { ts.texts.get_str(pos.wrap_add(2)) } else if has_acc { ts.texts.get_str(pos.wrap_add(1)) } else { "" };
         let +init_r = if has_acc {
-            Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(3), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1)
+            Ir.Low.expr(fuel.sat_sub(1), 1, ts, if plus_acc { pos.wrap_add(4) } else { pos.wrap_add(3) }, syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1)
         } else {
             Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "Unit", counter)
         };
-        if init_r.err != "" {
-            init_r
-        } else {
+        if init_r.err != "" { init_r } else {
             let +p_iter = if has_acc && ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
             let +ivar = ts.texts.get_str(p_iter);
             let +sr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_iter.wrap_add(2), syms, vtypes.insert("$tail", "0"), init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
-            if sr.err != "" {
-                sr
-            } else if ts.kinds.get_u64(sr.pos) == 33 {
-                let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.arena, sr.decls, sr.counter, 0, "", 1);
-                if er.err != "" {
-                    er
-                } else {
-                    let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
-                    let +fvt0 = vtypes.insert(ivar, "U64").insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
-                    let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
-                    let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.arena, er.decls, er.counter, 0, "", 1);
-                    if br.err != "" {
-                        br
-                    } else {
-                        let (ar1, nid) = Ir.Arena.push(br.arena, 19, acc_ty, acc_name, ivar, acc_ty, init_r.node, sr.node, er.node, br.node);
-                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), acc_ty, br.counter)
-                    }
-                }
-            } else {
+            if sr.err != "" { sr } else {
                 let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
-                let +ety = if sr.ty.starts_with("Array<") { Check.Types.arr_inner(sr.ty) } else { "U64" };
-                let +fvt0 = vtypes.insert(ivar, ety).insert("$reuse:".concat(ivar), "1").insert("$tail", "0");
-                let +fvt = if has_acc { fvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { fvt0 };
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.arena, sr.decls, sr.counter, 0, "", 1);
-                if br.err != "" {
-                    br
+                if ts.kinds.get_u64(sr.pos) == 33 {
+                    let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.arena, sr.decls, sr.counter, 0, "", 1);
+                    if er.err != "" { er } else {
+                        let +fvt = Ir.LowLoop.for_env(vtypes, ivar, "U64", has_acc, acc_name, acc_ty);
+                        let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.arena, er.decls, er.counter, 0, "", 1);
+                        if br.err != "" { br } else {
+                            let +out_ty = if has_acc { Ir.LowLoop.for_out_ty(acc_ty, br.ty) } else { "Unit" };
+                            let (ar1, nid) = Ir.Arena.push(br.arena, 19, out_ty, acc_name, ivar, out_ty, init_r.node, sr.node, er.node, br.node);
+                            Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), out_ty, br.counter)
+                        }
+                    }
                 } else {
-                    let (ar1, nid) = Ir.Arena.push(br.arena, 20, acc_ty, acc_name, ivar, f"${acc_ty}|${ety}", init_r.node, sr.node, br.node, 0);
-                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), acc_ty, br.counter)
+                    let +ety = if sr.ty.starts_with("Array<") { Check.Types.arr_inner(sr.ty) } else { "U64" };
+                    let +fvt = Ir.LowLoop.for_env(vtypes, ivar, ety, has_acc, acc_name, acc_ty);
+                    let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.arena, sr.decls, sr.counter, 0, "", 1);
+                    if br.err != "" { br } else {
+                        let +out_ty = if has_acc { Ir.LowLoop.for_out_ty(acc_ty, br.ty) } else { "Unit" };
+                        let (ar1, nid) = Ir.Arena.push(br.arena, 20, out_ty, acc_name, ivar, f"${out_ty}|${ety}", init_r.node, sr.node, br.node, 0);
+                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), out_ty, br.counter)
+                    }
                 }
             }
         }
@@ -151,35 +145,25 @@ fn Ir.LowStmt.let_bind_body(
         if vname.starts_with("_") && vty.starts_with("Result<") {
             Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, Core.Fmt.fmt_diag("DroppedResult", ts, p_name, f"cannot discard Result '${vty}' with '_' binding", "handle with match or propagate with '?'"))
         } else {
-            let +uses = if is_reuse || Lex.is_copy_type(vty) || vtypes.get_str("$in_law") == "1" {
-                0
+            let +is_shadow = vtypes.contains(vname);
+            let +cname = if is_shadow { "_sh".concat(vr.counter.to_str()) } else { vname };
+            let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
+            let +is_rc = Ir.Arena.is_rc_or_box_ty(syms.struct_fields.contains("$fields:".concat(vty)) || syms.struct_fields.contains("$fields:".concat(Ir.Layout.base_type(vty))), vty);
+            let +is_fresh = Ir.Arena.is_fresh_node(vr.arena, vr.node);
+            let +nvt0 = vtypes.insert(vname, vty);
+            let +nvt0b = if vname == vtypes.get_str("$p0") { nvt0.insert("$p0", "").insert("$nonzero:".concat(vname), "") } else { nvt0 };
+            let +nvt_s = if rhs_sec { nvt0b.insert("$secret:".concat(vname), "1") } else if rhs_pub { nvt0b.insert("$public:".concat(vname), "1") } else { nvt0b };
+            let +nvt1 = if is_shadow { nvt_s.insert("$cvar:".concat(vname), cname) } else { nvt_s };
+            let +nvt = nvt1.insert("$reuse:".concat(vname), "1");
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, c_next, 0, "", 1);
+            if br.err != "" {
+                br
             } else {
-                let +end_blk = Core.Ast.skip_braced(ts.kinds.len().wrap_add(1), ts, p_body, 1);
-                Check.Types.count_var_uses(end_blk.sat_sub(p_body).wrap_add(1), ts, p_body, end_blk, vname, 0, 0)
-            };
-            if uses > 1 {
-                Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, Core.Fmt.fmt_diag("AffineMoveError", ts, p_name, f"non-copy binding '${vname}' used more than once", f"mark binding reusable with 'let +${vname}'"))
-            } else {
-                let +is_shadow = vtypes.contains(vname);
-                let +cname = if is_shadow { "_sh".concat(vr.counter.to_str()) } else { vname };
-                let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
-                let +is_rc = Ir.Arena.is_rc_or_box_ty(syms.struct_fields.contains("$fields:".concat(vty)) || syms.struct_fields.contains("$fields:".concat(Ir.Layout.base_type(vty))), vty);
-                let +is_fresh = Ir.Arena.is_fresh_node(vr.arena, vr.node);
-                let +nvt0 = vtypes.insert(vname, vty);
-                let +nvt0b = if vname == vtypes.get_str("$p0") { nvt0.insert("$p0", "").insert("$nonzero:".concat(vname), "") } else { nvt0 };
-                let +nvt_s = if rhs_sec { nvt0b.insert("$secret:".concat(vname), "1") } else if rhs_pub { nvt0b.insert("$public:".concat(vname), "1") } else { nvt0b };
-                let +nvt1 = if is_shadow { nvt_s.insert("$cvar:".concat(vname), cname) } else { nvt_s };
-                let +nvt = if is_reuse || Lex.is_copy_type(vty) { nvt1.insert("$reuse:".concat(vname), "1") } else { nvt1 };
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, c_next, 0, "", 1);
-                if br.err != "" {
-                    br
-                } else {
-                    let +f0 = if is_reuse { 1 } else { 0 };
-                    let +f1 = if is_rc { f0.bit_or(2) } else { f0 };
-                    let +f2 = if is_fresh { f1.bit_or(4) } else { f1 };
-                    let (ar1, nid) = Ir.Arena.push(br.arena, 10, br.ty, vname, cname, vty, vr.node, br.node, 0, f2);
-                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
-                }
+                let +f0 = if is_reuse || (is_rc && Ir.Opt.count_uses(br.arena.op.len().wrap_add(16), br.arena, br.node, cname, 0) > 1) { 1 } else { 0 };
+                let +f1 = if is_rc { f0.bit_or(2) } else { f0 };
+                let +f2 = if is_fresh { f1.bit_or(4) } else { f1 };
+                let (ar1, nid) = Ir.Arena.push(br.arena, 10, br.ty, vname, cname, vty, vr.node, br.node, 0, f2);
+                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
             }
         }
     }
@@ -199,13 +183,14 @@ fn Ir.LowStmt.let_else(
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
         let +et = ts.texts.get_str(pos.wrap_add(1));
-        let +vn = ts.texts.get_str(pos.wrap_add(3));
-        let +is_opt = et == "Option" && vn == "Some";
-        let +is_res = et == "Result" && vn == "Ok";
+        let +is_bare = ts.kinds.get_u64(pos.wrap_add(2)) == 4;
+        let +vn = if is_bare { et } else { ts.texts.get_str(pos.wrap_add(3)) };
+        let +is_opt = (is_bare && et == "Some") || (et == "Option" && vn == "Some");
+        let +is_res = (is_bare && et == "Ok") || (et == "Result" && vn == "Ok");
         if is_opt == false && is_res == false {
-            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("SyntaxError", ts, pos, f"unsupported let-else pattern '${et}::${vn}'", "use Option::Some(x) or Result::Ok(x)"))
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("SyntaxError", ts, pos, f"unsupported let-else pattern '${et}::${vn}'", "use Some(x) / Option::Some(x) or Ok(x) / Result::Ok(x)"))
         } else {
-            let +p_in = pos.wrap_add(5);
+            let +p_in = if is_bare { pos.wrap_add(3) } else { pos.wrap_add(5) };
             let +is_reuse = ts.kinds.get_u64(p_in) == 24;
             let +p_b = if is_reuse { p_in.wrap_add(1) } else { p_in };
             let +bname = ts.texts.get_str(p_b);
@@ -268,7 +253,7 @@ fn Ir.LowStmt.let_else_body(
             let +c_next = if is_shadow { er.counter.wrap_add(1) } else { er.counter };
             let +nvt0 = vtypes.insert(bname, ity);
             let +nvt1 = if is_shadow { nvt0.insert("$cvar:".concat(bname), cname) } else { nvt0 };
-            let +nvt = if is_reuse || Lex.is_copy_type(ity) { nvt1.insert("$reuse:".concat(bname), "1") } else { nvt1 };
+            let +nvt = nvt1.insert("$reuse:".concat(bname), "1");
             let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, er.arena, er.decls, c_next, 0, "", 1);
             if br.err != "" {
                 br
@@ -296,7 +281,9 @@ fn Ir.LowStmt.let_expr(
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
         let +kw = ts.texts.get_str(pos);
-        if kw == "return" {
+        if kw == "break" {
+            Ir.LowLoop.break_expr(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, true)
+        } else if kw == "return" {
             let +rr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
             if rr.err != "" {
                 rr
@@ -307,7 +294,7 @@ fn Ir.LowStmt.let_expr(
                 Ir.Arena.low_ok(ar1, rr.decls, nid, p_next, rr.ty, rr.counter)
             }
         } else if kw == "let" {
-            if (ts.texts.get_str(pos.wrap_add(1)) == "Option" || ts.texts.get_str(pos.wrap_add(1)) == "Result") && ts.kinds.get_u64(pos.wrap_add(2)) == 12 {
+            if ((ts.texts.get_str(pos.wrap_add(1)) == "Option" || ts.texts.get_str(pos.wrap_add(1)) == "Result") && ts.kinds.get_u64(pos.wrap_add(2)) == 12) || ((ts.texts.get_str(pos.wrap_add(1)) == "Some" || ts.texts.get_str(pos.wrap_add(1)) == "Ok") && ts.kinds.get_u64(pos.wrap_add(2)) == 4) {
                 Ir.LowStmt.let_else(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
             } else if ts.kinds.get_u64(pos.wrap_add(1)) == 4 {
                 Ir.LowStmt.let_tup(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
@@ -401,7 +388,7 @@ fn Ir.LowStmt.while_expr(
         } else {
             let +p_cond = if has_acc && ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
             let +acc_ty = if has_acc { Check.Types.resolve_concrete_ty(init_r.ty) } else { "Unit" };
-            let +wvt0 = vtypes.insert("$tail", "0");
+            let +wvt0 = vtypes.insert("$tail", "0").insert("$in_for", "1").insert("$for_acc_name", acc_name).insert("$for_acc_ty", acc_ty);
             let +wvt = if has_acc { wvt0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1") } else { wvt0 };
             let +cr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_cond, syms, wvt, init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
             if cr.err != "" {

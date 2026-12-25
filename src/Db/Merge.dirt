@@ -197,20 +197,22 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
 }
 
 fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
-    let +sq = Core.Query.sql_quote(src_branch);
-    let +pq = Core.Query.sql_quote(snap_br);
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name"));
-    let +closure = Core.Sql.from("my_mod").select("name")
-        .union(Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("closure", "c", "d.def_name = c.name").where_eq("d.branch", src_branch))
-        .union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("closure", "c", "d.dep_name = c.name").where_eq("d.branch", "main"));
-    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join("base_defs", "p", f"p.branch = ${pq} AND p.name = m.name").where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join("defs", "m", "m.branch = 'main' AND m.name = p.name").where_eq("p.branch", snap_br).where_null("m.name"));
-    let +ov = Core.Sql.run(
+    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+    let +dn_step = Core.QueryDdl.join_on(Core.Sql.from_as("dn", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", src_branch).where_col("d.def_name", "=", "c.name"));
+    let +dn = Core.Sql.from("my_mod").select("name").union(dn_step);
+    let +up_step = Core.QueryDdl.join_on(Core.Sql.from_as("up", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
+    let +up = Core.Sql.from("my_mod").select("name").union(up_step);
+    let +cone = Core.Sql.from("dn").select("name").union(Core.Sql.from("up").select("name"));
+    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
+    let +ov = Core.Sql.run_ro(
         db,
-        Core.Sql.from_as("closure", "c")
+        Core.Sql.from_as("cone", "c")
             .with_cte("my_mod", "name", my_mod)
-            .with_cte("closure", "name", closure)
+            .with_cte("dn", "name", dn)
+            .with_cte("up", "name", up)
+            .with_cte("cone", "name", cone)
             .with_cte("main_chg", "name", main_chg)
             .select("c.name").join("main_chg", "m", "m.name = c.name").limit(1)
     );

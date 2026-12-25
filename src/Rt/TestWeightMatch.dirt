@@ -1,0 +1,213 @@
+fn Rt.TestWeightMatch.run_prog(+name: String, +src: String, +want: String) -> U64 needs { Fs, Process, Env, Io } {
+    let +bb = Env.get("DIRT_BRANCH_BIN");
+    let +sb = Env.get("DIRT_SELF_BIN");
+    let +dirt = if bb != "" { bb } else if sb != "" { sb } else { Db.Runner.self_exe_path() };
+    let +sp = f"/tmp/dt_wm_${name}.dirt";
+    let +bp = f"/tmp/dt_wm_${name}.bin";
+    let _w = Core.Fs.write_ok(sp, src);
+    let +comp = Core.Proc.run_out(dirt, sp, bp, "", "", "");
+    let +run = if comp.starts_with("0\n") { Core.Proc.run_out(bp, "", "", "", "", "") } else { comp };
+    assert(comp.starts_with("0\n") && run == want, f"weight_match ${name}: comp=${comp} run=${run} want=${want}")
+}
+
+host_test Rt.TestWeightMatch.selftest_bare_prelude_ctors() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = r#"error Bad { code: U64 }
+fn maybe_inc(x: U64) -> Option<U64> {
+    if x == 0 { None } else { Some(x.wrap_add(1)) }
+}
+fn check_pos(x: U64) -> Result<U64, Bad> {
+    if x == 0 { Err(Bad { code: 7 }) } else { Ok(x.wrap_mul(2)) }
+}
+fn nested_ok(x: U64) -> Result<Option<U64>, Bad> {
+    if x == 0 { Err(Bad { code: 1 }) } else if x == 1 { Ok(None) } else { Ok(Some(x)) }
+}
+fn unwrap_let_else(o: Option<U64>) -> U64 {
+    let Some(v) = o else { return 99; };
+    v
+}
+fn unwrap_ok_else(r: Result<U64, Bad>) -> U64 {
+    let Ok(v) = r else { return 88; };
+    v
+}
+law bare_some_eq(x: U64) -> {
+    match Some(x) { Some(v) => v == x, None => false }
+}
+law bare_maybe_zero(x: U64) -> {
+    if x == 0 { match maybe_inc(x) { Some(_) => false, None => true } } else { true }
+}
+fn main() -> U64 {
+    let a = match maybe_inc(5) { Some(v) => v, None => 0 };
+    let b = match maybe_inc(0) { Some(_) => 99, None => 10 };
+    let c = match check_pos(4) { Ok(v) => v, Err(_) => 0 };
+    let d = match check_pos(0) { Ok(_) => 0, Err(e) => e.code };
+    let e1 = match nested_ok(9) { Ok(Some(v)) => v, Ok(None) => 0, Err(_) => 0 };
+    let e2 = match nested_ok(1) { Ok(Some(_)) => 0, Ok(None) => 3, Err(_) => 0 };
+    let e3 = match nested_ok(0) { Ok(Some(_)) => 0, Ok(None) => 0, Err(e) => e.code };
+    let local_opt = if a == 6 { Some(11) } else { None };
+    let f = unwrap_let_else(local_opt);
+    let g = unwrap_let_else(None);
+    let h = unwrap_ok_else(check_pos(3));
+    let k = unwrap_ok_else(check_pos(0));
+    if a == 6 && b == 10 && c == 8 && d == 7 && e1 == 9 && e2 == 3 && e3 == 1 && f == 11 && g == 99 && h == 6 && k == 88 { 42 } else { 1 }
+}
+"#;
+        Rt.TestWeightMatch.run_prog("bare_ctors", src, "42\n")
+    }
+}
+
+host_test Rt.TestWeightMatch.selftest_bounded_for_tuple_and_break() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = r#"struct Stat { sum: U64, cnt: U64 }
+fn find_first_gt(arr: Array<U64>, limit: U64) -> Option<U64> {
+    for acc = None; x in arr {
+        if x > limit { break Some(x) } else { acc }
+    }
+}
+fn main() -> U64 {
+    let arr = Array::new().push(2).push(5).push(8).push(11);
+    let (sum, doubled) = for (s, out) = (0, Array::new()); x in arr {
+        (s.wrap_add(x), out.push(x.wrap_mul(2)))
+    };
+    let d2 = match doubled.get(2) { Some(v) => v, None => 0 };
+    let (c0, c1, c2) = for (a, b, c) = (0, 0, 0); i in 0..6 {
+        (a.wrap_add(1), b.wrap_add(i), c.wrap_add(i.wrap_mul(i)))
+    };
+    let st = for acc = Stat { sum: 0, cnt: 0 }; x in arr {
+        Stat { sum: acc.sum.wrap_add(x), cnt: acc.cnt.wrap_add(1) }
+    };
+    let early_range = for acc = 0; i in 0..100 {
+        if i == 5 { break acc } else { acc.wrap_add(i) }
+    };
+    let early_bare = for acc = 0; i in 0..100 {
+        if i == 4 { break } else { acc.wrap_add(i) }
+    };
+    let early_tup = for (s, n) = (0, 0); x in arr {
+        if x > 6 { break (s, n) } else { (s.wrap_add(x), n.wrap_add(1)) }
+    };
+    let found = match find_first_gt(arr, 6) { Some(v) => v, None => 0 };
+    let not_found = match find_first_gt(arr, 99) { Some(_) => 1, None => 7 };
+    let nested = for outer = 0; i in 0..4 {
+        let inner = for acc = 0; j in 0..10 {
+            if j == i { break acc } else { acc.wrap_add(1) }
+        };
+        outer.wrap_add(inner)
+    };
+    let r0 = MemStats::reuse_count();
+    let (tsum, tarr) = for (s, a) = (0, Array::new()); i in 0..1000 {
+        (s.wrap_add(i), a.push(i))
+    };
+    let treuses = MemStats::reuse_count().sat_sub(r0);
+    if sum == 26 && d2 == 16 && c0 == 6 && c1 == 15 && c2 == 55 && st.sum == 26 && st.cnt == 4 && early_range == 10 && early_bare == 6 && early_tup.0 == 7 && early_tup.1 == 2 && found == 8 && not_found == 7 && nested == 6 && tsum == 499500 && tarr.len() == 1000 && treuses >= 990 { 42 } else { 1 }
+}
+"#;
+        Rt.TestWeightMatch.run_prog("for_tuple_break", src, "42\n")
+    }
+}
+
+host_test Rt.TestWeightMatch.selftest_default_reuse_and_perceus() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = r#"fn cow_param(a: Array<U64>) -> U64 {
+    let b = a.push(99);
+    a.len().wrap_mul(10).wrap_add(b.len())
+}
+fn main() -> U64 {
+    let s = "hello";
+    let slen = s.len().wrap_add(s.len());
+    let a = Array::new().push(1);
+    let b = a.push(2);
+    let cow_local = a.len().wrap_mul(10).wrap_add(b.len());
+    let cow_p = cow_param(Array::new().push(5));
+    let r0 = MemStats::reuse_count();
+    let big = for acc = Array::new(); i in 0..1000 { acc.push(i) };
+    let reuses = MemStats::reuse_count().sat_sub(r0);
+    let +legacy = "ok";
+    let leg_len = legacy.len().wrap_add(legacy.len());
+    if slen == 10 && cow_local == 12 && cow_p == 12 && big.len() == 1000 && reuses >= 990 && leg_len == 4 { 42 } else { 1 }
+}
+"#;
+        Rt.TestWeightMatch.run_prog("default_reuse", src, "42\n")
+    }
+}
+
+host_test Rt.TestWeightMatch.selftest_explicit_arith_ops() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = r#"fn sum_down(rem: U64, acc: U64) -> U64 {
+    if rem == 0 { acc } else { sum_down(rem -| 1, acc +% rem) }
+}
+law sat_add_monotone(x: U8, y: U8) -> { (x +| y) >= x }
+law sat_sub_le(x: U64, y: U64) -> { (x -| y) <= x }
+law wrap_add_comm(x: U64, y: U64) -> { (x +% y) == (y +% x) }
+law wrap_sub_self(x: U64) -> { (x -% x) == 0 }
+law prec_mul_over_add(x: U64) -> { (1 +% 2 *% 3) == 7 && (x *% 0 +% 5) == 5 }
+fn main() -> U64 {
+    let a = (255).to_u8();
+    let b = (1).to_u8();
+    let wa = (a +% b).to_u64();
+    let ws = ((0).to_u8() -% b).to_u64();
+    let sa = (a +| (10).to_u8()).to_u64();
+    let ss = ((3).to_u8() -| (10).to_u8()).to_u64();
+    let prec = 2 +% 3 *% 4;
+    let sd = sum_down(10, 0);
+    let u32_w = ((10).to_u32() *% (4).to_u32() +% (2).to_u32()).to_u64();
+    if wa == 0 && ws == 255 && sa == 255 && ss == 0 && prec == 14 && sd == 55 && u32_w == 42 { 42 } else { 1 }
+}
+"#;
+        Rt.TestWeightMatch.run_prog("arith_ops", src, "42\n")
+    }
+}
+
+host_test Rt.TestWeightMatch.selftest_rc_dump_and_buckets() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = "fn main() -> U64 { for acc = 0; i in 0..5 { if i == 3 { break acc } else { acc.wrap_add(i) } } }\n";
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        let (r1, _n1) = Ir.Dump.rc_mod(im, syms.struct_fields, "");
+        let (r2, _n2) = Ir.DumpRc.mod(im, syms, "", false);
+        let +bk = Core.Scan.c_collect_buckets_loop(1, 0, Array::new(), Array::new());
+        assert(im.err == "" && r1.contains("error:") == false && r2.contains("error:") == false && bk.len() == 0, f"rc_dump_and_buckets: err=${im.err}")
+    }
+}
+
+host_test Rt.TestWeightMatch.selftest_stdlib_methods() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +src = r#"struct Pt { x: U64, y: U64 }
+law str_is_empty_len(s: String) -> { s.is_empty() == (s.len() == 0) }
+law str_ends_with_concat(s: String) -> { s.concat(".dirt").ends_with(".dirt") }
+law arr_new_is_empty(x: U64) -> { Array::new().is_empty() && Array::new().push(x).is_empty() == false }
+law map_new_is_empty(x: U64) -> { if x == 0 { Map::new().is_empty() } else { Map::new().is_empty() } }
+fn main() -> U64 {
+    let s0 = "";
+    let s1 = "hello.dirt";
+    let e_str = s0.is_empty() && s1.is_empty() == false;
+    let ew_ok = s1.ends_with(".dirt") && s1.ends_with(".rs") == false && "a".ends_with("abc") == false && "".ends_with("");
+    let b0 = Bytes::from_str("");
+    let b1 = Bytes::from_str("hi");
+    let e_bytes = b0.is_empty() && b1.is_empty() == false;
+    let a0 = Array::new();
+    let a1 = Array::new().push(10).push(20);
+    let e_arr = a0.is_empty() && a1.is_empty() == false;
+    let g_u1 = match a1.get(1) { Option::Some(v) => v, Option::None => 0 };
+    let g_u2 = match a1.get(9) { Option::Some(v) => v, Option::None => 7 };
+    let astr = Array::new().push("aa").push("bb");
+    let g_s1 = match astr.get(0) { Option::Some(v) => v == "aa", Option::None => false };
+    let g_s2 = match astr.get(5) { Option::Some(_) => false, Option::None => true };
+    let apts = Array::new().push(Pt { x: 3, y: 4 });
+    let g_p1 = match apts.get(0) { Option::Some(p) => p.x.wrap_add(p.y), Option::None => 0 };
+    let g_p2 = match apts.get(2) { Option::Some(_) => 99, Option::None => 1 };
+    let m0 = Map::new();
+    let m1 = Map::new().insert("k", 55);
+    let e_map = m0.is_empty() && m1.is_empty() == false;
+    let mg1 = match m1.get("k") { Option::Some(v) => v, Option::None => 0 };
+    let mg2 = match m1.get("z") { Option::Some(_) => 99, Option::None => 3 };
+    let ms = Map::new().insert("hi", "there");
+    let mgs = match ms.get("hi") { Option::Some(v) => v == "there", Option::None => false };
+    let mp = Map::new().insert("p", Pt { x: 8, y: 9 });
+    let mgp = match mp.get("p") { Option::Some(p) => p.x.wrap_add(p.y), Option::None => 0 };
+    let compat_ok = a1.get_u64(0) == 10 && astr.get_str(1) == "bb" && m1.get_u64("k") == 55 && ms.get_str("hi") == "there";
+    if e_str && ew_ok && e_bytes && e_arr && e_map && g_u1 == 20 && g_u2 == 7 && g_s1 && g_s2 && g_p1 == 7 && g_p2 == 1 && mg1 == 55 && mg2 == 3 && mgs && mgp == 17 && compat_ok { 42 } else { 1 }
+}
+"#;
+        Rt.TestWeightMatch.run_prog("stdlib_methods", src, "42\n")
+    }
+}
+

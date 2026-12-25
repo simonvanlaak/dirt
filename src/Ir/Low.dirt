@@ -28,7 +28,9 @@ fn Ir.Low.args(
         let +r = if is_thunk {
             Ir.Thunk.low_thunk_arg(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, exp_ty)
         } else {
-            Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos, syms, Ir.Low.no_tail(vtypes), ar, ds, counter, 0, "", 1)
+            let +avt0 = Ir.Low.no_tail(vtypes);
+            let +avt = if exp_ty.starts_with("Option<") || exp_ty.starts_with("Result<") { avt0.insert("$cur_ret", exp_ty) } else { avt0 };
+            Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos, syms, avt, ar, ds, counter, 0, "", 1)
         };
         if r.err != "" {
             r
@@ -90,8 +92,13 @@ fn Ir.Low.expr(
                 } else if vtypes.get_str("$in_law") == "1" && (k == 18 || k == 19) && (lhs_ty == "F64" || rr2.ty == "F64") {
                     Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("FloatEqInLaw", ts, pos, "F64 excluded from propositional == in laws", "use F64.eq_bits"))
                 } else if Check.Types.check_binop_ok(k, lhs_ty, rr2.ty) == false {
-                    let +hint = if k == 24 { "bare '+' is only for Nat; use .wrap_add(), .sat_add(), or .checked_add()" } else { "use explicit conversion (.to_u8/.to_u32/.to_u64/.to_i64)" };
+                    let +hint = if k == 24 { "bare '+' is only for Nat; use +% / +| or .wrap_add(), .sat_add(), .checked_add()" } else { "use explicit conversion (.to_u8/.to_u32/.to_u64/.to_i64)" };
                     Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"incompatible binary operand types '${lhs_ty}' and '${rr2.ty}'", hint))
+                } else if k >= 37 && k <= 41 {
+                    let +opm = if k == 37 { "wrap_add" } else if k == 38 { "wrap_sub" } else if k == 39 { "wrap_mul" } else if k == 40 { "sat_add" } else { "sat_sub" };
+                    let +rty = Check.Types.resolve_concrete_ty(Check.Types.unify_types(lhs_ty, rr2.ty));
+                    let (ar1, nid) = Ir.Arena.push(rr2.arena, 23, rty, opm, rty, "", lhs_id, rr2.node, 0, 0);
+                    Ir.Low.expr(fuel.sat_sub(1), 10, ts, rr2.pos, syms, vtypes, ar1, rr2.decls, rr2.counter, nid, rty, min_p)
                 } else {
                     let +is_en = syms.enum_set.contains(lhs_ty) || syms.enum_set.contains(rr2.ty);
                     let +eq_mode = if (k == 18 || k == 19) && syms.struct_fields.contains("$has_eq:".concat(lhs_ty)) {
@@ -259,16 +266,9 @@ fn Ir.Low.ident_p1(fuel: U64,
             } else if txt.starts_with("__dirt_") {
                 Ir.RtBundle.low_intrinsic(fuel, ts, pos, syms, vtypes, ar, ds, counter, txt)
             } else if txt == "Path.join" || txt == "Path.dirname" || txt == "Path.basename" {
-                let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter, 0, "$ANY");
-                if ar_r.err != "" {
-                    ar_r
-                } else {
-                    let +a0 = if ar_r.node > 0 { ar_r.arena.list_val.get_u64(ar_r.node) } else { 0 };
-                    let +n1 = if ar_r.node > 0 { ar_r.arena.list_nxt.get_u64(ar_r.node) } else { 0 };
-                    let +a1 = if n1 > 0 { ar_r.arena.list_val.get_u64(n1) } else { 0 };
-                    let (ar1, nid) = Ir.Arena.push(ar_r.arena, 56, "String", "Path", txt.slice(5, txt.len()), "", a0, a1, 0, 0);
-                    Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, "String", ar_r.counter)
-                }
+                Ir.LowMatchAdt.path_call(fuel, ts, pos, txt, syms, vtypes, ar, ds, counter)
+            } else if txt == "Some" || txt == "Ok" || txt == "Err" {
+                Ir.LowMatchAdt.opt_res_ctor(fuel, ts, pos, pos.wrap_add(2), txt, syms, vtypes, ar, ds, counter)
             } else if txt == "assert_eq" || txt == "assert" {
                 Ir.LowMod.assert_call(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, txt == "assert_eq")
             } else {
@@ -354,7 +354,9 @@ fn Ir.Low.ident_p3(fuel: U64,
     } else {
         let +txt = ts.texts.get_str(pos);
         let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
-        if syms.struct_fields.contains("$const:".concat(txt)) {
+        if txt == "None" {
+            Ir.LowMatchAdt.opt_res_ctor(fuel, ts, pos, pos.wrap_add(1), "None", syms, vtypes, ar, ds, counter)
+        } else if syms.struct_fields.contains("$const:".concat(txt)) {
             let +cty = syms.struct_fields.get_str("$const:".concat(txt));
             let (ar1, nid) = Ir.Arena.push(ar, 7, cty, txt, "", "", 0, 0, 0, 0);
             Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(1), cty, counter)
@@ -392,10 +394,11 @@ fn Ir.Low.if_expr(
                 tr
             } else {
                 let +p_else = tr.pos.wrap_add(2);
+                let +vt_e2 = if (tr.ty.starts_with("Option<") || tr.ty.starts_with("Result<")) && vt_else.get_str("$cur_ret") != tr.ty { vt_else.insert("$cur_ret", tr.ty) } else { vt_else };
                 let +er = if ts.texts.get_str(p_else) == "if" {
-                    Ir.Low.expr(fuel.sat_sub(1), 3, ts, p_else, syms, vt_else, tr.arena, tr.decls, tr.counter, 0, "", 1)
+                    Ir.Low.expr(fuel.sat_sub(1), 3, ts, p_else, syms, vt_e2, tr.arena, tr.decls, tr.counter, 0, "", 1)
                 } else {
-                    let +ei = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_else.wrap_add(1), syms, vt_else, tr.arena, tr.decls, tr.counter, 0, "", 1);
+                    let +ei = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_else.wrap_add(1), syms, vt_e2, tr.arena, tr.decls, tr.counter, 0, "", 1);
                     if ei.err != "" { ei } else { Ir.Arena.low_ok(ei.arena, ei.decls, ei.node, ei.pos.wrap_add(1), ei.ty, ei.counter) }
                 };
                 if er.err != "" {
@@ -403,7 +406,7 @@ fn Ir.Low.if_expr(
                 } else if Check.Types.types_compat(tr.ty, er.ty) == false {
                     Ir.Arena.low_err(er.arena, er.decls, pos, er.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"if branches have incompatible types '${tr.ty}' and '${er.ty}'", ""))
                 } else {
-                    let +ity = Check.Types.unify_types(tr.ty, er.ty);
+                    let +ity = if tr.ty == "$Never" { er.ty } else if er.ty == "$Never" { tr.ty } else { Check.Types.unify_types(tr.ty, er.ty) };
                     let (ar1, nid) = Ir.Arena.push(er.arena, 14, ity, "", "", "", cr.node, tr.node, er.node, 0);
                     Ir.Arena.low_ok(ar1, er.decls, nid, er.pos, ity, er.counter)
                 }
@@ -580,6 +583,8 @@ fn Ir.Low.primary_p1(fuel: U64,
             Ir.Low.provide_expr(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
         } else if txt == "while" {
             Ir.LowStmt.while_expr(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
+        } else if txt == "break" {
+            Ir.LowLoop.break_expr(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, false)
         } else if txt == "for" {
             Ir.LowStmt.for_expr(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
         } else if txt == "dispatch" && ts.kinds.get_u64(pos.wrap_add(1)) == 1 && ts.kinds.get_u64(pos.wrap_add(2)) == 4 {

@@ -9,7 +9,9 @@ fn Smt.Native.expr_ub(fuel: U64, +e: String, +bounds: Map<String, String>) -> St
             bounds.get_str(f"ub:${tr}")
         } else {
             let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 3 && ps.get_str(0) == "str.at_byte" {
+            if ps.len() == 2 && (ps.get_str(0) == "arr.len" || ps.get_str(0) == "map.len") {
+                "4611686018427387903"
+            } else if ps.len() == 3 && ps.get_str(0) == "str.at_byte" {
                 "255"
             } else if ps.len() == 3 && ps.get_str(0) == "+" {
                 let +u1 = Smt.Native.expr_ub(fuel.sat_sub(1), ps.get_str(1), bounds);
@@ -122,7 +124,7 @@ fn Smt.Native.fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>
             true
         } else {
             let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 2 && ps.get_str(0) == "str.len" {
+            if ps.len() == 2 && (ps.get_str(0) == "str.len" || ps.get_str(0) == "arr.len" || ps.get_str(0) == "map.len") {
                 true
             } else if ps.len() == 4 && ps.get_str(0) == "ite" {
                 Smt.Native.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(2), nonneg) && Smt.Native.fast_is_nonneg(fuel.sat_sub(1), ps.get_str(3), nonneg)
@@ -169,7 +171,7 @@ fn Smt.Native.fast_norm_binop(fuel: U64, +op: String, +a: String, +b: String) ->
     } else if op == "str.++" || op == "str.at_byte" || op == "str.prefixof" || op == "str.suffixof" || op == "str.contains" {
         Smt.Str.norm_binop(fuel, op, a, b)
     } else {
-        Smt.Native.fast_norm_bool(op, a, b)
+        Smt.Coll.norm_binop(fuel, op, a, b)
     }
 }
 
@@ -234,6 +236,8 @@ fn Smt.Native.fast_norm_expr(fuel: U64, +e: String) -> String {
             } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
                 let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
                 f"(${op} ${sub})"
+            } else if Smt.Str.ends_with(op, ".len") {
+                Smt.Coll.norm_unary(fuel.sat_sub(1), op, Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1)))
             } else {
                 tr
             }
@@ -256,6 +260,11 @@ fn Smt.Native.fast_norm_expr(fuel: U64, +e: String) -> String {
             let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
             Smt.Native.fast_norm_binop(fuel.sat_sub(1), ps.get_str(0), a, b)
+        } else if ps.len() == 4 && ps.get_str(0).starts_with("map.") {
+            let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
+            f"(${ps.get_str(0)} ${a} ${b} ${c})"
         } else {
             tr
         }

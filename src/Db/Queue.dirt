@@ -10,11 +10,22 @@ fn Db.Queue.branch_footprint(+db: String, +src_branch: String) -> String needs {
     let +r_cl = Core.Sql.from("my_mod").select("name").union(r_step);
     let +reg_keys = Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
         .union(Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
-    let +w_toks = Core.Sql.from("w_cl").select("'W:' || name AS name");
+    let +w_toks = Core.Sql.from("my_mod").select("'W:' || name AS name");
     let +r_toks = Core.Sql.from("r_cl").select("'R:' || name AS name");
+    let +comp_or = Core.Sql.pred()
+        .where("name", "LIKE", "Lex.%")
+        .where("name", "LIKE", "Parse.%")
+        .where("name", "LIKE", "Ir.%")
+        .where("name", "LIKE", "Type.%")
+        .where("name", "LIKE", "Check.%")
+        .where("name", "LIKE", "Smt.%")
+        .where("name", "LIKE", "Emit.%")
+        .where("name", "LIKE", "Boot.%")
+        .where("name", "LIKE", "Rt.%");
+    let +bar_tok = Core.Sql.from("w_cl").select("'@barrier' AS name").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%");
     let +raw = Core.Sql.run_ro(
         db,
-        Core.Sql.from_sub(w_toks.union(r_toks).union(reg_keys))
+        Core.Sql.from_sub(w_toks.union(r_toks).union(reg_keys).union(bar_tok))
             .with_cte("my_mod", "name", my_mod)
             .with_cte("w_cl", "name", w_cl)
             .with_cte("r_cl", "name", r_cl)
@@ -27,7 +38,7 @@ fn Db.Queue.build_wave_cmd_loop(rem: U64, +exe: String, +db: String, +ids: Array
     if rem == 0 || idx >= wave.len() {
         acc.concat("wait")
     } else {
-        let +id_s = ids.get_str(wave.get(idx));
+        let +id_s = ids.get_str(wave.get_u64(idx));
         let +part = f"env -u DIRT_HOST_TESTS '${exe}' merge '${db}' --queue-worker '${id_s}' </dev/null >/dev/null 2>&1 & ";
         Db.Queue.build_wave_cmd_loop(rem.sat_sub(1), exe, db, ids, wave, idx.wrap_add(1), acc.concat(part))
     }
@@ -97,7 +108,7 @@ fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: 
         let _e = Io.println("error: MergeQueueEnqueueFailed");
         3
     } else {
-        Db.Queue.wait_job_loop(3000, exe, db, jid.to_str(), sync_mirror)
+        Db.Queue.wait_job_loop(6000, exe, db, jid.to_str(), sync_mirror)
     }
 }
 
@@ -123,7 +134,8 @@ fn Db.Queue.footprint_has_compiler_loop(rem: U64, +lines: Array<String>, idx: U6
         false
     } else {
         let +ln = lines.get_str(idx).trim();
-        if ln != "" && Db.Queue.is_compiler_def(ln) {
+        let +cand = if ln.starts_with("W:") { ln.slice(2, ln.len()) } else { ln };
+        if cand != "" && (ln == "@barrier" || Db.Queue.is_compiler_def(cand)) {
             true
         } else {
             Db.Queue.footprint_has_compiler_loop(rem.sat_sub(1), lines, idx.wrap_add(1))
@@ -169,7 +181,7 @@ fn Db.Queue.fp_check_loop(rem: U64, +lines: Array<String>, idx: U64, +m: Map<Str
         false
     } else {
         let +tok = lines.get_str(idx).trim();
-        let +hit = if tok == "" {
+        let +hit = if tok == "" || tok == "@barrier" {
             false
         } else if tok.starts_with("R:") {
             let +k = tok.slice(2, tok.len());
@@ -189,7 +201,7 @@ fn Db.Queue.fp_map_loop(rem: U64, +lines: Array<String>, idx: U64, +m: Map<Strin
         m
     } else {
         let +tok = lines.get_str(idx).trim();
-        let +nm = if tok == "" {
+        let +nm = if tok == "" || tok == "@barrier" {
             m
         } else if tok.starts_with("R:") {
             let +k = tok.slice(2, tok.len());
@@ -213,7 +225,7 @@ fn Db.Queue.is_compiler_def(+name: String) -> Bool {
         || name.starts_with("Smt.")
         || name.starts_with("Emit.")
         || name.starts_with("Boot.")
-        || name.starts_with("Rt.")
+        || (name.starts_with("Rt.") && name.starts_with("Rt.Test") == false)
 }
 
 fn Db.Queue.list_has_token_loop(rem: U64, +xs: Array<String>, idx: U64, +tok: String) -> Bool {
@@ -266,7 +278,7 @@ fn Db.Queue.mark_wave_verifying_loop(rem: U64, +db: String, +ids: Array<String>,
     if rem == 0 || idx >= wave.len() {
         0
     } else {
-        let +id_s = ids.get_str(wave.get(idx));
+        let +id_s = ids.get_str(wave.get_u64(idx));
         let _u = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "verifying").where_int_eq("id", id_s));
         Db.Queue.mark_wave_verifying_loop(rem.sat_sub(1), db, ids, wave, idx.wrap_add(1))
     }
@@ -310,7 +322,7 @@ fn Db.Queue.overlaps_any_prior_loop(rem: U64, +fps: Array<String>, end_idx: U64,
 fn Db.Queue.pick_wave_indices(+fps: Array<String>, +barriers: Array<U64>, max_lanes: U64) -> Array<U64> {
     if fps.len() == 0 || max_lanes == 0 {
         Core.Util.empty_u64s()
-    } else if barriers.len() > 0 && barriers.get(0) != 0 {
+    } else if barriers.len() > 0 && barriers.get_u64(0) != 0 {
         Core.Util.empty_u64s().push(0)
     } else {
         Db.Queue.pick_wave_indices_loop(fps.len().wrap_add(1), fps, barriers, 0, max_lanes, Core.Util.empty_u64s())
@@ -327,7 +339,7 @@ fn Db.Queue.pick_wave_indices_loop(
 ) -> Array<U64> {
     if rem == 0 || idx >= fps.len() || acc.len() >= max_lanes {
         acc
-    } else if idx < barriers.len() && barriers.get(idx) != 0 {
+    } else if idx < barriers.len() && barriers.get_u64(idx) != 0 {
         acc
     } else {
         let +fp = fps.get_str(idx);
@@ -352,7 +364,7 @@ fn Db.Queue.run_wave_seq_loop(rem: U64, +db: String, +ids: Array<String>, +wave:
     if rem == 0 || idx >= wave.len() {
         0
     } else {
-        let _r = Db.Queue.run_worker(db, ids.get_str(wave.get(idx)));
+        let _r = Db.Queue.run_worker(db, ids.get_str(wave.get_u64(idx)));
         Db.Queue.run_wave_seq_loop(rem.sat_sub(1), db, ids, wave, idx.wrap_add(1))
     }
 }
@@ -435,14 +447,17 @@ fn Db.Queue.spawn_mirror_flush(+exe: String, +db: String) -> U64 needs { Fs, Pro
 }
 
 fn Db.Queue.status_cli(+db: String) -> U64 needs { Sqlite, Io } {
-    let _t = Db.Queue.ensure_tables(db);
-    let +rows = Core.Sql.run(
-        db,
-        Core.Sql.from("merge_queue")
-            .select("id || '\t' || status || '\tbarrier=' || is_barrier || '\trc=' || exit_code || '\t' || branch")
-            .order_by("id", "DESC")
-            .limit(20)
-    );
+    let +q = Core.Sql.from("merge_queue")
+        .select("id || '\t' || status || '\tbarrier=' || is_barrier || '\trc=' || exit_code || '\t' || branch")
+        .order_by("id", "DESC")
+        .limit(20);
+    let +rows0 = Core.Sql.run_ro(db, q);
+    let +rows = if rows0.starts_with("ERROR") {
+        let _t = Db.Queue.ensure_tables(db);
+        Core.Sql.run_ro(db, q)
+    } else {
+        rows0
+    };
     let _p1 = Io.println(if rows == "" || rows == "OK" || rows.starts_with("ERROR") { "merge_queue: (empty)" } else { rows });
     let +dirty = Db.Schema.get_meta(db, "mirror_dirty_hash");
     let +synced = Db.Schema.get_meta(db, "mirror_synced_hash");
@@ -452,10 +467,10 @@ fn Db.Queue.status_cli(+db: String) -> U64 needs { Sqlite, Io } {
 }
 
 fn Db.Queue.wait_job_loop(rem: U64, +exe: String, +db: String, +job_id_s: String, sync_mirror: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +st = Core.Sql.run(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", job_id_s).limit(1));
+    let +st = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", job_id_s).limit(1));
     if st == "done" || st == "failed" {
-        let +rc_s = Core.Sql.run(db, Core.Sql.from("merge_queue").select("exit_code").where_int_eq("id", job_id_s).limit(1));
-        let +out0 = Core.Sql.run(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", job_id_s).limit(1));
+        let +rc_s = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("exit_code").where_int_eq("id", job_id_s).limit(1));
+        let +out0 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", job_id_s).limit(1));
         let +out = if out0 == "OK" || out0.starts_with("ERROR") { "" } else { out0 };
         let _p = if out != "" { Io.println(out) } else { true };
         let +rc = Core.Str.str_to_u64(rc_s);
@@ -472,15 +487,15 @@ fn Db.Queue.wait_job_loop(rem: U64, +exe: String, +db: String, +job_id_s: String
         9
     } else {
         let +qlk = db.concat(".queue.lock");
-        let +try_cmd = f"if command -v flock >/dev/null 2>&1; then flock -n -E 200 '${qlk}' env -u DIRT_HOST_TESTS '${exe}' merge '${db}' --drain; else exit 127; fi";
+        let +try_cmd = f"if command -v flock >/dev/null 2>&1; then if flock -n '${qlk}' true 2>/dev/null; then nohup flock -n '${qlk}' env -u DIRT_HOST_TESTS '${exe}' merge '${db}' --drain </dev/null >/dev/null 2>&1 & exit 201; else exit 200; fi; else exit 127; fi";
         let +res = Core.Proc.run_out("sh", "-c", try_cmd, "", "", "");
         let _fb = if res.starts_with("127\n") {
             Db.Queue.drain_entry(exe, db)
         } else {
             0
         };
-        let _sl = if res.starts_with("200\n") {
-            Core.Proc.run_out("sleep", "0.15", "", "", "", "")
+        let _sl = if res.starts_with("200\n") || res.starts_with("201\n") {
+            Core.Proc.run_out("sleep", "0.25", "", "", "", "")
         } else {
             "0\n"
         };
@@ -499,6 +514,7 @@ law Db.Queue.is_compiler_def_spec(dummy: Bool) -> {
         && Db.Queue.is_compiler_def("Emit.build")
         && Db.Queue.is_compiler_def("Boot.cli")
         && Db.Queue.is_compiler_def("Rt.io")
+        && Db.Queue.is_compiler_def("Rt.TestQueue.x") == false
         && Db.Queue.is_compiler_def("Db.Queue.enqueue") == false
         && Db.Queue.is_compiler_def("Cli.Main.run") == false
         && Db.Queue.is_compiler_def("") == false

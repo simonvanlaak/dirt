@@ -1,0 +1,78 @@
+fn Ir.EmitSmtExt.expr_ext(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    let +ar = m.arena;
+    let +op = ar.op.get_u64(nid);
+    let +ty = ar.ty.get_str(nid);
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    let +c = ar.c.get_u64(nid);
+    if op == 11 {
+        Ir.EmitSmtExt.tup_destruct(fuel, m, nid, syms, lmap)
+    } else if op == 19 {
+        Ir.EmitSmtExt.for_range(fuel, m, nid, syms, lmap)
+    } else if op == 44 {
+        let +ar_r = Ir.EmitSmt.args(fuel.sat_sub(1), m, a, syms, lmap, "");
+        if ar_r.err != "" { ar_r } else { ExprRes { pos: 0, stmts: "", expr: f"(mk__Tuple ${ar_r.expr})", ty: ty, counter: 0, err: "" } }
+    } else if op == 45 {
+        let +lr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+        if lr.err != "" { lr } else { ExprRes { pos: 0, stmts: "", expr: f"(fld__${c.to_str()} ${lr.expr})", ty: ty, counter: 0, err: "" } }
+    } else {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: f"SkipSmt:IR op ${op.to_str()} (${s1}.${s2})" }
+    }
+}
+
+fn Ir.EmitSmtExt.for_range(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    let +ar = m.arena;
+    let +ty = ar.ty.get_str(nid);
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    let +b = ar.b.get_u64(nid);
+    let +c = ar.c.get_u64(nid);
+    let +d = ar.d.get_u64(nid);
+    if s1 == "" {
+        ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "SkipSmt:IR op 19 (unit for)" }
+    } else {
+        let +ir = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+        let +lor = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+        let +hir = Ir.EmitSmt.expr(fuel.sat_sub(1), m, c, syms, lmap);
+        let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, d, syms, lmap);
+        if ir.err != "" { ir }
+        else if lor.err != "" { lor }
+        else if hir.err != "" { hir }
+        else if br.err != "" { br }
+        else {
+            let +step1 = f"(let ((v__${s1} ${ir.expr}) (v__${s2} ${lor.expr})) ${br.expr})";
+            let +e = f"(ite (>= ${lor.expr} ${hir.expr}) ${ir.expr} (ite (= (+ ${lor.expr} 1) ${hir.expr}) ${step1} (for__range ${ir.expr} ${lor.expr} ${hir.expr})))";
+            ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: "" }
+        }
+    }
+}
+
+fn Ir.EmitSmtExt.tup_destruct(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +lmap: Map<String, String>) -> ExprRes {
+    let +ar = m.arena;
+    let +ty = ar.ty.get_str(nid);
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +s3 = ar.s3.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    let +b = ar.b.get_u64(nid);
+    let +c = ar.c.get_u64(nid);
+    let +rr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, a, syms, lmap);
+    if rr.err != "" {
+        rr
+    } else {
+        let +br = Ir.EmitSmt.expr(fuel.sat_sub(1), m, b, syms, lmap);
+        if br.err != "" {
+            br
+        } else {
+            let +tmp = f"v__tup_${nid.to_str()}";
+            let +ex = s3.split(",");
+            let +b0 = f"(v__${s1} (fld__0 ${tmp})) (v__${s2} (fld__1 ${tmp}))";
+            let +b1 = if c >= 3 && ex.len() >= 1 { f"${b0} (v__${ex.get_str(0)} (fld__2 ${tmp}))" } else { b0 };
+            let +b2 = if c >= 4 && ex.len() >= 2 { f"${b1} (v__${ex.get_str(1)} (fld__3 ${tmp}))" } else { b1 };
+            ExprRes { pos: 0, stmts: "", expr: f"(let ((${tmp} ${rr.expr})) (let (${b2}) ${br.expr}))", ty: ty, counter: 0, err: "" }
+        }
+    }
+}
+

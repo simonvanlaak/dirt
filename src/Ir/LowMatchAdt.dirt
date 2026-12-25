@@ -1,3 +1,81 @@
+fn Ir.LowMatchAdt.opt_res_ctor(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    arg_pos: U64,
+    +vname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if vname == "Some" {
+        let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, arg_pos, syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+        if r.err != "" { r } else {
+            let +cur_ret = vtypes.get_str("$cur_ret");
+            let +oty = if cur_ret.starts_with("Option<") && Check.Types.types_compat(r.ty, Core.Ast.opt_inner(cur_ret)) { cur_ret } else { f"Option<${Check.Types.resolve_concrete_ty(r.ty)}>" };
+            let (ar1, nid) = Ir.Arena.push(r.arena, 46, oty, "", "", "", r.node, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), oty, r.counter)
+        }
+    } else if vname == "None" {
+        let +cur_ret = vtypes.get_str("$cur_ret");
+        if cur_ret.starts_with("Option<") == false {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, "Option::None / None requires Option<T> context", ""))
+        } else {
+            let (ar1, nid) = Ir.Arena.push(ar, 47, cur_ret, "", "", "", 0, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, ds, nid, arg_pos, cur_ret, counter)
+        }
+    } else {
+        let +cur_ret = vtypes.get_str("$cur_ret");
+        let +is_ok = vname == "Ok";
+        let +exp_ty = if cur_ret.starts_with("Result<") { if is_ok { Core.Util.res_ok_ty(cur_ret) } else { Core.Util.res_err_ty(cur_ret) } } else { "" };
+        let +ar_vt = if exp_ty != "" { vtypes.insert("$tail", "0").insert("$cur_ret", exp_ty) } else { vtypes.insert("$tail", "0") };
+        let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, arg_pos, syms, ar_vt, ar, ds, counter, 0, "", 1);
+        if r.err != "" { r } else if cur_ret == "$THUNK" {
+            let +tr = if is_ok { f"Result<${Check.Types.resolve_concrete_ty(r.ty)}, String>" } else { f"Result<String, ${Check.Types.resolve_concrete_ty(r.ty)}>" };
+            let (ar1, nid) = Ir.Arena.push(r.arena, if is_ok { 48 } else { 49 }, tr, "", "", "", r.node, 0, 999999, 0);
+            Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), tr, r.counter)
+        } else if cur_ret.starts_with("Result<") == false {
+            Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} / ${vname} requires Result<T, E> return context", ""))
+        } else if is_ok == false && Check.Types.err_union_index(exp_ty, r.ty) < 999999 {
+            let +uidx = Check.Types.err_union_index(exp_ty, r.ty);
+            let (ar1, nid) = Ir.Arena.push(r.arena, 49, cur_ret, "", "", "", r.node, 0, uidx, 0);
+            Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), cur_ret, r.counter)
+        } else if Check.Types.types_compat(r.ty, exp_ty) == false {
+            Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Result::${vname} got '${r.ty}', expected '${exp_ty}'", ""))
+        } else {
+            let (ar1, nid) = Ir.Arena.push(r.arena, if is_ok { 48 } else { 49 }, cur_ret, "", "", "", r.node, 0, 999999, 0);
+            Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), cur_ret, r.counter)
+        }
+    }
+}
+
+fn Ir.LowMatchAdt.path_call(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +txt: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter, 0, "$ANY");
+    if ar_r.err != "" {
+        ar_r
+    } else {
+        let +a0 = if ar_r.node > 0 { ar_r.arena.list_val.get_u64(ar_r.node) } else { 0 };
+        let +n1 = if ar_r.node > 0 { ar_r.arena.list_nxt.get_u64(ar_r.node) } else { 0 };
+        let +a1 = if n1 > 0 { ar_r.arena.list_val.get_u64(n1) } else { 0 };
+        let (ar1, nid) = Ir.Arena.push(ar_r.arena, 56, "String", "Path", txt.slice(5, txt.len()), "", a0, a1, 0, 0);
+        Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, "String", ar_r.counter)
+    }
+}
+
 fn Ir.LowMatchAdt.res_opt(
     fuel: U64,
     +ts: TokStream,
@@ -15,13 +93,13 @@ fn Ir.LowMatchAdt.res_opt(
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, p_in, counter, "FuelExhausted")
     } else {
-        let +ov = ts.texts.get_str(p_in.wrap_add(2));
-        if ov == "Some" && ts.kinds.get_u64(p_in.wrap_add(3)) == 4 {
-            let +bname = ts.texts.get_str(p_in.wrap_add(4));
+        let +p_ov = if ts.texts.get_str(p_in) == "Option" && ts.kinds.get_u64(p_in.wrap_add(1)) == 12 { p_in.wrap_add(2) } else { p_in };
+        let +ov = ts.texts.get_str(p_ov);
+        if ov == "Some" && ts.kinds.get_u64(p_ov.wrap_add(1)) == 4 {
+            let +bname = ts.texts.get_str(p_ov.wrap_add(2));
             let +oity = Core.Ast.opt_inner(ity);
-            let +avt0 = vtypes.insert(bname, oity);
-            let +avt = if Lex.is_copy_type(oity) { avt0.insert("$reuse:".concat(bname), "1") } else { avt0 };
-            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_in.wrap_add(8), syms, avt, ar, ds, counter, 0, "", 1);
+            let +avt = vtypes.insert(bname, oity).insert("$reuse:".concat(bname), "1");
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_ov.wrap_add(6), syms, avt, ar, ds, counter, 0, "", 1);
             if br.err != "" { br } else {
                 let +pk = if is_ok_arm { "res_ok_some" } else { "res_err_some" };
                 let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, pk, bname, "", 0, br.node, 0, 0);
@@ -31,7 +109,7 @@ fn Ir.LowMatchAdt.res_opt(
                 Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
             }
         } else {
-            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_in.wrap_add(5), syms, vtypes, ar, ds, counter, 0, "", 1);
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_ov.wrap_add(3), syms, vtypes, ar, ds, counter, 0, "", 1);
             if br.err != "" { br } else {
                 let +pk = if is_ok_arm { "res_ok_none" } else { "res_err_none" };
                 let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, pk, "", "", 0, br.node, 0, 0);

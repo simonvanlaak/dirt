@@ -1,0 +1,156 @@
+fn Ir.LowLoop.break_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+    consume_semi: Bool,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if vtypes.get_str("$in_for") != "1" {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("SyntaxError", ts, pos, "'break' is only valid inside a 'for' or 'while' loop", "use 'break expr' inside a bounded 'for' loop"))
+    } else {
+        let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+        let +acc_ty = vtypes.get_str("$for_acc_ty");
+        let +acc_nm = vtypes.get_str("$for_acc_name");
+        if nk == 7 || nk == 13 || nk == 10 || nk == 5 {
+            let +p_next = if consume_semi && nk == 13 { pos.wrap_add(2) } else { pos.wrap_add(1) };
+            let (ar0, vnid) = if acc_nm != "" {
+                Ir.Arena.push(ar, 6, acc_ty, acc_nm, acc_nm, "", 0, 0, 0, 0)
+            } else {
+                (ar, 0)
+            };
+            let (ar1, nid) = Ir.Arena.push(ar0, 57, "$Never", "", "", "", vnid, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, ds, nid, p_next, "$Never", counter)
+        } else {
+            let +vr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+            if vr.err != "" {
+                vr
+            } else if acc_ty != "" && acc_ty != "Unit" && Check.Types.types_compat(acc_ty, vr.ty) == false {
+                Ir.Arena.low_err(vr.arena, vr.decls, pos, vr.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"break value type '${vr.ty}' does not match loop accumulator type '${acc_ty}'", ""))
+            } else {
+                let +p_next = if consume_semi && ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
+                let (ar1, nid) = Ir.Arena.push(vr.arena, 57, "$Never", "", "", "", vr.node, 0, 0, 0);
+                Ir.Arena.low_ok(ar1, vr.decls, nid, p_next, "$Never", vr.counter)
+            }
+        }
+    }
+}
+
+fn Ir.LowLoop.for_env(+vtypes: Map<String, String>, +ivar: String, +ity: String, has_acc: Bool, +acc_name: String, +acc_ty: String) -> Map<String, String> {
+    let +f0 = vtypes.insert(ivar, ity).insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar)
+        .insert("$tail", "0").insert("$in_for", "1").insert("$for_acc_name", acc_name).insert("$for_acc_ty", acc_ty);
+    if has_acc { f0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1").insert("$cvar:".concat(acc_name), acc_name) } else { f0 }
+}
+
+fn Ir.LowLoop.for_out_ty(+acc_ty: String, +body_ty: String) -> String {
+    if body_ty == "$Never" || body_ty == "" {
+        acc_ty
+    } else if (acc_ty == "Array" && body_ty.starts_with("Array<")) || (acc_ty == "Map" && body_ty.starts_with("Map<")) || (acc_ty == "Set" && body_ty.starts_with("Set<")) {
+        body_ty
+    } else if acc_ty.starts_with("Tuple<") && body_ty.starts_with("Tuple<") && body_ty.len() > acc_ty.len() {
+        body_ty
+    } else {
+        acc_ty
+    }
+}
+
+fn Ir.LowLoop.for_tup_emit(
+    fuel: U64,
+    +ts: TokStream,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    +fvt0: Map<String, String>,
+    +acc_name: String,
+    +acc_ty: String,
+    +ivar: String,
+    +n0: String,
+    +n1: String,
+    +extra: String,
+    arity: U64,
+    init_node: U64,
+    sr: IrLowRes,
+) -> IrLowRes {
+    if ts.kinds.get_u64(sr.pos) == 33 {
+        let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.arena, sr.decls, sr.counter, 0, "", 1);
+        if er.err != "" { er } else {
+            let +fvt = fvt0.insert(ivar, "U64").insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar);
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.arena, er.decls, er.counter, 0, "", 1);
+            if br.err != "" { br } else {
+                let +out_ty = Ir.LowLoop.for_out_ty(acc_ty, br.ty);
+                let (ar_v, vnid) = Ir.Arena.push(br.arena, 6, acc_ty, acc_name, acc_name, "", 0, 0, 0, 0);
+                let (ar_t, tnid) = Ir.Arena.push(ar_v, 11, br.ty, n0, n1, extra, vnid, br.node, arity, 0);
+                let (ar1, nid) = Ir.Arena.push(ar_t, 19, out_ty, acc_name, ivar, out_ty, init_node, sr.node, er.node, tnid);
+                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), out_ty, br.counter)
+            }
+        }
+    } else {
+        let +ety = if sr.ty.starts_with("Array<") { Check.Types.arr_inner(sr.ty) } else { "U64" };
+        let +fvt = fvt0.insert(ivar, ety).insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar);
+        let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.arena, sr.decls, sr.counter, 0, "", 1);
+        if br.err != "" { br } else {
+            let +out_ty = Ir.LowLoop.for_out_ty(acc_ty, br.ty);
+            let (ar_v, vnid) = Ir.Arena.push(br.arena, 6, acc_ty, acc_name, acc_name, "", 0, 0, 0, 0);
+            let (ar_t, tnid) = Ir.Arena.push(ar_v, 11, br.ty, n0, n1, extra, vnid, br.node, arity, 0);
+            let (ar1, nid) = Ir.Arena.push(ar_t, 20, out_ty, acc_name, ivar, f"${out_ty}|${ety}", init_node, sr.node, tnid, 0);
+            Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), out_ty, br.counter)
+        }
+    }
+}
+
+fn Ir.LowLoop.for_tup_expr(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +p0 = if ts.kinds.get_u64(pos.wrap_add(2)) == 24 { pos.wrap_add(3) } else { pos.wrap_add(2) };
+        let +n0 = ts.texts.get_str(p0);
+        let +p1 = if ts.kinds.get_u64(p0.wrap_add(2)) == 24 { p0.wrap_add(3) } else { p0.wrap_add(2) };
+        let +n1 = ts.texts.get_str(p1);
+        let +has2 = ts.kinds.get_u64(p1.wrap_add(1)) == 10;
+        let +p2 = if has2 { if ts.kinds.get_u64(p1.wrap_add(2)) == 24 { p1.wrap_add(3) } else { p1.wrap_add(2) } } else { p1 };
+        let +n2 = if has2 { ts.texts.get_str(p2) } else { "" };
+        let +has3 = has2 && ts.kinds.get_u64(p2.wrap_add(1)) == 10;
+        let +p3 = if has3 { if ts.kinds.get_u64(p2.wrap_add(2)) == 24 { p2.wrap_add(3) } else { p2.wrap_add(2) } } else { p2 };
+        let +n3 = if has3 { ts.texts.get_str(p3) } else { "" };
+        let +arity = if has3 { 4 } else if has2 { 3 } else { 2 };
+        let +p_eq = p3.wrap_add(2);
+        if ts.kinds.get_u64(p3.wrap_add(1)) != 5 || ts.kinds.get_u64(p_eq) != 17 {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("SyntaxError", ts, pos, "expected 'for (a, b) = init; ...'", "write 'for (a, b) = (0, Array::new()); x in arr { ... }'"))
+        } else {
+            let +acc_name = "_facc".concat(counter.to_str());
+            let +init_r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_eq.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter.wrap_add(1), 0, "", 1);
+            if init_r.err != "" {
+                init_r
+            } else if init_r.ty.starts_with("Tuple<") == false || Check.Types.tup_arity(init_r.ty) != arity {
+                Ir.Arena.low_err(init_r.arena, init_r.decls, pos, init_r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"for tuple accumulator expects ${arity.to_str()}-tuple, got '${init_r.ty}'", ""))
+            } else {
+                let +acc_ty = Check.Types.resolve_concrete_ty(init_r.ty);
+                let +p_iter = if ts.kinds.get_u64(init_r.pos) == 13 { init_r.pos.wrap_add(1) } else { init_r.pos };
+                let +ivar = ts.texts.get_str(p_iter);
+                let +sr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_iter.wrap_add(2), syms, vtypes.insert("$tail", "0"), init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
+                if sr.err != "" { sr } else {
+                    let +vt0 = vtypes.insert(n0, Check.Types.tup_elem_at(acc_ty, 0)).insert("$reuse:".concat(n0), "1").insert("$cvar:".concat(n0), n0)
+                        .insert(n1, Check.Types.tup_elem_at(acc_ty, 1)).insert("$reuse:".concat(n1), "1").insert("$cvar:".concat(n1), n1)
+                        .insert("$tail", "0").insert("$in_for", "1").insert("$for_acc_name", acc_name).insert("$for_acc_ty", acc_ty);
+                    let +vt1 = if has2 { vt0.insert(n2, Check.Types.tup_elem_at(acc_ty, 2)).insert("$reuse:".concat(n2), "1").insert("$cvar:".concat(n2), n2) } else { vt0 };
+                    let +vt2 = if has3 { vt1.insert(n3, Check.Types.tup_elem_at(acc_ty, 3)).insert("$reuse:".concat(n3), "1").insert("$cvar:".concat(n3), n3) } else { vt1 };
+                    Ir.LowLoop.for_tup_emit(fuel, ts, syms, vtypes, vt2, acc_name, acc_ty, ivar, n0, n1, f"${n2},${n3}", arity, init_r.node, sr)
+                }
+            }
+        }
+    }
+}
+

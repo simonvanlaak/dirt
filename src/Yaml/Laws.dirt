@@ -2,10 +2,37 @@ law Yaml.Laws.char_class_spec(c: U64) -> {
     Yaml.Token.is_plain_ascii(c) == (c >= 32 && c <= 126)
 }
 
+law Yaml.Laws.dump_empty_spec(x: U64) -> {
+    (x == 0 || x > 0) && Yaml.dump(Yaml.Token.empty_doc()) == "null\n"
+}
+
+law Yaml.Laws.emit_is_nonempty_coll_spec(x: U64) -> {
+    let +d0 = Yaml.Token.empty_doc();
+    let +d_seq = YamlDoc { kinds: Array::new().push(5), texts: Array::new().push(""), tags: Array::new().push(""), child_starts: Array::new().push(0), child_counts: Array::new().push(1), children: Array::new().push(0), root: 0, err: "", err_line: 0, err_col: 0, err_cause: 0 };
+    (x == 0 || x > 0)
+        && Yaml.Emit.is_nonempty_coll(d0, 0) == false
+        && Yaml.Emit.is_nonempty_coll(d_seq, 0)
+}
+
+law Yaml.Laws.emit_lead_spec(ind: U64) -> {
+    Yaml.Emit.scalar_lead(1, ind) == ""
+        && Yaml.Emit.scalar_lead(2, ind) == " "
+        && Yaml.Emit.scalar_lead(0, 2) == "  "
+        && Yaml.Emit.lead(1, ind) == ""
+        && Yaml.Emit.lead(2, 2) == "\n  "
+        && Yaml.Emit.lead(0, 2) == "  "
+}
+
 law Yaml.Laws.escape_loop_spec(s: String) -> {
     Yaml.Emit.escape_loop(0, s, 0, StrBuf::new()) == ""
         && Yaml.Emit.escape_loop(4, "a\"b", 0, StrBuf::new()) == "a\\\"b"
         && Yaml.Emit.escape_loop(4, "a\\n", 0, StrBuf::new()) == "a\\\\n"
+}
+
+law Yaml.Laws.find_colon_spec(s: String) -> {
+    Yaml.find_colon_loop(0, s, 0, false, false, false) == s.len()
+        && Yaml.find_colon_loop(3, "a:", 0, false, false, false) == 1
+        && Yaml.find_colon_loop(3, "ab", 0, false, false, false) == 2
 }
 
 law Yaml.Laws.fold_breaks_spec(x: U64) -> {
@@ -23,6 +50,14 @@ law Yaml.Laws.hex_digit_upper_spec(x: U64) -> {
         && Yaml.Token.hex_digit_upper(16) == "0"
 }
 
+law Yaml.Laws.load_oversize_spec(s: String) -> {
+    if s.len() > 1048576 {
+        Yaml.load(s).err_cause == 2 && Yaml.load(s).err.contains("1048576")
+    } else {
+        true
+    }
+}
+
 law Yaml.Laws.normalize_lf_spec(s: String) -> {
     Yaml.Token.normalize_lf_loop(0, s, 0, StrBuf::new()) == ""
         && Yaml.Token.normalize_lf_loop(4, "a\r\nb", 0, StrBuf::new()) == "a\nb"
@@ -31,6 +66,13 @@ law Yaml.Laws.normalize_lf_spec(s: String) -> {
 
 law Yaml.Laws.open_anc_prefix(name: String) -> {
     Yaml.Parse.open_anc_key(name).starts_with("__yaml_open__:")
+}
+
+law Yaml.Laws.parse_lines_loop_spec(k: String, v: String) -> {
+    let +m0 = Map::new().insert(k, v);
+    let +r0 = Yaml.parse_lines_loop(0, Array::new(), 0, Array::new(), Array::new(), Array::new(), Map::new(), m0);
+    let +r1 = Yaml.parse_lines_loop(2, Array::new(), 0, Array::new(), Array::new(), Array::new(), Map::new(), m0);
+    r0.get_str(k) == v && r1.get_str(k) == v
 }
 
 law Yaml.Laws.plain_stops_eof(s: String, pos: U64, in_flow: Bool, prev_blank: Bool) -> {
@@ -86,6 +128,12 @@ law Yaml.Laws.schema_yaml_tag_prefix(name: String) -> {
 
 law Yaml.Laws.skip_line_empty(rest: String) -> {
     if rest == "" || rest.starts_with("#") { Yaml.is_skip_line(rest) } else { true }
+}
+
+law Yaml.Laws.strip_comment_spec(s: String) -> {
+    Yaml.strip_comment_loop(0, s, 0, false, false, false) == s.len()
+        && Yaml.strip_comment_loop(3, " #", 0, false, false, false) == 1
+        && Yaml.strip_comment_loop(3, "ab", 0, false, false, false) == 2
 }
 
 law Yaml.Laws.token_byte_at_z_oob(s: String, pos: U64) -> {

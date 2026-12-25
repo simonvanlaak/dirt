@@ -4,12 +4,20 @@ host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
     let +b3 = Db.Queue.footprint_is_barrier("Emit.b", false) == false;
     let +b4 = Db.Queue.footprint_is_barrier("", true) == false;
     let +b5 = Db.Queue.footprint_is_barrier("  \nRt.x", true);
+    let +b6 = Db.Queue.footprint_is_barrier("W:Db.a\n@barrier", true);
+    let +b7 = Db.Queue.footprint_is_barrier("W:Db.a\nR:Emit.b", true) == false;
+    let +b8 = Db.Queue.footprint_is_barrier("W:Emit.b", true);
+    let +b9 = Db.Queue.footprint_is_barrier("W:Db.a\nW:Rt.TestQueue.x", true) == false;
     let +o1 = Db.Queue.footprints_overlap("A\nB", "C\nB");
     let +o2 = Db.Queue.footprints_overlap("A\nB", "C\nD") == false;
     let +o3 = Db.Queue.footprints_overlap("", "A") == false;
     let +o4 = Db.Queue.footprints_overlap("A", "") == false;
     let +o5 = Db.Queue.footprints_overlap("@reg:Cli:a", "@reg:Cli:a");
     let +o6 = Db.Queue.footprints_overlap(" \nA", "A");
+    let +o7 = Db.Queue.footprints_overlap("W:A\nR:Core.x", "W:B\nR:Core.x") == false;
+    let +o8 = Db.Queue.footprints_overlap("W:A\nR:B", "W:B");
+    let +o9 = Db.Queue.footprints_overlap("W:B", "W:A\nR:B");
+    let +o10 = Db.Queue.footprints_overlap("W:A\n@barrier", "W:B\n@barrier") == false;
     let +e = Db.Queue.pick_wave_indices(Core.Str.empty_strs(), Core.Util.empty_u64s(), 4);
     let +fps_b0 = Core.Str.empty_strs().push("A").push("B");
     let +bar_b0 = Core.Util.empty_u64s().push(1).push(0);
@@ -28,13 +36,13 @@ host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
     let +w1 = Core.Util.empty_u64s().push(0);
     let +cmd = Db.Queue.build_wave_cmd_loop(2, "/bin/dirt", "/tmp/a.db", ids, w1, 0, "");
     let +emp = Db.Queue.build_wave_cmd_loop(1, "/bin/dirt", "/tmp/a.db", ids, Core.Util.empty_u64s(), 0, "");
-    assert(b1 && b2 && b3 && b4 && b5, "footprint_is_barrier handles selfhost compiler prefixes")
-        .wrap_add(assert(o1 && o2 && o3 && o4 && o5 && o6, "footprints_overlap handles shared defs, empty, whitespace, and @reg keys"))
+    assert(b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9, "footprint_is_barrier handles compiler prefixes, W:/R:, @barrier, and Rt.Test")
+        .wrap_add(assert(o1 && o2 && o3 && o4 && o5 && o6 && o7 && o8 && o9 && o10, "footprints_overlap handles W:/R: directed edges, @barrier, and @reg keys"))
         .wrap_add(assert(e.len() == 0 && w_z.len() == 0, "empty queue or 0 lanes yields empty wave"))
-        .wrap_add(assert(w_b0.len() == 1 && w_b0.get(0) == 0, "barrier at head runs alone"))
-        .wrap_add(assert(w_bm.len() == 1 && w_bm.get(0) == 0, "mid-queue barrier blocks later items from jumping ahead"))
-        .wrap_add(assert(w_tr.len() == 2 && w_tr.get(0) == 0 && w_tr.get(1) == 3, "transitive A-B-C overlap preserves FIFO while disjoint C runs in parallel"))
-        .wrap_add(assert(w_cap.len() == 2 && w_cap.get(0) == 0 && w_cap.get(1) == 1, "wave respects max_lanes cap"))
+        .wrap_add(assert(w_b0.len() == 1 && w_b0.get_u64(0) == 0, "barrier at head runs alone"))
+        .wrap_add(assert(w_bm.len() == 1 && w_bm.get_u64(0) == 0, "mid-queue barrier blocks later items from jumping ahead"))
+        .wrap_add(assert(w_tr.len() == 2 && w_tr.get_u64(0) == 0 && w_tr.get_u64(1) == 3, "transitive A-B-C overlap preserves FIFO while disjoint C runs in parallel"))
+        .wrap_add(assert(w_cap.len() == 2 && w_cap.get_u64(0) == 0 && w_cap.get_u64(1) == 1, "wave respects max_lanes cap"))
         .wrap_add(assert(cmd.contains("--queue-worker '7'") && cmd.len() >= 4 && cmd.slice(cmd.len().sat_sub(4), cmd.len()) == "wait" && emp == "wait", f"build_wave_cmd_loop formats parallel worker command: ${cmd}"))
 }
 
@@ -82,6 +90,46 @@ host_test Rt.TestQueue.selftest_dag_queue_parallel_hotspot_and_isolation() {
             .wrap_add(assert(sd.contains("NetWork.d(x) >= x"), f"failing branch did not touch main: ${sd}"))
             .wrap_add(assert(qstat.starts_with("0\n") && qstat.contains("done") && qstat.contains("failed"), f"queue status shows done and failed jobs: ${qstat}"))
             .wrap_add(assert(has_qlk && has_mlk, "queue and commit locks used"))
+    } } } }
+}
+
+host_test Rt.TestQueue.selftest_directed_footprint_and_commutativity() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_dag_q_dir.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, db.concat(".queue.lock"), db.concat(".merge.lock"), "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _th = Db.Store.db_tee_src_core(db, "seed", "Shared.util", "fn Shared.util(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "util");
+        let _ta = Db.Store.db_tee_src_core(db, "seed", "DbWork.a", "fn DbWork.a(x: U32) -> U64 { Shared.util(x).wrap_add(1) }", "a");
+        let _tb = Db.Store.db_tee_src_core(db, "seed", "DbWork.b", "fn DbWork.b(x: U32) -> U64 { Shared.util(x).wrap_add(2) }", "b");
+        let _tr = Db.Store.db_tee_src_core(db, "seed", "Top.root", "fn Top.root(x: U32) -> U64 { DbWork.a(x).wrap_add(DbWork.b(x)) }", "root");
+        let _te = Db.Store.db_tee_src_core(db, "seed", "Emit.comp", "fn Emit.comp(x: U32) -> U64 { Shared.util(x).wrap_add(3) }", "comp");
+        let _la = Db.Store.db_tee_src_core(db, "seed", "DbWork.a_law", "law DbWork.a_law(x: U32) -> { DbWork.a(x) >= Shared.util(x) }", "la");
+        let _lb = Db.Store.db_tee_src_core(db, "seed", "DbWork.b_law", "law DbWork.b_law(x: U32) -> { DbWork.b(x) >= Shared.util(x) }", "lb");
+        let _lu = Db.Store.db_tee_src_core(db, "seed", "Shared.util_law", "law Shared.util_law(x: U32) -> { Shared.util(x) >= x.to_u64() }", "lu");
+        let _lr = Db.Store.db_tee_src_core(db, "seed", "Top.root_law", "law Top.root_law(x: U32) -> { Top.root(x) == DbWork.a(x).wrap_add(DbWork.b(x)) }", "lr");
+        let _le = Db.Store.db_tee_src_core(db, "seed", "Emit.comp_law", "law Emit.comp_law(x: U32) -> { Emit.comp(x) >= Shared.util(x) }", "le");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let _ba = Db.Vcs.db_branch_create(db, "br_a");
+        let _bb = Db.Vcs.db_branch_create(db, "br_b");
+        let _bu = Db.Vcs.db_branch_create(db, "br_u");
+        let _pa = Db.Store.db_patch(db, "br_a", "DbWork.a", "wrap_add(1)", "wrap_add(10)", "a10", false);
+        let _pb = Db.Store.db_patch(db, "br_b", "DbWork.b", "wrap_add(2)", "wrap_add(20)", "b20", false);
+        let _pu = Db.Store.db_patch(db, "br_u", "Shared.util", "wrap_add(1)", "wrap_add(5)", "u5", false);
+        let +fpa = Db.Queue.branch_footprint(db, "br_a");
+        let +fpb = Db.Queue.branch_footprint(db, "br_b");
+        let +fpu = Db.Queue.branch_footprint(db, "br_u");
+        let +ov_ab = Db.Queue.footprints_overlap(fpa, fpb);
+        let +ov_au = Db.Queue.footprints_overlap(fpa, fpu);
+        let +bar_a = Db.Queue.footprint_is_barrier(fpa, true);
+        let +bar_u = Db.Queue.footprint_is_barrier(fpu, true);
+        let _sn = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("base_defs").where_eq("branch", "_m0_br_b")).push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select("'_m0_br_b', name, hash").where_eq("branch", "main"))));
+        let _ma = Db.Vcs.db_merge(db, "br_a", false, false);
+        let +comm_ab = Db.Merge.is_commutative(db, "br_b", "_m0_br_b");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, db.concat(".queue.lock"), db.concat(".merge.lock"), "");
+        assert(ov_ab == false && bar_a == false, f"sibling branches sharing callee+caller stay disjoint and non-barrier: fpa=${fpa} fpb=${fpb}")
+            .wrap_add(assert(ov_au && bar_u, f"editing callee of branch+compiler overlaps and triggers @barrier: fpu=${fpu}"))
+            .wrap_add(assert(comm_ab, "sibling branches sharing callee+caller commute cleanly"))
     } } } }
 }
 
