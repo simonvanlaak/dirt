@@ -120,31 +120,38 @@ fn Ir.LowPost.method_std(fuel: U64,
     +a1_ty: String,) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else if mname == "len" || (mname == "chars_len" && lhs_ty == "String") || (mname == "byte_at" && lhs_ty != "Bytes") {
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "U64", mname, lhs_ty, "", lhs_id, a0, a1, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "U64")
-    } else if mname == "byte_at" && lhs_ty == "Bytes" {
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "U8", mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "U8")
-    } else if lhs_ty == "StrBuf" && (mname == "push" || mname == "finish") {
-        let +rty = if mname == "push" { "StrBuf" } else { "String" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else if lhs_ty == "StrBuf" && mname == "to_str" {
-        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos, "StrBuf does not support '.to_str()'", "use '.finish()' to extract a String from StrBuf"))
-    } else if mname == "is_valid_utf8" || mname == "starts_with" || (mname == "ends_with" && lhs_ty == "String") || mname == "is_uint" || mname == "contains" || (mname == "is_empty" && (lhs_ty == "String" || lhs_ty == "Bytes" || lhs_ty == "StrBuf" || lhs_ty == "Array" || lhs_ty.starts_with("Array<") || lhs_ty == "Map" || lhs_ty.starts_with("Map<") || lhs_ty == "Set" || lhs_ty.starts_with("Set<"))) {
-        let +ex = if mname == "contains" { Check.Types.resolve_concrete_ty(a0_ty) } else { "" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "Bool", mname, lhs_ty, ex, lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Bool")
-    } else if mname == "blake3" || mname == "trim" || mname == "replace" || mname == "strip_prefix" || mname == "strip_suffix" || mname == "concat" || mname == "strip_quoted" || mname == "extract_between" || mname == "escape_c" || mname == "json_escape" || mname == "to_str" || mname == "to_dbg" || (mname == "to_hex" && Lex.is_int_type(lhs_ty)) || (mname == "to_json" && syms.struct_fields.contains(f"$fields:${lhs_ty}")) {
-        let +ex = if (mname == "to_json" || mname == "to_dbg") && syms.struct_fields.contains(f"$fields:${lhs_ty}") { syms.struct_fields.get_str(f"$fields:${lhs_ty}") } else { "" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "String", mname, lhs_ty, ex, lhs_id, a0, a1, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
-    } else if (mname == "split" || mname == "lines") && lhs_ty == "String" {
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "Array<String>", mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Array<String>")
     } else {
-        Ir.LowPost.method_std_p1(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
+        let +mk = f"|${mname}|";
+        let +is_sb = lhs_ty == "StrBuf";
+        let +is_by = lhs_ty == "Bytes";
+        let +is_st = lhs_ty == "String";
+        if "|len|".contains(mk) || ("|chars_len|".contains(mk) && is_st) || ("|byte_at|".contains(mk) && is_by == false) {
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "U64", mname, lhs_ty, "", lhs_id, a0, a1, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "U64")
+        } else if "|byte_at|".contains(mk) && is_by {
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "U8", mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "U8")
+        } else if is_sb && "|push|finish|".contains(mk) {
+            let +rty = if "|push|".contains(mk) { "StrBuf" } else { "String" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else if is_sb && "|to_str|to_string|".contains(mk) {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos, "StrBuf does not support '.to_str()'", "use '.finish()' to extract a String from StrBuf"))
+        } else if "|is_valid_utf8|starts_with|is_uint|contains|".contains(mk) || ("|ends_with|".contains(mk) && is_st) || ("|is_empty|".contains(mk) && (is_st || is_by || is_sb || "|Array|Map|Set|".contains(f"|${lhs_ty}|") || lhs_ty.starts_with("Array<") || lhs_ty.starts_with("Map<") || lhs_ty.starts_with("Set<"))) {
+            let +ex = if "|contains|".contains(mk) { Check.Types.resolve_concrete_ty(a0_ty) } else { "" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "Bool", mname, lhs_ty, ex, lhs_id, a0, 0, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Bool")
+        } else if "|blake3|trim|replace|strip_prefix|strip_suffix|concat|strip_quoted|extract_between|escape_c|json_escape|to_str|to_string|to_dbg|".contains(mk) || ("|to_hex|".contains(mk) && Lex.is_int_type(lhs_ty)) || ("|to_json|".contains(mk) && syms.struct_fields.contains(f"$fields:${lhs_ty}")) {
+            let +em = if "|to_string|".contains(mk) { "to_str" } else { mname };
+            let +ex = if "|to_json|to_dbg|".contains(mk) && syms.struct_fields.contains(f"$fields:${lhs_ty}") { syms.struct_fields.get_str(f"$fields:${lhs_ty}") } else { "" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "String", em, lhs_ty, ex, lhs_id, a0, a1, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
+        } else if "|split|lines|".contains(mk) && is_st {
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "Array<String>", mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Array<String>")
+        } else {
+            Ir.LowPost.method_std_p1(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
+        }
     }
 }
 

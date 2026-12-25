@@ -137,13 +137,12 @@ host_test Rt.Postel.selftest_parse_foreign_hints() {
 
 host_test Rt.Postel.selftest_postel_ingest() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +messy = "// normalize demo\npub struct Demo::Row { a: u8, b: f64, ok: bool }\npub fn Demo::build(n: u64, xs: Vec<u32>) -> Array<i64> {\n    let +u64 = 1;\n    let +v = Vec::new();\n    let +sb = StrBuf::new().push_str(\"pub fn Vec<u64> .to_string() -> u64\");\n    let +raw = r#\"pub fn .push_str( -> bool\"#;\n    let +s = n.to_string();\n    let +row = Demo.Row { a: 1, b: 1.0, ok: true };\n    let +m: Map<String, bool> = Map::new();\n    let +o: Option<u64> = Option::None;\n    Array::new()\n}\n";
+        let +messy = "// normalize demo\npub struct Demo::Row { a: u8, b: f64, ok: bool }\npub fn Demo::build(n: u64, xs: Vec<u32>) -> Vec<i64> {\n    let +v = Vec::new();\n    let +sb = StrBuf::new().push_str(\"pub fn Vec<u64> .push_str() -> u64\");\n    let +raw = r#\"pub fn .push_str( -> bool\"#;\n    let +s = n.to_string();\n    let +row = Demo.Row { a: 1, b: 1.0, ok: true };\n    let +m = Map::new();\n    Vec::new()\n}\n";
         let +ir = Core.Ingest.normalize_source(messy, "");
         let +ir2 = Core.Ingest.normalize_source(ir.src, "");
         let +w = Db.QueryCli.fmt_ingest("ok", ir);
-        let +simple = Core.Ingest.normalize_source("pub fn Math::double(x: u64) -> u64 { let +_s = x.to_string(); let +v = Vec::new(); let +_b = StrBuf::new().push_str(\"ok\"); x.wrap_add(x) }\nfn main() -> U64 { Math.double(21) }\n", "");
+        let +simple = Core.Ingest.normalize_source("pub fn Math::double(x: u64) -> u64 { let +_s = x.to_string(); let +v = Vec::new(); let +_b = StrBuf::new().push_str(\"ok\"); x.wrap_add(x) }\nfn main() -> u64 { Math.double(21) }\n", "");
         let +comp = Emit.Build.compile_dirt_source(simple.src);
-        let +keep_lit = Core.Ingest.normalize_source("struct Holder { x: U64 }\nfn f() -> Holder { let +u64 = 7; Holder { x: u64 } }\n", "");
         let +db = "/tmp/dirt_test_postel_ingest.db";
         let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
         let _i = Db.Store.db_init(db);
@@ -151,39 +150,22 @@ host_test Rt.Postel.selftest_postel_ingest() {
         let +stored1 = Db.Schema.get_def_src(db, "dev", "Math.double");
         let +t2 = Db.Store.batch_tee(db, "dev", "pub fn Math::id(x: bool) -> bool { x }\n", "batch");
         let +stored2 = Db.Schema.get_def_src(db, "dev", "Math.id");
-        let +t3 = Db.Store.db_tee_src_core(db, "dev", "Math.clean", "fn Math.clean(x: U64) -> U64 { x }\n", "clean");
-        let +f_in = "/tmp/dirt_test_postel_batch.dirt";
-        let +wf_ok = match Fs.write_file(f_in, "// batch comment\npub fn Math::triple(x: u64) -> u64 { x.wrap_mul(3) }\n") {
-            Result::Ok(_) => true,
-            Result::Err(_) => false,
-        };
-        let +rc_b = Db.Store.db_tee_batch_opt(db, "dev", f_in, "", false);
-        let +stored3 = Db.Schema.get_def_src(db, "dev", "Math.triple");
-        let _rm2 = Core.Proc.run_out("rm", "-f", db, f_in, "", "");
-        assert_eq(ir.dropped, 1, "dropped 1 comment")
-            .wrap_add(assert(wf_ok, "wrote temp batch file"))
-            .wrap_add(assert_eq(ir.lifted_msg, "normalize demo", "lifted comment"))
-            .wrap_add(assert(ir.src.contains("struct Demo.Row { a: U8, b: F64, ok: Bool }"), "normalized struct pub, ::, prims"))
-            .wrap_add(assert(ir.src.contains("fn Demo.build(n: U64, xs: Array<U32>) -> Array<I64>"), "normalized fn pub, ::, Vec, prims"))
-            .wrap_add(assert(ir.src.contains("let +v = Array::new();"), "normalized Vec::new"))
-            .wrap_add(assert(ir.src.contains(".push(\"pub fn Vec<u64> .to_string() -> u64\")"), "normalized .push_str and preserved string"))
-            .wrap_add(assert(ir.src.contains("r#\"pub fn .push_str( -> bool\"#"), "preserved raw string"))
-            .wrap_add(assert(ir.src.contains("n.to_str()"), "normalized .to_string"))
-            .wrap_add(assert(ir.src.contains("Map<String, Bool>"), "normalized Map second arg"))
-            .wrap_add(assert(ir.src.contains("Option<U64>"), "normalized Option arg"))
-            .wrap_add(assert_eq(ir2.norm_count, 0, "idempotent norm_count"))
-            .wrap_add(assert_eq(ir2.src, ir.src, "idempotent src"))
-            .wrap_add(assert(w.contains("warn(A2): dropped 1 comment"), "warn(A2) present"))
-            .wrap_add(assert(w.contains("warn(postel): normalized"), "warn(postel) present"))
-            .wrap_add(assert_eq(comp.err, "", "normalized code compiles cleanly"))
-            .wrap_add(assert_eq(keep_lit.norm_count, 0, "body struct literal x: u64 untouched"))
-            .wrap_add(assert(t1.contains("warn(postel):") && t1.contains("warn(A2):"), "tee emits both warns"))
-            .wrap_add(assert(stored1.contains("fn Math.double(x: U64) -> U64"), "tee stored canonical src"))
-            .wrap_add(assert(t2.contains("warn(postel):"), "batch_tee emits postel warn"))
-            .wrap_add(assert(stored2.contains("fn Math.id(x: Bool) -> Bool"), "batch_tee stored canonical src"))
-            .wrap_add(assert_eq(t3, "stored: dev/Math.clean", "canonical input has no warns"))
-            .wrap_add(assert_eq(rc_b, 0, "db_tee_batch_opt succeeded"))
-            .wrap_add(assert(stored3.contains("fn Math.triple(x: U64) -> U64"), "db_tee_batch_opt stored canonical src"))
+        let +t3 = Db.Store.db_tee_src_core(db, "dev", "Math.clean", "fn Math.clean(x: u64) -> u64 { let +_s = x.to_string(); let +_v = Vec::new(); x }\n", "clean");
+        let _rm2 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(ir.dropped == 1 && ir.lifted_msg == "normalize demo", f"lifted msg: ${ir.lifted_msg}")
+            .wrap_add(assert(ir.src.contains("struct Demo.Row { a: u8, b: f64, ok: bool }"), f"struct norm: ${ir.src}"))
+            .wrap_add(assert(ir.src.contains("fn Demo.build(n: u64, xs: Vec<u32>) -> Vec<i64>"), f"fn norm: ${ir.src}"))
+            .wrap_add(assert(ir.src.contains("Vec::new()") && ir.src.contains("n.to_string()"), f"canonical preserved: ${ir.src}"))
+            .wrap_add(assert(ir.src.contains("StrBuf::new().push(\"pub fn Vec<u64> .push_str() -> u64\")"), f"push_str norm & string preserved: ${ir.src}"))
+            .wrap_add(assert(ir.src.contains("r#\"pub fn .push_str( -> bool\"#"), f"raw string preserved: ${ir.src}"))
+            .wrap_add(assert_eq(ir2.src, ir.src, "idempotent"))
+            .wrap_add(assert_eq(ir2.norm_count, 0, "idempotent zero count"))
+            .wrap_add(assert(w.contains("warn(postel): normalized"), f"fmt_ingest: ${w}"))
+            .wrap_add(assert_eq(comp.err, "", f"normalized compiles: ${comp.err}"))
+            .wrap_add(assert(t1.contains("stored: dev/Math.double") && t1.contains("warn(postel):"), f"tee1: ${t1}"))
+            .wrap_add(assert(stored1.contains("fn Math.double(x: u64) -> u64"), f"stored1: ${stored1}"))
+            .wrap_add(assert(t2.contains("stored: 1 defs") && stored2.contains("fn Math.id(x: bool) -> bool"), f"batch: ${t2} | ${stored2}"))
+            .wrap_add(assert(t3.contains("warn(postel):") == false, f"canonical clean has no norm note: ${t3}"))
     } } } }
 }
 
@@ -192,13 +174,13 @@ host_test Rt.Postel.selftest_postel_line_diff_echo() {
         let +db = "/tmp/dt_test_postel_diff_echo.db";
         let _rm0 = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
-        let +t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.add", "// add one\npub fn Demo::add(x: u64) -> u64 {\n    let +s = x.to_string();\n    x.wrap_add(1)\n}\n", "");
-        let +p1 = Db.Store.db_patch_core(db, "dev", "Demo.add", "x.wrap_add(1)", "// bump\n    let +v: Vec<u32> = Vec::new();\n    x.wrap_add(2)", "", false);
+        let +t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.add", "// add one\npub fn Demo::add(x: u64) -> u64 {\n    let +sb = StrBuf::new().push_str(\"a\");\n    x.wrap_add(1)\n}\n", "");
+        let +p1 = Db.Store.db_patch_core(db, "dev", "Demo.add", "x.wrap_add(1)", "// bump\n    let +sb2 = StrBuf::new().push_str(\"b\");\n    x.wrap_add(2)", "", false);
         let +bt = Db.Store.batch_tee(db, "dev", "/* multi\nline */\npub fn Demo::id(x: bool) -> bool { x }\n", "m");
-        let +bp = Db.Store.db_batch_core(db, "dev", "@@patch Demo.id\n<<<OLD\n{ x }\n===NEW\n{ let +_v = Vec::new(); x }\n>>>END\n", "bp", false, false);
-        let +clean = Db.Store.db_tee_src_core(db, "dev", "Demo.clean", "fn Demo.clean(x: U64) -> U64 { x }\n", "ok");
+        let +bp = Db.Store.db_batch_core(db, "dev", "@@patch Demo.id\n<<<OLD\n{ x }\n===NEW\n{ let +_sb = StrBuf::new().push_str(\"z\"); x }\n>>>END\n", "bp", false, false);
+        let +clean = Db.Store.db_tee_src_core(db, "dev", "Demo.clean", "fn Demo.clean(x: u64) -> u64 { let +_v = Vec::new(); let +_s = x.to_string(); x }\n", "ok");
         let +huge_in = for sb = StrBuf::new().push("pub fn Demo::big(x: u64) -> u64 {\n"); j in 0..22 {
-            sb.push(f"    let +s${j} = x.to_string();\n")
+            sb.push(f"    let +s${j} = StrBuf::new().push_str(\"k\");\n")
         }.push("    x\n}\n").finish();
         let +huge_ir = Core.Ingest.normalize_source(huge_in, "big");
         let +huge_out = Core.Ingest.fmt_ingest_diff("stored: dev/Demo.big", huge_in, huge_ir);
@@ -208,11 +190,11 @@ host_test Rt.Postel.selftest_postel_line_diff_echo() {
         let _rm1 = Core.Fs.rm_quiet(db);
         let _rm2 = Core.Fs.rm_quiet(f_in);
         assert(t1.contains("-1: // add one") && t1.contains("+1: "), f"tee dropped comment diff: ${t1}")
-            .wrap_add(assert(t1.contains("-2: pub fn Demo::add(x: u64) -> u64 {") && t1.contains("+2: fn Demo.add(x: U64) -> U64 {"), f"tee postel line diff: ${t1}"))
-            .wrap_add(assert(t1.contains("-3:     let +s = x.to_string();") && t1.contains("+3:     let +s = x.to_str();"), f"tee body postel diff: ${t1}"))
-            .wrap_add(assert(p1.starts_with("patched:") && p1.contains("Vec<u32>") && p1.contains("Array<U32>"), f"patch postel diff: ${p1}"))
-            .wrap_add(assert(bt.contains("-1: /* multi") && bt.contains("+2: fn Demo.id(x: Bool) -> Bool { x }"), f"batch_tee multiline comment diff: ${bt}"))
-            .wrap_add(assert(bp.contains("Vec::new()") && bp.contains("Array::new()"), f"batch-patch postel diff: ${bp}"))
+            .wrap_add(assert(t1.contains("-2: pub fn Demo::add(x: u64) -> u64 {") && t1.contains("+2: fn Demo.add(x: u64) -> u64 {"), f"tee postel line diff: ${t1}"))
+            .wrap_add(assert(t1.contains(".push_str(") && t1.contains(".push("), f"tee body postel diff: ${t1}"))
+            .wrap_add(assert(p1.starts_with("patched:") && p1.contains(".push_str(") && p1.contains(".push("), f"patch postel diff: ${p1}"))
+            .wrap_add(assert(bt.contains("-1: /* multi") && bt.contains("+2: fn Demo.id(x: bool) -> bool { x }"), f"batch_tee multiline comment diff: ${bt}"))
+            .wrap_add(assert(bp.contains(".push_str(") && bp.contains(".push("), f"batch-patch postel diff: ${bp}"))
             .wrap_add(assert_eq(clean, "stored: dev/Demo.clean", "canonical write has no diff"))
             .wrap_add(assert(huge_out.contains("more normalized line(s); use 'dirt cat <def>' to inspect"), f"large diff bounded: ${huge_out}"))
             .wrap_add(assert_eq(rc_b, 0, "db_tee_batch_opt ok"))
