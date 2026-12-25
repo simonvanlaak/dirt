@@ -1,3 +1,46 @@
+fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> String needs { Fs, Process, Sqlite } {
+    let +slice_src = Db.Mut.fn_mut_slice_src(db, st, fname);
+    if slice_src == "" {
+        ""
+    } else {
+        let +ckey = f"$fn_mut:${fname}";
+        let +fmh = Core.Hash.content_hash(f"dirt-fn-mut-v1|prover=${prover}|fn=${fname}\n${slice_src}");
+        if Core.Sql.exec(db, "SELECT status FROM verdicts WHERE law_name = ?1 AND hash = ?2 AND status = 'pass' LIMIT 1", ckey, fmh, "") == "pass" {
+            ""
+        } else {
+            let +fn_src = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = ?1 AND name = ?2 LIMIT 1", st, fname, "");
+            if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+                ""
+            } else {
+                let +fn_ts = Lex.lex_source(fn_src);
+                let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
+                let +total = mut_fns.len();
+                if total == 0 {
+                    let _c0 = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('$shared', ?1, ?2, 'pass')", ckey, fmh, "");
+                    ""
+                } else {
+                    let +padded = "\n".concat(slice_src).concat("\n");
+                    let +needle = "\n".concat(fn_src).concat("\n");
+                    let +pos = Core.Str.find_sub_loop(padded.len().wrap_add(1), padded, needle, 0);
+                    if pos >= padded.len() {
+                        ""
+                    } else {
+                        let +pre = padded.slice(1, pos.wrap_add(1));
+                        let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
+                        let +killed = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe);
+                        if killed > 0 {
+                            let _c1 = Core.Sql.exec(db, "INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) VALUES ('$shared', ?1, ?2, 'pass')", ckey, fmh, "");
+                            ""
+                        } else {
+                            f"${fname}: killed=0/${total.to_str()}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn Db.Mut.check_merge_mutants_all(
     rem: U64,
     +db: String,
@@ -57,6 +100,73 @@ fn Db.Mut.check_merge_mutants_loop(
     Db.Mut.check_merge_mutants_all(rem, db, st, src, ts, fn_rows, idx, Core.Str.empty_strs())
 }
 
+fn Db.Mut.check_merge_mutants_sliced(
+    rem: U64,
+    +db: String,
+    +st: String,
+    +fn_rows: String,
+    idx: U64,
+    +prover: String,
+    +exe: String,
+    +weak: Array<String>,
+) -> U64 needs { Fs, Process, Sqlite, Io } {
+    if rem == 0 || idx >= fn_rows.len() {
+        let +wn = weak.len();
+        if wn == 0 {
+            0
+        } else if wn == 1 {
+            let +only = weak.get_str(0);
+            let +col = Core.Str.find_sub_loop(only.len().wrap_add(1), only, ": ", 0);
+            let +ofn = if col < only.len() { only.slice(0, col) } else { only };
+            let +orest = if col.wrap_add(2) < only.len() { only.slice(col.wrap_add(2), only.len()) } else { "" };
+            let _e = Io.println(f"error: WeakLaw (${ofn}): ${orest} | hint: all operator/branch mutations of ${ofn} still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
+            6
+        } else {
+            let _e = Io.println(f"error: WeakLaw (${Core.Text.summarize_csv(weak, 12)}) | hint: all operator/branch mutations of these ${wn.to_str()} fns still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
+            6
+        }
+    } else {
+        let +nl = Core.Str.find_sub_loop(fn_rows.len().sat_sub(idx).wrap_add(1), fn_rows, "\n", idx);
+        let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
+        let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
+        if fname == "" || fname == "OK" {
+            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, weak)
+        } else {
+            let +wmsg = Db.Mut.check_fn_mutant_sliced(db, st, fname, prover, exe);
+            let +nweak = if wmsg != "" { weak.push(wmsg) } else { weak };
+            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, nweak)
+        }
+    }
+}
+
+fn Db.Mut.check_mut_file(+path: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +src = Core.Fs.read_or(path, "");
+    if src == "" {
+        3
+    } else {
+        let +cr = Emit.Build.check_dirt_source(src);
+        if cr.err != "" {
+            5
+        } else if cr.law_names.len() == 0 {
+            0
+        } else {
+            Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "")
+        }
+    }
+}
+
+fn Db.Mut.check_mut_src_inproc(+ms: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +cr = Emit.Build.check_dirt_source(ms);
+    if cr.err != "" {
+        1
+    } else if cr.law_names.len() == 0 {
+        0
+    } else {
+        let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "");
+        if vrc == 6 { 1 } else { 0 }
+    }
+}
+
 fn Db.Mut.find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +target_fn: String) -> Array<String> {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
         Core.Str.empty_strs()
@@ -73,6 +183,48 @@ fn Db.Mut.find_fn_mutations(rem: U64, +src: String, +ts: TokStream, pos: U64, +t
         Parse.Decls.collect_mutations(b_end.sat_sub(b_start).wrap_add(1), src, ts, b_start, b_end, Core.Str.empty_strs())
     } else {
         Db.Mut.find_fn_mutations(rem.sat_sub(1), src, ts, pos.wrap_add(1), target_fn)
+    }
+}
+
+fn Db.Mut.fn_mut_slice_src(+db: String, +st: String, +fname: String) -> String needs { Sqlite } {
+    let +sql = "WITH RECURSIVE rev(name) AS (SELECT ?2 UNION SELECT d.def_name FROM def_deps d JOIN rev r ON d.dep_name = r.name WHERE d.branch = ?1), seeds(name) AS (SELECT ?2 UNION SELECT x.name FROM defs x JOIN rev r ON r.name = x.name WHERE x.branch = ?1 AND x.kind IN ('law', 'proof') UNION SELECT p.name FROM defs p JOIN defs l ON l.branch = ?1 AND l.kind = 'law' JOIN rev r ON r.name = l.name WHERE p.branch = ?1 AND p.kind = 'proof' AND p.name = l.name || '.$proof' UNION SELECT l.name FROM defs l JOIN rev r ON r.name = l.name || '.$proof' WHERE l.branch = ?1 AND l.kind = 'law'), need(name) AS (SELECT name FROM seeds UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND kind != 'host_test' AND (name = ?2 OR name != 'main') AND (kind IN ('effect','extern','enum','struct','error','const','type','module') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 WHEN 'law' THEN 8 ELSE 9 END, ord, name";
+    let +res = Core.Sql.exec(db, sql, st, fname, "");
+    if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+}
+
+fn Db.Mut.run_fn_mutants_loop(
+    rem: U64,
+    idx: U64,
+    +mut_fns: Array<String>,
+    +pre: String,
+    +post: String,
+    +exe: String,
+) -> U64 needs { Fs, Process, Sqlite } {
+    if rem == 0 || idx >= mut_fns.len() {
+        0
+    } else {
+        let +ms = pre.concat(mut_fns.get_str(idx)).concat(post);
+        let +is_killed = if exe != "" && Db.Runner.is_test_bin(exe) == false {
+            let +mh = Core.Hash.content_hash(ms).slice(0, 16);
+            let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
+            let _w = Core.Fs.write_ok(tmp_in, ms);
+            let +out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, "check-only", "--mut", tmp_in);
+            let _r1 = Core.Fs.rm_quiet(tmp_in);
+            if out.starts_with("0\n") {
+                0
+            } else if out.starts_with("6\n") || out.starts_with("5\n") {
+                1
+            } else {
+                Db.Mut.check_mut_src_inproc(ms)
+            }
+        } else {
+            Db.Mut.check_mut_src_inproc(ms)
+        };
+        if is_killed > 0 {
+            1
+        } else {
+            Db.Mut.run_fn_mutants_loop(rem.sat_sub(1), idx.wrap_add(1), mut_fns, pre, post, exe)
+        }
     }
 }
 
