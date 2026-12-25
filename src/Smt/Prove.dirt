@@ -1,3 +1,27 @@
+fn Smt.Prove.apply_eq_guards(fuel: U64, +cond: String, +body: String) -> String {
+    if fuel == 0 || cond.starts_with("(") == false {
+        body
+    } else {
+        let +cp = Core.Util.sexp_args(cond.trim());
+        if cp.len() == 3 && cp.get_str(0) == "and" {
+            let +b1 = Smt.Prove.apply_eq_guards(fuel.sat_sub(1), cp.get_str(1), body);
+            Smt.Prove.apply_eq_guards(fuel.sat_sub(1), cp.get_str(2), b1)
+        } else if cp.len() == 3 && cp.get_str(0) == "=" {
+            let +a = cp.get_str(1).trim();
+            let +b = cp.get_str(2).trim();
+            if Smt.Prove.is_simple_var(a) && (Lex.is_uint_str(b) || Smt.Str.is_lit(b)) {
+                Smt.Prove.subst_var_token(body, a, b)
+            } else if Smt.Prove.is_simple_var(b) && (Lex.is_uint_str(a) || Smt.Str.is_lit(a)) {
+                Smt.Prove.subst_var_token(body, b, a)
+            } else {
+                body
+            }
+        } else {
+            body
+        }
+    }
+}
+
 fn Smt.Prove.goal_b(fuel: U64, steps: U64, +goal: String, +nonneg: Map<String, String>) -> (Bool, U64) {
     if fuel == 0 || steps == 0 {
         (false, 0)
@@ -106,6 +130,61 @@ fn Smt.Prove.imp_b(fuel: U64, steps: U64, +a: String, +b: String, +nonneg: Map<S
                 if ok1 { (true, s1) } else { Smt.Prove.goal_b(fuel.sat_sub(1), s1, b, Smt.fast_add_hyp(a, nonneg)) }
             }
         }
+    }
+}
+
+fn Smt.Prove.is_simple_var(+v: String) -> Bool {
+    if v == "" {
+        false
+    } else {
+        v.contains(" ") == false && v.contains("(") == false && v.contains(")") == false && Lex.is_uint_str(v) == false && Smt.Str.is_lit(v) == false
+    }
+}
+
+fn Smt.Prove.pre_subst_guard(+expr: String) -> String {
+    if expr == "" {
+        expr
+    } else if expr.starts_with("(") == false && expr.starts_with(" ") == false {
+        expr
+    } else {
+        let +tr = expr.trim();
+        if tr.starts_with("(") == false {
+            tr
+        } else {
+            let +ps = Core.Util.sexp_args(tr);
+            if ps.len() == 4 && ps.get_str(0) == "ite" && ps.get_str(3).trim() == "true" {
+                let +t2 = Smt.Prove.apply_eq_guards(8, ps.get_str(1), ps.get_str(2));
+                f"(ite ${ps.get_str(1)} ${t2} true)"
+            } else if ps.len() == 3 && ps.get_str(0) == "=>" {
+                let +t2 = Smt.Prove.apply_eq_guards(8, ps.get_str(1), ps.get_str(2));
+                f"(=> ${ps.get_str(1)} ${t2})"
+            } else if ps.len() == 3 && ps.get_str(0) == "or" {
+                let +ap = Core.Util.sexp_args(ps.get_str(1).trim());
+                if ap.len() == 2 && ap.get_str(0) == "not" {
+                    let +b2 = Smt.Prove.apply_eq_guards(8, ap.get_str(1), ps.get_str(2));
+                    f"(or ${ps.get_str(1)} ${b2})"
+                } else if ap.len() == 3 && ap.get_str(0) == "=" && ap.get_str(2).trim() == "false" {
+                    let +b2 = Smt.Prove.apply_eq_guards(8, ap.get_str(1), ps.get_str(2));
+                    f"(or ${ps.get_str(1)} ${b2})"
+                } else {
+                    tr
+                }
+            } else {
+                tr
+            }
+        }
+    }
+}
+
+fn Smt.Prove.subst_var_token(+body: String, +v: String, +lit: String) -> String {
+    if body == v {
+        lit
+    } else if body.trim() == v {
+        lit
+    } else if body.contains("(let ") || body.contains("(forall ") || body.contains("(exists ") {
+        body
+    } else {
+        body.replace(f" ${v} ", f" ${lit} ").replace(f" ${v} ", f" ${lit} ").replace(f" ${v})", f" ${lit})")
     }
 }
 
