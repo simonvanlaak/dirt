@@ -1,0 +1,133 @@
+host_test Rt.TestVcs2.selftest_ephemeral_file_mirror() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +base = "/tmp/dt_eph_file_test";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let +f_bare = f"${base}/bare.git";
+        let +f_work = f"${base}/work";
+        let _mk = Core.Proc.run_out("mkdir", "-p", f_bare, f_work, "", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", f_bare, "", "");
+        let _i2 = Core.Proc.run_out("git", "init", f_work, "", "", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f_work, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f_work, "config", "user.name", "T");
+        let _w0 = Core.Fs.write_ok(f"${f_work}/.gitignore", "dirt.db*\n");
+        let +db = f"${f_work}/dirt.db";
+        let _di = Db.Store.db_init(db);
+        let _dt = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "hi").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn hi() -> U64 { 7 }"));
+        let +rset = Db.Vcs.db_remote_set(db, "app.dirt", f_bare, "main");
+        let +push = Db.Vcs.db_push_mirror(db, "ephemeral file push");
+        let +hidden = Core.Proc.run_out("test", "-e", f"${f_work}/app.dirt", "", "", "").starts_with("0\n") == false;
+        let +st = Core.Proc.run_out("git", "-C", f_work, "status", "--porcelain", "-uno");
+        let +tree = Core.Proc.run_out("git", f"--git-dir=${f_bare}", "ls-tree", "-r", "--name-only", "main");
+        let _rm1 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(rset, 0, "file remote_set ok")
+            .wrap_add(assert_eq(push, 0, "ephemeral file push ok"))
+            .wrap_add(assert(hidden, "file mirror stays hidden on disk"))
+            .wrap_add(assert_eq(st.trim(), "0", f"file work repo clean: ${st}"))
+            .wrap_add(assert(tree.contains("app.dirt"), f"bare has app.dirt: ${tree}"))
+    } } } } }
+}
+
+host_test Rt.TestVcs2.selftest_fast_eval_probe() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_eval_probe.db";
+        let +sf = "/tmp/dt_eval_probe.dirt";
+        let +rdir = "/tmp/dt_eval_probe_dir";
+        let _rm = Core.Proc.run_out("rm", "-rf", db, rdir, "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", rdir, "", "", "");
+        let _wf = Core.Fs.write_ok(f"${rdir}/hello.txt", "alpha\nbeta\ngamma");
+        let _i = Db.Store.db_init(db);
+        let +prog = "struct Point { x: U64, label: String }\nfn make_pt(v: U64) -> Point { Point { x: v, label: \"ok\" } }\nfn neg_val(z: I64) -> I64 { z.wrap_sub(7) }\nfn mk_pair() -> (U64, String) { (9, \"hi\") }\nfn mk_opt(f: Bool) -> Option<U64> { if f { Option::Some(42) } else { Option::None } }\n";
+        let _w = Core.Fs.write_ok(sf, prog);
+        let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
+        let +r_u64 = Db.Inspect.db_eval_opts(db, "dev", "20.wrap_add(22)", "", true, false, false);
+        let +r_bool = Db.Inspect.db_eval_opts(db, "dev", "true", "", true, false, false);
+        let +r_neg = Db.Inspect.db_eval_opts(db, "dev", "neg_val(0)", "", true, false, false);
+        let +r_arr = Db.Inspect.db_eval_opts(db, "dev", "Array::new().push(\"a\").push(\"b\")", "", true, false, false);
+        let +r_pt = Db.Inspect.db_eval_opts(db, "dev", "make_pt(5)", "", true, false, false);
+        let +r_tup = Db.Inspect.db_eval_opts(db, "dev", "mk_pair()", "", true, false, false);
+        let +r_opt = Db.Inspect.db_eval_opts(db, "dev", "mk_opt(true)", "", true, false, false);
+        let +r_let = Db.Inspect.db_eval_opts(db, "dev", "let +a = 10; a.wrap_mul(3)", "", true, false, false);
+        let +r_ro = Db.Inspect.db_eval_opts(db, "dev", "match Fs.read_file(\"hello.txt\") { Result::Ok(s) => s.split(\"\\n\").len(), Result::Err(_e) => 0 }", rdir, true, false, false);
+        let +r_wr_ro = Db.Inspect.db_eval_opts(db, "dev", "match Fs.write_file(\"nope.txt\", \"x\") { Result::Ok(b) => b, Result::Err(_e) => false }", rdir, true, false, false);
+        let +r_nocap = Db.Inspect.db_eval_opts(db, "dev", "match Fs.read_file(\"hello.txt\") { Result::Ok(s) => s, Result::Err(e) => e.msg }", "", true, false, false);
+        let +nope_exists = Core.Proc.run_out("test", "-f", f"${rdir}/nope.txt", "", "", "").starts_with("0\n");
+        assert_eq(r_u64, 0, "eval u64")
+            .wrap_add(assert_eq(r_bool, 0, "eval bool"))
+            .wrap_add(assert_eq(r_neg, 0, "eval neg i64"))
+            .wrap_add(assert_eq(r_arr, 0, "eval array"))
+            .wrap_add(assert_eq(r_pt, 0, "eval struct"))
+            .wrap_add(assert_eq(r_tup, 0, "eval tuple"))
+            .wrap_add(assert_eq(r_opt, 0, "eval option"))
+            .wrap_add(assert_eq(r_let, 0, "eval multi-stmt let"))
+            .wrap_add(assert_eq(r_ro, 0, "eval --allow-read"))
+            .wrap_add(assert_eq(r_wr_ro, 0, "eval write under read-only returns false"))
+            .wrap_add(assert(nope_exists == false, "read-only blocked file creation"))
+            .wrap_add(assert(r_nocap != 0, "without --allow-read Fs fails"))
+    } } } }
+}
+
+host_test Rt.TestVcs2.selftest_promote_stage2_reuse() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +pdir = "/tmp/dt_prom_reuse_s2";
+        let +db = f"${pdir}/dirt.db";
+        let _rm = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", pdir, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "p1");
+        let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
+        let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
+        let +psrc = Db.Store.db_load_branch_src(db, "main");
+        let +ph = Core.Hash.content_hash(psrc);
+        let +ps2 = f"/tmp/dirt_sh2_${ph}";
+        let +psp = f"/tmp/dirt_sh_${ph}.dirt";
+        let _wsp = Core.Fs.write_ok(psp, psrc);
+        let _ws2 = Core.Fs.write_ok(ps2, "#!/bin/sh\ncp \"$0\" \"$2\"\nchmod +x \"$2\"\n");
+        let _chm = Core.Proc.run_out("chmod", "+x", ps2, "", "", "");
+        let _rmc = Core.Proc.run_out("rm", "-f", f"${ps2}.c", "", "", "");
+        let +rc_prom = Db.Ops.cmd_promote(db);
+        let +has_bin = Core.Proc.run_out("test", "-x", f"${pdir}/bin/dirt", "", "", "").starts_with("0\n");
+        let +exe = Db.Runner.self_exe_path();
+        let _cl = Core.Proc.run_out("rm", "-rf", pdir, ps2, psp, "");
+        assert(rc_m == 0, "temp merge succeeded")
+            .wrap_add(assert(rc_prom == 0 && has_bin, "cmd_promote reuses DirectX64 stage-2 binary without .c file"))
+            .wrap_add(assert(exe.contains(" (deleted)") == false, "self_exe_path strips Linux deleted suffix"))
+    } } } }
+}
+
+host_test Rt.TestVcs2.selftest_trunk_defs_cap() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_trunk_cap.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _s = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "f").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn f() -> U64 { 1 }"));
+        let _sn = for acc = 0; i in 0..35 {
+            let _id = Db.Ops.db_snapshot_main(db, f"m${i.to_str()}");
+            acc.wrap_add(1)
+        };
+        let +cnt = Core.Sql.run(db, Core.Sql.from("trunk_defs").select("COUNT(DISTINCT snap_id)"));
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(cnt, "30", f"trunk_defs capped at 30 snapshots (got ${cnt})")
+    } } }
+}
+
+host_test Rt.TestVcs2.selftest_version_derive_replay() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +dir = "/tmp/dt_ver_derive_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let _v1 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(1) }");
+        let _v2 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x }\nfn g(x: U64) -> U64 { x }");
+        let _v3 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(2) }");
+        let _s1 = Db.Pkg.db_version_set(db, "1.0.0");
+        let _v4 = Db.Pkg.db_auto_bump_version(db, "fn f(x: U64) -> U64 { x }", "fn f(x: U64) -> U64 { x.wrap_add(3) }");
+        let _del = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "version"));
+        let +derived = Db.Pkg.db_version_derive(db);
+        let +got = Db.Pkg.db_version_get(db);
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        if derived == "1.0.1" && got == "1.0.1" { 0 } else { 1 }
+    } } } }
+}
+

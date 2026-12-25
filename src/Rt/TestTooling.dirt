@@ -1,0 +1,179 @@
+host_test Rt.TestTooling.selftest_astra_a_soundness() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_refl = Emit.Build.compile_dirt_source("law bad_r(x: Bool, _s: String) -> { x && false == x && false }\nproof bad_r(x: Bool, _s: String) { == }\nfn main() -> U64 { 0 }\n");
+        let +bad_partial = Emit.Build.compile_dirt_source("law partial(x: U64) -> { x == x; false }\nfn main() -> U64 { 0 }\n");
+        let +bad_nonbool = Emit.Build.compile_dirt_source("law nonbool(x: U64) -> { x.wrap_add(1) }\nfn main() -> U64 { 0 }\n");
+        let +bad_spin = Emit.Build.compile_dirt_source("fn spin(n: U64) -> U64 { if n == 0 { 0 } else { spin(n.sat_sub(1).wrap_add(1)) } }\nfn main() -> U64 { spin(1) }\n");
+        let +bad_const_ref = Emit.Build.compile_dirt_source("type Port = U64 where self >= 1;\nconst BAD: Port = 0;\nfn main() -> U64 { 0 }\n");
+        let +bad_tail_arity = Emit.Build.compile_dirt_source("fn r(n: U64, b: U64) -> U64 { if n == 0 { b } else { r(n.sat_sub(1)) } }\nfn main() -> U64 { r(1, 0) }\n");
+        let +bad_eff_law = Emit.Build.compile_dirt_source("effect Clock { fn now() -> U64; }\nfn read(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw eq_read(x: U64) -> { read(x) == read(x) }\nfn main() -> U64 { 0 }\n");
+        let +sat_i64_src = "fn sub_i64(a: I64, b: I64) -> I64 { a.sat_sub(b) }\nlaw sub_zero(x: I64) -> { sub_i64(0, 1) == -1 }\nfn main() -> String { if sub_i64(0, 1) == -1 { \"OK_NEG1\" } else { \"BAD\" } }\n";
+        let +cr_sat = Emit.Build.compile_dirt_source(sat_i64_src);
+        let +ok_sat = cr_sat.err == "" && Emit.Build.compile_direct_bin(sat_i64_src, "/tmp/dt_sat_i64.bin") == 0;
+        let +out_sat = if ok_sat { Core.Proc.run_out("/tmp/dt_sat_i64.bin", "", "", "", "", "") } else { cr_sat.err };
+        let _cl = Core.Proc.run_out("rm", "-f", "/tmp/dt_sat_i64.c", "/tmp/dt_sat_i64.bin", "", "");
+        assert(bad_refl.err != "", "false reflexive {==} with && rejected")
+            .wrap_add(assert(bad_partial.err != "", "partial law { x == x; false } rejected"))
+            .wrap_add(assert(bad_nonbool.err.contains("TypeMismatch"), "non-Bool law rejected"))
+            .wrap_add(assert(bad_spin.err != "", "spin(n.sat_sub(1).wrap_add(1)) rejected"))
+            .wrap_add(assert(bad_const_ref.err.contains("TypeMismatch"), "const BAD: Port = 0 rejected"))
+            .wrap_add(assert(bad_tail_arity.err.contains("ArityMismatch"), "tail call missing arg rejected"))
+            .wrap_add(assert(bad_eff_law.err.contains("MissingCapability"), "unprovided effectful fn in law rejected"))
+            .wrap_add(assert(out_sat.contains("OK_NEG1"), f"I64(0).sat_sub(1) == -1 in C99: ${out_sat}"))
+    } } } }
+}
+
+host_test Rt.TestTooling.selftest_astra_b_vcs_safety() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_astra_b.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        let _i = Db.Store.db_init(db);
+        let +b1 = Db.Vcs.db_branch_create(db, "feat");
+        let _t1 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 1 }", "init");
+        let +b_dup = Db.Vcs.db_branch_create(db, "feat");
+        let +still = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", "feat").where_eq("name", "keep_me"));
+        let _m1 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 2 }\n", "v1");
+        let +h1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "mod1"));
+        let _m2 = Db.Store.db_tee_src_core(db, "feat", "mod1", "fn a() -> U64 { 1 }\nfn b() -> U64 { 99 }\n", "v2");
+        let +h2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "mod1"));
+        let _mv_a = Db.Store.db_tee_src_core(db, "feat", "callee", "fn callee() -> U64 { 1 }", "init");
+        let _mv_b = Db.Store.db_tee_src_core(db, "feat", "caller", "fn caller() -> U64 { callee() }", "init");
+        let +ch1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "caller"));
+        let _mv = Db.Vcs.db_mv(db, "feat", "callee", "callee2");
+        let +ch2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "feat").where_eq("name", "caller"));
+        let _tp = Db.Ops.db_toolchain_pin(db);
+        let +tc_ok = Db.Ops.db_toolchain_check(db, true);
+        let _p1 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg1.bag");
+        let _t2 = Db.Store.db_tee_src_core(db, "feat", "keep_me", "fn keep_me() -> U64 { 2 }", "bump");
+        let _p2 = Db.Pkg.db_pkg_publish(db, "feat", "@acme/ver", "keep_me", "/tmp/dt_b_pkg2.bag");
+        let +v_latest = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", "@acme/ver").order_by("rowid", "DESC").limit(1));
+        let _rm_rem = Db.Vcs.db_remote_set(db, "main", "origin", "/tmp/dt_b_mir.dirt");
+        let _mh = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_hash").set("value", "abc123"));
+        let +mg_miss = Db.Query.db_check_mirror_guard(db, true);
+        let _cl = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_b_pkg1.bag", "/tmp/dt_b_pkg2.bag", "/tmp/dt_b_mir.dirt");
+        assert(b1 == 0, "first branch create ok")
+            .wrap_add(assert(b_dup == 7, "duplicate branch create rejected"))
+            .wrap_add(assert_eq(still, "keep_me", "existing branch defs preserved"))
+            .wrap_add(assert(h1 != h2, "multi-def module hash changes on second decl edit"))
+            .wrap_add(assert(ch1 != ch2, "db_mv updates caller hash"))
+            .wrap_add(assert(tc_ok == 0, "toolchain pin and check agree"))
+            .wrap_add(assert_eq(v_latest, "0.1.1", "published version persisted and bumped"))
+            .wrap_add(assert(mg_miss == 7, "missing mirror file flagged as drift in strict mode"))
+    } } } } }
+}
+
+host_test Rt.TestTooling.selftest_config_transitions() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +k_rel = Emit.Build.config_key(Emit.Build.config_of_name("release"));
+        let +k_asan = Emit.Build.config_key(Emit.Build.config_of_name("asan"));
+        let +k_wasm = Emit.Build.config_key(Emit.Build.config_of_name("wasm32"));
+        let +k_boot = Emit.Build.config_key(Emit.Build.config_of_name("bootstrap"));
+        let +db = "/tmp/dt_cfg_test.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_cfg_asan.bin", "", "");
+        let _i = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> U64 { 0 }", "init");
+        let +rc_a = Db.Query.db_build_config(db, "dev", "/tmp/dt_cfg_asan.bin", "asan");
+        let +run_a = if rc_a == 0 { Core.Proc.run_out("/tmp/dt_cfg_asan.bin", "", "", "", "", "") } else { "1\n" };
+        assert(k_rel != k_asan && k_asan != k_wasm && k_wasm != k_boot, "distinct config keys")
+            .wrap_add(assert_eq(rc_a, 0, "asan config transition builds"))
+            .wrap_add(assert(run_a.starts_with("0\n"), f"asan binary runs with 0 errors: ${run_a}"))
+    } } } }
+}
+
+host_test Rt.TestTooling.selftest_diff_test_c99_vs_z3() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { Db.Runner.run_diff_test(24, 7) } } } }
+}
+
+host_test Rt.TestTooling.selftest_direct_backends_x64_arm64_wasm() {
+    provide { RealFs, RealSqlite } { provide { RealProcess } { provide { RealIo } {
+        let +prog = "enum Mode { Fast, Slow }\neffect Bias { fn delta() -> U64; }\nlayer Plus3 : Bias { fn delta() -> U64 { 3 } }\nfn add3<T>(a: T, b: T, c: T) -> T { a }\nfn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn sum_tco(n: U64, acc: U64) -> U64 { if n == 0 { acc } else { sum_tco(n.sat_sub(1), acc.wrap_add(n)) } }\nfn classify(m: Mode) -> U64 { match m { Mode::Fast => 10, Mode::Slow => 20 } }\nlaw Direct.classify_pos(m: Mode) -> { classify(m) >= 10 }\nfn main() -> U64 {\n  let +f = fib(10);\n  let +s = sum_tco(10, 0);\n  let +g = add3<U64>(7, 1, 2);\n  let +c = |x, y, z| x.wrap_add(y).wrap_add(z);\n  let +l = for acc = 0; i in 0..4 { acc.wrap_add(i) };\n  let +p = provide { Plus3 } { Bias.delta() };\n  f.wrap_add(s).wrap_add(g).wrap_add(c(1, 2, 3)).wrap_add(l).wrap_add(classify(Mode::Fast)).wrap_add(p)\n}\n";
+        let +r_x64 = Db.Build.build_direct_elf(prog, "/tmp/dt_direct_full.x64");
+        let +o_x64 = Core.Proc.run_out("/tmp/dt_direct_full.x64", "", "", "", "", "");
+        let +r_arm = Db.Build.build_direct_arm64(prog, "/tmp/dt_direct_full.arm64");
+        let +o_arm = Core.Proc.run_out("readelf", "-h", "/tmp/dt_direct_full.arm64", "", "", "");
+        let +r_wasm = Db.Build.build_direct_wasm(prog, "/tmp/dt_direct_full.wasm");
+        let +o_wasm = Core.Proc.run_out("node", "-e", "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/dt_direct_full.wasm'));const i=new WebAssembly.Instance(m);console.log(i.exports.main().toString());", "", "", "");
+        let +str_prog = "fn fib(n: U64) -> U64 { if n == 0 { 0 } else if n == 1 { 1 } else { fib(n.sat_sub(1)).wrap_add(fib(n.sat_sub(2))) } }\nfn main() -> String { fib(20).to_str() }\n";
+        let +r_str = Db.Build.build_direct_elf(str_prog, "/tmp/dt_direct_fib20.x64");
+        let +o_str = Core.Proc.run_out("/tmp/dt_direct_fib20.x64", "", "", "", "", "");
+        assert_eq(r_x64, 0, "direct x64 builds full IR program")
+            .wrap_add(assert_eq(o_x64.trim(), "142", f"direct x64 returns 142: ${o_x64}"))
+            .wrap_add(assert_eq(r_arm, 0, "direct arm64 builds full IR program"))
+            .wrap_add(assert(o_arm.contains("AArch64"), f"direct arm64 valid ELF64 AArch64: ${o_arm}"))
+            .wrap_add(assert_eq(r_wasm, 0, "direct wasm32 builds full IR program"))
+            .wrap_add(assert(o_wasm.contains("142"), f"direct wasm32 returns 142 in node: ${o_wasm}"))
+            .wrap_add(assert_eq(r_str, 0, "direct x64 builds fib(20).to_str()"))
+            .wrap_add(assert(o_str.contains("6765"), f"direct x64 prints 6765: ${o_str}"))
+    } } }
+}
+
+host_test Rt.TestTooling.selftest_direct_elf_and_wasm_no_clang() {
+    provide { RealFs, RealSqlite } { provide { RealProcess } { provide { RealIo } {
+        let +r1 = Db.Build.build_direct_elf("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.elf");
+        let +e1 = Core.Proc.run_out("/tmp/dt_direct_42.elf", "", "", "", "", "");
+        let +r2 = Db.Build.build_direct_elf("fn main() -> String { \"hello_elf\" }\n", "/tmp/dt_direct_str.elf");
+        let +e2 = Core.Proc.run_out("/tmp/dt_direct_str.elf", "", "", "", "", "");
+        let +r3 = Db.Build.build_direct_wasm("fn main() -> U64 { 42 }\n", "/tmp/dt_direct_42.wasm");
+        let +wh = Emit.Build.emit_wasm32_hex(42);
+        assert_eq(r1, 0, "direct elf u64 builds with zero clang")
+            .wrap_add(assert_eq(e1.trim(), "42", "direct elf exits with 42"))
+            .wrap_add(assert_eq(r2, 0, "direct elf string builds with zero clang"))
+            .wrap_add(assert(e2.contains("hello_elf"), f"direct elf prints hello_elf: ${e2}"))
+            .wrap_add(assert_eq(r3, 0, "direct wasm32 builds with zero clang"))
+            .wrap_add(assert(wh.starts_with("0061736d01000000"), "valid wasm32 magic+version"))
+    } } }
+}
+
+host_test Rt.TestTooling.selftest_incr_c_split_lld() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +src = "fn greet() -> String { \"hi\" }\nfn inc(x: U64) -> U64 { x.wrap_add(1) }\nfn main() -> U64 { inc(41) }\n";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +out = "/tmp/dt_incr_direct_test";
+        let +rc_bin = Emit.Build.compile_direct_bin(src, out);
+        let +r_run = Core.Proc.run_out(out, "", "", "", "", "");
+        assert_eq(cr.err, "", "compile_dirt_source ok")
+            .wrap_add(assert(cr.c_code.contains("(IrDecl fn inc"), "emits canonical typed IR"))
+            .wrap_add(assert_eq(rc_bin, 0, "direct backend builds standalone ELF"))
+            .wrap_add(assert(r_run.starts_with("42\n"), "native binary runs and returns 42"))
+    } } } }
+}
+
+host_test Rt.TestTooling.selftest_low_entropy_outputs() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_low_ent.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "f1", "fn f1(x: U64) -> U64 { x }", "init");
+        let +r2 = Db.Store.db_patch_core(db, "dev", "f1", "{ x }", "{ x.wrap_add(1) }", "inc", false);
+        assert_eq(r1, "stored: dev/f1", "tee output has no hash")
+            .wrap_add(assert_eq(r2, "patched: dev/f1", "patch output has no hash"))
+    } } } }
+}
+
+host_test Rt.TestTooling.selftest_mutual_recursion_measures() {
+    let +ok = Emit.Build.compile_dirt_source("fn ev(n: U64) -> Bool { if n == 0 { true } else { od(n.sat_sub(1)) } }\nfn od(n: U64) -> Bool { if n == 0 { false } else { ev(n.sat_sub(1)) } }\nfn main() -> U64 { if ev(10) { 42 } else { 1 } }\n");
+    let +eq_ok = Emit.Build.compile_dirt_source("fn a(f: U64, x: U64) -> U64 { if f == 0 { x } else { b(f, x) } }\nfn b(f: U64, x: U64) -> U64 { a(f.sat_sub(1), x.wrap_add(1)) }\nfn main() -> U64 { a(3, 0) }\n");
+    let +bad = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { q(n.wrap_add(1)) }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +noguard = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { q(n.sat_sub(1)) }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +eqloop = Emit.Build.compile_dirt_source("fn p(n: U64) -> U64 { if n == 0 { 0 } else { q(n) } }\nfn q(n: U64) -> U64 { p(n) }\nfn main() -> U64 { 0 }\n");
+    let +r = ok.err == "" && eq_ok.err == "" && bad.err.contains("MutualRecursionUnproven") && noguard.err.contains("base case") && eqloop.err.contains("never decreases");
+    if r { 0 } else { let _p = provide { RealIo } { Io.println(f"ok=${ok.err} | eq_ok=${eq_ok.err} | bad=${bad.err} | noguard=${noguard.err} | eqloop=${eqloop.err}") }; 1 }
+}
+
+host_test Rt.TestTooling.selftest_surgical_put_and_fill() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_put_fill.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_put_core(db, "dev", "double_x", "// doubles x\nfn double_x(x: U64) -> U64 { ?body }", "");
+        let +r2 = Db.Store.db_fill_core(db, "dev", "double_x", "body", "x.wrap_mul(2)", "implement double");
+        let +r3 = Db.Store.db_fill_core(db, "dev", "double_x", "missing", "0", "");
+        assert(r1.starts_with("stored: dev/double_x"), "put stored")
+            .wrap_add(assert(r1.contains("warn(A2): dropped 1 comment"), "put stripped comment with warn"))
+            .wrap_add(assert(r1.contains("HoleGoal"), "put reports hole goal"))
+            .wrap_add(assert(r2.contains("verify: ok"), "fill verifies ok"))
+            .wrap_add(assert(r2.contains("x.wrap_mul(2)"), "fill echoes canonical src"))
+            .wrap_add(assert(r3.contains("HoleNotFound"), "missing hole fails cleanly"))
+    } } } }
+}
+

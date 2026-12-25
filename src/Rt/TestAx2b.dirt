@@ -1,0 +1,49 @@
+host_test Rt.TestAx2b.selftest_dotted_const_and_smt_diag() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +ok_src = "const Foo.Bar.LIMIT: U64 = 42;\nfn Foo.Bar.get_limit() -> U64 { Foo.Bar.LIMIT }\nlaw Foo.Bar.limit_is_42(x: U64) -> { Foo.Bar.get_limit().wrap_add(x) == x.wrap_add(42) }\nfn main() -> U64 { Foo.Bar.get_limit() }\n";
+        let +cr_ok = Emit.Build.compile_dirt_source(ok_src);
+        let +bin_p = "/tmp/dt_dotted_const.bin";
+        let _rm0 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +brc = if cr_ok.err == "" { Emit.Build.compile_direct_bin(ok_src, bin_p) } else { 1 };
+        let +run_out = if brc == 0 { Core.Proc.run_out(bin_p, "", "", "", "", "") } else { "" };
+        let _rm1 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +bad_const = Emit.Build.compile_dirt_source("const Foo.Bar.badLimit: U64 = 1;\nfn main() -> U64 { 0 }\n");
+        let +bad_law = Emit.Build.compile_dirt_source("law Foo.bad_f64_law(x: F64) -> { x == x }\nfn main() -> U64 { 0 }\n");
+        assert(cr_ok.err == "" && brc == 0 && run_out.starts_with("42\n"), f"dotted const compiles and runs: err=${cr_ok.err} out=${run_out}")
+            .wrap_add(assert(bad_const.err.contains("NamingViolation"), f"dotted lowercase const rejected: ${bad_const.err}"))
+            .wrap_add(assert(bad_law.err.contains("SmtUnsupported") && bad_law.err.contains("Foo.bad_f64_law"), f"SmtUnsupported names offending law: ${bad_law.err}"))
+    } } } }
+}
+
+host_test Rt.TestAx2b.selftest_mv_multi_def_namespace() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_mv_multi.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Orig.a", "fn Orig.a(x: U64) -> U64 { x.wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Orig.b", "fn Orig.b(x: U64) -> U64 { Orig.a(x).wrap_add(2) }", "b");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Orig.a_law", "law Orig.a_law(x: U64) -> { if x < 100 { Orig.stay(x) == x.wrap_add(3) } else { true } }", "law");
+        let _t4 = Db.Store.db_tee_src_core(db, "dev", "Orig.stay", "fn Orig.stay(x: U64) -> U64 { Orig.b(x) }", "stay");
+        let +av1 = Core.Str.empty_strs().push("dirt").push("mv").push(db).push("dev").push("Orig.a").push("Orig.b").push("Orig.a_law").push("Split.").push("--msg").push("split budget");
+        let +rc1 = Db.History.mv_cli(av1);
+        let +stay_src = Db.Schema.get_def_src(db, "dev", "Orig.stay");
+        let +b_src = Db.Schema.get_def_src(db, "dev", "Split.b");
+        let +rat = Core.Sql.run(db, Core.Sql.from("rationale").select("msg").where_eq("branch", "dev").where_eq("def_name", "Split.a"));
+        let +chk1 = Db.Query.db_check(db, "dev");
+        let +av2 = Core.Str.empty_strs().push("dirt").push("mv").push(db).push("dev").push("Split.a").push("Split.a_law").push("--to").push("Split2").push("--msg").push("to flag");
+        let +rc2 = Db.History.mv_cli(av2);
+        let +b_src2 = Db.Schema.get_def_src(db, "dev", "Split.b");
+        let +chk2 = Db.Query.db_check(db, "dev");
+        let +rc_miss = Db.Vcs.db_mv(db, "dev", "NoSuch.def", "Split.def");
+        let +sk = Core.Docs.dirt_skill_text();
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(rc1 == 0 && chk1 == 0, f"multi-def mv to Target. succeeds and checks: rc=${rc1} chk=${chk1}")
+            .wrap_add(assert(stay_src.contains("Split.b") && b_src.contains("Split.a"), f"cross-references rewritten: stay=${stay_src} b=${b_src}"))
+            .wrap_add(assert(rat.contains("split budget"), f"rationale updated with --msg: ${rat}"))
+            .wrap_add(assert(rc2 == 0 && chk2 == 0 && b_src2.contains("Split2.a"), f"--to flag works and rewrites callers: rc=${rc2} chk=${chk2} b=${b_src2}"))
+            .wrap_add(assert(rc_miss == 3, f"missing def returns DefNotFound (3): ${rc_miss}"))
+            .wrap_add(assert(sk.contains("patch | mv | rm"), "dirt skill documents mv"))
+    } } } }
+}
+

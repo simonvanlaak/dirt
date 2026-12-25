@@ -1,0 +1,173 @@
+host_test Rt.TestVcs1.selftest_auto_semver_versioning() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +b1 = Db.Pkg.semver_bump_auto("0.1.0", "patch") == "0.1.1";
+        let +b2 = Db.Pkg.semver_bump_auto("0.1.1", "feature") == "0.1.2";
+        let +b3 = Db.Pkg.semver_bump_auto("0.1.2", "boundary") == "0.2.0";
+        let +b4 = Db.Pkg.semver_bump_auto("0.2.0", "major") == "0.3.0" && Db.Pkg.semver_bump_auto("0.2.0", "minor") == "0.3.0" && Db.Pkg.semver_bump_auto("1.2.3", "boundary") == "1.3.0";
+        let +v1 = Db.Pkg.semver_is_valid("1.0.0") && Db.Pkg.semver_is_valid("0.2.15") && Db.Pkg.semver_is_valid("1.0") == false && Db.Pkg.semver_is_valid("v1.0.0") == false;
+        let +dir = "/tmp/dt_semver_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let +init_v = Db.Pkg.db_version_get(db);
+        let +v_patch = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x.wrap_add(1) }");
+        let +v_feat = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x }\nfn App.g(x: U64) -> U64 { x }");
+        let +v_int_ref = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64, y: U64) -> U64 { x.wrap_add(y) }");
+        let +v_new_ns = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x }\nfn Net.dial() -> U64 { 0 }");
+        let +v_new_eff = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x }\neffect Net { fn dial() -> U64; }");
+        let +v_same = Db.Pkg.db_auto_bump_version(db, "fn App.f(x: U64) -> U64 { x }", "fn App.f(x: U64) -> U64 { x }");
+        let +rc_set = Db.Pkg.db_version_set(db, "1.0.0");
+        let +set_v = Db.Pkg.db_version_get(db);
+        let +ver_file = Core.Fs.read_or(f"${dir}/VERSION", "").trim();
+        let _cl = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        if b1 && b2 && b3 && b4 && v1 && init_v == "0.1.0" && v_patch == "0.1.1" && v_feat == "0.1.2" && v_int_ref == "0.1.3" && v_new_ns == "0.2.0" && v_new_eff == "0.3.0" && v_same == "0.3.0" && rc_set == 0 && set_v == "1.0.0" && ver_file == "1.0.0" { 0 } else { 1 }
+    } } } }
+}
+
+host_test Rt.TestVcs1.selftest_compiler_zero_budget_violations() {
+    provide { RealFs } { provide { RealIo } {
+        let +src = Db.Mirror.read_dirt_dir("src/");
+        if src == "" { 0 } else { Db.Policy.src_check_budgets(src, false) }
+    } }
+}
+
+host_test Rt.TestVcs1.selftest_def_attrs_and_no_wildcard_scrape() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_def_attrs_test.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _s1 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Rt.core_f").set("kind", "fn").set("hash", "hc1").set_int("ord", "1").set("src", "@runtime(core) fn Rt.core_f() -> U64 { 1 }"));
+        let _s2 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Rt.wasm_f").set("kind", "fn").set("hash", "hw1").set_int("ord", "2").set("src", "@runtime(wasm) fn Rt.wasm_f() -> U64 { 2 }"));
+        let _s3 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Api.h").set("kind", "fn").set("hash", "ha1").set_int("ord", "3").set("src", "@public @register(HttpRoute, \"GET /h\") fn Api.h() -> U64 { 0 }"));
+        let _s4 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "t_pure").set("kind", "host_test").set("hash", "ht1").set_int("ord", "4").set("src", "host_test t_pure() { 0 }"));
+        let _ea = Db.Store.ensure_def_attrs(db, "main");
+        let +a_core = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Rt.core_f").where_eq("attr", "runtime"));
+        let +a_wasm = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Rt.wasm_f").where_eq("attr", "runtime"));
+        let +a_reg = Core.Sql.run(db, Core.Sql.from("def_attrs").select("arg").where_eq("branch", "main").where_eq("def_name", "Api.h").where_eq("attr", "register"));
+        let +a_pub = Core.Sql.run(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "main").where_eq("def_name", "Api.h").where_eq("attr", "public"));
+        let _ctb = Core.Sql.run(db, Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"));
+        let _rec = Db.Query.record_cov_entry(db, "main", "t_pure\tApi.h", false);
+        let +has_core = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "main").where_eq("test", "t_pure").where_eq("def", "Rt.core_f"));
+        let +has_wasm = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "main").where_eq("test", "t_pure").where_eq("def", "Rt.wasm_f"));
+        let +pat = "@".concat("runtime%");
+        let +bad_src = f"fn Bad.q() -> String { \"SELECT name FROM defs WHERE src LIKE '${pat}'\" }\n";
+        let +brc = Db.Policy.src_check_budgets(bad_src, false);
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(a_core, "core", "def_attrs indexes @runtime(core)")
+            .wrap_add(assert_eq(a_wasm, "wasm", "def_attrs indexes @runtime(wasm)"))
+            .wrap_add(assert_eq(a_reg, "HttpRoute", "def_attrs indexes @register(HttpRoute, ...)"))
+            .wrap_add(assert_eq(a_pub, "1", "def_attrs indexes @public"))
+            .wrap_add(assert_eq(has_core, "1", "pure test records @runtime(core)"))
+            .wrap_add(assert_eq(has_wasm, "0", "pure test does not record @runtime(wasm)"))
+            .wrap_add(assert_eq(brc, 7, "src_check_budgets deterministically blocks attr text scrape"))
+    } } }
+}
+
+host_test Rt.TestVcs1.selftest_dirt_release_tag() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +root = "/tmp/dt_rel_tag_test";
+        let +bare = f"${root}/bare.git";
+        let +work = f"${root}/work";
+        let _rm = Core.Proc.run_out("rm", "-rf", root, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", bare, work, "", "");
+        let _ib = Core.Proc.run_out("git", "init", "--bare", bare, "", "");
+        let _iw = Core.Proc.run_out("git", "-C", work, "init", "-b", "main");
+        let _cu = Core.Proc.run_out("git", "-C", work, "config", "user.name", "dirt-test");
+        let _ce = Core.Proc.run_out("git", "-C", work, "config", "user.email", "dirt@test");
+        let _wf = Core.Fs.write_ok(f"${work}/VERSION", "0.1.0\n");
+        let _ga = Core.Proc.run_out("git", "-C", work, "add", "VERSION", "");
+        let _gc = Core.Proc.run_out("git", "-C", work, "commit", "-m", "init");
+        let +db = f"${work}/dirt.db";
+        let _di = Db.Store.db_init(db);
+        let _rmt = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", "src/").set("git_remote", bare).set("git_branch", "main"));
+        let +rc_dry = Db.Version.db_release(db, "test", true);
+        let +rc_rel = Db.Version.db_release(db, "hotfix", false);
+        let +tags = Core.Proc.run_out("git", "-C", bare, "tag", "-l", "");
+        let +snap = Core.Sql.run(db, Core.Sql.from("snapshots").select("detail").where_eq("action", "release").order_by("id", "DESC").limit(1));
+        let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
+        if rc_dry == 0 && rc_rel == 0 && tags.contains("release/v0.1.0") && snap.contains("release/v0.1.0 -> ") && snap.contains("| hotfix") { 0 } else { 1 }
+    } } } } }
+}
+
+host_test Rt.TestVcs1.selftest_dora_ax_fixes() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +io_src = "fn main() -> U64 { provide { RealIo } { let _p = Io.println(\"HELLO_REALIO\"); 0 } }\n";
+        let +cr = Emit.Build.compile_dirt_source(io_src);
+        let +ok_io = cr.err == "" && Emit.Build.compile_direct_bin(io_src, "/tmp/dt_realio.bin") == 0;
+        let +out_io = if ok_io { Core.Proc.run_out("/tmp/dt_realio.bin", "", "", "", "", "") } else { cr.err };
+        let +db = "/tmp/dt_dora_ax.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "/tmp/dt_realio.c", "/tmp/dt_realio.bin", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "p1");
+        let _t = Db.Store.db_tee_src_core(db, "p1", "f", "fn f(x: U64) -> U64 { x.wrap_add(1) }", "init");
+        let _l = Db.Store.db_tee_src_core(db, "p1", "l", "law l(x: U32) -> { f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +rc_m = Db.Vcs.db_merge_entry(db, "p1", false, false);
+        let +skill = Core.Docs.dirt_skill_text();
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(out_io.contains("HELLO_REALIO"), f"RealIo auto-declared: ${out_io}")
+            .wrap_add(assert(rc_m == 0, "branch named p1 merges directly without ProposalNotFound"))
+            .wrap_add(assert(skill.contains("Io.println(s: String) -> Bool"), "dirt skill documents Io.println"))
+            .wrap_add(assert(skill.contains("MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>"), "dirt skill documents from_json"))
+    } } } }
+}
+
+host_test Rt.TestVcs1.selftest_ephemeral_dir_mirror() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +base = "/tmp/dt_eph_dir_test";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let +d_bare = f"${base}/bare.git";
+        let +d_work = f"${base}/work";
+        let +d_wt = f"${base}/wt";
+        let _mk1 = Core.Proc.run_out("mkdir", "-p", d_bare, f"${d_work}/src", f"${d_work}/bags/ui", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", d_bare, "", "");
+        let _i2 = Core.Proc.run_out("git", "init", "-b", "main", d_work, "");
+        let _c1 = Core.Proc.run_out("git", "-C", d_work, "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", d_work, "config", "user.name", "T");
+        let _w0 = Core.Fs.write_ok(f"${d_work}/.gitignore", "dirt.db*\n");
+        let _w1 = Core.Fs.write_ok(f"${d_work}/README.md", "hello\n");
+        let _w2 = Core.Fs.write_ok(f"${d_work}/VERSION", "0.0.1\n");
+        let _w3 = Core.Fs.write_ok(f"${d_work}/src/Old.dirt", "fn Old.x() -> U64 { 1 }\n");
+        let _w4 = Core.Fs.write_ok(f"${d_work}/bags/ui/ui.dirt", "fn Ui.x() -> U64 { 1 }\n");
+        let _ch = Core.Proc.run_out("chmod", "444", f"${d_work}/src/Old.dirt", "", "", "");
+        let _ga = Core.Proc.run_out("git", "-C", d_work, "add", ".", "");
+        let _gc = Core.Proc.run_out("git", "-C", d_work, "commit", "-m", "init");
+        let _gp = Core.Proc.run_out("git", "-C", d_work, "push", d_bare, "main");
+        let +db1 = f"${d_work}/dirt.db";
+        let _di1 = Db.Store.db_init(db1);
+        let _dt1 = Core.Sql.run(db1, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> U64 { 42 }"));
+        let +rset1 = Db.Vcs.db_remote_set(db1, "src/", d_bare, "main");
+        let +hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +bags_hidden_set = Core.Proc.run_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
+        let +loc1 = Db.Vcs.db_write_mirror_local(db1);
+        let +hidden_loc = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +push1 = Db.Vcs.db_push_mirror(db1, "ephemeral dir push");
+        let +hidden_push = Core.Proc.run_out("test", "-e", f"${d_work}/src", "", "", "").starts_with("0\n") == false;
+        let +bags_hidden_push = Core.Proc.run_out("test", "-e", f"${d_work}/bags", "", "", "").starts_with("0\n") == false;
+        let +st1 = Core.Proc.run_out("git", "-C", d_work, "status", "--porcelain", "");
+        let +bare_tree = Core.Proc.run_out("git", f"--git-dir=${d_bare}", "ls-tree", "-r", "--name-only", "main");
+        let +wt_add = Core.Proc.run_out("git", "-C", d_work, "worktree", "add", d_wt);
+        let +wt_no_src = Core.Proc.run_out("test", "-e", f"${d_wt}/src", "", "", "").starts_with("0\n") == false;
+        let +wt_no_bags = Core.Proc.run_out("test", "-e", f"${d_wt}/bags", "", "", "").starts_with("0\n") == false;
+        let +wt_readme = Core.Proc.run_out("test", "-f", f"${d_wt}/README.md", "", "", "").starts_with("0\n");
+        let _rm1 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(rset1, 0, "dir remote_set ok")
+            .wrap_add(assert(hidden_set, "dir mirror hidden after remote_set"))
+            .wrap_add(assert(bags_hidden_set == false, "bags/ stays visible after remote_set"))
+            .wrap_add(assert_eq(loc1, 0, "db_write_mirror_local ok"))
+            .wrap_add(assert(hidden_loc, "dir mirror hidden after --no-push"))
+            .wrap_add(assert_eq(push1, 0, "ephemeral dir push ok"))
+            .wrap_add(assert(hidden_push, "dir mirror hidden after push"))
+            .wrap_add(assert(bags_hidden_push == false, "bags/ stays visible after push"))
+            .wrap_add(assert_eq(st1.trim(), "0", f"work repo clean: ${st1}"))
+            .wrap_add(assert(bare_tree.contains("src/Foo.dirt"), f"bare has src/Foo.dirt: ${bare_tree}"))
+            .wrap_add(assert(bare_tree.contains("src/_manifest.txt"), "bare has src/_manifest.txt"))
+            .wrap_add(assert(bare_tree.contains("src/Old.dirt") == false, "bare pruned src/Old.dirt"))
+            .wrap_add(assert(bare_tree.contains(".agents/skills/dirt/SKILL.md"), "bare has SKILL.md"))
+            .wrap_add(assert(wt_add.starts_with("0\n"), f"worktree add ok: ${wt_add}"))
+            .wrap_add(assert(wt_no_src, "new worktree inherits hidden src/"))
+            .wrap_add(assert(wt_no_bags == false, "new worktree keeps bags/ visible"))
+            .wrap_add(assert(wt_readme, "new worktree has README.md"))
+    } } } } }
+}
+
