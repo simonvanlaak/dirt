@@ -1,0 +1,169 @@
+host_test Cli.ScriptTests.selftest_interp_lang_features() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let +src = StrBuf::new()
+                .push("const BASE: u64 = 10;\n")
+                .push("struct Pair { a: u64, b: String }\n")
+                .push("enum Kind { Alpha, Beta }\n")
+                .push("fn add_one(x: u64) -> u64 { x +% 1 }\n")
+                .push("fn try_ok(flag: bool) -> Result<u64, DirtErr> {\n")
+                .push("  let +v = if flag { Ok(7) } else { Err(DirtErr { msg: \"no\" }) }?;\n")
+                .push("  Ok(v +% 3)\n")
+                .push("}\n")
+                .push("fn main() -> String needs { Dirt, Io } {\n")
+                .push("  let +p = Pair { a: add_one(BASE), b: \" hi \" };\n")
+                .push("  let +t = (p.a, p.b.trim());\n")
+                .push("  let (n, s) = t;\n")
+                .push("  let +k = Kind::Alpha;\n")
+                .push("  let +kv = match k { Kind::Alpha => 1, Kind::Beta => 2 };\n")
+                .push("  let +ov = Some(4);\n")
+                .push("  let Some(x) = ov else { return \"bad\"; };\n")
+                .push("  let +r1 = try_ok(true);\n")
+                .push("  let +r2 = try_ok(false);\n")
+                .push("  let +m0 = Map::new().insert(\"k\", n);\n")
+                .push("  let +sb = StrBuf::new().push(s).push(\"!\").finish();\n")
+                .push("  let +sum = for acc = 0; i in 0..5 { if i == 4 { break acc } else { acc +% i } };\n")
+                .push("  let +arr = \"a,b,c\".split(\",\");\n")
+                .push("  let +mid = arr.get_str(1);\n")
+                .push("  let +ar = (10.wrap_add(5).sat_sub(3).wrap_mul(2).wrap_div(4).to_u8().to_u64());\n")
+                .push("  let +ck = 5.checked_add(2).unwrap_or(0);\n")
+                .push("  f\"${n.to_string()}|${sb}|${kv.to_string()}|${x.to_string()}|${r1.is_ok().to_string()}|${r2.is_err().to_string()}|${m0.get_u64(\"k\").to_string()}|${sum.to_string()}|${mid}|${ar.to_string()}|${ck.to_string()}\"\n")
+                .push("}\n")
+                .finish();
+            let (rc, out) = Cli.Script.run_src(db, "main", src, "", false, false, 100000);
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            if rc == 0 && out.contains("11|hi!|1|4|true|true|11|6|b|6|7") { 0 } else { 1 }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_script_calls_user_codebase_fns() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let +seed = StrBuf::new()
+                .push("struct App.Item { score: u64, tag: String }\n")
+                .push("fn App.boost(it: App.Item, bonus: u64) -> u64 { it.score +% bonus }\n")
+                .push("fn App.sum_tail(n: u64, acc: u64) -> u64 { if n == 0 { acc } else { App.sum_tail(n.sat_sub(1), acc.wrap_add(n)) } }\n")
+                .push("fn App.audit() -> String { f\"boosted=${App.boost(App.Item { score: 30, tag: \"ok\" }, 12).to_string()}\" }\n")
+                .push("effect MyFs { @infallible fn read(p: String) -> String; }\n")
+                .push("fn App.needs_fs(p: String) -> String needs { MyFs } { MyFs.read(p) }\n")
+                .finish();
+            let _t0 = Db.Store.batch_tee(db, "main", seed, "seed");
+            let (rc1, o1) = Cli.Script.run_src(db, "main", "let +x = App.Item { score: 10, tag: \"a\" }; let +v = App.boost(x, 5); let +ds = Dirt.ls(\"App.\"); f\"v=${v.to_string()}|n=${ds.len().to_string()}\"", "", false, false, 100000);
+            let +av_named = Core.Str.empty_strs().push("dirt").push("script").push(db).push("main").push("App.audit");
+            let +rc2 = Cli.Script.cmd_script(av_named, av_named.len());
+            let (rc3, o3) = Cli.Script.run_src(db, "main", "App.needs_fs(\"/etc/hosts\")", "", false, false, 100000);
+            let (rc4, o4) = Cli.Script.run_src(db, "main", "App.sum_tail(2000, 0).to_string()", "", false, false, 200000);
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            if rc1 == 0 && o1.contains("v=15|n=5") && rc2 == 0 && rc3 == 5 && o3.contains("MissingCapability") && rc4 == 0 && o4 == "2001000" { 0 } else { 1 }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_script_phase2_hof_defs_search() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let _t0 = Db.Store.batch_tee(db, "main", "fn P2.a(x: u64) -> u64 { x +% 1 +% 1 }\nfn P2.b(x: u64) -> u64 { x +% 2 }\nstruct P2.S { v: u64 }", "seed");
+            let _b0 = Db.Refactor.batch_copy_tmp(db, "dev", "main");
+            let +src = StrBuf::new()
+                .push("fn is_fn(d: DirtDef) -> bool { d.kind == \"fn\" }\n")
+                .push("fn main() -> String needs { Dirt, Io } {\n")
+                .push("  let +ds = Dirt.defs(\"P2.\");\n")
+                .push("  let +fns = ds.filter(is_fn);\n")
+                .push("  let +names = fns.map(|d| d.name);\n")
+                .push("  let +tot_b = fns.fold(0, |acc, d| acc +% d.bytes);\n")
+                .push("  let +m_ds = Dirt.defs_at(\"main\", \"P2.\");\n")
+                .push("  let +k_st = Dirt.defs_by_kind(\"struct\");\n")
+                .push("  let +ck = Dirt.count_by_kind(\"main\");\n")
+                .push("  let +brs = Dirt.branches();\n")
+                .push("  let +sr = Dirt.search(\"patch_all\");\n")
+                .push("  let +sr_db = Dirt.search(\"P2.a\");\n")
+                .push("  let +pa = Dirt.patch_all(\"P2.a\", \"+% 1\", \"+% 9\");\n")
+                .push("  let +cat_a = Dirt.cat(\"P2.a\");\n")
+                .push("  f\"${ds.len().to_string()}|${names.len().to_string()}|${(tot_b > 0).to_string()}|${m_ds.len().to_string()}|${k_st.len().to_string()}|${ck.len().to_string()}|${brs.len().to_string()}|${(sr.len() > 0).to_string()}|${(sr_db.len() > 0).to_string()}|${pa.is_ok().to_string()}|${cat_a.contains(\"+% 9 +% 9\").to_string()}\"\n")
+                .push("}\n")
+                .finish();
+            let (rc, out) = Cli.Script.run_src(db, "dev", src, "p2", false, true, 100000);
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            if rc == 0 && out.contains("3|2|true|3|1|2|2|true|true|true|true") { 0 } else { 1 }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_script_phase3_eval_and_fast_run() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let _t0 = Db.Store.batch_tee(db, "main", "fn Calc.inc(x: u64) -> u64 { x +% 1 }", "seed");
+            let _b0 = Db.Refactor.batch_copy_tmp(db, "dev", "main");
+            let +src = StrBuf::new()
+                .push("let +r0 = Dirt.eval(\"Calc.inc(41)\");\n")
+                .push("let +p = Dirt.patch(\"Calc.inc\", \"x +% 1\", \"x +% 10\");\n")
+                .push("let +r1 = Dirt.eval(\"Calc.inc(41)\");\n")
+                .push("let +v0 = match r0 { Ok(s) => s, Err(e) => e.msg };\n")
+                .push("let +v1 = match r1 { Ok(s) => s, Err(e) => e.msg };\n")
+                .push("f\"${v0}|${p.is_ok().to_string()}|${v1}\"\n")
+                .finish();
+            let (rc, out) = Cli.Script.run_src(db, "dev", src, "p3", true, true, 100000);
+            let +av = Core.Str.empty_strs().push("dirt").push("run").push(db).push("main").push("-e").push("Calc.inc(9)");
+            let +frc = Cli.Script.cmd_run(av, av.len());
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            if rc == 0 && out.contains("42|true|51") && frc == 0 { 0 } else { 1 }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_script_read_tx_and_verbs() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let _t0 = Db.Store.batch_tee(db, "main", "fn Demo.base(x: u64) -> u64 { x +% 1 }\nfn Demo.wrap(x: u64) -> u64 { Demo.base(x) }", "seed");
+            let _b0 = Db.Refactor.batch_copy_tmp(db, "dev", "main");
+            let (rc1, o1) = Cli.Script.run_src(db, "main", "let +ls = Dirt.ls(\"Demo.\"); let +fs = Dirt.find(\"--ns Demo\"); let +gs = Dirt.grep(\"Demo.base\"); let +ds = Dirt.deps(\"Demo.wrap\"); let +cs = Dirt.callers(\"Demo.base\"); let +tk = Dirt.lex(Dirt.cat(\"Demo.base\")); let (bc, bo) = Dirt.cmd(\"merge\", Vec::new(), \"\"); let (gc, go) = Dirt.cmd(\"ls\", Vec::new().push(\"Demo.\"), \"\"); let _p = Io.println(f\"${ls.len().to_string()}|${fs.len().to_string()}|${gs.len().to_string()}|${ds.len().to_string()}|${cs.len().to_string()}|${tk.len().to_string()}|${bc.to_string()}|${gc.to_string()}\"); ()", "", false, true, 100000);
+            let (rc2, o2) = Cli.Script.run_src(db, "main", "Dirt.rm(\"Demo.base\")", "no", false, true, 100000);
+            let (rc3, o3) = Cli.Script.run_src(db, "dev", "let +t = Dirt.tee(\"fn Demo.tmp(x: u64) -> u64 { x }\"); let +s = Dirt.cat(\"Demo.tmp\"); let _p = Io.println(f\"dry=${t.is_ok().to_string()}|${s.contains(\"Demo.tmp\").to_string()}\"); ()", "dry", true, true, 100000);
+            let (rc4, o4) = Cli.Script.run_src(db, "dev", "let +t = Dirt.tee(\"fn Demo.ab(x: u64) -> u64 { x }\"); let _a = Dirt.abort(\"stop\"); ()", "ab", false, true, 100000);
+            let (rc5, o5) = Cli.Script.run_src(db, "dev", "let +t = Dirt.tee(\"fn Demo.live(x: u64) -> u64 { x +% 1 }\"); let +p = Dirt.patch(\"Demo.live\", \"x +% 1\", \"x +% 2\"); let +m = Dirt.mv(\"Demo.live\", \"Demo.moved\"); let +df = Dirt.diff(\"main\"); let +ck = Dirt.check(\"Demo.moved\"); let +mb = Dirt.cat_at(\"main\", \"Demo.base\"); let _p = Io.println(f\"ok=${t.is_ok().to_string()}|${p.is_ok().to_string()}|${m.is_ok().to_string()}|${ck.is_ok().to_string()}|${df.len().to_string()}|${mb.contains(\"Demo.base\").to_string()}\"); ()", "live", false, true, 100000);
+            let (rc6, o6) = Cli.Script.run_src(db, "dev", "let +r = Dirt.rm(\"Demo.moved\"); r.is_ok()", "rm", false, true, 100000);
+            let (rc7, o7) = Cli.Script.run_src(db, "main", "for acc = 0; i in 0..100 { acc +% i }", "", false, false, 12);
+            let (nested_rc, nested_out) = Cli.Script.run_src(db, "dev", "for a = 0; i in 0..20 { for b = a; j in 0..20 { b +% j } }", "", false, false, 100);
+            let +av_cmd = Core.Str.empty_strs().push("dirt").push("script").push(db).push("main").push("-e").push("Dirt.ls(\"Demo.\").len()");
+            let +rc8 = Cli.Script.cmd_script(av_cmd, av_cmd.len());
+            let (bad_rc, bad_out) = Cli.Script.run_src(db, "dev", "Dirt.tee(\"fn Demo.bad() -> u64 { true }\").is_ok()", "invalid", false, true, 100000);
+            let (absent, _) = Cli.ScriptHost.raw_cat(db, "dev", "Demo.bad");
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            let +ok = rc1 == 0 && o1.contains("2|2|") && o1.contains("|1|1|") && o1.contains("|1|0")
+                && rc2 == 7 && o2.contains("ProtectedBranch")
+                && rc3 == 0 && o3.contains("dry=true|true") && o3.contains("dry-run ok")
+                && rc4 == 6 && o4.contains("rolled back")
+                && rc5 == 0 && o5.contains("ok=true|true|true|true|1|true") && o5.contains("script: applied")
+                && rc6 == 0 && o6.contains("true")
+                && rc7 == 5 && o7.contains("ScriptStepBudgetExceeded")
+                && nested_rc == 5 && nested_out.contains("ScriptStepBudgetExceeded")
+                && rc8 == 0 && bad_rc == 5 && bad_out.contains("rolled back") && absent != 0;
+            if ok { 0 } else {
+                let _details = Io.println(f"read=${o1} protected=${o2} dry=${o3} abort=${o4} commit=${o5} remove=${o6} fuel=${o7} nested=${nested_out} invalid=${bad_out} absent=${absent.to_string()}");
+                1
+            }
+        }
+    }
+}
+

@@ -1,0 +1,230 @@
+fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (String, String, String) needs { Sqlite } {
+    let +entry = if Cli.Script.has_main_fn(raw) { "main" } else { "_script" };
+    let +wrapped = if entry == "main" {
+        raw
+    } else {
+        f"fn _script() -> String needs { Dirt, Io } {\n(({ ${raw} })).to_dbg()\n}\n"
+    };
+    let +nr = Core.Ingest.normalize_source(wrapped, "");
+    let +postel_note = if nr.norm_count > 0 { f"warn(postel): normalized ${nr.norm_count.to_string()} construct(s) (${nr.norm_notes})\n" } else { "" };
+    let +slice0 = Db.Runner.eval_slice_src(db, branch, nr.src);
+    let +slice = if slice0.starts_with("ERROR") { "" } else { slice0 };
+    let +pre = Cli.Script.prelude_for(slice);
+    (f"${pre}\n${slice}\n${nr.src}", entry, postel_note)
+}
+
+fn Cli.Script.can_fast_eval(+av: Vec<String>) -> bool {
+    av.len() >= 5
+    && Core.Args.has_flag(av, "--repl") == false
+    && Core.Args.has_flag(av, "--allow-sqlite") == false
+    && Core.Args.has_flag(av, "--allow-env") == false
+    && Core.Args.has_flag(av, "--allow-read") == false
+    && Core.Args.has_flag(av, "--allow-write") == false
+    && Core.Args.flag_value(av, "--allow-read").is_empty()
+    && Core.Args.flag_value(av, "--allow-write").is_empty()
+}
+
+@register(CliCmdClass, "script")
+fn Cli.Script.class_script() -> u64 {
+    2
+}
+
+@register(CliOps, "run")
+fn Cli.Script.cmd_run(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    if Core.Args.has_flag(av, "-e") || Core.Args.has_flag(av, "--eval") || Core.Args.has_flag(av, "--repl") {
+        Cli.Script.dispatch_run_eval(av)
+    } else if argc < 4 {
+        let _p = Io.println("usage: dirt run [db] [branch] [--stats] | dirt run -e <expr> | dirt run --repl");
+        1
+    } else if Core.Args.has_flag(av, "--stats") {
+        Db.Stats.db_run_stats(av.get_str(2), av.get_str(3))
+    } else {
+        Db.Inspect.db_run(av.get_str(2), av.get_str(3))
+    }
+}
+
+@register(CliOps, "script")
+fn Cli.Script.cmd_script(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 4 {
+        let _p = Io.println("usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]");
+        1
+    } else {
+        let +db = av.get_str(2);
+        let +branch = av.get_str(3);
+        let +msg = Core.Args.flag_value(av, "--msg");
+        let +dry = Core.Args.has_flag(av, "--dry-run");
+        let +run_chk = Core.Args.has_flag(av, "--no-check") == false;
+        let +f0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "--fuel"));
+        let +fuel = if f0 > 0 { f0 } else { 1000000 };
+        let +e_arg = Core.Args.flag_value(av, "-e");
+        let +f_arg = for acc = ""; i in 4..argc {
+            let +arg = av.get_str(i);
+            let +prev = av.get_str(i.sat_sub(1));
+            if prev == "--msg" || prev == "--fuel" || prev == "-e" || arg.starts_with("-") { acc } else { break arg }
+        };
+        let +raw = if e_arg.is_empty() == false {
+            e_arg
+        } else if f_arg.is_empty() == false {
+            let +f_txt = Core.Fs.read_or(f_arg, "");
+            if f_txt.is_empty() == false {
+                f_txt
+            } else {
+                let (erc, _) = Cli.ScriptHost.raw_cat(db, branch, f_arg);
+                if erc == 0 { f"${f_arg}()" } else { "" }
+            }
+        } else {
+            Core.Util.read_stdin_all()
+        };
+        let (rc, out) = Cli.Script.run_src(db, branch, raw, msg, dry, run_chk, fuel);
+        let _p = if out.is_empty() == false { Io.println(out) } else { true };
+        rc
+    }
+}
+
+fn Cli.Script.dispatch_run_eval(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let (handled, frc) = Cli.Script.try_fast_eval_cli(av);
+    if handled {
+        frc
+    } else {
+        let +eav = Cli.Main.cli_drop_tok(Cli.Main.cli_drop_tok(av, "-e"), "--eval");
+        Db.Inspect.db_eval_cli(eav)
+    }
+}
+
+fn Cli.Script.finish_tx(
+    +db: String,
+    +branch: String,
+    +tmp: String,
+    mutated: bool,
+    dry_run: bool,
+    run_check: bool,
+    ok: bool,
+) -> (u64, String) needs { Sqlite } {
+    if mutated == false {
+        (0, "")
+    } else {
+        let (rc, diag) = if ok && run_check { Cli.ScriptHost.raw_check(db, tmp, branch, "") } else { (0, "") };
+        let +result = if ok == false {
+            (0, "script: rolled back")
+        } else if rc != 0 {
+            (rc, f"${diag}\nscript: rolled back")
+        } else if dry_run {
+            (0, "script: dry-run ok, nothing written")
+        } else if Db.Refactor.batch_commit_tmp(db, branch, tmp).starts_with("ERROR") {
+            (3, "error: DbWriteFailed\nscript: rolled back")
+        } else {
+            (0, "script: applied")
+        };
+        let _cl = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(tmp, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        result
+    }
+}
+
+fn Cli.Script.has_main_fn(+raw: String) -> bool {
+    raw.contains("fn main(") || raw.contains("fn main (")
+}
+
+fn Cli.Script.prelude_for(+slice: String) -> String {
+    let +sb0 = StrBuf::new();
+    let +sb1 = if slice.contains("error DirtErr ") { sb0 } else { sb0.push("error DirtErr { msg: String }\n") };
+    let +sb2 = if slice.contains("struct DirtTok ") { sb1 } else { sb1.push("struct DirtTok { kind: u64, text: String, line: u64, col: u64, offset: u64 }\n") };
+    let +sb3 = if slice.contains("struct DirtDef ") { sb2 } else { sb2.push("struct DirtDef { name: String, kind: String, hash: String, bytes: u64 }\n") };
+    let +sb4 = if slice.contains("effect Io ") || slice.contains("effect Io{") { sb3 } else { sb3.push("effect Io { @infallible fn println(s: String) -> bool; }\n") };
+    if slice.contains("effect Dirt ") || slice.contains("effect Dirt{") {
+        sb4.finish()
+    } else {
+        sb4.push("effect Dirt {\n")
+           .push("  @infallible fn ls(prefix: String) -> Vec<String>;\n")
+           .push("  @infallible fn find(args: String) -> Vec<String>;\n")
+           .push("  @infallible fn grep(pat: String) -> Vec<String>;\n")
+           .push("  @infallible fn cat(name: String) -> String;\n")
+           .push("  @infallible fn cat_at(branch: String, name: String) -> String;\n")
+           .push("  @infallible fn defs(prefix: String) -> Vec<DirtDef>;\n")
+           .push("  @infallible fn defs_at(branch: String, prefix: String) -> Vec<DirtDef>;\n")
+           .push("  @infallible fn defs_by_kind(kind: String) -> Vec<DirtDef>;\n")
+           .push("  @infallible fn count_by_kind(branch: String) -> Vec<String>;\n")
+           .push("  @infallible fn deps(name: String) -> Vec<String>;\n")
+           .push("  @infallible fn callers(name: String) -> Vec<String>;\n")
+           .push("  @infallible fn diff(other: String) -> Vec<String>;\n")
+           .push("  @infallible fn branches() -> Vec<String>;\n")
+           .push("  @infallible fn search(query: String) -> Vec<String>;\n")
+           .push("  fn eval(expr: String) -> Result<String, DirtErr>;\n")
+           .push("  fn tee(src: String) -> Result<String, DirtErr>;\n")
+           .push("  fn patch(name: String, old_s: String, new_s: String) -> Result<String, DirtErr>;\n")
+           .push("  fn patch_all(name: String, old_s: String, new_s: String) -> Result<String, DirtErr>;\n")
+           .push("  fn mv(from_s: String, to_s: String) -> Result<String, DirtErr>;\n")
+           .push("  fn rm(name: String) -> Result<String, DirtErr>;\n")
+           .push("  fn check(defs_csv: String) -> Result<String, DirtErr>;\n")
+           .push("  @infallible fn cmd(verb: String, args: Vec<String>, stdin_txt: String) -> (u64, String);\n")
+           .push("  @infallible fn lex(src: String) -> Vec<DirtTok>;\n")
+           .push("  @infallible fn abort(reason: String) -> Unit;\n")
+           .push("}\n")
+           .finish()
+    }
+}
+
+fn Cli.Script.run_src(
+    +db: String,
+    +branch: String,
+    +raw: String,
+    +msg: String,
+    dry_run: bool,
+    run_check: bool,
+    fuel: u64,
+) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let +tr = raw.trim();
+    if tr.is_empty() {
+        (1, "usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]")
+    } else {
+        let (full_src, entry, postel_note) = Cli.Script.build_source_db(db, branch, tr);
+        let (im, _syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+        if im.err.is_empty() == false {
+            (5, f"${postel_note}${im.err}")
+        } else {
+            let +didx = Cli.Interp.find_decl_loop(im.decls.names.len().wrap_add(1), im.decls, entry, 0);
+            if didx >= im.decls.names.len() {
+                (5, f"${postel_note}error: ScriptEntryNotFound (${entry})")
+            } else {
+                let +mem0 = Cli.InterpMem.new(db, branch, msg, fuel);
+                let +res = Cli.Interp.eval_call_trampoline(fuel, im, mem0, entry, Core.Util.empty_u64s());
+                let +ok = res.sig == 0 || res.sig == 1;
+                let (tx_rc, tx_note) = Cli.Script.finish_tx(db, branch, res.mem.active_branch, res.mem.mutated, dry_run, run_check, ok);
+                let +printed = res.mem.out.finish();
+                let +ret_s = if ok { Cli.InterpMem.val_to_str(12, res.mem, res.vid) } else { "" };
+                let +show_ret = ok && ret_s != "()" && ret_s.is_empty() == false;
+                let +sb = StrBuf::new().push(postel_note).push(printed);
+                let +sb2 = if show_ret { sb.push(ret_s).push("\n") } else { sb };
+                let +sb3 = if ok == false { sb2.push(res.err).push("\n") } else { sb2 };
+                let +sb4 = if tx_note.is_empty() == false { sb3.push(tx_note).push("\n") } else { sb3 };
+                let +rc = if ok { tx_rc } else if res.sig == 4 { 6 } else if res.err.contains("ProtectedBranch") { 7 } else { 5 };
+                (rc, sb4.finish().trim())
+            }
+        }
+    }
+}
+
+fn Cli.Script.try_fast_eval_cli(+av: Vec<String>) -> (bool, u64) needs { Fs, Process, Sqlite, Io } {
+    if Cli.Script.can_fast_eval(av) == false {
+        (false, 0)
+    } else {
+        let +has_eq_allow = for acc = false; a in av { acc || a.starts_with("--allow-read=") || a.starts_with("--allow-write=") };
+        if has_eq_allow {
+            (false, 0)
+        } else {
+            let +ex0 = Core.Args.flag_value(av, "-e");
+            let +ex = if ex0.is_empty() == false { ex0 } else { Core.Args.flag_value(av, "--eval") };
+            if ex.is_empty() {
+                (false, 0)
+            } else {
+                let (rc, out, _) = Cli.InterpHof.eval_db_expr(200000, 200000, av.get_str(2), av.get_str(3), ex);
+                if rc == 0 {
+                    let _p = Io.println(out);
+                    (true, 0)
+                } else {
+                    (false, 0)
+                }
+            }
+        }
+    }
+}
+

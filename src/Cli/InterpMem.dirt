@@ -1,0 +1,356 @@
+struct Cli.InterpMem.Mem {
+    tags: Vec<u64>,
+    ints: Vec<u64>,
+    lens: Vec<u64>,
+    strs: Vec<String>,
+    list_v: Vec<u64>,
+    list_k: Vec<String>,
+    list_n: Vec<u64>,
+    db: String,
+    branch: String,
+    active_branch: String,
+    mutated: bool,
+    msg: String,
+    out: StrBuf,
+    remaining: u64,
+}
+
+struct Cli.InterpMem.Res {
+    mem: Cli.InterpMem.Mem,
+    vid: u64,
+    sig: u64,
+    err: String,
+    fuel: u64,
+    tail_args: Vec<u64>,
+}
+
+fn Cli.InterpMem.alloc(mem: Cli.InterpMem.Mem, tag: u64, iv: u64, lv: u64, +sv: String) -> (Cli.InterpMem.Mem, u64) {
+    let +vid = mem.tags.len();
+    let +m1 = Cli.InterpMem.Mem {
+        tags: mem.tags.push(tag),
+        ints: mem.ints.push(iv),
+        lens: mem.lens.push(lv),
+        strs: mem.strs.push(sv),
+        list_v: mem.list_v,
+        list_k: mem.list_k,
+        list_n: mem.list_n,
+        db: mem.db,
+        branch: mem.branch,
+        active_branch: mem.active_branch,
+        mutated: mem.mutated,
+        msg: mem.msg,
+        out: mem.out,
+        remaining: mem.remaining,
+    };
+    (m1, vid)
+}
+
+fn Cli.InterpMem.arr_elems(+mem: Cli.InterpMem.Mem, avid: u64) -> Vec<u64> {
+    let +ln = mem.lens.get_u64(avid);
+    let +rev = Cli.InterpMem.arr_rev_loop(ln.wrap_add(1), mem, mem.ints.get_u64(avid), Core.Util.empty_u64s());
+    Cli.InterpMem.flip_u64s_loop(rev.len().wrap_add(1), rev, rev.len(), Core.Util.empty_u64s())
+}
+
+fn Cli.InterpMem.arr_push(mem: Cli.InterpMem.Mem, avid: u64, elem_vid: u64) -> (Cli.InterpMem.Mem, u64) {
+    let +hd = mem.ints.get_u64(avid);
+    let +ln = mem.lens.get_u64(avid);
+    let (m1, c1) = Cli.InterpMem.cons(mem, "", elem_vid, hd);
+    Cli.InterpMem.alloc(m1, 5, c1, ln.wrap_add(1), "")
+}
+
+fn Cli.InterpMem.arr_rev_loop(rem: u64, +mem: Cli.InterpMem.Mem, cur: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || cur == 0 {
+        acc
+    } else {
+        Cli.InterpMem.arr_rev_loop(rem.sat_sub(1), mem, mem.list_n.get_u64(cur), acc.push(mem.list_v.get_u64(cur)))
+    }
+}
+
+fn Cli.InterpMem.cons(mem: Cli.InterpMem.Mem, +k: String, v: u64, nxt: u64) -> (Cli.InterpMem.Mem, u64) {
+    let +cid = mem.list_v.len();
+    let +m1 = Cli.InterpMem.Mem {
+        tags: mem.tags,
+        ints: mem.ints,
+        lens: mem.lens,
+        strs: mem.strs,
+        list_v: mem.list_v.push(v),
+        list_k: mem.list_k.push(k),
+        list_n: mem.list_n.push(nxt),
+        db: mem.db,
+        branch: mem.branch,
+        active_branch: mem.active_branch,
+        mutated: mem.mutated,
+        msg: mem.msg,
+        out: mem.out,
+        remaining: mem.remaining,
+    };
+    (m1, cid)
+}
+
+fn Cli.InterpMem.err(mem: Cli.InterpMem.Mem, +msg: String, fuel: u64) -> Cli.InterpMem.Res {
+    Cli.InterpMem.Res { mem: mem, vid: 0, sig: 3, err: msg, fuel: fuel, tail_args: Core.Util.empty_u64s() }
+}
+
+fn Cli.InterpMem.find_kv_loop(rem: u64, +mem: Cli.InterpMem.Mem, cur: u64, +key: String) -> (bool, u64) {
+    if rem == 0 || cur == 0 {
+        (false, 0)
+    } else if mem.list_k.get_str(cur) == key {
+        (true, mem.list_v.get_u64(cur))
+    } else {
+        Cli.InterpMem.find_kv_loop(rem.sat_sub(1), mem, mem.list_n.get_u64(cur), key)
+    }
+}
+
+fn Cli.InterpMem.flip_u64s_loop(rem: u64, +src: Vec<u64>, idx: u64, +dst: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || idx == 0 {
+        dst
+    } else {
+        let +i1 = idx.sat_sub(1);
+        Cli.InterpMem.flip_u64s_loop(rem.sat_sub(1), src, i1, dst.push(src.get_u64(i1)))
+    }
+}
+
+fn Cli.InterpMem.kv_get(+mem: Cli.InterpMem.Mem, vid: u64, +key: String) -> (bool, u64) {
+    Cli.InterpMem.find_kv_loop(mem.list_v.len().wrap_add(1), mem, mem.ints.get_u64(vid), key)
+}
+
+fn Cli.InterpMem.map_insert(mem: Cli.InterpMem.Mem, mvid: u64, +k: String, v: u64) -> (Cli.InterpMem.Mem, u64) {
+    let (ex, _) = Cli.InterpMem.kv_get(mem, mvid, k);
+    let +hd = mem.ints.get_u64(mvid);
+    let +ln = mem.lens.get_u64(mvid);
+    let +nln = if ex { ln } else { ln.wrap_add(1) };
+    let (m1, c1) = Cli.InterpMem.cons(mem, k, v, hd);
+    Cli.InterpMem.alloc(m1, 6, c1, nln, "")
+}
+
+fn Cli.InterpMem.mk_arr_empty(mem: Cli.InterpMem.Mem) -> (Cli.InterpMem.Mem, u64) {
+    Cli.InterpMem.alloc(mem, 5, 0, 0, "")
+}
+
+fn Cli.InterpMem.mk_bool(mem: Cli.InterpMem.Mem, b: bool) -> (Cli.InterpMem.Mem, u64) {
+    (mem, if b { 2 } else { 1 })
+}
+
+fn Cli.InterpMem.mk_int(mem: Cli.InterpMem.Mem, v: u64) -> (Cli.InterpMem.Mem, u64) {
+    if v < 4611686018427387904 {
+        (mem, v.wrap_add(4611686018427387904))
+    } else {
+        Cli.InterpMem.alloc(mem, 1, v, 0, "")
+    }
+}
+
+fn Cli.InterpMem.mk_str(mem: Cli.InterpMem.Mem, +s: String) -> (Cli.InterpMem.Mem, u64) {
+    Cli.InterpMem.alloc(mem, 3, 0, s.len(), s)
+}
+
+fn Cli.InterpMem.mk_str_arr(mem: Cli.InterpMem.Mem, +xs: Vec<String>) -> (Cli.InterpMem.Mem, u64) {
+    let (m0, a0) = Cli.InterpMem.mk_arr_empty(mem);
+    Cli.InterpMem.mk_str_arr_loop(xs.len().wrap_add(1), m0, xs, 0, a0)
+}
+
+fn Cli.InterpMem.mk_str_arr_loop(rem: u64, mem: Cli.InterpMem.Mem, +xs: Vec<String>, idx: u64, avid: u64) -> (Cli.InterpMem.Mem, u64) {
+    if rem == 0 || idx >= xs.len() {
+        (mem, avid)
+    } else {
+        let (m1, sv) = Cli.InterpMem.mk_str(mem, xs.get_str(idx));
+        let (m2, a1) = Cli.InterpMem.arr_push(m1, avid, sv);
+        Cli.InterpMem.mk_str_arr_loop(rem.sat_sub(1), m2, xs, idx.wrap_add(1), a1)
+    }
+}
+
+fn Cli.InterpMem.new(+db: String, +branch: String, +msg: String, fuel: u64) -> Cli.InterpMem.Mem {
+    let +tags0 = Core.Util.empty_u64s().push(0).push(2).push(2).push(12);
+    let +ints0 = Core.Util.empty_u64s().push(0).push(0).push(1).push(0);
+    let +lens0 = Core.Util.empty_u64s().push(0).push(0).push(0).push(0);
+    let +strs0 = Core.Str.empty_strs().push("").push("").push("").push("");
+    let +lv0 = Core.Util.empty_u64s().push(0);
+    let +lk0 = Core.Str.empty_strs().push("");
+    let +ln0 = Core.Util.empty_u64s().push(0);
+    Cli.InterpMem.Mem {
+        tags: tags0,
+        ints: ints0,
+        lens: lens0,
+        strs: strs0,
+        list_v: lv0,
+        list_k: lk0,
+        list_n: ln0,
+        db: db,
+        branch: branch,
+        active_branch: branch,
+        mutated: false,
+        msg: msg,
+        out: StrBuf::new(),
+        remaining: fuel,
+    }
+}
+
+fn Cli.InterpMem.ok(mem: Cli.InterpMem.Mem, vid: u64, fuel: u64) -> Cli.InterpMem.Res {
+    Cli.InterpMem.Res { mem: mem, vid: vid, sig: 0, err: "", fuel: fuel, tail_args: Core.Util.empty_u64s() }
+}
+
+fn Cli.InterpMem.print_line(mem: Cli.InterpMem.Mem, +s: String) -> Cli.InterpMem.Mem {
+    let +o1 = mem.out.push(s).push("\n");
+    Cli.InterpMem.Mem {
+        tags: mem.tags,
+        ints: mem.ints,
+        lens: mem.lens,
+        strs: mem.strs,
+        list_v: mem.list_v,
+        list_k: mem.list_k,
+        list_n: mem.list_n,
+        db: mem.db,
+        branch: mem.branch,
+        active_branch: mem.active_branch,
+        mutated: mem.mutated,
+        msg: mem.msg,
+        out: o1,
+        remaining: mem.remaining,
+    }
+}
+
+fn Cli.InterpMem.set_tx(mem: Cli.InterpMem.Mem, +tmp: String) -> Cli.InterpMem.Mem {
+    Cli.InterpMem.Mem {
+        tags: mem.tags,
+        ints: mem.ints,
+        lens: mem.lens,
+        strs: mem.strs,
+        list_v: mem.list_v,
+        list_k: mem.list_k,
+        list_n: mem.list_n,
+        db: mem.db,
+        branch: mem.branch,
+        active_branch: tmp,
+        mutated: true,
+        msg: mem.msg,
+        out: mem.out,
+        remaining: mem.remaining,
+    }
+}
+
+fn Cli.InterpMem.sig(mem: Cli.InterpMem.Mem, vid: u64, sig: u64, +msg: String, fuel: u64) -> Cli.InterpMem.Res {
+    Cli.InterpMem.Res { mem: mem, vid: vid, sig: sig, err: msg, fuel: fuel, tail_args: Core.Util.empty_u64s() }
+}
+
+fn Cli.InterpMem.tail(mem: Cli.InterpMem.Mem, +fname: String, +args: Vec<u64>, fuel: u64) -> Cli.InterpMem.Res {
+    Cli.InterpMem.Res { mem: mem, vid: 0, sig: 5, err: fname, fuel: fuel, tail_args: args }
+}
+
+fn Cli.InterpMem.val_bool(+mem: Cli.InterpMem.Mem, vid: u64) -> bool {
+    if vid == 2 {
+        true
+    } else if vid <= 3 || vid >= 4611686018427387904 {
+        false
+    } else {
+        mem.ints.get_u64(vid) != 0
+    }
+}
+
+fn Cli.InterpMem.val_eq(+mem: Cli.InterpMem.Mem, a: u64, b: u64) -> bool {
+    let +ta = Cli.InterpMem.val_tag(mem, a);
+    let +tb = Cli.InterpMem.val_tag(mem, b);
+    if ta != tb {
+        false
+    } else if ta == 0 || ta == 12 {
+        true
+    } else if ta == 1 || ta == 2 {
+        Cli.InterpMem.val_int(mem, a) == Cli.InterpMem.val_int(mem, b)
+    } else if ta == 3 || ta == 4 || ta == 7 {
+        Cli.InterpMem.val_str(mem, a) == Cli.InterpMem.val_str(mem, b)
+    } else if ta == 9 {
+        Cli.InterpMem.val_str(mem, a) == Cli.InterpMem.val_str(mem, b) && Cli.InterpMem.val_int(mem, a) == Cli.InterpMem.val_int(mem, b)
+    } else {
+        a == b
+    }
+}
+
+fn Cli.InterpMem.val_int(+mem: Cli.InterpMem.Mem, vid: u64) -> u64 {
+    if vid >= 4611686018427387904 {
+        vid.wrap_sub(4611686018427387904)
+    } else if vid == 2 {
+        1
+    } else if vid <= 3 {
+        0
+    } else {
+        mem.ints.get_u64(vid)
+    }
+}
+
+fn Cli.InterpMem.val_str(+mem: Cli.InterpMem.Mem, vid: u64) -> String {
+    if vid <= 3 || vid >= 4611686018427387904 {
+        ""
+    } else {
+        mem.strs.get_str(vid)
+    }
+}
+
+fn Cli.InterpMem.val_tag(+mem: Cli.InterpMem.Mem, vid: u64) -> u64 {
+    if vid >= 4611686018427387904 {
+        1
+    } else if vid == 0 {
+        0
+    } else if vid == 1 || vid == 2 {
+        2
+    } else if vid == 3 {
+        12
+    } else {
+        mem.tags.get_u64(vid)
+    }
+}
+
+fn Cli.InterpMem.val_to_str(rem: u64, +mem: Cli.InterpMem.Mem, vid: u64) -> String {
+    if rem == 0 {
+        "..."
+    } else {
+        let +t = Cli.InterpMem.val_tag(mem, vid);
+        if t == 0 {
+            "()"
+        } else if t == 1 {
+            Cli.InterpMem.val_int(mem, vid).to_string()
+        } else if t == 2 {
+            if Cli.InterpMem.val_bool(mem, vid) { "true" } else { "false" }
+        } else if t == 3 || t == 4 || t == 7 {
+            Cli.InterpMem.val_str(mem, vid)
+        } else if t == 11 {
+            f"Some(${Cli.InterpMem.val_to_str(rem.sat_sub(1), mem, Cli.InterpMem.val_int(mem, vid))})"
+        } else if t == 12 {
+            "None"
+        } else if t == 13 {
+            f"Ok(${Cli.InterpMem.val_to_str(rem.sat_sub(1), mem, Cli.InterpMem.val_int(mem, vid))})"
+        } else if t == 14 {
+            f"Err(${Cli.InterpMem.val_to_str(rem.sat_sub(1), mem, Cli.InterpMem.val_int(mem, vid))})"
+        } else if t == 5 || t == 10 {
+            let +es = Cli.InterpMem.arr_elems(mem, vid);
+            let +op = if t == 5 { "[" } else { "(" };
+            let +cl = if t == 5 { "]" } else { ")" };
+            let +sb = for (acc, i) = (StrBuf::new().push(op), 0); e in es {
+                let +a1 = if i > 0 { acc.push(", ") } else { acc };
+                (a1.push(Cli.InterpMem.val_to_str(rem.sat_sub(1), mem, e)), i.wrap_add(1))
+            };
+            sb.0.push(cl).finish()
+        } else if t == 8 || t == 9 {
+            Cli.InterpMem.val_str(mem, vid)
+        } else {
+            f"<val:${vid.to_string()}>"
+        }
+    }
+}
+
+fn Cli.InterpMem.with_fuel(mem: Cli.InterpMem.Mem, left: u64) -> Cli.InterpMem.Mem {
+    Cli.InterpMem.Mem {
+        tags: mem.tags,
+        ints: mem.ints,
+        lens: mem.lens,
+        strs: mem.strs,
+        list_v: mem.list_v,
+        list_k: mem.list_k,
+        list_n: mem.list_n,
+        db: mem.db,
+        branch: mem.branch,
+        active_branch: mem.active_branch,
+        mutated: mem.mutated,
+        msg: mem.msg,
+        out: mem.out,
+        remaining: left,
+    }
+}
+

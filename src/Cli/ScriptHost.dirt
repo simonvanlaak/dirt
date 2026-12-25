@@ -1,0 +1,453 @@
+fn Cli.ScriptHost.build_av(+verb: String, +db: String, +br: String, +extra: Vec<String>) -> Vec<String> {
+    let +av0 = Core.Str.empty_strs().push("dirt").push(verb).push(db).push(br);
+    let +av1 = for acc = av0; x in extra { acc.push(x) };
+    av1.push("--raw")
+}
+
+fn Cli.ScriptHost.defs_rows_loop(rem: u64, mem: Cli.InterpMem.Mem, +rows: Vec<String>, idx: u64, avid: u64) -> (Cli.InterpMem.Mem, u64) {
+    if rem == 0 || idx >= rows.len() {
+        (mem, avid)
+    } else {
+        let +ln = rows.get_str(idx);
+        let +ps = ln.split("\t");
+        if ps.len() < 4 {
+            Cli.ScriptHost.defs_rows_loop(rem.sat_sub(1), mem, rows, idx.wrap_add(1), avid)
+        } else {
+            let (m1, dv) = Cli.ScriptHost.mk_def_struct(mem, ps.get_str(0), ps.get_str(1), ps.get_str(2), Core.Str.str_to_u64(ps.get_str(3)));
+            let (m2, a1) = Cli.InterpMem.arr_push(m1, avid, dv);
+            Cli.ScriptHost.defs_rows_loop(rem.sat_sub(1), m2, rows, idx.wrap_add(1), a1)
+        }
+    }
+}
+
+fn Cli.ScriptHost.eff_tag(+op: String) -> u64 {
+    if op == "ls" { 1 }
+    else if op == "find" { 2 }
+    else if op == "grep" { 3 }
+    else if op == "cat" { 4 }
+    else if op == "cat_at" { 5 }
+    else if op == "deps" { 6 }
+    else if op == "callers" { 7 }
+    else if op == "diff" { 8 }
+    else if op == "tee" { 9 }
+    else if op == "patch" { 10 }
+    else if op == "mv" { 11 }
+    else if op == "rm" { 12 }
+    else if op == "check" { 13 }
+    else if op == "cmd" { 14 }
+    else if op == "lex" { 15 }
+    else if op == "abort" { 16 }
+    else if op == "defs" { 17 }
+    else if op == "defs_at" { 18 }
+    else if op == "defs_by_kind" { 19 }
+    else if op == "patch_all" { 20 }
+    else if op == "branches" { 21 }
+    else if op == "search" { 22 }
+    else if op == "count_by_kind" { 23 }
+    else if op == "eval" { 24 }
+    else { 0 }
+}
+
+fn Cli.ScriptHost.ensure_tx(mem: Cli.InterpMem.Mem) -> (Cli.InterpMem.Mem, String) needs { Sqlite } {
+    if mem.mutated {
+        (mem, "")
+    } else if mem.branch == "main" {
+        (mem, "error: ProtectedBranch (cannot mutate main from dirt script)")
+    } else {
+        let +tmp = f"_script_${mem.branch}";
+        let +claim = Core.Sql.run(mem.db, Core.Sql.insert_into("branches").set("name", tmp));
+        if claim.starts_with("ERROR") {
+            (mem, f"error: ScriptWorkspaceBusy (${tmp})")
+        } else if Db.Refactor.batch_copy_tmp(mem.db, tmp, mem.branch).starts_with("ERROR") {
+            let _release = Core.Sql.run(mem.db, Core.Sql.delete_from("branches").where_eq("name", tmp));
+            (mem, "error: DbWriteFailed")
+        } else {
+            (Cli.InterpMem.set_tx(mem, tmp), "")
+        }
+    }
+}
+
+fn Cli.ScriptHost.exec_defs(mem: Cli.InterpMem.Mem, +br: String, +pfx: String, +kind_f: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
+    let +q0 = Core.Sql.from("defs").select("name, kind, hash, LENGTH(CAST(src AS BLOB))").where_eq("branch", br);
+    let +q1 = if pfx.is_empty() == false { q0.where_starts_with("name", pfx) } else { q0 };
+    let +q2 = (if kind_f.is_empty() == false { q1.where_eq("kind", kind_f) } else { q1 }).order_by("name", "");
+    let +rows = Core.Sql.run(mem.db, q2);
+    let (m0, a0) = Cli.InterpMem.mk_arr_empty(mem);
+    if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) {
+        Cli.InterpMem.ok(m0, a0, fuel)
+    } else {
+        let +ls = rows.trim().split("\n");
+        let (m1, av) = Cli.ScriptHost.defs_rows_loop(ls.len().wrap_add(1), m0, ls, 0, a0);
+        Cli.InterpMem.ok(m1, av, fuel)
+    }
+}
+
+fn Cli.ScriptHost.exec_dirt_cmd(mem: Cli.InterpMem.Mem, +verb: String, args_vid: u64, +stdin_txt: String, fuel: u64) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if Cli.ScriptHost.is_allowed_verb(verb) == false {
+        Cli.ScriptHost.mk_tup_cmd(mem, 1, f"error: VerbNotAllowed (${verb})", fuel)
+    } else {
+        let +evids = Cli.InterpMem.arr_elems(mem, args_vid);
+        let +sargs = for acc = Core.Str.empty_strs(); v in evids { acc.push(mem.strs.get_str(v)) };
+        let +vtag = Cli.ScriptHost.eff_tag(verb);
+        if Cli.ScriptHost.is_mut_verb(verb) {
+            let (m1, tx_err) = Cli.ScriptHost.ensure_tx(mem);
+            if tx_err.is_empty() == false {
+                Cli.InterpMem.err(m1, tx_err, fuel)
+            } else {
+                let (rc, out) = Cli.ScriptHost.run_verb_mut(vtag, m1.db, m1.active_branch, m1.msg, sargs, stdin_txt);
+                Cli.ScriptHost.mk_tup_cmd(m1, rc, out, fuel)
+            }
+        } else if vtag == 13 {
+            let +csv = if sargs.len() > 0 { sargs.get_str(0) } else { "" };
+            let (rc, out) = Cli.ScriptHost.raw_check(mem.db, mem.active_branch, mem.branch, csv);
+            Cli.ScriptHost.mk_tup_cmd(mem, rc, out, fuel)
+        } else {
+            let (rc, out) = Cli.ScriptHost.run_verb_read(vtag, mem.db, mem.active_branch, sargs);
+            Cli.ScriptHost.mk_tup_cmd(mem, rc, out, fuel)
+        }
+    }
+}
+
+fn Cli.ScriptHost.exec_dirt_mut(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +a1: String, +a2: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
+    let (m1, tx_err) = Cli.ScriptHost.ensure_tx(mem);
+    if tx_err.is_empty() == false {
+        Cli.InterpMem.err(m1, tx_err, fuel)
+    } else {
+        let +args = if tag == 10 {
+            Core.Str.empty_strs().push(a0).push(a1).push(a2)
+        } else if tag == 11 {
+            Core.Str.empty_strs().push(a0).push(a1)
+        } else if tag == 12 {
+            Core.Str.empty_strs().push(a0)
+        } else {
+            Core.Str.empty_strs()
+        };
+        let +stdin_txt = if tag == 9 { a0 } else { "" };
+        let (rc, out) = Cli.ScriptHost.run_verb_mut(tag, m1.db, m1.active_branch, m1.msg, args, stdin_txt);
+        Cli.ScriptHost.mk_res_str(m1, rc, out, fuel)
+    }
+}
+
+fn Cli.ScriptHost.exec_dirt_read(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +a1: String, fuel: u64) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if tag == 4 || tag == 5 {
+        let +br = if tag == 5 { a0 } else { mem.active_branch };
+        let +nm = if tag == 5 { a1 } else { a0 };
+        let (rc, out) = Cli.ScriptHost.raw_cat(mem.db, br, nm);
+        if rc == 0 {
+            let (m1, sv) = Cli.InterpMem.mk_str(mem, out);
+            Cli.InterpMem.ok(m1, sv, fuel)
+        } else {
+            let (m1, sv) = Cli.InterpMem.mk_str(mem, "");
+            Cli.InterpMem.ok(m1, sv, fuel)
+        }
+    } else if tag == 15 {
+        let +ts = Lex.lex_source(a0);
+        let (m0, a_empty) = Cli.InterpMem.mk_arr_empty(mem);
+        let (m1, av) = Cli.ScriptHost.exec_lex_loop(ts.kinds.len().wrap_add(1), m0, ts, 0, a_empty);
+        Cli.InterpMem.ok(m1, av, fuel)
+    } else {
+        let +args = if tag == 2 { Cli.ScriptHost.split_ws(a0) } else if a0.is_empty() { Core.Str.empty_strs() } else { Core.Str.empty_strs().push(a0) };
+        let (rc, out) = Cli.ScriptHost.run_verb_read(tag, mem.db, mem.active_branch, args);
+        let _rc = rc;
+        let (m1, av) = Cli.ScriptHost.lines_to_arr(mem, out);
+        Cli.InterpMem.ok(m1, av, fuel)
+    }
+}
+
+fn Cli.ScriptHost.exec_eff(mem: Cli.InterpMem.Mem, +eff: String, +op: String, +args: Vec<u64>, fuel: u64) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    let +a0 = if args.len() > 0 { Cli.InterpMem.val_str(mem, args.get_u64(0)) } else { "" };
+    let +a1 = if args.len() > 1 { Cli.InterpMem.val_str(mem, args.get_u64(1)) } else { "" };
+    let +a2 = if args.len() > 2 { Cli.InterpMem.val_str(mem, args.get_u64(2)) } else { "" };
+    if eff == "Io" && op == "println" {
+        let +m1 = Cli.InterpMem.print_line(mem, a0);
+        let (m2, bv) = Cli.InterpMem.mk_bool(m1, true);
+        Cli.InterpMem.ok(m2, bv, fuel)
+    } else if eff == "Dirt" {
+        let +tag = Cli.ScriptHost.eff_tag(op);
+        if tag == 16 {
+            Cli.InterpMem.sig(mem, 0, 4, a0, fuel )
+        } else if tag == 13 {
+            let (rc, out) = Cli.ScriptHost.raw_check(mem.db, mem.active_branch, mem.branch, a0);
+            Cli.ScriptHost.mk_res_str(mem, rc, out, fuel)
+        } else if tag == 14 {
+            let +av = if args.len() > 1 { args.get_u64(1) } else { 0 };
+            Cli.ScriptHost.exec_dirt_cmd(mem, a0, av, a2, fuel)
+        } else if tag >= 17 && tag <= 23 {
+            Cli.ScriptHost.exec_phase2(mem, tag, a0, a1, a2, fuel)
+        } else if tag >= 9 && tag <= 12 {
+            Cli.ScriptHost.exec_dirt_mut(mem, tag, a0, a1, a2, fuel)
+        } else if tag >= 1 && tag <= 15 {
+            Cli.ScriptHost.exec_dirt_read(mem, tag, a0, a1, fuel)
+        } else {
+            Cli.InterpMem.err(mem, f"error: UnknownDirtOp (${op})", fuel)
+        }
+    } else {
+        Cli.InterpMem.err(mem, f"error: EffectNotAllowed (${eff}.${op})", fuel)
+    }
+}
+
+fn Cli.ScriptHost.exec_lex_loop(rem: u64, mem: Cli.InterpMem.Mem, +ts: TokStream, idx: u64, avid: u64) -> (Cli.InterpMem.Mem, u64) {
+    if rem == 0 || idx >= ts.kinds.len() {
+        (mem, avid)
+    } else {
+        let +k = ts.kinds.get_u64(idx);
+        if k == 0 {
+            (mem, avid)
+        } else {
+            let (m1, sv) = Cli.ScriptHost.mk_tok_struct(mem, k, ts.texts.get_str(idx), ts.lines.get_u64(idx), ts.cols.get_u64(idx), ts.offsets.get_u64(idx));
+            let (m2, a1) = Cli.InterpMem.arr_push(m1, avid, sv);
+            Cli.ScriptHost.exec_lex_loop(rem.sat_sub(1), m2, ts, idx.wrap_add(1), a1)
+        }
+    }
+}
+
+fn Cli.ScriptHost.exec_phase2(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +a1: String, +a2: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
+    if tag == 17 {
+        Cli.ScriptHost.exec_defs(mem, mem.active_branch, a0, "", fuel)
+    } else if tag == 18 {
+        Cli.ScriptHost.exec_defs(mem, a0, a1, "", fuel)
+    } else if tag == 19 {
+        Cli.ScriptHost.exec_defs(mem, mem.active_branch, "", a0, fuel)
+    } else if tag == 20 {
+        let (m1, tx_err) = Cli.ScriptHost.ensure_tx(mem);
+        if tx_err.is_empty() == false {
+            Cli.InterpMem.err(m1, tx_err, fuel)
+        } else {
+            let +r = Db.Store.db_patch_core(m1.db, m1.active_branch, a0, a1, a2, m1.msg, true);
+            Cli.ScriptHost.mk_res_str(m1, if r.starts_with("error:") { 5 } else { 0 }, r, fuel)
+        }
+    } else if tag == 21 {
+        let +rows = Core.Sql.run(mem.db, Core.Sql.from("defs").select("DISTINCT branch").order_by("branch", ""));
+        let (m1, av) = Cli.ScriptHost.lines_to_arr(mem, if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) { "" } else { rows });
+        Cli.InterpMem.ok(m1, av, fuel)
+    } else if tag == 22 {
+        Cli.ScriptHost.exec_search(mem, a0, fuel)
+    } else {
+        let +br = if a0.is_empty() { mem.active_branch } else { a0 };
+        let +rows = Core.Sql.run(mem.db, Core.Sql.from("defs").select("kind, COUNT(*)").where_eq("branch", br).group_by("kind").order_by("kind", ""));
+        let (m1, av) = Cli.ScriptHost.lines_to_arr(mem, if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) { "" } else { rows });
+        Cli.InterpMem.ok(m1, av, fuel)
+    }
+}
+
+fn Cli.ScriptHost.exec_search(mem: Cli.InterpMem.Mem, +query: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
+    let +q = query.trim();
+    let +cat = Cli.ScriptHost.search_catalog();
+    let +hits0 = for acc = Core.Str.empty_strs(); item in cat {
+        if q.is_empty() || item.contains(q) { acc.push(item) } else { acc }
+    };
+    let +db_q = Core.Sql.from("defs").select("kind, name").where_eq("branch", mem.active_branch).where_contains("name", q).order_by("name", "").limit(30);
+    let +rows = if q.is_empty() { "" } else { Core.Sql.run(mem.db, db_q) };
+    let +hits1 = if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) {
+        hits0
+    } else {
+        let +rls = rows.trim().split("\n");
+        for acc = hits0; r in rls { acc.push(r) }
+    };
+    let (m1, av) = Cli.InterpMem.mk_str_arr(mem, hits1);
+    Cli.InterpMem.ok(m1, av, fuel)
+}
+
+fn Cli.ScriptHost.is_allowed_verb(+v: String) -> bool {
+    v == "ls" || v == "find" || v == "grep" || v == "cat" || v == "deps" || v == "callers"
+    || v == "diff" || v == "tee" || v == "patch" || v == "mv" || v == "rm" || v == "check"
+}
+
+fn Cli.ScriptHost.is_mut_verb(+v: String) -> bool {
+    v == "tee" || v == "patch" || v == "mv" || v == "rm"
+}
+
+fn Cli.ScriptHost.lines_to_arr(mem: Cli.InterpMem.Mem, +txt: String) -> (Cli.InterpMem.Mem, u64) {
+    let +t = txt.trim();
+    if t.is_empty() {
+        Cli.InterpMem.mk_arr_empty(mem)
+    } else {
+        Cli.InterpMem.mk_str_arr(mem, t.split("\n"))
+    }
+}
+
+fn Cli.ScriptHost.mk_def_struct(mem: Cli.InterpMem.Mem, +name: String, +kind: String, +hash: String, bytes: u64) -> (Cli.InterpMem.Mem, u64) {
+    let (m1, vn) = Cli.InterpMem.mk_str(mem, name);
+    let (m2, vk) = Cli.InterpMem.mk_str(m1, kind);
+    let (m3, vh) = Cli.InterpMem.mk_str(m2, hash);
+    let (m4, vb) = Cli.InterpMem.mk_int(m3, bytes);
+    let (m5, c1) = Cli.InterpMem.cons(m4, "name", vn, 0);
+    let (m6, c2) = Cli.InterpMem.cons(m5, "kind", vk, c1);
+    let (m7, c3) = Cli.InterpMem.cons(m6, "hash", vh, c2);
+    let (m8, c4) = Cli.InterpMem.cons(m7, "bytes", vb, c3);
+    Cli.InterpMem.alloc(m8, 8, c4, 4, "DirtDef")
+}
+
+fn Cli.ScriptHost.mk_res_str(mem: Cli.InterpMem.Mem, code: u64, +out: String, fuel: u64) -> Cli.InterpMem.Res {
+    let (m1, sv) = Cli.InterpMem.mk_str(mem, out);
+    if code == 0 {
+        let (m2, rv) = Cli.InterpMem.alloc(m1, 13, sv, 0, "");
+        Cli.InterpMem.ok(m2, rv, fuel)
+    } else {
+        let (m2, c1) = Cli.InterpMem.cons(m1, "msg", sv, 0);
+        let (m3, ev) = Cli.InterpMem.alloc(m2, 8, c1, 1, "DirtErr");
+        let (m4, rv) = Cli.InterpMem.alloc(m3, 14, ev, 0, "");
+        Cli.InterpMem.ok(m4, rv, fuel)
+    }
+}
+
+fn Cli.ScriptHost.mk_tok_struct(mem: Cli.InterpMem.Mem, kind: u64, +text: String, line: u64, col: u64, offset: u64) -> (Cli.InterpMem.Mem, u64) {
+    let (m1, vk) = Cli.InterpMem.mk_int(mem, kind);
+    let (m2, vt) = Cli.InterpMem.mk_str(m1, text);
+    let (m3, vl) = Cli.InterpMem.mk_int(m2, line);
+    let (m4, vc) = Cli.InterpMem.mk_int(m3, col);
+    let (m5, vo) = Cli.InterpMem.mk_int(m4, offset);
+    let (m6, c1) = Cli.InterpMem.cons(m5, "kind", vk, 0);
+    let (m7, c2) = Cli.InterpMem.cons(m6, "text", vt, c1);
+    let (m8, c3) = Cli.InterpMem.cons(m7, "line", vl, c2);
+    let (m9, c4) = Cli.InterpMem.cons(m8, "col", vc, c3);
+    let (m10, c5) = Cli.InterpMem.cons(m9, "offset", vo, c4);
+    Cli.InterpMem.alloc(m10, 8, c5, 5, "DirtTok")
+}
+
+fn Cli.ScriptHost.mk_tup_cmd(mem: Cli.InterpMem.Mem, code: u64, +out: String, fuel: u64) -> Cli.InterpMem.Res {
+    let (m1, cv) = Cli.InterpMem.mk_int(mem, code);
+    let (m2, sv) = Cli.InterpMem.mk_str(m1, out);
+    let (m3, a0) = Cli.InterpMem.alloc(m2, 10, 0, 0, "");
+    let (m4, c1) = Cli.InterpMem.cons(m3, "", cv, 0);
+    let (m5, c2) = Cli.InterpMem.cons(m4, "", sv, c1);
+    let (m6, tv) = Cli.InterpMem.alloc(m5, 10, c2, 2, "");
+    let _u = a0;
+    Cli.InterpMem.ok(m6, tv, fuel)
+}
+
+fn Cli.ScriptHost.raw_cat(+db: String, +br: String, +name: String) -> (u64, String) needs { Sqlite } {
+    let +q = Core.Sql.from("defs").select("src").where_eq("branch", br).where_eq("name", name).limit(1);
+    let +rows = Core.Sql.run(db, q);
+    if rows.starts_with("ERROR") {
+        (3, "error: DbReadFailed")
+    } else if Cli.Verb.sql_empty(rows) {
+        (3, f"error: DefNotFound (${name})")
+    } else {
+        (0, rows)
+    }
+}
+
+fn Cli.ScriptHost.raw_check(+db: String, +br: String, +base: String, +defs_csv: String) -> (u64, String) needs { Sqlite } {
+    let +csv = if defs_csv.is_empty() == false {
+        defs_csv
+    } else {
+        Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(base)} AND o.name = t.name").where_eq("t.branch", br).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
+    };
+    if csv.starts_with("ERROR") { (3, "error: DbReadFailed") } else if csv.is_empty() || csv == "OK" {
+        (0, "check: ok")
+    } else {
+        let +sl = Core.Scan.precheck_slice_src(db, br, f",${csv},");
+        if sl.is_empty() {
+            (0, "check: ok")
+        } else {
+            let +err = Emit.Build.typecheck_dirt_source(sl);
+            if err.is_empty() { (0, "check: ok") } else { (5, err.replace("\n@@ERR@@\n", "\n")) }
+        }
+    }
+}
+
+fn Cli.ScriptHost.raw_diff(+db: String, +br: String, +other: String) -> (u64, String) needs { Sqlite } {
+    let +b2 = if other.is_empty() { "main" } else { other };
+    let +q = Core.Sql.from_as("defs", "t").select("t.name").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(b2)} AND o.name = t.name").where_eq("t.branch", br).where_col("t.hash", "!=", "COALESCE(o.hash, '')").order_by("t.name", "");
+    let +rows = Core.Sql.run(db, q);
+    if rows.starts_with("ERROR") {
+        (3, "error: DbReadFailed")
+    } else if Cli.Verb.sql_empty(rows) {
+        (0, "")
+    } else {
+        (0, rows.trim())
+    }
+}
+
+fn Cli.ScriptHost.run_verb_mut(vtag: u64, +db: String, +br: String, +msg: String, +args: Vec<String>, +stdin_txt: String) -> (u64, String) needs { Sqlite } {
+    if vtag == 9 {
+        let +r = Db.Store.batch_tee(db, br, stdin_txt, msg);
+        if r.starts_with("error:") { (5, r) } else { (0, r) }
+    } else if vtag == 10 {
+        let +nm = if args.len() > 0 { args.get_str(0) } else { "" };
+        let +o = if args.len() > 1 { args.get_str(1) } else { "" };
+        let +n = if args.len() > 2 { args.get_str(2) } else { "" };
+        let +r = if args.len() <= 1 && Core.Patch.looks_unified(stdin_txt) {
+            Db.Patch.db_patch_unified_batch_op(db, br, nm, stdin_txt, msg)
+        } else {
+            Db.Store.db_patch_core(db, br, nm, o, n, msg, Core.Args.has_flag(args, "--all"))
+        };
+        if r.starts_with("error:") { (5, r) } else { (0, r) }
+    } else if vtag == 11 {
+        let +a0 = if args.len() > 0 { args.get_str(0) } else { "" };
+        let +a1 = if args.len() > 1 { args.get_str(1) } else { "" };
+        let +r = Db.Refactor.batch_mv(db, br, f"mv ${a0} ${a1}", msg);
+        if r.starts_with("error:") { (5, r) } else { (0, r) }
+    } else if vtag == 12 {
+        let +nm = if args.len() > 0 { args.get_str(0) } else { "" };
+        let +or_p = Core.Sql.pred().where_eq("def_name", nm).where_eq("dep_name", nm);
+        let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("defs").where_eq("branch", br).where_eq("name", nm)).push(Core.Sql.delete_from("def_attrs").where_eq("branch", br).where_eq("def_name", nm)).push(Core.Sql.delete_from("def_deps").where_eq("branch", br).where_or(or_p)));
+        if r.starts_with("ERROR") { (3, "error: DbWriteFailed") } else { (0, f"removed: ${nm}") }
+    } else {
+        (1, "error: VerbNotAllowed")
+    }
+}
+
+fn Cli.ScriptHost.run_verb_read(vtag: u64, +db: String, +br: String, +args: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
+    if vtag == 1 {
+        Cli.Verb.ls(Cli.ScriptHost.build_av("ls", db, br, args))
+    } else if vtag == 2 {
+        Cli.Verb.find(Cli.ScriptHost.build_av("find", db, br, args))
+    } else if vtag == 3 {
+        Cli.Verb.grep(Cli.ScriptHost.build_av("grep", db, br, args))
+    } else if vtag == 4 {
+        let +nm = if args.len() > 0 { args.get_str(0) } else { "" };
+        Cli.ScriptHost.raw_cat(db, br, nm)
+    } else if vtag == 6 {
+        Cli.Verb.deps(Cli.ScriptHost.build_av("deps", db, br, args))
+    } else if vtag == 7 {
+        Cli.Verb.callers(Cli.ScriptHost.build_av("callers", db, br, args))
+    } else if vtag == 8 {
+        let +oth = if args.len() > 0 { args.get_str(0) } else { "main" };
+        Cli.ScriptHost.raw_diff(db, br, oth)
+    } else {
+        (1, "error: VerbNotAllowed")
+    }
+}
+
+fn Cli.ScriptHost.search_catalog() -> Vec<String> {
+    Core.Str.empty_strs()
+        .push("op\tDirt.ls(prefix: String) -> Vec<String>")
+        .push("op\tDirt.find(args: String) -> Vec<String>")
+        .push("op\tDirt.grep(pat: String) -> Vec<String>")
+        .push("op\tDirt.cat(name: String) -> String")
+        .push("op\tDirt.cat_at(branch: String, name: String) -> String")
+        .push("op\tDirt.defs(prefix: String) -> Vec<DirtDef>")
+        .push("op\tDirt.defs_at(branch: String, prefix: String) -> Vec<DirtDef>")
+        .push("op\tDirt.defs_by_kind(kind: String) -> Vec<DirtDef>")
+        .push("op\tDirt.count_by_kind(branch: String) -> Vec<String>")
+        .push("op\tDirt.deps(name: String) -> Vec<String>")
+        .push("op\tDirt.callers(name: String) -> Vec<String>")
+        .push("op\tDirt.diff(other: String) -> Vec<String>")
+        .push("op\tDirt.branches() -> Vec<String>")
+        .push("op\tDirt.search(query: String) -> Vec<String>")
+        .push("op\tDirt.lex(src: String) -> Vec<DirtTok>")
+        .push("op\tDirt.eval(expr: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.tee(src: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.patch(name: String, old_s: String, new_s: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.patch_all(name: String, old_s: String, new_s: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.mv(from_s: String, to_s: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.rm(name: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.check(defs_csv: String) -> Result<String, DirtErr>")
+        .push("op\tDirt.cmd(verb: String, args: Vec<String>, stdin_txt: String) -> (u64, String)")
+        .push("op\tDirt.abort(reason: String) -> Unit")
+}
+
+fn Cli.ScriptHost.split_ws(+s: String) -> Vec<String> {
+    let +t = s.trim();
+    if t.is_empty() {
+        Core.Str.empty_strs()
+    } else {
+        let +raw = t.split(" ");
+        for acc = Core.Str.empty_strs(); x in raw {
+            if x.is_empty() { acc } else { acc.push(x) }
+        }
+    }
+}
+

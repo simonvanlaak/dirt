@@ -1,0 +1,164 @@
+fn Cli.InterpHof.call_named_vids(
+    fuel: u64,
+    +m: IrMod,
+    mem: Cli.InterpMem.Mem,
+    +fname: String,
+    +args: Vec<u64>,
+) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if fuel == 0 {
+        Cli.InterpMem.err(mem, "error: ScriptStepBudgetExceeded", 0)
+    } else {
+        let +d0 = Cli.Interp.find_decl_loop(m.decls.names.len().wrap_add(1), m.decls, fname, 0);
+        let +unm = fname.strip_prefix("fn_u__").replace("__", ".");
+        let +target = if d0 < m.decls.names.len() { fname } else { unm };
+        Cli.Interp.eval_call_trampoline(fuel.sat_sub(1), m, mem, target, args)
+    }
+}
+
+fn Cli.InterpHof.eval_db_expr(
+    fuel: u64,
+    remaining: u64,
+    +db: String,
+    +branch: String,
+    +expr_str: String,
+) -> (u64, String, u64) needs { Fs, Process, Sqlite } {
+    if fuel == 0 || remaining == 0 {
+        (5, "error: ScriptStepBudgetExceeded", 0)
+    } else {
+        let +slice = Db.Runner.eval_slice_src(db, branch, expr_str);
+        if slice.starts_with("ERROR") {
+            (3, "error: DbReadFailed", remaining)
+        } else {
+            let +nr = Core.Ingest.normalize_source(expr_str, "");
+            let +wrap = f"${slice}\nfn _eval() -> String {\n(({ ${nr.src} })).to_dbg()\n}\n";
+            let (im, _syms) = Emit.Build.lower_dirt_ir_with_syms(wrap);
+            if im.err.is_empty() == false {
+                (5, im.err, remaining)
+            } else {
+                let +didx = Cli.Interp.find_decl_loop(im.decls.names.len().wrap_add(1), im.decls, "_eval", 0);
+                if didx >= im.decls.names.len() {
+                    (5, "error: EvalEntryNotFound", remaining)
+                } else {
+                    let +mem0 = Cli.InterpMem.new(db, branch, "", remaining);
+                    let +r = Cli.Interp.eval_call_trampoline(fuel.sat_sub(1), im, mem0, "_eval", Core.Util.empty_u64s());
+                    if r.sig == 0 || r.sig == 1 {
+                        (0, Cli.InterpMem.val_to_str(12, r.mem, r.vid), r.mem.remaining)
+                    } else {
+                        (5, r.err, r.mem.remaining)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Cli.InterpHof.eval_hof(
+    fuel: u64,
+    +m: IrMod,
+    mem: Cli.InterpMem.Mem,
+    +env: Map<String, u64>,
+    nid: u64,
+) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if fuel == 0 {
+        Cli.InterpMem.err(mem, "error: ScriptStepBudgetExceeded", 0)
+    } else {
+        let +ar = m.arena;
+        let +kind = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +is_named = ar.d.get_u64(nid) != 0;
+        let +lr = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
+        if lr.sig != 0 {
+            lr
+        } else {
+            let +es = Cli.InterpMem.arr_elems(lr.mem, lr.vid);
+            if kind == "fold" {
+                let +ir = Cli.Interp.eval(fuel.sat_sub(1), m, lr.mem, env, b);
+                if ir.sig != 0 {
+                    ir
+                } else {
+                    let +ps = s2.split(",");
+                    let +av_nm = if ps.len() > 0 { ps.get_str(0) } else { s2 };
+                    let +ev_nm = if ps.len() > 1 { ps.get_str(1) } else { "" };
+                    Cli.InterpHof.hof_fold_loop(fuel.sat_sub(1), m, ir.mem, env, is_named, av_nm, ev_nm, c, es, 0, ir.vid)
+                }
+            } else {
+                let (m0, out0) = Cli.InterpMem.mk_arr_empty(lr.mem);
+                Cli.InterpHof.hof_mf_loop(fuel.sat_sub(1), m, m0, env, kind == "map", is_named, s2, c, es, 0, out0)
+            }
+        }
+    }
+}
+
+fn Cli.InterpHof.hof_fold_loop(
+    fuel: u64,
+    +m: IrMod,
+    mem: Cli.InterpMem.Mem,
+    +env: Map<String, u64>,
+    is_named: bool,
+    +av_nm: String,
+    +ev_nm: String,
+    body: u64,
+    +es: Vec<u64>,
+    idx: u64,
+    acc_vid: u64,
+) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if fuel == 0 {
+        Cli.InterpMem.err(mem, "error: ScriptStepBudgetExceeded", 0)
+    } else if idx >= es.len() {
+        Cli.InterpMem.ok(mem, acc_vid, fuel)
+    } else {
+        let +ev = es.get_u64(idx);
+        let +r = if is_named {
+            Cli.InterpHof.call_named_vids(fuel.sat_sub(1), m, mem, av_nm, Core.Util.empty_u64s().push(acc_vid).push(ev))
+        } else {
+            Cli.Interp.eval(fuel.sat_sub(1), m, mem, env.insert(av_nm, acc_vid).insert(ev_nm, ev), body)
+        };
+        if r.sig != 0 {
+            r
+        } else {
+            Cli.InterpHof.hof_fold_loop(fuel.sat_sub(1), m, r.mem, env, is_named, av_nm, ev_nm, body, es, idx.wrap_add(1), r.vid)
+        }
+    }
+}
+
+fn Cli.InterpHof.hof_mf_loop(
+    fuel: u64,
+    +m: IrMod,
+    mem: Cli.InterpMem.Mem,
+    +env: Map<String, u64>,
+    is_map: bool,
+    is_named: bool,
+    +vname: String,
+    body: u64,
+    +es: Vec<u64>,
+    idx: u64,
+    out_vid: u64,
+) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+    if fuel == 0 {
+        Cli.InterpMem.err(mem, "error: ScriptStepBudgetExceeded", 0)
+    } else if idx >= es.len() {
+        Cli.InterpMem.ok(mem, out_vid, fuel)
+    } else {
+        let +ev = es.get_u64(idx);
+        let +r = if is_named {
+            Cli.InterpHof.call_named_vids(fuel.sat_sub(1), m, mem, vname, Core.Util.empty_u64s().push(ev))
+        } else {
+            Cli.Interp.eval(fuel.sat_sub(1), m, mem, env.insert(vname, ev), body)
+        };
+        if r.sig != 0 {
+            r
+        } else if is_map {
+            let (m1, o1) = Cli.InterpMem.arr_push(r.mem, out_vid, r.vid);
+            Cli.InterpHof.hof_mf_loop(fuel.sat_sub(1), m, m1, env, is_map, is_named, vname, body, es, idx.wrap_add(1), o1)
+        } else if Cli.InterpMem.val_int(r.mem, r.vid) != 0 {
+            let (m1, o1) = Cli.InterpMem.arr_push(r.mem, out_vid, ev);
+            Cli.InterpHof.hof_mf_loop(fuel.sat_sub(1), m, m1, env, is_map, is_named, vname, body, es, idx.wrap_add(1), o1)
+        } else {
+            Cli.InterpHof.hof_mf_loop(fuel.sat_sub(1), m, r.mem, env, is_map, is_named, vname, body, es, idx.wrap_add(1), out_vid)
+        }
+    }
+}
+
