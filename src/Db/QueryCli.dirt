@@ -47,12 +47,16 @@ fn Db.QueryCli.db_branch_prune(+db: String) -> U64 needs { Sqlite, Io } {
     if raw.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
-    } else if raw == "" || raw == "OK" {
-        let _p = Io.println("pruned: 0 stale branches");
-        0
     } else {
-        let +brs = raw.split("\n");
-        let +n = Db.QueryCli.db_branch_prune_loop(brs.len().wrap_add(1), db, cur, brs, 0, 0);
+        let +n = if raw == "" || raw == "OK" {
+            0
+        } else {
+            let +brs = raw.split("\n");
+            Db.QueryCli.db_branch_prune_loop(brs.len().wrap_add(1), db, cur, brs, 0, 0)
+        };
+        let +orphan_pred = "branch != 'main' AND branch != '$shared' AND branch NOT IN (SELECT name FROM branches) AND NOT (branch LIKE '_m_%' AND substr(branch, 4) IN (SELECT name FROM branches)) AND NOT (branch LIKE '_m0_%' AND substr(branch, 5) IN (SELECT name FROM branches))";
+        let +orphan_tx = f"TX:CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE ${orphan_pred}; CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM def_iface WHERE ${orphan_pred}; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE ${orphan_pred}; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE ${orphan_pred}; DELETE FROM base_defs WHERE ${orphan_pred}; DELETE FROM rationale WHERE ${orphan_pred};";
+        let _co = Core.Sql.exec(db, orphan_tx, "", "", "");
         let _p = Io.println(f"pruned: ${n.to_str()} stale branches");
         0
     }
@@ -73,7 +77,7 @@ fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: A
                 Core.Sql.exec(db, "SELECT COUNT(*) FROM (SELECT name, hash FROM defs WHERE branch = ?1 EXCEPT SELECT name, hash FROM defs WHERE branch = 'main')", b, "", "")
             };
             if is_batch || diff_cnt == "0" {
-                let _d = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;", b, "", "");
+                let _d = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM rationale WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1; CREATE TABLE IF NOT EXISTS check_snap (branch TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, iface_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM check_snap WHERE branch = ?1; CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name)); DELETE FROM def_iface WHERE branch = ?1; DELETE FROM branches WHERE name = ?1;", b, "", "");
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
             } else {
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
