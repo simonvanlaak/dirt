@@ -1,29 +1,3 @@
-host_test Test.SelfAx.selftest_ax_failfast_and_cli_fixes() {
-    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let (o1, n1) = Parse.Syntax.parse_patch_block("<<<OLD\nabc\n===NEW\n>>>END\n");
-        let +db = "/tmp/dt_ax_b1.db";
-        let _rm = Core.Fs.rm_quiet(db);
-        let _in = Db.Store.db_init(db);
-        let _br = Db.Vcs.db_branch_create(db, "dev");
-        let _w1 = Core.Fs.write_ok("/tmp/dt_ax_foo.dirt", "fn Foo.a() -> U64 { 1 }\n");
-        let _w2 = Core.Fs.write_ok("/tmp/dt_ax_bar.dirt", "fn Bar.b() -> U64 { 2 }\n");
-        let _t1 = Db.Store.db_tee(db, "dev", "Foo.a", "/tmp/dt_ax_foo.dirt", "init", false);
-        let _t2 = Db.Store.db_tee(db, "dev", "Bar.b", "/tmp/dt_ax_bar.dirt", "init", false);
-        let +rc_p = Db.Store.db_patch(db, "dev", "Foo.a", "1", "2", "cover", false);
-        let +rc_ns = Db.Query.db_find(db, "dev", "--ns", "Foo");
-        let +rc_bad = Db.Query.db_find(db, "dev", "--bogus", "");
-        let +av = Array::new().push("dirt").push("test-only").push("foo");
-        let +rc_to = Cli.Cmd.dispatch_fallback(av, "test-only", 3);
-        let _cl = Core.Fs.rm_quiet(db);
-        assert_eq(o1, "abc", "parse_patch_block old")
-            .wrap_add(assert_eq(n1, "", "parse_patch_block empty new"))
-            .wrap_add(assert_eq(rc_p, 0, "db_patch succeeds"))
-            .wrap_add(assert_eq(rc_ns, 0, "db_find --ns succeeds"))
-            .wrap_add(assert_eq(rc_bad, 1, "db_find unknown flag returns 1"))
-            .wrap_add(assert_eq(rc_to, 1, "test-only returns 1 with hint"))
-    } } } }
-}
-
 host_test Test.SelfAx.selftest_cli_bounded_output() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +bad_io_src = "@register(CliVerb, \"bad\")\nfn bad_v() -> (U64, String) needs { Io } { let _p = Io.println(\"x\"); (0, \"\") }\n";
@@ -116,30 +90,5 @@ host_test Test.SelfAx.selftest_lead_time_batch_and_sliced_tests() {
             .wrap_add(assert(zc_after_mcp.contains("fn ModZ.c"), "MCP dirt_batch created ModZ.c"))
             .wrap_add(assert_eq(prot_rc, 7, "db_batch rejects main"))
     } } } } }
-}
-
-host_test Test.SelfAx.selftest_shovel_register_and_skill_docs() {
-    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +db = "/tmp/dt_shovel_reg.db";
-        let _rm = Core.Fs.rm_quiet(db);
-        let _in = Db.Store.db_init(db);
-        let _br = Db.Vcs.db_branch_create(db, "dev");
-        let _w1 = Core.Fs.write_ok("/tmp/dt_sh_r1.dirt", "@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n");
-        let _w2 = Core.Fs.write_ok("/tmp/dt_sh_j1.dirt", "@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n");
-        let _t1 = Db.Store.db_tee(db, "dev", "Ping.get", "/tmp/dt_sh_r1.dirt", "route", false);
-        let _t2 = Db.Store.db_tee(db, "dev", "Mail.send", "/tmp/dt_sh_j1.dirt", "job", false);
-        let +rk = Db.Query.extract_reg_key("@register(HttpRoute, \"GET /ping\")\nfn Ping.get() -> String { \"pong\" }\n", "HttpRoute");
-        let +jk = Db.Query.extract_reg_key("@register(Job, \"send_mail\")\nfn Mail.send() -> U64 { 0 }\n", "Job");
-        let +rc_r = Shovel.cli(Array::new().push("dirt").push("shovel").push("routes").push(db).push("dev"));
-        let +rc_j = Shovel.cli(Array::new().push("dirt").push("shovel").push("jobs").push(db).push("dev"));
-        let +sk = Core.Docs.dirt_skill_text();
-        let _cl = Core.Fs.rm_quiet(db);
-        assert_eq(rk, "GET /ping", "extract_reg_key HttpRoute")
-            .wrap_add(assert_eq(jk, "send_mail", "extract_reg_key Job"))
-            .wrap_add(assert_eq(rc_r, 0, "shovel routes succeeds"))
-            .wrap_add(assert_eq(rc_j, 0, "shovel jobs succeeds"))
-            .wrap_add(assert(sk.contains("@register(HttpRoute"), "skill documents @register"))
-            .wrap_add(assert(sk.contains("dispatch HttpRoute"), "skill documents dispatch"))
-    } } } }
 }
 

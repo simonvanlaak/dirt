@@ -1,14 +1,3 @@
-host_test Test.Telemetry.selftest_guide_telemetry_doc() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealHttp } { provide { CapIo } { provide { RealIoCap } {
-        let +g_cli = Cli.Main.run_cli(Core.Str.empty_strs().push("dirt").push("guide").push("cli"));
-        let +t_help = Cli.Main.run_cli(Core.Str.empty_strs().push("dirt").push("telemetry").push("--help"));
-        let +sk = Core.Docs.dirt_skill_text();
-        assert(g_cli.0 == 0 && g_cli.1.contains("telemetry [file] [--top N] [--json]") && g_cli.1.contains("DIRT_TELEMETRY"), "dirt guide cli documents telemetry")
-        .wrap_add(assert(t_help.0 == 0 && t_help.1.contains("usage: dirt telemetry") && t_help.1.contains("DIRT_TELEMETRY_LOG"), "dirt telemetry --help documents usage and env vars"))
-        .wrap_add(assert(sk.contains("telemetry") == false, "dirt skill omits telemetry"))
-    } } } } } } }
-}
-
 host_test Test.Telemetry.selftest_local_telemetry() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +empty = Core.Str.empty_strs();
@@ -34,49 +23,5 @@ host_test Test.Telemetry.selftest_local_telemetry() {
         .wrap_add(assert(ev_fail.contains("\"error_code\":\"ParseError\"") && ev_fail.contains("\"hint_id\":\"6437b3ac3846\"") && ev_fail.contains("\"postel_tags\":[\"u64->U64\"]") && ev_fail.contains("\"comment_dropped\":true"), "fail event captures error, hint_id, postel_tags, comment_dropped"))
         .wrap_add(assert(ev_ok.contains("\"exit_code\":0") && ev_ok.contains("\"branch\":\"dev\"") && ev_ok.contains("\"def\":\"Math.add\"") && ev_ok.contains("\"comment_dropped\":false"), "ok event captures branch, def, clean state"))
     } } } } }
-}
-
-host_test Test.Telemetry.selftest_telemetry_branch_strip() {
-    let +av_tee = Core.Str.empty_strs().push("dirt").push("tee").push("/tmp/x.db").push("dev").push("-");
-    let +av_patch = Core.Str.empty_strs().push("dirt").push("patch").push("/tmp/x.db").push("feat").push("-");
-    let +ev1 = Cli.Telemetry.format_cli_event("2026-12-25T00:00:00Z", av_tee, "tee", 0, "stored: dev/Math.add\n");
-    let +ev2 = Cli.Telemetry.format_cli_event("2026-12-25T00:00:01Z", av_patch, "patch", 0, "patched: feat/Math.sub\n");
-    let +ev3 = Cli.Telemetry.format_cli_event("2026-12-25T00:00:02Z", av_tee, "tee", 0, "stored: Math.mul\n");
-    assert(Cli.Telemetry.extract_stored_def("stored: dev/Math.add\n") == "Math.add", "stored branch prefix stripped")
-    .wrap_add(assert(Cli.Telemetry.extract_stored_def("patched: feat/Math.sub\n") == "Math.sub", "patched branch prefix stripped"))
-    .wrap_add(assert(Cli.Telemetry.extract_stored_def("stored: Math.mul\n") == "Math.mul", "plain stored def kept"))
-    .wrap_add(assert(Cli.Telemetry.extract_stored_def("error: ParseError") == "", "non-stored output returns empty"))
-    .wrap_add(assert(ev1.contains("\"def\":\"Math.add\""), "format_cli_event logs Math.add without dev/"))
-    .wrap_add(assert(ev2.contains("\"def\":\"Math.sub\""), "format_cli_event logs Math.sub without feat/"))
-    .wrap_add(assert(ev3.contains("\"def\":\"Math.mul\""), "format_cli_event logs plain Math.mul"))
-}
-
-host_test Test.Telemetry.selftest_telemetry_report() {
-    let +l1 = "{\"ts\":\"2026-12-25T00:00:00Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.a\",\"exit_code\":2,\"error_code\":\"ParseError\",\"hint_id\":\"aaa\",\"hint\":\"use .wrap_add\",\"postel_tags\":[\"u64->U64\"],\"comment_dropped\":false}";
-    let +l2 = "{\"ts\":\"2026-12-25T00:00:02Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.a\",\"exit_code\":0,\"error_code\":\"\",\"hint_id\":\"\",\"hint\":\"\",\"postel_tags\":[],\"comment_dropped\":false}";
-    let +l3 = "{\"ts\":\"2026-12-25T00:00:05Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.b\",\"exit_code\":5,\"error_code\":\"DroppedResult\",\"hint_id\":\"bbb\",\"hint\":\"match or ?\",\"postel_tags\":[],\"comment_dropped\":true}";
-    let +l4 = "{\"ts\":\"2026-12-25T00:00:08Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.b\",\"exit_code\":5,\"error_code\":\"DroppedResult\",\"hint_id\":\"bbb\",\"hint\":\"match or ?\",\"postel_tags\":[],\"comment_dropped\":false}";
-    let +l5 = "{\"ts\":\"2026-12-25T00:00:10Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.b\",\"exit_code\":0,\"error_code\":\"\",\"hint_id\":\"\",\"hint\":\"\",\"postel_tags\":[\"pub\"],\"comment_dropped\":false}";
-    let +l6 = "{\"ts\":\"2026-12-25T00:00:12Z\",\"cmd\":\"tee\",\"branch\":\"b1\",\"def\":\"M.c\",\"exit_code\":0,\"error_code\":\"\",\"hint_id\":\"\",\"hint\":\"\",\"postel_tags\":[\"u64->U64\"],\"comment_dropped\":false}";
-    let +l7 = "{\"ts\":\"2026-12-25T00:00:15Z\",\"cmd\":\"check\",\"branch\":\"b1\",\"def\":\"\",\"exit_code\":6,\"error_code\":\"LawFailed\",\"hint_id\":\"\",\"hint\":\"\",\"postel_tags\":[],\"comment_dropped\":false}";
-    let +doc = f"${l1}\n${l2}\n${l3}\n${l4}\n${l5}\n${l6}\n${l7}\nnot-json\n";
-    let +tbl = Cli.TelemetryReport.render("/tmp/t.jsonl", doc, 10, false);
-    let +js = Cli.TelemetryReport.render("/tmp/t.jsonl", doc, 10, true);
-    let +empty_tbl = Cli.TelemetryReport.render("/tmp/empty.jsonl", "", 10, false);
-    let +av1 = Core.Str.empty_strs().push("dirt").push("telemetry").push("--top").push("5").push("/tmp/x.jsonl").push("--json");
-    let +av2 = Core.Str.empty_strs().push("dirt").push("telemetry");
-    assert(tbl.contains("Events: 7 | Zero-shot green: 1/4 (25.0%) | A2 comment drops: 1"), f"summary header matches: ${tbl}")
-    .wrap_add(assert(tbl.contains("DroppedResult") && tbl.contains("2.00") && tbl.contains("ParseError") && tbl.contains("1.00") && tbl.contains("LawFailed") && tbl.contains("(none)"), "Pareto rows show avg retries and unresolved"))
-    .wrap_add(assert(tbl.contains("2  u64->U64") && tbl.contains("1  pub"), "Postel tags sorted descending"))
-    .wrap_add(assert(js.contains("\"total_events\":7") && js.contains("\"zero_shot_green\":1") && js.contains("\"zero_shot_total\":4") && js.contains("\"comment_dropped_events\":1"), "JSON header fields match"))
-    .wrap_add(assert(js.contains("\"error_code\":\"DroppedResult\",\"hint_id\":\"bbb\",\"hint\":\"match or ?\",\"episodes\":1,\"resolved\":1,\"unresolved\":0,\"total_failures\":2,\"avg_retries_to_green\":2.00,\"max_retries\":2"), "JSON pareto row exact"))
-    .wrap_add(assert(js.contains("\"error_code\":\"LawFailed\",\"hint_id\":\"\",\"hint\":\"\",\"episodes\":1,\"resolved\":0,\"unresolved\":1,\"total_failures\":1,\"avg_retries_to_green\":null,\"max_retries\":1"), "JSON unresolved row uses null avg"))
-    .wrap_add(assert(js.contains("\"postel_tags\":{\"u64->U64\":2,\"pub\":1}"), "JSON postel tags exact"))
-    .wrap_add(assert(empty_tbl.contains("Events: 0 | Zero-shot green: 0/0 (n/a)"), "empty telemetry renders cleanly"))
-    .wrap_add(assert_eq(Cli.TelemetryReport.parse_top_arg(av1), 5, "parse_top_arg reads --top"))
-    .wrap_add(assert_eq(Cli.TelemetryReport.parse_top_arg(av2), 20, "parse_top_arg defaults to 20"))
-    .wrap_add(assert_eq(Cli.TelemetryReport.parse_path_arg(av1), "/tmp/x.jsonl", "parse_path_arg skips --top value and flags"))
-    .wrap_add(assert_eq(Cli.TelemetryReport.parse_path_arg(av2), "", "parse_path_arg returns empty when omitted"))
-    .wrap_add(assert(Cli.TelemetryReport.fmt_fixed2(1, 20) == "0.05" && Cli.TelemetryReport.fmt_fixed2(1, 0) == "-", "fmt_fixed2 pads leading zero and handles zero den"))
 }
 

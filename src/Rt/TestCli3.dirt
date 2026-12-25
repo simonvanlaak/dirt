@@ -1,0 +1,89 @@
+host_test Rt.TestCli3.selftest_ax5_lifecycle_and_selfdoc_drift() {
+    provide { RealFs, RealSqlite, RealEnv, RealIo, RealProcess } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "dirt" };
+        let +db = "/tmp/dt_ax5_prune.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let _b1 = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", "_batch_old_1"));
+        let _b2 = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", "stale_empty"));
+        let _b3 = Db.Store.db_tee_src_core(db, "active_work", "Demo.keep", "fn Demo.keep() -> U64 { 1 }", "keep");
+        let +rc_prune = Db.QueryCli.db_branch_prune(db);
+        let +rem = Core.Sql.run(db, Core.Sql.from("branches").select("name").order_by("name", "ASC"));
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let +skill = Core.Docs.dirt_skill_text();
+        let +r_qs = Core.Proc.run_out(dirt, "--help", "", "", "", "");
+        let +rc_np = Db.Merge.merge_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("dev").push("--no-push"), db, "dev");
+        let +rc_sync = Db.Merge.merge_cli(Core.Str.empty_strs().push("dirt").push("merge").push(db).push("main"), db, "main");
+        let +r_push = Core.Proc.run_out(dirt, "push", db, "", "", "");
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert_eq(rc_prune, 0, "branch prune ok"))
+            .wrap_add(assert(rem.contains("_batch_old_1") == false, f"_batch_old_1 pruned: ${rem}"))
+            .wrap_add(assert(rem.contains("stale_empty") == false, f"stale_empty pruned: ${rem}"))
+            .wrap_add(assert(rem.contains("active_work"), f"active_work preserved: ${rem}"))
+            .wrap_add(assert(skill.contains("Z3") == false, "skill has no stale Z3"))
+            .wrap_add(assert(r_qs.starts_with("0\n"), "quickstart ok"))
+            .wrap_add(assert_eq(rc_np, 1, "merge --no-push rejected"))
+            .wrap_add(assert_eq(rc_sync, 0, "merge on main resyncs ok"))
+            .wrap_add(assert(r_push.starts_with("1\n"), f"dirt push verb removed: ${r_push}"))
+    }
+}
+
+host_test Rt.TestCli3.selftest_compile_budgets_and_json_check() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "dirt" };
+        let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
+        let +over_src = many.concat("fn main() -> U64 { Big.f0() }\n");
+        let +rc_cf = Db.Build.compile_file(over_src, "/tmp/dt_budget_cf.bin");
+        let +rc_dt = Db.Build.build_direct_target(over_src, "/tmp/dt_budget_dt.bin", "x86_64");
+        let +db = "/tmp/dt_json_check_parity.db";
+        let +overf = "/tmp/dt_json_over.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, overf, "", "");
+        let _i = Db.Store.db_init(db);
+        let _p1 = Db.Store.db_tee_src_core(db, "dev", "ok", "fn ok(x: U64) -> U64 { x }\n", "seed");
+        let _p1l = Db.Store.db_tee_src_core(db, "dev", "ok_law", "law ok_law(x: U64) -> { ok(x) == x }\n", "seed law");
+        let +r_ok = Core.Proc.run_out(dirt, "check", db, "dev", "--json", "");
+        let _wo = Core.Fs.write_ok(overf, over_src);
+        let _p2 = Db.Store.db_tee_batch(db, "dev", overf, "over");
+        let +r_b = Core.Proc.run_out(dirt, "check", db, "dev", "--json", "");
+        let _m = Core.Sql.run(db, Core.Sql.update("toolchain").set("z3_version", "Z3 0.0.0").where_int_eq("id", "1"));
+        let +r_st = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" check \"${db}\" dev --strict --json", "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, overf, "/tmp/dt_budget_cf.bin", "/tmp/dt_budget_dt.bin");
+        assert_eq(rc_cf, 7, "compile_file rejects budget violation with exit 7")
+            .wrap_add(assert_eq(rc_dt, 7, "build_direct_target rejects budget violation with exit 7"))
+            .wrap_add(assert(r_ok.starts_with("0\n"), f"check --json passes clean branch: ${r_ok}"))
+            .wrap_add(assert(r_b.starts_with("7\n"), f"check --json enforces budgets: ${r_b}"))
+            .wrap_add(assert(r_st.starts_with("7\n"), f"check --strict --json enforces toolchain check: ${r_st}"))
+    }
+}
+
+host_test Rt.TestCli3.selftest_find_positional_and_grep_flags() {
+    provide { RealFs, RealEnv, RealProcess, RealSqlite, RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "dirt" };
+        let +db = "/tmp/dt_find_grep_ax.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Foo.alpha_fn", "fn Foo.alpha_fn(x: U64) -> U64 { x.wrap_add(11) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Bar.beta_fn", "fn Bar.beta_fn(x: U64) -> U64 { x.wrap_add(22) }", "b");
+        let +f_pos = Core.Proc.run_out(dirt, "find", db, "dev", "alpha", "");
+        let +f_ns = Core.Proc.run_out(dirt, "find", db, "dev", "Foo.", "");
+        let +g_def = Core.Proc.run_out(dirt, "grep", db, "dev", "--def", "Foo.alpha_fn");
+        let +g_bre = Core.Proc.run_out(dirt, "grep", db, "dev", "wrap_add(11)\\|wrap_add(22)", "");
+        let +g_def_ok = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" grep \"${db}\" dev --def Foo.alpha_fn wrap_add", "", "", "");
+        let +g_rx_ok = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" grep \"${db}\" dev -E '11|22'", "", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(f_pos.starts_with("0\n") && f_pos.contains("Foo.alpha_fn") && f_pos.contains("Bar.beta_fn") == false, f"positional find matches substring: ${f_pos}")
+            .wrap_add(assert(f_ns.starts_with("0\n") && f_ns.contains("Foo.alpha_fn"), f"positional find matches namespace prefix: ${f_ns}"))
+            .wrap_add(assert(g_def.starts_with("1\n"), f"grep without pattern errors cleanly: ${g_def}"))
+            .wrap_add(assert(g_bre.starts_with("0\n") && g_bre.contains("Foo.alpha_fn") && g_bre.contains("Bar.beta_fn"), f"grep BRE alternation matches both: ${g_bre}"))
+            .wrap_add(assert(g_def_ok.starts_with("0\n") && g_def_ok.contains("Foo.alpha_fn") && g_def_ok.contains("Bar.beta_fn") == false, f"grep --def before pattern works: ${g_def_ok}"))
+            .wrap_add(assert(g_rx_ok.starts_with("0\n") && g_rx_ok.contains("Foo.alpha_fn") && g_rx_ok.contains("Bar.beta_fn"), f"grep -E works: ${g_rx_ok}"))
+    }
+}
+
