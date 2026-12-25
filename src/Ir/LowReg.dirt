@@ -362,6 +362,48 @@ fn Ir.LowReg.emit_provide_setup(
     }
 }
 
+fn Ir.LowReg.layer_methods(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    +lname: String,
+    +syms: SymTables,
+    ar: IrArena,
+    ds: IrDecls,
+) -> IrLowRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "", 0)
+    } else {
+        let +mname = ts.texts.get_str(pos.wrap_add(1));
+        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+        let +tr = Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1));
+        let +lp_csv = syms.struct_fields.get_str("$lparams:".concat(lname));
+        let +lpt_s = syms.struct_fields.get_str("$lptys:".concat(lname));
+        let +vtypes0 = if lp_csv != "" {
+            let +lp_arr = lp_csv.split(",");
+            let +lt_arr = lpt_s.split(";");
+            Ir.LowReg.merge_layer_vtypes(lp_arr.len().wrap_add(1), lp_arr, lt_arr, 0, pr.vtypes)
+        } else {
+            pr.vtypes
+        };
+        let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+        let +br = Ir.Low.expr(fuel, 0, ts, tr.pos.wrap_add(1), syms, vtypes0, ar, ds, 1, 0, "", 1);
+        if br.err != "" {
+            br
+        } else if Check.Types.types_compat(br.ty, tr.bty) == false {
+            Ir.Arena.low_err(br.arena, br.decls, br.pos, 0, "TypeMismatch")
+        } else {
+            let +mp_csv = pr.param_names_csv;
+            let +mpt_s = pr.vtypes.get_str("$ptys");
+            let +all_p = if lp_csv == "" { mp_csv } else if mp_csv == "" { lp_csv } else { f"${lp_csv},${mp_csv}" };
+            let +all_t = if lpt_s == "" { mpt_s } else if mpt_s == "" { lpt_s } else { f"${lpt_s};${mpt_s}" };
+            let +smt_p = Smt.Adt.build_params(all_p, all_t, syms);
+            let +ds1 = Ir.Arena.decls_push(br.decls, "layer_method", mname, tr.bty, pr.c_params, smt_p, "", lname, lp_csv, br.node, 0);
+            Ir.LowReg.layer_methods(rem.sat_sub(1), ts, br.pos.wrap_add(1), lname, syms, br.arena, ds1)
+        }
+    }
+}
+
 fn Ir.LowReg.make_arg_vars(rem: U64, ar: IrArena, +apfx: String, +arg_tys: Array<String>, lhead: U64) -> (IrArena, U64) {
     if rem == 0 {
         (ar, lhead)
@@ -372,6 +414,22 @@ fn Ir.LowReg.make_arg_vars(rem: U64, ar: IrArena, +apfx: String, +arg_tys: Array
         let (ar1, vnid) = Ir.Arena.push(ar, 6, aty, aname, aname, "", 0, 0, 0, 0);
         let (ar2, l1) = Ir.Arena.cons(ar1, vnid, lhead);
         Ir.LowReg.make_arg_vars(rem.sat_sub(1), ar2, apfx, arg_tys, l1)
+    }
+}
+
+fn Ir.LowReg.merge_layer_vtypes(rem: U64, +pnames: Array<String>, +ptys: Array<String>, idx: U64, +vt: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= pnames.len() || idx >= ptys.len() {
+        vt
+    } else {
+        let +pn = pnames.get_str(idx).trim();
+        let +pt = ptys.get_str(idx).trim();
+        let +nvt = if pn == "" || vt.contains(pn) {
+            vt
+        } else {
+            let +vt1 = vt.insert(pn, pt);
+            if Lex.is_copy_type(pt) { vt1.insert("$reuse:".concat(pn), "1") } else { vt1 }
+        };
+        Ir.LowReg.merge_layer_vtypes(rem.sat_sub(1), pnames, ptys, idx.wrap_add(1), nvt)
     }
 }
 
@@ -403,29 +461,47 @@ fn Ir.LowReg.provide_layers(
             if pr.err != "" {
                 Ir.Arena.low_err(ar, ds, lpos, counter, pr.err)
             } else {
-                let +prev_unw = vtypes.get_str("$prov_unwind");
-                let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
-                let +nxt = lpos.wrap_add(1);
-                if ts.kinds.get_u64(nxt) == 10 {
-                    let +br = Ir.LowReg.provide_layers(fuel.sat_sub(1), ts, nxt.wrap_add(1), syms, nvt, ar, ds, pr.counter);
-                    if br.err != "" {
-                        br
-                    } else {
-                        let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, 0, 0, is_ext);
-                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
-                    }
-                } else if ts.kinds.get_u64(nxt) == 7 && ts.kinds.get_u64(nxt.wrap_add(1)) == 6 {
-                    let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, nxt.wrap_add(2), syms, nvt, ar, ds, pr.counter, 0, "", 1);
-                    if br.err != "" {
-                        br
-                    } else if ts.kinds.get_u64(br.pos) != 7 {
-                        Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
-                    } else {
-                        let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, 0, 0, is_ext);
-                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), br.ty, br.counter)
-                    }
+                let +lptys = syms.struct_fields.get_str("$lptys:".concat(lname));
+                let +is_opt = syms.struct_fields.get_str("$lopt:".concat(lname)) == "1";
+                let +has_args = ts.kinds.get_u64(lpos.wrap_add(1)) == 4;
+                let +arg_r = if has_args {
+                    Ir.Low.args(fuel.sat_sub(1), ts, lpos.wrap_add(2), syms, vtypes, ar, ds, pr.counter, 0, lptys)
+                } else if lptys != "" && is_opt == false {
+                    Ir.Arena.low_err(ar, ds, lpos, pr.counter, Core.Fmt.fmt_diag("ArityMismatch", ts, lpos, f"layer '${lname}' requires arguments (${lptys})", f"pass arguments: provide { ${lname}(...) } { ... }"))
                 } else {
-                    Ir.Arena.low_err(ar, ds, nxt, pr.counter, Core.Fmt.fmt_diag("SyntaxError", ts, nxt, "expected ',' or '} {' in provide layer list", "use provide { LayerA, LayerB } { ... }"))
+                    Ir.Arena.low_ok(ar, ds, 0, lpos.wrap_add(1), "", pr.counter)
+                };
+                if arg_r.err != "" {
+                    arg_r
+                } else {
+                    let +prev_unw = vtypes.get_str("$prov_unwind");
+                    let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
+                    let +nxt = arg_r.pos;
+                    let +arg_list = arg_r.node;
+                    if ts.kinds.get_u64(nxt) == 10 && ts.kinds.get_u64(nxt.wrap_add(1)) != 7 {
+                        let +br = Ir.LowReg.provide_layers(fuel.sat_sub(1), ts, nxt.wrap_add(1), syms, nvt, arg_r.arena, arg_r.decls, arg_r.counter);
+                        if br.err != "" {
+                            br
+                        } else {
+                            let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, arg_list, 0, is_ext);
+                            Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                        }
+                    } else {
+                        let +p_rb = if ts.kinds.get_u64(nxt) == 10 { nxt.wrap_add(1) } else { nxt };
+                        if ts.kinds.get_u64(p_rb) == 7 && ts.kinds.get_u64(p_rb.wrap_add(1)) == 6 {
+                            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_rb.wrap_add(2), syms, nvt, arg_r.arena, arg_r.decls, arg_r.counter, 0, "", 1);
+                            if br.err != "" {
+                                br
+                            } else if ts.kinds.get_u64(br.pos) != 7 {
+                                Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
+                            } else {
+                                let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, arg_list, 0, is_ext);
+                                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), br.ty, br.counter)
+                            }
+                        } else {
+                            Ir.Arena.low_err(arg_r.arena, arg_r.decls, nxt, arg_r.counter, Core.Fmt.fmt_diag("SyntaxError", ts, nxt, "expected ',' or '} {' in provide layer list", "use provide { LayerA, LayerB(arg) } { ... }"))
+                        }
+                    }
                 }
             }
         }

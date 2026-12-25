@@ -429,6 +429,25 @@ fn Smt.flush_verdicts(+db_path: String, +batch: DbQuery) -> String needs { Sqlit
     if db_path != "" { Core.Sql.run(db_path, batch) } else { "OK" }
 }
 
+fn Smt.has_extern_provide(rem: U64, +ts: TokStream, pos: U64, +syms: SymTables, pdepth: U64) -> Bool {
+    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 {
+        false
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 7 && pdepth == 0 {
+            false
+        } else if k == 4 {
+            Smt.has_extern_provide(rem.sat_sub(1), ts, pos.wrap_add(1), syms, pdepth.wrap_add(1))
+        } else if k == 5 {
+            Smt.has_extern_provide(rem.sat_sub(1), ts, pos.wrap_add(1), syms, pdepth.sat_sub(1))
+        } else if pdepth == 0 && k == 1 && syms.layer_extern.get_u64(ts.texts.get_str(pos)) == 1 {
+            true
+        } else {
+            Smt.has_extern_provide(rem.sat_sub(1), ts, pos.wrap_add(1), syms, pdepth)
+        }
+    }
+}
+
 fn Smt.print_law_summary(passed: U64, cached: U64, +extra: String, +fail_lines: Array<String>, err_rc: U64) -> U64 needs { Io } {
     let +failed = fail_lines.len();
     let +total = passed.wrap_add(failed);
@@ -526,7 +545,7 @@ fn Smt.validate_manual_proof(rem: U64, +ts: TokStream, pos: U64, end_pos: U64, +
         let +txt = ts.texts.get_str(pos);
         if k == 28 {
             Core.Fmt.fmt_diag("InvalidProof", ts, pos, "typed hole forbidden inside proof", "complete the proof term")
-        } else if txt == "provide" && syms.layer_extern.get_u64(ts.texts.get_str(pos.wrap_add(2))) == 1 {
+        } else if txt == "provide" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 && Smt.has_extern_provide(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(2), syms, 0) {
             Core.Fmt.fmt_diag("InvalidProof", ts, pos, "extern layer forbidden inside proof", "use a pure layer")
         } else if k == 1 && txt == lname {
             Core.Fmt.fmt_diag("CircularProof", ts, pos, f"proof for '${lname}' cannot invoke its own law", "use structural induction or an earlier lemma")

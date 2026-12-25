@@ -1,0 +1,225 @@
+host_test Test.ParameterizedProvide.selftest_fiber_isolation_inheritance_unwind_cancel() {
+    provide { RealFs, RealProcess } {
+        let _mk1 = match Fs.mkdir_all("/tmp/dt_a2_fib_a") { Result::Ok(_) => true, Result::Err(_) => false };
+        let _mk2 = match Fs.mkdir_all("/tmp/dt_a2_fib_b") { Result::Ok(_) => true, Result::Err(_) => false };
+        let +src = r#"error Boom { code: U64 }
+effect Tag {
+    fn get() -> String;
+}
+layer StrTag(val: String) : Tag {
+    fn get() -> String { val }
+}
+layer PairTag(a: String, n: U64) : Tag {
+    fn get() -> String { f"${a}#${n.to_str()}" }
+}
+fn read_tag() -> String needs { Tag } { Tag.get() }
+fn read_clk() -> U64 needs { Clock } { Clock.now() }
+fn make_boom() -> Result<String, Boom> { Result::Err(Boom { code: 7 }) }
+fn fail_inside(x: String, y: String) -> Result<String, Boom> needs { Tag } {
+    provide { StrTag(x) } {
+        provide { PairTag(y, 9) } {
+            let +v = make_boom()?;
+            Result::Ok(v)
+        }
+    }
+}
+fn main() -> String {
+    let +tp_p = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+    let +tp_a = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01";
+    let +tp_b = "00-cccccccccccccccccccccccccccccccc-3333333333333333-01";
+    provide { RealAsync, FixedClock(9000), StrTag("parent-ctx"), RealTrace(tp_p) } {
+        let +sid = Async.scope_new(5000);
+        let +t1 = Async.scope_spawn(sid, || {
+            let +inh = read_tag();
+            let +c0 = read_clk();
+            let +tr0 = Trace.trace_id();
+            provide { StrTag("fiber-A".concat("-live")), FixedClock(111), ScopedFs("/tmp/dt_a2_fib_a"), RealTrace(tp_a) } {
+                let _w = match Fs.write_file("who.txt", "A") { Result::Ok(_) => true, Result::Err(_) => false };
+                let _y1 = Async.yield_now();
+                let +a1 = read_tag();
+                let +ca = read_clk();
+                let +ta = Trace.trace_id();
+                let _y2 = Async.yield_now();
+                let +fa = match Fs.read_file("who.txt") { Result::Ok(s) => s, Result::Err(_e) => "ERR" };
+                f"T1:${inh}|${c0.to_str()}|${tr0.slice(0, 4)}|${a1}|${ca.to_str()}|${ta.slice(0, 4)}|${fa}"
+            }
+        });
+        let +t2 = Async.scope_spawn(sid, || {
+            let +inh = read_tag();
+            provide { PairTag("fiber-B".concat("-live"), 2), FixedClock(222), ScopedFs("/tmp/dt_a2_fib_b"), RealTrace(tp_b) } {
+                let _w = match Fs.write_file("who.txt", "B") { Result::Ok(_) => true, Result::Err(_) => false };
+                let _y1 = Async.yield_now();
+                let +b1 = read_tag();
+                let +cb = read_clk();
+                let +tb = Trace.trace_id();
+                let _y2 = Async.yield_now();
+                let +fb = match Fs.read_file("who.txt") { Result::Ok(s) => s, Result::Err(_e) => "ERR" };
+                f"T2:${inh}|${b1}|${cb.to_str()}|${tb.slice(0, 4)}|${fb}"
+            }
+        });
+        let +r1 = Async.scope_await(sid, t1);
+        let +r2 = Async.scope_await(sid, t2);
+        let _cl = Async.scope_close(sid);
+        let +after_fib = f"${read_tag()}:${read_clk().to_str()}:${Trace.trace_id().slice(0, 4)}";
+        let +unw = match fail_inside("ephem".concat("-1"), "ephem".concat("-2")) { Result::Ok(_s) => "bad", Result::Err(_e) => read_tag() };
+        let +sid2 = Async.scope_new_bounded(5000, 1);
+        let _tc1 = Async.scope_spawn(sid2, || {
+            provide { StrTag("canc-".concat("run")) } {
+                let _y1 = Async.yield_now();
+                let _y2 = Async.yield_now();
+                read_tag()
+            }
+        });
+        let _tc2 = Async.scope_spawn(sid2, || {
+            provide { PairTag("canc-".concat("queued"), 5) } { read_tag() }
+        });
+        let _yc = Async.yield_now();
+        let _cn = Async.scope_cancel(sid2);
+        let _cl2 = Async.scope_close(sid2);
+        f"${r1} || ${r2} || AFTER=${after_fib} || UNW=${unw} || CANC=${read_tag()}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_a2_fib_iso.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_env(bin, "DIRT_MEM_STATS", "1", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "fiber isolation + unwind + cancel compiles")
+            .wrap_add(assert(out.contains("T1:parent-ctx|9000|aaaa|fiber-A-live|111|bbbb|A"), f"fiber 1 isolated + inherited: ${out}"))
+            .wrap_add(assert(out.contains("T2:parent-ctx|fiber-B-live#2|222|cccc|B"), f"fiber 2 isolated + multi-param: ${out}"))
+            .wrap_add(assert(out.contains("AFTER=parent-ctx:9000:aaaa"), f"parent frame preserved: ${out}"))
+            .wrap_add(assert(out.contains("UNW=parent-ctx"), f"? unwind restored outer handler & ctx: ${out}"))
+            .wrap_add(assert(out.contains("CANC=parent-ctx"), f"cancellation preserved parent frame: ${out}"))
+            .wrap_add(assert(out.contains("frees="), f"Perceus RC stats reported: ${out}"))
+    }
+}
+
+host_test Test.ParameterizedProvide.selftest_parameterized_layers_and_quantified_laws() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"effect MyClock {
+    fn now() -> U64;
+}
+layer CustomClock(base: U64, delta: U64) : MyClock {
+    fn now() -> U64 { base.wrap_add(delta) }
+}
+effect Tag {
+    fn label(s: String) -> String;
+}
+layer PrefixTag(prefix: String) : Tag {
+    fn label(s: String) -> String { prefix.concat(":").concat(s) }
+}
+effect Fmt {
+    fn fmt(msg: String) -> String;
+}
+layer MultiFmt(prefix: String, code: U64) : Fmt {
+    fn fmt(msg: String) -> String { f"${prefix}[${code.to_str()}]=${msg}" }
+}
+fn read_my_clock() -> U64 needs { MyClock } { MyClock.now() }
+fn read_std_clock() -> U64 needs { Clock } { Clock.now() }
+fn read_rng(k: U64) -> U64 needs { Rng } { Rng.next(k) }
+fn tag_it(s: String) -> String needs { Tag } { Tag.label(s) }
+fn fmt_it(s: String) -> String needs { Fmt } { Fmt.fmt(s) }
+
+law std_fixed_clock_any(t: U64) -> { provide { FixedClock(t) } { read_std_clock() } == t }
+law custom_offset_clock(a: U64, b: U64) -> { provide { CustomClock(a, b) } { read_my_clock() } == a.wrap_add(b) }
+law seeded_rng_det(s: U64, k: U64) -> { provide { SeededRng(s) } { read_rng(k) } == provide { SeededRng(s) } { read_rng(k) } }
+
+fn main() -> String {
+    let +dyn_p = "req".concat("-42");
+    let +dyn_m = "srv".concat(",a}");
+    provide { FixedClock(1700000000), CustomClock(100, 23), PrefixTag(dyn_p), MultiFmt(dyn_m, 7), SeededRng(99), } {
+        let +c1 = read_std_clock();
+        let +c2 = read_my_clock();
+        let +tg = tag_it("ok");
+        let +fm = fmt_it("hi");
+        let +r1 = read_rng(1);
+        let +r2 = read_rng(2);
+        f"${c1.to_str()}|${c2.to_str()}|${tg}|${fm}|${if r1 != r2 { "rng_ok" } else { "rng_bad" }}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_a2_param_laws.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +n_laws = cr.law_names.len();
+        let +all_unsat = if n_laws == 3 {
+            Smt.fast_prove_smt(cr.law_smts.get_str(0))
+                && Smt.fast_prove_smt(cr.law_smts.get_str(1))
+                && Smt.fast_prove_smt(cr.law_smts.get_str(2))
+        } else {
+            false
+        };
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        let +bad_arity = "effect E { fn f() -> U64; }\nlayer P(x: U64) : E { fn f() -> U64 { x } }\nfn main() -> U64 { provide { P } { E.f() } }\n";
+        let +cr_arity = Emit.Build.compile_dirt_source(bad_arity);
+        let +bad_proof = "effect E { fn f() -> U64; }\nlayer P(x: U64) : E { fn f() -> U64 { x } }\nlaw l(x: U64) -> { x == x } proof { let _a = provide { P(x), RealFs } { 0 }; {==} }\nfn main() -> U64 { 0 }\n";
+        let +cr_proof = Emit.Build.compile_dirt_source(bad_proof);
+        let +p_map = Emit.Core.collect_provided_layers("provide { RealFs, FixedClock(1), ScopedFs(\"/tmp/a,b}\") } { 0 }");
+        let (im_rc, syms_rc) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        let (rc_txt, _rc_n) = Ir.Dump.rc_mod(im_rc, syms_rc.struct_fields, "main");
+        assert_eq(cr.err, "", "parameterized layers + laws compile")
+            .wrap_add(assert(rc_txt.contains("main"), f"rc_mod covers parameterized provide: ${rc_txt}"))
+            .wrap_add(assert_eq(n_laws, 3, "3 quantified laws emitted"))
+            .wrap_add(assert(all_unsat, "all 3 universally quantified parameterized-layer laws proved unsat"))
+            .wrap_add(assert(out.contains("1700000000|123|req-42:ok|srv,a}[7]=hi|rng_ok"), f"runtime output: ${out}"))
+            .wrap_add(assert(cr_arity.err.contains("ArityMismatch"), f"missing layer arg rejected: ${cr_arity.err}"))
+            .wrap_add(assert(cr_proof.err.contains("InvalidProof"), f"extern layer in multi-provide proof rejected: ${cr_proof.err}"))
+            .wrap_add(assert(p_map.contains("RealFs") && p_map.contains("FixedClock") && p_map.contains("ScopedFs"), "prelude scanner handles args with commas and braces"))
+    }
+}
+
+host_test Test.ParameterizedProvide.selftest_scopedfs_and_trace_ops_flow() {
+    provide { RealFs, RealProcess } {
+        let _mk1 = match Fs.mkdir_all("/tmp/dt_a2_sfs_1") { Result::Ok(_) => true, Result::Err(_) => false };
+        let _mk2 = match Fs.mkdir_all("/tmp/dt_a2_sfs_2") { Result::Ok(_) => true, Result::Err(_) => false };
+        let +src = r#"fn rw(name: String, body: String) -> String needs { Fs } {
+    let +ok = match Fs.write_file(name, body) { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +esc = match Fs.write_file("../dt_a2_esc.txt", "x") { Result::Ok(_b) => false, Result::Err(e) => e.msg.contains("CapabilityDenied") };
+    let +abs = match Fs.read_file("/etc/hostname") { Result::Ok(_s) => false, Result::Err(e) => e.msg.contains("CapabilityDenied") };
+    let +back = match Fs.read_file(name) { Result::Ok(s) => s, Result::Err(_e) => "" };
+    if ok && esc && abs { back } else { "FAIL" }
+}
+fn traced_work() -> String needs { Ops, Trace } {
+    let +cur = Trace.current();
+    let +tid = Trace.trace_id();
+    let +sid = Trace.span_id();
+    let +child = Ops.span_start("db.query", "");
+    let _lg = Ops.log_json("info", "flow_ok", "{\"ok\":1}");
+    f"CUR=${cur}|TID=${tid}|SID=${sid}|CHILD=${child}"
+}
+fn ops_only_work() -> String needs { Ops } {
+    let +child = Ops.span_start("ops.only", "");
+    let _lg = Ops.log_json("info", "ops_ctx", "{}");
+    child
+}
+fn main() -> String {
+    let +r1 = provide { ScopedFs("/tmp/dt_a2_sfs_1") } { rw("x.txt", "box1") };
+    let +r2 = provide { ScopedFs("/tmp/dt_a2_sfs_2") } { rw("x.txt", "box2") };
+    let +tp1 = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let +tp2 = "00-11112222333344445555666677778888-aaaa1111bbbb2222-01";
+    let +tr_res = provide { RealOps, RealTrace(tp1) } {
+        let +outer = traced_work();
+        let +inner = provide { RealTrace(tp2) } { Trace.trace_id() };
+        let +restored = Trace.trace_id();
+        f"${outer}|INNER=${inner}|REST=${restored}"
+    };
+    let +ops_res = provide { MemOps(tp2) } { ops_only_work() };
+    f"SFS=${r1}:${r2}##TR=${tr_res}##OPS=${ops_res}"
+}
+"#;
+        let +bin = "/tmp/dt_a2_sfs_trace.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        let _g = provide { RealSqlite, RealIo } { Cli.Tools.print_guide_topic("effects") };
+        let +sk = Core.Docs.dirt_skill_text();
+        assert_eq(cr.err, "", "scopedfs + trace/ops compiles")
+            .wrap_add(assert(out.contains("SFS=box1:box2"), f"ScopedFs(dir) isolates two sandboxes: ${out}"))
+            .wrap_add(assert(out.contains("TID=4bf92f3577b34da6a3ce929d0e0e4736|SID=00f067aa0ba902b7|CHILD=00-4bf92f3577b34da6a3ce929d0e0e4736-"), f"Ops.span_start inherits Trace trace_id: ${out}"))
+            .wrap_add(assert(out.contains("\"traceparent\":\"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\""), f"Ops.log_json injects traceparent: ${out}"))
+            .wrap_add(assert(out.contains("INNER=11112222333344445555666677778888|REST=4bf92f3577b34da6a3ce929d0e0e4736"), f"nested RealTrace restores outer trace_id: ${out}"))
+            .wrap_add(assert(out.contains("OPS=00-11112222333344445555666677778888-"), f"MemOps(tp) inherits trace_id: ${out}"))
+            .wrap_add(assert(sk.contains("ScopedFs(") && sk.contains("RealTrace("), "SKILL.md documents ScopedFs(dir) and RealTrace(tp)"))
+    }
+}
+

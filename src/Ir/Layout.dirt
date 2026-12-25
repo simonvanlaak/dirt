@@ -17,6 +17,30 @@ fn Ir.Layout.base_type(+nm: String) -> String {
     }
 }
 
+fn Ir.Layout.eff_add_ctx_name(+ename: String, ctx: DirectCtx, +effs: Array<String>) -> (DirectCtx, Array<String>) {
+    let +ck = "$effctx:".concat(ename);
+    if ename == "" || ctx.fn_idx.contains(ck) {
+        (ctx, effs)
+    } else {
+        let +nc = DirectCtx {
+            buf: ctx.buf,
+            rodata: ctx.rodata,
+            str_off: ctx.str_off,
+            fn_idx: ctx.fn_idx.insert(ck, 1),
+            fn_off: ctx.fn_off,
+            locals: ctx.locals,
+            providers: ctx.providers,
+            fix_pos: ctx.fix_pos,
+            fix_sym: ctx.fix_sym,
+            fix_kind: ctx.fix_kind,
+            n_locals: ctx.n_locals,
+            tco_off: ctx.tco_off,
+            err: ctx.err,
+        };
+        (nc, effs.push(ename))
+    }
+}
+
 fn Ir.Layout.eff_add_list(rem: U64, +ename: String, +ms: Array<String>, idx: U64, ctx: DirectCtx, next_slot: U64) -> (DirectCtx, U64) {
     if rem == 0 || idx >= ms.len() {
         (ctx, next_slot)
@@ -26,12 +50,12 @@ fn Ir.Layout.eff_add_list(rem: U64, +ename: String, +ms: Array<String>, idx: U64
         if m == "" || ctx.fn_idx.contains(k) {
             Ir.Layout.eff_add_list(rem.sat_sub(1), ename, ms, idx.wrap_add(1), ctx, next_slot)
         } else {
-            let +addr = 67109120.wrap_add(next_slot.wrap_mul(8));
+            let +off = next_slot.wrap_mul(8);
             let +nc = DirectCtx {
                 buf: ctx.buf,
                 rodata: ctx.rodata,
                 str_off: ctx.str_off,
-                fn_idx: ctx.fn_idx.insert(k, addr),
+                fn_idx: ctx.fn_idx.insert(k, off),
                 fn_off: ctx.fn_off,
                 locals: ctx.locals,
                 providers: ctx.providers,
@@ -167,44 +191,75 @@ fn Ir.Layout.field_idx_loop(rem: U64, +parts: Array<String>, idx: U64, +fname: S
     }
 }
 
-fn Ir.Layout.index_effs(+ar: IrArena, ctx: DirectCtx) -> DirectCtx {
-    let (c1, ns) = Ir.Layout.index_effs_loop(ar.op.len().wrap_add(1), ar, 1, ctx, 0);
-    DirectCtx {
-        buf: c1.buf,
-        rodata: c1.rodata,
-        str_off: c1.str_off,
-        fn_idx: c1.fn_idx.insert("$eff_count", ns),
-        fn_off: c1.fn_off,
-        locals: c1.locals,
-        providers: c1.providers,
-        fix_pos: c1.fix_pos,
-        fix_sym: c1.fix_sym,
-        fix_kind: c1.fix_kind,
-        n_locals: c1.n_locals,
-        tco_off: c1.tco_off,
-        err: c1.err,
+fn Ir.Layout.index_eff_ctxs(rem: U64, +effs: Array<String>, idx: U64, ctx: DirectCtx, next_slot: U64) -> (DirectCtx, U64) {
+    if rem == 0 || idx >= effs.len() {
+        (ctx, next_slot)
+    } else {
+        let +en = effs.get_str(idx);
+        let +off = next_slot.wrap_mul(8);
+        let +nc = DirectCtx {
+            buf: ctx.buf,
+            rodata: ctx.rodata,
+            str_off: ctx.str_off,
+            fn_idx: ctx.fn_idx.insert("$effctx:".concat(en), off),
+            fn_off: ctx.fn_off,
+            locals: ctx.locals,
+            providers: ctx.providers,
+            fix_pos: ctx.fix_pos,
+            fix_sym: ctx.fix_sym,
+            fix_kind: ctx.fix_kind,
+            n_locals: ctx.n_locals,
+            tco_off: ctx.tco_off,
+            err: ctx.err,
+        };
+        Ir.Layout.index_eff_ctxs(rem.sat_sub(1), effs, idx.wrap_add(1), nc, next_slot.wrap_add(2))
     }
 }
 
-fn Ir.Layout.index_effs_loop(rem: U64, +ar: IrArena, idx: U64, ctx: DirectCtx, next_slot: U64) -> (DirectCtx, U64) {
+fn Ir.Layout.index_effs(+ar: IrArena, ctx: DirectCtx) -> DirectCtx {
+    let (c1, ctx_start, effs) = Ir.Layout.index_effs_loop(ar.op.len().wrap_add(1), ar, 1, ctx, 1, Core.Str.empty_strs());
+    let (c2, total_slots) = Ir.Layout.index_eff_ctxs(effs.len().wrap_add(1), effs, 0, c1, ctx_start);
+    DirectCtx {
+        buf: c2.buf,
+        rodata: c2.rodata,
+        str_off: c2.str_off,
+        fn_idx: c2.fn_idx
+            .insert("$eff_count", total_slots)
+            .insert("$eff_ctx_start", ctx_start)
+            .insert("$eff_ctx_count", effs.len()),
+        fn_off: c2.fn_off,
+        locals: c2.locals,
+        providers: c2.providers,
+        fix_pos: c2.fix_pos,
+        fix_sym: c2.fix_sym,
+        fix_kind: c2.fix_kind,
+        n_locals: c2.n_locals,
+        tco_off: c2.tco_off,
+        err: c2.err,
+    }
+}
+
+fn Ir.Layout.index_effs_loop(rem: U64, +ar: IrArena, idx: U64, ctx: DirectCtx, next_slot: U64, +effs: Array<String>) -> (DirectCtx, U64, Array<String>) {
     if rem == 0 || idx >= ar.op.len() {
-        (ctx, next_slot)
+        (ctx, next_slot, effs)
     } else {
         let +op = ar.op.get_u64(idx);
         if op == 31 {
             let +en = ar.s1.get_str(idx);
             let +mn = ar.s2.get_str(idx);
             let +ms = Core.Str.empty_strs().push(mn);
-            let (c1, ns1) = Ir.Layout.eff_add_list(2, en, ms, 0, ctx, next_slot);
-            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1)
+            let (c0, e1) = Ir.Layout.eff_add_ctx_name(en, ctx, effs);
+            let (c1, ns1) = Ir.Layout.eff_add_list(2, en, ms, 0, c0, next_slot);
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1, e1)
         } else if op == 32 {
             let +en = ar.s1.get_str(idx);
             let +ml = ar.s3.get_str(idx);
             let +ms = ml.split(",");
-            let (c1, ns1) = Ir.Layout.eff_add_list(ms.len().wrap_add(1), en, ms, 0, ctx, next_slot);
-            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1)
+            let (c0, e1) = Ir.Layout.eff_add_ctx_name(en, ctx, effs);
+            let (c1, ns1) = Ir.Layout.eff_add_list(ms.len().wrap_add(1), en, ms, 0, c0, next_slot);
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), c1, ns1, e1)
         } else {
-            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), ctx, next_slot)
+            Ir.Layout.index_effs_loop(rem.sat_sub(1), ar, idx.wrap_add(1), ctx, next_slot, effs)
         }
     }
 }

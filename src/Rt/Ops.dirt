@@ -12,6 +12,12 @@
 
 @runtime(ext) fn Rt.Ops.ext__MemOps__trigger_shutdown() -> U64 { let _s = __dirt_gset(647, 1); 1 }
 
+@runtime(ext) fn Rt.Ops.ext__MemTrace__current() -> U64 { Rt.Ops.rt_active_trace() }
+
+@runtime(ext) fn Rt.Ops.ext__MemTrace__span_id() -> U64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 36, 52) }
+
+@runtime(ext) fn Rt.Ops.ext__MemTrace__trace_id() -> U64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 3, 35) }
+
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_sign_hs256(payload: U64, secret: U64) -> U64 {
     let +hdr = __dirt_str_ptr("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
     let +pb = Rt.Crypto.rt_b64url_enc(payload, Rt.Core.rt__str_len(payload));
@@ -172,7 +178,13 @@
     let +sb = Rt.Coll.rt__strbuf_new();
     let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("{\"level\":\"")), Rt.Text.rt__str_json_escape(level)), __dirt_str_ptr("\",\"msg\":\""));
     let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, Rt.Text.rt__str_json_escape(msg)), __dirt_str_ptr("\",\"fields\":")), if Rt.Core.rt__str_len(fields_json) > 0 { fields_json } else { __dirt_str_ptr("{}") });
-    let _p = __dirt_print_str(Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("}"))));
+    let +tp = Rt.Ops.rt_active_trace();
+    let +sb3 = if Rt.Core.rt__str_len(tp) > 0 {
+        Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr(",\"traceparent\":\"")), Rt.Text.rt__str_json_escape(tp)), __dirt_str_ptr("\""))
+    } else {
+        sb2
+    };
+    let _p = __dirt_print_str(Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb3, __dirt_str_ptr("}"))));
     1
 }
 
@@ -193,14 +205,45 @@
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealOps__span_start(name: U64, parent_trace: U64) -> U64 {
+    let +pt = if parent_trace != 0 && Rt.Core.rt__str_len(parent_trace) > 0 { parent_trace } else { Rt.Ops.rt_active_trace() };
+    let +pt_tid = Rt.Ops.rt_trace_part(pt, 3, 35);
     let +b = __dirt_alloc(24);
     let _r = __dirt_sys6(318, b, 24, 0, 0, 0, 0);
-    let +tid = Rt.Crypto.rt_bytes_to_hex_loop(17, b, 0, 16, Rt.Core.rt_str_alloc(33));
+    let +tid = if Rt.Core.rt__str_len(pt_tid) == 32 { pt_tid } else { Rt.Crypto.rt_bytes_to_hex_loop(17, b, 0, 16, Rt.Core.rt_str_alloc(33)) };
     let +sid = Rt.Crypto.rt_bytes_to_hex_loop(9, b.wrap_add(16), 0, 8, Rt.Core.rt_str_alloc(17));
     Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("00-"), tid), __dirt_str_ptr("-")), sid), __dirt_str_ptr("-01"))
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealOps__trigger_shutdown() -> U64 { let _s = __dirt_gset(647, 1); 1 }
+
+@runtime(ext) fn Rt.Ops.ext__RealTrace__current() -> U64 { Rt.Ops.rt_active_trace() }
+
+@runtime(ext) fn Rt.Ops.ext__RealTrace__span_id() -> U64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 36, 52) }
+
+@runtime(ext) fn Rt.Ops.ext__RealTrace__trace_id() -> U64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 3, 35) }
+
+@runtime(ext) fn Rt.Ops.rt_active_trace() -> U64 {
+    let +t1 = Rt.Ctx.rt__eff_ctx_get(863);
+    if t1 != 0 && Rt.Core.rt__str_len(t1) > 0 {
+        t1
+    } else {
+        let +t2 = Rt.Ctx.rt__eff_ctx_get(862);
+        if t2 != 0 && Rt.Core.rt__str_len(t2) > 0 { t2 } else { __dirt_str_ptr("") }
+    }
+}
+
+@runtime(ext) fn Rt.Ops.rt_trace_part(tp: U64, start: U64, end: U64) -> U64 {
+    if tp == 0 {
+        __dirt_str_ptr("")
+    } else {
+        let +ln = Rt.Core.rt__str_len(tp);
+        if ln >= 52 && __dirt_ld8(tp, 2) == 45 && __dirt_ld8(tp, 35) == 45 {
+            Rt.Core.rt__str_slice(tp, start, end)
+        } else {
+            __dirt_str_ptr("")
+        }
+    }
+}
 
 @runtime(ext) fn Rt.Ops.rt_url_enc_loop(rem: U64, s: U64, i: U64, n: U64, out: U64, j: U64) -> U64 {
     if rem == 0 || i >= n {

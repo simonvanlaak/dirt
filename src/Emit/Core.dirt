@@ -2,9 +2,11 @@ fn Emit.Core.add_layer_csv(rem: U64, +hdr: String, pos: U64, +acc: Map<String, U
     if rem == 0 || pos > hdr.len() {
         acc
     } else {
-        let +cm = Core.Str.find_sub_loop(hdr.len().sat_sub(pos).wrap_add(1), hdr, ",", pos);
+        let +cm = Emit.Core.scan_layer_comma(hdr.len().sat_sub(pos).wrap_add(1), hdr, pos, 0, false, false);
         let +en = if cm <= hdr.len() { cm } else { hdr.len() };
-        let +nm = hdr.slice(pos, en).trim();
+        let +raw = hdr.slice(pos, en).trim();
+        let +lp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "(", 0);
+        let +nm = if lp < raw.len() { raw.slice(0, lp).trim() } else { raw };
         let +nacc = if nm != "" { acc.insert(nm, 1) } else { acc };
         if cm >= hdr.len() {
             nacc
@@ -32,7 +34,7 @@ fn Emit.Core.collect_provided_loop(rem: U64, +src: String, pos: U64, +acc: Map<S
         } else {
             let +q = Emit.Core.skip_ws_pos(src.len().sat_sub(p).wrap_add(1), src, p.wrap_add(7));
             if q < src.len() && src.byte_at(q) == 123 {
-                let +rb = Core.Str.find_sub_loop(src.len().sat_sub(q).wrap_add(1), src, "}", q.wrap_add(1));
+                let +rb = Emit.Core.scan_provide_end(src.len().sat_sub(q).wrap_add(1), src, q.wrap_add(1), 0, false, false);
                 if rb < src.len() {
                     let +hdr = src.slice(q.wrap_add(1), rb);
                     let +nacc = Emit.Core.add_layer_csv(hdr.len().wrap_add(2), hdr, 0, acc);
@@ -120,16 +122,83 @@ fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: S
 }
 
 fn Emit.Core.prelude_entry_m(+src: String, +acc: String, +prov: Map<String, U64>, +lname: String, +ename: String, +edecl: String) -> String {
+    Emit.Core.prelude_entry_p(src, acc, prov, lname, ename, edecl, f"extern layer ${lname} : ${ename} { }")
+}
+
+fn Emit.Core.prelude_entry_p(+src: String, +acc: String, +prov: Map<String, U64>, +lname: String, +ename: String, +edecl: String, +ldecl: String) -> String {
     if prov.contains(lname) == false {
         acc
     } else {
-        let +has_l = src.starts_with(f"layer ${lname} ") || src.contains(f"\nlayer ${lname} ") || src.starts_with(f"extern layer ${lname} ") || src.contains(f"\nextern layer ${lname} ");
+        let +has_l = src.starts_with(f"layer ${lname} ") || src.contains(f"\nlayer ${lname} ")
+            || src.starts_with(f"layer ${lname}(") || src.contains(f"\nlayer ${lname}(")
+            || src.starts_with(f"extern layer ${lname} ") || src.contains(f"\nextern layer ${lname} ")
+            || src.starts_with(f"extern layer ${lname}(") || src.contains(f"\nextern layer ${lname}(");
         if has_l {
             acc
         } else {
             let +has_e = src.starts_with(f"effect ${ename} ") || src.contains(f"\neffect ${ename} ") || acc.contains(f"effect ${ename} ");
             let +a1 = if has_e == false { f"${acc}\n${edecl}" } else { acc };
-            f"${a1}\nextern layer ${lname} : ${ename} { }"
+            f"${a1}\n${ldecl}"
+        }
+    }
+}
+
+fn Emit.Core.scan_layer_comma(rem: U64, +hdr: String, pos: U64, pdepth: U64, in_str: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= hdr.len() {
+        hdr.len()
+    } else {
+        let +b = hdr.byte_at(pos);
+        if in_str {
+            if esc {
+                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
+            } else if b == 92 {
+                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, true)
+            } else if b == 34 {
+                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, false, false)
+            } else {
+                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
+            }
+        } else if b == 34 {
+            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
+        } else if b == 40 {
+            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth.wrap_add(1), false, false)
+        } else if b == 41 {
+            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth.sat_sub(1), false, false)
+        } else if b == 44 && pdepth == 0 {
+            pos
+        } else {
+            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, false, false)
+        }
+    }
+}
+
+fn Emit.Core.scan_provide_end(rem: U64, +src: String, pos: U64, depth: U64, in_str: Bool, esc: Bool) -> U64 {
+    if rem == 0 || pos >= src.len() {
+        src.len()
+    } else {
+        let +b = src.byte_at(pos);
+        if in_str {
+            if esc {
+                Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, true, false)
+            } else if b == 92 {
+                Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, true, true)
+            } else if b == 34 {
+                Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, false, false)
+            } else {
+                Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, true, false)
+            }
+        } else if b == 34 {
+            Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, true, false)
+        } else if b == 123 {
+            Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth.wrap_add(1), false, false)
+        } else if b == 125 {
+            if depth == 0 {
+                pos
+            } else {
+                Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth.sat_sub(1), false, false)
+            }
+        } else {
+            Emit.Core.scan_provide_end(rem.sat_sub(1), src, pos.wrap_add(1), depth, false, false)
         }
     }
 }
@@ -169,6 +238,27 @@ fn Emit.Core.std_prelude_coro_m(+src: String, +acc: String, +prov: Map<String, U
     let +a5 = Emit.Core.prelude_entry_m(src, a4, prov, "RealArgs", "Args", e_args);
     let +a6 = Emit.Core.prelude_entry_m(src, a5, prov, "RealSqlite", "Sqlite", e_sqlite);
     Emit.Core.prelude_entry_m(src, a6, prov, "RealSys", "Sys", e_sys)
+}
+
+fn Emit.Core.std_prelude_ctx_m(+src: String, +acc: String, +prov: Map<String, U64>, +e_clock: String, +e_fs: String, +e_ops: String) -> String {
+    let +e_trace = "effect Trace { @infallible fn current() -> String; @infallible fn trace_id() -> String; @infallible fn span_id() -> String; }";
+    let +e_rng = "effect Rng { @infallible fn next(step: U64) -> U64; }";
+    let +l_sfs = "extern layer ScopedFs(root_dir: String) : Fs { }";
+    let +l_rops = "extern layer RealOps(traceparent: String) : Ops { }";
+    let +l_mops = "extern layer MemOps(traceparent: String) : Ops { }";
+    let +l_rtr = "extern layer RealTrace(traceparent: String) : Trace { }";
+    let +l_mtr = "extern layer MemTrace(traceparent: String) : Trace { }";
+    let +l_fclk = "layer FixedClock(now_ms: U64) : Clock { fn now() -> U64 { now_ms } fn sleep_ms(ms: U64) -> Bool { true } fn now_rfc3339() -> String { \"\" } fn format_rfc3339(epoch_s: U64) -> String { \"\" } }";
+    let +l_srng = "layer SeededRng(seed: U64) : Rng { fn next(step: U64) -> U64 { seed.wrap_add(step.wrap_mul(6364136223846793005)).wrap_mul(2862933555777941757).wrap_add(3037000493) } }";
+    let +a1 = Emit.Core.prelude_entry_p(src, acc, prov, "ScopedFs", "Fs", e_fs, l_sfs);
+    let +a2 = Emit.Core.prelude_entry_p(src, a1, prov, "RealOps", "Ops", e_ops, l_rops);
+    let +a3 = Emit.Core.prelude_entry_p(src, a2, prov, "MemOps", "Ops", e_ops, l_mops);
+    let +a4 = Emit.Core.prelude_entry_p(src, a3, prov, "RealTrace", "Trace", e_trace, l_rtr);
+    let +a5 = Emit.Core.prelude_entry_p(src, a4, prov, "MemTrace", "Trace", e_trace, l_mtr);
+    let +a6 = Emit.Core.prelude_entry_p(src, a5, prov, "FixedClock", "Clock", e_clock, l_fclk);
+    let +a7 = Emit.Core.prelude_entry_p(src, a6, prov, "SeededRng", "Rng", e_rng, l_srng);
+    let +a8 = if (src.contains("Trace.") || src.contains("needs { Trace")) && a7.contains("effect Trace ") == false && src.contains("effect Trace ") == false { f"${a7}\n${e_trace}" } else { a7 };
+    if (src.contains("Rng.") || src.contains("needs { Rng")) && a8.contains("effect Rng ") == false && src.contains("effect Rng ") == false { f"${a8}\n${e_rng}" } else { a8 }
 }
 
 fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
@@ -221,8 +311,7 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +a5 = Emit.Core.prelude_entry_m(src, a4, prov, "RealHttpClient", "HttpClient", e_hcli);
     let +a6 = Emit.Core.prelude_entry_m(src, a5, prov, "MemHttp", "HttpClient", e_hcli);
     let +a7 = Emit.Core.prelude_entry_m(src, a6, prov, "RealFs", "Fs", e_fs);
-    let +a8 = Emit.Core.prelude_entry_m(src, a7, prov, "ScopedFs", "Fs", e_fs);
-    let +a9 = Emit.Core.prelude_entry_m(src, a8, prov, "MemFs", "Fs", e_fs);
+    let +a9 = Emit.Core.prelude_entry_m(src, a7, prov, "MemFs", "Fs", e_fs);
     let +a10 = Emit.Core.prelude_entry_m(src, a9, prov, "RealFsRead", "FsRead", e_fsr);
     let +a11 = Emit.Core.prelude_entry_m(src, a10, prov, "RealFsWrite", "FsWrite", e_fsw);
     let +a12 = Emit.Core.prelude_entry_m(src, a11, prov, "MemKv", "Kv", e_kv);
@@ -231,8 +320,7 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +a16 = Emit.Core.prelude_entry_m(src, a14, prov, "RealAsync", "Async", e_async);
     let +a17 = Emit.Core.prelude_entry_m(src, a16, prov, "MemAsync", "Async", e_async);
     let +a18 = Emit.Core.prelude_entry_m(src, a17, prov, "RealDbPool", "DbPool", e_pool);
-    let +a19 = Emit.Core.prelude_entry_m(src, a18, prov, "RealOps", "Ops", e_ops);
-    let +a20 = Emit.Core.prelude_entry_m(src, a19, prov, "MemOps", "Ops", e_ops);
+    let +a20 = Emit.Core.std_prelude_ctx_m(src, a18, prov, e_clock, e_fs, e_ops);
     let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Result<Bool, ArchiveErr>; fn gzip_decompress_file(in_path: String, out_path: String) -> Result<Bool, ArchiveErr>; fn tar_create_gz(src_dir: String, out_tar_gz: String) -> Result<Bool, ArchiveErr>; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Result<Bool, ArchiveErr>; fn zip_extract(zip_path: String, dest_dir: String) -> Result<Bool, ArchiveErr>; }";
     let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn compile_c_fast(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn compile_wasm(c_path: String, out_path: String) -> Result<I64, ProcErr>; fn run_z3(smt_path: String) -> Result<String, ProcErr>; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr>; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr>; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr>; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<I64, ProcErr>; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<I64, ProcErr>; fn exec(argv: Array<String>, env_lines: Array<String>, clear_env: Bool, cwd: String, timeout_ms: U64, stdout_path: String, stderr_path: String) -> Result<I64, ProcErr>; }";
     let +a21 = Emit.Core.prelude_entry_m(src, a20, prov, "RealQueue", "Queue", e_queue);

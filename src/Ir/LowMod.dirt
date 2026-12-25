@@ -112,35 +112,6 @@ fn Ir.LowMod.law_params(
     }
 }
 
-fn Ir.LowMod.layer_methods(
-    rem: U64,
-    +ts: TokStream,
-    pos: U64,
-    +lname: String,
-    +syms: SymTables,
-    ar: IrArena,
-    ds: IrDecls,
-) -> IrLowRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
-        Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "", 0)
-    } else {
-        let +mname = ts.texts.get_str(pos.wrap_add(1));
-        let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
-        let +tr = Parse.Syntax.parse_type_ref(ts, pr.pos.wrap_add(1));
-        let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
-        let +br = Ir.Low.expr(fuel, 0, ts, tr.pos.wrap_add(1), syms, pr.vtypes, ar, ds, 1, 0, "", 1);
-        if br.err != "" {
-            br
-        } else if Check.Types.types_compat(br.ty, tr.bty) == false {
-            Ir.Arena.low_err(br.arena, br.decls, br.pos, 0, "TypeMismatch")
-        } else {
-            let +smt_p = Smt.Adt.build_params(pr.param_names_csv, pr.vtypes.get_str("$ptys"), syms);
-            let +ds1 = Ir.Arena.decls_push(br.decls, "layer_method", mname, tr.bty, pr.c_params, smt_p, "", lname, "", br.node, 0);
-            Ir.LowMod.layer_methods(rem.sat_sub(1), ts, br.pos.wrap_add(1), lname, syms, br.arena, ds1)
-        }
-    }
-}
-
 fn Ir.LowMod.mod(+ts: TokStream, +syms: SymTables) -> IrMod {
     Ir.LowMod.mod_loop(ts.kinds.len().wrap_add(2), ts, 0, syms, Ir.Arena.new(), Ir.Arena.decls_new())
 }
@@ -254,7 +225,12 @@ fn Ir.LowMod.mod_loop_p1(rem: U64,
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace.wrap_add(1), 1);
             Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0)
         } else if kw == "extern" {
-            let +next_pos = Core.Ast.skip_braced(rem, ts, pos.wrap_add(6), 1);
+            let +p_col = if ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
+                Parse.Syntax.parse_params(ts, pos.wrap_add(3), syms.enum_set).pos
+            } else {
+                pos.wrap_add(3)
+            };
+            let +next_pos = Core.Ast.skip_braced(rem, ts, p_col.wrap_add(3), 1);
             Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0)
         } else {
             Ir.LowMod.mod_loop_p2(rem, ts, pos, syms, ar, ds)
@@ -274,7 +250,12 @@ fn Ir.LowMod.mod_loop_p2(rem: U64,
         let +kw = ts.texts.get_str(pos);
         if kw == "layer" {
             let +lname = ts.texts.get_str(pos.wrap_add(1));
-            let +lr = Ir.LowMod.layer_methods(rem, ts, pos.wrap_add(5), lname, syms, ar, ds);
+            let +p_col = if ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
+                Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set).pos
+            } else {
+                pos.wrap_add(2)
+            };
+            let +lr = Ir.LowReg.layer_methods(rem, ts, p_col.wrap_add(3), lname, syms, ar, ds);
             if lr.err != "" {
                 lr
             } else {

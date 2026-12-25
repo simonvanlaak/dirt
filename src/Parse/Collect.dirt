@@ -381,17 +381,37 @@ fn Parse.Collect.decl_extern_layer(rem: U64, +ts: TokStream, pos: U64, +syms: Sy
     let +is_ext = if kw == "extern" { 1 } else { 0 };
     let +p0 = if kw == "extern" { pos.wrap_add(2) } else { pos.wrap_add(1) };
     let +lname = ts.texts.get_str(p0);
-    let +eff = ts.texts.get_str(p0.wrap_add(2));
-    let +next_pos = Core.Ast.skip_braced(rem, ts, p0.wrap_add(4), 1);
+    let +has_lp = ts.kinds.get_u64(p0.wrap_add(1)) == 4;
+    let +lpr = if has_lp {
+        Parse.Syntax.parse_params(ts, p0.wrap_add(1), syms.enum_set)
+    } else {
+        ParamsRes { pos: p0.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: "", first_param: "", param_names_csv: "", vtypes: Core.Str.empty_str_map() }
+    };
+    let +p_col = lpr.pos;
+    let +eff = ts.texts.get_str(p_col.wrap_add(1));
+    let +body_pos = p_col.wrap_add(3);
+    let +next_pos = Core.Ast.skip_braced(rem, ts, body_pos, 1);
     let +ffi_lib = if kw == "extern" { syms.struct_fields.get_str("$pending_ffi") } else { "" };
-    let +ffi_c = if ffi_lib != "" { Parse.Decls.collect_ffi_wrappers(rem, ts, p0.wrap_add(4), lname, ffi_lib, "") } else { "" };
+    let +ffi_c = if ffi_lib != "" { Parse.Decls.collect_ffi_wrappers(rem, ts, body_pos, lname, ffi_lib, "") } else { "" };
     let +nsf0 = if ffi_lib != "" { syms.struct_fields.insert("$ffi_lib:".concat(lname), ffi_lib).insert("$pending_ffi", "") } else { syms.struct_fields };
-    let +prev_ext = nsf0.get_str("$extern_layers");
-    let +nsf = if is_ext == 1 {
-        let +next_ext = if prev_ext == "" { lname } else { f"${prev_ext},${lname}" };
-        nsf0.insert("$extern_layers", next_ext)
+    let +nsf1 = if lpr.param_names_csv != "" {
+        nsf0.insert("$lparams:".concat(lname), lpr.param_names_csv)
+            .insert("$lptys:".concat(lname), lpr.vtypes.get_str("$ptys"))
+            .insert("$lcparams:".concat(lname), lpr.c_params)
     } else {
         nsf0
+    };
+    let +nsf2 = if is_ext == 1 && (lname == "ScopedFs" || lname == "RealOps" || lname == "MemOps") {
+        nsf1.insert("$lopt:".concat(lname), "1")
+    } else {
+        nsf1
+    };
+    let +prev_ext = nsf2.get_str("$extern_layers");
+    let +nsf = if is_ext == 1 {
+        let +next_ext = if prev_ext == "" { lname } else { f"${prev_ext},${lname}" };
+        nsf2.insert("$extern_layers", next_ext)
+    } else {
+        nsf2
     };
     let +nsyms = SymTables {
         eff_ret: syms.eff_ret,

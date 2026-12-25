@@ -12,8 +12,7 @@ fn Ir.Amd64Mod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
         let +s1 = Ir.Bin.p4(Ir.Bin.p4(s0, 73, 137, 64, 16), 72, 141, 76, 36);
         let +s2 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p1(s1, 8), 73, 137, 72, 24), 72, 141, 84, 193);
         let +s3a = Ir.Bin.p4(Ir.Bin.p1(s2, 8), 73, 137, 80, 32);
-        let +eff_n = ctx1.fn_idx.get_u64("$eff_count");
-        let +s3 = Ir.Bin.u32_le(Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(s3a, 65, 187), 67115688), 73, 199, 3), eff_n);
+        let +s3 = Ir.Amd64Prov.emit_init_eff_frame(s3a, ctx1);
         let +c_exit = if main_cn == "" {
             let +c_ht = Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx1, s3), "__dirt_ht_runner");
             let +b_ex = Ir.Bin.p2(Ir.Bin.u32_le(Ir.Bin.p4(c_ht.buf, 72, 137, 199, 184), 60), 15, 5);
@@ -122,9 +121,21 @@ fn Ir.Amd64Mod.emit_decls(rem: U64, +ar: IrArena, +ds: IrDecls, idx: U64, +syms:
             let +sub_pos = b0.len().wrap_add(3);
             let +b1 = Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0);
             let (b2, locs) = Ir.Amd64Mod.spill_params(pns.len().wrap_add(1), pns, 0, b1, Core.Util.empty_u64_map());
-            let +c0b = Ir.Amd64Mod.retain_shared_params(pns.len().wrap_add(1), ar, ds.roots.get_u64(idx), ds.c_params.get_str(idx).split(","), pns, 0, Ir.Bin.with_buf(c0, b2));
+            let +lp_csv = if kd == "layer_method" { ds.extra2.get_str(idx) } else { "" };
+            let (b2b, locs2, all_pns, all_cp) = if lp_csv != "" {
+                let +lpns = lp_csv.split(",");
+                let (bl, ll) = Ir.Amd64Prov.spill_layer_params(lpns.len().wrap_add(1), lpns, 0, pns.len(), b2, locs);
+                let +ap = Ir.Amd64Prov.concat_strs(lpns.len().wrap_add(1), pns, lpns, 0);
+                let +lc = syms.struct_fields.get_str("$lcparams:".concat(ds.extra.get_str(idx)));
+                let +cp0 = ds.c_params.get_str(idx);
+                let +acp = if cp0 == "" { lc } else if lc == "" { cp0 } else { f"${cp0}, ${lc}" };
+                (bl, ll, ap, acp)
+            } else {
+                (b2, locs, pns, ds.c_params.get_str(idx))
+            };
+            let +c0b = Ir.Amd64Mod.retain_shared_params(all_pns.len().wrap_add(1), ar, ds.roots.get_u64(idx), all_cp.split(","), all_pns, 0, Ir.Bin.with_buf(c0, b2b));
             let +epi = "$epi:".concat(fn_ord.to_str());
-            let +c2 = Ir.Amd64.expr(ar.op.len().wrap_mul(8).wrap_add(64), ar, ds.roots.get_u64(idx), syms, Ir.Bin.with_locals(c0b, locs, pns.len(), c0b.buf.len()), epi);
+            let +c2 = Ir.Amd64.expr(ar.op.len().wrap_mul(8).wrap_add(64), ar, ds.roots.get_u64(idx), syms, Ir.Bin.with_locals(c0b, locs2, all_pns.len(), c0b.buf.len()), epi);
             if c2.err != "" {
                 c2
             } else {

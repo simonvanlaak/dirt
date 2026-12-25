@@ -18,30 +18,73 @@
 
 @runtime(ext) fn Rt.Fiber.rt__sched_wait_fd_hook_addr() -> U64 { 0 }
 
+@runtime(ext) fn Rt.Fiber.rt_eff_copy_loop(rem: U64, dst: U64, src: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n { 0 } else {
+        let +off = i.wrap_mul(8);
+        let _s = __dirt_st64(dst, off, __dirt_ld64(src, off));
+        Rt.Fiber.rt_eff_copy_loop(rem.sat_sub(1), dst, src, i.wrap_add(1), n)
+    }
+}
+
 @runtime(ext) fn Rt.Fiber.rt_eff_count() -> U64 {
     let +n = __dirt_gget(853);
     if n > 480 { 480 } else { n }
 }
 
-@runtime(ext) fn Rt.Fiber.rt_eff_restore_loop(rem: U64, buf: U64, i: U64, n: U64) -> U64 {
-    if rem == 0 || i >= n { 0 } else {
-        let _s = __dirt_gset(i.wrap_add(32), __dirt_ld64(buf, i.wrap_mul(8)));
-        Rt.Fiber.rt_eff_restore_loop(rem.sat_sub(1), buf, i.wrap_add(1), n)
+@runtime(ext) fn Rt.Fiber.rt_eff_drop_cleanup(rem: U64, node: U64) -> U64 {
+    if rem == 0 || node == 0 { 0 } else {
+        let +nxt = __dirt_ld64(node, 0);
+        let +v = __dirt_ld64(node, 8);
+        let +m = __dirt_ld64(node, 16);
+        let _r = Rt.Ctx.rt__ctx_release(v, m);
+        Rt.Fiber.rt_eff_drop_cleanup(rem.sat_sub(1), nxt)
     }
 }
 
-@runtime(ext) fn Rt.Fiber.rt_eff_save_loop(rem: U64, buf: U64, i: U64, n: U64) -> U64 {
-    if rem == 0 || i >= n { 0 } else {
-        let _s = __dirt_st64(buf, i.wrap_mul(8), __dirt_gget(i.wrap_add(32)));
-        Rt.Fiber.rt_eff_save_loop(rem.sat_sub(1), buf, i.wrap_add(1), n)
+@runtime(ext) fn Rt.Fiber.rt_eff_drop_ctx_loop(rem: U64, fr: U64, i: U64, cstart: U64, ccnt: U64) -> U64 {
+    if rem == 0 || i >= ccnt { 0 } else {
+        let +off = cstart.wrap_add(i.wrap_mul(2)).wrap_mul(8);
+        let +v = __dirt_ld64(fr, off);
+        let +m = __dirt_ld64(fr, off.wrap_add(8));
+        let _r = Rt.Ctx.rt__ctx_release(v, m);
+        Rt.Fiber.rt_eff_drop_ctx_loop(rem.sat_sub(1), fr, i.wrap_add(1), cstart, ccnt)
+    }
+}
+
+@runtime(ext) fn Rt.Fiber.rt_eff_frame_drop(f: U64) -> U64 {
+    let +fr = __dirt_ld64(f, 64);
+    if fr == 0 || fr == 67109120 { 0 } else {
+        let _cl = __dirt_st64(f, 64, 0);
+        let +hd = __dirt_ld64(fr, 0);
+        let _dc = if hd != 0 { Rt.Fiber.rt_eff_drop_cleanup(1024, hd) } else { 0 };
+        let +cs = __dirt_gget(859);
+        let +cc = __dirt_gget(860);
+        let _dr = if cc > 0 { Rt.Fiber.rt_eff_drop_ctx_loop(cc.wrap_add(1), fr, 0, cs, cc) } else { 0 };
+        __dirt_rc_release(fr)
+    }
+}
+
+@runtime(ext) fn Rt.Fiber.rt_eff_retain_ctx_loop(rem: U64, fr: U64, i: U64, cstart: U64, ccnt: U64) -> U64 {
+    if rem == 0 || i >= ccnt { 0 } else {
+        let +off = cstart.wrap_add(i.wrap_mul(2)).wrap_mul(8);
+        let +v = __dirt_ld64(fr, off);
+        let +m = __dirt_ld64(fr, off.wrap_add(8));
+        let _r = Rt.Ctx.rt__ctx_retain(v, m);
+        Rt.Fiber.rt_eff_retain_ctx_loop(rem.sat_sub(1), fr, i.wrap_add(1), cstart, ccnt)
     }
 }
 
 @runtime(ext) fn Rt.Fiber.rt_eff_snapshot() -> U64 {
     let +n = Rt.Fiber.rt_eff_count();
     if n == 0 { 0 } else {
+        let +f0 = __dirt_gget(858);
+        let +src = if f0 != 0 { f0 } else { 67109120 };
         let +buf = __dirt_alloc(n.wrap_mul(8));
-        let _s = Rt.Fiber.rt_eff_save_loop(n.wrap_add(1), buf, 0, n);
+        let _cp = Rt.Fiber.rt_eff_copy_loop(n.wrap_add(1), buf, src, 0, n);
+        let _z0 = __dirt_st64(buf, 0, 0);
+        let +cs = __dirt_gget(859);
+        let +cc = __dirt_gget(860);
+        let _rt = if cc > 0 { Rt.Fiber.rt_eff_retain_ctx_loop(cc.wrap_add(1), buf, 0, cs, cc) } else { 0 };
         buf
     }
 }
@@ -64,6 +107,7 @@
     let +rf = __dirt_ld64(sched, 88);
     if rf == 0 { 0 } else {
         let _cl = __dirt_st64(sched, 88, 0);
+        let _ef = Rt.Fiber.rt_eff_frame_drop(rf);
         let +sb = __dirt_ld64(rf, 16);
         let +ss = __dirt_ld64(rf, 24);
         let _sb = __dirt_st64(rf, 16, 0);
@@ -75,12 +119,8 @@
     if from_f == to_f {
         0
     } else {
-        let +fn_eff = __dirt_ld64(from_f, 72);
-        let +f_snap = __dirt_ld64(from_f, 64);
-        let _sv = if f_snap != 0 && fn_eff > 0 { Rt.Fiber.rt_eff_save_loop(fn_eff.wrap_add(1), f_snap, 0, fn_eff) } else { 0 };
-        let +tn_eff = __dirt_ld64(to_f, 72);
-        let +t_snap = __dirt_ld64(to_f, 64);
-        let _rs = if t_snap != 0 && tn_eff > 0 { Rt.Fiber.rt_eff_restore_loop(tn_eff.wrap_add(1), t_snap, 0, tn_eff) } else { 0 };
+        let +t_fr = __dirt_ld64(to_f, 64);
+        let _sf = if t_fr != 0 { __dirt_gset(858, t_fr) } else { 0 };
         let _cf = __dirt_st64(sched, 8, to_f);
         let _sw = __dirt_ccall(Rt.Fiber.rt__fiber_switch_addr(), from_f.wrap_add(8), __dirt_ld64(to_f, 8), 0, 0, 0, 0);
         Rt.Fiber.rt_fiber_reap(sched)

@@ -139,7 +139,10 @@ fn Ir.Amd64.call_with_args(ctx: DirectCtx, +tmps: Array<U64>, +sym: String, is_i
     let +b1 = if extra > 0 { Ir.Amd64.push_stack_args(extra.wrap_add(1), b0, tmps, n.sat_sub(1)) } else { b0 };
     let +b2 = Ir.Amd64.load_arg_regs(7, b1, tmps, 0);
     let +c1 = if is_indirect {
-        let +bi = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(b2, 65, 187), gaddr), 73, 139, 3);
+        let +fn_off = gaddr.bit_and(65535);
+        let +ctx_off = gaddr.shr(16);
+        let +bi0 = Ir.Bin.u32_le(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(b2, 65, 187), 67115728), 77, 139, 27), 73, 139, 131), fn_off);
+        let +bi = if ctx_off > 0 { Ir.Bin.u32_le(Ir.Bin.p3(bi0, 77, 139, 147), ctx_off) } else { bi0 };
         let (bj, p_ok) = Ir.Amd64.jnz_placeholder(bi);
         let +cm = Ir.Amd64.call_sym(Ir.Bin.with_buf(ctx, bj), "__dirt_missing_provider");
         let +ok_off = cm.buf.len();
@@ -172,8 +175,8 @@ fn Ir.Amd64.emit_return_jmp(ctx: DirectCtx, +epi: String) -> DirectCtx {
     } else {
         let (c1, rs) = Ir.Bin.alloc_slot(ctx);
         let +parts = unw.split(",");
-        let +b1 = Ir.Amd64.restore_unw_loop(parts.len().wrap_add(1), parts, 0, Ir.Amd64.st_rax(c1.buf, rs));
-        Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c1, Ir.Amd64.ld_rax(b1, rs)), epi)
+        let +c2 = Ir.Amd64Prov.restore_unw_loop(parts.len().wrap_add(1), parts, 0, Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, rs)));
+        Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(c2.buf, rs)), epi)
     }
 }
 
@@ -421,10 +424,11 @@ fn Ir.Amd64.expr_p3(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Di
             }
         } else if op == 31 {
             let +ek = f"$eff:${s1}.${s2}";
-            let +ga = ctx.fn_idx.get_u64(ek);
+            let +fn_off = ctx.fn_idx.get_u64(ek);
+            let +ctx_off = ctx.fn_idx.get_u64("$effctx:".concat(s1));
             let (c1, tmps) = Ir.Amd64.eval_args(fuel.sat_sub(1), ar, a, syms, ctx, epi, Core.Util.empty_u64s());
-            if c1.err != "" { c1 } else if ga > 0 {
-                Ir.Amd64.call_with_args(c1, tmps, "", true, ga)
+            if c1.err != "" { c1 } else if fn_off > 0 {
+                Ir.Amd64.call_with_args(c1, tmps, "", true, fn_off.bit_or(ctx_off.shl(16)))
             } else {
                 Ir.Bin.set_err(c1, f"DirectX64Unsupported: effect '${s1}.${s2}'")
             }
@@ -447,20 +451,7 @@ fn Ir.Amd64.expr_p4(fuel: U64, +ar: IrArena, nid: U64, +syms: SymTables, ctx: Di
         let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
         if op == 32 {
-            let +saved_p = ctx.providers;
-            let +old_unw = saved_p.get_str("$unw");
-            let +ms = s3.split(",");
-            let (c1, my_unw) = Ir.Amd64.provide_setup(ms.len().wrap_add(1), s1, s2, ms, 0, d == 1, ctx, "");
-            if c1.err != "" { c1 } else {
-                let +full_unw = if old_unw == "" { my_unw } else if my_unw == "" { old_unw } else { f"${my_unw},${old_unw}" };
-                let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_providers(c1, saved_p.insert("$unw", full_unw)), epi);
-                if c2.err != "" { c2 } else {
-                    let (c3, rs) = Ir.Bin.alloc_slot(c2);
-                    let +mp = my_unw.split(",");
-                    let +b1 = Ir.Amd64.restore_unw_loop(mp.len().wrap_add(1), mp, 0, Ir.Amd64.st_rax(c3.buf, rs));
-                    Ir.Bin.with_providers(Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(b1, rs)), saved_p)
-                }
-            }
+            Ir.Amd64Prov.emit_provide(fuel, ar, nid, syms, ctx, epi)
         } else if op == 33 {
             if ctx.fn_idx.contains(s1) {
                 let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
@@ -587,38 +578,6 @@ fn Ir.Amd64.patch_rel(buf: Array<U64>, patch_pos: U64, target_pos: U64) -> Array
     Ir.Bin.patch_u32(buf, patch_pos, rel)
 }
 
-fn Ir.Amd64.provide_setup(
-    rem: U64,
-    +ename: String,
-    +lname: String,
-    +ms: Array<String>,
-    idx: U64,
-    is_ext: Bool,
-    ctx: DirectCtx,
-    +unw_acc: String,
-) -> (DirectCtx, String) {
-    if rem == 0 || idx >= ms.len() || ctx.err != "" {
-        (ctx, unw_acc)
-    } else {
-        let +m = ms.get_str(idx).trim();
-        let +ek = f"$eff:${ename}.${m}";
-        if m == "" || ctx.fn_idx.contains(ek) == false {
-            Ir.Amd64.provide_setup(rem.sat_sub(1), ename, lname, ms, idx.wrap_add(1), is_ext, ctx, unw_acc)
-        } else {
-            let +ga = ctx.fn_idx.get_u64(ek);
-            let (c1, sv) = Ir.Bin.alloc_slot(ctx);
-            let +b0 = Ir.Amd64.st_rax(Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 65, 187), ga), 73, 139, 3), sv);
-            let +tsym = if is_ext { f"ext__${lname}__${m}" } else { f"layer__${lname}__${m}" };
-            let +fpos = b0.len().wrap_add(3);
-            let +b1 = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0), 65, 187), ga), 73, 137, 3);
-            let +c2 = Ir.Bin.add_fix(Ir.Bin.with_buf(c1, b1), fpos, tsym, 1);
-            let +entry = f"${ga.to_str()}:${sv.to_str()}";
-            let +nu = if unw_acc == "" { entry } else { f"${entry},${unw_acc}" };
-            Ir.Amd64.provide_setup(rem.sat_sub(1), ename, lname, ms, idx.wrap_add(1), is_ext, c2, nu)
-        }
-    }
-}
-
 fn Ir.Amd64.push_stack_args(rem: U64, buf: Array<U64>, +tmps: Array<U64>, idx: U64) -> Array<U64> {
     if rem == 0 || idx < 6 {
         buf
@@ -636,23 +595,6 @@ fn Ir.Amd64.rbp_mem(buf: Array<U64>, rex: U64, op: U64, reg: U64, slot: U64) -> 
     } else {
         let +mr = 133.bit_or(reg.shl(3));
         Ir.Bin.u32_le(Ir.Bin.p3(buf, rex, op, mr), 0.wrap_sub(disp))
-    }
-}
-
-fn Ir.Amd64.restore_unw_loop(rem: U64, +parts: Array<String>, idx: U64, buf: Array<U64>) -> Array<U64> {
-    if rem == 0 || idx >= parts.len() {
-        buf
-    } else {
-        let +it = parts.get_str(idx);
-        let +col = Core.Str.find_sub_loop(it.len().wrap_add(1), it, ":", 0);
-        if col >= it.len() {
-            Ir.Amd64.restore_unw_loop(rem.sat_sub(1), parts, idx.wrap_add(1), buf)
-        } else {
-            let +ga = Core.Str.str_to_u64(it.slice(0, col));
-            let +sv = Core.Str.str_to_u64(it.slice(col.wrap_add(1), it.len()));
-            let +b1 = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(Ir.Amd64.ld_rax(buf, sv), 65, 187), ga), 73, 137, 3);
-            Ir.Amd64.restore_unw_loop(rem.sat_sub(1), parts, idx.wrap_add(1), b1)
-        }
     }
 }
 
