@@ -1,3 +1,33 @@
+fn Test.SelfCompact.check_ddl_and_hygiene(+db: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _b3 = Db.Vcs.db_branch_create(db, "tmp_sweep");
+    let _t5 = Db.Store.db_tee_src_core(db, "tmp_sweep", "App.ephemeral", "fn App.ephemeral() -> U64 { 777 }", "temp def");
+    let +bc_before_rm = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"));
+    let +rc_rmb = Db.Vcs.db_branch_rm(db, "tmp_sweep");
+    let +bc_after_rm = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"));
+    let +rc_mig = Cli.Ops.cmd_db(Array::new().push("dirt").push("db").push("migrate").push(db).push("--status"), 5);
+    let +rc_pr = Cli.Cmd.dispatch_vcs_a(Array::new().push("dirt").push("branch").push("prune").push(db), "branch", 4);
+    let +sv = Db.Compact.current_schema_version(db);
+    let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
+    let +q_vac = Core.QueryCompile.compile_ddl_op("VACUUM", "", "");
+    let +q_ix = Core.QueryCompile.compile_ddl_op("CREATE INDEX IF NOT EXISTS", "ix1", "t(a)");
+    let +q_dix = Core.QueryCompile.compile_ddl_op("DROP INDEX IF EXISTS", "ix1", "");
+    let +q_dv = Core.QueryCompile.compile_ddl_op("DROP VIEW IF EXISTS", "v1", "");
+    let +q_dt = Core.QueryCompile.compile_ddl_op("DROP TRIGGER IF EXISTS", "tr1", "");
+    let +_dvq = Core.QueryCompile.drop_view("v1");
+    let +_dtq = Core.QueryCompile.drop_trigger("tr1");
+    assert_eq(rc_rmb, 0, "db_branch_rm ok")
+        .wrap_add(assert(bc_after_rm != bc_before_rm, "db_branch_rm auto-swept unreferenced blob"))
+        .wrap_add(assert_eq(rc_mig, 0, "db migrate --status ok"))
+        .wrap_add(assert_eq(rc_pr, 0, "dispatch_vcs_a branch prune ok"))
+        .wrap_add(assert_eq(sv, 2, "fresh db starts at schema v2"))
+        .wrap_add(assert_eq(ic, "ok", "integrity_check ok"))
+        .wrap_add(assert_eq(q_vac, "VACUUM", "vacuum sql"))
+        .wrap_add(assert_eq(q_ix, "CREATE INDEX IF NOT EXISTS ix1 ON t(a)", "create_index sql"))
+        .wrap_add(assert_eq(q_dix, "DROP INDEX IF EXISTS ix1", "drop_index sql"))
+        .wrap_add(assert_eq(q_dv, "DROP VIEW IF EXISTS v1", "drop_view sql"))
+        .wrap_add(assert_eq(q_dt, "DROP TRIGGER IF EXISTS tr1", "drop_trigger sql"))
+}
+
 fn Test.SelfCompact.seed_legacy_fixture(+db: String) -> String needs { Sqlite } {
     let _t0 = Test.SelfCompact.seed_legacy_schema(db);
     Core.Sql.run_tx(db, Core.Sql.tx()
@@ -65,17 +95,7 @@ host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
         let _rcov = Db.Query.record_cov_entry(db, "main", "App.t1\tApp.t1,App.f1,", true);
         let _rcov_fb = Db.Query.record_cov_entry(db, "main", "App.t1", false);
         let +cov_cnt = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1").where_eq("def", "App.f1"));
-        let +rc_gc = Cli.Ops.cmd_gc(Array::new().push("dirt").push("gc").push(db), 3);
-        let +rc_pgc = Cli.Cmd.dispatch_vcs_a(Array::new().push("dirt").push("branch").push("prune").push(db).push("--gc"), "branch", 5);
-        let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
-        let +cls = Cli.Ops.class_gc();
-        let +q_vac = Core.QueryCompile.compile_ddl_op("VACUUM", "", "");
-        let +q_ix = Core.QueryCompile.compile_ddl_op("CREATE INDEX IF NOT EXISTS", "ix1", "t(a)");
-        let +q_dix = Core.QueryCompile.compile_ddl_op("DROP INDEX IF EXISTS", "ix1", "");
-        let +q_dv = Core.QueryCompile.compile_ddl_op("DROP VIEW IF EXISTS", "v1", "");
-        let +q_dt = Core.QueryCompile.compile_ddl_op("DROP TRIGGER IF EXISTS", "tr1", "");
-        let +_dvq = Core.QueryCompile.drop_view("v1");
-        let +_dtq = Core.QueryCompile.drop_trigger("tr1");
+        let +dh_rc = Test.SelfCompact.check_ddl_and_hygiene(db);
         let _rm3 = Core.Fs.rm_quiet(db);
         let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
@@ -93,15 +113,7 @@ host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
             .wrap_add(assert_eq(rc_rb, 0, "rollback ok"))
             .wrap_add(assert_eq(m_rb, "fn App.f1() -> U64 { 1 }", "rollback lossless"))
             .wrap_add(assert_eq(cov_cnt, "1", "test_cov view sees recorded edge"))
-            .wrap_add(assert_eq(rc_gc, 0, "cmd_gc ok"))
-            .wrap_add(assert_eq(rc_pgc, 0, "dispatch_vcs_a branch prune --gc ok"))
-            .wrap_add(assert_eq(ic, "ok", "integrity_check ok"))
-            .wrap_add(assert_eq(cls, 1, "class_gc is 1"))
-            .wrap_add(assert_eq(q_vac, "VACUUM", "vacuum sql"))
-            .wrap_add(assert_eq(q_ix, "CREATE INDEX IF NOT EXISTS ix1 ON t(a)", "create_index sql"))
-            .wrap_add(assert_eq(q_dix, "DROP INDEX IF EXISTS ix1", "drop_index sql"))
-            .wrap_add(assert_eq(q_dv, "DROP VIEW IF EXISTS v1", "drop_view sql"))
-            .wrap_add(assert_eq(q_dt, "DROP TRIGGER IF EXISTS tr1", "drop_trigger sql"))
+            .wrap_add(dh_rc)
     } } } } }
 }
 
@@ -112,7 +124,10 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
         let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
         let _sd = Test.SelfCompact.seed_legacy_fixture(db);
-        let +rc_p = Db.Compact.db_branch_prune_opts(db, true);
+        let +v_before = Db.Compact.current_schema_version(db);
+        let +rc_st = Db.Compact.db_migrate(db, true);
+        let +rc_p = Db.Compact.db_migrate(db, false);
+        let +v_after = Db.Compact.current_schema_version(db);
         let +t_defs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "defs"));
         let +t_trunk = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "trunk_defs"));
         let +t_covb = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
@@ -123,7 +138,7 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
         let +dead_cov = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("test", "App.dead_test"));
         let +live_cov = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t").where_eq("def", "App.a"));
         let _leg_ins = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set_str_lit("branch", "feat_active").set_str_lit("name", "App.leg").set_str_lit("kind", "fn").set_str_lit("hash", "hl1").set_int("ord", "3").set_str_lit("src", "fn App.leg() -> U64 { 7 }"));
-        let +rc_gc2 = Db.Compact.db_gc(db, false);
+        let +rc_gc2 = Db.Compact.db_migrate(db, false);
         let +leg_inl = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("name", "App.leg").where_ne("src_inline", ""));
         let +leg_src = Db.Schema.get_def_src(db, "feat_active", "App.leg");
         let +rc_rb = Db.Ops.db_rollback(db, "s1");
@@ -131,7 +146,10 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
         let _rm3 = Core.Fs.rm_quiet(db);
         let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
-        assert_eq(rc_p, 0, "prune --gc ok")
+        assert_eq(v_before, 1, "legacy db detected as v1")
+            .wrap_add(assert_eq(rc_st, 0, "migrate --status ok"))
+            .wrap_add(assert_eq(rc_p, 0, "migrate v1->v2 ok"))
+            .wrap_add(assert_eq(v_after, 2, "migrated db bumped to v2"))
             .wrap_add(assert_eq(t_defs, "view", "legacy defs migrated to view"))
             .wrap_add(assert_eq(t_trunk, "view", "legacy trunk_defs migrated to view"))
             .wrap_add(assert_eq(t_covb, "view", "legacy test_cov_b migrated to view"))
