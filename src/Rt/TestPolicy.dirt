@@ -1,3 +1,20 @@
+fn Rt.TestPolicy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: String, expect_shift: Bool, +expect_sub: String) -> U64 needs { Fs, Process, Sqlite, Env, Io, IoCap } {
+    let _b = Db.Vcs.db_branch_create(db, br);
+    let _t = Db.Store.db_tee_src_core(db, br, nm, src, "tcb test edit");
+    let +sh = Db.Mirror.branch_has_contract_shift(db, br);
+    let _c = IoCap.clear();
+    let +rc_d = Db.Mirror.db_diff_contracts(db, br, "main");
+    let +out = IoCap.drain();
+    let +rc_m = Db.Merge.merge_once(db, br, false, false);
+    let +pr = Core.Sql.run(db, Core.Sql.from("proposals").select("status").where_eq("src_branch", br).limit(1));
+    let +want_rc = if expect_shift { 7 } else { 0 };
+    assert(sh == expect_shift, f"${br}: unexpected contract shift")
+        .wrap_add(assert_eq(rc_d, 0, f"${br}: diff rc"))
+        .wrap_add(assert(out.contains(expect_sub), f"${br}: diff output: ${out}"))
+        .wrap_add(assert_eq(rc_m, want_rc, f"${br}: merge rc"))
+        .wrap_add(assert((pr == "open") == expect_shift, f"${br}: proposal status=${pr}"))
+}
+
 host_test Rt.TestPolicy.selftest_dag_visibility() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_vis_test.db";
@@ -165,5 +182,49 @@ host_test Rt.TestPolicy.selftest_raw_sql_hardening() {
         .wrap_add(assert(sh_pol && sh_add, "modifying Db.SqlPolicy or adding Core.Sql forces contract shift"))
         .wrap_add(assert(vis1 == 0 && vis2 == 7, "Core.Sql.exec vis locked once set"))
 }
+}
+
+host_test Rt.TestPolicy.selftest_tcb_contract_gate() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap } {
+        let +db1 = "/tmp/dt_tcb_gate_user.db";
+        let _rm1 = Core.Fs.rm_quiet(db1);
+        let _i1 = Db.Store.db_init(db1);
+        let +old_ffi = "@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }";
+        let +new_ffi = "@ffi(\"libm.so.6\") extern layer LibM : Math { fn sin(x: F64) -> F64; }";
+        let _s1a = Db.Store.db_tee_src_core(db1, "seed", "Math", "effect Math { fn cos(x: F64) -> F64; fn sin(x: F64) -> F64; }", "seed math");
+        let _s1b = Db.Store.db_tee_src_core(db1, "seed", "LibM", old_ffi, "seed ffi");
+        let _s1c = Db.Store.db_tee_src_core(db1, "seed", "App.norm", "fn App.norm(x: U64) -> U64 { x.sat_add(1) }", "seed norm");
+        let _s1d = Db.Store.db_tee_src_core(db1, "seed", "App.norm_ok", "law App.norm_ok(x: U64) -> { App.norm(x) >= x && App.norm(0) == 1 }", "seed law");
+        let _s1e = Db.Store.db_tee_src_core(db1, "seed", "main", "fn main() -> U64 { 0 }", "seed main");
+        let _m1a = Core.Sql.run(db1, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
+        let _m1b = Core.Sql.run(db1, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
+        let +ffi_same_ih = Db.Store.iface_hash_of(old_ffi) == Db.Store.iface_hash_of(new_ffi);
+        let +f_ffi = Rt.TestPolicy.tcb_check_branch(db1, "ffi_br", "LibM", new_ffi, true, "contract_shifted\tLibM\ttcb_modified");
+        let +main_ffi = Db.Schema.get_def_src(db1, "main", "LibM");
+        let +f_norm = Rt.TestPolicy.tcb_check_branch(db1, "norm_br", "App.norm", "fn App.norm(x: U64) -> U64 { if x == 0 { 1 } else { x.sat_add(1) } }", false, "early_cutoff\tApp.norm");
+        let +main_norm = Db.Schema.get_def_src(db1, "main", "App.norm");
+        let +db2 = "/tmp/dt_tcb_gate_sh.db";
+        let _rm2 = Core.Fs.rm_quiet(db2);
+        let _i2 = Db.Store.db_init(db2);
+        let _s2a = Db.Store.db_tee_src_core(db2, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source() -> U64 { 0 }", "self-hosting marker");
+        let _s2b = Db.Store.db_tee_src_core(db2, "seed", "Db.Policy.sample", "fn Db.Policy.sample(x: U64) -> U64 { x.sat_add(1) }", "seed policy");
+        let _s2c = Db.Store.db_tee_src_core(db2, "seed", "Db.Policy.sample_ok", "law Db.Policy.sample_ok(x: U64) -> { Db.Policy.sample(x) >= x && Db.Policy.sample(0) == 1 }", "seed policy law");
+        let _s2d = Db.Store.db_tee_src_core(db2, "seed", "Smt.sample", "fn Smt.sample(x: U64) -> U64 { x.sat_add(2) }", "seed smt");
+        let _s2e = Db.Store.db_tee_src_core(db2, "seed", "Smt.sample_ok", "law Smt.sample_ok(x: U64) -> { Smt.sample(x) >= x && Smt.sample(0) == 2 }", "seed smt law");
+        let _s2f = Db.Store.db_tee_src_core(db2, "seed", "main", "fn main() -> U64 { 0 }", "seed main");
+        let _m2a = Core.Sql.run(db2, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
+        let _m2b = Core.Sql.run(db2, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
+        let +f_pol = Rt.TestPolicy.tcb_check_branch(db2, "pol_br", "Db.Policy.sample", "fn Db.Policy.sample(x: U64) -> U64 { if x == 0 { 1 } else { x.sat_add(1) } }", true, "contract_shifted\tDb.Policy.sample\ttcb_modified");
+        let +f_smt = Rt.TestPolicy.tcb_check_branch(db2, "smt_br", "Smt.sample", "fn Smt.sample(x: U64) -> U64 { if x == 0 { 2 } else { x.sat_add(2) } }", true, "contract_shifted\tSmt.sample\ttcb_modified");
+        let _cl1 = Core.Fs.rm_quiet(db1);
+        let _cl2 = Core.Fs.rm_quiet(db2);
+        assert(ffi_same_ih, "ffi body-only edit keeps iface_hash unchanged")
+            .wrap_add(f_ffi)
+            .wrap_add(assert(main_ffi.contains("fn cos"), "ffi edit did not auto-merge to main"))
+            .wrap_add(f_norm)
+            .wrap_add(assert(main_norm.contains("if x == 0"), "normal edit auto-merged to main"))
+            .wrap_add(f_pol)
+            .wrap_add(f_smt)
+    }
 }
 

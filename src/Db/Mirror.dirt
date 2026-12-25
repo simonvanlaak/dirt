@@ -1,52 +1,75 @@
-fn Db.Mirror.branch_added_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64) -> Bool needs { Sqlite } {
+fn Db.Mirror.added_needs_shift(+db: String, +base_br: String, +nm: String, +s1: String) -> Bool needs { Sqlite } {
+    let +cand = Db.Mirror.extract_needs_csv(s1);
+    if cand == "" { false } else {
+        let +ns = Db.Vcs.ns_of(nm);
+        if ns == "" { true } else {
+            let +raw_ns = Core.Sql.run(db, Core.Sql.from("defs").select("replace(src, char(10), ' ')").where_eq("branch", base_br).where("name", "LIKE", f"${ns}.%"));
+            let +allowed = if raw_ns == "" || raw_ns == "OK" || raw_ns.starts_with("ERROR") { "" } else {
+                let +srcs = raw_ns.split("\n");
+                Db.Mirror.collect_ns_needs_loop(srcs.len().wrap_add(1), srcs, 0, "")
+            };
+            let +c_items = cand.split(",");
+            let +a_items = allowed.split(",");
+            Db.Mirror.needs_subset_loop(c_items.len().wrap_add(1), c_items, 0, a_items) == false
+        }
+    }
+}
+
+fn Db.Mirror.branch_added_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64, self_hosting: Bool) -> Bool needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         false
     } else {
         let +nm = names.get_str(idx);
         let +kd = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br).where_eq("name", nm));
         let +s1 = Db.Schema.get_def_src(db, br, nm);
-        let +shifted = if Db.SqlPolicy.is_sql_protected_def(nm) {
+        let +ok1 = s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false;
+        let +shifted = if Db.SqlPolicy.is_sql_protected_def(nm) || (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) {
             true
-        } else if s1 == "" || s1 == "OK" || s1.starts_with("ERROR") {
+        } else if ok1 == false {
             false
         } else if Db.Mirror.is_boundary_cap_src(kd, s1) {
             true
         } else {
-            let +cand = Db.Mirror.extract_needs_csv(s1);
-            if cand == "" { false } else {
-                let +ns = Db.Vcs.ns_of(nm);
-                if ns == "" { true } else {
-                    let +raw_ns = Core.Sql.run(db, Core.Sql.from("defs").select("replace(src, char(10), ' ')").where_eq("branch", "main").where("name", "LIKE", f"${ns}.%"));
-                    let +allowed = if raw_ns == "" || raw_ns == "OK" || raw_ns.starts_with("ERROR") { "" } else {
-                        let +srcs = raw_ns.split("\n");
-                        Db.Mirror.collect_ns_needs_loop(srcs.len().wrap_add(1), srcs, 0, "")
-                    };
-                    let +c_items = cand.split(",");
-                    let +a_items = allowed.split(",");
-                    Db.Mirror.needs_subset_loop(c_items.len().wrap_add(1), c_items, 0, a_items) == false
-                }
-            }
+            Db.Mirror.added_needs_shift(db, "main", nm, s1)
         };
-        if shifted { true } else { Db.Mirror.branch_added_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1)) }
+        if shifted { true } else { Db.Mirror.branch_added_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1), self_hosting) }
     }
 }
 
-fn Db.Mirror.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64) -> Bool needs { Sqlite } {
+fn Db.Mirror.branch_contract_shift_loop(rem: U64, +db: String, +br: String, +names: Array<String>, idx: U64, self_hosting: Bool) -> Bool needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         false
     } else {
         let +nm = names.get_str(idx);
         let +s1 = Db.Schema.get_def_src(db, br, nm);
         let +s2 = Db.Schema.get_def_src(db, "main", nm);
-        if Db.SqlPolicy.is_sql_protected_def(nm) || (s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2)) {
+        let +ok1 = s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false;
+        let +ok2 = s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false;
+        let +tcb = (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) || (ok2 && Db.Policy.is_tcb_def(nm, s2, self_hosting));
+        if tcb || Db.SqlPolicy.is_sql_protected_def(nm) || (ok2 && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2)) {
             true
         } else {
-            Db.Mirror.branch_contract_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1))
+            Db.Mirror.branch_contract_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1), self_hosting)
+        }
+    }
+}
+
+fn Db.Mirror.branch_deleted_tcb_loop(rem: U64, +db: String, +names: Array<String>, idx: U64, self_hosting: Bool) -> Bool needs { Sqlite } {
+    if rem == 0 || idx >= names.len() {
+        false
+    } else {
+        let +nm = names.get_str(idx);
+        let +s2 = Db.Schema.get_def_src(db, "main", nm);
+        if s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false && Db.Policy.is_tcb_def(nm, s2, self_hosting) {
+            true
+        } else {
+            Db.Mirror.branch_deleted_tcb_loop(rem.sat_sub(1), db, names, idx.wrap_add(1), self_hosting)
         }
     }
 }
 
 fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> Bool needs { Sqlite } {
+    let +sh = Db.Policy.is_self_hosting(db);
     let +bq = Core.Query.sql_quote(br);
     let +b0_sub = Core.Sql.from_as("base_defs", "b0").select("1").where_eq("b0.branch", br);
     let +b_sub = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", br).where_col("b.name", "=", "m.name");
@@ -54,19 +77,28 @@ fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> Bool needs {
     let +pub_and = Core.Sql.pred().where_not_in("m.kind", Core.Str.empty_strs().push("host_test")).where_ne("substr(m.name, 1, 1)", "_");
     let +pub_or = Core.Query.where_group(Core.Sql.pred().where_eq("m.kind", "law"), "AND", pub_and, "AND");
     let +del_pub = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("m.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).where_or(pub_or).limit(1));
-    if del_pub != "" && del_pub != "OK" && del_pub.starts_with("ERROR") == false {
+    let +del_shift = if del_pub != "" && del_pub != "OK" && del_pub.starts_with("ERROR") == false {
+        true
+    } else {
+        let +del_all = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("m.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).order_by("m.name", ""));
+        if del_all == "" || del_all == "OK" || del_all.starts_with("ERROR") { false } else {
+            let +dns = del_all.split("\n");
+            Db.Mirror.branch_deleted_tcb_loop(dns.len().wrap_add(1), db, dns, 0, sh)
+        }
+    };
+    if del_shift {
         true
     } else {
         let +added = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_null("m.name").order_by("s.name", ""));
         let +add_shift = if added == "" || added == "OK" || added.starts_with("ERROR") { false } else {
             let +ans = added.split("\n");
-            Db.Mirror.branch_added_shift_loop(ans.len().wrap_add(1), db, br, ans, 0)
+            Db.Mirror.branch_added_shift_loop(ans.len().wrap_add(1), db, br, ans, 0, sh)
         };
         if add_shift { true } else {
             let +raw = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "m.hash").order_by("s.name", ""));
             if raw == "" || raw == "OK" || raw.starts_with("ERROR") { false } else {
                 let +ns = raw.split("\n");
-                Db.Mirror.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0)
+                Db.Mirror.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0, sh)
             }
         }
     }
@@ -119,6 +151,7 @@ fn Db.Mirror.db_diff_contracts_collect(
     shifts: U64,
     +shift_lines: Array<String>,
     +cutoff_lines: Array<String>,
+    self_hosting: Bool,
 ) -> U64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() {
         Db.Mirror.db_diff_contracts_emit(shift_lines, cutoff_lines, cutoffs, shifts, names.len())
@@ -132,46 +165,36 @@ fn Db.Mirror.db_diff_contracts_collect(
         let +keep_s = shift_lines.len() < 12;
         if in1 == false && in2 {
             let +k2 = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br2).where_eq("name", nm));
-            if k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
-                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\tdeleted\t${Db.Canon.extract_contract_sig(s2r).replace("\n", " ")}") } else { shift_lines };
-                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines)
+            let +tcb2 = Db.Policy.is_tcb_def(nm, s2r, self_hosting);
+            if tcb2 || k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
+                let +tag = if tcb2 { "tcb_modified" } else { "deleted" };
+                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s2r).replace("\n", " ")}") } else { shift_lines };
+                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
                 let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
-                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c)
+                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
             }
         } else if in1 && in2 == false {
             let +k1 = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br1).where_eq("name", nm));
-            let +is_shift = if Db.Mirror.is_boundary_cap_src(k1, s1) {
-                true
-            } else {
-                let +cand = Db.Mirror.extract_needs_csv(s1);
-                if cand == "" { false } else {
-                    let +ns = Db.Vcs.ns_of(nm);
-                    if ns == "" { true } else {
-                        let +raw_ns = Core.Sql.run(db, Core.Sql.from("defs").select("replace(src, char(10), ' ')").where_eq("branch", br2).where("name", "LIKE", f"${ns}.%"));
-                        let +allowed = if raw_ns == "" || raw_ns == "OK" || raw_ns.starts_with("ERROR") { "" } else {
-                            let +srcs = raw_ns.split("\n");
-                            Db.Mirror.collect_ns_needs_loop(srcs.len().wrap_add(1), srcs, 0, "")
-                        };
-                        let +c_items = cand.split(",");
-                        let +a_items = allowed.split(",");
-                        Db.Mirror.needs_subset_loop(c_items.len().wrap_add(1), c_items, 0, a_items) == false
-                    }
-                }
-            };
+            let +tcb1 = Db.Policy.is_tcb_def(nm, s1, self_hosting);
+            let +is_shift = tcb1 || Db.SqlPolicy.is_sql_protected_def(nm) || Db.Mirror.is_boundary_cap_src(k1, s1) || Db.Mirror.added_needs_shift(db, br2, nm, s1);
             if is_shift {
-                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\tadded_boundary\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
-                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines)
+                let +tag = if tcb1 { "tcb_modified" } else { "added_boundary" };
+                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
+                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
                 let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
-                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c)
+                Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
             }
+        } else if Db.Policy.is_tcb_def(nm, s1, self_hosting) || Db.Policy.is_tcb_def(nm, s2r, self_hosting) {
+            let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\ttcb_modified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
+            Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
         } else if Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2r) {
             let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
-            Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c)
+            Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
         } else {
             let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\tmodified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
-            Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines)
+            Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
         }
     }
 }
@@ -205,7 +228,7 @@ fn Db.Mirror.db_diff_contracts_emit(+shift_lines: Array<String>, +cutoff_lines: 
 }
 
 fn Db.Mirror.db_diff_contracts_loop(rem: U64, +db: String, +br1: String, +br2: String, +names: Array<String>, idx: U64, cutoffs: U64, shifts: U64) -> U64 needs { Sqlite, Io } {
-    Db.Mirror.db_diff_contracts_collect(rem, db, br1, br2, names, idx, cutoffs, shifts, Core.Str.empty_strs(), Core.Str.empty_strs())
+    Db.Mirror.db_diff_contracts_collect(rem, db, br1, br2, names, idx, cutoffs, shifts, Core.Str.empty_strs(), Core.Str.empty_strs(), Db.Policy.is_self_hosting(db))
 }
 
 fn Db.Mirror.db_diff_src(+db: String, +br1: String, +br2: String) -> U64 needs { Sqlite, Io } {

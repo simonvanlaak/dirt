@@ -13,8 +13,9 @@ decl      := fn | law | host_test | struct | enum | error | effect | layer | con
 fn        := fn QIdent generics? (params) -> type (needs { Ident,* })? block
 law       := law QIdent (params) -> { expr } (proof block)?
 effect    := effect Ident { (@infallible? fn Ident (params) -> type;)* }
+layer     := extern? layer Ident (params)? : Ident { fn* }
 type      := U8|U32|U64|I64|F64|Bool|String|Unit|Bytes|StrBuf|Array<T>|Map<K,V>|Option<T>|Result<T,E>|(A,B)|Ident
-expr      := let +? Ident = e; e | if e block (else block)? | match e { arms } | provide { Ident } block | for acc = e; i in e..e block | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | r"..." | f"...${e}..." | QIdent args?
+expr      := let +? Ident = e; e | if e block (else block)? | match e { arms } | provide { Ident args?,* } block | for acc = e; i in e..e block | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | r"..." | f"...${e}..." | QIdent args?
 
 # Examples
 fn clamp_add(x: U8, y: U8) -> U8 { x.sat_add(y) }
@@ -31,27 +32,27 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - NO bare +-*/ on ints: wrap_* sat_* checked_*.
 - NO macros/pub/impl/trait/mod/use/async/await/null/return: dot namespaces; Io.println(f"${x}"); Array::new().push(..); StrBuf::new().push(s).finish() (not .to_str()); host_test: assert/assert_eq.
 - Termination: shrink 1st U64 via rem.sat_sub(1) + if rem == 0, or needs { Diverge }.
-- Effects: needs { .. } or provide { Real*/Mem* } { .. }; extern ops return Result<T,E> or @infallible.
+- Effects: needs { .. } or provide { A, B(x) } { .. } (per-fiber); extern ops return Result<T,E> or @infallible.
 - Topology: topology Ns = stream|platform|subsystem|enabling; (+ @public).
 
 # DB-First Loop (dirt.db; shared across worktrees)
 1. Query: dirt status | log | grep | find | cat | context | deps | callers
 2. Branch: dirt branch create|prune <br> | switch <br>
-3. Edit: dirt tee | patch | mv | rm | batch --msg "why" [--propagate] (patch accepts unified diff / *** Update File: via <def> - or -; echoes Postel line-diff & needs ripple)
+3. Edit: dirt tee | patch | mv | rm | batch --msg "why" [--propagate] (patch: unified diff / *** Update File:)
 4. Verify: dirt check [--fix|--json|--no-laws] | test --only T | run | build
 5. Merge: dirt merge [--ours|--theirs] (gates+tests+SemVer; explain PR pN shifts before 'dirt pr approve N')
 6. Groups: dirt pr | bag | remote | policy | db | trace | guide | release | serve
 
 # Builtin Effects & Codecs (fallible -> Result<T, *Err>)
 - Io (RealIo): Io.println(s: String) -> Bool; Io.read_line() -> String
-- Fs (RealFs/ScopedFs/MemFs): read_file write_file mkdir_all remove_file rename file_size read_dir -> Result<T, FsErr>; exists -> Bool
-- Http (RealHttp/MemHttp): request request_stream listen listen_reuseport accept respond_hdr close -> Result<T, HttpErr>
-- Async (RealAsync/MemAsync, shared-nothing M:1 fibers): scope_new scope_new_bounded scope_spawn scope_spawn_cpu scope_spawn_exec scope_await scope_cancel scope_close par_map spawn_workers chan_new/send/recv/close yield_now
-- DbPool (RealDbPool): open query query_params tx_* migrate close -> Result<T, DbErr>; Sqlite (RealSqlite): exec -> Result<String, DbErr>
-- Queue (RealQueue/MemQueue): init enqueue claim* ack fail cron_register -> Result<T, QueueErr>
-- Archive (RealArchive): gzip_* tar_*_gz zip_extract -> Result<Bool, ArchiveErr>
-- Process (RealProcess): exec(argv,env,clear,cwd,ms,out,err) run_bin_* run_to_files -> Result<T, ProcErr>
-- Infallible: Crypto (blake3 hmac_sha256_* jwt_*), Ops (log_json span_* metric_inc *shutdown*), Web (fetch* ws_* push_route), Yaml (parse_flat get)
+- Fs (RealFs/ScopedFs(dir)/MemFs): read_file write_file mkdir_all remove_file rename file_size read_dir -> Result<T,FsErr>; exists -> Bool
+- Http (RealHttp/MemHttp): request* listen* accept respond_hdr close -> Result<T,HttpErr>
+- Async (RealAsync/MemAsync, M:1 fibers): scope_* par_map spawn_workers chan_* yield_now
+- DbPool (RealDbPool): open query* tx_* migrate close -> Result<T,DbErr>; Sqlite (RealSqlite): exec -> Result<String,DbErr>
+- Queue (RealQueue/MemQueue): init enqueue claim* ack fail cron_register -> Result<T,QueueErr>
+- Archive (RealArchive): gzip_* tar_*_gz zip_extract -> Result<Bool,ArchiveErr>
+- Process (RealProcess): exec run_bin_* run_to_files -> Result<T,ProcErr>
+- Infallible: Crypto (blake3 hmac_sha256_* jwt_*), Ops (RealOps(tp?): log_json span_* metric_inc *shutdown*), Trace (RealTrace(tp): current/trace_id/span_id), Clock (RealClock/FixedClock(ms)), Rng (SeededRng(seed)), Web, Yaml
 - JSON: val.to_json() -> String; MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
 
 # Exit Codes

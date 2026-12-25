@@ -384,6 +384,23 @@ fn Db.Policy.is_string_dispatch_hub(+ts: TokStream) -> Bool {
     Db.Policy.dispatch_hub_scan_loop(ts.kinds.len().wrap_add(1), ts, 0, 0, Core.Util.empty_u64_map(), 0)
 }
 
+fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: Bool) -> Bool {
+    if src.starts_with("@") && src.contains("@ffi(") {
+        true
+    } else {
+        if self_hosting {
+            name.starts_with("Smt.")
+                || name.starts_with("Check.")
+                || name.starts_with("Db.Policy.")
+                || name.starts_with("Db.Merge.")
+                || name.starts_with("Db.LawReq.")
+                || name.starts_with("Db.SqlPolicy.")
+        } else {
+            false
+        }
+    }
+}
+
 fn Db.Policy.src_budget_scan_loop(
     rem: U64,
     +ts: TokStream,
@@ -531,4 +548,27 @@ fn Db.Policy.vis_in_allowlist_loop(rem: U64, +caller: String, +items: Array<Stri
         }
     }
 }
+
+law Db.Policy.is_tcb_def_exact(+name: String, +src: String, self_hosting: Bool) -> {
+    Db.Policy.is_tcb_def(name, src, self_hosting)
+        == (if src.starts_with("@") && src.contains("@ffi(") {
+            true
+        } else {
+            if self_hosting {
+                name.starts_with("Smt.")
+                    || name.starts_with("Check.")
+                    || name.starts_with("Db.Policy.")
+                    || name.starts_with("Db.Merge.")
+                    || name.starts_with("Db.LawReq.")
+                    || name.starts_with("Db.SqlPolicy.")
+            } else {
+                false
+            }
+        })
+        && Db.Policy.is_tcb_def("App.f", "@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }", false)
+        && Db.Policy.is_tcb_def("Smt.prove", "fn Smt.prove() -> Bool { true }", true)
+        && Db.Policy.is_tcb_def("Smt.prove", "fn Smt.prove() -> Bool { true }", false) == false
+        && Db.Policy.is_tcb_def("Db.Policy.x", "fn Db.Policy.x() -> Bool { true }", true)
+        && Db.Policy.is_tcb_def("App.f", "fn App.f() -> String { \"@ffi(\\\"x\\\")\" }", true) == false
+} proof { {==} }
 
