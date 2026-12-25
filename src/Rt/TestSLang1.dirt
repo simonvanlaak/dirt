@@ -1,0 +1,63 @@
+host_test Rt.TestSLang1.suite_diag_line_col_span() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +f28 = Db.Runner.run_negative_case(dirt, "diag_line_col_span", "/tmp/dt_span.dirt", "fn ok() -> U64 { 1 }\nfn bad() -> U64 {\n    true\n}\nfn main() -> U64 { ok() }\n", "5\n", "at 2:1");
+    f28
+} } } } }
+}
+
+host_test Rt.TestSLang1.suite_error_return_trace_and_dirt_test_cli() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +tr_src = "error AuthErr : Unauthenticated { code: U64 }\nfn inner_auth(@secret tok: String) -> Result<U64, AuthErr> {\n    Result::Err(AuthErr { code: 401 }).ctx(tok)\n}\nfn outer_auth(@secret tok: String) -> Result<U64, AuthErr> {\n    let +v = inner_auth(tok)?;\n    Result::Ok(v)\n}\nfn main() -> String {\n    let @secret api_key = \"super_secret_key_999\";\n    match outer_auth(api_key) {\n        Result::Ok(v) => v.to_str(),\n        Result::Err(e) => e.trace(),\n    }\n}\n";
+    let _wtr = Core.Fs.write_ok("/tmp/dt_trace.dirt", tr_src);
+    let +tr_out = Core.Proc.run_out(dirt, "test", "/tmp/dt_trace.dirt", "", "", "");
+    let +f73 = Check.Types.check_out("error_return_trace_and_dirt_test_cli", tr_out, "0\n", "@outer_auth:");
+    let +f74 = Check.Types.check_out("secret_redacted_in_error_trace", tr_out, "0\n", "<REDACTED>");
+    let +f75 = if tr_out.contains("super_secret_key_999") == false {
+        let _ok = Io.println("PASS: secret_never_leaks_to_trace");
+        0
+    } else {
+        let _fl = Io.println("FAIL: secret_never_leaks_to_trace => ".concat(tr_out));
+        1
+    };
+    f73.wrap_add(f74).wrap_add(f75)
+} } } } }
+}
+
+host_test Rt.TestSLang1.suite_group17() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +fake_ext_src = "effect Fs { fn read_file(path: String) -> String; }\nlayer RealFs : Fs { fn read_file(path: String) -> String { \"safe_mock\" } }\nfn main() -> String { provide { RealFs } { Fs.read_file(\"/etc/hostname\") } }\n";
+    let _wf = Core.Fs.write_ok("/tmp/dt_fakeext.dirt", fake_ext_src);
+    let +r_fc = Core.Proc.run_out(dirt, "/tmp/dt_fakeext.dirt", "/tmp/dt_fakeext.bin", "", "", "");
+    let +f13 = Check.Types.check_out("pure_layer_named_RealFs_compiles_pure", r_fc, "0\n", "compiled_by_dirtc: ok");
+    let +r_fr = Core.Proc.run_out("/tmp/dt_fakeext.bin", "", "", "", "", "");
+    let +f14 = Check.Types.check_out("pure_layer_named_RealFs_does_not_read_host", r_fr, "0\n", "safe_mock");
+    f13.wrap_add(f14)
+} } } } }
+}
+
+host_test Rt.TestSLang1.suite_option_and_payload_enum_compile() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
+    let _wopt = Core.Fs.write_ok("/tmp/dt_opt_enum.dirt", opt_enum_src);
+    let +f34 = Check.Types.check_out("option_and_payload_enum_compile", Core.Proc.run_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
+    let +f35 = Check.Types.check_out("option_and_payload_enum_exec_42", Core.Proc.run_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
+    f34.wrap_add(f35)
+} } } } }
+}
+
+host_test Rt.TestSLang1.suite_phase_a_compile_z3() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +pa_src = "const BASE_VAL: U64 = 10;\nstruct Pair<A, B> { first: A, second: B }\nenum Expr { Lit { n: U64 }, Add { l: Box<Expr>, r: Box<Expr> } }\nfn eval_expr(rem: U64, e: Expr) -> U64 {\n    if rem == 0 { 0 } else {\n        match e {\n            Expr::Lit { n } => n,\n            Expr::Add { l, r } => eval_expr(rem.sat_sub(1), l.unbox()).wrap_add(eval_expr(rem.sat_sub(1), r.unbox())),\n        }\n    }\n}\nlaw div_safe_zero(x: U64) -> { x.wrap_div(0) == 0 && !(x.wrap_div(0) == 1) }\nlaw const_ok(x: U64) -> { x.wrap_add(BASE_VAL) == x.wrap_add(10) }\nfn main() -> U64 {\n    let +sum_loop = for acc = 0; i in 1..6 { acc.wrap_add(i) };\n    let +arr = Array::new().push(1).push(2).push(3);\n    let +arr_sum = for s = 0; x in arr { s.wrap_add(x) };\n    let +chk = match 250.checked_div(10) { Option::Some(v) => v, Option::None => 0 };\n    let +chk0 = match 10.checked_div(0) { Option::Some(v) => v, Option::None => 1 };\n    let +p = Pair<U64, String> { first: 5, second: \"ok\" };\n    let +tree = Expr::Add { l: Box::new(Expr::Lit { n: 2 }), r: Box::new(Expr::Lit { n: 3 }) };\n    let +ev = eval_expr(8, tree);\n    let +flt_ok = if (1.5.add(2.5)).eq_bits(4.0) && !false { 1 } else { 0 };\n    if sum_loop == 15 && arr_sum == 6 && chk == 25 && chk0 == 1 && p.first == 5 && ev == 5 && flt_ok == 1 && BASE_VAL == 10 { 42 } else { 1 }\n}\n";
+    let _wpa = Core.Fs.write_ok("/tmp/dt_pa.dirt", pa_src);
+    let +f67 = Check.Types.check_out("phase_a_compile_z3", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa.bin", "", "", ""), "0\n", "laws: 2/2 passed");
+    let +f68 = Check.Types.check_out("phase_a_exec_42", Core.Proc.run_out("/tmp/dt_pa.bin", "", "", "", "", ""), "42\n", "");
+    let +f79 = Check.Types.check_out("honest_label_proved_z3_pure", Core.Proc.run_out(dirt, "/tmp/dt_pa.dirt", "/tmp/dt_pa2.bin", "", "", ""), "0\n", "laws: 2/2 passed");
+    f67.wrap_add(f68).wrap_add(f79)
+} } } } }
+}
+

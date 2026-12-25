@@ -31,3 +31,50 @@ host_test Rt.TestLawReq.selftest_law_required_unprovable_pure() {
     } } } }
 }
 
+host_test Rt.TestLawReq.suite_merge_gate_law_required() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +db = "/tmp/dt_lawreq.dirt.db";
+    let _cl = Core.Proc.run_out("rm", "-rf", db, "", "", "");
+    let _in = Core.Proc.run_out(dirt, "init", db, "", "", "");
+    let _w1 = Core.Fs.write_ok("/tmp/dt_lr_clamp_ht.dirt", "fn clamp(x: U64, hi: U64) -> U64 { if x > hi { hi } else { x } }\nhost_test clamp_ht() { if clamp(5, 3) == 3 { 0 } else { 1 } }\n");
+    let _t1 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_clamp_ht", "/tmp/dt_lr_clamp_ht.dirt", "");
+    let +f1 = Check.Types.check_out("law_required_blocks_pure_host_test_only", Core.Proc.run_out(dirt, "merge", db, "lr_clamp_ht", "", ""), "6\n", "LawRequired (clamp)");
+    let _w2 = Core.Fs.write_ok("/tmp/dt_lr_clamp_law.dirt", "fn clamp(x: U64, hi: U64) -> U64 { if x > hi { hi } else { x } }\nlaw clamp_le_hi(x: U64, hi: U64) -> { clamp(x, hi) <= hi && clamp(x, hi) <= x }\n");
+    let _t2 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_clamp_law", "/tmp/dt_lr_clamp_law.dirt", "");
+    let +f2 = Check.Types.check_out("law_required_allows_pure_with_law", Core.Proc.run_out(dirt, "merge", db, "lr_clamp_law", "", ""), "0\n", "merged: lr_clamp_law -> main");
+    let _w3 = Core.Fs.write_ok("/tmp/dt_lr_eff_ht.dirt", "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn scaled_now(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nhost_test sn_ht() { if provide { FixedClock } { scaled_now(1) } == 43 { 0 } else { 1 } }\n");
+    let _t3 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_eff_ht", "/tmp/dt_lr_eff_ht.dirt", "");
+    let +f3 = Check.Types.check_out("law_required_blocks_provable_effect_host_test_only", Core.Proc.run_out(dirt, "merge", db, "lr_eff_ht", "", ""), "6\n", "LawRequired (scaled_now)");
+    let _w4 = Core.Fs.write_ok("/tmp/dt_lr_eff_law.dirt", "effect Clock { fn now() -> U64; }\nlayer FixedClock : Clock { fn now() -> U64 { 42 } }\nfn scaled_now(x: U64) -> U64 needs { Clock } { Clock.now().wrap_add(x) }\nlaw sn_law(x: U64) -> { provide { FixedClock } { scaled_now(x) } == x.wrap_add(42) }\n");
+    let _t4 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_eff_law", "/tmp/dt_lr_eff_law.dirt", "");
+    let _p4 = Core.Proc.run_out(dirt, "merge", db, "lr_eff_law", "", "");
+    let _a4 = Core.Proc.run_out(dirt, "pr", "approve", db, "1", "");
+    let +f4 = Check.Types.check_out("law_required_allows_provable_effect_with_law", Core.Proc.run_out(dirt, "merge", db, "lr_eff_law", "", ""), "0\n", "merged: lr_eff_law -> main");
+    let _w5 = Core.Fs.write_ok("/tmp/dt_lr_exempt.dirt", "fn get_zero() -> U64 { 0 }\nfn greet(s: String) -> String { \"hi:\".concat(s) }\nlaw greet_prefix(s: String) -> { greet(s).starts_with(\"hi:\") }\nfn has_file(p: String) -> Bool needs { Fs } { Fs.exists(p) }\nhost_test exempt_ht() { let +a = get_zero(); let +c = provide { RealFs } { has_file(\"/tmp/dt_lr_exempt.dirt\") }; if a == 0 && c { 0 } else { 1 } }\n");
+    let _t5 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_exempt", "/tmp/dt_lr_exempt.dirt", "");
+    let _p5 = Core.Proc.run_out(dirt, "merge", db, "lr_exempt", "", "");
+    let _a5 = Core.Proc.run_out(dirt, "pr", "approve", db, "2", "");
+    let +f5 = Check.Types.check_out("law_required_allows_0param_string_law_and_fs", Core.Proc.run_out(dirt, "merge", db, "lr_exempt", "", ""), "0\n", "merged: lr_exempt -> main");
+    let _w6 = Core.Fs.write_ok("/tmp/dt_lr_off.dirt", "fn dbl_off(x: U64) -> U64 { x.wrap_add(x) }\nhost_test dbl_ht() { if dbl_off(3) == 6 { 0 } else { 1 } }\n");
+    let _t6 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_off", "/tmp/dt_lr_off.dirt", "");
+    let +f6a = Check.Types.check_out("config_blocks_coverage_policy_off", Core.Proc.run_out(dirt, "config", db, "coverage_policy", "off", ""), "7\n", "ConfigImmutable");
+    let +f6 = f6a.wrap_add(Check.Types.check_out("law_required_cannot_be_disabled", Core.Proc.run_out(dirt, "merge", db, "lr_off", "", ""), "6\n", "LawRequired (dbl_off)"));
+    let _b7 = Core.Proc.run_out(dirt, "branch", "create", db, "lr_proof", "");
+    let _t7a = Core.Proc.run_out(dirt, "tee", db, "lr_proof", "id_p", "fn id_p(b: Bool) -> Bool { b }");
+    let _t7b = Core.Proc.run_out(dirt, "tee", db, "lr_proof", "id_p_law", "law id_p_law(b: Bool) -> { id_p(b) == b }\nproof id_p_law(b: Bool) { match b { true => {==}, false => {==} } }");
+    let +f7 = Check.Types.check_out("law_required_accepts_proof_backed_law", Core.Proc.run_out(dirt, "merge", db, "lr_proof", "", ""), "0\n", "merged: lr_proof -> main");
+    let _leg = Core.Proc.run_out("sqlite3", db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('main', 'legacy_unproved', 'fn', 'legacyhash1', 999, 'fn legacy_unproved(x: U64) -> U64 { x.wrap_add(1) }');", "", "", "");
+    let _b8 = Core.Proc.run_out(dirt, "branch", "create", db, "lr_scoped", "");
+    let _t8a = Core.Proc.run_out(dirt, "tee", db, "lr_scoped", "fresh_ok", "fn fresh_ok(x: U64) -> U64 { x.wrap_add(2) }");
+    let _t8b = Core.Proc.run_out(dirt, "tee", db, "lr_scoped", "fresh_ok_law", "law fresh_ok_law(x: U64) -> { fresh_ok(x) == x.wrap_add(2) }");
+    let +f8 = Check.Types.check_out("law_required_ignores_untouched_main_defs", Core.Proc.run_out(dirt, "merge", db, "lr_scoped", "", ""), "0\n", "merged: lr_scoped -> main");
+    let _w9 = Core.Fs.write_ok("/tmp/dt_lr_for_arr.dirt", "fn is_transient(+reason: String) -> Bool { reason == \"rate_limit\" || reason == \"deadline\" }\nlaw is_transient_rl(x: U64) -> { is_transient(\"rate_limit\") == true && x == x }\nfn cache_writable(candidate_count: U64, +gaps: Array<String>) -> Bool { let has_transient = for acc = false; g in gaps { if acc { true } else { is_transient(g) } }; if has_transient { false } else if candidate_count == 0 { gaps.len() == 0 } else { true } }\nhost_test test_cache_writable() { if cache_writable(0, Array::new()) && !cache_writable(3, Array::new().push(\"rate_limit\")) { 0 } else { 1 } }\n");
+    let _b9 = Core.Proc.run_out(dirt, "branch", "create", db, "lr_for_arr", "");
+    let _t9 = Core.Proc.run_out(dirt, "tee-batch", db, "lr_for_arr", "/tmp/dt_lr_for_arr.dirt", "");
+    let +f9a = Check.Types.check_out("law_required_allows_for_arr_check", Core.Proc.run_out(dirt, "check", db, "lr_for_arr", "", ""), "0\n", "check: ok");
+    let +f9 = f9a.wrap_add(Check.Types.check_out("law_required_allows_for_arr_merge", Core.Proc.run_out(dirt, "merge", db, "lr_for_arr", "", ""), "0\n", "merged: lr_for_arr -> main"));
+    f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9)
+} } } } }
+}
+

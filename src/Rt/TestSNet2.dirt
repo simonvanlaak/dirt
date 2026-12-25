@@ -1,0 +1,37 @@
+host_test Rt.TestSNet2.suite_tier1b_refinement_type_runtime_and_z3_proof_42() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +t1b_ref = "type Port = U64 where self >= 1 && self <= 65535;\nlaw port_in_range(p: Port) -> { p.value() >= 1 && p.value() <= 65535 }\nfn main() -> U64 {\n    let +ok_p = match Port::new(8080) { Option::Some(p) => p.value(), Option::None => 0 };\n    let +bad_p = match Port::new(0) { Option::Some(_) => 1, Option::None => 42 };\n    let +bad_p2 = match Port::new(70000) { Option::Some(_) => 1, Option::None => 10 };\n    if ok_p == 8080 && bad_p == 42 && bad_p2 == 10 { 42 } else { 1 }\n}\n";
+    let _wt1b3 = Core.Fs.write_ok("/tmp/dt_t1b_ref.dirt", t1b_ref);
+    let +f152 = Check.Types.check_out("tier1b_refinement_type_runtime_and_z3_proof_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_t1b_ref.dirt", "", "", ""), "42\n", "");
+    f152
+} } } } }
+}
+
+host_test Rt.TestSNet2.suite_tier2_ffi_libm_cos_42() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let _wt2a = Core.Fs.write_ok("/tmp/dt_t2_ffi.dirt", "effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libm.so.6\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }");
+    let +f158 = Check.Types.check_out("tier2_ffi_libm_cos_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_t2_ffi.dirt", "", "", ""), "42\n", "test_exit: 42");
+    f158
+} } } } }
+}
+
+host_test Rt.TestSNet2.suite_tier2_ffi_missing_lib_fails_loud() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let _wt2b = Core.Fs.write_ok("/tmp/dt_t2_ffibad.dirt", "effect Math { fn cos(x: F64) -> F64; }\n@ffi(\"libdirt_nope.so\") extern layer LibM : Math { fn cos(x: F64) -> F64; }\nfn main() -> U64 { provide { LibM } { if Math.cos(0.0).eq_bits(1.0) { 42 } else { 1 } } }");
+    let +f159 = Check.Types.check_out("tier2_ffi_missing_lib_fails_loud", Core.Proc.run_out(dirt, "test", "/tmp/dt_t2_ffibad.dirt", "", "", ""), "1\n", "FfiLibNotFound (libdirt_nope.so)");
+    f159
+} } } } }
+}
+
+host_test Rt.TestSNet2.suite_tier2_hermetic_memfs_fault_injection_memhttp_42() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let _wt2c = Core.Fs.write_ok("/tmp/dt_t2_mem.dirt", "fn save_retry(rem: U64, +p: String, +c: String) -> U64 needs { Fs } {\n    if rem == 0 { 0 } else { match Fs.write_file(p, c) { Result::Ok(_b) => rem, Result::Err(_e) => save_retry(rem.sat_sub(1), p, c) } }\n}\nfn main() -> U64 {\n    provide { MemFs } {\n        provide { MemTestCtl } {\n            provide { MemHttp } {\n                let _f = TestCtl.fail_next(2);\n                let +left = save_retry(5, \"/cfg.txt\", \"hello\");\n                let +back = match Fs.read_file(\"/cfg.txt\") { Result::Ok(s) => s, Result::Err(e) => e.msg };\n                let _s = TestCtl.stub_http(\"http://api/x\", \"stubbed\");\n                let +h = match HttpClient.get(\"http://api/x\") { Result::Ok(v) => v, Result::Err(e) => e.msg };\n                let +miss_ok = match HttpClient.get(\"http://api/y\") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with(\"ERROR:\") };\n                if left == 3 && back == \"hello\" && h == \"stubbed\" && miss_ok { 42 } else { 1 }\n            }\n        }\n    }\n}");
+    let +f160 = Check.Types.check_out("tier2_hermetic_memfs_fault_injection_memhttp_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_t2_mem.dirt", "", "", ""), "42\n", "");
+    f160
+} } } } }
+}
+

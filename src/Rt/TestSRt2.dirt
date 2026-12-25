@@ -1,0 +1,41 @@
+host_test Rt.TestSRt2.suite_phase_f_real_http_client_server_roundtrip() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +http_srv = "effect Http { fn serve_once(port: U64, body: String) -> Result<String, HttpErr>; }\nextern layer RealHttp : Http { fn serve_once(port: U64, body: String) -> Result<String, HttpErr>; }\nfn main() -> String { match provide { RealHttp } { Http.serve_once(18942, \"hello_from_dirt_http\") } { Result::Ok(p) => p, Result::Err(e) => e.msg } }\n";
+    let _whs = Core.Fs.write_ok("/tmp/dt_hsrv.dirt", http_srv);
+    let _chs = Core.Proc.run_out(dirt, "/tmp/dt_hsrv.dirt", "/tmp/dt_hsrv.bin", "", "", "");
+    let +http_cli = "effect Http { fn get(url: String) -> Result<String, HttpErr>; }\neffect Tasks { @infallible fn chan_new() -> U64; @infallible fn chan_recv(cid: U64) -> String; @infallible fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealHttp : Http { fn get(url: String) -> Result<String, HttpErr>; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn retry_get(rem: U64) -> String needs { Http, Clock } {\n    if rem == 0 { \"FAIL\" } else {\n        match Http.get(\"http://127.0.0.1:18942/ping\") {\n            Result::Ok(r) => r,\n            Result::Err(_e) => { let _z = Clock.sleep_ms(5); retry_get(rem.sat_sub(1)) },\n        }\n    }\n}\nfn main() -> String {\n    provide { RealClock } { provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv.bin\", \"\", \"\");\n            let +body = retry_get(2000);\n            let +req = Tasks.chan_recv(ch);\n            body.concat(\"|\").concat(req)\n        }\n    } }\n}\n";
+    let _whc = Core.Fs.write_ok("/tmp/dt_hcli.dirt", http_cli);
+    let +f125 = Check.Types.check_out("phase_f_real_http_client_server_roundtrip", Core.Proc.run_out(dirt, "test", "/tmp/dt_hcli.dirt", "", "", ""), "0\n", "hello_from_dirt_http");
+    f125
+} } } } }
+}
+
+host_test Rt.TestSRt2.suite_phase_f_reject_while_without_diverge() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +f122 = Db.Runner.run_negative_case(dirt, "phase_f_reject_while_without_diverge", "/tmp/dt_wbad.dirt", "fn main() -> U64 { while false { 0 }; 0 }\n", "5\n", "MissingCapability");
+    f122
+} } } } }
+}
+
+host_test Rt.TestSRt2.suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +std_src = "effect Env { @infallible fn get(key: String) -> String; }\neffect Crypto { @infallible fn sha256(data: String) -> String; @infallible fn hmac_sha256(key: String, data: String) -> String; @infallible fn random_u64() -> U64; }\neffect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\neffect Tasks { @infallible fn chan_new() -> U64; @infallible fn chan_send(cid: U64, msg: String) -> Bool; @infallible fn chan_recv(cid: U64) -> String; @infallible fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealEnv : Env { fn get(key: String) -> String; }\nextern layer RealCrypto : Crypto { fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }\nextern layer RealPg : Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn main() -> U64 {\n    provide { RealEnv } {\n        provide { RealCrypto } {\n            provide { RealPg } {\n                provide { RealTasks } {\n                    let +sh = Crypto.sha256(\"abc\");\n                    let +hm = Crypto.hmac_sha256(\"key\", \"The quick brown fox jumps over the lazy dog\");\n                    let +rn = Crypto.random_u64();\n                    let +ev = Env.get(\"PATH\");\n                    let +pg_err = match Pg.exec(\"\", \"SELECT 1\", \"\", \"\", \"\") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with(\"ERROR:\") && e.trace().contains(\"Pg.exec\") };\n                    let +ch = Tasks.chan_new();\n                    let _sp = Tasks.spawn_exec(ch, \"echo\", \"concurrent_ok\", \"\");\n                    let +rx = Tasks.chan_recv(ch);\n                    let +ok_sh = sh == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\";\n                    let +ok_hm = hm == \"f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\";\n                    if ok_sh && ok_hm && rn != 0 && ev != \"\" && pg_err && rx.contains(\"concurrent_ok\") { 42 } else { 1 }\n                }\n            }\n        }\n    }\n}\n";
+    let _wstd = Core.Fs.write_ok("/tmp/dt_stdlib.dirt", std_src);
+    let +f124 = Check.Types.check_out("phase_f_stdlib_crypto_env_pg_tasks_pthread_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_stdlib.dirt", "", "", ""), "42\n", "");
+    f124
+} } } } }
+}
+
+host_test Rt.TestSRt2.suite_phase_f_while_with_diverge_runs_42() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +div_src = "effect Diverge { fn tick() -> U64; }\nlayer HostDiverge : Diverge { fn tick() -> U64 { 1 } }\nfn run_loop() -> U64 needs { Diverge } {\n    let _u = while false { 0 };\n    42\n}\nfn main() -> U64 { provide { HostDiverge } { run_loop() } }\n";
+    let _wdiv = Core.Fs.write_ok("/tmp/dt_wgood.dirt", div_src);
+    let +f123 = Check.Types.check_out("phase_f_while_with_diverge_runs_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_wgood.dirt", "", "", ""), "42\n", "");
+    f123
+} } } } }
+}
+
