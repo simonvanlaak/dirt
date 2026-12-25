@@ -20,11 +20,11 @@ fn Smt.Kernel.join_star(rem: U64, +fs: Array<String>, idx: U64, acc: StrBuf) -> 
     }
 }
 
-fn Smt.Kernel.merge_loop(rem: U64, +src: Array<String>, idx: U64, +dst: Array<String>) -> Array<String> {
+fn Smt.Kernel.merge_loop(rem: u64, +src: Vec<String>, idx: u64, +dst: Vec<String>) -> Vec<String> {
     if rem == 0 || idx >= src.len() {
         dst
     } else {
-        let +nd = Smt.Kernel.insert_factor(dst.len().wrap_add(1), dst, 0, src.get_str(idx), false, Array::new());
+        let +nd = Smt.Kernel.insert_factor(dst.len().wrap_add(1), dst, 0, src.get_str(idx), false, Vec::new());
         Smt.Kernel.merge_loop(rem.sat_sub(1), src, idx.wrap_add(1), nd)
     }
 }
@@ -42,21 +42,21 @@ fn Smt.Kernel.merge_monomials(+m1: String, +m2: String) -> String {
     }
 }
 
-fn Smt.Kernel.poly_add_term(+k: String, c: I64, +ks: Array<String>, +m: Map<String, String>) -> Map<String, String> {
+fn Smt.Kernel.poly_add_term(+k: String, c: i64, +ks: Vec<String>, +m: Map<String, String>) -> Map<String, String> {
     let +cur = if m.contains(k) { Smt.Native.str_to_i64(m.get_str(k)) } else { 0 };
-    m.insert(k, cur.wrap_add(c).to_str())
+    m.insert(k, cur.wrap_add(c).to_string())
 }
 
-fn Smt.Kernel.poly_collect(fuel: U64, +e: String, +mod_m: String, sign: I64, +acc: Map<String, String>) -> Map<String, String> {
+fn Smt.Kernel.poly_collect(fuel: u64, +e: String, +mod_m: String, sign: i64, +acc: Map<String, String>) -> Map<String, String> {
     if fuel == 0 {
-        Smt.Kernel.poly_add_term(e.trim(), sign, Array::new(), acc)
+        Smt.Kernel.poly_add_term(e.trim(), sign, Vec::new(), acc)
     } else {
         let +tr = e.trim();
         let +ps = Core.Util.sexp_args(tr);
         if Lex.is_uint_str(tr) {
             let +v = Core.Str.str_to_u64(tr);
-            if v <= 9223372036854775807 { Smt.Kernel.poly_add_term("1", sign.wrap_mul(v.to_i64()), Array::new(), acc) }
-            else { Smt.Kernel.poly_add_term(tr, sign, Array::new(), acc) }
+            if v <= 9223372036854775807 { Smt.Kernel.poly_add_term("1", sign.wrap_mul(v.to_i64()), Vec::new(), acc) }
+            else { Smt.Kernel.poly_add_term(tr, sign, Vec::new(), acc) }
         } else if ps.len() == 3 && ps.get_str(0) == "mod" && mod_m != "" && ps.get_str(2).trim() == mod_m {
             Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, acc)
         } else if ps.len() == 3 && ps.get_str(0) == "+" {
@@ -67,17 +67,17 @@ fn Smt.Kernel.poly_collect(fuel: U64, +e: String, +mod_m: String, sign: I64, +ac
             Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(2), mod_m, 0.to_i64().wrap_sub(sign), a1)
         } else if ps.len() == 3 && ps.get_str(0) == "*" {
             let +m1 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, Map::new());
-            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Array::new());
+            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Vec::new());
             let +m2 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(2), mod_m, 1, Map::new());
-            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Array::new());
+            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Vec::new());
             Smt.Kernel.poly_mul_outer(k1.len().wrap_add(1), k1, 0, m1, k2, m2, acc)
         } else {
-            Smt.Kernel.poly_add_term(tr, sign, Array::new(), acc)
+            Smt.Kernel.poly_add_term(tr, sign, Vec::new(), acc)
         }
     }
 }
 
-fn Smt.Kernel.poly_eq(+a: String, +b: String) -> Bool {
+fn Smt.Kernel.poly_eq(+a: String, +b: String) -> bool {
     let +pa = Core.Util.sexp_args(a.trim());
     let +pb = Core.Util.sexp_args(b.trim());
     let +mod_m = if pa.len() == 3 && pa.get_str(0) == "mod" && pb.len() == 3 && pb.get_str(0) == "mod" && pa.get_str(2).trim() == pb.get_str(2).trim() {
@@ -89,12 +89,12 @@ fn Smt.Kernel.poly_eq(+a: String, +b: String) -> Bool {
     let +eb = if mod_m != "" { pb.get_str(1) } else { b };
     let +m1 = Smt.Kernel.poly_collect(16, ea, mod_m, 1, Map::new());
     let +m2 = Smt.Kernel.poly_collect(16, eb, mod_m, 0.to_i64().wrap_sub(1), m1);
-    let +k1 = Smt.Kernel.poly_keys(16, ea, mod_m, Array::new());
+    let +k1 = Smt.Kernel.poly_keys(16, ea, mod_m, Vec::new());
     let +k2 = Smt.Kernel.poly_keys(16, eb, mod_m, k1);
     Smt.Native.lin_keys_zero(k2.len().wrap_add(1), k2, 0, m2)
 }
 
-fn Smt.Kernel.poly_keys(fuel: U64, +e: String, +mod_m: String, +acc: Array<String>) -> Array<String> {
+fn Smt.Kernel.poly_keys(fuel: u64, +e: String, +mod_m: String, +acc: Vec<String>) -> Vec<String> {
     if fuel == 0 {
         acc.push(e.trim())
     } else {
@@ -108,8 +108,8 @@ fn Smt.Kernel.poly_keys(fuel: U64, +e: String, +mod_m: String, +acc: Array<Strin
             let +a1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, acc);
             Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, a1)
         } else if ps.len() == 3 && ps.get_str(0) == "*" {
-            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Array::new());
-            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Array::new());
+            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Vec::new());
+            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Vec::new());
             Smt.Kernel.poly_mul_keys_outer(k1.len().wrap_add(1), k1, 0, k2, acc)
         } else {
             acc.push(tr)
@@ -172,7 +172,7 @@ fn Smt.Kernel.prove_inductive_eq(+var_name: String, +lhs: String, +rhs: String, 
     }
 }
 
-fn Smt.Kernel.prove_manual_smt(+smt: String) -> Bool {
+fn Smt.Kernel.prove_manual_smt(+smt: String) -> bool {
     let +raw0 = if smt.starts_with("Z3H:") { smt.slice(4, smt.len()) } else { smt };
     let +has_psrc = raw0.starts_with(";PROOF:");
     let +nl = if has_psrc { Core.Str.find_sub_loop(raw0.len().wrap_add(1), raw0, "\n", 0) } else { 0 };
@@ -204,7 +204,7 @@ fn Smt.Kernel.prove_manual_smt(+smt: String) -> Bool {
                 if ps.len() == 3 && ps.get_str(0) == "=" && Smt.Kernel.poly_eq(ps.get_str(1), ps.get_str(2)) {
                     true
                 } else if rps.len() == 3 && rps.get_str(0) == "=" {
-                    let +ivars = Smt.Eval.extract_int_vars(lines.len().wrap_add(1), lines, 0, Array::new());
+                    let +ivars = Smt.Eval.extract_int_vars(lines.len().wrap_add(1), lines, 0, Vec::new());
                     Smt.Kernel.try_induction_loop(ivars.len().wrap_add(1), 0, ivars, rps.get_str(1), rps.get_str(2), fdefs, bounds)
                 } else {
                     false
