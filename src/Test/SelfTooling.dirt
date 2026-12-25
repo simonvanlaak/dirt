@@ -30,3 +30,27 @@ host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
     } } } } }
 }
 
+host_test Test.SelfTooling.selftest_direct_workspace() {
+    provide { RealProcess, RealFs } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-discovery-XXXXXX", "", "", "");
+        let +job = Core.Text.first_out_line(mk).trim();
+        if mk.starts_with("0\n") == false || job.starts_with("/tmp/apparent-dev-dirt-discovery-") == false {
+            assert(false, "private workspace unavailable")
+        } else {
+            let +empty = Cli.Main.cli_find_db_bounded(12, job, "");
+            let +db = job.concat("/dirt.db");
+            let +nested = job.concat("/nested");
+            let _mkdir = Core.Proc.run_out("mkdir", nested, "", "", "", "");
+            let +w = Core.Fs.write_ok(db, "");
+            let +parent = Cli.Main.cli_find_db_bounded(12, nested, "");
+            let +bounded = Cli.Main.cli_find_db_bounded(12, nested, nested);
+            let +w2 = Core.Fs.write_ok(nested.concat("/dirt.db"), "");
+            let +local = Cli.Main.cli_find_db_bounded(12, nested, "");
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(empty == "", "jobs must not inherit /tmp/dirt.db")
+                .wrap_add(assert(w && parent == db && bounded == "", "respect the workspace root"))
+                .wrap_add(assert(w2 && local == nested.concat("/dirt.db"), "nearest database wins"))
+        }
+    }
+}
+

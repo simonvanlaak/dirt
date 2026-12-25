@@ -1,9 +1,9 @@
 ---
 name: dirt
 description: >-
-  Work with Dirt codebases and dirt.db. Use whenever reading, searching,
-  editing, checking, testing, or explaining Dirt code, even for read-only
-  questions.
+  Use for all Dirt code and dirt.db work, including read-only queries.
+  Run dirt directly in the target workspace (e.g. bags/). Start with dirt
+  status to confirm the database and branch. No setup exports or wrappers.
 ---
 <!-- generated: edit Core.Docs.dirt_skill_text in dirt.db -->
 
