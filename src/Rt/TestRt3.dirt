@@ -1,0 +1,262 @@
+host_test Rt.TestRt3.selftest_json_array_struct_enum() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"enum Status {
+    Pending,
+    Done { code: U64 },
+}
+
+struct Entry {
+    key: String,
+    status: Status,
+}
+
+struct Acc {
+    found: Bool,
+    entries: Array<Entry>,
+}
+
+struct Wrap {
+    entry: Entry,
+}
+
+struct DeepAcc {
+    accs: Array<Acc>,
+}
+
+struct GoodItem {
+    name: String,
+    count: U64,
+}
+
+struct GoodBox {
+    items: Array<GoodItem>,
+}
+
+struct Node {
+    val: U64,
+    kids: Array<Node>,
+}
+
+fn main() -> String {
+    let +a = Acc { found: true, entries: Array::new() };
+    let +w = Wrap { entry: Entry { key: "k", status: Status::Pending } };
+    let +d = DeepAcc { accs: Array::new() };
+    let +gb = GoodBox { items: Array::new().push(GoodItem { name: "x", count: 3 }) };
+    let +n = Node { val: 1, kids: Array::new() };
+    let +j = gb.to_json();
+    let +nj = n.to_json();
+    let +ok_gb = match GoodBox::from_json(j) {
+        Result::Ok(r) => r.items.len() == 1 && r.items.get(0).name == "x" && r.items.get(0).count == 3,
+        Result::Err(_) => false,
+    };
+    let +ok_n = match Node::from_json(nj) {
+        Result::Ok(r) => r.val == 1 && r.kids.len() == 0,
+        Result::Err(_) => false,
+    };
+    let +ok = a.found && w.entry.key == "k" && d.accs.len() == 0 && ok_gb && ok_n;
+    f"ok=${ok.to_str()}"
+}
+"#;
+        let +bad_src = r#"enum Status { Pending, Done { code: U64 } }
+struct Entry { key: String, status: Status }
+struct Acc { found: Bool, entries: Array<Entry> }
+fn main() -> U64 {
+    match Acc::from_json("{}") {
+        Result::Ok(_) => 0,
+        Result::Err(_) => 1,
+    }
+}
+"#;
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (hex, cerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+        let +wrote = cerr == "" && Emit.Build.write_hex_bin(hex, "/tmp/dt_json_arr_enum.bin", true);
+        let +out = if wrote { Core.Proc.run_out("/tmp/dt_json_arr_enum.bin", "", "", "", "", "") } else { f"COMPILE_ERR:${cerr}" };
+        let (bim, bsyms) = Emit.Build.lower_dirt_ir_with_syms(bad_src);
+        let (_, bcerr) = if bim.err == "" { Ir.Amd64Mod.compile(bim, bsyms) } else { ("", bim.err) };
+        assert_eq(cerr, "", f"json array struct enum compiles: ${cerr}")
+            .wrap_add(assert(wrote, "json array struct enum links"))
+            .wrap_add(assert(out.contains("ok=1"), f"json array struct enum output: ${out}"))
+            .wrap_add(assert(bcerr != "" && bcerr.contains("DirectX64LinkError") == false, f"bad from_json rejected before link: ${bcerr}"))
+    } }
+}
+
+host_test Rt.TestRt3.selftest_native_test_cov_cache() {
+    provide { RealFs } {
+        provide { RealProcess } {
+            provide { RealSqlite } {
+                provide { RealEnv } { provide { RealIo } {
+                    let +db = "/tmp/dt_native_cov_cache.db";
+                    let _rm = Core.Fs.rm_quiet(db);
+                    let _i = Db.Store.db_init(db);
+                    let _b = Db.Vcs.db_branch_create(db, "dev");
+                    let _t1 = Db.Store.db_tee_src_core(db, "dev", "h1", "fn h1() -> U64 { 0 }", "init");
+                    let _t2 = Db.Store.db_tee_src_core(db, "dev", "h2", "fn h2() -> U64 { 1 }", "init");
+                    let _t3 = Db.Store.db_tee_src_core(db, "dev", "ht_a", "host_test ht_a() { h1() }", "init");
+                    let _t4 = Db.Store.db_tee_src_core(db, "dev", "ht_b", "host_test ht_b() { h2() }", "init");
+                    let +rc1 = Db.Query.db_test_cached(db, "dev");
+                    let +c_a = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "dev").where_eq("test", "ht_a").where_eq("def", "h1"));
+                    let +c_b = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "dev").where_eq("test", "ht_b"));
+                    let _fix = Db.Store.db_tee_src_core(db, "dev", "h2", "fn h2() -> U64 { 0 }", "fix h2");
+                    let +rc2 = Db.Query.db_test_cached(db, "dev");
+                    let +c_b2 = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "dev").where_eq("test", "ht_b").where_eq("def", "h2"));
+                    let +c_sh = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "ht_b").where_eq("def", "h2"));
+                    let +rc3 = Db.Query.db_test_cached(db, "dev");
+                    let +n_rec = Db.Query.record_cov_loop(2, db, "dev", Array::new().push("ht_a"), 0, 0);
+                    let _rm2 = Core.Fs.rm_quiet(db);
+                    if rc1 != 0 && c_a == "1" && c_b == "0" && rc2 == 0 && c_b2 == "1" && c_sh == "1" && rc3 == 0 && n_rec == 1 {
+                        0
+                    } else {
+                        1
+                    }
+                }
+            } }
+        }
+    }
+}
+
+host_test Rt.TestRt3.selftest_nested_json_and_web_host() {
+    provide { RealFs } { provide { RealProcess } {
+        let +jsrc = r#"struct Inner { name: String, count: U64 }
+struct Outer {
+    id: U64,
+    score: F64,
+    note: Option<String>,
+    missing: Option<U64>,
+    tags: Array<String>,
+    nums: Array<U64>,
+    inner: Inner,
+}
+fn none_u64() -> Option<U64> { Option::None }
+fn main() -> String {
+    let +o = Outer {
+        id: 7,
+        score: 3.5,
+        note: Option::Some("ok"),
+        missing: none_u64(),
+        tags: Array::new().push("ci").push("demo"),
+        nums: Array::new().push(10).push(20),
+        inner: Inner { name: "repo", count: 42 },
+    };
+    let +j = o.to_json();
+    match Outer::from_json(j) {
+        Result::Ok(d) => {
+            let +n_ok = match d.note { Option::Some(s) => s == "ok", Option::None => false };
+            let +m_ok = match d.missing { Option::Some(_) => false, Option::None => true };
+            let +ok = d.id == 7 && n_ok && m_ok && d.tags.len() == 2 && d.tags.get_str(1) == "demo" && d.nums.len() == 2 && d.nums.get_u64(1) == 20 && d.inner.name == "repo" && d.inner.count == 42;
+            f"ok=${ok.to_str()}|json=${j}"
+        },
+        Result::Err(e) => f"FAIL:${e.field}:${e.reason}:${j}",
+    }
+}
+"#;
+        let +wsrc = r#"fn run_web() -> Bool needs { Web } {
+    let _f = Web.fetch_with("POST", "/api/mcp", "Authorization: Bearer x", "{}", "mcp:resp");
+    let _p = Web.post_message("https://trydemo.com", "demo.embed.ready");
+    let +t1 = Web.set_timeout(100, "tick");
+    let +t2 = Web.set_interval(1000, "poll");
+    let _c1 = Web.clear_timer(t1);
+    let _c2 = Web.clear_timer(t2);
+    let +qs = Web.current_search();
+    qs == ""
+}
+@export fn app_boot() -> Bool { provide { BrowserWeb } { run_web() } }
+fn main() -> U64 { if provide { MemWeb } { run_web() } { 0 } else { 1 } }
+"#;
+        let +cj = Emit.Build.compile_dirt_source(jsrc);
+        let +cw = Emit.Build.compile_dirt_source(wsrc);
+        let +html = Emit.Build.emit_web_html("Demo", "AA==");
+        let +ok_b = cj.err == "" && cw.err == ""
+            && Emit.Build.compile_direct_bin(jsrc, "/tmp/dt_demo_json.bin") == 0;
+        let +jout = if ok_b { Core.Proc.run_out("/tmp/dt_demo_json.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cj.err}" };
+        let +ok_web = cw.c_code.contains("(EffCall:Bool Web.fetch_with")
+            && cw.c_code.contains("(EffCall:Bool Web.post_message")
+            && cw.c_code.contains("(EffCall:U64 Web.set_timeout")
+            && html.contains("createElementNS")
+            && html.contains("window:message")
+            && html.contains("preventDefault");
+        assert_eq(cj.err, "", "nested json compiles")
+            .wrap_add(assert_eq(cw.err, "", "extended web compiles"))
+            .wrap_add(assert(jout.contains("ok=1|"), f"nested json output: ${jout}"))
+            .wrap_add(assert(ok_web, "web host html+wasm ok"))
+    } }
+}
+
+host_test Rt.TestRt3.selftest_net_https_ws_router() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn route_req(+method: String, +path: String) -> String needs { Http } {
+    if method == "GET" && path == "/health" { "ok:https" } else { "not_found" }
+}
+fn serve_https() -> Result<String, HttpErr> needs { Http } {
+    let +sh = Http.listen_tls(18977, "/tmp/dt_tls.crt", "/tmp/dt_tls.key")?;
+    let +ch = Http.accept_tls(sh)?;
+    let +m = Http.req_method(ch);
+    let +p = Http.req_path(ch);
+    let +body = route_req(m, p);
+    let _r = Http.respond_hdr(ch, 200, "Content-Type: text/plain\r\n", body)?;
+    let _cl = Http.close(sh)?;
+    Result::Ok(body)
+}
+fn main() -> String {
+    match provide { RealHttp } { serve_https() } {
+        Result::Ok(b) => b,
+        Result::Err(_e) => "NO_TLS",
+    }
+}
+"#;
+        let +cli = r#"fn retry_https(rem: U64) -> String needs { Http, Clock } {
+    if rem == 0 { "FAIL" } else {
+        match Http.get_tls_insecure("https://127.0.0.1:18977/health") {
+            Result::Ok(r) => r,
+            Result::Err(_e) => { let _s = Clock.sleep_ms(10); retry_https(rem.sat_sub(1)) },
+        }
+    }
+}
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealTasks } {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_https_srv.bin", "", "");
+        let +resp = retry_https(300);
+        let +srv = Tasks.chan_recv(ch);
+        f"${resp}|${srv.trim()}"
+    } } }
+}
+"#;
+        let +cs = Emit.Build.compile_dirt_source(src);
+        let +cc = Emit.Build.compile_dirt_source(cli);
+        let +ok_build = cs.err == "" && cc.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_https_srv.bin") == 0 && Emit.Build.compile_direct_bin(cli, "/tmp/dt_https_cli.bin") == 0;
+        let +genc = Core.Proc.run_out("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/dt_tls.key -out /tmp/dt_tls.crt -days 1 -subj /CN=localhost 2>/dev/null", "", "", "");
+        let +out = if ok_build && genc.starts_with("0\n") { Core.Proc.run_out("/tmp/dt_https_cli.bin", "", "", "", "", "") } else { "SKIP_OPENSSL" };
+        assert_eq(cs.err, "", "https server compiles")
+            .wrap_add(assert_eq(cc.err, "", "https client compiles"))
+            .wrap_add(assert(out.contains("ok:https|0\nok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
+    } }
+}
+
+host_test Rt.TestRt3.selftest_ops_logging_otel_shutdown() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn handle_req() -> String needs { Ops } {
+    let _sh = Ops.install_shutdown();
+    let +before = Ops.is_shutting_down();
+    let +tp = Ops.span_start("http.request", "");
+    let _lg = Ops.log_json("info", "request_served", "{\"status\":200}");
+    let +m1 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let +m2 = Ops.metric_inc("http_requests_total", 1, "method=GET");
+    let _se = Ops.span_end(tp, "ok");
+    let _tr = Ops.trigger_shutdown();
+    let +after = Ops.is_shutting_down();
+    f"RES:${before.to_str()}|${after.to_str()}|${m1.to_str()}|${m2.to_str()}|${tp}"
+}
+fn main() -> String {
+    provide { RealOps } { handle_req() }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_ops_test.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_ops_test.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "ops compiles")
+            .wrap_add(assert(out.contains("\"level\":\"info\""), "emits structured JSON log"))
+            .wrap_add(assert(out.contains("\"otel\":\"span\""), "emits OTel span"))
+            .wrap_add(assert(out.contains("RES:0|1|1|2|00-"), f"shutdown + metrics + W3C traceparent: ${out}"))
+    } }
+}
+

@@ -1,0 +1,179 @@
+host_test Rt.TestRt1.selftest_archive_gzip_and_stream_process() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Core.Proc.run_out("rm", "-rf", "/tmp/dt_arch_proc_test", "", "", "");
+        let +prep_py = "import os, tarfile, zipfile, io; d='/tmp/dt_arch_proc_test'; os.makedirs(d, exist_ok=True); open(d+'/orig.txt','wb').write(b'dirt_stream_gzip_line_0123456789\\n'*1500); tf=tarfile.open(d+'/good.tar.gz','w:gz'); ti=tarfile.TarInfo('hello/msg.txt'); b=b'tar_ok_payload'; ti.size=len(b); tf.addfile(ti, io.BytesIO(b)); tf.close(); tf2=tarfile.open(d+'/evil.tar.gz','w:gz'); ti2=tarfile.TarInfo('../evil.txt'); b2=b'pwn'; ti2.size=len(b2); tf2.addfile(ti2, io.BytesIO(b2)); tf2.close(); zf=zipfile.ZipFile(d+'/good.zip','w'); zf.writestr('zipdir/z.txt','zip_ok_payload'); zf.close(); zf2=zipfile.ZipFile(d+'/evil.zip','w'); zf2.writestr('../evil_zip.txt','pwn'); zf2.close()";
+        let _prep = Core.Proc.run_out("python3", "-c", prep_py, "", "", "");
+        let +src = r#"fn rf(+p: String) -> String needs { Fs } { match Fs.read_file(p) { Result::Ok(s) => s, Result::Err(_e) => "" } }
+fn run_all() -> String needs { Fs, Archive, Process } {
+    let +d = "/tmp/dt_arch_proc_test";
+    let +gz_c = match Archive.gzip_compress_file(f"${d}/orig.txt", f"${d}/orig.txt.gz") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +gz_d = match Archive.gzip_decompress_file(f"${d}/orig.txt.gz", f"${d}/rt.txt") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +orig = rf(f"${d}/orig.txt");
+    let +rt = rf(f"${d}/rt.txt");
+    let +gz_eq = orig == rt && orig.len() > 32768;
+    let +tar_ok = match Archive.tar_extract_gz(f"${d}/good.tar.gz", f"${d}/tar_out") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +tar_txt = rf(f"${d}/tar_out/hello/msg.txt");
+    let +tar_evil = match Archive.tar_extract_gz(f"${d}/evil.tar.gz", f"${d}/tar_evil_out") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +zip_ok = match Archive.zip_extract(f"${d}/good.zip", f"${d}/zip_out") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +zip_txt = rf(f"${d}/zip_out/zipdir/z.txt");
+    let +zip_evil = match Archive.zip_extract(f"${d}/evil.zip", f"${d}/zip_evil_out") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +rc_ok = match Process.run_to_files("sh", "-c", "printf out_line_123; printf err_line_456 >&2", "", f"${d}/p.out", f"${d}/p.err") { Result::Ok(c) => c, Result::Err(_e) => -1 };
+    let +p_out = rf(f"${d}/p.out");
+    let +p_err = rf(f"${d}/p.err");
+    let +bad_ok = match Process.run_to_files("/nonexistent_dirt_bin_xyz", "", "", "", f"${d}/b.out", f"${d}/b.err") { Result::Ok(_c) => false, Result::Err(_e) => true };
+    let +no_evil = rf(f"${d}/evil.txt") == "";
+    f"${gz_c.to_str()}|${gz_d.to_str()}|${gz_eq.to_str()}|${tar_ok.to_str()}|${tar_txt}|${tar_evil.to_str()}|${no_evil.to_str()}|${zip_ok.to_str()}|${zip_txt}|${zip_evil.to_str()}|${rc_ok.to_str()}|${p_out}|${p_err}|${bad_ok.to_str()}"
+}
+fn main() -> String {
+    provide { RealFs } { provide { RealArchive } { provide { RealProcess } { run_all() } } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_arch_proc_test/t.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_arch_proc_test/t.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "archive+stream_proc compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|tar_ok_payload|0|1|1|zip_ok_payload|0|0|out_line_123|err_line_456|1"), f"archive+stream_proc output: ${out}"))
+    } }
+}
+
+host_test Rt.TestRt1.selftest_codec_json_and_emit_ts() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct User { name: String, age: U64, active: Bool }
+error BadUser { code: U64 }
+type Adult = U64 where self >= 18;
+fn create_user(u: User) -> Result<User, BadUser> { Result::Ok(u) }
+fn main() -> String {
+    let +u = User { name: "Ada", age: 30, active: true };
+    u.to_json()
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_json_codec.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_json_codec.bin", "", "", "", "", "") } else { cr.err };
+        let +ts_code = Emit.Core.emit_ts_source(src);
+        assert_eq(cr.err, "", "struct.to_json compiles")
+            .wrap_add(assert(out.contains("{\"name\":\"Ada\",\"age\":30,\"active\":true}"), f"to_json output: ${out}"))
+            .wrap_add(assert(ts_code.contains("export interface User"), "ts emits User interface"))
+            .wrap_add(assert(ts_code.contains("name: string;"), "ts emits string field"))
+            .wrap_add(assert(ts_code.contains("export type Adult = number;"), "ts emits refinement type"))
+            .wrap_add(assert(ts_code.contains("async create_user(u: User): Promise<({ ok: true; value: User } | { ok: false; error: BadUser })>"), "ts emits typed RPC client"))
+    } }
+}
+
+host_test Rt.TestRt1.selftest_coro_phase1_lowering() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"@coro
+fn profile_flow(+uid: String) -> String needs { Coro } {
+    let +role = Coro.yield_op("db.role", uid);
+    let +prefix = if role == "admin" { "ADM" } else { "USR" };
+    let +bio = Coro.yield_op("r2.bio", f"${prefix}:${uid}");
+    f"${prefix}|${role}|${bio}"
+}
+fn main() -> String {
+    let +sync_r = provide { MemCoro } { profile_flow("u42") };
+    let +f0 = coro_start__profile_flow("u42");
+    let +j0 = coro_step__profile_flow(f0, "");
+    let +s0 = match CoroStep::from_json(j0) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    let +j1 = coro_step__profile_flow(s0.frame, "admin");
+    let +s1 = match CoroStep::from_json(j1) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    let +j2 = coro_step__profile_flow(s1.frame, "builds-ci");
+    let +s2 = match CoroStep::from_json(j2) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+    f"sync=${sync_r}|s0=${s0.kind.to_str()}:${s0.op}:${s0.payload}|s1=${s1.kind.to_str()}:${s1.op}:${s1.payload}|s2=${s2.kind.to_str()}:${s2.result}"
+}
+"#;
+        let +cp = Emit.Build.compile_dirt_source(src);
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (hex, aerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+        let +ok_b = cp.err == "" && aerr == "" && Emit.Build.write_hex_bin(hex, "/tmp/dt_coro_p1.bin", true);
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_coro_p1.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cp.err}|${aerr}" };
+        assert_eq(cp.err, "", "coro phase1 compiles")
+            .wrap_add(assert(out.contains("s0=1:db.role:u42|s1=1:r2.bio:ADM:u42|s2=0:ADM|admin|builds-ci"), f"coro phase1 output: ${out}"))
+    } }
+}
+
+host_test Rt.TestRt1.selftest_coro_phase2_cf_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn edge_fetch(+req_json: String) -> String needs { Coro } {
+    let +tag = Coro.yield_op("env.get", "{\"key\":\"APP_ENV\"}");
+    f"env=${tag}|req=${req_json}"
+}
+fn main() -> String {
+    provide { MemCoro } { edge_fetch("{\"path\":\"/health\"}") }
+}
+"#;
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_coro_p2.bin");
+        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
+        let +ok_w = werr == "" && whex.len() > 20;
+        let +wh = Emit.Build.emit_web_host_js();
+        assert_eq(rc_bin, 0, "coro app compiles directly")
+            .wrap_add(assert_eq(werr, "", "coro app compiles to zero-clang wasm"))
+            .wrap_add(assert(ok_w, "coro wasm bytes non-empty"))
+            .wrap_add(assert(wh.contains("runDirtCoro"), "browser web host has runDirtCoro"))
+    } } }
+}
+
+host_test Rt.TestRt1.selftest_coro_phase3_durable_and_join_race() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn deploy_wf(+repo: String) -> String needs { Coro, Task } {
+    let +sha = Coro.yield_op("git.sha", repo);
+    let +checks = Task.join_all("[{\"op\":\"ci.lint\",\"payload\":\"ok\"},{\"op\":\"ci.test\",\"payload\":\"ok\"}]");
+    let +winner = Task.race("[{\"op\":\"mirror.fast\",\"payload\":\"eu\"},{\"op\":\"mirror.slow\",\"payload\":\"us\"}]");
+    f"repo=${repo}|sha=${sha}|checks=${checks}|win=${winner}"
+}
+fn main() -> String {
+    provide { RealFs } { provide { RealDurable } {
+        let _sync = provide { MemCoro } { provide { MemTask } { deploy_wf("sync") } };
+        let +db = "/tmp/dt_durable_p3.db";
+        let _rm = match Fs.remove_file(db) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +f0 = coro_start__deploy_wf("org/demo-repo");
+        let +j0 = coro_step__deploy_wf(f0, "");
+        let +s0 = match CoroStep::from_json(j0) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +ck = Durable.checkpoint(db, "run-7", s0.frame);
+        let +st1 = Durable.status(db, "run-7");
+        let +reloaded = Durable.load(db, "run-7");
+        let +j1 = coro_step__deploy_wf(reloaded, "abc123");
+        let +s1 = match CoroStep::from_json(j1) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +j2 = coro_step__deploy_wf(s1.frame, "[\"lint-ok\",\"test-ok\"]");
+        let +s2 = match CoroStep::from_json(j2) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +j3 = coro_step__deploy_wf(s2.frame, "eu-fast");
+        let +s3 = match CoroStep::from_json(j3) { Result::Ok(v) => v, Result::Err(_) => CoroStep { kind: 9, op: "", payload: "", result: "", frame: "" } };
+        let +cm = Durable.complete(db, "run-7", s3.result);
+        let +st2 = Durable.status(db, "run-7");
+        f"ck=${ck.to_str()}|st1=${st1}|k1=${s1.kind.to_str()}|k2=${s2.kind.to_str()}|cm=${cm.to_str()}|st2=${st2}|res=${s3.result}"
+    } }
+}
+"#;
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_dur_p3.bin");
+        let +dur_out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_dur_p3.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_dur_p3.wasm", false);
+        let +node_js = r#"
+import fs from 'node:fs';
+const bytes = fs.readFileSync('/tmp/dt_dur_p3.wasm');
+const { instance } = await WebAssembly.instantiate(bytes, { env: {} });
+const ex = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
+const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
+let frame = rs(ex.coro_start__deploy_wf(ws('org/demo-repo'))), resume = '';
+const runOp = async (op) => op === 'git.sha' ? 'deadbeef' : op === 'ci.lint' ? 'lint-pass' : op === 'ci.test' ? 'test-pass' : op === 'mirror.fast' ? 'eu-winner' : (await new Promise(r => setTimeout(r, 40)), 'us-late');
+for (let i = 0; i < 10; i++) {
+  const step = JSON.parse(rs(ex.coro_step__deploy_wf(ws(frame), ws(resume))));
+  if (step.kind === 0) { console.log(step.result); break; }
+  frame = step.frame;
+  if (step.kind === 2) resume = JSON.stringify(await Promise.all(JSON.parse(step.payload).map(o => runOp(o.op))));
+  else if (step.kind === 3) resume = await Promise.race(JSON.parse(step.payload).map(o => runOp(o.op)));
+  else resume = await runOp(step.op);
+}
+"#;
+        let _wn = Core.Fs.write_ok("/tmp/dt_dur_p3.mjs", node_js);
+        let +js_out = if ok_w { Core.Proc.run_out("node", "/tmp/dt_dur_p3.mjs", "", "", "", "") } else { f"WASM_FAIL:${werr}" };
+        assert_eq(rc_bin, 0, "phase3 compile_direct_bin ok")
+            .wrap_add(assert_eq(werr, "", "phase3 compile_coro_wasm ok"))
+            .wrap_add(assert(dur_out.contains("ck=1|st1=running|k1=2|k2=3|cm=1|st2=done|res=repo=org/demo-repo|sha=abc123|checks=[\"lint-ok\",\"test-ok\"]|win=eu-fast"), f"durable output: ${dur_out}"))
+            .wrap_add(assert(js_out.contains("repo=org/demo-repo|sha=deadbeef|checks=[\"lint-pass\",\"test-pass\"]|win=eu-winner"), f"wasm join_all/race output: ${js_out}"))
+    } } }
+}
+

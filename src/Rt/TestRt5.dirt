@@ -1,0 +1,122 @@
+host_test Rt.TestRt5.selftest_sqlite_conn_cache_and_persist_wal() {
+    provide { RealFs } { provide { RealSqlite } {
+        let +db = "/tmp/dt_sq_cache_test.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +j = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+        let +syn = Core.Sql.run(db, Core.Sql.pragma("synchronous", ""));
+        let +c1 = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.create_table("t").col("x", "TEXT", "")).push(Core.Sql.insert_into("t").set("x", "v1")));
+        let +ro_v = Core.Sql.run_ro(db, Core.Sql.from("t").select("x"));
+        let +ro_err = Core.Sql.run_ro(db, Core.Sql.insert_into("t").set("x", "bad"));
+        let +cl = Core.Sql.close_all();
+        let +wal_kept = Fs.exists(f"${db}-wal");
+        let +shm_kept = Fs.exists(f"${db}-shm");
+        let +v_again = Core.Sql.run(db, Core.Sql.from("t").select("x"));
+        let _rm1 = Core.Fs.rm_quiet(db);
+        let +wal_gone = Fs.exists(f"${db}-wal") == false;
+        let +shm_gone = Fs.exists(f"${db}-shm") == false;
+        let +c2 = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.create_table("t").col("x", "TEXT", "")).push(Core.Sql.insert_into("t").set("x", "v2")));
+        let +v_new = Core.Sql.run(db, Core.Sql.from("t").select("x"));
+        let _cl2 = Core.Sql.close_all();
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(j, "wal", "wal mode")
+            .wrap_add(assert_eq(syn, "1", "synchronous normal"))
+            .wrap_add(assert_eq(c1, "", "create and insert v1"))
+            .wrap_add(assert_eq(ro_v, "v1", "ro query reads v1"))
+            .wrap_add(assert_eq(ro_err, "ERROR", "ro write rejected"))
+            .wrap_add(assert_eq(cl, "OK", "close all ok"))
+            .wrap_add(assert(wal_kept, "wal persisted across close"))
+            .wrap_add(assert(shm_kept, "shm persisted across close"))
+            .wrap_add(assert_eq(v_again, "v1", "reopen reads v1"))
+            .wrap_add(assert(wal_gone, "remove_file cleans wal"))
+            .wrap_add(assert(shm_gone, "remove_file cleans shm"))
+            .wrap_add(assert_eq(c2, "", "recreate db after remove"))
+            .wrap_add(assert_eq(v_new, "v2", "fresh db reads v2"))
+    } }
+}
+
+host_test Rt.TestRt5.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealCrypto } { provide { RealClock } {
+        let +u = Crypto.uuid_v4();
+        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
+        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
+        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
+        let +ph = Crypto.pw_hash("hunter2", "salt1");
+        let +pok = Crypto.pw_verify("hunter2", ph);
+        let +pbad = Crypto.pw_verify("wrong", ph);
+        let +dt = Clock.format_rfc3339(1700000000);
+        let +ue = Crypto.url_encode("a b+c");
+        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
+        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
+        f"${u.len().to_str()}|${vok}|${vbad}|${pok.to_str()}|${pbad.to_str()}|${dt}|${ue}|${rx1.to_str()}|${rx0.to_str()}"
+    } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_std_ext.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "stdlib ext compiles")
+            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
+    } }
+}
+
+host_test Rt.TestRt5.selftest_wasm_coro_direct_cf_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = r#"@coro
+fn echo_flow(+input: String) -> String needs { Coro } {
+    let +v1 = Coro.yield_op("kv.get", input);
+    let +tag = if v1 == "ok" { "PASS" } else { "OTHER" };
+    f"wasm|${tag}|${v1}|${input}"
+}
+fn main() -> String { provide { MemCoro } { echo_flow("k1") } }
+"#;
+        let (whex, werr) = Emit.Build.compile_coro_wasm(src);
+        let +ok_w = werr == "" && Emit.Build.write_hex_bin(whex, "/tmp/dt_coro_wasm_gen.wasm", false);
+        let +node_js = r#"
+import fs from 'node:fs';
+const { instance } = await WebAssembly.instantiate(fs.readFileSync('/tmp/dt_coro_wasm_gen.wasm'), { env: {} });
+const ex = instance.exports;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const ws = (s) => { const b = enc.encode(s); const p = ex.dirt_wasm_alloc(BigInt(b.length + 1)); const v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
+const rs = (p) => dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p))));
+for (let i = 0; i < 60; i++) { const p = ex.dirt_wasm_alloc(128n); ex.dirt_wasm_free_ptr(p); }
+const reused = Number(ex.dirt_wasm_reuse_count());
+const f0 = rs(ex.coro_start__echo_flow(ws('hello')));
+const s0 = JSON.parse(rs(ex.coro_step__echo_flow(ws(f0), ws(''))));
+const s1 = JSON.parse(rs(ex.coro_step__echo_flow(ws(s0.frame), ws('ok'))));
+console.log(`REUSED=${reused}|OP=${s0.op}:${s0.payload}|RES=${s1.result}`);
+"#;
+        let _wn = Core.Fs.write_ok("/tmp/dt_coro_wasm_gen.mjs", node_js);
+        let +out = if ok_w { Core.Proc.run_out("node", "/tmp/dt_coro_wasm_gen.mjs", "", "", "", "") } else { f"WASM_ERR:${werr}" };
+        assert_eq(werr, "", "compile_coro_wasm succeeds with zero clang")
+            .wrap_add(assert(out.contains("REUSED=59|OP=kv.get:hello|RES=wasm|PASS|ok|hello"), f"generic coro wasm output: ${out}"))
+    } } }
+}
+
+host_test Rt.TestRt5.selftest_web_http_router_and_gpu_ui() {
+    let +wsrc = "fn nav() -> String needs { Web } { let _p = Web.push_route(\"/tasks\"); let _f = Web.fetch(\"GET\", \"/api/tasks\", \"\", \"tasks:loaded\"); Web.current_route() }\n@export fn app_nav() -> String { provide { BrowserWeb } { nav() } }\nfn main() -> U64 { provide { MemWeb } { if nav() == \"/tasks\" { 0 } else { 1 } } }\n";
+    let +wcr = Emit.Build.compile_dirt_source(wsrc);
+    let +gsrc = "fn draw() -> U64 needs { GpuUi } { let +w = GpuUi.window_open(\"T\", 640, 480); let _b = GpuUi.frame_begin(w, 0.0, 0.0, 0.0); let _r = GpuUi.draw_rect(w, 0.0, 0.0, 100.0, 40.0, 8.0, 255); let _p = GpuUi.frame_present(w); let _c = GpuUi.window_close(w); w }\nfn main() -> U64 { provide { MemUi } { draw() } }\n";
+    let +gcr = Emit.Build.compile_dirt_source(gsrc);
+    let +ok = wcr.err == ""
+        && wcr.c_code.contains("(EffCall:Bool Web.fetch")
+        && wcr.c_code.contains("(EffCall:Bool Web.push_route")
+        && gcr.err == ""
+        && gcr.c_code.contains("(EffCall:U64 GpuUi.window_open");
+    if ok { 0 } else { 1 }
+}
+
+host_test Rt.TestRt5.selftest_web_target_and_browser_dom() {
+    let +src = "fn mount_one(root: U64) -> U64 needs { Dom } { let +id = Dom.create(\"div\"); let _a = Dom.set_text(id, \"hi\"); let _p = Dom.append(root, id); id }\n@export fn app_mount(root: U64) -> U64 { provide { BrowserDom } { mount_one(root) } }\nfn main() -> U64 { provide { MemDom } { mount_one(0) } }\n";
+    let +cr = Emit.Build.compile_dirt_source(src);
+    let +html = Emit.Build.emit_web_html("Test", "AA==");
+    let +ok = cr.err == ""
+        && cr.c_code.contains("(EffCall:U64 Dom.create")
+        && cr.c_code.contains("(Provide:")
+        && cr.c_code.contains("(IrDecl fn app_mount")
+        && html.contains("mountDirtWeb")
+        && html.contains("dirt_dom_create");
+    if ok { 0 } else { 1 }
+}
+
