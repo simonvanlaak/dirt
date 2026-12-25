@@ -74,10 +74,35 @@ fn Db.Compact.defs_rows_table_q() -> DbQuery {
 }
 
 fn Db.Compact.defs_view_tx() -> DbQuery {
-    let +t0 = Db.Compact.tx_push_ddl(Core.Sql.tx(), Core.QueryCompile.create_view("defs", "SELECT d.branch, d.name, d.kind, d.hash, d.ord, CASE WHEN d.blob_hash != '' THEN COALESCE(b.src, d.src_inline) ELSE d.src_inline END AS src FROM defs_rows d LEFT JOIN blobs b ON b.hash = d.blob_hash"));
-    let +t1 = Db.Compact.tx_push_ddl(t0, Core.QueryCompile.create_trigger("defs_ins", "INSTEAD OF INSERT ON defs BEGIN INSERT OR REPLACE INTO defs_rows(branch, name, kind, hash, ord, blob_hash, src_inline) VALUES (NEW.branch, NEW.name, COALESCE(NEW.kind, 'module'), NEW.hash, COALESCE(NEW.ord, 0), '', NEW.src); END"));
-    let +t2 = Db.Compact.tx_push_ddl(t1, Core.QueryCompile.create_trigger("defs_upd", "INSTEAD OF UPDATE ON defs BEGIN UPDATE defs_rows SET branch = NEW.branch, name = NEW.name, kind = NEW.kind, hash = NEW.hash, ord = NEW.ord, blob_hash = CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END, src_inline = CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END WHERE branch = OLD.branch AND name = OLD.name; END"));
-    Db.Compact.tx_push_ddl(t2, Core.QueryCompile.create_trigger("defs_del", "INSTEAD OF DELETE ON defs BEGIN DELETE FROM defs_rows WHERE branch = OLD.branch AND name = OLD.name; END"))
+    let +v_sel = Core.Sql.from_as("defs_rows", "d")
+        .select("d.branch, d.name, d.kind, d.hash, d.ord, CASE WHEN d.blob_hash != '' THEN COALESCE(b.src, d.src_inline) ELSE d.src_inline END AS src")
+        .left_join_on("blobs", "b", Core.Sql.pred().where_col("b.hash", "=", "d.blob_hash"));
+    let +ins_q = Core.Sql.insert_or_replace("defs_rows")
+        .set_lit("branch", "NEW.branch")
+        .set_lit("name", "NEW.name")
+        .set_lit("kind", "COALESCE(NEW.kind, 'module')")
+        .set_lit("hash", "NEW.hash")
+        .set_lit("ord", "COALESCE(NEW.ord, 0)")
+        .set_str_lit("blob_hash", "")
+        .set_lit("src_inline", "NEW.src");
+    let +upd_q = Core.Sql.update("defs_rows")
+        .set_lit("branch", "NEW.branch")
+        .set_lit("name", "NEW.name")
+        .set_lit("kind", "NEW.kind")
+        .set_lit("hash", "NEW.hash")
+        .set_lit("ord", "NEW.ord")
+        .set_lit("blob_hash", "CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END")
+        .set_lit("src_inline", "CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END")
+        .where_col("branch", "=", "OLD.branch")
+        .where_col("name", "=", "OLD.name");
+    let +del_q = Core.Sql.delete_from("defs_rows")
+        .where_col("branch", "=", "OLD.branch")
+        .where_col("name", "=", "OLD.name");
+    Core.Sql.tx()
+        .push(Core.Sql.create_view("defs", v_sel))
+        .push(Core.Sql.create_trigger("defs_ins", "INSTEAD OF INSERT", "defs", Array::new().push(ins_q)))
+        .push(Core.Sql.create_trigger("defs_upd", "INSTEAD OF UPDATE", "defs", Array::new().push(upd_q)))
+        .push(Core.Sql.create_trigger("defs_del", "INSTEAD OF DELETE", "defs", Array::new().push(del_q)))
 }
 
 fn Db.Compact.gc_blobs_tx(has_trunk_blobs: Bool, has_proposals: Bool) -> DbQuery {
@@ -324,10 +349,35 @@ fn Db.Compact.trunk_rows_table_q() -> DbQuery {
 }
 
 fn Db.Compact.trunk_view_tx() -> DbQuery {
-    let +t0 = Db.Compact.tx_push_ddl(Core.Sql.tx(), Core.QueryCompile.create_view("trunk_defs", "SELECT t.snap_id, t.name, t.kind, t.hash, t.ord, CASE WHEN t.blob_hash != '' THEN COALESCE(b.src, t.src_inline) ELSE t.src_inline END AS src FROM trunk_defs_rows t LEFT JOIN blobs b ON b.hash = t.blob_hash"));
-    let +t1 = Db.Compact.tx_push_ddl(t0, Core.QueryCompile.create_trigger("trunk_defs_ins", "INSTEAD OF INSERT ON trunk_defs BEGIN INSERT OR REPLACE INTO trunk_defs_rows(snap_id, name, kind, hash, ord, blob_hash, src_inline) VALUES (NEW.snap_id, NEW.name, NEW.kind, NEW.hash, NEW.ord, '', NEW.src); END"));
-    let +t2 = Db.Compact.tx_push_ddl(t1, Core.QueryCompile.create_trigger("trunk_defs_upd", "INSTEAD OF UPDATE ON trunk_defs BEGIN UPDATE trunk_defs_rows SET snap_id = NEW.snap_id, name = NEW.name, kind = NEW.kind, hash = NEW.hash, ord = NEW.ord, blob_hash = CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END, src_inline = CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END WHERE snap_id = OLD.snap_id AND name = OLD.name; END"));
-    Db.Compact.tx_push_ddl(t2, Core.QueryCompile.create_trigger("trunk_defs_del", "INSTEAD OF DELETE ON trunk_defs BEGIN DELETE FROM trunk_defs_rows WHERE snap_id = OLD.snap_id AND name = OLD.name; END"))
+    let +v_sel = Core.Sql.from_as("trunk_defs_rows", "t")
+        .select("t.snap_id, t.name, t.kind, t.hash, t.ord, CASE WHEN t.blob_hash != '' THEN COALESCE(b.src, t.src_inline) ELSE t.src_inline END AS src")
+        .left_join_on("blobs", "b", Core.Sql.pred().where_col("b.hash", "=", "t.blob_hash"));
+    let +ins_q = Core.Sql.insert_or_replace("trunk_defs_rows")
+        .set_lit("snap_id", "NEW.snap_id")
+        .set_lit("name", "NEW.name")
+        .set_lit("kind", "NEW.kind")
+        .set_lit("hash", "NEW.hash")
+        .set_lit("ord", "NEW.ord")
+        .set_str_lit("blob_hash", "")
+        .set_lit("src_inline", "NEW.src");
+    let +upd_q = Core.Sql.update("trunk_defs_rows")
+        .set_lit("snap_id", "NEW.snap_id")
+        .set_lit("name", "NEW.name")
+        .set_lit("kind", "NEW.kind")
+        .set_lit("hash", "NEW.hash")
+        .set_lit("ord", "NEW.ord")
+        .set_lit("blob_hash", "CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END")
+        .set_lit("src_inline", "CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END")
+        .where_col("snap_id", "=", "OLD.snap_id")
+        .where_col("name", "=", "OLD.name");
+    let +del_q = Core.Sql.delete_from("trunk_defs_rows")
+        .where_col("snap_id", "=", "OLD.snap_id")
+        .where_col("name", "=", "OLD.name");
+    Core.Sql.tx()
+        .push(Core.Sql.create_view("trunk_defs", v_sel))
+        .push(Core.Sql.create_trigger("trunk_defs_ins", "INSTEAD OF INSERT", "trunk_defs", Array::new().push(ins_q)))
+        .push(Core.Sql.create_trigger("trunk_defs_upd", "INSTEAD OF UPDATE", "trunk_defs", Array::new().push(upd_q)))
+        .push(Core.Sql.create_trigger("trunk_defs_del", "INSTEAD OF DELETE", "trunk_defs", Array::new().push(del_q)))
 }
 
 fn Db.Compact.tx_push_ddl(+tx: DbQuery, +q: DbQuery) -> DbQuery {

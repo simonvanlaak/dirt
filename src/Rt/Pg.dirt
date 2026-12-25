@@ -1,0 +1,93 @@
+@runtime(ext) fn Rt.Pg.cols_loop(rem: U64, f_val: U64, res: U64, row: U64, col: U64, nc: U64, sb: U64) -> U64 {
+    if rem == 0 || col >= nc {
+        sb
+    } else {
+        let +sb1 = if col > 0 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\t")) } else { sb };
+        let +v = __dirt_ccall(f_val, res, row, col, 0, 0, 0);
+        let +sb2 = if v != 0 { Rt.Coll.rt__strbuf_push(sb1, v) } else { sb1 };
+        Rt.Pg.cols_loop(rem.sat_sub(1), f_val, res, row, col.wrap_add(1), nc, sb2)
+    }
+}
+
+@runtime(ext) fn Rt.Pg.lib() -> U64 {
+    let +h0 = __dirt_gget(680);
+    if h0 != 0 {
+        h0
+    } else {
+        let +h1 = __dirt_dlopen(__dirt_str_ptr("libpq.so.5"), 1);
+        let +h2 = if h1 != 0 { h1 } else { __dirt_dlopen(__dirt_str_ptr("libpq.so"), 1) };
+        let _s = __dirt_gset(680, h2);
+        h2
+    }
+}
+
+@runtime(ext) fn Rt.Pg.rows_loop(rem: U64, f_val: U64, res: U64, row: U64, nr: U64, nc: U64, sb: U64) -> U64 {
+    if rem == 0 || row >= nr {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +sb1 = if row > 0 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\n")) } else { sb };
+        let +sb2 = Rt.Pg.cols_loop(nc.wrap_add(1), f_val, res, row, 0, nc, sb1);
+        Rt.Pg.rows_loop(rem.sat_sub(1), f_val, res, row.wrap_add(1), nr, nc, sb2)
+    }
+}
+
+@runtime(ext) fn Rt.Pg.scan_digits(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        i
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c >= 48 && c <= 57 {
+            Rt.Pg.scan_digits(rem.sat_sub(1), s, i.wrap_add(1), n)
+        } else {
+            i
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pg.subst_loop(
+    rem: U64,
+    f_esc: U64,
+    f_free: U64,
+    pg: U64,
+    sql: U64,
+    i: U64,
+    n: U64,
+    parr: U64,
+    plen: U64,
+    poff: U64,
+    max_p: U64,
+    in_sq: U64,
+    sb: U64,
+) -> U64 {
+    if rem == 0 || i >= n {
+        Rt.Coll.rt__strbuf_finish(sb)
+    } else {
+        let +c = __dirt_ld8(sql, i);
+        if c == 39 {
+            let +sb1 = Rt.Coll.rt_strbuf_push_n(sb, sql.wrap_add(i), 1);
+            Rt.Pg.subst_loop(rem.sat_sub(1), f_esc, f_free, pg, sql, i.wrap_add(1), n, parr, plen, poff, max_p, if in_sq == 0 { 1 } else { 0 }, sb1)
+        } else if in_sq == 0 && c == 59 {
+            let +sb1 = Rt.Coll.rt_strbuf_push_n(sb, sql.wrap_add(i), 1);
+            Rt.Pg.subst_loop(rem.sat_sub(1), f_esc, f_free, pg, sql, i.wrap_add(1), n, parr, plen, poff.wrap_add(max_p), 0, 0, sb1)
+        } else if in_sq == 0 && (c == 36 || c == 63) && i.wrap_add(1) < n && __dirt_ld8(sql, i.wrap_add(1)) >= 49 && __dirt_ld8(sql, i.wrap_add(1)) <= 57 {
+            let +de = Rt.Pg.scan_digits(n.sat_sub(i), sql, i.wrap_add(1), n);
+            let +pnum = Rt.SysSql.parse_dec(de.sat_sub(i), sql, i.wrap_add(1), de, 0);
+            let +pidx = poff.wrap_add(pnum.sat_sub(1));
+            let +nmax = if pnum > max_p { pnum } else { max_p };
+            let +val = if pnum >= 1 && pidx < plen { Rt.Coll.rt__array_get_str(parr, pidx) } else { Rt.Coll.rt_empty_str() };
+            let +esc = __dirt_ccall(f_esc, pg, val, Rt.Core.rt__str_len(val), 0, 0, 0);
+            let +sb1 = if esc != 0 {
+                let +s1 = Rt.Coll.rt__strbuf_push(sb, esc);
+                let _fr = __dirt_ccall(f_free, esc, 0, 0, 0, 0, 0);
+                s1
+            } else {
+                Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("''"))
+            };
+            Rt.Pg.subst_loop(rem.sat_sub(1), f_esc, f_free, pg, sql, de, n, parr, plen, poff, nmax, 0, sb1)
+        } else {
+            let +sb1 = Rt.Coll.rt_strbuf_push_n(sb, sql.wrap_add(i), 1);
+            Rt.Pg.subst_loop(rem.sat_sub(1), f_esc, f_free, pg, sql, i.wrap_add(1), n, parr, plen, poff, max_p, in_sq, sb1)
+        }
+    }
+}
+

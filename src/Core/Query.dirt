@@ -61,7 +61,15 @@ fn Core.Query.tx() -> DbQuery {
 }
 
 fn Core.Query.tx_push(+tx: DbQuery, +q: DbQuery) -> DbQuery {
-    DbQuery { op: tx.op, table: tx.table, cols: tx.cols, cte_sql: tx.cte_sql, joins: tx.joins, where_clauses: tx.where_clauses, where_vals: tx.where_vals, set_cols: tx.set_cols, set_vals: tx.set_vals, set_kinds: tx.set_kinds, order_clauses: tx.order_clauses, has_tenant_filter: tx.has_tenant_filter, limit_n: tx.limit_n, ddl_cols: tx.ddl_cols.push(Core.QueryCompile.compile_sqlite_inline(q)), meta: tx.meta }
+    let +ddl = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
+    let +stmt = if ddl != "" { ddl } else { Core.QueryCompile.compile_sqlite(q) };
+    let +ps = if ddl != "" { Core.Str.empty_strs() } else { Core.QueryCompile.collect_params(q) };
+    let +wv = Core.QueryDdl.append_strs_loop(ps.len().wrap_add(1), tx.where_vals, ps, 0);
+    let +sv = tx.set_vals.push(ps.len().to_str());
+    let +m1 = if Core.QueryDdl.tenant_check_ok(q) == false { tx.meta.insert("missing_tenant", "1") } else { tx.meta };
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    let +m2 = if verr != "" { m1.insert("invalid_stmt", verr) } else { m1 };
+    DbQuery { op: tx.op, table: tx.table, cols: tx.cols, cte_sql: tx.cte_sql, joins: tx.joins, where_clauses: tx.where_clauses, where_vals: wv, set_cols: tx.set_cols, set_vals: sv, set_kinds: tx.set_kinds, order_clauses: tx.order_clauses, has_tenant_filter: tx.has_tenant_filter, limit_n: tx.limit_n, ddl_cols: tx.ddl_cols.push(stmt), meta: m2 }
 }
 
 fn Core.Query.update(+table: String) -> DbQuery {
@@ -73,7 +81,9 @@ fn Core.Query.where_exists(+q: DbQuery, +conj: String, negated: Bool, +subq: DbQ
 }
 
 fn Core.Query.where_group(+q: DbQuery, +conj: String, +sub: DbQuery, +inner_conj: String) -> DbQuery {
-    Core.Query.with_where(q, conj, Core.QueryCompile.compile_group(sub, inner_conj), "", "E", "")
+    let +q1 = Core.Query.with_where(q, conj, Core.QueryCompile.compile_group(sub, inner_conj), "", "E", "");
+    let +ht = Core.QueryDdl.group_propagates_tenant(q1.has_tenant_filter, inner_conj, sub.has_tenant_filter);
+    DbQuery { op: q1.op, table: q1.table, cols: q1.cols, cte_sql: q1.cte_sql, joins: q1.joins, where_clauses: q1.where_clauses, where_vals: q1.where_vals, set_cols: q1.set_cols, set_vals: q1.set_vals, set_kinds: q1.set_kinds, order_clauses: q1.order_clauses, has_tenant_filter: ht, limit_n: q1.limit_n, ddl_cols: q1.ddl_cols, meta: q1.meta }
 }
 
 fn Core.Query.where_in(+q: DbQuery, +conj: String, +col: String, +vals: Array<String>) -> DbQuery {
@@ -148,7 +158,7 @@ fn Core.Query.with_union(+q: DbQuery, +other: DbQuery) -> DbQuery {
 }
 
 fn Core.Query.with_where(+q: DbQuery, +conj: String, +col: String, +op: String, +kind: String, +val: String) -> DbQuery {
-    let +ht = q.has_tenant_filter || col == "tenant_id";
+    let +ht = q.has_tenant_filter || Core.QueryDdl.tenant_col_match(col);
     let +cl = f"${conj}\t${col}\t${op}\t${kind}";
     DbQuery { op: q.op, table: q.table, cols: q.cols, cte_sql: q.cte_sql, joins: q.joins, where_clauses: q.where_clauses.push(cl), where_vals: q.where_vals.push(val), set_cols: q.set_cols, set_vals: q.set_vals, set_kinds: q.set_kinds, order_clauses: q.order_clauses, has_tenant_filter: ht, limit_n: q.limit_n, ddl_cols: q.ddl_cols, meta: q.meta }
 }

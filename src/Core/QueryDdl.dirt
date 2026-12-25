@@ -1,0 +1,206 @@
+fn Core.QueryDdl.append_strs_loop(rem: U64, +dst: Array<String>, +src: Array<String>, idx: U64) -> Array<String> {
+    if rem == 0 || idx >= src.len() {
+        dst
+    } else {
+        Core.QueryDdl.append_strs_loop(rem.sat_sub(1), dst.push(src.get_str(idx)), src, idx.wrap_add(1))
+    }
+}
+
+fn Core.QueryDdl.check_strs_no_inj_loop(rem: U64, +arr: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= arr.len() {
+        true
+    } else if Core.QueryDdl.no_sql_inj(arr.get_str(idx)) == false {
+        false
+    } else {
+        Core.QueryDdl.check_strs_no_inj_loop(rem.sat_sub(1), arr, idx.wrap_add(1))
+    }
+}
+
+fn Core.QueryDdl.check_where_ops_loop(rem: U64, +clauses: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= clauses.len() {
+        true
+    } else {
+        let +parts = clauses.get_str(idx).split("\t");
+        if parts.len() >= 3 && Core.QueryDdl.is_safe_op(parts.get_str(2)) == false {
+            false
+        } else {
+            Core.QueryDdl.check_where_ops_loop(rem.sat_sub(1), clauses, idx.wrap_add(1))
+        }
+    }
+}
+
+fn Core.QueryDdl.create_trigger_q(+name: String, +timing_event: String, +target: String, +body: Array<DbQuery>) -> DbQuery {
+    let +stmts = Core.QueryDdl.trigger_stmt_loop(body.len().wrap_add(1), body, 0, StrBuf::new());
+    Core.QueryCompile.create_trigger(name, f"${timing_event} ON ${target} BEGIN ${stmts} END")
+}
+
+fn Core.QueryDdl.create_view_q(+name: String, +sel: DbQuery) -> DbQuery {
+    Core.QueryCompile.create_view(name, Core.QueryCompile.compile_sqlite_inline(sel))
+}
+
+fn Core.QueryDdl.fmt_create_table_body(+cstr: String, +pk: String) -> String {
+    if pk == "" { cstr } else { f"${cstr}, PRIMARY KEY (${pk})" }
+}
+
+fn Core.QueryDdl.group_propagates_tenant(cur_tf: Bool, +inner_conj: String, sub_has_tf: Bool) -> Bool {
+    cur_tf || (inner_conj == "AND" && sub_has_tf)
+}
+
+fn Core.QueryDdl.has_str_loop(rem: U64, +arr: Array<String>, idx: U64, +needle: String) -> Bool {
+    if rem == 0 || idx >= arr.len() {
+        false
+    } else if arr.get_str(idx) == needle {
+        true
+    } else {
+        Core.QueryDdl.has_str_loop(rem.sat_sub(1), arr, idx.wrap_add(1), needle)
+    }
+}
+
+fn Core.QueryDdl.is_safe_ident(+s: String) -> Bool {
+    s != ""
+        && Core.QueryDdl.no_sql_inj(s)
+        && s.contains("'") == false
+        && s.contains("\"") == false
+        && s.contains("\n") == false
+        && s.contains("\r") == false
+}
+
+fn Core.QueryDdl.is_safe_op(+op: String) -> Bool {
+    op == ""
+        || op == "="
+        || op == "!="
+        || op == "<>"
+        || op == "<"
+        || op == "<="
+        || op == ">"
+        || op == ">="
+        || op == "LIKE"
+        || op == "NOT LIKE"
+        || op == "GLOB"
+        || op == "IS NULL"
+        || op == "IS NOT NULL"
+        || op == "IN"
+        || op == "NOT IN"
+}
+
+fn Core.QueryDdl.join_on(+q: DbQuery, +jkind: String, +table: String, +alias: String, +on_pred: DbQuery) -> DbQuery {
+    let (on_sql, _p) = Core.QueryCompile.compile_where_body_loop(on_pred.where_clauses.len().wrap_add(1), on_pred.where_clauses, on_pred.where_vals, 0, "?", 1, 0, "AND", StrBuf::new());
+    Core.Query.with_join(q, jkind, table, alias, on_sql)
+}
+
+fn Core.QueryDdl.no_sql_inj(+s: String) -> Bool {
+    s.contains(";") == false && s.contains("--") == false && s.contains("/*") == false && s.contains("*/") == false
+}
+
+fn Core.QueryDdl.pack_params(+ps: Array<String>) -> String {
+    Core.QueryDdl.pack_params_loop(ps.len().wrap_add(1), ps, 0, StrBuf::new())
+}
+
+fn Core.QueryDdl.pack_params_loop(rem: U64, +ps: Array<String>, idx: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= ps.len() {
+        buf.finish()
+    } else {
+        let +v = ps.get_str(idx);
+        let +b1 = buf.push(v.len().to_str()).push(":").push(v).push("\n");
+        Core.QueryDdl.pack_params_loop(rem.sat_sub(1), ps, idx.wrap_add(1), b1)
+    }
+}
+
+fn Core.QueryDdl.set_incr(+q: DbQuery, +col: String, delta: U64) -> DbQuery {
+    Core.Query.with_set(q, col, "L", f"${col} + ${delta.to_str()}")
+}
+
+fn Core.QueryDdl.set_sub(+q: DbQuery, +col: String, +subq: DbQuery) -> DbQuery {
+    Core.Query.with_set(q, col, "L", Core.QueryCompile.LP.concat(Core.QueryCompile.compile_sqlite_inline(subq)).concat(Core.QueryCompile.RP))
+}
+
+fn Core.QueryDdl.slice_strs_loop(rem: U64, +src: Array<String>, idx: U64, end: U64, +dst: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= end || idx >= src.len() {
+        dst
+    } else {
+        Core.QueryDdl.slice_strs_loop(rem.sat_sub(1), src, idx.wrap_add(1), end, dst.push(src.get_str(idx)))
+    }
+}
+
+fn Core.QueryDdl.tenant_check_ok(+q: DbQuery) -> Bool {
+    Core.QueryDdl.tenant_check_parts(
+        q.meta.contains("require_tenant"),
+        q.op,
+        q.has_tenant_filter,
+        q.where_clauses.len(),
+        q.cte_sql,
+        q.cols,
+        q.set_cols,
+        q.meta.contains("missing_tenant"),
+    )
+}
+
+fn Core.QueryDdl.tenant_check_parts(
+    req: Bool,
+    +op: String,
+    has_tf: Bool,
+    wc_len: U64,
+    +cte: String,
+    +cols: String,
+    +scols: Array<String>,
+    missing_tx: Bool,
+) -> Bool {
+    if req == false {
+        true
+    } else if op == "TX" {
+        missing_tx == false
+    } else if op == "SELECT" || op == "UPDATE" || op == "DELETE" {
+        has_tf && wc_len > 0
+    } else if op == "INSERT" || op == "INSERT OR REPLACE" || op == "INSERT OR IGNORE" {
+        if cte != "" {
+            cols.contains("tenant_id")
+        } else {
+            Core.QueryDdl.has_str_loop(scols.len().wrap_add(1), scols, 0, "tenant_id")
+        }
+    } else {
+        true
+    }
+}
+
+fn Core.QueryDdl.tenant_col_match(+col: String) -> Bool {
+    col == "tenant_id" || (col.len() > 10 && col.slice(col.len().sat_sub(10), col.len()) == ".tenant_id")
+}
+
+fn Core.QueryDdl.trigger_stmt_loop(rem: U64, +stmts: Array<DbQuery>, idx: U64, +buf: StrBuf) -> String {
+    if rem == 0 || idx >= stmts.len() {
+        buf.finish()
+    } else {
+        let +s = Core.QueryCompile.compile_sqlite_inline(stmts.get(idx));
+        let +sep = if idx == 0 { "" } else { " " };
+        Core.QueryDdl.trigger_stmt_loop(rem.sat_sub(1), stmts, idx.wrap_add(1), buf.push(sep).push(s).push(";"))
+    }
+}
+
+fn Core.QueryDdl.validate_parts(ten_ok: Bool, +tbl: String, +wc: Array<String>, +oc: Array<String>) -> String {
+    if ten_ok == false {
+        "ERROR: MissingTenantFilter"
+    } else if tbl != "" && tbl.starts_with("(") == false && Core.QueryDdl.is_safe_ident(tbl) == false {
+        "ERROR: UnsafeSqlIdent"
+    } else if Core.QueryDdl.check_where_ops_loop(wc.len().wrap_add(1), wc, 0) == false {
+        "ERROR: UnsafeSqlOp"
+    } else if Core.QueryDdl.check_strs_no_inj_loop(oc.len().wrap_add(1), oc, 0) == false {
+        "ERROR: UnsafeSqlOrder"
+    } else {
+        ""
+    }
+}
+
+fn Core.QueryDdl.validate_query_err(+q: DbQuery) -> String {
+    Core.QueryDdl.validate_parts(Core.QueryDdl.tenant_check_ok(q), q.table, q.where_clauses, q.order_clauses)
+}
+
+fn Core.QueryDdl.with_require_tenant(+q: DbQuery) -> DbQuery {
+    Core.Query.with_meta(q, "require_tenant", "1")
+}
+
+fn Core.QueryDdl.without_rowid(+q: DbQuery) -> DbQuery {
+    let +cstr = Core.Str.join_strs_loop(q.ddl_cols.len().wrap_add(1), q.ddl_cols, 0, ", ", "");
+    let +pk = if q.meta.contains("ddl_pk") { q.meta.get_str("ddl_pk") } else { "" };
+    Core.Query.new("CREATE TABLE WITHOUT ROWID", q.table, Core.QueryDdl.fmt_create_table_body(cstr, pk))
+}
+

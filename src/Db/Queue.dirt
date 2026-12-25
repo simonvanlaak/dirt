@@ -2,12 +2,11 @@ fn Db.Queue.branch_footprint(+db: String, +src_branch: String) -> String needs {
     let _tb = Db.Schema.ensure_base_defs(db);
     let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
     let _ea2 = Db.Store.ensure_def_attrs(db, "main");
-    let +sq = Core.Query.sql_quote(src_branch);
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name"));
-    let +w_step = Core.Query.with_join(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", "d.branch = 'main' AND d.dep_name = c.name");
+    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+    let +w_step = Core.QueryDdl.join_on(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
     let +w_cl = Core.Sql.from("my_mod").select("name").union(w_step);
-    let +r_step = Core.Query.with_join(Core.Sql.from_as("r_cl", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${sq} AND d.def_name = c.name");
+    let +r_step = Core.QueryDdl.join_on(Core.Sql.from_as("r_cl", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", src_branch).where_col("d.def_name", "=", "c.name"));
     let +r_cl = Core.Sql.from("my_mod").select("name").union(r_step);
     let +reg_keys = Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
         .union(Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));

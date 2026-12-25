@@ -116,7 +116,70 @@
 }
 
 @runtime(ext) fn Rt.Sql.ext__RealPg__exec(conn: U64, sql: U64, p1: U64, p2: U64, p3: U64) -> U64 {
-    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
+    let +lib = if conn == 0 || Rt.Core.rt__str_len(conn) == 0 { 0 } else { Rt.Pg.lib() };
+    if lib == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
+    } else {
+        let +f_conn = __dirt_dlsym(lib, __dirt_str_ptr("PQconnectdb"));
+        let +f_stat = __dirt_dlsym(lib, __dirt_str_ptr("PQstatus"));
+        let +f_exec = __dirt_dlsym(lib, __dirt_str_ptr("PQexec"));
+        let +f_rstat = __dirt_dlsym(lib, __dirt_str_ptr("PQresultStatus"));
+        let +f_ntup = __dirt_dlsym(lib, __dirt_str_ptr("PQntuples"));
+        let +f_nfld = __dirt_dlsym(lib, __dirt_str_ptr("PQnfields"));
+        let +f_gval = __dirt_dlsym(lib, __dirt_str_ptr("PQgetvalue"));
+        let +f_err = __dirt_dlsym(lib, __dirt_str_ptr("PQerrorMessage"));
+        let +f_clr = __dirt_dlsym(lib, __dirt_str_ptr("PQclear"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("PQfinish"));
+        let +f_esc = __dirt_dlsym(lib, __dirt_str_ptr("PQescapeLiteral"));
+        let +f_free = __dirt_dlsym(lib, __dirt_str_ptr("PQfreemem"));
+        let +pg = if f_conn != 0 { __dirt_ccall(f_conn, conn, 0, 0, 0, 0, 0) } else { 0 };
+        if pg == 0 || f_stat == 0 || __dirt_ccall(f_stat, pg, 0, 0, 0, 0, 0).bit_and(4294967295) != 0 {
+            let _f = if pg != 0 && f_fin != 0 { __dirt_ccall(f_fin, pg, 0, 0, 0, 0, 0) } else { 0 };
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: PgConnectFailed"), __dirt_str_ptr("Pg.exec"))
+        } else {
+            let +is_packed = Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("P:")) == 1;
+            let +sql1 = if is_packed { sql.wrap_add(2) } else { sql };
+            let +is_tx = Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("TX:")) == 1;
+            let +is_ro = is_tx == false && Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("RO:")) == 1;
+            let +body0 = if is_tx || is_ro { sql1.wrap_add(3) } else { sql1 };
+            let +parr = if is_packed {
+                let +pk = if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 };
+                let +pkn = Rt.Core.rt__str_len(pk);
+                Rt.SysSql.unpack_loop(pkn.wrap_add(1), pk, 0, pkn, Rt.Core.rt__array_new())
+            } else {
+                let +a0 = Rt.Core.rt__array_new();
+                let +a1 = Rt.Coll.rt__array_push(a0, if p1 == 0 { Rt.Coll.rt_empty_str() } else { p1 });
+                let +a2 = Rt.Coll.rt__array_push(a1, if p2 == 0 { Rt.Coll.rt_empty_str() } else { p2 });
+                Rt.Coll.rt__array_push(a2, if p3 == 0 { Rt.Coll.rt_empty_str() } else { p3 })
+            };
+            let +bn = Rt.Core.rt__str_len(body0);
+            let +q_subst = if f_esc != 0 && f_free != 0 {
+                Rt.Pg.subst_loop(bn.wrap_add(1), f_esc, f_free, pg, body0, 0, bn, parr, Rt.Core.rt__array_len(parr), 0, 0, 0, Rt.Coll.rt__strbuf_new())
+            } else {
+                body0
+            };
+            let +final_q = if is_tx {
+                Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("BEGIN; "), q_subst), __dirt_str_ptr(" COMMIT;"))
+            } else {
+                q_subst
+            };
+            let +res = __dirt_ccall(f_exec, pg, final_q, 0, 0, 0, 0);
+            let +st = if res != 0 { __dirt_ccall(f_rstat, res, 0, 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
+            let +out = if st == 1 {
+                Rt.Test.rt__res_ok(__dirt_str_ptr("OK"))
+            } else if st == 2 {
+                let +nr = __dirt_ccall(f_ntup, res, 0, 0, 0, 0, 0).bit_and(4294967295);
+                let +nc = __dirt_ccall(f_nfld, res, 0, 0, 0, 0, 0).bit_and(4294967295);
+                Rt.Test.rt__res_ok(Rt.Pg.rows_loop(nr.wrap_add(1), f_gval, res, 0, nr, nc, Rt.Coll.rt__strbuf_new()))
+            } else {
+                let +em = if f_err != 0 { __dirt_ccall(f_err, pg, 0, 0, 0, 0, 0) } else { __dirt_str_ptr("PgExecFailed") };
+                Rt.Test.rt__res_err1(Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: "), em), __dirt_str_ptr("Pg.exec"))
+            };
+            let _c = if res != 0 && f_clr != 0 { __dirt_ccall(f_clr, res, 0, 0, 0, 0, 0) } else { 0 };
+            let _fn = __dirt_ccall(f_fin, pg, 0, 0, 0, 0, 0);
+            out
+        }
+    }
 }
 
 @runtime(ext) fn Rt.Sql.ext__RealQueue__claim_lease(db_url: U64, queue: U64, lease_secs: U64) -> U64 {

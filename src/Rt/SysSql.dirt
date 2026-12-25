@@ -1,0 +1,104 @@
+@runtime(sys) fn Rt.SysSql.bind_slice(rem: U64, f_bind: U64, stmt: U64, parr: U64, poff: U64, plen: U64, i: U64, bc: U64) -> U64 {
+    if rem == 0 || i >= bc {
+        0
+    } else {
+        let +idx = poff.wrap_add(i);
+        let +val = if idx < plen { Rt.Coll.rt__array_get_str(parr, idx) } else { Rt.Coll.rt_empty_str() };
+        let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), val, 18446744073709551615, 0, 0);
+        Rt.SysSql.bind_slice(rem.sat_sub(1), f_bind, stmt, parr, poff, plen, i.wrap_add(1), bc)
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.find_colon(rem: U64, s: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n {
+        n
+    } else if __dirt_ld8(s, i) == 58 {
+        i
+    } else {
+        Rt.SysSql.find_colon(rem.sat_sub(1), s, i.wrap_add(1), n)
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.parse_dec(rem: U64, s: U64, i: U64, en: U64, acc: U64) -> U64 {
+    if rem == 0 || i >= en {
+        acc
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c >= 48 && c <= 57 {
+            Rt.SysSql.parse_dec(rem.sat_sub(1), s, i.wrap_add(1), en, acc.wrap_mul(10).wrap_add(c.sat_sub(48)))
+        } else {
+            acc
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.run_stmts_params(
+    rem: U64,
+    lib: U64,
+    db: U64,
+    cur: U64,
+    parr: U64,
+    poff: U64,
+    plen: U64,
+    sb: U64,
+) -> U64 {
+    if rem == 0 || cur == 0 || __dirt_ld8(cur, 0) == 0 {
+        0
+    } else {
+        let +ch = __dirt_ld8(cur, 0);
+        if ch == 32 || ch == 10 || ch == 9 || ch == 13 || ch == 59 {
+            Rt.SysSql.run_stmts_params(rem.sat_sub(1), lib, db, cur.wrap_add(1), parr, poff, plen, sb)
+        } else {
+            let +syms = Rt.Sys.rt_sq_syms(lib);
+            let +f_prep = __dirt_ld64(syms, 48);
+            let +f_bcnt = __dirt_ld64(syms, 56);
+            let +f_btxt = __dirt_ld64(syms, 64);
+            let +f_step = __dirt_ld64(syms, 72);
+            let +f_ccnt = __dirt_ld64(syms, 80);
+            let +f_ctxt = __dirt_ld64(syms, 88);
+            let +f_fin = __dirt_ld64(syms, 96);
+            let +stmt_p = __dirt_alloc(8);
+            let +tail_p = __dirt_alloc(8);
+            let +prc = __dirt_ccall(f_prep, db, cur, 18446744073709551615, stmt_p, tail_p, 0).bit_and(4294967295);
+            let +stmt = __dirt_ld64(stmt_p, 0);
+            if prc != 0 || stmt == 0 {
+                1
+            } else {
+                let +bc = __dirt_ccall(f_bcnt, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+                let _b = Rt.SysSql.bind_slice(bc.wrap_add(1), f_btxt, stmt, parr, poff, plen, 0, bc);
+                let +err = Rt.Sys.rt_sq_step_loop(1048576, f_step, f_ccnt, f_ctxt, stmt, sb, 0);
+                let _fn = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+                if err != 0 {
+                    1
+                } else {
+                    let +nxt = __dirt_ld64(tail_p, 0);
+                    Rt.SysSql.run_stmts_params(rem.sat_sub(1), lib, db, nxt, parr, poff.wrap_add(bc), plen, sb)
+                }
+            }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.unpack_loop(rem: U64, s: U64, i: U64, n: U64, arr: U64) -> U64 {
+    if rem == 0 || i >= n {
+        arr
+    } else {
+        let +cp = Rt.SysSql.find_colon(n.sat_sub(i).wrap_add(1), s, i, n);
+        if cp >= n {
+            arr
+        } else {
+            let +ln = Rt.SysSql.parse_dec(cp.sat_sub(i).wrap_add(1), s, i, cp, 0);
+            let +vs = cp.wrap_add(1);
+            let +ve = vs.wrap_add(ln);
+            if ve > n {
+                arr
+            } else {
+                let +val = Rt.Core.rt__str_slice(s, vs, ve);
+                let +arr1 = Rt.Coll.rt__array_push(arr, val);
+                let +ni = if ve < n && __dirt_ld8(s, ve) == 10 { ve.wrap_add(1) } else { ve };
+                Rt.SysSql.unpack_loop(rem.sat_sub(1), s, ni, n, arr1)
+            }
+        }
+    }
+}
+

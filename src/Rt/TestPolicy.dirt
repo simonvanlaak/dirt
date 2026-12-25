@@ -83,7 +83,7 @@ host_test Rt.TestPolicy.selftest_dbquery_and_raw_sql_policy() {
     let _rm1 = Core.Fs.rm_quiet(db);
     let +ok_sel = sql_sel.contains("SELECT DISTINCT d.name FROM defs d LEFT JOIN verdicts v");
     let +ok_tail = sql_sel.contains("GROUP BY d.name HAVING COUNT(*) >= 1 ORDER BY d.name ASC LIMIT 5");
-    let +ok_tx = sql_tx.starts_with("TX:") && sql_tx.contains("'O''Brien'");
+    let +ok_tx = sql_tx.starts_with("TX:") && sql_tx.contains("VALUES (CAST(?1 AS INTEGER), ?2)") && sql_tx.contains("'O''Brien'") == false && q_tx.where_vals.len() == 4;
     hard_fail
         .wrap_add(assert(ok_sel, "fluent select sql"))
         .wrap_add(assert(ok_tail, "fluent tail sql"))
@@ -97,6 +97,70 @@ host_test Rt.TestPolicy.selftest_dbquery_and_raw_sql_policy() {
         .wrap_add(assert_eq(rc_ro, 7, "direct DB unauthorized Core.Sql.run_user_ro blocked"))
         .wrap_add(assert_eq(rc_mut0, 0, "empty mut check ok"))
 }
+}
+
+host_test Rt.TestPolicy.selftest_dbquery_gaps_closed() {
+    provide { RealFs, RealSqlite, RealDbPool, RealPg, RealIo } {
+        let +db = "/tmp/dt_dbq_gaps_test.db";
+        let +pdb = "/tmp/dt_dbq_pool_test.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(pdb);
+        let _t = Core.Sql.run(db, Core.Sql.create_table("records")
+            .col("id", "INTEGER", "PRIMARY KEY")
+            .col("tenant_id", "TEXT", "NOT NULL")
+            .col("a", "TEXT", "NOT NULL")
+            .col("b", "TEXT", "NOT NULL")
+            .col("c", "TEXT", "NOT NULL")
+            .col("d", "TEXT", "NOT NULL"));
+        let _ins6 = Core.Sql.run(db, Core.Sql.insert_into("records")
+            .set_int("id", "1")
+            .set("tenant_id", "t_alpha")
+            .set("a", "O'Brien")
+            .set("b", "line1\nline2")
+            .set("c", "x; DROP TABLE records; --")
+            .set("d", "val6"));
+        let +got6 = Core.Sql.run(db, Core.Sql.from("records").select("a || '|' || c || '|' || d")
+            .where_eq("tenant_id", "t_alpha")
+            .where_eq("a", "O'Brien")
+            .where_eq("b", "line1\nline2")
+            .where_eq("c", "x; DROP TABLE records; --")
+            .where_eq("d", "val6"));
+        let +no_ten = Core.Sql.run(db, Core.Sql.require_tenant(Core.Sql.from("records").select("d")));
+        let +yes_ten = Core.Sql.run_tenant(db, Core.Sql.left_join_on(Core.Sql.from_as("records", "r").select("r.d"), "records", "r2", Core.Sql.pred().where_col("r2.id", "=", "r.id").where_eq("r2.tenant_id", "t_alpha")).where_eq("r.tenant_id", "t_alpha"));
+        let +bad_tbl = Core.Sql.run(db, Core.Sql.from("records; DROP TABLE records").select("d"));
+        let +bad_op = Core.Sql.run(db, Core.Sql.from("records").select("d").where("d", "OR 1=1 --", "x"));
+        let +tx_q1 = Core.Query.tx_push(Core.Sql.tx(), Core.Sql.insert_into("records").set_int("id", "2").set("tenant_id", "t_beta").set("a", "A'1").set("b", "B\n2").set("c", "C;3").set("d", "D4"));
+        let +tx_ok = Core.Sql.run_tx(db, Core.Query.tx_push(tx_q1, Core.Sql.update("records").set("d", "D4'updated").where_eq("tenant_id", "t_beta").where_int_eq("id", "2")));
+        let +got_tx2 = Core.Sql.run(db, Core.Sql.from("records").select("a || '|' || d").where_int_eq("id", "2"));
+        let +pool_ok = match DbPool.open("sqlite:".concat(pdb), 4) {
+            Result::Err(_e) => false,
+            Result::Ok(pid) => {
+                let +m1 = Core.Sql.migrate_pool(pid, "v1", Core.Sql.create_table("ptbl").col("id", "INTEGER", "PRIMARY KEY").col("tenant_id", "TEXT", "NOT NULL").col("v1", "TEXT", "NOT NULL").col("v2", "TEXT", "NOT NULL").col("v3", "TEXT", "NOT NULL"));
+                let +ptx = Core.Sql.tx()
+                    .push(Core.Sql.insert_into("ptbl").set_int("id", "1").set("tenant_id", "tp1").set("v1", "O'1").set("v2", "V2").set("v3", "V3"))
+                    .push(Core.Sql.update("ptbl").set("v3", "V3'ok").where_eq("tenant_id", "tp1").where_int_eq("id", "1"));
+                let +r_tx = Core.Sql.run_pool(pid, ptx);
+                let +r_nt = Core.Sql.run_pool_tenant(pid, Core.Sql.from("ptbl").select("v3"));
+                let +r_yt = Core.Sql.run_pool_tenant(pid, Core.Sql.from("ptbl").select("v1, v3").where_eq("tenant_id", "tp1"));
+                let _cl = match DbPool.close(pid) { Result::Ok(_) => true, Result::Err(_) => false };
+                m1 == "OK" && r_tx.starts_with("ERROR") == false && r_nt == "ERROR: MissingTenantFilter" && r_yt.contains("O'1") && r_yt.contains("V3'ok")
+            },
+        };
+        let +pg_nt = Core.Sql.run_pg_tenant("", Core.Sql.from("records").select("d"));
+        let +pg_conn = Core.Sql.run_pg("", Core.Sql.from("records").select("d").where_eq("tenant_id", "t1"));
+        let _rm2 = Core.Fs.rm_quiet(db);
+        let _rm3 = Core.Fs.rm_quiet(pdb);
+        assert_eq(got6, "O'Brien|x; DROP TABLE records; --|val6", "6-param insert + 5-param select bound without 3-param cap")
+            .wrap_add(assert_eq(no_ten, "ERROR: MissingTenantFilter", "run_tenant blocks missing tenant_id"))
+            .wrap_add(assert_eq(yes_ten, "val6", "run_tenant allows tenant_id"))
+            .wrap_add(assert_eq(bad_tbl, "ERROR: UnsafeSqlIdent", "unsafe table ident blocked"))
+            .wrap_add(assert_eq(bad_op, "ERROR: UnsafeSqlOp", "unsafe where op blocked"))
+            .wrap_add(assert(tx_ok.starts_with("ERROR") == false, "parameterized tx succeeds"))
+            .wrap_add(assert_eq(got_tx2, "A'1|D4'updated", "parameterized multi-stmt tx roundtrip"))
+            .wrap_add(assert(pool_ok, "Core.Sql.run_pool + migrate_pool + run_pool_tenant"))
+            .wrap_add(assert_eq(pg_nt, "ERROR: MissingTenantFilter", "Core.Sql.run_pg_tenant blocks missing tenant_id"))
+            .wrap_add(assert(pg_conn.starts_with("ERROR: PgConnectFailed"), "Core.Sql.run_pg invokes RealPg.exec cleanly"))
+    }
 }
 
 host_test Rt.TestPolicy.selftest_policy_gates_locked_down() {

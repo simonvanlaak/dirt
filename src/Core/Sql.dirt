@@ -4,6 +4,14 @@ fn Core.Sql.create_table(+table: String) -> DbQuery { Core.Query.create_table(ta
 
 fn Core.Sql.create_temp_as(+table: String, +subq: DbQuery) -> DbQuery { Core.QueryCompile.create_temp_as(table, subq) }
 
+fn Core.Sql.create_trigger(+name: String, +timing_event: String, +target: String, +body: Array<DbQuery>) -> DbQuery {
+    Core.QueryDdl.create_trigger_q(name, timing_event, target, body)
+}
+
+fn Core.Sql.create_view(+name: String, +sel: DbQuery) -> DbQuery {
+    Core.QueryDdl.create_view_q(name, sel)
+}
+
 fn Core.Sql.delete_from(+table: String) -> DbQuery { Core.Query.delete_from(table) }
 
 fn Core.Sql.drop_table(+table: String) -> DbQuery { Core.QueryCompile.drop_table(table) }
@@ -27,28 +35,176 @@ fn Core.Sql.insert_or_ignore(+table: String) -> DbQuery { Core.Query.insert_or_i
 
 fn Core.Sql.insert_or_replace(+table: String) -> DbQuery { Core.Query.insert_or_replace(table) }
 
+fn Core.Sql.join_on(+q: DbQuery, +t: String, +a: String, +p: DbQuery) -> DbQuery { Core.QueryDdl.join_on(q, "JOIN", t, a, p) }
+
+fn Core.Sql.left_join_on(+q: DbQuery, +t: String, +a: String, +p: DbQuery) -> DbQuery { Core.QueryDdl.join_on(q, "LEFT JOIN", t, a, p) }
+
+fn Core.Sql.migrate_pool(pid: U64, +version: String, +q: DbQuery) -> String needs { DbPool } {
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    if verr != "" {
+        verr
+    } else {
+        let +ddl0 = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
+        let +ddl = if ddl0 != "" { ddl0 } else { Core.QueryCompile.compile_sqlite(q) };
+        match DbPool.migrate(pid, version, ddl) {
+            Result::Ok(_b) => "OK",
+            Result::Err(e) => e.msg,
+        }
+    }
+}
+
 fn Core.Sql.pragma(+key: String, +val: String) -> DbQuery { Core.Query.pragma(key, val) }
 
 fn Core.Sql.pred() -> DbQuery { Core.Query.new("PRED", "", "") }
 
+fn Core.Sql.require_tenant(+q: DbQuery) -> DbQuery { Core.QueryDdl.with_require_tenant(q) }
+
 fn Core.Sql.run(+db: String, +q: DbQuery) -> String needs { Sqlite } {
-    if q.op == "TX" {
-        let +tsql = Core.QueryCompile.compile_tx(q);
-        if tsql == "" { "OK" } else { Core.Sql.exec(db, tsql, "", "", "") }
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    if verr != "" {
+        verr
+    } else if q.op == "TX" {
+        if q.meta.contains("invalid_stmt") {
+            q.meta.get_str("invalid_stmt")
+        } else {
+            let +tsql = Core.QueryCompile.compile_tx(q);
+            if tsql == "" {
+                "OK"
+            } else if q.where_vals.len() > 0 {
+                Core.Sql.exec(db, "P:".concat(tsql), Core.QueryDdl.pack_params(q.where_vals), "", "")
+            } else {
+                Core.Sql.exec(db, tsql, "", "", "")
+            }
+        }
     } else {
         let +ddl = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
-        let +sql0 = if ddl != "" { ddl } else { Core.QueryCompile.compile_sql_mode(q, "?", 3) };
+        let +sql0 = if ddl != "" { ddl } else { Core.QueryCompile.compile_sqlite(q) };
         let +sql = if q.meta.contains("ro") { "RO:".concat(sql0) } else { sql0 };
-        let +ps = Core.QueryCompile.collect_params(q);
-        let +p1 = if ps.len() >= 1 { ps.get_str(0) } else { "" };
-        let +p2 = if ps.len() >= 2 { ps.get_str(1) } else { "" };
-        let +p3 = if ps.len() >= 3 { ps.get_str(2) } else { "" };
-        Core.Sql.exec(db, sql, p1, p2, p3)
+        let +ps = if ddl != "" { Core.Str.empty_strs() } else { Core.QueryCompile.collect_params(q) };
+        if ps.len() > 3 {
+            Core.Sql.exec(db, "P:".concat(sql), Core.QueryDdl.pack_params(ps), "", "")
+        } else {
+            let +p1 = if ps.len() >= 1 { ps.get_str(0) } else { "" };
+            let +p2 = if ps.len() >= 2 { ps.get_str(1) } else { "" };
+            let +p3 = if ps.len() >= 3 { ps.get_str(2) } else { "" };
+            Core.Sql.exec(db, sql, p1, p2, p3)
+        }
+    }
+}
+
+fn Core.Sql.run_pg(+conn: String, +q: DbQuery) -> String needs { Pg } {
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    if verr != "" {
+        verr
+    } else if q.op == "TX" {
+        if q.meta.contains("invalid_stmt") {
+            q.meta.get_str("invalid_stmt")
+        } else {
+            let +tsql = Core.QueryCompile.compile_tx(q);
+            if tsql == "" {
+                "OK"
+            } else {
+                let +r = if q.where_vals.len() > 0 {
+                    Pg.exec(conn, "P:".concat(tsql), Core.QueryDdl.pack_params(q.where_vals), "", "")
+                } else {
+                    Pg.exec(conn, tsql, "", "", "")
+                };
+                match r {
+                    Result::Ok(s) => s,
+                    Result::Err(e) => e.msg,
+                }
+            }
+        }
+    } else {
+        let +ddl = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
+        let +sql = if ddl != "" { ddl } else { Core.QueryCompile.compile_pg(q) };
+        let +ps = if ddl != "" { Core.Str.empty_strs() } else { Core.QueryCompile.collect_params(q) };
+        let +r = if ps.len() > 3 {
+            Pg.exec(conn, "P:".concat(sql), Core.QueryDdl.pack_params(ps), "", "")
+        } else {
+            let +p1 = if ps.len() >= 1 { ps.get_str(0) } else { "" };
+            let +p2 = if ps.len() >= 2 { ps.get_str(1) } else { "" };
+            let +p3 = if ps.len() >= 3 { ps.get_str(2) } else { "" };
+            Pg.exec(conn, sql, p1, p2, p3)
+        };
+        match r {
+            Result::Ok(s) => s,
+            Result::Err(e) => e.msg,
+        }
+    }
+}
+
+fn Core.Sql.run_pg_tenant(+conn: String, +q: DbQuery) -> String needs { Pg } {
+    Core.Sql.run_pg(conn, Core.QueryDdl.with_require_tenant(q))
+}
+
+fn Core.Sql.run_pool(pid: U64, +q: DbQuery) -> String needs { DbPool } {
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    if verr != "" {
+        verr
+    } else if q.op == "TX" {
+        if q.meta.contains("invalid_stmt") {
+            q.meta.get_str("invalid_stmt")
+        } else if q.ddl_cols.len() == 0 {
+            "[]"
+        } else {
+            match DbPool.tx_begin(pid) {
+                Result::Ok(_b) => Core.Sql.run_pool_tx_loop(q.ddl_cols.len().wrap_add(1), pid, q.ddl_cols, q.set_vals, q.where_vals, 0, 0, "[]"),
+                Result::Err(e) => e.msg,
+            }
+        }
+    } else {
+        let +ddl = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
+        let +sql = if ddl != "" { ddl } else { Core.QueryCompile.compile_sqlite(q) };
+        let +ps = if ddl != "" { Core.Str.empty_strs() } else { Core.QueryCompile.collect_params(q) };
+        match DbPool.query_params(pid, sql, ps) {
+            Result::Ok(s) => s,
+            Result::Err(e) => e.msg,
+        }
+    }
+}
+
+fn Core.Sql.run_pool_tenant(pid: U64, +q: DbQuery) -> String needs { DbPool } {
+    Core.Sql.run_pool(pid, Core.QueryDdl.with_require_tenant(q))
+}
+
+fn Core.Sql.run_pool_tx_loop(
+    rem: U64,
+    pid: U64,
+    +stmts: Array<String>,
+    +counts: Array<String>,
+    +vals: Array<String>,
+    idx: U64,
+    poff: U64,
+    +last: String,
+) -> String needs { DbPool } {
+    if rem == 0 || idx >= stmts.len() {
+        match DbPool.tx_commit(pid) {
+            Result::Ok(_b) => last,
+            Result::Err(e) => e.msg,
+        }
+    } else {
+        let +cnt = if idx < counts.len() { Core.Str.str_to_u64(counts.get_str(idx)) } else { 0 };
+        let +ps = Core.QueryDdl.slice_strs_loop(cnt.wrap_add(1), vals, poff, poff.wrap_add(cnt), Core.Str.empty_strs());
+        match DbPool.query_params(pid, stmts.get_str(idx), ps) {
+            Result::Ok(r) => Core.Sql.run_pool_tx_loop(rem.sat_sub(1), pid, stmts, counts, vals, idx.wrap_add(1), poff.wrap_add(cnt), r),
+            Result::Err(e) => {
+                let _rb = match DbPool.tx_rollback(pid) {
+                    Result::Ok(_v) => true,
+                    Result::Err(_re) => false,
+                };
+                e.msg
+            },
+        }
     }
 }
 
 fn Core.Sql.run_ro(+db: String, +q: DbQuery) -> String needs { Sqlite } {
     Core.Sql.run(db, Core.Query.with_ro(q))
+}
+
+fn Core.Sql.run_tenant(+db: String, +q: DbQuery) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.QueryDdl.with_require_tenant(q))
 }
 
 fn Core.Sql.run_tx(+db: String, +tx: DbQuery) -> String needs { Sqlite } {
@@ -65,7 +221,13 @@ fn Core.Sql.run_user_ro(+db: String, +raw_query: String) -> String needs { Sqlit
 
 fn Core.Sql.select_val(+val: String) -> DbQuery { Core.Query.select_val(val) }
 
+fn Core.Sql.set_incr(+q: DbQuery, +c: String, d: U64) -> DbQuery { Core.QueryDdl.set_incr(q, c, d) }
+
+fn Core.Sql.set_sub(+q: DbQuery, +c: String, +s: DbQuery) -> DbQuery { Core.QueryDdl.set_sub(q, c, s) }
+
 fn Core.Sql.tx() -> DbQuery { Core.Query.tx() }
 
 fn Core.Sql.update(+table: String) -> DbQuery { Core.Query.update(table) }
+
+fn Core.Sql.without_rowid(+q: DbQuery) -> DbQuery { Core.QueryDdl.without_rowid(q) }
 

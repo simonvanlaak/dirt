@@ -46,26 +46,64 @@ law Core.Laws.placeholder_pfx_spec(+ph: String) -> {
     Core.QueryCompile.placeholder_pfx(ph) == (if ph.starts_with("$") { "$" } else { "?" })
 } proof { {==} }
 
-law Core.Laws.query_builder_read_sound(lim: U64) -> {
-    let +q0 = Core.Query.with_having(Core.Query.with_group(Core.Query.with_distinct(Core.Query.with_ro(Core.Query.with_limit(Core.Query.with_order(Core.Query.with_where(Core.Query.with_select(Core.Sql.from_as("t", "a"), "a"), "AND", "b", "=", "P", "1"), Core.Query.decl_kind_order(), "ASC"), lim))), "a"), "c");
-    let +q1 = Core.QueryCompile.with_except(Core.Query.with_join(Core.Query.with_recursive(q0, "r", "x", Core.Sql.select_val("a"), Core.Sql.from_sub(Core.Sql.from("t"))), "JOIN", "u", "u", "u.id = a.id"), Core.Sql.from("t"));
-    let +q2 = Core.QueryCompile.where_not_in_sub(Core.Query.where_not(Core.Query.where_not_in(Core.Query.where_exists(Core.Query.where_group(Core.Query.where_in_sub(Core.Query.where_in(Core.Sql.pred(), "AND", "k", Core.Query.decl_kinds()), "AND", "n", Core.Sql.from("r")), "AND", Core.Sql.pred(), "OR"), "AND", true, Core.Sql.from("t")), "AND", "k", Core.Str.empty_strs().push("x")), "AND", Core.Sql.pred()), "AND", "n", Core.Sql.from("r"));
-    lim >= 0 || Core.QueryCompile.compile_sqlite(q1).len() >= 0 || Core.QueryCompile.compile_sqlite_inline(q2).len() >= 0 || Core.QueryCompile.collect_params(q0).len() >= 0 || Core.Query.sql_quote("a").len() >= 0
-}
+law Core.Laws.query_builder_read_sound(+pfx: String, pidx: U64, inline_after: U64, +val: String) -> {
+    if pidx > inline_after {
+        Core.QueryCompile.fmt_param(pfx, pidx, inline_after, val) == Core.QueryCompile.sql_quote(val)
+    } else {
+        Core.QueryCompile.fmt_param(pfx, pidx, inline_after, val) == pfx.concat(pidx.to_str())
+    }
+} proof { {==} }
 
-law Core.Laws.query_builder_write_sound(lim: U64) -> {
-    let +q3 = Core.Query.with_from_select(Core.Query.with_set(Core.Sql.insert_into("t"), "a", "P", "v"), "a", Core.Sql.from("t"));
-    let +q4 = Core.Sql.insert_or_replace("t");
-    let +q5 = Core.Sql.insert_or_ignore("t");
-    let +q6 = Core.Sql.update("t");
-    let +q7 = Core.Sql.delete_from("t");
-    let +q8 = Core.Query.with_ddl_pk(Core.Query.with_ddl_col(Core.Sql.create_table("t"), "id", "TEXT", "NOT NULL"), "id");
-    let +q9 = Core.Sql.pragma("journal_mode", "WAL");
-    let +q10 = Core.Sql.drop_table("t");
-    let +q11 = Core.Sql.create_temp_as("t", Core.Sql.from("u"));
-    let +tx = Core.Query.tx_push(Core.Sql.tx(), q4);
-    lim >= 0 || Core.QueryCompile.compile_pg(q3).len() >= 0 || Core.QueryCompile.compile_sqlite(q5).len() >= 0 || Core.QueryCompile.compile_sqlite(q6).len() >= 0 || Core.QueryCompile.compile_sqlite(q7).len() >= 0 || Core.QueryCompile.compile_sqlite(q8).len() >= 0 || Core.QueryCompile.compile_sqlite(q9).len() >= 0 || Core.QueryCompile.compile_sqlite(q10).len() >= 0 || Core.QueryCompile.compile_sqlite(q11).len() >= 0 || Core.QueryCompile.compile_tx(tx).len() >= 0
-}
+law Core.Laws.query_builder_write_sound(+tbl: String, +cols: String, +pk: String) -> {
+    Core.QueryCompile.compile_ddl_op("CREATE VIEW IF NOT EXISTS", tbl, cols) == "CREATE VIEW IF NOT EXISTS ".concat(tbl).concat(" AS ").concat(cols)
+        && Core.QueryCompile.compile_ddl_op("CREATE TRIGGER IF NOT EXISTS", tbl, cols) == "CREATE TRIGGER IF NOT EXISTS ".concat(tbl).concat(" ").concat(cols)
+        && Core.QueryCompile.compile_ddl_op("DROP VIEW IF EXISTS", tbl, cols) == "DROP VIEW IF EXISTS ".concat(tbl)
+        && Core.QueryCompile.compile_ddl_op("DROP TRIGGER IF EXISTS", tbl, cols) == "DROP TRIGGER IF EXISTS ".concat(tbl)
+        && Core.QueryCompile.compile_ddl_op("CREATE INDEX IF NOT EXISTS", tbl, cols) == "CREATE INDEX IF NOT EXISTS ".concat(tbl).concat(" ON ").concat(cols)
+        && Core.QueryCompile.compile_ddl_op("DROP INDEX IF EXISTS", tbl, cols) == "DROP INDEX IF EXISTS ".concat(tbl)
+        && Core.QueryCompile.compile_ddl_op("CREATE TABLE WITHOUT ROWID", tbl, cols) == "CREATE TABLE IF NOT EXISTS ".concat(tbl).concat(" (").concat(cols).concat(") WITHOUT ROWID")
+        && Core.QueryDdl.fmt_create_table_body(cols, pk) == (if pk == "" { cols } else { cols.concat(", PRIMARY KEY (").concat(pk).concat(")") })
+} proof { {==} }
+
+law Core.Laws.query_ddl_loops_zero_spec(idx: U64) -> {
+    let +es = Core.Str.empty_strs();
+    Core.QueryDdl.check_strs_no_inj_loop(0, es, idx) == true
+} proof { {==} }
+
+law Core.Laws.query_ddl_pack_and_slice_spec(+ps: Array<String>, +s: String, cur_tf: Bool, sub_tf: Bool) -> {
+    let +es = Core.Str.empty_strs();
+    Core.QueryDdl.pack_params_loop(0, es, 0, StrBuf::new()) == StrBuf::new().finish()
+        && Core.QueryDdl.pack_params(ps) == Core.QueryDdl.pack_params_loop(ps.len().wrap_add(1), ps, 0, StrBuf::new())
+        && Core.QueryDdl.append_strs_loop(0, es, es, 0) == es
+        && Core.QueryDdl.slice_strs_loop(0, es, 0, 1, es) == es
+        && Core.QueryDdl.has_str_loop(0, es, 0, s) == false
+        && Core.QueryDdl.group_propagates_tenant(cur_tf, s, sub_tf) == (cur_tf || (s == "AND" && sub_tf))
+} proof { {==} }
+
+law Core.Laws.query_ddl_parts_spec(+tbl: String, +cols: String, has_tf: Bool, wc_len: U64) -> {
+    let +es = Core.Str.empty_strs();
+    Core.QueryDdl.tenant_check_parts(false, "SELECT", false, 0, "", cols, es, false) == true
+        && Core.QueryDdl.tenant_check_parts(true, "SELECT", has_tf, wc_len, "", cols, es, false) == (has_tf && wc_len > 0)
+        && Core.QueryDdl.tenant_check_parts(true, "DELETE", has_tf, wc_len, "", cols, es, false) == (has_tf && wc_len > 0)
+        && Core.QueryDdl.tenant_check_parts(true, "TX", false, 0, "", cols, es, true) == false
+        && Core.QueryDdl.validate_parts(false, tbl, es, es) == "ERROR: MissingTenantFilter"
+} proof { {==} }
+
+law Core.Laws.query_ddl_safe_op_spec(+op: String) -> {
+    Core.QueryDdl.is_safe_op(op) == (op == "" || op == "=" || op == "!=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "LIKE" || op == "NOT LIKE" || op == "GLOB" || op == "IS NULL" || op == "IS NOT NULL" || op == "IN" || op == "NOT IN")
+} proof { {==} }
+
+law Core.Laws.query_ddl_tenant_guard_spec(+col: String) -> {
+    Core.QueryDdl.tenant_col_match(col) == (col == "tenant_id" || (col.len() > 10 && col.slice(col.len().sat_sub(10), col.len()) == ".tenant_id"))
+        && Core.QueryDdl.tenant_col_match("tenant_id")
+        && Core.QueryDdl.tenant_col_match("u.tenant_id")
+        && Core.QueryDdl.tenant_col_match("id") == false
+} proof { {==} }
+
+law Core.Laws.query_ddl_validation_spec(+s: String) -> {
+    Core.QueryDdl.no_sql_inj(s) == (s.contains(";") == false && s.contains("--") == false && s.contains("/*") == false && s.contains("*/") == false)
+        && Core.QueryDdl.is_safe_ident(s) == (s != "" && Core.QueryDdl.no_sql_inj(s) && s.contains("'") == false && s.contains("\"") == false && s.contains("\n") == false && s.contains("\r") == false)
+} proof { {==} }
 
 law Core.Laws.quote_list_spec(+vs: Array<String>) -> {
     Core.QueryCompile.quote_list(vs) == Core.QueryCompile.LP.concat(Core.QueryCompile.quote_list_loop(vs.len().wrap_add(1), vs, 0, "")).concat(Core.QueryCompile.RP)

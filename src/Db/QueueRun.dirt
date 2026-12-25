@@ -84,12 +84,10 @@ fn Db.QueueRun.post_commit_mirror(
 fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
     let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
     let _ea2 = Db.Store.ensure_def_attrs(db, "main");
-    let +sq = Core.Query.sql_quote(src_branch);
-    let +pq = Core.Query.sql_quote(snap_br);
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name"));
-    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join("base_defs", "p", f"p.branch = ${pq} AND p.name = m.name").where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join("defs", "m", "m.branch = 'main' AND m.name = p.name").where_eq("p.branch", snap_br).where_null("m.name"));
+    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
+        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
     let +my_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
         .union(Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
     let +main_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("main_chg", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main");
