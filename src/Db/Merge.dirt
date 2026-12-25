@@ -39,7 +39,7 @@ fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +
     Core.Sql.run_tx(db, tx)
 }
 
-fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +crc = Db.Query.db_check_opts(db, br, as_json);
     if crc != 0 {
         crc
@@ -88,7 +88,7 @@ fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: Bool) -> U6
     }
 }
 
-fn Db.Merge.clamp_verify_slots(raw: U64, is_selfhost: Bool) -> U64 {
+fn Db.Merge.clamp_verify_slots(raw: u64, is_selfhost: bool) -> u64 {
     if raw == 0 {
         if is_selfhost { 2 } else { 4 }
     } else if raw > 16 {
@@ -104,9 +104,9 @@ fn Db.Merge.commit_staged_direct(
     +st: String,
     +snap_br: String,
     +main_h0: String,
-    do_push: Bool,
-    keep: Bool,
-) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    do_push: bool,
+    keep: bool,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     let +hparts = main_h0.split("|");
     let +exp_main_h = hparts.get_str(0);
     let +exp_st_h = if hparts.len() >= 2 { hparts.get_str(1) } else { "" };
@@ -186,7 +186,7 @@ fn Db.Merge.commit_staged_locked(
     }
 }
 
-fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: bool, keep: bool, +commit_msg: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     let _p = Io.println(f"merged: ${src_branch} -> main");
     let +new_main_src = Db.Store.db_load_branch_src(db, "main");
     let +old_ver = Db.Pkg.db_version_get(db);
@@ -196,7 +196,7 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
     Db.QueueRun.post_commit_mirror(db, src_branch, new_main_src, old_ver, new_ver, do_push, commit_msg)
 }
 
-fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> Bool needs { Sqlite } {
+fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> bool needs { Sqlite } {
     let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
         .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
     let +dn_step = Core.QueryDdl.join_on(Core.Sql.from_as("dn", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", src_branch).where_col("d.def_name", "=", "c.name"));
@@ -219,7 +219,7 @@ fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -
     (ov == "" || ov == "OK") && Db.QueueRun.reg_keys_disjoint(db, src_branch, snap_br)
 }
 
-fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+fn Db.Merge.merge_cli(+av: Vec<String>, +db: String, +target: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +rc = Db.QueueRun.dispatch_merge_cli(av, db, target);
     let _pr = if rc == 0 && target != "main" && target != "--drain" && target != "--mirror-flush" && target != "--queue" && Env.get("DIRT_QUEUE_WORKER") == "" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "" {
         Db.Runner.prune_tmp_artifacts("/tmp", 120, 16)
@@ -229,7 +229,7 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
     rc
 }
 
-fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let _tb = Db.Schema.ensure_base_defs(db);
     if src_branch != "main" && Db.Store.branch_exists(db, src_branch) == false && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", src_branch).limit(1)) != "1" {
         let _e = Io.println(f"error: BranchNotFound (${src_branch})");
@@ -301,7 +301,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
     }
 }
 
-fn Db.Merge.merge_with_retries(rem: U64, +db: String, +src_branch: String, do_push: Bool, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+fn Db.Merge.merge_with_retries(rem: u64, +db: String, +src_branch: String, do_push: bool, keep: bool, +mode: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +rrc = if mode != "" && src_branch != "main" {
         Db.Mirror.db_rebase_opts(db, src_branch, mode)
     } else {
@@ -346,7 +346,7 @@ fn Db.Merge.promote_tx(+st: String, +src_branch: String, +snap_br: String) -> Db
         .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
 }
 
-fn Db.Merge.promote_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_blobs: Bool, use_edges: Bool) -> DbQuery {
+fn Db.Merge.promote_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_blobs: bool, use_edges: bool) -> DbQuery {
     if use_blobs == false && use_edges == false {
         Db.Merge.promote_tx(st, src_branch, snap_br)
     } else {
@@ -446,7 +446,7 @@ fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_
     }
 }
 
-law Db.Merge.clamp_verify_slots_bounds(raw: U64, sh: Bool) -> {
+law Db.Merge.clamp_verify_slots_bounds(raw: u64, sh: bool) -> {
     Db.Merge.clamp_verify_slots(raw, sh) >= 1
         && Db.Merge.clamp_verify_slots(raw, sh) <= 16
         && Db.Merge.clamp_verify_slots(0, true) == 2
@@ -455,7 +455,7 @@ law Db.Merge.clamp_verify_slots_bounds(raw: U64, sh: Bool) -> {
         && Db.Merge.clamp_verify_slots(32, false) == 16
 }
 
-law Db.Merge.tx_helpers_sound(flag: Bool) -> {
+law Db.Merge.tx_helpers_sound(flag: bool) -> {
     flag == true || flag == false || Db.Merge.stage_tx("s", "b", "p").op == "TX" || Db.Merge.promote_tx("s", "b", "p").op == "TX"
 }
 

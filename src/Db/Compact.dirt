@@ -2,7 +2,7 @@ fn Db.Compact.blobs_table_q() -> DbQuery {
     Core.Sql.create_table("blobs").col("hash", "TEXT", "PRIMARY KEY").col("src", "TEXT", "NOT NULL")
 }
 
-fn Db.Compact.current_schema_version(+db: String) -> U64 needs { Sqlite } {
+fn Db.Compact.current_schema_version(+db: String) -> u64 needs { Sqlite } {
     let +v = Db.Schema.get_meta(db, "schema_version");
     if v != "" && v != "OK" && v.starts_with("ERROR") == false && Lex.is_uint_str(v) {
         Core.Str.str_to_u64(v)
@@ -105,7 +105,7 @@ fn Db.Compact.defs_view_tx() -> DbQuery {
         .push(Core.Sql.create_trigger("defs_del", "INSTEAD OF DELETE", "defs", Vec::new().push(del_q)))
 }
 
-fn Db.Compact.gc_blobs_tx(has_trunk_blobs: Bool, has_proposals: Bool) -> DbQuery {
+fn Db.Compact.gc_blobs_tx(has_trunk_blobs: bool, has_proposals: bool) -> DbQuery {
     let +q0 = Core.Sql.delete_from("blobs");
     let +q1 = Core.QueryCompile.where_not_in_sub(q0, "AND", "hash", Core.Sql.from("defs_rows").select("blob_hash").where_ne("blob_hash", ""));
     let +q2 = Core.QueryCompile.where_not_in_sub(q1, "AND", "hash", Core.Sql.from("defs_rows").select("hash").where_ne("hash", ""));
@@ -125,23 +125,23 @@ fn Db.Compact.gc_blobs_tx(has_trunk_blobs: Bool, has_proposals: Bool) -> DbQuery
     Core.Sql.tx().push(q5)
 }
 
-fn Db.Compact.has_cov_edges(+db: String) -> Bool needs { Sqlite } {
+fn Db.Compact.has_cov_edges(+db: String) -> bool needs { Sqlite } {
     Db.Compact.has_table(db, "cov_edges")
 }
 
-fn Db.Compact.has_defs_blobs(+db: String) -> Bool needs { Sqlite } {
+fn Db.Compact.has_defs_blobs(+db: String) -> bool needs { Sqlite } {
     Db.Compact.has_table(db, "defs_rows")
 }
 
-fn Db.Compact.has_table(+db: String, +tbl: String) -> Bool needs { Sqlite } {
+fn Db.Compact.has_table(+db: String, +tbl: String) -> bool needs { Sqlite } {
     Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", tbl).limit(1)) == "1"
 }
 
-fn Db.Compact.has_trunk_blobs(+db: String) -> Bool needs { Sqlite } {
+fn Db.Compact.has_trunk_blobs(+db: String) -> bool needs { Sqlite } {
     Db.Compact.has_table(db, "trunk_defs_rows")
 }
 
-fn Db.Compact.hygiene_sweep(+db: String) -> Bool needs { Sqlite } {
+fn Db.Compact.hygiene_sweep(+db: String) -> bool needs { Sqlite } {
     let +ub = Db.Compact.has_defs_blobs(db);
     let +ut = Db.Compact.has_trunk_blobs(db);
     let +ue = Db.Compact.has_cov_edges(db);
@@ -153,16 +153,16 @@ fn Db.Compact.hygiene_sweep(+db: String) -> Bool needs { Sqlite } {
 }
 
 fn Db.Compact.ingest_blobs_loop(
-    rem: U64,
+    rem: u64,
     +db: String,
     +tbl: String,
     +col: String,
-    +rids: Array<String>,
-    idx: U64,
+    +rids: Vec<String>,
+    idx: u64,
     +tx: DbQuery,
-    batch_n: U64,
-    done: U64,
-) -> U64 needs { Sqlite } {
+    batch_n: u64,
+    done: u64,
+) -> u64 needs { Sqlite } {
     if rem == 0 || idx >= rids.len() {
         let _fl = if batch_n > 0 { Core.Sql.run_tx(db, tx) } else { "OK" };
         done
@@ -189,7 +189,7 @@ fn Db.Compact.ingest_blobs_loop(
     }
 }
 
-fn Db.Compact.init_compact_schema(+db: String) -> Bool needs { Sqlite } {
+fn Db.Compact.init_compact_schema(+db: String) -> bool needs { Sqlite } {
     let +has_legacy_defs = Db.Compact.has_table(db, "defs");
     let +has_legacy_trunk = Db.Compact.has_table(db, "trunk_defs");
     let +has_legacy_cov = Db.Compact.has_table(db, "test_cov_b");
@@ -219,9 +219,9 @@ fn Db.Compact.init_compact_schema(+db: String) -> Bool needs { Sqlite } {
     rb.starts_with("ERROR") == false && rd.starts_with("ERROR") == false && rt.starts_with("ERROR") == false && rc.starts_with("ERROR") == false
 }
 
-fn Db.Compact.latest_schema_version() -> U64 { 2 }
+fn Db.Compact.latest_schema_version() -> u64 { 2 }
 
-fn Db.Compact.migrate_defs_to_blobs(+db: String) -> U64 needs { Sqlite } {
+fn Db.Compact.migrate_defs_to_blobs(+db: String) -> u64 needs { Sqlite } {
     let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
     if Db.Compact.has_table(db, "defs") {
         let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("MIN(rowid)").where_ne("src", "").group_by("src"));
@@ -271,7 +271,7 @@ fn Db.Compact.migrate_defs_to_blobs(+db: String) -> U64 needs { Sqlite } {
     }
 }
 
-fn Db.Compact.migrate_trunk_to_blobs(+db: String) -> U64 needs { Sqlite } {
+fn Db.Compact.migrate_trunk_to_blobs(+db: String) -> u64 needs { Sqlite } {
     let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
     if Db.Compact.has_table(db, "trunk_defs") {
         let _ix = Core.Sql.run(db, Core.QueryCompile.create_index("_tmp_blobs_src", "blobs(src)"));
@@ -322,7 +322,7 @@ fn Db.Compact.migrate_trunk_to_blobs(+db: String) -> U64 needs { Sqlite } {
     }
 }
 
-fn Db.Compact.reclaim_space(+db: String, full_vacuum: Bool) -> Bool needs { Sqlite } {
+fn Db.Compact.reclaim_space(+db: String, full_vacuum: bool) -> bool needs { Sqlite } {
     if full_vacuum {
         let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
         let _s = if av != "2" { Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "INCREMENTAL")) } else { "OK" };
@@ -398,7 +398,7 @@ fn Db.Compact.upsert_def_tx(
     +hash: String,
     +ord_s: String,
     +src: String,
-    use_blobs: Bool,
+    use_blobs: bool,
 ) -> DbQuery {
     if use_blobs {
         let +bh = Core.Hash.content_hash(src);
