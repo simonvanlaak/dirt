@@ -14,6 +14,66 @@ fn Ir.EmitSmtSlice.close_refs_loop(
     }
 }
 
+fn Ir.EmitSmtSlice.collect_defs_loop(
+    rem: U64,
+    +m: IrMod,
+    idx: U64,
+    +syms: SymTables,
+    +order: Array<String>,
+    +def_map: Map<String, String>,
+) -> (Array<String>, Map<String, String>) {
+    if rem == 0 || idx >= m.decls.names.len() {
+        (order, def_map)
+    } else {
+        let +ds = m.decls;
+        let +ar = m.arena;
+        let +kd = ds.kinds.get_str(idx);
+        let +nm = ds.names.get_str(idx);
+        let +sp = ds.smt_params.get_str(idx);
+        let +ex = ds.extra.get_str(idx);
+        let +root = ds.roots.get_u64(idx);
+        let +fuel = ar.op.len().wrap_mul(4).wrap_add(64);
+        let +em = Core.Str.empty_str_map();
+        let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(idx).bit_and(16) == 0;
+        let +is_while = is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0;
+        let +i1 = idx.wrap_add(1);
+        if is_while == false && is_fn && ex == "" && nm.starts_with("rt_") == false && nm.starts_with("ext__") == false && nm.starts_with("__dirt_") == false {
+            let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
+            if rsort != "" && sp != "SKIP" {
+                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
+                if sf.err == "" {
+                    let +sym = "fn__".concat(nm);
+                    let +def_kw = if sf.expr.contains(f"(${sym} ") { "(define-fun-rec " } else { "(define-fun " };
+                    let +line = f"${def_kw}${sym} (${sp}) ${rsort} ${sf.expr})\n";
+                    let +nord = if def_map.contains(sym) { order } else { order.push(sym) };
+                    Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, nord, def_map.insert(sym, line))
+                } else {
+                    Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
+                }
+            } else {
+                Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
+            }
+        } else if kd == "const" || kd == "layer_method" {
+            let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
+            if rsort != "" && (kd == "const" || sp != "SKIP") {
+                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
+                if sf.err == "" {
+                    let +sym = if kd == "const" { f"const__${nm}" } else { f"lm__${ex}__${nm}" };
+                    let +line = if kd == "const" { f"(define-fun ${sym} () ${rsort} ${sf.expr})\n" } else { f"(define-fun ${sym} (${sp}) ${rsort} ${sf.expr})\n" };
+                    let +nord = if def_map.contains(sym) { order } else { order.push(sym) };
+                    Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, nord, def_map.insert(sym, line))
+                } else {
+                    Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
+                }
+            } else {
+                Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
+            }
+        } else {
+            Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
+        }
+    }
+}
+
 fn Ir.EmitSmtSlice.collect_lemmas_loop(
     rem: U64,
     idx: U64,
@@ -82,6 +142,30 @@ fn Ir.EmitSmtSlice.emit_law(
         let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
         Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(nm), llines.push(ll), law_names.push(nm), law_smts.push(script), law_labels.push(ex))
     }
+}
+
+fn Ir.EmitSmtSlice.emit_mod(+m: IrMod, +syms: SymTables) -> CompileRes {
+    let (order, def_map) = Ir.EmitSmtSlice.collect_defs_loop(
+        m.decls.names.len().wrap_add(1),
+        m,
+        0,
+        syms,
+        Core.Str.empty_strs(),
+        Core.Str.empty_str_map(),
+    );
+    Ir.EmitSmtSlice.mod_loop(
+        m.decls.names.len().wrap_add(1),
+        m,
+        0,
+        syms,
+        order,
+        def_map,
+        Core.Str.empty_strs(),
+        Core.Str.empty_strs(),
+        Core.Str.empty_strs(),
+        Core.Str.empty_strs(),
+        Core.Str.empty_strs(),
+    )
 }
 
 fn Ir.EmitSmtSlice.emit_order_loop(
@@ -162,46 +246,12 @@ fn Ir.EmitSmtSlice.mod_loop(
         let +ar = m.arena;
         let +kd = ds.kinds.get_str(idx);
         let +nm = ds.names.get_str(idx);
-        let +sp = ds.smt_params.get_str(idx);
         let +ex = ds.extra.get_str(idx);
         let +root = ds.roots.get_u64(idx);
-        let +fuel = ar.op.len().wrap_mul(4).wrap_add(64);
-        let +em = Core.Str.empty_str_map();
         let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(idx).bit_and(16) == 0;
         let +i1 = idx.wrap_add(1);
         if is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0 {
             Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
-        } else if is_fn && ex == "" && nm.starts_with("rt_") == false && nm.starts_with("ext__") == false && nm.starts_with("__dirt_") == false {
-            let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
-            if rsort != "" && sp != "SKIP" {
-                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
-                if sf.err == "" {
-                    let +sym = "fn__".concat(nm);
-                    let +def_kw = if sf.expr.contains(f"(${sym} ") { "(define-fun-rec " } else { "(define-fun " };
-                    let +line = f"${def_kw}${sym} (${sp}) ${rsort} ${sf.expr})\n";
-                    let +nord = if def_map.contains(sym) { order } else { order.push(sym) };
-                    Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, nord, def_map.insert(sym, line), lnames, llines, law_names, law_smts, law_labels)
-                } else {
-                    Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
-                }
-            } else {
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
-            }
-        } else if kd == "const" || kd == "layer_method" {
-            let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
-            if rsort != "" && (kd == "const" || sp != "SKIP") {
-                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
-                if sf.err == "" {
-                    let +sym = if kd == "const" { f"const__${nm}" } else { f"lm__${ex}__${nm}" };
-                    let +line = if kd == "const" { f"(define-fun ${sym} () ${rsort} ${sf.expr})\n" } else { f"(define-fun ${sym} (${sp}) ${rsort} ${sf.expr})\n" };
-                    let +nord = if def_map.contains(sym) { order } else { order.push(sym) };
-                    Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, nord, def_map.insert(sym, line), lnames, llines, law_names, law_smts, law_labels)
-                } else {
-                    Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
-                }
-            } else {
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
-            }
         } else if kd == "law_refl" {
             Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push(ex))
         } else if kd == "law" {
