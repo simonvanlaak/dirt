@@ -1,3 +1,16 @@
+fn Db.LawReq.all_provable_loop(rem: U64, +m: IrMod, +syms: SymTables, +names: Array<String>, idx: U64) -> Bool {
+    if rem == 0 || idx >= names.len() {
+        true
+    } else {
+        let +nm = names.get_str(idx);
+        if nm != "" && nm != "OK" && Db.LawReq.fn_is_provable(m, syms, nm) == false {
+            false
+        } else {
+            Db.LawReq.all_provable_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1))
+        }
+    }
+}
+
 fn Db.LawReq.all_provable_tys(rem: U64, +tys: Array<String>, idx: U64, +syms: SymTables) -> Bool {
     if rem == 0 || idx >= tys.len() {
         true
@@ -171,14 +184,17 @@ fn Db.LawReq.check_gates_with_ir(
     let _ea = Db.Store.ensure_def_attrs(db, st);
     let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
     let +lr_q0 = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_ne("substr(s.name, 1, 1)", "_").where_not_exists(rt_attr).where("s.name", "NOT LIKE", "Test.%").where("s.name", "NOT LIKE", "Rt.%").where_null("c.name");
+    let +snap_cnt = if only_changed { Core.Sql.run_ro(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", st)) } else { "0" };
+    let +snap_br = if snap_cnt != "0" && snap_cnt != "" && snap_cnt != "OK" && snap_cnt.starts_with("ERROR") == false { st } else { "main" };
+    let +sq = Core.Query.sql_quote(snap_br);
     let +lr_q = if only_changed {
-        lr_q0.left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
+        lr_q0.left_join("check_snap", "m", f"m.branch = ${sq} AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
     } else {
         lr_q0.order_by("s.name", "")
     };
     let +ht_q0 = Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test");
     let +ht_q = if only_changed {
-        ht_q0.left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
+        ht_q0.left_join("check_snap", "m", f"m.branch = ${sq} AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
     } else {
         ht_q0.order_by("s.name", "")
     };
@@ -345,7 +361,7 @@ fn Db.LawReq.ht_boundary_loop(rem: U64, +db: String, +st: String, +m: IrMod, +sy
                         true
                     } else {
                         let +pnames = all_pure.split(", ");
-                        Db.LawReq.filter_loop(pnames.len().wrap_add(1), m, syms, pnames, 0, "") == all_pure
+                        Db.LawReq.all_provable_loop(pnames.len().wrap_add(1), m, syms, pnames, 0)
                     }
                 } else {
                     true

@@ -1,3 +1,39 @@
+host_test Rt.TestVcs2.selftest_compiler_closure_seed_gate() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cc_seed_gate.dirt.db";
+        let _rm = Core.Proc.run_out("rm", "-rf", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _t1 = Db.Store.db_tee_src_core(db, "b1", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: U64) -> U64 { x.wrap_add(1) }", "c");
+        let _t2 = Db.Store.db_tee_src_core(db, "b1", "main", "fn main() -> U64 { Emit.Build.compile_dirt_source(41) }", "m");
+        let _p1 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("b1", "b1", "_m0_b1", ub, ue));
+        let +sh0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let +cm0 = Db.CovCompact.compiler_closure_manifest(db);
+        let _sm = Core.Sql.run(db, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh0)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh0}:${cm0}")));
+        let +stale0 = Db.Vcs.seed_is_stale(db);
+        let _bl = Db.Vcs.db_branch_create(db, "b_leaf");
+        let _tl = Db.Store.db_tee_src_core(db, "b_leaf", "Leaf.unused", "fn Leaf.unused(x: U64) -> U64 { x.wrap_add(9) }", "leaf");
+        let _pl = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("b_leaf", "b_leaf", "_m0_bl", ub, ue));
+        let +cm1 = Db.CovCompact.compiler_closure_manifest(db);
+        let +stale1 = Db.Vcs.seed_is_stale(db);
+        let +cl_src = Db.CovCompact.load_compiler_closure_src(db);
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _tc = Db.Store.db_tee_src_core(db, "b2", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: U64) -> U64 { x.wrap_add(2) }", "c2");
+        let _p2 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("b2", "b2", "_m0_b2", ub, ue));
+        let +cm2 = Db.CovCompact.compiler_closure_manifest(db);
+        let +stale2 = Db.Vcs.seed_is_stale(db);
+        let _cl = Core.Proc.run_out("rm", "-rf", db, "", "", "");
+        assert(stale0 == false, "seed clean after promote")
+            .wrap_add(assert_eq(cm1, cm0, "leaf def does not change compiler closure manifest"))
+            .wrap_add(assert(stale1 == false, "leaf def keeps seed_is_stale false"))
+            .wrap_add(assert(cl_src.contains("Emit.Build.compile_dirt_source") && cl_src.contains("Leaf.unused") == false, "closure src keeps compiler and strips leaf"))
+            .wrap_add(assert(cm2 != cm0, "compiler edit changes closure manifest"))
+            .wrap_add(assert(stale2 == true, "compiler edit marks seed_is_stale true"))
+    }
+}
+
 host_test Rt.TestVcs2.selftest_ephemeral_file_mirror() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +mk0 = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_eph_file_XXXXXX", "", "", "");

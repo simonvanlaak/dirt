@@ -86,8 +86,10 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, 
         let +rc = if from_db && Core.Proc.run_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Core.Fs.read_or(csp, "") != "" {
             Db.Ops.promote_finish(db_arg, from_db, src, cs2, csp, "", true)
         } else {
+            let +cl_src = if from_db { Db.CovCompact.load_compiler_closure_src(db_arg) } else { "" };
+            let +psrc = if cl_src != "" { cl_src } else { src };
             let +src_path = f"${d1}/src_main.dirt";
-            let _ws = Core.Fs.write_ok(src_path, src);
+            let _ws = Core.Fs.write_ok(src_path, psrc);
             let +c1_sub = if from_db {
                 let +exe = Db.Runner.self_exe_path();
                 if exe == "" || Db.Runner.is_test_bin(exe) { 999 } else {
@@ -97,7 +99,7 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> U64 needs { Fs, Process, Sqlite, Env, 
             } else {
                 Db.Runner.run_self_cmd(src_path, f"${d1}/dirt", "")
             };
-            let +c1 = if c1_sub == 999 { Db.Build.compile_file(src, f"${d1}/dirt") } else { c1_sub };
+            let +c1 = if c1_sub == 999 { Db.Build.compile_file(psrc, f"${d1}/dirt") } else { c1_sub };
             if c1 != 0 { c1 } else {
                 let +r2 = Core.Proc.run_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "--no-laws", "--no-budgets", "");
                 if r2.starts_with("0\n") == false {
@@ -558,7 +560,7 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: Bool, +src: String, +s2: Stri
             5
         } else {
             let +sh_v = if from_db { Core.Hash.content_hash(src) } else { "" };
-            let +mh_v = if from_db { Db.Vcs.main_manifest_hash(db_arg) } else { "" };
+            let +mh_v = if from_db { Db.CovCompact.compiler_closure_manifest(db_arg) } else { "" };
             let _seedh = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}"))) } else { "OK" };
             let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
             let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");

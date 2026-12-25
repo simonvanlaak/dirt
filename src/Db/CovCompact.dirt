@@ -1,3 +1,22 @@
+fn Db.CovCompact.compiler_closure_cte() -> DbQuery {
+    let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", "main").where_or(Core.Sql.pred().where_eq("name", "main").where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
+    let +r2 = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", "main").where_in("attr", Core.Str.empty_strs().push("runtime").push("register"));
+    let +step = Core.Query.with_join(Core.Sql.from_as("comp", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", "d.branch = 'main' AND d.def_name = c.name");
+    r1.union(r2).union(step)
+}
+
+fn Db.CovCompact.compiler_closure_manifest(+db: String) -> String needs { Sqlite } {
+    let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte()).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
+    if raw.starts_with("ERROR") {
+        ""
+    } else if raw == "" || raw == "OK" {
+        Db.Vcs.main_manifest_hash(db)
+    } else {
+        Core.Hash.content_hash(raw)
+    }
+}
+
 fn Db.CovCompact.cov_schema_tx() -> DbQuery {
     let +t0 = Core.Sql.tx().push(Core.Sql.create_table("cov_syms").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("val", "TEXT", "NOT NULL UNIQUE"));
     let +t1 = Db.Compact.tx_push_ddl(t0, Core.Query.new("CREATE TABLE WITHOUT ROWID", "cov_edges", "branch_id INTEGER NOT NULL, test_id INTEGER NOT NULL, def_id INTEGER NOT NULL, hash_id INTEGER NOT NULL, PRIMARY KEY (branch_id, test_id, def_id)"));
@@ -18,6 +37,17 @@ fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: 
     let +rt_miss = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "r.def_name");
     let +rt_uncov = Core.Sql.from_as("def_attrs", "r").select("1").where_eq("r.branch", branch).where_eq("r.attr", "runtime").where_in("r.arg", rt_args).where_not_exists(rt_miss);
     Core.Sql.pred().where_exists(has_self).where_not_exists(stale).where_not_exists(rt_uncov)
+}
+
+fn Db.CovCompact.load_compiler_closure_src(+db: String) -> String needs { Sqlite } {
+    let +has_main = Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", "main").where_eq("name", "main").limit(1));
+    if has_main != "1" {
+        ""
+    } else {
+        let +q = Core.Sql.from("defs").with_cte("comp", "name", Db.CovCompact.compiler_closure_cte()).select("src || char(10)").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", "");
+        let +raw = Core.Sql.run_ro(db, q);
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
+    }
 }
 
 fn Db.CovCompact.migrate_cov_to_edges(+db: String) -> U64 needs { Sqlite } {

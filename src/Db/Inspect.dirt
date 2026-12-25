@@ -211,7 +211,7 @@ fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs 
         let +chg_or = Core.Sql.pred().where_null("s.name").where_col("s.hash", "!=", "d.hash");
         let +decl_c = Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COUNT(*)").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").where_eq("d.branch", branch).where_not_in("d.kind", skip_k).where_or(chg_or));
         let +if_or = Core.Sql.pred().where_null("i.iface_hash").where_eq("i.iface_hash", "").where_col("i.iface_hash", "!=", "s.iface_hash");
-        let +if_c = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from_as("defs", "d").select("COUNT(*)").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").left_join("def_iface", "i", f"i.branch = ${bq} AND i.name = d.name").where_eq("d.branch", branch).where_eq("d.kind", "fn"), "AND", "s.name", "IS NOT NULL", "N", "").where_or(if_or));
+        let +if_c = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from_as("defs", "d").select("COUNT(*)").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").left_join("def_iface", "i", f"i.branch = ${bq} AND i.name = d.name").where_eq("d.branch", branch).where_eq("d.kind", "fn").where_col("d.hash", "!=", "s.hash"), "AND", "s.name", "IS NOT NULL", "N", "").where_or(if_or));
         if del_c != "0" || decl_c != "0" || if_c != "0" {
             ""
         } else {
@@ -222,7 +222,8 @@ fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs 
                 let +ch = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", f",${changed},");
                 let +rev_l = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev_laws", "r", "d.dep_name = r.name").where_eq("d.branch", branch));
                 let +seeds = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("ch", "c", "d.dep_name = c.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("rev_laws", "r").select("r.name").join("defs", "x", f"x.branch = ${bq} AND x.name = r.name").where_eq("x.kind", "law"));
-                let +need = Core.Sql.from("seeds").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", branch).where_eq("d.kind", "impl"));
+                let +need_step = Core.Query.with_join(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${bq} AND d.def_name = n.name");
+                let +need = Core.Sql.from("seeds").select("name").union(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl")).union(need_step);
                 let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
                 let +res = Core.Sql.run(db, Core.Sql.from("defs").with_cte("ch", "name", ch).with_cte("rev_laws", "name", rev_l).with_cte("seeds", "name", seeds).with_cte("need", "name", need).select("src || char(10)").where_eq("branch", branch).where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
                 if res == "OK" || res.starts_with("ERROR") { "" } else { res }
