@@ -1,0 +1,130 @@
+host_test Rt.TestDb2.selftest_early_cutoff_interface_hash() {
+    let +f_v1 = "fn inc(x: U64) -> U64 { x.wrap_add(1) }";
+    let +f_v2 = "fn inc(x: U64) -> U64 { let +y = x.wrap_add(2); y.sat_sub(1) }";
+    let +f_cap = "fn inc(x: U64) -> U64 needs { Fs } { x.wrap_add(1) }";
+    let +f_ret = "fn inc(x: U64) -> U32 { 1 }";
+    let +l_v1 = "law inc_gt(x: U8) -> { inc(x) == inc(x) }";
+    let +l_v2 = "law inc_gt(x: U8) -> { inc(x) > 0 }";
+    let +ih1 = Db.Store.iface_hash_of(f_v1);
+    let +ih2 = Db.Store.iface_hash_of(f_v2);
+    let +im1 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(f_v1));
+    let +im2 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(f_v2));
+    assert_eq(ih1, ih2, "body refactor preserves iface_hash")
+        .wrap_add(assert(im1 != im2, "body refactor changes impl_hash"))
+        .wrap_add(assert(ih1 != Db.Store.iface_hash_of(f_cap), "capability shift changes iface_hash"))
+        .wrap_add(assert(ih1 != Db.Store.iface_hash_of(f_ret), "return type shift changes iface_hash"))
+        .wrap_add(assert(Db.Store.iface_hash_of(l_v1) != Db.Store.iface_hash_of(l_v2), "law change shifts iface_hash"))
+}
+
+host_test Rt.TestDb2.selftest_fast_eval_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_eval.db";
+        let +sf = "/tmp/dt_fast_eval.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(sf, "fn helper(x: U64) -> U64 { x.wrap_add(1) }\nfn target(x: U64) -> U64 { helper(x).wrap_mul(2) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(99) }\n");
+        let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
+        let +sl = Db.Runner.eval_slice_src(db, "dev", "target(20)");
+        let +rc = Db.Query.db_eval(db, "dev", "target(20)");
+        assert(sl.contains("fn target("), "includes target")
+            .wrap_add(assert(sl.contains("fn helper("), "includes transitive helper"))
+            .wrap_add(assert(sl.contains("fn unrelated(") == false, "excludes unrelated"))
+            .wrap_add(assert_eq(rc, 0, "db_eval rc"))
+    } } } }
+}
+
+host_test Rt.TestDb2.selftest_fast_precheck_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_precheck.db";
+        let +sf = "/tmp/dt_fast_precheck.dirt";
+        let +sf2 = "/tmp/dt_fast_precheck_ok.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(sf, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\nfn bad_fn(x: U64) -> U64 { \"oops\" }\n");
+        let _w2 = Core.Fs.write_ok(sf2, "fn ok_fn(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _t = Db.Store.db_tee_batch_opt(db, "dev", sf, "init", false);
+        let +r_ok = Db.Inspect.db_fast_precheck(db, "dev", ",ok_fn,");
+        let +r_bad = Db.Inspect.db_fast_precheck(db, "dev", ",bad_fn,");
+        let +r_tee = Db.Store.db_tee(db, "dev", "ok_fn", sf2, "upd", false);
+        let +r_pat = Db.Store.db_patch_cli(db, "dev", "ok_fn", "x.wrap_add(1)", "x.wrap_add(2)", "bump", false, false, true);
+        let +sl = Core.Scan.precheck_slice_src(db, "dev", ",ok_fn,");
+        assert_eq(r_ok, 0, "valid fn passes precheck")
+            .wrap_add(assert_eq(r_bad, 1, "type-error fn warns on precheck"))
+            .wrap_add(assert_eq(r_tee, 0, "db_tee --no-check succeeds"))
+            .wrap_add(assert_eq(r_pat, 0, "db_patch_cli with precheck succeeds"))
+            .wrap_add(assert(sl.contains("fn ok_fn(") && sl.contains("fn bad_fn(") == false, "precheck slices only affected def"))
+    } } } }
+}
+
+host_test Rt.TestDb2.selftest_fast_test_only_slice() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_fast_test_only.db";
+        let +sf = "/tmp/dt_fast_test_only.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(sf, "struct Pair { a: U64, b: U64 }\nfn helper(p: Pair) -> U64 { p.a.wrap_add(p.b) }\nfn unrelated(x: U64) -> U64 { x.wrap_add(77) }\nhost_test t_target() { assert_eq(helper(Pair { a: 19, b: 23 }), 42, \"sum\") }\nhost_test t_other() { assert_eq(unrelated(1), 78, \"other\") }\n");
+        let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
+        let +sl = Db.Runner.test_slice_src(db, "dev", "t_target");
+        let +rc = Db.Query.db_test_only(db, "dev", "t_target");
+        assert(sl.contains("host_test t_target("), "slice includes target test")
+            .wrap_add(assert(sl.contains("fn helper("), "slice includes transitive helper"))
+            .wrap_add(assert(sl.contains("struct Pair"), "slice includes struct decl"))
+            .wrap_add(assert(sl.contains("fn unrelated(") == false, "slice excludes unrelated fn"))
+            .wrap_add(assert(sl.contains("host_test t_other(") == false, "slice excludes unrelated test"))
+            .wrap_add(assert_eq(rc, 0, "db_test_only passes via slice"))
+    } } } }
+}
+
+host_test Rt.TestDb2.selftest_git_mirror_batch() {
+    provide { RealFs } { provide { RealProcess } {
+        let +base = "/tmp/dt_gmb_test";
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", f"${base}/work", f"${base}/bare.git", "", "");
+        let _i1 = Core.Proc.run_out("git", "init", "--bare", f"${base}/bare.git", "", "");
+        let _i2 = Core.Proc.run_out("git", "init", f"${base}/work", "", "", "");
+        let _c1 = Core.Proc.run_out("git", "-C", f"${base}/work", "config", "user.email", "t@t");
+        let _c2 = Core.Proc.run_out("git", "-C", f"${base}/work", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/work/a.dirt", "fn a() -> U64 { 1 }\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/work/a.dirt.why", "a: init\n");
+        let +rc = Db.Mirror.git_mirror_batch(f"${base}/work/a.dirt", f"${base}/work/a.dirt.why", "", "single commit", f"${base}/bare.git", "main");
+        let +cnt = Core.Proc.run_out("git", f"--git-dir=${base}/bare.git", "rev-list", "--count", "main", "");
+        assert_eq(rc, 0, "git_mirror_batch rc").wrap_add(assert_eq(cnt.trim(), "0\n1", "single commit count"))
+    } }
+}
+
+host_test Rt.TestDb2.selftest_hash_sync_and_ci_worker() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +ldb = "/tmp/dt_sync_local.db";
+        let +hdb = "/tmp/dt_sync_hub.db";
+        let _rm = Core.Proc.run_out("rm", "-f", ldb, hdb, "", "");
+        let _i1 = Db.Store.db_init(ldb);
+        let _i2 = Db.Store.db_init(hdb);
+        let _t1 = Db.Store.db_tee_src_core(ldb, "agent/f1", "add1", "fn add1(x: U64) -> U64 { x.wrap_add(1) }", "add1");
+        let _l1 = Db.Store.db_tee_src_core(ldb, "agent/f1", "add1_ok", "law add1_ok(x: U8) -> { add1(x.to_u64()) == x.to_u64().wrap_add(1) }", "law add1");
+        let +bad_main = Db.Ops.db_sync_push(ldb, "main", hdb);
+        let +p1 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
+        let +p2 = Db.Ops.db_sync_push(ldb, "agent/f1", hdb);
+        let +ci = Db.Ops.db_ci_worker_once(hdb);
+        let +h_main = Core.Sql.run(hdb, Core.Sql.from("defs").select("name").where_eq("branch", "main").where_eq("name", "add1"));
+        let +rbac = Core.Fmt.pg_rbac_schema_sql();
+        assert_eq(bad_main, 7, "untrusted push to main blocked")
+            .wrap_add(assert_eq(p1, 0, "first push succeeds"))
+            .wrap_add(assert_eq(p2, 0, "idempotent second push succeeds"))
+            .wrap_add(assert_eq(ci, 0, "ci-worker verifies and merges"))
+            .wrap_add(assert_eq(h_main, "add1", "hub main advanced by ci-worker"))
+            .wrap_add(assert(rbac.contains("ENABLE ROW LEVEL SECURITY") && rbac.contains("dirt_ci_verifier"), "pg rbac schema complete"))
+    } } } } }
+}
+
+host_test Rt.TestDb2.selftest_hermetic_toolchain_hashes() {
+    provide { RealProcess } {
+        let +sh_h = Db.Ops.probe_bin_hash("sh");
+        let +k1 = Db.Ops.artifact_cache_key("int main(){return 0;}", "aaa", "bbb");
+        let +k2 = Db.Ops.artifact_cache_key("int main(){return 0;}", "ccc", "bbb");
+        let +k3 = Db.Ops.artifact_cache_key("int main(){return 0;}", "aaa", "ddd");
+        assert(sh_h != "", "probed sh binary hash")
+            .wrap_add(assert(k1 != k2, "different compiler hash invalidates artifact key"))
+            .wrap_add(assert(k1 != k3, "different linker hash invalidates artifact key"))
+    }
+}
+

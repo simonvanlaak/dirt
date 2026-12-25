@@ -1,0 +1,225 @@
+host_test Rt.TestDb4.selftest_provenance_blame_and_contract_log() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_prov_test.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _a1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-1"));
+        let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "gemini-4"));
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "initial impl");
+        let +h1 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
+        let _a2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "actor").set("value", "agent-2"));
+        let _m2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "model").set("value", "claude-4"));
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 { x.wrap_add(1) }", "identical ast");
+        let +h2 = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", "dev").where_eq("name", "calc"));
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "calc", "fn calc(x: U64) -> U64 needs { Io } { x.wrap_add(1) }", "cap shift");
+        let +p_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc"));
+        let +cc_cnt = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "calc").where_int_eq("contract_changed", "1"));
+        let +rc_log = Db.Mirror.db_log_contracts(db);
+        let +rc_bl = Db.Mirror.db_history(db, "dev", "calc");
+        assert_eq(h1, h2, "identical ASTs from different models hash identically")
+            .wrap_add(assert_eq(p_cnt, "3", "3 provenance records stored"))
+            .wrap_add(assert_eq(cc_cnt, "2", "2 contract shifts (initial + cap shift)"))
+            .wrap_add(assert_eq(rc_log, 0, "log --contracts ok"))
+            .wrap_add(assert_eq(rc_bl, 0, "blame ok"))
+    } } } }
+}
+
+host_test Rt.TestDb4.selftest_readonly_mirror_guard() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_ro_mirror.db";
+        let +mp = "/tmp/dt_ro_mirror.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, mp, "", "");
+        let _i = Db.Store.db_init(db);
+        let _r = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", mp).set("git_remote", "origin").set("git_branch", "main"));
+        let +w1 = Db.Mirror.mirror_write_guarded(db, mp, "fn ok() -> U64 { 1 }\n");
+        let +g_ok = Db.Query.db_check_mirror_guard(db, true);
+        let _uw = Core.Proc.run_out("chmod", "u+w", mp, "", "", "");
+        let _tamper = Core.Fs.write_ok(mp, "fn tampered() -> U64 { 999 }\n");
+        let +g_drift = Db.Query.db_check_mirror_guard(db, true);
+        let +g_warn = Db.Query.db_check_mirror_guard(db, false);
+        assert(w1, "mirror_write_guarded ok")
+            .wrap_add(assert_eq(g_ok, 0, "untouched mirror passes guard"))
+            .wrap_add(assert_eq(g_drift, 7, "out-of-band edit fails strict guard"))
+            .wrap_add(assert_eq(g_warn, 0, "out-of-band edit warns in non-strict mode"))
+    } } } }
+}
+
+host_test Rt.TestDb4.selftest_review_tools() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_rev_tools.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "foo", "fn foo(x: U64) -> U64 { x.wrap_add(1) }", "add one");
+        let +r_diff = Db.Mirror.db_diff_src(db, "dev", "main");
+        let +r_hist = Db.Mirror.db_history(db, "dev", "foo");
+        let _cov = Db.Schema.ensure_test_cov(db);
+        let _ins = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov").set("test", "test_foo").set("def", "foo").set("hash", "h1"));
+        let +r_cov = Db.Query.db_covers(db, "foo");
+        assert_eq(r_diff, 0, "diff --src").wrap_add(assert_eq(r_hist, 0, "history")).wrap_add(assert_eq(r_cov, 0, "covers"))
+    } } } }
+}
+
+host_test Rt.TestDb4.selftest_rust_collections_net_sync() {
+    provide { RealFs } { provide { RealProcess } {
+        let _rm = Core.Proc.run_out("rm", "-rf", "/tmp/dt_rcns_test", "", "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", "/tmp/dt_rcns_test", "", "", "");
+        let +src = r#"fn insert_many_set(rem: U64, s: Set<U64>) -> U64 {
+    if rem == 0 { s.len() } else { insert_many_set(rem.sat_sub(1), s.insert(rem)) }
+}
+fn rc_churn() -> U64 {
+    let +a = Array::new();
+    let +m = Map::new();
+    let +s = Set::new();
+    let +sb = StrBuf::new();
+    let +b = Bytes::from_str("abcdef");
+    let +sl = b.slice(1, 4);
+    a.len().wrap_add(m.len()).wrap_add(s.len()).wrap_add(sb.len()).wrap_add(sl.len())
+}
+fn run_net() -> Result<Bool, NetErr> needs { Net } {
+    let +ip = Net.dns_resolve("localhost")?;
+    let +dns_ok = ip == "127.0.0.1" || ip == "::1";
+    let +p0 = 19471;
+    let +l0 = match Net.tcp_listen(p0) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+    let +port = if l0 > 0 { p0 } else { 19472 };
+    let +listener = if l0 > 0 { l0 } else { Net.tcp_listen(19472)? };
+    let +client = Net.tcp_connect("127.0.0.1", port)?;
+    let +server = Net.tcp_accept(listener)?;
+    let +w1 = Net.tcp_write(client, "ping_tcp")?;
+    let +rd1 = Net.tcp_read(server, 64)?;
+    let +w2 = Net.tcp_write(server, "pong_tcp")?;
+    let +rd2 = Net.tcp_read(client, 64)?;
+    let +c1 = Net.tcp_close(client)?;
+    let +c2 = Net.tcp_close(server)?;
+    let +c3 = Net.tcp_close(listener)?;
+    Result::Ok(dns_ok && listener > 0 && client > 0 && server > 0 && w1 == 8 && rd1 == "ping_tcp" && w2 == 8 && rd2 == "pong_tcp" && c1 && c2 && c3)
+}
+fn run_all() -> String needs { Net, Sync } {
+    let +s1 = Set::new().insert("alpha").insert("beta").insert("alpha");
+    let +s1_ok = s1.len() == 2 && s1.contains("alpha") && s1.contains("beta") && s1.contains("gamma") == false;
+    let +s2 = s1.insert("gamma");
+    let +cow_ok = s1.contains("gamma") == false && s2.contains("gamma") && s2.len() == 3;
+    let +s3 = s2.remove("alpha");
+    let +s3_ok = s3.len() == 2 && s3.contains("alpha") == false && s3.contains("beta") && s3.contains("gamma");
+    let +s4 = s3.insert("alpha");
+    let +s4_ok = s4.len() == 3 && s4.contains("alpha");
+    let +u1 = Set::new().insert(10).insert(20).insert(10);
+    let +u1_ok = u1.len() == 2 && u1.contains(10) && u1.contains(20) && u1.contains(30) == false;
+    let +u2 = u1.remove(10);
+    let +u2_ok = u2.len() == 1 && u2.contains(10) == false && u2.contains(20);
+    let +b = Bytes::from_str("hello_dirt_bytes");
+    let +sl = b.slice(6, 10);
+    let +sl_str = match Bytes::from_utf8(sl) { Option::Some(x) => x, Option::None => "" };
+    let +sl_ok = sl_str == "dirt" && b.slice(100, 200).len() == 0 && b.slice(10, 4).len() == 0 && b.slice(0, 999).len() == 16;
+    let +f0 = MemStats::free_count();
+    let +churn_n = rc_churn();
+    let +f1 = MemStats::free_count();
+    let +rc_ok = churn_n == 3 && f1 >= f0.wrap_add(6);
+    let +r0 = MemStats::reuse_count();
+    let +many_n = insert_many_set(100, Set::new());
+    let +r1 = MemStats::reuse_count();
+    let +reuse_ok = many_n == 100 && r1 >= r0.wrap_add(90);
+    let +net_ok = match run_net() { Result::Ok(ok) => ok, Result::Err(_e) => false };
+    let +mx = Sync.mutex_new();
+    let +ml = Sync.mutex_lock(mx);
+    let +mu = Sync.mutex_unlock(mx);
+    let +at = Sync.atomic_new(10);
+    let +al0 = Sync.atomic_load(at);
+    let +as1 = Sync.atomic_store(at, 40);
+    let +prev = Sync.atomic_fetch_add(at, 2);
+    let +al1 = Sync.atomic_load(at);
+    let +sync_ok = mx > 0 && ml && mu && at > 0 && al0 == 10 && as1 && prev == 40 && al1 == 42;
+    f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${net_ok.to_str()}|${sync_ok.to_str()}"
+}
+fn main() -> String {
+    provide { RealNet } { provide { RealSync } { run_all() } }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rcns_test/t.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "rust_collections_net_sync compiles")
+            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
+    } }
+}
+
+host_test Rt.TestDb4.selftest_semantic_merge_and_rollback() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_rb_test.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _m0 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.base").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn App.base() -> U64 { 1 }"));
+        let _br1 = Db.Vcs.db_branch_create(db, "agent_a");
+        let _br2 = Db.Vcs.db_branch_create(db, "agent_b");
+        let _t1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a", "fn App.a(x: U64) -> U64 { App.base().wrap_add(x) }", "add a");
+        let _l1 = Db.Store.db_tee_src_core(db, "agent_a", "App.a_ok", "law App.a_ok(x: U8) -> { App.a(x.to_u64()) == x.to_u64().wrap_add(1) }", "law a");
+        let _t2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b", "fn App.b(x: U64) -> U64 { App.base().wrap_add(x).wrap_add(1) }", "add b");
+        let _l2 = Db.Store.db_tee_src_core(db, "agent_b", "App.b_ok", "law App.b_ok(x: U8) -> { App.b(x.to_u64()) == x.to_u64().wrap_add(2) }", "law b");
+        let +m1 = Db.Vcs.db_merge(db, "agent_a", false, false);
+        let +m2 = Db.Vcs.db_merge(db, "agent_b", false, false);
+        let +cnt_after = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let +rb = Db.Ops.db_rollback(db, "s1");
+        let +cnt_rb = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        assert_eq(m1, 0, "agent_a merges cleanly")
+            .wrap_add(assert_eq(m2, 0, "agent_b merges cleanly without conflict"))
+            .wrap_add(assert_eq(cnt_after, "5", "main has base + a + a_ok + b + b_ok"))
+            .wrap_add(assert_eq(rb, 0, "rollback s1 ok"))
+            .wrap_add(assert_eq(cnt_rb, "1", "main restored to pre-merge state"))
+    } } } } }
+}
+
+host_test Rt.TestDb4.selftest_test_cov_b_branch_cleanup() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_cov_cleanup.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "tmp_br");
+        let _ct = Db.Schema.ensure_test_cov(db);
+        let _ins = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").set("branch", "tmp_br").set("test", "t1").set("def", "d1").set("hash", "h1"));
+        let +rc_rm = Db.Vcs.db_branch_rm(db, "tmp_br");
+        let +rem_rm = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "tmp_br"));
+        let _b2 = Db.Vcs.db_branch_create(db, "tmp_drop");
+        let _ins2 = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").set("branch", "tmp_drop").set("test", "t1").set("def", "d1").set("hash", "h1"));
+        let _dr = Db.Vcs.db_drop_branch_quiet(db, "tmp_drop");
+        let +rem_dr = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "tmp_drop"));
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_rm, 0, "db_branch_rm succeeds")
+            .wrap_add(assert_eq(rem_rm, "0", "db_branch_rm purges test_cov_b rows"))
+            .wrap_add(assert_eq(rem_dr, "0", "db_drop_branch_quiet purges test_cov_b rows"))
+    } } } } }
+}
+
+host_test Rt.TestDb4.selftest_toolchain_contract() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_tc_test.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +k1 = Core.Hash.z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000", "comp-a");
+        let +k2 = Core.Hash.z3_verdict_key("(check-sat)", "Z3 4.13.0", "500000", "comp-a");
+        let +k3 = Core.Hash.z3_verdict_key("(check-sat)", "Z3 4.12.2", "500000", "comp-b");
+        let +fp1 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-a", "libpq-a", "comp-a");
+        let +fp2 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-b", "libpq-a", "comp-a");
+        let +fp3 = Db.Ops.host_fp_of("x86_64-pc-linux-gnu", "clang 18", "libsqlite3-a", "libpq-a", "comp-b");
+        let +self_h = Core.Hash.probe_file_hash("/proc/self/exe");
+        let +miss_h = Core.Hash.probe_file_hash("/tmp/dt_nonexistent_file_999999");
+        let +sq_h = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+        let +no_lib = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libdirt_does_not_exist.so.0");
+        let +rc_pin = Db.Ops.db_toolchain_pin(db);
+        let +rc_ok = Db.Ops.db_toolchain_check(db, true);
+        let _m = Core.Sql.run(db, Core.Sql.update("toolchain").set("z3_version", "Z3 0.0.0").where_int_eq("id", "1"));
+        let +rc_strict = Db.Ops.db_toolchain_check(db, true);
+        let +rc_warn = Db.Ops.db_toolchain_check(db, false);
+        assert(k1 != k2, "prover upgrade invalidates verdict key")
+            .wrap_add(assert(k1 != k3, "compiler hash change invalidates verdict key"))
+            .wrap_add(assert(fp1 != fp2, "libsqlite3 hash change invalidates host_fp"))
+            .wrap_add(assert(fp1 != fp3, "compiler hash change invalidates host_fp"))
+            .wrap_add(assert_eq(self_h.len(), 64, "probe_file_hash returns 64-char blake3 hex for /proc/self/exe"))
+            .wrap_add(assert_eq(miss_h, "absent", "probe_file_hash falls back cleanly for missing file"))
+            .wrap_add(assert_eq(sq_h.len(), 64, "probe_lib_hash content-hashes libsqlite3"))
+            .wrap_add(assert_eq(no_lib, "absent", "probe_lib_hash falls back cleanly for missing lib"))
+            .wrap_add(assert_eq(rc_pin, 0, "toolchain pin"))
+            .wrap_add(assert_eq(rc_ok, 0, "strict check passes when matching"))
+            .wrap_add(assert_eq(rc_strict, 7, "strict check fails on mismatch"))
+            .wrap_add(assert_eq(rc_warn, 0, "non-strict check warns and isolates"))
+    } } } }
+}
+

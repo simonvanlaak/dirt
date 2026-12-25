@@ -1,0 +1,145 @@
+host_test Rt.TestAx3.selftest_read_line_eof() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn main() -> U64 { provide { RealIo } { let +a = Io.read_line(); let +b = Io.read_line(); let +c = Io.read_line(); let +d = Io.read_line(); let _p = Io.println(f\"${a}|${b}|${c}|${d}\"); 0 } }\n";
+        let +bin = "/tmp/dt_readline_eof.bin";
+        let +brc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "first\n\nlast") } else { "BUILD_FAIL" };
+        let +out_empty = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "") } else { "BUILD_FAIL" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert_eq(brc, 0, "compile_direct_bin succeeds")
+            .wrap_add(assert(out.contains("first||last|__EOF__"), f"blank line preserved and EOF sentinel returned: ${out}"))
+            .wrap_add(assert(out_empty.contains("__EOF__|__EOF__|__EOF__|__EOF__"), f"empty stdin returns __EOF__: ${out_empty}"))
+    } } }
+}
+
+host_test Rt.TestAx3.selftest_strict_fs_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = Fs.read_file(p)?;
+    Result::Ok(s)
+}
+fn outer_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = inner_read(p)?;
+    Result::Ok(s)
+}
+fn main() -> String {
+    provide { RealFs } {
+        match outer_read("/nonexistent/dirt_strict_fs_missing_99999.txt") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"MSG=${e.msg}|TRACE=${e.trace()}",
+        }
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> U64 needs { Fs } { let _ = Fs.write_file(\"/tmp/dt_drop.txt\", \"x\"); 0 }\nfn main() -> U64 { provide { RealFs } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_fs_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_fs_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +mk_ok = Core.Fs.mkdir_ok("/tmp/dt_strict_fs_dir");
+        let +ents = Core.Fs.dir_or_empty("/tmp/dt_strict_fs_dir");
+        assert_eq(rc_bin, 0, "strict_fs trace binary compiles")
+            .wrap_add(assert(mk_ok && ents.len() >= 0, "Core.Fs.mkdir_ok and dir_or_empty work"))
+            .wrap_add(assert(out.contains("MSG=ERROR: FsReadFailed:"), f"FsErr msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("TRACE=") && out.contains("Fs.read_file") && out.contains("inner_read") && out.contains("outer_read"), f"FsErr Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Fs.write_file rejected with DroppedResult: ${r_drop.err}"))
+    } }
+}
+
+host_test Rt.TestAx3.selftest_strict_process_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_exec() -> Result<I64, ProcErr> needs { Process } {
+    let +rc = Process.exec(Array::new(), Array::new(), false, "", 0, "", "")?;
+    Result::Ok(rc)
+}
+fn outer_exec() -> Result<I64, ProcErr> needs { Process } {
+    let +rc = inner_exec()?;
+    Result::Ok(rc)
+}
+fn inner_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = Process.run_bin_out(bin, "", "", "", "", "")?;
+    Result::Ok(out)
+}
+fn outer_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = inner_run(bin)?;
+    Result::Ok(out)
+}
+fn main() -> String {
+    provide { RealProcess } {
+        let +s1 = match outer_exec() {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v.to_str()}",
+            Result::Err(e) => f"EMSG=${e.msg}|ETRACE=${e.trace()}",
+        };
+        let +s2 = match outer_run("") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"RMSG=${e.msg}|RTRACE=${e.trace()}",
+        };
+        f"${s1}||${s2}"
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> U64 needs { Process } { let _ = Process.run_bin_out(\"echo\", \"hi\", \"\", \"\", \"\", \"\"); 0 }\nfn main() -> U64 { provide { RealProcess } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_proc_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_proc_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +out_env = Core.Proc.run_env("sh", "DIRT_PROC_TEST_K", "ok99", "-c", "printf '%s' \"$DIRT_PROC_TEST_K\"");
+        let +out_stdin = Core.Proc.run_stdin("cat", "", "", "stdin_ok_7");
+        let +erb_rc = provide { RealIo } { Db.Runner.eval_run_bin("/bin/true") };
+        assert_eq(rc_bin, 0, "strict_process trace binary compiles")
+            .wrap_add(assert_eq(erb_rc, 0, "Core.Runner.eval_run_bin works"))
+            .wrap_add(assert(out.contains("EMSG=ERROR: ProcEmptyArgv"), f"ProcErr exec msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("ETRACE=") && out.contains("Process.exec") && out.contains("inner_exec") && out.contains("outer_exec"), f"ProcErr exec Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(out.contains("RMSG=ERROR: ProcEmptyBin"), f"ProcErr run_bin_out msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("RTRACE=") && out.contains("Process.run_bin_out") && out.contains("inner_run") && out.contains("outer_run"), f"ProcErr run_bin_out Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Process.run_bin_out rejected with DroppedResult: ${r_drop.err}"))
+            .wrap_add(assert(out_env.starts_with("0\nok99"), f"Core.Proc.run_env works: ${out_env}"))
+            .wrap_add(assert(out_stdin.starts_with("0\nstdin_ok_7"), f"Core.Proc.run_stdin works: ${out_stdin}"))
+    } }
+}
+
+host_test Rt.TestAx3.selftest_strict_sqlite_and_unconditional_contract() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } {
+        let +src = r#"effect Sqlite {
+    fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>;
+}
+extern layer RealSqlite : Sqlite {
+    fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>;
+}
+fn inner_sql(+sql: String) -> Result<String, DbErr> needs { Sqlite } {
+    let +s = Sqlite.exec(":memory:", sql, "", "", "")?;
+    Result::Ok(s)
+}
+fn outer_sql(+sql: String) -> Result<String, DbErr> needs { Sqlite } {
+    let +s = inner_sql(sql)?;
+    Result::Ok(s)
+}
+fn main() -> String {
+    provide { RealSqlite } {
+        match outer_sql("SELECT * FROM nonexistent_dirt_strict_tbl_999") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"MSG=${e.msg}|TRACE=${e.trace()}",
+        }
+    }
+}
+"#;
+        let +drop_src = "effect Sqlite { fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nextern layer RealSqlite : Sqlite { fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nfn bad() -> U64 needs { Sqlite } { let _ = Sqlite.exec(\":memory:\", \"SELECT 1\", \"\", \"\", \"\"); 0 }\nfn main() -> U64 { provide { RealSqlite } { bad() } }\n";
+        let +bad_fs = "effect Fs { fn bad() -> String; }\nextern layer RealFs for Fs {}\nfn main() -> U64 { 0 }\n";
+        let +bad_sq = "effect Sqlite { fn bad() -> String; }\nextern layer RealSqlite for Sqlite {}\nfn main() -> U64 { 0 }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +r_bad_fs = Emit.Build.compile_dirt_source(bad_fs);
+        let +r_bad_sq = Emit.Build.compile_dirt_source(bad_sq);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_sqlite_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_sqlite_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let _bt = Db.Policy.budget_ensure_table(":memory:");
+        let +ok_val = Core.Sql.run(":memory:", Core.Sql.select_val("42"));
+        let +err_val = Core.Sql.run(":memory:", Core.Sql.from("nonexistent_dirt_strict_tbl_999").select("*"));
+        assert_eq(rc_bin, 0, "strict_sqlite trace binary compiles")
+            .wrap_add(assert(out.contains("MSG=ERROR"), f"DbErr msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("TRACE=") && out.contains("Sqlite.exec") && out.contains("inner_sql") && out.contains("outer_sql"), f"DbErr Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Sqlite.exec rejected with DroppedResult: ${r_drop.err}"))
+            .wrap_add(assert_eq(ok_val, "42", "Core.Sql.exec returns Ok value"))
+            .wrap_add(assert(err_val.starts_with("ERROR"), f"Core.Sql.exec returns Err msg: ${err_val}"))
+            .wrap_add(assert(r_bad_fs.err.contains("FallibleEffectMustReturnResult"), f"RealFs legacy exemption gone: ${r_bad_fs.err}"))
+            .wrap_add(assert(r_bad_sq.err.contains("FallibleEffectMustReturnResult"), f"RealSqlite legacy exemption gone: ${r_bad_sq.err}"))
+    } } }
+}
+

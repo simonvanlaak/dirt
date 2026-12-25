@@ -1,0 +1,182 @@
+host_test Rt.TestAx1.selftest_ax_rebase_worktree_rt_diag() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_ax_b2.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let _w0 = Core.Fs.write_ok("/tmp/dt_ax_r0.dirt", "fn f(x: U64) -> U64 { x }\n");
+        let _b0 = Db.Vcs.db_branch_create(db, "b0");
+        let _t0 = Db.Store.db_tee(db, "b0", "f", "/tmp/dt_ax_r0.dirt", "init", false);
+        let _l0 = Db.Store.db_tee_src_core(db, "b0", "f_ok", "law f_ok(x: U8) -> { f(x.to_u64()) >= x.to_u64() && f(x.to_u64()) <= x.to_u64().wrap_add(10) }", "law f");
+        let _m0 = Db.Vcs.db_merge(db, "b0", false, false);
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _p1 = Db.Store.db_patch(db, "b1", "f", "{ x }", "{ x.wrap_add(1) }", "m1", false);
+        let _m1 = Db.Vcs.db_merge(db, "b1", false, false);
+        let _p2 = Db.Store.db_patch(db, "b2", "f", "{ x }", "{ x.wrap_add(2) }", "m2", false);
+        let +rc_strict = Db.Mirror.db_rebase(db, "b2");
+        let +rc_ours = Db.Mirror.db_rebase_opts(db, "b2", "ours");
+        let +src_ours = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "b2").where_eq("name", "f"));
+        let _b3 = Db.Vcs.db_branch_create(db, "b3");
+        let _p3 = Db.Store.db_patch(db, "b2", "f", "wrap_add(2)", "wrap_add(3)", "m3", false);
+        let _m2 = Db.Vcs.db_merge(db, "b2", false, false);
+        let _p4 = Db.Store.db_patch(db, "b3", "f", "wrap_add(1)", "wrap_add(4)", "m4", false);
+        let +rc_theirs = Db.Mirror.db_rebase_opts(db, "b3", "theirs");
+        let +src_theirs = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "b3").where_eq("name", "f"));
+        let +diag = Ir.Amd64Link.fmt_rt_err("fn foo() -> U64 {\n    let x = 1;\n    x.bad()\n}\n", "DirectRtLowerError", "UnknownMethod at 3:7 (token 'bad')");
+        let _cl = Core.Fs.rm_quiet(db);
+        assert_eq(rc_strict, 9, "strict rebase detects conflict")
+            .wrap_add(assert_eq(rc_ours, 0, "rebase --ours succeeds"))
+            .wrap_add(assert(src_ours.contains("wrap_add(2)"), "rebase --ours keeps branch version"))
+            .wrap_add(assert_eq(rc_theirs, 0, "rebase --theirs succeeds"))
+            .wrap_add(assert(src_theirs.contains("wrap_add(3)"), "rebase --theirs takes main version"))
+            .wrap_add(assert(diag.contains("[in foo: x.bad()]"), f"rt diag includes fn+line: ${diag}"))
+    } } } } }
+}
+
+host_test Rt.TestAx1.selftest_commutative_merge_and_hermetic_tmp() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { provide { RealEnv } {
+        let _wh = Core.Fs.write_ok("/tmp/dt_hermetic_probe.txt", "isolated42");
+        let +got_h = Core.Fs.read_or("/tmp/dt_hermetic_probe.txt", "");
+
+        let +db = "/tmp/dt_comm_merge.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "b0");
+        let _w1 = Core.Fs.write_ok("/tmp/dt_cm_a.dirt", "fn Foo.a(x: U64) -> U64 { x }\n");
+        let _w2 = Core.Fs.write_ok("/tmp/dt_cm_b.dirt", "fn Bar.b(x: U64) -> U64 { x }\n");
+        let _t1 = Db.Store.db_tee(db, "b0", "Foo.a", "/tmp/dt_cm_a.dirt", "init", false);
+        let _t2 = Db.Store.db_tee(db, "b0", "Bar.b", "/tmp/dt_cm_b.dirt", "init", false);
+        let _l1 = Db.Store.db_tee_src_core(db, "b0", "Foo.a_ok", "law Foo.a_ok(x: U8) -> { Foo.a(x.to_u64()) >= x.to_u64() && Foo.a(x.to_u64()) <= x.to_u64().wrap_add(100) }", "law a");
+        let _l2 = Db.Store.db_tee_src_core(db, "b0", "Bar.b_ok", "law Bar.b_ok(x: U8) -> { Bar.b(x.to_u64()) >= x.to_u64() && Bar.b(x.to_u64()) <= x.to_u64().wrap_add(100) }", "law b");
+        let _m0 = Db.Vcs.db_merge(db, "b0", false, false);
+
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _p1 = Db.Store.db_patch(db, "b1", "Foo.a", "{ x }", "{ x.wrap_add(1) }", "edit a", false);
+        let _p2 = Db.Store.db_patch(db, "b2", "Bar.b", "{ x }", "{ x.wrap_add(2) }", "edit b", false);
+
+        let _snap = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("base_defs").where_eq("branch", "_m0_b2")).push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select("'_m0_b2', name, hash").where_eq("branch", "main"))));
+        let _m1 = Db.Vcs.db_merge(db, "b1", false, false);
+        let +comm_ok = Db.Merge.is_commutative(db, "b2", "_m0_b2");
+        let _ad = Db.Merge.apply_delta_to_main(db, "_m_b2", "b2", "_m0_b2");
+        let +sa = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Foo.a"));
+        let +sb = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Bar.b"));
+
+        let _b3 = Db.Vcs.db_branch_create(db, "b3");
+        let _b4 = Db.Vcs.db_branch_create(db, "b4");
+        let _p3 = Db.Store.db_patch(db, "b3", "Foo.a", "wrap_add(1)", "wrap_add(10)", "edit a3", false);
+        let _p4 = Db.Store.db_patch(db, "b4", "Foo.a", "wrap_add(1)", "wrap_add(20)", "edit a4", false);
+        let _sn3 = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("base_defs").where_eq("branch", "_m0_b4")).push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select("'_m0_b4', name, hash").where_eq("branch", "main"))));
+        let _m3 = Db.Vcs.db_merge(db, "b3", false, false);
+        let +overlap_blocked = Db.Merge.is_commutative(db, "b4", "_m0_b4") == false;
+
+        let +av = Array::new().push("dirt").push("merge").push(db).push("b4").push("--ours");
+        let +rc_ours = Db.Merge.merge_cli(av, db, "b4");
+        let +sa_ours = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Foo.a"));
+
+        assert_eq(got_h, "isolated42", "/tmp probe roundtrip")
+            .wrap_add(assert(comm_ok, "disjoint branches detected as commutative"))
+            .wrap_add(assert(sa.contains("wrap_add(1)") && sb.contains("wrap_add(2)"), "apply_delta_to_main preserves both concurrent merges"))
+            .wrap_add(assert(overlap_blocked, "overlapping branch detected as non-commutative"))
+            .wrap_add(assert_eq(rc_ours, 0, "dirt merge --ours resolves conflict and merges in one call"))
+            .wrap_add(assert(sa_ours.contains("wrap_add(20)"), "merge --ours landed branch version"))
+    } } } } }
+}
+
+host_test Rt.TestAx1.selftest_declarative_register() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +ok_src = "@register(Ops, \"mul\")\nfn op_mul(x: U64) -> U64 { x.wrap_mul(3) }\n@register(Ops, \"add\")\nfn op_add(x: U64) -> U64 { x.wrap_add(10) }\nfn run_op(k: String, x: U64) -> U64 { dispatch Ops(k, x) else x.wrap_add(1) }\nlaw disp_add(x: U64) -> { run_op(\"add\", x) == x.wrap_add(10) }\nlaw disp_mul(x: U64) -> { run_op(\"mul\", x) == x.wrap_mul(3) }\nlaw disp_fb(x: U64) -> { run_op(\"other\", x) == x.wrap_add(1) }\nfn empty_disp(k: String) -> U64 { dispatch EmptyGrp(k, 7) else 99 }\nfn main() -> U64 {\n    let +a = run_op(\"add\", 5);\n    let +b = run_op(\"mul\", 4);\n    let +c = run_op(\"nope\", 6);\n    let +d = empty_disp(\"z\");\n    provide { RealIo } { let _p = Io.println(f\"${a.to_str()},${b.to_str()},${c.to_str()},${d.to_str()}\"); 0 }\n}\n";
+        let +bin = "/tmp/dt_reg_test_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let +crc = Db.Build.compile_file(ok_src, bin);
+        let +run_out = if crc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "COMPILE_FAIL" };
+        let _rm1 = Core.Fs.rm_quiet(bin);
+        let +bad_ret_src = "@register(BadR, \"a\")\nfn br_a(x: U64) -> String { \"hi\" }\nfn run_br(k: String, x: U64) -> U64 { dispatch BadR(k, x) else 0 }\n";
+        let +bad_ret_cr = Emit.Build.check_dirt_source(bad_ret_src);
+        let +dup_src = "@register(G, \"k\")\nfn f1(x: U64) -> U64 { x }\n@register(G, \"k\")\nfn f2(x: U64) -> U64 { x.wrap_add(1) }\n";
+        let +dup_cr = Emit.Build.check_dirt_source(dup_src);
+        let +eff_bad_src = "effect Ping { fn ping() -> U64; }\n@register(Hooks, \"p\")\nfn on_ping() -> U64 needs { Ping } { Ping.ping() }\nfn call_hooks(k: String) -> U64 { dispatch Hooks(k) else 0 }\n";
+        let +eff_bad_cr = Emit.Build.check_dirt_source(eff_bad_src);
+        let +eff_ok_src = "effect Ping { fn ping() -> U64; }\nlayer FixedPing for Ping { fn ping() -> U64 { 42 } }\n@register(Hooks, \"p\")\nfn on_ping() -> U64 needs { Ping } { Ping.ping() }\nfn call_hooks_needs(k: String) -> U64 needs { Ping } { dispatch Hooks(k) else 0 }\nfn call_hooks_prov(k: String) -> U64 { provide { FixedPing } { dispatch Hooks(k) else 0 } }\n";
+        let +eff_ok_cr = Emit.Build.check_dirt_source(eff_ok_src);
+        let +bad_key_src = "fn bad_k() -> U64 { dispatch EmptyGrp(123) else 0 }\n";
+        let +bad_key_cr = Emit.Build.check_dirt_source(bad_key_src);
+        assert_eq(crc, 0, "multi-handler @register + dispatch compiles and proves laws")
+            .wrap_add(assert_eq(run_out.trim(), "0\n15,12,7,99", "native binary executes matched keys, fallback, and empty group"))
+            .wrap_add(assert(bad_ret_cr.err.contains("TypeMismatch"), "handler return type incompatible with fallback rejected"))
+            .wrap_add(assert(dup_cr.err.contains("DuplicateRegistryKey"), "duplicate @register key rejected"))
+            .wrap_add(assert(eff_bad_cr.err.contains("MissingCapability"), "effectful @register requires caller capability"))
+            .wrap_add(assert_eq(eff_ok_cr.err, "", "effectful @register allowed with needs or provide"))
+            .wrap_add(assert(bad_key_cr.err.contains("TypeMismatch"), "non-String dispatch key rejected"))
+    } } } } }
+}
+
+host_test Rt.TestAx1.selftest_fallible_effect_contract() {
+    let +bad_eff = "effect CustomApi { fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn main() -> U64 { 0 }\n";
+    let +r_bad = Emit.Build.compile_dirt_source(bad_eff);
+    let +inf_eff = "effect CustomApi { @infallible fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn use_it() -> String needs { CustomApi } { CustomApi.fetch(\"x\") }\nfn main() -> U64 { 0 }\n";
+    let +r_inf = Emit.Build.compile_dirt_source(inf_eff);
+    let +ok_res = "effect CustomApi { fn fetch(u: String) -> Result<String, HttpErr>; }\nextern layer RealCustomApi for CustomApi {}\nfn use_it() -> Result<String, HttpErr> needs { CustomApi } { let +v = CustomApi.fetch(\"x\")?; Result::Ok(v) }\nfn main() -> U64 { 0 }\n";
+    let +r_ok = Emit.Build.compile_dirt_source(ok_res);
+    let +drop_res = "effect CustomApi { fn fetch(u: String) -> Result<String, HttpErr>; }\nextern layer RealCustomApi for CustomApi {}\nfn bad_use() -> U64 needs { CustomApi } { let _ = CustomApi.fetch(\"x\"); 0 }\nfn main() -> U64 { 0 }\n";
+    let +r_drop = Emit.Build.compile_dirt_source(drop_res);
+    let +rt_src = "fn mk() -> Result<String, HttpErr> { Result::Err(HttpErr { msg: \"boom\" }) }\nfn main() -> String { match mk() { Result::Ok(v) => v, Result::Err(e) => e.trace() } }\n";
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(rt_src);
+    let (hex, aerr) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+    let +c3 = Ir.RtBundle.tier_src(2);
+    assert(r_bad.err.contains("FallibleEffectMustReturnResult"), f"unmarked extern effect rejected: ${r_bad.err}")
+        .wrap_add(assert_eq(r_inf.err, "", "infallible extern effect accepted"))
+        .wrap_add(assert_eq(r_ok.err, "", "Result<String, HttpErr> extern effect accepted"))
+        .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"discarded Result rejected: ${r_drop.err}"))
+        .wrap_add(assert_eq(im.err, "", "prelude HttpErr lowers cleanly"))
+        .wrap_add(assert_eq(aerr, "", "core3_src with rt__res_* compiles cleanly"))
+        .wrap_add(assert(hex.len() > 0, "native binary emitted"))
+        .wrap_add(assert(c3.contains("rt__res_ok") && c3.contains("rt__res_err1") && c3.contains("rt__res_err2"), "rt__res helpers present in core2 bundle"))
+}
+
+host_test Rt.TestAx1.selftest_from_json_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"struct Inner { count: U64 }
+struct Req { name: String, inner: Inner }
+fn parse_req(+s: String) -> Result<Req, JsonErr> {
+    let +v = Req::from_json(s)?;
+    Result::Ok(v)
+}
+fn outer_fn(+s: String) -> Result<U64, JsonErr> {
+    let +r = parse_req(s)?;
+    Result::Ok(r.inner.count)
+}
+fn main() -> String {
+    let +ok_s = match outer_fn("{\"name\":\"ci\",\"inner\":{\"count\":7}}") {
+        Result::Ok(n) => f"OK:${n.to_str()}",
+        Result::Err(e) => f"UNEXP:${e.field}:${e.reason}",
+    };
+    let +bad_obj = match outer_fn("not-an-object") {
+        Result::Ok(_) => "UNEXP_OBJ",
+        Result::Err(e) => f"OBJ:${e.field}|${e.reason}|${e.trace()}",
+    };
+    let +bad_fld = match outer_fn("{\"inner\":{\"count\":7}}") {
+        Result::Ok(_) => "UNEXP_FLD",
+        Result::Err(e) => f"FLD:${e.field}|${e.reason}|${e.trace()}",
+    };
+    let +bad_sub = match outer_fn("{\"name\":\"ci\",\"inner\":{\"count\":\"oops\"}}") {
+        Result::Ok(_) => "UNEXP_SUB",
+        Result::Err(e) => f"SUB:${e.field}|${e.reason}|${e.trace()}",
+    };
+    f"${ok_s}\n${bad_obj}\n${bad_fld}\n${bad_sub}"
+}
+"#;
+        let +drop_src = "struct Item { id: U64 }\nfn main() -> U64 { let _ = Item::from_json(\"{}\"); 0 }\n";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +cd = Emit.Build.compile_dirt_source(drop_src);
+        let +ok_b = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_from_json_res.bin") == 0;
+        let +out = if ok_b { Core.Proc.run_out("/tmp/dt_from_json_res.bin", "", "", "", "", "") } else { f"BUILD_FAIL:${cr.err}" };
+        assert_eq(cr.err, "", "from_json Result program compiles")
+            .wrap_add(assert(cd.err.contains("DroppedResult"), f"discarded from_json rejected: ${cd.err}"))
+            .wrap_add(assert(out.contains("OK:7"), f"valid from_json ok: ${out}"))
+            .wrap_add(assert(out.contains("OBJ:|invalid json object|") && out.contains("@outer_fn:"), f"invalid json object trace: ${out}"))
+            .wrap_add(assert(out.contains("FLD:name|expected String|") && out.contains("@parse_req:") && out.contains("@outer_fn:"), f"missing field error + trace: ${out}"))
+            .wrap_add(assert(out.contains("SUB:count|expected U64|") && out.contains("(inner)") && out.contains("@outer_fn:"), f"nested struct field error + trace: ${out}"))
+    } }
+}
+
