@@ -148,6 +148,31 @@ fn Smt.Native.fast_is_nonneg(fuel: U64, +e: String, +nonneg: Map<String, String>
     }
 }
 
+fn Smt.Native.fast_norm_binop(fuel: U64, +op: String, +a: String, +b: String) -> String {
+    if op == "+" {
+        let +ap = Core.Util.sexp_args(a);
+        let +bp = Core.Util.sexp_args(b);
+        if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str() }
+        else if a == "0" { b } else if b == "0" { a }
+        else if ap.len() == 3 && ap.get_str(0) == "-" && ap.get_str(2).trim() == b { ap.get_str(1).trim() }
+        else if bp.len() == 3 && bp.get_str(0) == "-" && bp.get_str(2).trim() == a { bp.get_str(1).trim() }
+        else if Core.Str.str_lt(a, b) { f"(+ ${a} ${b})" } else { f"(+ ${b} ${a})" }
+    } else if op == "*" {
+        if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str() }
+        else if a == "0" || b == "0" { "0" } else if a == "1" { b } else if b == "1" { a }
+        else if Core.Str.str_lt(a, b) { f"(* ${a} ${b})" } else { f"(* ${b} ${a})" }
+    } else if op == "-" {
+        if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) { Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str() }
+        else if b == "0" { a } else if a == b { "0" } else { f"(- ${a} ${b})" }
+    } else if op == "mod" || op == "div" {
+        Smt.Str.norm_mod_div(op, a, b)
+    } else if op == "str.++" || op == "str.at_byte" || op == "str.prefixof" || op == "str.suffixof" || op == "str.contains" {
+        Smt.Str.norm_binop(fuel, op, a, b)
+    } else {
+        Smt.Native.fast_norm_bool(op, a, b)
+    }
+}
+
 fn Smt.Native.fast_norm_bool(+op: String, +a: String, +b: String) -> String {
     if op == "and" {
         if a == "false" || b == "false" { "false" }
@@ -199,8 +224,9 @@ fn Smt.Native.fast_norm_expr(fuel: U64, +e: String) -> String {
                 else if sp.len() == 2 && sp.get_str(0) == "not" { sp.get_str(1).trim() }
                 else { f"(not ${sub})" }
             } else if op == "str.len" {
-                let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-                Smt.Str.norm_len(fuel.sat_sub(1), sub)
+                Smt.Str.norm_len(fuel.sat_sub(1), Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1)))
+            } else if op == "str.trim" || op == "int.to_str" {
+                Smt.Str.norm_unary(op, Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1)))
             } else if op == "opt__is_some" || op == "opt__val" || op == "res__is_ok" || op == "res__ok_val" || op == "res__err_val" || op.starts_with("fld__") || op.starts_with("is__dt__") {
                 let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
                 let +r = Core.Sexp.reduce_adt(op, sub);
@@ -211,6 +237,11 @@ fn Smt.Native.fast_norm_expr(fuel: U64, +e: String) -> String {
             } else {
                 tr
             }
+        } else if ps.len() == 4 && (ps.get_str(0) == "str.slice" || ps.get_str(0) == "str.replace") {
+            let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+            let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
+            let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
+            Smt.Str.norm_ternary(ps.get_str(0), a, b, c)
         } else if ps.len() == 4 && ps.get_str(0) == "ite" {
             let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +t = Smt.Native.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(2), c, true));
@@ -222,31 +253,9 @@ fn Smt.Native.fast_norm_expr(fuel: U64, +e: String) -> String {
             else if t == "false" && el == "true" { f"(not ${c})" }
             else { f"(ite ${c} ${t} ${el})" }
         } else if ps.len() == 3 {
-            let +op = ps.get_str(0);
             let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
-            if op == "+" {
-                let +ap = Core.Util.sexp_args(a);
-                let +bp = Core.Util.sexp_args(b);
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_add(Core.Str.str_to_u64(b)).to_str() }
-                else if a == "0" { b } else if b == "0" { a }
-                else if ap.len() == 3 && ap.get_str(0) == "-" && ap.get_str(2).trim() == b { ap.get_str(1).trim() }
-                else if bp.len() == 3 && bp.get_str(0) == "-" && bp.get_str(2).trim() == a { bp.get_str(1).trim() }
-                else if Core.Str.str_lt(a, b) { f"(+ ${a} ${b})" } else { f"(+ ${b} ${a})" }
-            } else if op == "*" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) { Core.Str.str_to_u64(a).wrap_mul(Core.Str.str_to_u64(b)).to_str() }
-                else if a == "0" || b == "0" { "0" } else if a == "1" { b } else if b == "1" { a }
-                else if Core.Str.str_lt(a, b) { f"(* ${a} ${b})" } else { f"(* ${b} ${a})" }
-            } else if op == "-" {
-                if Lex.is_uint_str(a) && Lex.is_uint_str(b) && Core.Str.str_to_u64(a) >= Core.Str.str_to_u64(b) { Core.Str.str_to_u64(a).sat_sub(Core.Str.str_to_u64(b)).to_str() }
-                else if b == "0" { a } else if a == b { "0" } else { f"(- ${a} ${b})" }
-            } else if op == "mod" || op == "div" {
-                Smt.Str.norm_mod_div(op, a, b)
-            } else if op == "str.++" || op == "str.at_byte" || op == "str.prefixof" || op == "str.suffixof" || op == "str.contains" {
-                Smt.Str.norm_binop(fuel.sat_sub(1), op, a, b)
-            } else {
-                Smt.Native.fast_norm_bool(op, a, b)
-            }
+            Smt.Native.fast_norm_binop(fuel.sat_sub(1), ps.get_str(0), a, b)
         } else {
             tr
         }

@@ -31,6 +31,10 @@ fn Smt.Eval.eval_adt_unary(+op: String, +v: String) -> String {
         ""
     } else if op == "str.len" {
         if Smt.Str.is_lit(v) { Smt.Str.unquote(v).len().to_str() } else { "" }
+    } else if op == "str.trim" {
+        if Smt.Str.is_lit(v) { Smt.Str.quote(Smt.Str.unquote(v).trim()) } else { "" }
+    } else if op == "int.to_str" {
+        if Smt.Eval.is_int_str(v) { f"\"${v}\"" } else { "" }
     } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
         f"(${op} ${v})"
     } else if op == "opt__is_some" {
@@ -178,6 +182,11 @@ fn Smt.Eval.eval_expr_b(fuel: U64, steps: U64, +e: String, +env: Map<String, Str
             } else if ps.len() == 2 {
                 let (v, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
                 (Smt.Eval.eval_adt_unary(ps.get_str(0), v), s1)
+            } else if ps.len() == 4 && (ps.get_str(0) == "str.slice" || ps.get_str(0) == "str.replace") {
+                let (va, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
+                let (vb, s2) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ps.get_str(2), env);
+                let (vc, s3) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s2, ps.get_str(3), env);
+                if va == "" || vb == "" || vc == "" { ("", s3) } else { (Smt.Str.norm_ternary(ps.get_str(0), va, vb, vc), s3) }
             } else if ps.len() == 4 && ps.get_str(0) == "ite" {
                 let (c, s1) = Smt.Eval.eval_expr_b(fuel.sat_sub(1), s0, ps.get_str(1), env);
                 if c == "true" { Smt.Eval.eval_expr_b(fuel.sat_sub(1), s1, ps.get_str(2), env) }
