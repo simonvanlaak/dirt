@@ -26,6 +26,35 @@ host_test Rt.TestCli.selftest_alloc_oom_and_merge_lock() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_arm64_alloc_parity_and_test_lock() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +prog = "fn main() -> U64 { 42 }\n";
+        let +arm_p = "/tmp/dt_arm64_alloc_parity.elf";
+        let _rm0 = Core.Fs.rm_quiet(arm_p);
+        let +rc_a = Db.Build.build_direct_arm64(prog, arm_p);
+        let +hdr = Core.Proc.run_out("readelf", "-h", arm_p, "", "", "");
+        let +sz = match Fs.file_size(arm_p) { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let +has_oom = Core.Proc.run_out("grep", "-a", "-q", "error: OutOfMemory", arm_p, "").starts_with("0\n");
+        let _rm1 = Core.Fs.rm_quiet(arm_p);
+
+        let +a_len = Ir.Arm64Alloc.emit_alloc_bytes(Array::new()).len();
+        let +r_len = Ir.Arm64Alloc.emit_release_bytes(Array::new()).len();
+
+        let +s_def_sh = Db.Runner.clamp_test_slots(0, true);
+        let +s_def_no = Db.Runner.clamp_test_slots(0, false);
+        let +s_cap = Db.Runner.clamp_test_slots(99, true);
+        let +tdb = "/tmp/dt_test_slot_lock.db";
+        let _rm2 = Core.Fs.rm_quiet(f"${tdb}.test.0.lock");
+        let +av_t = Core.Str.empty_strs().push("dirt").push("-c").push("echo slot_ok");
+        let +sl_rc = Db.Runner.run_test_slotted("/bin/sh", tdb, av_t, 1);
+        let _rm3 = Core.Fs.rm_quiet(f"${tdb}.test.0.lock");
+
+        assert(rc_a == 0 && hdr.contains("AArch64") && sz >= 900 && has_oom, f"ARM64 ELF emits allocator with OOM message (rc=${rc_a.to_str()}, sz=${sz.to_str()})")
+            .wrap_add(assert(a_len == 484 && r_len == 220, f"ARM64 alloc/release exact byte sizes (alloc=${a_len.to_str()}, rel=${r_len.to_str()})"))
+            .wrap_add(assert(s_def_sh == 2 && s_def_no == 0 && s_cap == 16 && sl_rc == 0, f"test slot throttling bounds and flock execution (sh=${s_def_sh.to_str()}, no=${s_def_no.to_str()}, cap=${s_cap.to_str()}, rc=${sl_rc.to_str()})"))
+    } } } }
+}
+
 host_test Rt.TestCli.selftest_blank_ht_orphan_proof_and_selfcheck() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +tricky = "host_test T.raw_quotes() {\n    let +a = r#\"fn x() { \"{\\\"k\\\":\\\"v\\\"}\" }\"#;\n    let +b = fr#\"${a} \"}\" }\"#;\n    let +c = r\"}\";\n    let +d = \"\\\"}\\\"\";\n    0\n}\nfn Keep.inc(x: U64) -> U64 { x.wrap_add(1) }\n";

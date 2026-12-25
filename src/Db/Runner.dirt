@@ -1,3 +1,13 @@
+fn Db.Runner.clamp_test_slots(raw: U64, is_selfhost: Bool) -> U64 {
+    if raw == 0 {
+        if is_selfhost { 2 } else { 0 }
+    } else if raw > 16 {
+        16
+    } else {
+        raw
+    }
+}
+
 fn Db.Runner.compiler_id() -> String needs { Process } {
     let +exe = Db.Runner.self_exe_path();
     let +target = if exe != "" { exe } else { "/proc/self/exe" };
@@ -6,6 +16,14 @@ fn Db.Runner.compiler_id() -> String needs { Process } {
         r.slice(2, 18)
     } else {
         "v0"
+    }
+}
+
+fn Db.Runner.copy_tail_args(rem: U64, +av: Array<String>, idx: U64, acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= av.len() {
+        acc
+    } else {
+        Db.Runner.copy_tail_args(rem.sat_sub(1), av, idx.wrap_add(1), acc.push(av.get_str(idx)))
     }
 }
 
@@ -100,6 +118,19 @@ fn Db.Runner.format_test_output(+body: String) -> String {
 
 fn Db.Runner.is_test_bin(+p: String) -> Bool {
     p.contains("dirt_test_slice_") || p.contains("dirt_ht_") || p.contains("dirt_bin_") || p.contains("dirt_test_")
+}
+
+fn Db.Runner.pick_test_slot_loop(rem: U64, +db: String, idx: U64, slots: U64, fallback: U64) -> U64 needs { Process } {
+    if rem == 0 || idx >= slots {
+        fallback
+    } else {
+        let +sp = f"${db}.test.${idx.to_str()}.lock";
+        if Core.Proc.run_out("flock", "-n", sp, "true", "", "").starts_with("0\n") {
+            idx
+        } else {
+            Db.Runner.pick_test_slot_loop(rem.sat_sub(1), db, idx.wrap_add(1), slots, fallback)
+        }
+    }
 }
 
 fn Db.Runner.prune_tmp_artifacts(+dir: String, min_age_m: U64, keep_sh: U64) -> U64 needs { Process } {
@@ -327,6 +358,31 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Pr
         let _p = if body != "" { Io.println(body) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
         code
+    }
+}
+
+fn Db.Runner.run_test_slotted(+exe: String, +db: String, +av: Array<String>, slots: U64) -> U64 needs { Fs, Process, Io } {
+    let +br = if av.len() >= 4 { av.get_str(3) } else { "" };
+    let +hb = Core.Hash.content_hash(f"${db}|${br}").byte_at(0);
+    let +fb = hb.wrap_sub(hb.wrap_div(slots).wrap_mul(slots));
+    let +slot = if slots <= 1 { 0 } else { Db.Runner.pick_test_slot_loop(slots.wrap_add(1), db, 0, slots, fb) };
+    let +slot_p = f"${db}.test.${slot.to_str()}.lock";
+    let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push(f"DIRT_TEST_LOCKED=${db}").push(exe);
+    let +av1 = Db.Runner.copy_tail_args(av.len().wrap_add(1), av, 1, av0);
+    let +lk_key = f"${slot_p}|${br}|${av.len().to_str()}";
+    let +out_f = f"/tmp/dirt_tlk_${Core.Hash.content_hash(lk_key)}.out";
+    let _rm0 = Core.Fs.rm_quiet(out_f);
+    match Process.exec(av1, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+        Result::Ok(code) => {
+            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            let _p = if body != "" { Io.println(body) } else { true };
+            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+        },
+        Result::Err(_e) => {
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            999
+        },
     }
 }
 
