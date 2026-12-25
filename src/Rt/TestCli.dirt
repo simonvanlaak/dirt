@@ -120,6 +120,52 @@ host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_proc_pgid_timeout_and_tmp_prune() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +pid_f = "/tmp/dt_pgid_child.pid";
+        let _rm0 = Core.Fs.rm_quiet(pid_f);
+        let +av = Core.Str.empty_strs().push("sh").push("-c").push(f"sleep 30 & echo $! > '${pid_f}'; wait");
+        let +rc_t = match Process.exec(av, Core.Str.empty_strs(), false, "", 250, "", "") {
+            Result::Ok(c) => c,
+            Result::Err(_e) => 999,
+        };
+        let +gpid = Core.Fs.read_or(pid_f, "").trim();
+        let +g_alive = if gpid != "" { Core.Proc.run_out("kill", "-0", gpid, "", "", "").starts_with("0\n") } else { true };
+        let _rm1 = Core.Fs.rm_quiet(pid_f);
+
+        let +pdir = "/tmp/dt_prune_unit_dir";
+        let _rm2 = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+        let _mk = Core.Proc.run_out("sh", "-c", f"mkdir -p '${pdir}' && touch -t 202601010001 '${pdir}/dirt_sh1_a' && touch -t 202601010002 '${pdir}/dirt_sh1_b' && touch -t 202601010003 '${pdir}/dirt_sh1_c' && touch '${pdir}/dirt_dp_old' && touch '${pdir}/keep_unrelated'", "", "", "");
+        let _pr = Db.Runner.prune_tmp_artifacts(pdir, 0, 2);
+        let +kept_c = Fs.exists(f"${pdir}/dirt_sh1_c");
+        let +kept_b = Fs.exists(f"${pdir}/dirt_sh1_b");
+        let +gone_a = Fs.exists(f"${pdir}/dirt_sh1_a") == false;
+        let +gone_dp = Fs.exists(f"${pdir}/dirt_dp_old") == false;
+        let +kept_other = Fs.exists(f"${pdir}/keep_unrelated");
+        let _rm3 = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+
+        let +ht_src = "host_test Hang.slow() {\n    provide { RealProcess } {\n        let +av = Array::new().push(\"sh\").push(\"-c\").push(\"sleep 20\");\n        let +ev = Array::new().push(\"X=1\");\n        match Process.exec(av, ev, false, \"\", 0, \"\", \"\") { Result::Ok(_) => 0, Result::Err(_) => 0 }\n    }\n}\n";
+        let +ht_p = "/tmp/dt_ht_timeout_src.dirt";
+        let +ht_b = "/tmp/dt_ht_timeout_bin";
+        let _rm4 = Core.Fs.rm_quiet(ht_b);
+        let _ws = Core.Fs.write_ok(ht_p, ht_src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, ht_p, ht_b, "", "", "");
+        let +ht_out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=1", "DIRT_TEST_TIMEOUT_S=1", ht_b, "", "");
+        let _rm5 = Core.Fs.rm_quiet(ht_p);
+        let _rm6 = Core.Fs.rm_quiet(ht_b);
+
+        assert(rc_t == 124, f"Process.exec times out with 124: ${rc_t.to_str()}")
+            .wrap_add(assert(g_alive == false, f"Process.exec timeout kills grandchild process group (gpid=${gpid})"))
+            .wrap_add(assert(kept_c && kept_b && gone_a && gone_dp && kept_other, "prune_tmp_artifacts keeps newest N dirt_sh* and prunes old artifacts without touching unrelated files"))
+            .wrap_add(assert(comp.starts_with("0\n"), f"ht timeout test binary compiles: ${comp}"))
+            .wrap_add(assert(ht_out.starts_with("1\n") && ht_out.contains("host_test_timeout: Hang.slow"), f"DIRT_TEST_TIMEOUT_S=1 kills hung host_test and reports timeout: ${ht_out}"))
+    } } }
+}
+
 host_test Rt.TestCli.selftest_slice_fork_bomb_and_depth_guards() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
         let +src = "host_test ok_one() { 0 }\n";

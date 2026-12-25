@@ -199,6 +199,34 @@
     Rt.Core.rt__str_concat(p3, __dirt_str_ptr(".log"))
 }
 
+@runtime(sys) fn Rt.SysDb.rt_ht_check_timeouts(rem: U64, st_buf: U64, i: U64, now_s: U64) -> U64 {
+    let +jobs = __dirt_ld64(st_buf, 24);
+    if rem == 0 || i >= jobs {
+        0
+    } else {
+        let +pids = __dirt_ld64(st_buf, 32);
+        let +p = __dirt_ld64(pids, i.wrap_mul(8));
+        let +starts = __dirt_ld64(st_buf, 128);
+        let +timeout_s = __dirt_ld64(st_buf, 136);
+        let +st_s = __dirt_ld64(starts, i.wrap_mul(8));
+        if p != 0 && timeout_s > 0 && now_s.sat_sub(st_s) >= timeout_s {
+            let +names = __dirt_ld64(st_buf, 0);
+            let +idxs = __dirt_ld64(st_buf, 40);
+            let +nm = Rt.Coll.rt__array_get_str(names, __dirt_ld64(idxs, i.wrap_mul(8)));
+            let +m1 = Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_timeout: "), nm);
+            let +m2 = Rt.Core.rt__str_concat(m1, __dirt_str_ptr(" (exceeded "));
+            let +m3 = Rt.Core.rt__str_concat(m2, __dirt_u64_to_str(timeout_s));
+            let _pr = __dirt_print_str(Rt.Core.rt__str_concat(m3, __dirt_str_ptr("s)")));
+            let _k1 = __dirt_sys6(62, 0.wrap_sub(p), 9, 0, 0, 0, 0);
+            let _k2 = __dirt_sys6(62, p, 9, 0, 0, 0, 0);
+            let _ns = __dirt_st64(starts, i.wrap_mul(8), now_s.wrap_add(timeout_s));
+            1
+        } else {
+            Rt.SysDb.rt_ht_check_timeouts(rem.sat_sub(1), st_buf, i.wrap_add(1), now_s)
+        }
+    }
+}
+
 @runtime(sys) fn Rt.SysDb.rt_ht_find_slot(rem: U64, pids: U64, jobs: U64, target: U64, i: U64) -> U64 {
     if rem == 0 || i >= jobs {
         jobs
@@ -235,6 +263,11 @@
             Rt.SysDb.rt_ht_match_loop(rem.sat_sub(1), parts, idx.wrap_add(1), nm)
         }
     }
+}
+
+@runtime(sys) fn Rt.SysDb.rt_ht_now_s(ts_buf: U64) -> U64 {
+    let _r = __dirt_sys6(228, 1, ts_buf, 0, 0, 0, 0);
+    __dirt_ld64(ts_buf, 0)
 }
 
 @runtime(sys) fn Rt.SysDb.rt_ht_parse_u64(rem: U64, s: U64, i: U64, acc: U64) -> U64 {
@@ -308,6 +341,7 @@
             } else {
                 let _sp = __dirt_st64(pids, sl.wrap_mul(8), pid);
                 let _si = __dirt_st64(idxs, sl.wrap_mul(8), idx);
+                let _ss = __dirt_st64(__dirt_ld64(st_buf, 128), sl.wrap_mul(8), Rt.SysDb.rt_ht_now_s(__dirt_ld64(st_buf, 144)));
                 let _sa = __dirt_st64(st_buf, 96, active.wrap_add(1));
                 Rt.SysDb.rt_ht_pool(rem.sat_sub(1), st_buf)
             }
@@ -331,7 +365,12 @@
     let +active = __dirt_ld64(st_buf, 96);
     let +passed = __dirt_ld64(st_buf, 104);
     let +failed = __dirt_ld64(st_buf, 112);
-    let +wpid = __dirt_sys6(61, 0.wrap_sub(1), wstat, 0, 0, 0, 0);
+    let +timeout_s = __dirt_ld64(st_buf, 136);
+    let +wpid = if timeout_s > 0 {
+        Rt.SysDb.rt_ht_wait_next(timeout_s.wrap_mul(120).wrap_add(1000), st_buf)
+    } else {
+        __dirt_sys6(61, 0.wrap_sub(1), wstat, 0, 0, 0, 0)
+    };
     if wpid == 0 || wpid >= 18446744073709547520 {
         0
     } else {
@@ -415,12 +454,20 @@
     } else {
         0
     };
+    let +t_env = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_TEST_TIMEOUT_S"));
+    let +timeout_s = if Rt.Core.rt__str_len(t_env) > 0 {
+        Rt.SysDb.rt_ht_parse_u64(16, t_env, 0, 0)
+    } else {
+        120
+    };
     let +k = Rt.Core.rt__array_len(names);
     let +pids = __dirt_alloc(jobs.wrap_mul(8));
     let +idxs = __dirt_alloc(jobs.wrap_mul(8));
+    let +starts = __dirt_alloc(jobs.wrap_mul(8));
     let +wstat = __dirt_alloc(8);
+    let +ts_buf = __dirt_alloc(16);
     let _zs = Rt.SysDb.rt_ht_zero_slots(jobs.wrap_add(1), pids, jobs, 0);
-    let +st_buf = __dirt_alloc(128);
+    let +st_buf = __dirt_alloc(160);
     let _0 = __dirt_st64(st_buf, 0, names);
     let _1 = __dirt_st64(st_buf, 8, fns);
     let _2 = __dirt_st64(st_buf, 16, only);
@@ -437,6 +484,9 @@
     let _13 = __dirt_st64(st_buf, 104, 0);
     let _14 = __dirt_st64(st_buf, 112, 0);
     let _15 = __dirt_st64(st_buf, 120, __dirt_sys6(39, 0, 0, 0, 0, 0, 0));
+    let _16 = __dirt_st64(st_buf, 128, starts);
+    let _17 = __dirt_st64(st_buf, 136, timeout_s);
+    let _18 = __dirt_st64(st_buf, 144, ts_buf);
     Rt.SysDb.rt_ht_pool(k.wrap_mul(3).wrap_add(64), st_buf)
 }
 
@@ -457,6 +507,22 @@
             let _sg = __dirt_gset(4, nenv);
             1
         }
+    }
+}
+
+@runtime(sys) fn Rt.SysDb.rt_ht_wait_next(rem: U64, st_buf: U64) -> U64 {
+    let +wstat = __dirt_ld64(st_buf, 48);
+    let +wpid = __dirt_sys6(61, 0.wrap_sub(1), wstat, 1, 0, 0, 0);
+    if wpid > 0 && wpid < 18446744073709547520 {
+        wpid
+    } else if rem == 0 {
+        0
+    } else {
+        let +jobs = __dirt_ld64(st_buf, 24);
+        let +now_s = Rt.SysDb.rt_ht_now_s(__dirt_ld64(st_buf, 144));
+        let +killed = Rt.SysDb.rt_ht_check_timeouts(jobs.wrap_add(1), st_buf, 0, now_s);
+        let _sl = Rt.Sys.ext__RealClock__sleep_ms(if killed != 0 { 2 } else { 10 });
+        Rt.SysDb.rt_ht_wait_next(rem.sat_sub(1), st_buf)
     }
 }
 

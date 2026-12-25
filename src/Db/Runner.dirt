@@ -100,6 +100,21 @@ fn Db.Runner.is_test_bin(+p: String) -> Bool {
     p.contains("dirt_test_slice_") || p.contains("dirt_ht_") || p.contains("dirt_bin_") || p.contains("dirt_test_")
 }
 
+fn Db.Runner.prune_tmp_artifacts(+dir: String, min_age_m: U64, keep_sh: U64) -> U64 needs { Process } {
+    if dir == "" || dir.contains("'") {
+        0
+    } else {
+        let _r = Core.Proc.run_out("sh", "-c", Db.Runner.prune_tmp_cmd(dir, min_age_m, keep_sh), "", "", "");
+        0
+    }
+}
+
+fn Db.Runner.prune_tmp_cmd(+dir: String, min_age_m: U64, keep_sh: U64) -> String {
+    let +age = if min_age_m > 0 { f"-mmin +${min_age_m.to_str()} " } else { "" };
+    let +kp = keep_sh.wrap_add(1).to_str();
+    f"d='${dir}'; [ -d \"$d\" ] || exit 0; for p in 'dirt_sh1_*' 'dirt_sh2_*' 'dirt_sh_*'; do find \"$d\" -maxdepth 1 ${age}-name \"$p\" -printf '%T@ %p\\n' 2>/dev/null | sort -rn | tail -n +${kp} | cut -d' ' -f2- | xargs -r rm -rf -- 2>/dev/null; done; find \"$d\" -maxdepth 1 ${age}\\( -name 'dirt_dp_*' -o -name 'dirt_test_*' -o -name 'dirt_eval_*' -o -name 'dirt_bin_*' -o -name 'dirt_bench_*' -o -name 'dirt_bb_*' -o -name 'dirt_tv_*' -o -name 'dirt_mlk_*' -o -name 'dirt_vlk_*' -o -name 'dirt_mirror_*' \\) -exec rm -rf -- {} + 2>/dev/null; exit 0"
+}
+
 fn Db.Runner.record_or_replay(+db: String, +branch: String, +trace_path: String, is_record: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
