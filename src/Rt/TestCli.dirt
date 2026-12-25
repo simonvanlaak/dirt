@@ -26,6 +26,39 @@ host_test Rt.TestCli.selftest_alloc_oom_and_merge_lock() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_commit_only_merge_lock_and_slots() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_commit_lock_slots.db";
+        let +mlk = db.concat(".merge.lock");
+        let +v0 = db.concat(".verify.0.lock");
+        let +v1 = db.concat(".verify.1.lock");
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, mlk, v0, v1);
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Conc.a", "fn Conc.a(x: U32) -> U64 { x.to_u64().wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "Conc.b", "fn Conc.b(x: U32) -> U64 { x.to_u64().wrap_add(2) }", "b");
+        let _l1 = Db.Store.db_tee_src_core(db, "seed", "Conc.a_law", "law Conc.a_law(x: U32) -> { Conc.a(x) >= x.to_u64().wrap_add(1) && Conc.a(x) <= x.to_u64().wrap_add(50) }", "la");
+        let _l2 = Db.Store.db_tee_src_core(db, "seed", "Conc.b_law", "law Conc.b_law(x: U32) -> { Conc.b(x) >= x.to_u64().wrap_add(1) && Conc.b(x) <= x.to_u64().wrap_add(50) }", "lb");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let _b1 = Db.Vcs.db_branch_create(db, "br1");
+        let _b2 = Db.Vcs.db_branch_create(db, "br2");
+        let _p1 = Db.Store.db_patch(db, "br1", "Conc.a", "wrap_add(1)", "wrap_add(10)", "a10", false);
+        let _p2 = Db.Store.db_patch(db, "br2", "Conc.b", "wrap_add(2)", "wrap_add(20)", "b20", false);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +cmd = f"DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' br1 > /tmp/dt_cm1.out 2>&1 & p1=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' br2 > /tmp/dt_cm2.out 2>&1 & p2=$!; wait $p1; r1=$?; wait $p2; r2=$?; echo \"$r1:$r2\"";
+        let +cout = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
+        let +sa = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Conc.a'", "", "", "");
+        let +sb = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Conc.b'", "", "", "");
+        let +has_mlk = Fs.exists(mlk);
+        let +has_v = Fs.exists(v0) || Fs.exists(v1);
+        let _cl = Core.Proc.run_out("rm", "-f", db, mlk, v0, v1);
+        assert(cout.contains("0:0"), f"concurrent disjoint merges both succeed: ${cout}")
+            .wrap_add(assert(sa.contains("wrap_add(10)") && sb.contains("wrap_add(20)"), f"both concurrent disjoint edits landed on main: a=${sa} b=${sb}"))
+            .wrap_add(assert(has_mlk && has_v, "both commit-only .merge.lock and verify slot lock were created"))
+    } } } }
+}
+
 host_test Rt.TestCli.selftest_obe_lines_and_sql_hint() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

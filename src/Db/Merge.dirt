@@ -1,5 +1,5 @@
 fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +snap_br: String) -> String needs { Sqlite } {
-    let +delta_tx = "TX:DELETE FROM defs WHERE branch = 'main' AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT 'main', d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, ''); INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3;";
+    let +delta_tx = "TX:DELETE FROM defs WHERE branch = 'main' AND name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', s.name, s.kind, s.hash, s.ord, s.src FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_deps WHERE branch = 'main' AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR REPLACE INTO def_deps(branch, def_name, dep_name) SELECT 'main', d.def_name, d.dep_name FROM def_deps d JOIN defs s ON s.branch = ?2 AND s.name = d.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE d.branch = ?2 AND s.hash != COALESCE(b.hash, ''); INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = 'main' AND def_name IN (SELECT b.name FROM base_defs b LEFT JOIN defs s ON s.branch = ?2 AND s.name = b.name WHERE b.branch = ?2 AND s.name IS NULL); DELETE FROM def_attrs WHERE branch = 'main' AND def_name IN (SELECT s.name FROM defs s LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE s.branch = ?2 AND s.hash != COALESCE(b.hash, '')); INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) SELECT 'main', a.def_name, a.attr, a.arg FROM def_attrs a JOIN defs s ON s.branch = ?2 AND s.name = a.def_name LEFT JOIN base_defs b ON b.branch = ?2 AND b.name = s.name WHERE a.branch = ?1 AND s.hash != COALESCE(b.hash, ''); DELETE FROM def_attrs WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1;";
     Core.Sql.exec(db, delta_tx, st, src_branch, snap_br)
 }
 
@@ -32,6 +32,86 @@ fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: Bool) -> U6
     }
 }
 
+fn Db.Merge.clamp_verify_slots(raw: U64, is_selfhost: Bool) -> U64 {
+    if raw == 0 {
+        if is_selfhost { 2 } else { 4 }
+    } else if raw > 16 {
+        16
+    } else {
+        raw
+    }
+}
+
+fn Db.Merge.commit_staged_direct(
+    +db: String,
+    +src_branch: String,
+    +st: String,
+    +snap_br: String,
+    +main_h0: String,
+    do_push: Bool,
+    keep: Bool,
+) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +old_main_src = Db.Store.db_load_branch_src(db, "main");
+    let +main_moved = Core.Hash.content_hash(old_main_src) != main_h0;
+    if main_moved && (src_branch == "main" || Db.Merge.is_commutative(db, src_branch, snap_br) == false) {
+        let _cl = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1;", st, snap_br, "");
+        19
+    } else {
+        let _rt0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
+        let _sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
+        let +cmsg = Db.Repo.semantic_commit_msg(db, st, "main");
+        let +pr = if main_moved {
+            let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
+            Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
+        } else {
+            let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = 'main'; INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) SELECT 'main', def_name, attr, arg FROM def_attrs WHERE branch = ?1; DELETE FROM def_attrs WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1;";
+            Core.Sql.exec(db, prom_tx, st, src_branch, snap_br)
+        };
+        if pr.starts_with("ERROR") {
+            let _e = Io.println("error: DbMergeFailed");
+            3
+        } else {
+            Db.Merge.finish_commit(db, src_branch, old_main_src, do_push, keep, cmsg)
+        }
+    }
+}
+
+fn Db.Merge.commit_staged_locked(
+    +db: String,
+    +src_branch: String,
+    +st: String,
+    +snap_br: String,
+    +main_h0: String,
+    do_push: Bool,
+    keep: Bool,
+) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +lock_p = db.concat(".merge.lock");
+    let +locked = Env.get("DIRT_MERGE_LOCKED") == lock_p;
+    let +exe = if locked { "" } else { Db.Runner.self_exe_path() };
+    if locked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+        let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(lock_p).push("env").push(f"DIRT_MERGE_LOCKED=${lock_p}").push("DIRT_HOST_TESTS=").push(exe).push("merge").push(db).push(src_branch).push("--commit-staged").push(main_h0);
+        let +av1 = if keep { av0.push("--keep") } else { av0 };
+        let +av2 = if do_push == false { av1.push("--no-push-commit") } else { av1 };
+        let +lk_key = f"${lock_p}|${src_branch}|${main_h0}";
+        let +out_f = f"/tmp/dirt_clk_${Core.Hash.content_hash(lk_key)}.out";
+        let _rm0 = Core.Fs.rm_quiet(out_f);
+        match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+            Result::Ok(code) => {
+                let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                let _p = if body != "" { Io.println(body) } else { true };
+                if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+            },
+            Result::Err(_e) => {
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                Db.Merge.commit_staged_direct(db, src_branch, st, snap_br, main_h0, do_push, keep)
+            },
+        }
+    } else {
+        Db.Merge.commit_staged_direct(db, src_branch, st, snap_br, main_h0, do_push, keep)
+    }
+}
+
 fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: String, do_push: Bool, keep: Bool, +commit_msg: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let _p = Io.println(f"merged: ${src_branch} -> main");
     let _nv = if src_branch != "main" { Db.Pkg.db_auto_bump_version(db, old_main_src, Db.Store.db_load_branch_src(db, "main")) } else { Db.Pkg.db_version_get(db) };
@@ -51,7 +131,12 @@ fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -
 }
 
 fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if Core.Args.has_flag(av, "--no-push") {
+    if Core.Args.has_flag(av, "--commit-staged") {
+        let +h0 = Core.Args.flag_value(av, "--commit-staged");
+        let +keep = Core.Args.has_flag(av, "--keep");
+        let +do_push = Core.Args.has_flag(av, "--no-push-commit") == false;
+        Db.Merge.commit_staged_direct(db, target, "_m_".concat(target), "_m0_".concat(target), h0, do_push, keep)
+    } else if Core.Args.has_flag(av, "--no-push") {
         let _e = Io.println("error: UnknownFlag (--no-push) | hint: dirt merge always pushes when a remote is configured (CI filters full runs by SemVer)");
         1
     } else if target == "main" {
@@ -59,11 +144,11 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
     } else {
         let +keep = Core.Args.has_flag(av, "--keep");
         let +mode = if Core.Args.has_flag(av, "--ours") { "ours" } else if Core.Args.has_flag(av, "--theirs") { "theirs" } else { "" };
-        let +lock_p = db.concat(".merge.lock");
-        let +locked = Env.get("DIRT_MERGE_LOCKED") == lock_p;
-        let +exe = if locked { "" } else { Db.Runner.self_exe_path() };
-        if locked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
-            Db.Merge.run_locked_merge(lock_p, exe, db, target, keep, mode)
+        let +vlocked = Env.get("DIRT_VERIFY_LOCKED") == db;
+        let +mlocked = Env.get("DIRT_MERGE_LOCKED") == db.concat(".merge.lock");
+        let +exe = if vlocked || mlocked { "" } else { Db.Runner.self_exe_path() };
+        if vlocked == false && mlocked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+            Db.Merge.run_verify_slotted(exe, db, target, keep, mode)
         } else if mode != "" {
             Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
         } else {
@@ -121,29 +206,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
                         let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
                         7
                     } else {
-                    let +old_main_src = Db.Store.db_load_branch_src(db, "main");
-                    let +main_moved = Core.Hash.content_hash(old_main_src) != main_h0;
-                    if main_moved && (src_branch == "main" || Db.Merge.is_commutative(db, src_branch, snap_br) == false) {
-                        let _cl = Core.Sql.exec(db, "TX:DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?2; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1;", st, snap_br, "");
-                        19
-                    } else {
-                        let _rt0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
-                        let _sn0 = if src_branch != "main" { Db.Ops.db_snapshot_main(db, f"before merge ${src_branch}") } else { "0" };
-                        let +cmsg = Db.Repo.semantic_commit_msg(db, st, "main");
-                        let +pr = if main_moved {
-                            let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
-                            Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
-                        } else {
-                            let +prom_tx = "TX:DELETE FROM defs WHERE branch = 'main'; DELETE FROM def_deps WHERE branch = 'main'; INSERT INTO defs(branch, name, kind, hash, ord, src) SELECT 'main', name, kind, hash, ord, src FROM defs WHERE branch = ?1; INSERT INTO def_deps(branch, def_name, dep_name) SELECT 'main', def_name, dep_name FROM def_deps WHERE branch = ?1; INSERT OR REPLACE INTO verdicts(branch, law_name, hash, status) SELECT 'main', law_name, hash, status FROM verdicts WHERE branch = ?1; INSERT OR REPLACE INTO rationale(branch, def_name, msg) SELECT 'main', def_name, msg FROM rationale WHERE branch = ?2; INSERT INTO snapshots(branch, action, detail) VALUES ('main', 'merge', ?2); DELETE FROM defs WHERE branch = ?1; DELETE FROM def_deps WHERE branch = ?1; DELETE FROM verdicts WHERE branch = ?1; DELETE FROM base_defs WHERE branch = ?3; CREATE TABLE IF NOT EXISTS def_attrs (branch TEXT NOT NULL, def_name TEXT NOT NULL, attr TEXT NOT NULL, arg TEXT NOT NULL DEFAULT '', PRIMARY KEY (branch, def_name, attr, arg)); DELETE FROM def_attrs WHERE branch = 'main'; INSERT OR IGNORE INTO def_attrs(branch, def_name, attr, arg) SELECT 'main', def_name, attr, arg FROM def_attrs WHERE branch = ?1; DELETE FROM def_attrs WHERE branch = ?1; CREATE TABLE IF NOT EXISTS test_cov_b (branch TEXT NOT NULL, test TEXT NOT NULL, def TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (branch, test, def)); DELETE FROM test_cov_b WHERE branch = ?1;";
-                            Core.Sql.exec(db, prom_tx, st, src_branch, snap_br)
-                        };
-                        if pr.starts_with("ERROR") {
-                            let _e = Io.println("error: DbMergeFailed");
-                            3
-                        } else {
-                            Db.Merge.finish_commit(db, src_branch, old_main_src, do_push, keep, cmsg)
-                        }
-                    }
+                    Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, main_h0, do_push, keep)
                     }
                 }
             }
@@ -175,6 +238,19 @@ fn Db.Merge.merge_with_retries(rem: U64, +db: String, +src_branch: String, do_pu
     }
 }
 
+fn Db.Merge.pick_verify_slot_loop(rem: U64, +db: String, idx: U64, slots: U64, fallback: U64) -> U64 needs { Process } {
+    if rem == 0 || idx >= slots {
+        fallback
+    } else {
+        let +sp = f"${db}.verify.${idx.to_str()}.lock";
+        if Core.Proc.run_out("flock", "-n", sp, "true", "", "").starts_with("0\n") {
+            idx
+        } else {
+            Db.Merge.pick_verify_slot_loop(rem.sat_sub(1), db, idx.wrap_add(1), slots, fallback)
+        }
+    }
+}
+
 fn Db.Merge.run_locked_merge(+lock_p: String, +exe: String, +db: String, +target: String, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(lock_p).push("env").push(f"DIRT_MERGE_LOCKED=${lock_p}").push(exe).push("merge").push(db).push(target);
     let +av1 = if keep { av0.push("--keep") } else { av0 };
@@ -198,5 +274,45 @@ fn Db.Merge.run_locked_merge(+lock_p: String, +exe: String, +db: String, +target
             }
         },
     }
+}
+
+fn Db.Merge.run_verify_slotted(+exe: String, +db: String, +target: String, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +raw_c = Core.Str.str_to_u64(Env.get("DIRT_MERGE_CONCURRENCY"));
+    let +slots = Db.Merge.clamp_verify_slots(raw_c, Db.Policy.is_self_hosting(db));
+    let +hb = Core.Hash.content_hash(target).byte_at(0);
+    let +fb = hb.wrap_sub(hb.wrap_div(slots).wrap_mul(slots));
+    let +slot = if slots <= 1 { 0 } else { Db.Merge.pick_verify_slot_loop(slots.wrap_add(1), db, 0, slots, fb) };
+    let +slot_p = f"${db}.verify.${slot.to_str()}.lock";
+    let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push(f"DIRT_VERIFY_LOCKED=${db}").push("DIRT_HOST_TESTS=").push(exe).push("merge").push(db).push(target);
+    let +av1 = if keep { av0.push("--keep") } else { av0 };
+    let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
+    let +lk_key = f"${slot_p}|${target}|${mode}";
+    let +out_f = f"/tmp/dirt_vlk_${Core.Hash.content_hash(lk_key)}.out";
+    let _rm0 = Core.Fs.rm_quiet(out_f);
+    match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+        Result::Ok(code) => {
+            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            let _p = if body != "" { Io.println(body) } else { true };
+            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+        },
+        Result::Err(_e) => {
+            let _rm1 = Core.Fs.rm_quiet(out_f);
+            if mode != "" {
+                Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
+            } else {
+                Db.Vcs.db_merge_entry(db, target, true, keep)
+            }
+        },
+    }
+}
+
+law Db.Merge.clamp_verify_slots_bounds(raw: U64, sh: Bool) -> {
+    Db.Merge.clamp_verify_slots(raw, sh) >= 1
+        && Db.Merge.clamp_verify_slots(raw, sh) <= 16
+        && Db.Merge.clamp_verify_slots(0, true) == 2
+        && Db.Merge.clamp_verify_slots(0, false) == 4
+        && Db.Merge.clamp_verify_slots(1, true) == 1
+        && Db.Merge.clamp_verify_slots(32, false) == 16
 }
 
