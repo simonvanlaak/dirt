@@ -141,38 +141,6 @@ fn Db.Query.db_check(+db: String, +branch: String) -> U64 needs { Fs, Process, S
     Db.Query.db_check_opts(db, branch, false)
 }
 
-fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: Bool, +cr: CompileRes) -> U64 needs { Fs, Process, Sqlite, Io } {
-    let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
-    let +vrc = if as_json {
-        Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db, db, branch, Core.Hash.probe_file_hash("/proc/self/exe"))
-    } else {
-        Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch)
-    };
-    if vrc != 0 {
-        let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
-        vrc
-    } else {
-        let (lr, ht) = Db.LawReq.check_gates(db, branch);
-        if lr != "" {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "pure/provable functions require a law (not just a host_test)", as_json));
-            6
-        } else if ht.starts_with("EXT:") {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
-            6
-        } else if ht != "" {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "host_test is restricted to external-boundary glue (provide Real*/extern layer); write a law instead", as_json));
-            6
-        } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
-            7
-        } else {
-            let _v = Db.QueryCli.record_check_pass(db, branch, ch);
-            let _sn = Db.Inspect.db_save_check_snap(db, branch);
-            let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
-            0
-        }
-    }
-}
-
 fn Db.Query.db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, Sqlite, Io } {
     let +exp_raw = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
     let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
@@ -337,19 +305,6 @@ fn Db.Query.db_find(+db: String, +branch: String, +flag: String, +val: String) -
     }
 }
 
-fn Db.Query.db_grep(+db: String, +branch: String, +pat: String) -> U64 needs { Sqlite, Io } {
-    let +out = Db.Query.db_grep_core(db, branch, pat);
-    if out.starts_with("error:") {
-        let _e = Io.println(out);
-        3
-    } else if out == "" {
-        0
-    } else {
-        let _p = Io.println(out);
-        0
-    }
-}
-
 fn Db.Query.db_grep_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
     let +c = Core.Str.str_to_u64(Core.Args.flag_value(av, "-C"));
     let +a0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-A"));
@@ -394,36 +349,12 @@ fn Db.Query.db_grep_cli(+av: Array<String>) -> U64 needs { Sqlite, Io } {
     }
 }
 
-fn Db.Query.db_grep_core(+db: String, +branch: String, +pat: String) -> String needs { Sqlite } {
-    let +rows = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "src", "", "CINSTR", pat).order_by("ord", "").order_by("name", ""));
-    if rows.starts_with("ERROR") { "error: DbReadFailed" } else if rows == "OK" || rows == "" { "" } else {
-        let +names = rows.split("\n");
-        Db.Query.db_grep_defs_loop(names.len().wrap_add(1), db, branch, names, 0, pat, StrBuf::new())
-    }
-}
-
 fn Db.Query.db_grep_ctx_core(+db: String, +branch: String, +pat: String, bctx: U64, actx: U64, +only_def: String) -> String needs { Sqlite } {
     let +q0 = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "src", "", "CINSTR", pat);
     let +rows = Core.Sql.run(db, (if only_def != "" { q0.where_eq("name", only_def) } else { q0 }).order_by("ord", "").order_by("name", ""));
     if rows.starts_with("ERROR") { "error: DbReadFailed" } else if rows == "OK" || rows == "" { "" } else {
         let +names = rows.split("\n");
         Core.Ast.grep_defs_ctx_loop(names.len().wrap_add(1), db, branch, names, 0, pat, bctx, actx, StrBuf::new())
-    }
-}
-
-fn Db.Query.db_grep_defs_loop(rem: U64, +db: String, +branch: String, +names: Array<String>, idx: U64, +pat: String, +buf: StrBuf) -> String needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        buf.finish()
-    } else {
-        let +dn = names.get_str(idx);
-        let +nb = if dn == "" || dn == "OK" { buf } else {
-            let +src = Db.Schema.get_def_src(db, branch, dn);
-            if src == "" || src == "OK" || src.starts_with("ERROR") { buf } else {
-                let +ls = src.split("\n");
-                buf.push(Core.Str.grep_lines_loop(ls.len().wrap_add(1), dn, ls, 0, pat, StrBuf::new()))
-            }
-        };
-        Db.Query.db_grep_defs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), pat, nb)
     }
 }
 

@@ -1,9 +1,3 @@
-fn Test.SuiteLang.suite_diag_line_col_span_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f28 = Db.Runner.run_negative_case(dirt, "diag_line_col_span", "/tmp/dt_span.dirt", "fn ok() -> U64 { 1 }\nfn bad() -> U64 {\n    true\n}\nfn main() -> U64 { ok() }\n", "5\n", "at 2:1");
-    f28
-}
-
 fn Test.SuiteLang.suite_dirt_bin() -> String needs { Env } {
     let +b = Env.get("DIRT_BRANCH_BIN");
     if b != "" {
@@ -12,86 +6,5 @@ fn Test.SuiteLang.suite_dirt_bin() -> String needs { Env } {
         let +s = Env.get("DIRT_SELF_BIN");
         if s != "" { s } else { "./bin/dirt" }
     }
-}
-
-fn Test.SuiteLang.suite_error_return_trace_and_dirt_test_cli_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +tr_src = "error AuthErr : Unauthenticated { code: U64 }\nfn inner_auth(@secret tok: String) -> Result<U64, AuthErr> {\n    Result::Err(AuthErr { code: 401 }).ctx(tok)\n}\nfn outer_auth(@secret tok: String) -> Result<U64, AuthErr> {\n    let +v = inner_auth(tok)?;\n    Result::Ok(v)\n}\nfn main() -> String {\n    let @secret api_key = \"super_secret_key_999\";\n    match outer_auth(api_key) {\n        Result::Ok(v) => v.to_str(),\n        Result::Err(e) => e.trace(),\n    }\n}\n";
-    let _wtr = Core.Fs.write_ok("/tmp/dt_trace.dirt", tr_src);
-    let +tr_out = Core.Proc.run_out(dirt, "test", "/tmp/dt_trace.dirt", "", "", "");
-    let +f73 = Check.Types.check_out("error_return_trace_and_dirt_test_cli", tr_out, "0\n", "@outer_auth:");
-    let +f74 = Check.Types.check_out("secret_redacted_in_error_trace", tr_out, "0\n", "<REDACTED>");
-    let +f75 = if tr_out.contains("super_secret_key_999") == false {
-        let _ok = Io.println("PASS: secret_never_leaks_to_trace");
-        0
-    } else {
-        let _fl = Io.println("FAIL: secret_never_leaks_to_trace => ".concat(tr_out));
-        1
-    };
-    f73.wrap_add(f74).wrap_add(f75)
-}
-
-fn Test.SuiteLang.suite_group17_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +fake_ext_src = "effect Fs { fn read_file(path: String) -> String; }\nlayer RealFs : Fs { fn read_file(path: String) -> String { \"safe_mock\" } }\nfn main() -> String { provide { RealFs } { Fs.read_file(\"/etc/hostname\") } }\n";
-    let _wf = Core.Fs.write_ok("/tmp/dt_fakeext.dirt", fake_ext_src);
-    let +r_fc = Core.Proc.run_out(dirt, "/tmp/dt_fakeext.dirt", "/tmp/dt_fakeext.bin", "", "", "");
-    let +f13 = Check.Types.check_out("pure_layer_named_RealFs_compiles_pure", r_fc, "0\n", "compiled_by_dirtc: ok");
-    let +r_fr = Core.Proc.run_out("/tmp/dt_fakeext.bin", "", "", "", "", "");
-    let +f14 = Check.Types.check_out("pure_layer_named_RealFs_does_not_read_host", r_fr, "0\n", "safe_mock");
-    f13.wrap_add(f14)
-}
-
-fn Test.SuiteLang.suite_option_and_payload_enum_compile_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +opt_enum_src = "enum Shape {\n    Empty,\n    Circle { r: U64 },\n    Rect { w: U64, h: U64 },\n}\nfn get_opt(flag: Bool) -> Option<U64> {\n    if flag { Option::Some(10) } else { Option::None }\n}\nfn area(s: Shape) -> U64 {\n    match s {\n        Shape::Empty => 0,\n        Shape::Circle { r } => r.wrap_mul(r),\n        Shape::Rect { w, h: height } => w.wrap_mul(height),\n    }\n}\nfn main() -> U64 {\n    let +a = match get_opt(true) {\n        Option::Some(v) => v,\n        Option::None => 0,\n    };\n    let +b = match get_opt(false) {\n        Option::Some(v) => v,\n        Option::None => 2,\n    };\n    let +c = area(Shape::Rect { w: 5, h: 6 });\n    a.wrap_add(b).wrap_add(c)\n}\n";
-    let _wopt = Core.Fs.write_ok("/tmp/dt_opt_enum.dirt", opt_enum_src);
-    let +f34 = Check.Types.check_out("option_and_payload_enum_compile", Core.Proc.run_out(dirt, "/tmp/dt_opt_enum.dirt", "/tmp/dt_opt_enum.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
-    let +f35 = Check.Types.check_out("option_and_payload_enum_exec_42", Core.Proc.run_out("/tmp/dt_opt_enum.bin", "", "", "", "", ""), "42\n", "");
-    f34.wrap_add(f35)
-}
-
-fn Test.SuiteLang.suite_phase_c_compile_narrow_nat_refl_adt_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +pc_src = "fn narrow_ok(x: U64) -> U8 { x.to_u8() }\nlaw narrow_300(x: U64) -> { if x == 300 { narrow_ok(x) == 44 } else { true } }\nlaw nat_plus_ok(n: Nat) -> { n + 1 > n }\nlaw str_refl(s: String) -> { s == s }\nproof str_refl(s: String) -> { {==} }\nenum List { Nil, Cons { head: U64, tail: Box<List> } }\nfn sum_list(xs: List) -> U64 {\n    match xs {\n        List::Nil => 0,\n        List::Cons { head, tail } => head.wrap_add(sum_list(tail.unbox())),\n    }\n}\nfn main() -> U64 {\n    let +t1 = Tape::new(77);\n    let +t2 = Tape::new(77);\n    let +r1 = t1.next_u64();\n    let +r2 = t2.next_u64();\n    let +sb = StrBuf::new().push(\"he\").push(\"llo\");\n    let +s_out = sb.finish();\n    let +arr = Array::new().push(10).push(20);\n    let +go1 = match arr.get_opt_u64(1) { Option::Some(v) => v, Option::None => 0 };\n    let +go2 = match arr.get_opt_u64(9) { Option::Some(v) => v, Option::None => 2 };\n    let +lst = List::Cons { head: 10, tail: Box::new(List::Cons { head: 10, tail: Box::new(List::Nil) }) };\n    let +sl = sum_list(lst);\n    let +u8ok = narrow_ok(300).to_u64();\n    let +utf_ok = if s_out.is_valid_utf8() && s_out == \"hello\" { 1 } else { 0 };\n    if r1 == r2 && r1 != 0 && go1 == 20 && go2 == 2 && sl == 20 && u8ok == 44 && utf_ok == 1 { 42 } else { 1 }\n}\n";
-    let _wpc = Core.Fs.write_ok("/tmp/dt_pc.dirt", pc_src);
-    let +r_pcc = Core.Proc.run_out(dirt, "/tmp/dt_pc.dirt", "/tmp/dt_pc.bin", "", "", "");
-    let +f93 = Check.Types.check_out("phase_c_compile_narrow_nat_refl_adt", r_pcc, "0\n", "laws: 3/3 passed");
-    let +f94 = Check.Types.check_out("phase_c_nat_plus_proved_z3", r_pcc, "0\n", "laws: 3/3 passed");
-    let +f95 = Check.Types.check_out("phase_c_refl_manual_proof_honest", r_pcc, "0\n", "proved(refl)");
-    let +f96 = Check.Types.check_out("phase_c_exec_tape_strbuf_getopt_adt_42", Core.Proc.run_out("/tmp/dt_pc.bin", "", "", "", "", ""), "42\n", "");
-    f93.wrap_add(f94).wrap_add(f95).wrap_add(f96)
-}
-
-fn Test.SuiteLang.suite_result_error_try_provide_unwind_compile_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +res_src = "effect Clock { fn now() -> U64; }\nlayer OuterClock : Clock { fn now() -> U64 { 30 } }\nlayer InnerClock : Clock { fn now() -> U64 { 99 } }\nerror DbErr : Root { code: U64 }\nfn fail_inner() -> Result<U64, DbErr> needs { Clock } {\n    let +t = Clock.now();\n    if t == 99 { Result::Err(DbErr { code: 12 }) } else { Result::Ok(t) }\n}\nfn try_nested() -> Result<U64, DbErr> needs { Clock } {\n    provide { InnerClock } {\n        let +v = fail_inner()?;\n        Result::Ok(v)\n    }\n}\nfn main() -> U64 {\n    provide { OuterClock } {\n        let +r = try_nested();\n        let +after = Clock.now();\n        match r {\n            Result::Ok(v) => v,\n            Result::Err(e) => e.code.wrap_add(after),\n        }\n    }\n}\n";
-    let _wres = Core.Fs.write_ok("/tmp/dt_res.dirt", res_src);
-    let +f32 = Check.Types.check_out("result_error_try_provide_unwind_compile", Core.Proc.run_out(dirt, "/tmp/dt_res.dirt", "/tmp/dt_res.bin", "", "", ""), "0\n", "compiled_by_dirtc: ok");
-    let +f33 = Check.Types.check_out("result_try_restores_outer_clock_exit_42", Core.Proc.run_out("/tmp/dt_res.bin", "", "", "", "", ""), "42\n", "");
-    f32.wrap_add(f33)
-}
-
-fn Test.SuiteLang.suite_tco_compile_250k_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +tco_src = "fn count_down(n: U64, acc: U64) -> U64 {\n    if n == 0 {\n        acc\n    } else {\n        count_down(n.sat_sub(1), acc.wrap_add(1))\n    }\n}\nfn main() -> U64 {\n    if count_down(250000, 0) == 250000 { 42 } else { 1 }\n}\n";
-    let _wtco = Core.Fs.write_ok("/tmp/dt_tco.dirt", tco_src);
-    let +r_tcoc = Core.Proc.run_out(dirt, "/tmp/dt_tco.dirt", "/tmp/dt_tco.bin", "", "", "");
-    let +f30 = Check.Types.check_out("tco_compile_250k", r_tcoc, "0\n", "compiled_by_dirtc: ok");
-    let +r_tcor = Core.Proc.run_out("/tmp/dt_tco.bin", "", "", "", "", "");
-    let +f31 = Check.Types.check_out("tco_exec_250k_o1_stack", r_tcor, "42\n", "");
-    f30.wrap_add(f31)
-}
-
-fn Test.SuiteLang.suite_typed_hole_forbidden_in_law_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f77 = Db.Runner.run_negative_case(dirt, "typed_hole_forbidden_in_law", "/tmp/dt_hole_law.dirt", "law bad_h(x: U64) -> { ?cheat }\nfn main() -> U64 { 0 }\n", "5\n", "HoleInLaw");
-    f77
-}
-
-fn Test.SuiteLang.suite_typed_hole_reports_goal_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +f76 = Db.Runner.run_negative_case(dirt, "typed_hole_reports_goal", "/tmp/dt_hole.dirt", "fn todo_fn(x: U64) -> U64 { ?impl_me }\nfn main() -> U64 { todo_fn(1) }\n", "5\n", "HoleGoal");
-    f76
 }
 

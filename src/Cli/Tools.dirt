@@ -209,6 +209,33 @@ fn Cli.Tools.verify_one_guide_example(+label: String, +src: String, +expect_code
     }
 }
 
+host_test Cli.Tools.selftest_cli_verbs_and_out() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_test_cli_verbs_cov.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.one", "fn Demo.one(x: U64) -> U64 { x.wrap_add(1) }\n", "seed");
+        let (rc_vs, out_vs) = Cli.Verb.version_short(Array::new().push("dirt").push("-V"));
+        let (rc_vl, out_vl) = Cli.Verb.version_long(Array::new().push("dirt").push("--version"));
+        let (rc_ls_bad, out_ls_bad) = Cli.Verb.ls(Array::new().push("dirt").push("ls"));
+        let (rc_ls, out_ls) = Cli.Verb.ls(Array::new().push("dirt").push("ls").push(db).push("dev").push("Demo."));
+        let (rc_find_bad, _) = Cli.Verb.find(Array::new().push("dirt").push("find"));
+        let (rc_find, out_find) = Cli.Verb.find(Array::new().push("dirt").push("find").push(db).push("dev").push("Demo"));
+        let (rc_grep_bad, _) = Cli.Verb.grep(Array::new().push("dirt").push("grep"));
+        let (rc_grep, out_grep) = Cli.Verb.grep(Array::new().push("dirt").push("grep").push(db).push("dev").push("wrap_add"));
+        let (rc_ok, s_ok) = Cli.Out.ok("ls", "hello");
+        let (rc_err, s_err) = Cli.Out.err(1, "ls", "oops");
+        let (rc_sum, s_sum) = Cli.Out.summarize_lines("ls", Array::new().push("a").push("b").push("c"), 1, "more");
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert(rc_vs == 0 && out_vs.contains("dirt ") && rc_vl == 0 && out_vl.contains("dirt "), f"version verbs: ${out_vs}")
+            .wrap_add(assert(rc_ls_bad == 1 && out_ls_bad.contains("usage:") && rc_ls == 0 && out_ls.contains("Demo.one"), f"ls verb: ${out_ls}"))
+            .wrap_add(assert(rc_find_bad == 1 && rc_find == 0 && out_find.contains("Demo.one"), f"find verb: ${out_find}"))
+            .wrap_add(assert(rc_grep_bad == 1 && rc_grep == 0 && out_grep.contains("Demo.one"), f"grep verb: ${out_grep}"))
+            .wrap_add(assert(rc_ok == 0 && s_ok == "hello" && rc_err == 1 && s_err == "oops", "Cli.Out.ok/err"))
+            .wrap_add(assert(rc_sum == 0 && s_sum.contains("2 more of 3"), f"Cli.Out.summarize_lines: ${s_sum}"))
+    } } } }
+}
+
 host_test Cli.Tools.selftest_guide_ci() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         assert_eq(Cli.Tools.print_guide_topic("ci"), 0, "guide ci topic returns 0")

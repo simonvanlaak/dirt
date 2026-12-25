@@ -66,49 +66,6 @@ fn Parse.Syntax.parse_impl_params(+ts: TokStream, pos: U64, +self_ty: String, +e
     }
 }
 
-fn Parse.Syntax.parse_law_params_loop(
-    rem: U64,
-    +ts: TokStream,
-    pos: U64,
-    +syms: SymTables,
-    +smt_decls: String,
-    +vtypes: Map<String, String>,
-) -> ParamsRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
-        ParamsRes { pos: pos.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: smt_decls, first_param: "", param_names_csv: "", vtypes: vtypes }
-    } else {
-        let +pa = if ts.kinds.get_u64(pos) == 24 || ts.kinds.get_u64(pos) == 25 { pos.wrap_add(1) } else { pos };
-        let +pname = ts.texts.get_str(pa);
-        let +tr = Parse.Syntax.parse_type_ref(ts, pa.wrap_add(2));
-        let +bty = tr.bty;
-        let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
-        let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
-        let +ssort = Smt.smt_sort_of(base_bty, syms.enum_set);
-        let +ref_assert = if is_ref {
-            let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(bty)));
-            if pstart > 0 {
-                let +pr = Smt.emit_smt_expr(ts.kinds.len().wrap_mul(4).wrap_add(32), 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", base_bty), 0, "", "", "");
-                if pr.err == "" {
-                    f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n"
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            }
-        } else {
-            ""
-        };
-        let +nsd = if ssort == "" || smt_decls == "SKIP" {
-            "SKIP"
-        } else {
-            f"${smt_decls}(declare-const v__${pname} ${ssort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}"
-        };
-        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
-        Parse.Syntax.parse_law_params_loop(rem.sat_sub(1), ts, p_after, syms, nsd, vtypes.insert(pname, bty))
-    }
-}
-
 fn Parse.Syntax.parse_names_set_loop(rem: U64, +rows: String, idx: U64, +acc: Map<String, U64>) -> Map<String, U64> {
     if rem == 0 || idx >= rows.len() {
         acc
@@ -206,34 +163,6 @@ fn Parse.Syntax.parse_params_loop(
             tr.pos
         };
         Parse.Syntax.parse_params_loop(rem.sat_sub(1), ts, p_after, np, nt, nsp, nsd, fp, npn, nv, enum_set, false)
-    }
-}
-
-fn Parse.Syntax.parse_pat_fields(
-    rem: U64,
-    +ts: TokStream,
-    pos: U64,
-    +pfx: String,
-    +scr_v: String,
-    +vname: String,
-    +syms: SymTables,
-    +vtypes: Map<String, String>,
-    +stmts_acc: String,
-) -> PatRes {
-    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
-        PatRes { pos: pos.wrap_add(1), stmts: stmts_acc, vtypes: vtypes }
-    } else {
-        let +fname = ts.texts.get_str(pos);
-        let +p1 = pos.wrap_add(1);
-        let +has_alias = ts.kinds.get_u64(p1) == 11;
-        let +bname = if has_alias { ts.texts.get_str(p1.wrap_add(1)) } else { fname };
-        let +p_after = if has_alias { p1.wrap_add(2) } else { p1 };
-        let +p_next = if ts.kinds.get_u64(p_after) == 10 { p_after.wrap_add(1) } else { p_after };
-        let +fty = syms.struct_fields.get_str(f"${pfx}.${fname}");
-        let +nvt0 = vtypes.insert(bname, fty).insert("$subterm:".concat(bname), "1");
-        let +nvt = if Lex.is_copy_type(fty) { nvt0.insert("$reuse:".concat(bname), "1") } else { nvt0 };
-        let +bind = f"    __auto_type ${bname} = ${scr_v}.data.${vname}.${fname};\n";
-        Parse.Syntax.parse_pat_fields(rem.sat_sub(1), ts, p_next, pfx, scr_v, vname, syms, nvt, stmts_acc.concat(bind))
     }
 }
 

@@ -1,17 +1,3 @@
-fn Emit.Build.c_split_effs_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
-    if rem == 0 || idx >= lines.len() {
-        (hdr.finish(), rtc.finish())
-    } else {
-        let +line = lines.get_str(idx);
-        if line.starts_with("static ") {
-            let +rest = line.slice(7, line.len());
-            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr.push(Core.Fmt.c_extern_var_decls(rest)), rtc.push(rest).push("\n"))
-        } else {
-            Emit.Build.c_split_effs_loop(rem.sat_sub(1), lines, idx.wrap_add(1), hdr, rtc)
-        }
-    }
-}
-
 fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: StrBuf) -> String {
     if rem == 0 || idx >= lines.len() {
         hdr.finish()
@@ -23,46 +9,6 @@ fn Emit.Build.c_split_fwd_loop(rem: U64, +lines: Array<String>, idx: U64, hdr: S
             hdr.push(line).push("\n")
         };
         Emit.Build.c_split_fwd_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nh)
-    }
-}
-
-fn Emit.Build.c_split_rt_loop(rem: U64, +lines: Array<String>, idx: U64, depth: U64, in_fn: Bool, hdr: StrBuf, rtc: StrBuf) -> (String, String) {
-    if rem == 0 || idx >= lines.len() {
-        (hdr.finish(), rtc.finish())
-    } else {
-        let +line = lines.get_str(idx);
-        let +nd = Core.Scan.c_update_depth_loop(line.len().wrap_add(1), line, 0, false, false, depth);
-        if depth == 0 && line.starts_with("static ") && line.starts_with("static inline ") == false {
-            let +rest = line.slice(7, line.len());
-            let +lb = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "{", 0);
-            let +lp = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "(", 0);
-            let +eq = Core.Str.find_sub_loop(rest.len().wrap_add(1), rest, "=", 0);
-            if lp < rest.len() && lb < rest.len() && eq >= lb {
-                let +sig = rest.slice(0, lb).trim();
-                let +nh = hdr.push("extern ").push(sig).push(";\n");
-                let +nr = rtc.push(rest).push("\n");
-                Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nd > 0, nh, nr)
-            } else if lp < rest.len() && rest.trim().len() > 0 && rest.trim().slice(rest.trim().len().sat_sub(1), rest.trim().len()) == ";" {
-                if rest.contains("(*") {
-                    let +nh = hdr.push(Core.Fmt.c_extern_var_decls(rest));
-                    let +nr = rtc.push(rest).push("\n");
-                    Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, nr)
-                } else {
-                    let +nh = hdr.push("extern ").push(rest).push("\n");
-                    Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, rtc)
-                }
-            } else {
-                let +nh = hdr.push(Core.Fmt.c_extern_var_decls(rest));
-                let +nr = rtc.push(rest).push("\n");
-                Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, nr)
-            }
-        } else if in_fn {
-            let +nr = rtc.push(line).push("\n");
-            Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, nd > 0, hdr, nr)
-        } else {
-            let +nh = hdr.push(line).push("\n");
-            Emit.Build.c_split_rt_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nd, false, nh, rtc)
-        }
     }
 }
 
@@ -171,33 +117,6 @@ fn Emit.Build.config_of_name(+prof: String) -> BuildConfig {
     } else {
         BuildConfig { name: "release", target: "native-elf", opt: "O3", sanitizer: "none", stage: 1 }
     }
-}
-
-fn Emit.Build.emit_elf64_x86_64_hex(exit_code: U64, +msg: String) -> String {
-    let +msg_hex = Core.Text.str_to_hex_loop(msg.len().wrap_add(1), msg, 0, StrBuf::new());
-    let +exit_code_asm = "48c7c03c00000048c7c7".concat(Core.Text.hex_u32_le(exit_code)).concat("0f05");
-    let +code_hex = if msg.len() > 0 {
-        let +write_asm = "48c7c00100000048c7c701000000488d351900000048c7c2".concat(Core.Text.hex_u32_le(msg.len())).concat("0f05");
-        write_asm.concat(exit_code_asm).concat(msg_hex)
-    } else {
-        exit_code_asm
-    };
-    let +code_bytes = code_hex.len().wrap_div(2);
-    let +total = code_bytes.wrap_add(120);
-    let +ehdr = "7f454c4602010100000000000000000002003e0001000000"
-        .concat(Core.Text.hex_u64_le(4194424))
-        .concat(Core.Text.hex_u64_le(64))
-        .concat(Core.Text.hex_u64_le(0))
-        .concat("00000000400038000100000000000000");
-    let +phdr = Core.Text.hex_u32_le(1)
-        .concat(Core.Text.hex_u32_le(5))
-        .concat(Core.Text.hex_u64_le(0))
-        .concat(Core.Text.hex_u64_le(4194304))
-        .concat(Core.Text.hex_u64_le(4194304))
-        .concat(Core.Text.hex_u64_le(total))
-        .concat(Core.Text.hex_u64_le(total))
-        .concat(Core.Text.hex_u64_le(4096));
-    ehdr.concat(phdr).concat(code_hex)
 }
 
 fn Emit.Build.emit_wasm32_hex(ret_val: U64) -> String {
@@ -506,15 +425,6 @@ fn Emit.Build.sleb128_i32_loop(rem: U64, v: U64, acc: StrBuf) -> String {
 fn Emit.Build.typecheck_dirt_source(+src0: String) -> String {
     let (im, _s) = Emit.Build.lower_dirt_ir_opts(src0, false, true);
     im.err
-}
-
-fn Emit.Build.u64_to_hex_loop(rem: U64, val: U64, shift: U64, +acc: String) -> String {
-    if rem == 0 {
-        acc
-    } else {
-        let +nib = Core.Str.hex_nibble(val.shr(shift));
-        Emit.Build.u64_to_hex_loop(rem.sat_sub(1), val, shift.sat_sub(4), acc.concat(nib))
-    }
 }
 
 fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: Bool) -> Bool needs { Fs, Process } {
