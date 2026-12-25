@@ -25,8 +25,8 @@ From [AGENTS.md](AGENTS.md):
 curl -fsSL https://raw.githubusercontent.com/simonvanlaak/dirt/main/install.sh | sh
 dirt --version          # Verify installation
 dirt guide              # Compiler-checked language & CLI reference
-dirt skill              # Compact (<4KB) agent skill & EBNF grammar
-dirt skill --install    # Install global SKILL.md (~/.agents/skills/dirt/SKILL.md)
+dirt guide skill        # Compact (<4KB) agent skill & EBNF grammar
+dirt guide skill --install # Install global SKILL.md (~/.agents/skills/dirt/SKILL.md)
 # Or install the Agent Skill directly from GitHub:
 npx skills add simonvanlaak/dirt
 ```
@@ -50,8 +50,8 @@ dirt check --strict                    # Native formal proofs + toolchain & mirr
 dirt check src/ --budgets              # Hardcoded Axiom 5 structural & dependency budgets
 dirt test --only selftest_my_fn        # Targeted host_test (def_deps slice)
 dirt merge                             # 3-way merge + proof/test/budget gate + auto-SemVer bump + git push
-dirt version derive                    # Deterministically regenerate M.x.y from dirt.db snapshots
-dirt version log                       # Inspect replayable SemVer history (manual M via `dirt version set`)
+dirt release derive                    # Deterministically regenerate M.x.y from dirt.db snapshots
+dirt release log                       # Inspect replayable SemVer history (manual M via `dirt release set`)
 ```
 
 ## Capabilities
@@ -62,15 +62,15 @@ dirt version log                       # Inspect replayable SemVer history (manu
   - HTTP/HTTPS server & streaming client (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`, custom headers, chunked decoding, RFC 6455 WebSockets, zero-RAM `Http.request_stream`).
   - Cryptography (`BLAKE3`, `UUIDv4`, `HS256` & `RS256` JWTs, constant-time `HMAC-SHA256`, password hashing).
   - SQLite & Postgres pooling (`DbPool`), idempotent migrations, `@dirt/db` query builder with formally proved tenant/delete safety, durable job queues & cron (`Queue`), structured JSON logs + W3C `traceparent` OTel spans + graceful `SIGTERM` shutdown (`Ops`).
-  - Compiler-derived `Struct.to_json()` / `Struct::from_json()`, pure `Yaml` parser, `Archive` (`gzip`/`tar.gz`/`zip` with path-traversal protection), streaming `Process.run_to_files`, `Array.map`/`filter`/`fold`, and `dirt emit-ts` typed TypeScript client generation.
-- **DB-Native VCS & Supply Chain:** Early-cutoff interface hashing (`dirt diff --contracts`), DAG visibility (`dirt vis`), actor/model provenance (`dirt blame`, `dirt log --contracts`), hash-bound contract-gated PRs (`dirt pr`), lossless trunk snapshots & instant `dirt rollback`, hash sync (`dirt sync`), and zero-install-script BLAKE3 `.bag` packages (`dirt bag add|check-libs|audit|publish`) with declarative `NATIVE:` system library checks folded into `host_fingerprint`.
-- **Agent-Native Tooling:** Built-in MCP server (`dirt mcp`), LSP (`dirt lsp`), Flight Recorder (`dirt record`/`replay`/`diff-run`), `dirt shovel`, `dirt context --contracts-only`, `dirt guide <@pkg>`, and `dirt eval`.
+  - Compiler-derived `Struct.to_json()` / `Struct::from_json()`, pure `Yaml` parser, `Archive` (`gzip`/`tar.gz`/`zip` with path-traversal protection), streaming `Process.run_to_files`, `Array.map`/`filter`/`fold`, and `dirt build --target ts` typed TypeScript client generation.
+- **DB-Native VCS & Supply Chain:** Early-cutoff interface hashing (`dirt diff --contracts`), DAG visibility (`dirt policy vis`), actor/model provenance (`dirt log <def>`, `dirt log --contracts`), hash-bound contract-gated PRs (`dirt pr`), lossless trunk snapshots & instant `dirt db rollback`, hash sync (`dirt remote sync`), and zero-install-script BLAKE3 `.bag` packages (`dirt bag add|check-libs|audit|publish`) with declarative `NATIVE:` system library checks folded into `host_fingerprint`.
+- **Agent-Native Tooling:** Built-in LSP (`dirt serve lsp`), Flight Recorder (`dirt trace record|replay|diff`), `dirt serve shovel`, `dirt context --contracts-only`, `dirt guide <@pkg>`, and `dirt run -e <expr>`.
 
 ## Repo Layout
 
 - **[AGENTS.md](AGENTS.md)** — Dirt definition and governing axioms.
-- **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt skill --install`.
-- **[src/](src/)** — GitHub-only 1-to-1 per-namespace mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, MCP/LSP servers, and self-tests (generated ephemerally in `/tmp` on `dirt push` and hidden locally via git sparse-checkout so main checkouts and worktrees stay mirror-free; canonical source is `dirt.db`).
+- **[.agents/skills/dirt/SKILL.md](.agents/skills/dirt/SKILL.md)** — Generated Agent Skill (`dirt guide skill --frontmatter`), auto-discovered in-repo and installable via `npx skills add simonvanlaak/dirt` or `dirt guide skill --install`.
+- **[src/](src/)** — GitHub-only 1-to-1 per-namespace mirror of the self-hosted Dirt compiler, verifier, runtime emitter, DB VCS, LSP server, and self-tests (generated ephemerally in `/tmp` on `dirt push` and hidden locally via git sparse-checkout so main checkouts and worktrees stay mirror-free; canonical source is `dirt.db`).
 - **[bags/](bags/)** — Optional first-party `@dirt/*` packages (`@dirt/ui`, `@dirt/ui-dev`, `@dirt/cf`) authored as real Dirt defs in a dedicated `bags/dirt.db` (excluded from `bin/dirt`) and published via `dirt bag publish` as BLAKE3-pinned `.bag` artifacts.
 - **[install.sh](install.sh)** — One-line verified installer for Linux `x86_64`.
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** — Unified CI gate + CD release pipeline (Linux `x86_64`), bootstrapping directly from GitHub Releases.

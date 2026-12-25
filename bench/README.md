@@ -7,7 +7,7 @@ Inspired by [`anomalyco/blood/tree/dev/bench`](https://github.com/anomalyco/bloo
 - **Strict stdout parity verification**: every benchmark prints a deterministic checksum to stdout; `bench/run.py` refuses to accept a rival timing unless stdout matches Dirt byte-for-byte (and verifies `effect_dispatch` matches `effect_pure`).
 - **Isolated builds**: all Dirt and C binaries are compiled into a fresh `tempfile.TemporaryDirectory`, never leaving stale binaries in `bench/`.
 - **Zero-comment `.dirt` sources**: every `bench/*.dirt` file obeys Dirt's zero-comment rule, compiles standalone via `dirt <file.dirt> <out.bin>`, and validates runtime invariants (`MemStats::reuse_count()` for Perceus in-place reuse, `MemStats::str_count()` for O(1) Arena reclamation).
-- **Isolated toolchain & Z3 microbenchmarks**: measures `dirt eval`, standalone native compile latency, and cold vs BLAKE3-cached `dirt check` on a temporary SQLite DB in `/tmp` (never touching `dirt.db`).
+- **Isolated toolchain & Z3 microbenchmarks**: measures `dirt run -e`, standalone native compile latency, and cold vs BLAKE3-cached `dirt check` on a temporary SQLite DB in `/tmp` (never touching `dirt.db`).
 
 ## Quick Start
 
@@ -46,7 +46,7 @@ Measured on Linux `x86_64` with `python3 bench/run.py --runs 5 --warmup 1` using
 
 | Benchmark | Workload | Min | p50 | p95 |
 |---|---|---:|---:|---:|
-| `dirt_eval` | `dirt eval '1.wrap_add(2).wrap_mul(7)'` | 5.9 ms | **6.6 ms** | 7.7 ms |
+| `dirt_eval` | `dirt run -e '1.wrap_add(2).wrap_mul(7)'` | 5.9 ms | **6.6 ms** | 7.7 ms |
 | `compile_standalone` | `dirt bench/sum_tco.dirt <tmp.bin>` | 41.6 ms | **44.4 ms** | 171.1 ms |
 | `z3_check_cold` | cold `dirt check` (4 Z3 laws, isolated temp DB) | 514.1 ms | **667.8 ms** | 945.8 ms |
 | `z3_check_cached` | cached `dirt check` (4 BLAKE3 verdict hits) | 44.1 ms | **47.1 ms** | 50.3 ms |
@@ -65,7 +65,7 @@ Measured on Linux `x86_64` with `python3 bench/run.py --runs 5 --warmup 1` using
 
 Written 100% in Dirt (compiles via `dirt` into a ~265 KB standalone native ELF binary with zero runtime dependencies). Emulates concurrent coding agents working simultaneously against an **isolated atomic SQLite snapshot** of the real `dirt.db` via Dirt's native `Sys.sqlite_backup` (strips `remotes`, runs in a fresh `/tmp` sandbox, never modifies live `dirt.db`, git history, or `bin/dirt`).
 
-Each writer agent (spawned concurrently via `RealTasks`) executes a realistic Dirt dev loop (`status`, `find`, `grep`, `cat`, `deps`, `callers` → `branch create` → `tee-batch` with pure fns + native laws + `RealEnv` boundary `host_test` → `check` → iterative `patch` → cached `check` → `test --only` → concurrent `merge`), while reader agents hammer read/query verbs concurrently until all writers complete, followed by `dirt branch prune` and full-repo reference probes (`full_compile`, `uncached_check`, `status`).
+Each writer agent (spawned concurrently via `RealTasks`) executes a realistic Dirt dev loop (`status`, `find`, `grep`, `cat`, `deps`, `callers` → `branch create` → `tee` with pure fns + native laws + `RealEnv` boundary `host_test` → `check` → iterative `patch` → cached `check` → `test --only` → concurrent `merge`), while reader agents hammer read/query verbs concurrently until all writers complete, followed by `dirt branch prune` and full-repo reference probes (`full_compile`, `uncached_check`, `status`).
 
 Telemetry collected per run:
 - **Exact per-command kernel accounting** (`Sys.exec_metrics` via Linux `wait4` `rusage`): wall ms, CPU ms, `ru_maxrss`, page faults, and exit/OOM/`SQLITE_BUSY` error flags.

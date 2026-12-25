@@ -276,16 +276,16 @@ def run_toolchain_benchmarks(
         tmp_dir = Path(tmp)
 
         eval_samples: list[float] = []
-        run_cmd([dirt_bin, "eval", "1.wrap_add(2).wrap_mul(7)"])
+        run_cmd([dirt_bin, "run", "-e", "1.wrap_add(2).wrap_mul(7)"])
         for _ in range(tc_runs):
-            ms, out, _ = run_cmd([dirt_bin, "eval", "1.wrap_add(2).wrap_mul(7)"])
+            ms, out, _ = run_cmd([dirt_bin, "run", "-e", "1.wrap_add(2).wrap_mul(7)"])
             if out != "21":
-                raise RuntimeError(f"Unexpected dirt eval output: {out!r}")
+                raise RuntimeError(f"Unexpected dirt run -e output: {out!r}")
             eval_samples.append(ms)
         results.append(
             {
                 "id": "dirt_eval",
-                "workload": "dirt eval '1.wrap_add(2).wrap_mul(7)'",
+                "workload": "dirt run -e '1.wrap_add(2).wrap_mul(7)'",
                 **summarize_ms(eval_samples),
             }
         )
