@@ -271,6 +271,9 @@ fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs 
     let +vc = if vc0 == "" || vc0 == "OK" || vc0.starts_with("ERROR") { "0" } else { vc0 };
     let +tc0 = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", br).where_eq("kind", "topology"));
     let +tc = if tc0 == "" || tc0 == "OK" || tc0.starts_with("ERROR") { "0" } else { tc0 };
+    let +ctrl_lvl = Db.Control.read_level(db);
+    let +ctrl_name = Db.Control.level_name(ctrl_lvl);
+    let +ctrl_rev = Db.Control.read_reviewers(db);
     let +trow = Core.Sql.run(db, Core.Sql.from("toolchain").select("z3_version || char(9) || target_triple || char(9) || host_fp").where_int_eq("id", "1"));
     let +has_tc = trow != "" && trow != "OK" && trow.starts_with("ERROR") == false;
     let +tparts = if has_tc { trow.trim().split("\t") } else { Array::new() };
@@ -284,7 +287,7 @@ fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs 
     let +gbr = if gbr0 != "" && gbr0 != "OK" && gbr0.starts_with("ERROR") == false { gbr0 } else { "main" };
     let +stale_s = if Db.Vcs.seed_is_stale(db) { "true" } else { "false" };
     if as_json {
-        let _p = Io.println(f"{\"db\":\"${db.json_escape()}\",\"branch\":\"${br.json_escape()}\",\"version\":\"${ver.json_escape()}\",\"changed_vs_main\":${changed},\"open_proposals\":${props},\"self_hosting\":${sh_s},\"policies\":{\"coverage\":\"on\",\"mutate\":\"on\",\"budgets\":\"lang_v2\",\"contract_gate\":\"on\",\"all_locked\":true},\"actor\":{\"actor\":\"${actor.json_escape()}\",\"model\":\"${model.json_escape()}\",\"harness\":\"${harn.json_escape()}\",\"automated\":${auto_s}},\"guards\":{\"visibility_rules\":${vc},\"topology_units\":${tc},\"toolchain\":\"${tc_st}\",\"prover\":\"${pin_z3.json_escape()}\",\"target\":\"${pin_tri.json_escape()}\",\"host_fp\":\"${pin_fp.slice(0, 12)}\"},\"remote\":{\"git_remote\":\"origin\",\"git_branch\":\"${gbr.json_escape()}\",\"src\":\"src/\",\"seed_stale\":${stale_s}}}");
+        let _p = Io.println(f"{\"db\":\"${db.json_escape()}\",\"branch\":\"${br.json_escape()}\",\"version\":\"${ver.json_escape()}\",\"changed_vs_main\":${changed},\"open_proposals\":${props},\"self_hosting\":${sh_s},\"policies\":{\"coverage\":\"on\",\"mutate\":\"on\",\"budgets\":\"lang_v2\",\"control_level\":${ctrl_lvl},\"control_mode\":\"${ctrl_name}\",\"reviewers\":\"${ctrl_rev.json_escape()}\",\"all_locked\":true},\"actor\":{\"actor\":\"${actor.json_escape()}\",\"model\":\"${model.json_escape()}\",\"harness\":\"${harn.json_escape()}\",\"automated\":${auto_s}},\"guards\":{\"visibility_rules\":${vc},\"topology_units\":${tc},\"toolchain\":\"${tc_st}\",\"prover\":\"${pin_z3.json_escape()}\",\"target\":\"${pin_tri.json_escape()}\",\"host_fp\":\"${pin_fp.slice(0, 12)}\"},\"remote\":{\"git_remote\":\"origin\",\"git_branch\":\"${gbr.json_escape()}\",\"src\":\"src/\",\"seed_stale\":${stale_s}}}");
         0
     } else {
         let +act_disp = if actor == "" { "(unset)" } else { actor };
@@ -292,7 +295,7 @@ fn Db.Policy.db_state_cli(+db: String, +br: String, as_json: Bool) -> U64 needs 
         let +har_disp = if harn == "" { "(unset)" } else { harn };
         let +tc_disp = if has_tc { f"${tc_st}(prover=${pin_z3} fp=${pin_fp.slice(0, 12)})" } else { "unpinned" };
         let _p1 = Io.println(f"workspace: db=${db}  branch=${br}  version=${ver}  changed=${changed}  open_prs=${props}  self_hosting=${sh_s}[auto]");
-        let _p2 = Io.println("policies:  coverage=on[locked]  mutate=on[locked]  budgets=lang_v2[locked]  contract_gate=on[locked]");
+        let _p2 = Io.println(f"policies:  coverage=on[locked]  mutate=on[locked]  budgets=lang_v2[locked]  control=${ctrl_lvl}(${ctrl_name})  reviewers=${ctrl_rev}");
         let _p3 = Io.println(f"actor:     actor=${act_disp}  model=${mod_disp}  harness=${har_disp}  automated=${auto_s}");
         let _p4 = Io.println(f"guards:    visibility=${vc}  topology=${tc}  toolchain=${tc_disp}");
         let _p5 = Io.println(f"remote:    origin/${gbr}  src=src/  seed_stale=${stale_s}");
@@ -407,6 +410,8 @@ fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: Bool) -> Bool
                 || name.starts_with("Db.Merge.")
                 || name.starts_with("Db.LawReq.")
                 || name.starts_with("Db.SqlPolicy.")
+                || name.starts_with("Db.Control.")
+                || name.starts_with("Db.Review.")
         } else {
             false
         }
@@ -580,6 +585,8 @@ law Db.Policy.is_tcb_def_exact(+name: String, +src: String, self_hosting: Bool) 
                     || name.starts_with("Db.Merge.")
                     || name.starts_with("Db.LawReq.")
                     || name.starts_with("Db.SqlPolicy.")
+                    || name.starts_with("Db.Control.")
+                    || name.starts_with("Db.Review.")
             } else {
                 false
             }
@@ -588,6 +595,8 @@ law Db.Policy.is_tcb_def_exact(+name: String, +src: String, self_hosting: Bool) 
         && Db.Policy.is_tcb_def("Smt.prove", "fn Smt.prove() -> Bool { true }", true)
         && Db.Policy.is_tcb_def("Smt.prove", "fn Smt.prove() -> Bool { true }", false) == false
         && Db.Policy.is_tcb_def("Db.Policy.x", "fn Db.Policy.x() -> Bool { true }", true)
+        && Db.Policy.is_tcb_def("Db.Control.x", "fn Db.Control.x() -> Bool { true }", true)
+        && Db.Policy.is_tcb_def("Db.Review.x", "fn Db.Review.x() -> Bool { true }", true)
         && Db.Policy.is_tcb_def("App.f", "fn App.f() -> String { \"@ffi(\\\"x\\\")\" }", true) == false
 } proof { {==} }
 

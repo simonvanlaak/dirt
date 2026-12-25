@@ -1,0 +1,299 @@
+fn Db.Review.branch_author_model(+db: String, +br: String, +flag_model: String) -> String needs { Sqlite, Env } {
+    let +dm = Db.Review.detect_model(db, flag_model);
+    if dm != "" { dm } else { Db.Review.branch_prov_model(db, br) }
+}
+
+fn Db.Review.branch_prov_model(+db: String, +br: String) -> String needs { Sqlite } {
+    let +pm = Core.Sql.run_ro(
+        db,
+        Core.Sql.from("provenance")
+            .select("model")
+            .where_eq("branch", br)
+            .where_ne("model", "")
+            .where_ne("model", "default")
+            .order_by("id", "DESC")
+            .limit(1)
+    );
+    if pm != "" && pm != "OK" && pm.starts_with("ERROR") == false { pm.trim() } else { "" }
+}
+
+fn Db.Review.check_llm_approval(
+    +revs: String,
+    +author_model: String,
+    +author_handles: String,
+    +rev_model: String,
+    +rev_handles: String
+) -> String {
+    Db.Review.check_llm_approval_norm(
+        Db.Control.ascii_lower(Db.Control.normalize_reviewers(revs)),
+        Db.Control.normalize_model(author_model),
+        author_model,
+        author_handles,
+        Db.Control.normalize_model(rev_model),
+        rev_model,
+        rev_handles
+    )
+}
+
+fn Db.Review.check_llm_approval_norm(
+    +revs: String,
+    +am: String,
+    +author_model: String,
+    +author_handles: String,
+    +rm: String,
+    +rev_model: String,
+    +rev_handles: String
+) -> String {
+    if rm == "" {
+        "error: ReviewerModelRequired (pass --model <model> or set DIRT_MODEL so Dirt can verify a different model reviewed this PR)"
+    } else if Db.Control.reviewer_matches_norm(revs, rm) == false {
+        f"error: ReviewerNotAllowed (model '${rev_model}' is not allowed by reviewers='${revs}')"
+    } else if Db.Control.same_model_norm(am, rm) {
+        f"error: SameModelReviewForbidden (reviewer model '${rev_model}' matches PR author model '${author_model}'; start a reviewer with a different model)"
+    } else if author_handles != "" && rev_handles != "" && author_handles == rev_handles {
+        f"error: SameAgentReviewForbidden (reviewer session '${rev_handles}' matches PR author session; start a separate review agent)"
+    } else {
+        ""
+    }
+}
+
+fn Db.Review.commit_approval(
+    +db: String,
+    +id_s: String,
+    +br: String,
+    +rev_kind: String,
+    +rev_model: String,
+    +rev_handles: String
+) -> U64 needs { Sqlite, Io } {
+    let +bh = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, br));
+    let _a = Core.Sql.run(db, Core.Sql.insert_or_replace("pr_approvals").set_int("pr_id", id_s).set("branch_hash", bh));
+    let _u = Core.Sql.run(db, Core.Sql.update("proposals").set("status", "approved").where_int_eq("id", id_s));
+    let _r = Core.Sql.run(
+        db,
+        Core.Sql.insert_into("pr_reviews")
+            .set_int("pr_id", id_s)
+            .set("branch_hash", bh)
+            .set("reviewer_kind", rev_kind)
+            .set("reviewer_model", rev_model)
+            .set("reviewer_handles", rev_handles)
+            .set("verdict", "approved")
+            .set("note", "")
+    );
+    let +rev_tag = if rev_kind == "llm" { f" reviewer=llm:${rev_model}" } else { "" };
+    let _p = Io.println(f"pr_approved: p${id_s} (hash=${bh.slice(0, 12)}${rev_tag})");
+    0
+}
+
+fn Db.Review.detect_env_model() -> String needs { Env } {
+    let +m1 = Env.get("DIRT_MODEL").trim();
+    if m1 != "" {
+        m1
+    } else {
+        let +m2 = Env.get("T3CODE_MODEL").trim();
+        if m2 != "" {
+            m2
+        } else {
+            let +m3 = Env.get("CLAUDE_MODEL").trim();
+            if m3 != "" {
+                m3
+            } else {
+                let +m4 = Env.get("CODEX_MODEL").trim();
+                if m4 != "" { m4 } else { Env.get("GEMINI_MODEL").trim() }
+            }
+        }
+    }
+}
+
+fn Db.Review.detect_model(+db: String, +flag_model: String) -> String needs { Sqlite, Env } {
+    let +fm = flag_model.trim();
+    if fm != "" {
+        fm
+    } else {
+        let +em = Db.Review.detect_env_model();
+        if em != "" {
+            em
+        } else {
+            let +mm = Db.Schema.get_meta(db, "model").trim();
+            if mm != "" && mm != "OK" && mm.starts_with("ERROR") == false && Db.Control.normalize_model(mm) != "" {
+                mm
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+fn Db.Review.emit_open_guidance(+db: String, +pid: String, +br: String, +flag_model: String) -> Bool needs { Fs, Sqlite, Env, Io } {
+    let +lvl = Db.Control.read_level(db);
+    let +revs = Db.Control.read_reviewers(db);
+    let +am = Db.Review.branch_author_model(db, br, flag_model);
+    let +am_s = if am != "" { f" author_model=${am}" } else { "" };
+    let _p1 = Io.println(f"review_policy: control_level=${lvl}(${Db.Control.level_name(lvl)}) reviewers=${revs}${am_s}");
+    let +hint = Db.Control.review_action_hint(pid, br, revs, am);
+    if hint != "" { Io.println(hint) } else { true }
+}
+
+fn Db.Review.ensure_tables(+db: String) -> String needs { Sqlite } {
+    let _p1 = Core.Sql.run(
+        db,
+        Core.Sql.create_table("pr_meta")
+            .col("pr_id", "INTEGER", "PRIMARY KEY")
+            .col("author_model", "TEXT", "NOT NULL DEFAULT ''")
+            .col("author_handles", "TEXT", "NOT NULL DEFAULT ''")
+            .col("control_level", "TEXT", "NOT NULL DEFAULT '1'")
+            .col("reviewers", "TEXT", "NOT NULL DEFAULT 'human'")
+    );
+    Core.Sql.run(
+        db,
+        Core.Sql.create_table("pr_reviews")
+            .col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT")
+            .col("pr_id", "INTEGER", "NOT NULL")
+            .col("branch_hash", "TEXT", "NOT NULL")
+            .col("reviewer_kind", "TEXT", "NOT NULL")
+            .col("reviewer_model", "TEXT", "NOT NULL")
+            .col("reviewer_handles", "TEXT", "NOT NULL DEFAULT ''")
+            .col("verdict", "TEXT", "NOT NULL")
+            .col("note", "TEXT", "NOT NULL DEFAULT ''")
+            .col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+    )
+}
+
+fn Db.Review.pr_approve(+db: String, +pr_arg: String, +flag_model: String) -> U64 needs { Fs, Sqlite, Env, Io } {
+    let _pt = Db.Ops.pr_ensure_tables(db);
+    let _rt = Db.Review.ensure_tables(db);
+    let _sy = Db.Control.sync_from_toml(db);
+    let +id_s = Db.Ops.pr_id_num(pr_arg);
+    let +br = Core.Sql.run(db, Core.Sql.from("proposals").select("src_branch").where_int_eq("id", id_s));
+    if br == "" || br == "OK" || br.starts_with("ERROR") {
+        let _e = Io.println(f"error: PrNotFound (p${id_s})");
+        1
+    } else {
+        let +revs = Db.Control.read_reviewers(db);
+        let +is_auto = Db.Policy.is_automated_actor(db);
+        let +has_flag = flag_model.trim() != "";
+        let +llm_ok = Db.Control.allows_llm_review(revs);
+        let +hum_ok = Db.Control.allows_human_review(revs);
+        if llm_ok == false {
+            if is_auto {
+                let _e = Io.println("error: SelfApprovalForbidden (automated actors cannot approve PRs; human approval required)");
+                7
+            } else if has_flag {
+                let _e = Io.println(f"error: ReviewerNotAllowed (reviewers='${revs}' requires human approval, not LLM model '${flag_model}')");
+                7
+            } else {
+                Db.Review.commit_approval(db, id_s, br, "human", "human", "")
+            }
+        } else {
+            let +use_llm = has_flag || is_auto || hum_ok == false || Db.Review.detect_env_model() != "";
+            if use_llm == false {
+                Db.Review.commit_approval(db, id_s, br, "human", "human", "")
+            } else {
+                let +rev_model = Db.Review.detect_model(db, flag_model);
+                let +rev_handles = Db.Agent.detect_handles();
+                let +am0 = Core.Sql.run(db, Core.Sql.from("pr_meta").select("author_model").where_int_eq("pr_id", id_s));
+                let +am = if am0 != "" && am0 != "OK" && am0.starts_with("ERROR") == false { am0.trim() } else { Db.Review.branch_prov_model(db, br) };
+                let +ah0 = Core.Sql.run(db, Core.Sql.from("pr_meta").select("author_handles").where_int_eq("pr_id", id_s));
+                let +ah = if ah0 != "" && ah0 != "OK" && ah0.starts_with("ERROR") == false { ah0.trim() } else { Db.Agent.latest_handles_for_branch(db, br) };
+                let +err = Db.Review.check_llm_approval(revs, am, ah, rev_model, rev_handles);
+                if err != "" {
+                    let _e = Io.println(err);
+                    7
+                } else {
+                    Db.Review.commit_approval(db, id_s, br, "llm", rev_model, rev_handles)
+                }
+            }
+        }
+    }
+}
+
+fn Db.Review.pr_reject(+db: String, +pr_arg: String, +msg: String, +flag_model: String) -> U64 needs { Fs, Sqlite, Env, Io } {
+    let _pt = Db.Ops.pr_ensure_tables(db);
+    let _rt = Db.Review.ensure_tables(db);
+    let +id_s = Db.Ops.pr_id_num(pr_arg);
+    let +br = Core.Sql.run(db, Core.Sql.from("proposals").select("src_branch").where_int_eq("id", id_s));
+    if br == "" || br == "OK" || br.starts_with("ERROR") {
+        let _e = Io.println(f"error: PrNotFound (p${id_s})");
+        1
+    } else if msg.trim() == "" {
+        let _e = Io.println("usage: dirt pr reject [db] <id> <msg> [--model <model>]");
+        1
+    } else {
+        let +bh = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, br));
+        let +rm = Db.Review.detect_model(db, flag_model);
+        let +rh = Db.Agent.detect_handles();
+        let +rk = if rm != "" { "llm" } else { "human" };
+        let +rm_s = if rm != "" { rm } else { "human" };
+        let _da = Core.Sql.run(db, Core.Sql.delete_from("pr_approvals").where_int_eq("pr_id", id_s));
+        let _up = Core.Sql.run(db, Core.Sql.update("proposals").set("status", "changes_requested").where_int_eq("id", id_s));
+        let _ir = Core.Sql.run(
+            db,
+            Core.Sql.insert_into("pr_reviews")
+                .set_int("pr_id", id_s)
+                .set("branch_hash", bh)
+                .set("reviewer_kind", rk)
+                .set("reviewer_model", rm_s)
+                .set("reviewer_handles", rh)
+                .set("verdict", "changes_requested")
+                .set("note", msg)
+        );
+        let +rd = if rk == "llm" { f"llm:${rm_s}" } else { "human" };
+        let _p = Io.println(f"pr_changes_requested: p${id_s} (reviewer=${rd}; ${msg})");
+        0
+    }
+}
+
+fn Db.Review.pr_show_info(+db: String, +id_s: String, +br: String, +st: String) -> Bool needs { Fs, Sqlite, Io } {
+    let _rt = Db.Review.ensure_tables(db);
+    let +lvl = Db.Control.read_level(db);
+    let +revs = Db.Control.read_reviewers(db);
+    let +am0 = Core.Sql.run_ro(db, Core.Sql.from("pr_meta").select("author_model").where_int_eq("pr_id", id_s));
+    let +am = if am0 != "" && am0 != "OK" && am0.starts_with("ERROR") == false { am0.trim() } else { Db.Review.branch_prov_model(db, br) };
+    let +am_s = if am != "" { f" author_model=${am}" } else { "" };
+    let _p1 = Io.println(f"review_policy: control_level=${lvl}(${Db.Control.level_name(lvl)}) reviewers=${revs}${am_s}");
+    let +revs_rows = Core.Sql.run_ro(
+        db,
+        Core.Sql.from("pr_reviews")
+            .select("'r' || id || '\t' || verdict || '\t' || reviewer_kind || ':' || reviewer_model || CASE WHEN note != '' THEN '\t' || note ELSE '' END")
+            .where_int_eq("pr_id", id_s)
+            .order_by("id", "")
+    );
+    let _p2 = if revs_rows != "" && revs_rows != "OK" && revs_rows.starts_with("ERROR") == false { Io.println(revs_rows) } else { true };
+    if st == "open" || st == "changes_requested" {
+        let +hint = Db.Control.review_action_hint(id_s, br, revs, am);
+        if hint != "" { Io.println(hint) } else { true }
+    } else {
+        true
+    }
+}
+
+fn Db.Review.record_pr_meta(+db: String, +pid: String, +br: String, +flag_model: String) -> String needs { Fs, Sqlite, Env } {
+    let _et = Db.Review.ensure_tables(db);
+    let +am = Db.Review.branch_author_model(db, br, flag_model);
+    let +dh = Db.Agent.detect_handles();
+    let +ah = if dh != "" { dh } else { Db.Agent.latest_handles_for_branch(db, br) };
+    let +lvl = Db.Control.read_level(db);
+    let +revs = Db.Control.read_reviewers(db);
+    Core.Sql.run(
+        db,
+        Core.Sql.insert_or_replace("pr_meta")
+            .set_int("pr_id", pid)
+            .set("author_model", am)
+            .set("author_handles", ah)
+            .set("control_level", lvl.to_str())
+            .set("reviewers", revs)
+    )
+}
+
+law Db.Review.check_llm_approval_guard_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Review.check_llm_approval_norm("*", "g", "g", "a", "g", "G", "b").starts_with("error: SameModelReviewForbidden")
+        && Db.Review.check_llm_approval_norm("*", "g", "g", "a", "c", "c", "a").starts_with("error: SameAgentReviewForbidden")
+        && Db.Review.check_llm_approval_norm("c", "g", "g", "a", "c", "c", "b") == ""
+}
+
+law Db.Review.check_llm_approval_sound(flag: Bool) -> {
+    (flag == true || flag == false)
+        && Db.Review.check_llm_approval_norm("*", "g", "g", "a", "", "", "b").starts_with("error: ReviewerModelRequired")
+        && Db.Review.check_llm_approval_norm("c", "g", "g", "a", "x", "x", "b").starts_with("error: ReviewerNotAllowed")
+}
+

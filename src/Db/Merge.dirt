@@ -268,20 +268,28 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
                     let _e = Io.println("error: UnverifiedMerge");
                     grc
                 } else {
-                    let +gate_block = if src_branch != "main" {
+                    let (gate_block, ctrl_lvl) = if src_branch != "main" {
                         let _pt0 = Db.Ops.pr_ensure_tables(db);
                         let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
                         let +appr = Core.Sql.run(db, Core.Sql.from_as("proposals", "p").select("p.id").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", src_branch).where_eq("p.status", "approved").where_eq("a.branch_hash", src_h).limit(1));
-                        (appr == "" || appr == "OK" || appr.starts_with("ERROR")) && Db.Mirror.branch_has_contract_shift(db, src_branch)
+                        if appr == "" || appr == "OK" || appr.starts_with("ERROR") {
+                            Db.Control.needs_pr_gate(db, src_branch)
+                        } else {
+                            (false, Db.Control.read_level(db))
+                        }
                     } else {
-                        false
+                        (false, 1)
                     };
                     if gate_block {
                         let _clg = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
                         let _pt = Db.Ops.pr_ensure_tables(db);
-                        let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", "auto-pr: boundary/capability shift"));
+                        let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary/capability shift" };
+                        let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
                         let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
-                        let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; contract shift requires `dirt pr approve ${pid}`)");
+                        let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
+                        let +why = if ctrl_lvl == 0 { "control_level=0" } else { "contract shift" };
+                        let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; ${why} requires `dirt pr approve ${pid}`)");
+                        let _gd = Db.Review.emit_open_guidance(db, pid, src_branch, "");
                         let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
                         7
                     } else {

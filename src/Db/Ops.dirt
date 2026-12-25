@@ -228,6 +228,7 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
             1
         } else {
             let _h = Io.println(f"pr: p${id_s}  ${br} -> main  status=${st}");
+            let _ri = Db.Review.pr_show_info(db, id_s, br, st);
             let _cd = Db.Mirror.db_diff_contracts(db, br, "main");
             let +cmts = Core.Sql.run(db, Core.Sql.from_as("pr_comments", "c").select("'c' || c.id || '\t' || c.def_name || '\t' || CASE WHEN COALESCE(d.hash, '') = c.def_hash THEN 'CURRENT' ELSE 'OUTDATED' END || '\t' || c.body").left_join("defs", "d", f"d.branch = ${Core.Query.sql_quote(br)} AND d.name = c.def_name").where_int_eq("c.pr_id", id_s).order_by("c.id", ""));
             let _pc = if cmts != "" && cmts != "OK" && cmts.starts_with("ERROR") == false { Io.println(cmts) } else { true };
@@ -241,27 +242,15 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
             1
         } else {
             let +dh = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", br).where_eq("name", a2));
-            let _i1 = Core.Sql.run(db, Core.Sql.insert_into("pr_comments").set_int("pr_id", id_s).set("def_name", a2).set("def_hash", dh).set("body", a3));
+            let +rm = Db.Review.detect_model(db, "");
+            let +auth = if rm != "" { f"llm:${rm}" } else { "human" };
+            let _i1 = Core.Sql.run(db, Core.Sql.insert_into("pr_comments").set_int("pr_id", id_s).set("def_name", a2).set("def_hash", dh).set("author", auth).set("body", a3));
             let +cid = Core.Sql.run(db, Core.Sql.from("pr_comments").select("MAX(id)"));
             let _p = Io.println(f"pr_comment: p${id_s}/${a2} (c${cid})");
             0
         }
     } else if sub == "approve" {
-        let +id_s = Db.Ops.pr_id_num(a1);
-        let +br = Core.Sql.run(db, Core.Sql.from("proposals").select("src_branch").where_int_eq("id", id_s));
-        if br == "" || br == "OK" || br.starts_with("ERROR") {
-            let _e = Io.println(f"error: PrNotFound (p${id_s})");
-            1
-        } else if Db.Policy.is_automated_actor(db) {
-            let _e = Io.println("error: SelfApprovalForbidden (automated actors cannot approve PRs; human approval required)");
-            7
-        } else {
-            let +bh = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, br));
-            let _a = Core.Sql.run(db, Core.Sql.insert_or_replace("pr_approvals").set_int("pr_id", id_s).set("branch_hash", bh));
-            let _u = Core.Sql.run(db, Core.Sql.update("proposals").set("status", "approved").where_int_eq("id", id_s));
-            let _p = Io.println(f"pr_approved: p${id_s} (hash=${bh.slice(0, 12)})");
-            0
-        }
+        Db.Review.pr_approve(db, a1, "")
     } else if sub == "merge" {
         let +id_s = Db.Ops.pr_id_num(a1);
         let +br = Core.Sql.run(db, Core.Sql.from("proposals").select("src_branch").where_int_eq("id", id_s));
@@ -283,7 +272,7 @@ fn Db.Ops.db_pr_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: St
             rc
         }
     } else {
-        let _e = Io.println("usage: dirt pr list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
+        let _e = Io.println("usage: dirt pr list | show <id> | comment <id> <def> <msg> | approve <id> [--model <m>] | reject <id> <msg> [--model <m>] | merge <id>");
         1
     }
 }

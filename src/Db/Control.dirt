@@ -1,0 +1,373 @@
+fn Db.Control.allows_human_loop(rem: U64, +parts: Array<String>, i: U64) -> Bool {
+    if rem == 0 || i >= parts.len() {
+        false
+    } else if Db.Control.ascii_lower(parts.get_str(i).trim()) == "human" {
+        true
+    } else {
+        Db.Control.allows_human_loop(rem.sat_sub(1), parts, i.wrap_add(1))
+    }
+}
+
+fn Db.Control.allows_human_review(+reviewers: String) -> Bool {
+    let +parts = Db.Control.normalize_reviewers(reviewers).split(",");
+    Db.Control.allows_human_loop(parts.len().wrap_add(1), parts, 0)
+}
+
+fn Db.Control.allows_llm_loop(rem: U64, +parts: Array<String>, i: U64) -> Bool {
+    if rem == 0 || i >= parts.len() {
+        false
+    } else if Db.Control.reviewer_entry_is_llm(parts.get_str(i)) {
+        true
+    } else {
+        Db.Control.allows_llm_loop(rem.sat_sub(1), parts, i.wrap_add(1))
+    }
+}
+
+fn Db.Control.allows_llm_review(+reviewers: String) -> Bool {
+    let +parts = Db.Control.normalize_reviewers(reviewers).split(",");
+    Db.Control.allows_llm_loop(parts.len().wrap_add(1), parts, 0)
+}
+
+fn Db.Control.apply_control_update(+db: String, new_lvl: U64, +new_rev: String) -> U64 needs { Fs, Sqlite, Io } {
+    let _em = Db.Schema.ensure_meta(db);
+    let +cur_lvl = Db.Control.read_level(db);
+    let +cur_rev = Db.Control.read_reviewers(db);
+    let +nr = Db.Control.normalize_reviewers(new_rev);
+    if Db.Policy.is_automated_actor(db) && Db.Control.can_auto_change(cur_lvl, new_lvl, cur_rev, nr) == false {
+        let _e = Io.println("error: ControlPolicyLocked (automated actors cannot weaken control level or enable LLM reviewers via CLI)");
+        7
+    } else {
+        let +r1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", new_lvl.to_str()));
+        let +r2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_reviewers").set("value", nr));
+        if r1.starts_with("ERROR") || r2.starts_with("ERROR") {
+            let _e = Io.println("error: DbWriteFailed");
+            3
+        } else {
+            let +root = Db.Repo.repo_root_of(db);
+            let _wt = if db != "" && db.starts_with("postgres://") == false && db.starts_with("postgresql://") == false && Fs.exists(f"${root}dirt.toml") {
+                Db.Repo.write_dirt_toml(db, root)
+            } else {
+                0
+            };
+            let _p = Io.println(f"control: level=${new_lvl}(${Db.Control.level_name(new_lvl)}) reviewers=${nr}");
+            0
+        }
+    }
+}
+
+fn Db.Control.ascii_lower(+s: String) -> String {
+    Db.Control.ascii_lower_loop(s.len().wrap_add(1), s, 0, "")
+}
+
+fn Db.Control.ascii_lower_loop(rem: U64, +s: String, i: U64, +acc: String) -> String {
+    if rem == 0 || i >= s.len() {
+        acc
+    } else {
+        let +b = s.byte_at(i);
+        let +ch = if b >= 65 && b <= 90 {
+            let +idx = b.sat_sub(65);
+            "abcdefghijklmnopqrstuvwxyz".slice(idx, idx.wrap_add(1))
+        } else {
+            s.slice(i, i.wrap_add(1))
+        };
+        Db.Control.ascii_lower_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.concat(ch))
+    }
+}
+
+fn Db.Control.branch_has_any_change(+db: String, +br: String) -> Bool needs { Sqlite } {
+    let +bq = Core.Query.sql_quote(br);
+    let +chg = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("1").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "COALESCE(m.hash, '')").limit(1));
+    if chg == "1" {
+        true
+    } else {
+        let +b0_sub = Core.Sql.from_as("base_defs", "b0").select("1").where_eq("b0.branch", br);
+        let +b_sub = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", br).where_col("b.name", "=", "m.name");
+        let +base_or = Core.Sql.pred().where_not_exists(b0_sub).where_exists(b_sub);
+        let +del = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("1").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).limit(1));
+        del == "1"
+    }
+}
+
+fn Db.Control.can_auto_change(cur_lvl: U64, new_lvl: U64, +cur_rev: String, +new_rev: String) -> Bool {
+    if new_lvl > cur_lvl {
+        false
+    } else {
+        let +cn = Db.Control.ascii_lower(Db.Control.normalize_reviewers(cur_rev));
+        let +nn = Db.Control.ascii_lower(Db.Control.normalize_reviewers(new_rev));
+        nn == cn || nn == "human"
+    }
+}
+
+fn Db.Control.db_control_cli(+db: String, +sub: String, +a1: String, +a2: String) -> U64 needs { Fs, Sqlite, Io } {
+    let _sy = Db.Control.sync_from_toml(db);
+    if sub == "" || sub == "show" || sub == "status" {
+        Db.ControlCli.show(db)
+    } else {
+        Db.ControlCli.mutate(db, sub, a1, a2)
+    }
+}
+
+fn Db.Control.is_any_llm_token(+nl: String) -> Bool {
+    nl == "llm" || nl == "llm:any" || nl == "any" || nl == "*"
+}
+
+fn Db.Control.is_valid_level(+raw: String) -> Bool {
+    let +v = Db.Control.ascii_lower(raw.trim());
+    v == "0" || v == "all" || v == "strict" || v == "all-pr"
+        || v == "1" || v == "contract" || v == "default"
+        || v == "2" || v == "yolo" || v == "none" || v == "auto"
+}
+
+fn Db.Control.level_name(lvl: U64) -> String {
+    if lvl == 0 {
+        "all"
+    } else if lvl == 2 {
+        "yolo"
+    } else {
+        "contract"
+    }
+}
+
+fn Db.Control.level_toml_val(lvl: U64) -> String {
+    if lvl == 0 {
+        "0"
+    } else if lvl == 2 {
+        "yolo"
+    } else {
+        "1"
+    }
+}
+
+fn Db.Control.model_matches_token(+e2: String, +m: String) -> Bool {
+    if e2 == "" {
+        false
+    } else if m == e2 {
+        true
+    } else if m.starts_with(e2.concat("-")) {
+        true
+    } else if m.starts_with(e2.concat("/")) {
+        true
+    } else {
+        m.starts_with(e2.concat(":"))
+    }
+}
+
+fn Db.Control.needs_pr_gate(+db: String, +br: String) -> (Bool, U64) needs { Fs, Sqlite } {
+    let _sy = Db.Control.sync_from_toml(db);
+    let +lvl = Db.Control.read_level(db);
+    if lvl == 2 {
+        (false, 2)
+    } else if lvl == 0 {
+        (Db.Control.branch_has_any_change(db, br), 0)
+    } else {
+        (Db.Mirror.branch_has_contract_shift(db, br), 1)
+    }
+}
+
+fn Db.Control.normalize_model(+raw: String) -> String {
+    let +v0 = Db.Control.ascii_lower(raw.trim());
+    let +v = if v0.starts_with("llm:") { v0.slice(4, v0.len()).trim() } else { v0 };
+    if v == "default" { "" } else { v }
+}
+
+fn Db.Control.normalize_reviewers(+raw: String) -> String {
+    let +t = raw.trim();
+    if t == "" { "human" } else { t }
+}
+
+fn Db.Control.parse_level(+raw: String) -> U64 {
+    let +v = Db.Control.ascii_lower(raw.trim());
+    if v == "0" || v == "all" || v == "strict" || v == "all-pr" {
+        0
+    } else if v == "2" || v == "yolo" || v == "none" || v == "auto" {
+        2
+    } else {
+        1
+    }
+}
+
+fn Db.Control.parse_toml_control(+raw: String) -> (String, String) {
+    if raw == "" {
+        ("", "")
+    } else {
+        let +ls = raw.split("\n");
+        Db.Control.parse_toml_control_loop(ls.len().wrap_add(1), ls, 0, false, "", "")
+    }
+}
+
+fn Db.Control.parse_toml_control_loop(
+    rem: U64,
+    +ls: Array<String>,
+    i: U64,
+    in_ctrl: Bool,
+    +lvl: String,
+    +revs: String
+) -> (String, String) {
+    if rem == 0 || i >= ls.len() {
+        (lvl, revs)
+    } else {
+        let +line = ls.get_str(i).trim();
+        if line.starts_with("[") {
+            Db.Control.parse_toml_control_loop(rem.sat_sub(1), ls, i.wrap_add(1), line == "[control]", lvl, revs)
+        } else if in_ctrl && line != "" && line.starts_with("#") == false && line.contains("=") {
+            let +kv = line.split("=");
+            let +k = if kv.len() >= 2 { kv.get_str(0).trim() } else { "" };
+            let +v = if kv.len() >= 2 { Db.Control.unquote_toml_val(kv.get_str(1)) } else { "" };
+            let +nl = if k == "level" { v } else { lvl };
+            let +nr = if k == "reviewers" { v } else { revs };
+            Db.Control.parse_toml_control_loop(rem.sat_sub(1), ls, i.wrap_add(1), in_ctrl, nl, nr)
+        } else {
+            Db.Control.parse_toml_control_loop(rem.sat_sub(1), ls, i.wrap_add(1), in_ctrl, lvl, revs)
+        }
+    }
+}
+
+fn Db.Control.read_level(+db: String) -> U64 needs { Fs, Sqlite } {
+    let (tl, _tr) = Db.Control.read_toml_control(db);
+    if tl != "" && Db.Control.is_valid_level(tl) {
+        Db.Control.parse_level(tl)
+    } else {
+        let +mv = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", "control_level"));
+        if mv != "" && mv != "OK" && mv.starts_with("ERROR") == false {
+            Db.Control.parse_level(mv)
+        } else {
+            1
+        }
+    }
+}
+
+fn Db.Control.read_reviewers(+db: String) -> String needs { Fs, Sqlite } {
+    let (_tl, tr) = Db.Control.read_toml_control(db);
+    if tr != "" {
+        Db.Control.normalize_reviewers(tr)
+    } else {
+        let +mv = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", "control_reviewers"));
+        if mv != "" && mv != "OK" && mv.starts_with("ERROR") == false {
+            Db.Control.normalize_reviewers(mv)
+        } else {
+            "human"
+        }
+    }
+}
+
+fn Db.Control.read_toml_control(+db: String) -> (String, String) needs { Fs } {
+    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        ("", "")
+    } else {
+        let +root = Db.Repo.repo_root_of(db);
+        let +raw = Core.Fs.read_or(f"${root}dirt.toml", "");
+        Db.Control.parse_toml_control(raw)
+    }
+}
+
+fn Db.Control.review_action_hint(+pid: String, +src_branch: String, +reviewers: String, +author_model: String) -> String {
+    let +nr = Db.Control.normalize_reviewers(reviewers);
+    if Db.Control.allows_llm_review(nr) == false {
+        ""
+    } else {
+        let +am = Db.Control.normalize_model(author_model);
+        let +avoid = if am != "" { f" (not ${author_model.trim()})" } else { " (different from your own model)" };
+        let +nl = Db.Control.ascii_lower(nr);
+        let +allow = if Db.Control.is_any_llm_token(nl) { "" } else { f"; allowed reviewers: ${nr}" };
+        f"next_action: Start a separate review subagent using a DIFFERENT model${avoid}${allow} to inspect `dirt pr show ${pid}` and `dirt diff ${src_branch} --src`. The reviewer should approve with `dirt pr approve ${pid} --model <reviewer-model>` or request changes with `dirt pr reject ${pid} \"<feedback>\" --model <reviewer-model>` (or `dirt pr comment ${pid} <def> \"<feedback>\"`)."
+    }
+}
+
+fn Db.Control.reviewer_entry_is_llm(+entry: String) -> Bool {
+    let +e = Db.Control.ascii_lower(entry.trim());
+    e != "" && e != "human"
+}
+
+fn Db.Control.reviewer_entry_matches(+entry: String, +model: String) -> Bool {
+    Db.Control.reviewer_entry_matches_norm(Db.Control.ascii_lower(entry.trim()), Db.Control.normalize_model(model))
+}
+
+fn Db.Control.reviewer_entry_matches_norm(+e: String, +m: String) -> Bool {
+    if m == "" || e == "" || e == "human" {
+        false
+    } else if Db.Control.is_any_llm_token(e) {
+        true
+    } else {
+        Db.Control.model_matches_token(Db.Control.strip_llm_prefix(e), m)
+    }
+}
+
+fn Db.Control.reviewer_matches(+reviewers: String, +model: String) -> Bool {
+    Db.Control.reviewer_matches_norm(Db.Control.ascii_lower(Db.Control.normalize_reviewers(reviewers)), Db.Control.normalize_model(model))
+}
+
+fn Db.Control.reviewer_matches_loop(rem: U64, +parts: Array<String>, i: U64, +model: String) -> Bool {
+    if rem == 0 || i >= parts.len() {
+        false
+    } else if Db.Control.reviewer_entry_matches(parts.get_str(i), model) {
+        true
+    } else {
+        Db.Control.reviewer_matches_loop(rem.sat_sub(1), parts, i.wrap_add(1), model)
+    }
+}
+
+fn Db.Control.reviewer_matches_norm(+nr: String, +m: String) -> Bool {
+    if nr.contains(",") == false {
+        Db.Control.reviewer_entry_matches_norm(nr, m)
+    } else {
+        let +parts = nr.split(",");
+        Db.Control.reviewer_matches_loop(parts.len().wrap_add(1), parts, 0, m)
+    }
+}
+
+fn Db.Control.same_model(+a: String, +b: String) -> Bool {
+    Db.Control.same_model_norm(Db.Control.normalize_model(a), Db.Control.normalize_model(b))
+}
+
+fn Db.Control.same_model_norm(+na: String, +nb: String) -> Bool {
+    na != "" && nb != "" && na == nb
+}
+
+fn Db.Control.strip_llm_prefix(+e: String) -> String {
+    if e.starts_with("llm:") { e.slice(4, e.len()).trim() } else { e }
+}
+
+fn Db.Control.sync_from_toml(+db: String) -> U64 needs { Fs, Sqlite } {
+    let (tl, tr) = Db.Control.read_toml_control(db);
+    if tl == "" && tr == "" {
+        0
+    } else {
+        let _em = Db.Schema.ensure_meta(db);
+        let _sl = if tl != "" && Db.Control.is_valid_level(tl) {
+            let +lv = Db.Control.parse_level(tl);
+            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", lv.to_str()))
+        } else {
+            "OK"
+        };
+        let _sr = if tr != "" {
+            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_reviewers").set("value", Db.Control.normalize_reviewers(tr)))
+        } else {
+            "OK"
+        };
+        0
+    }
+}
+
+fn Db.Control.toml_control_section(+db: String) -> String needs { Sqlite } {
+    let +ml = Db.Schema.get_meta(db, "control_level");
+    let +mr = Db.Schema.get_meta(db, "control_reviewers");
+    let +has_l = ml != "" && ml != "OK" && ml.starts_with("ERROR") == false;
+    let +has_r = mr != "" && mr != "OK" && mr.starts_with("ERROR") == false;
+    if has_l == false && has_r == false {
+        ""
+    } else {
+        let +lv = if has_l { Db.Control.parse_level(ml) } else { 1 };
+        let +rv = if has_r { Db.Control.normalize_reviewers(mr) } else { "human" };
+        f"\n[control]\nlevel = \"${Db.Control.level_toml_val(lv)}\"\nreviewers = \"${rv}\"\n"
+    }
+}
+
+fn Db.Control.unquote_toml_val(+v0: String) -> String {
+    let +v = v0.trim();
+    if v.len() >= 2 && v.byte_at(0) == 34 && v.byte_at(v.len().sat_sub(1)) == 34 {
+        v.slice(1, v.len().sat_sub(1))
+    } else {
+        v
+    }
+}
+

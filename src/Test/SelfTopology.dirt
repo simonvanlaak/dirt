@@ -77,3 +77,40 @@ host_test Test.SelfTopology.selftest_cli_ops_register() {
     }
 }
 
+host_test Test.SelfTopology.selftest_control_and_pr_cli() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cli_ctrl_pr_test.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _i = Db.Store.db_init(db);
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "f").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn f(x: U64) -> U64 { x }"));
+        let _b = Db.Vcs.db_branch_create(db, "cli_br");
+        let _e = Db.Store.db_tee_src_core(db, "cli_br", "f", "fn f(x: U64) -> U64 needs { Io } { x }", "shift");
+        let +rc_pol = Cli.Ops.cmd_policy(Core.Str.empty_strs().push("dirt").push("policy").push("control").push("show").push(db), 5);
+        let +rc_pctl = Cli.Ops.cmd_policy_control(Core.Str.empty_strs().push("dirt").push("control").push("set").push(db).push("1").push("llm"), 6);
+        let +rc_pcfg = Cli.Ops.cmd_policy_config(Core.Str.empty_strs().push("dirt").push("config").push(db).push("actor"), 4);
+        let +rc_pvis = Cli.Ops.cmd_vis(Core.Str.empty_strs().push("dirt").push("vis").push("list").push(db), 4);
+        let +rc_ptop = Cli.Ops.cmd_topology(Core.Str.empty_strs().push("dirt").push("topology").push("list").push(db), 4);
+        let +rc_pbud = Cli.Ops.cmd_budget(Core.Str.empty_strs().push("dirt").push("budget").push("list").push(db), 4);
+        let +rc_ptch = Cli.Ops.cmd_toolchain(Core.Str.empty_strs().push("dirt").push("toolchain").push("status").push(db), 4);
+        let +rc_open = Cli.Ops.cmd_pr(Core.Str.empty_strs().push("dirt").push("pr").push("open").push(db).push("cli_br").push("--model").push("gemini-4").push("--msg").push("cap shift"), 9);
+        let _pm = Core.Sql.run(db, Core.Sql.update("pr_meta").set("author_handles", "t3code:other").where_int_eq("pr_id", "1"));
+        let +rc_app = Cli.Ops.cmd_pr(Core.Str.empty_strs().push("dirt").push("pr").push("approve").push(db).push("1").push("--model").push("claude-opus-4-6"), 7);
+        let +rc_rej = Cli.Ops.cmd_pr(Core.Str.empty_strs().push("dirt").push("pr").push("reject").push(db).push("1").push("fix it").push("--model").push("codex-5.4"), 8);
+        let +sc_pr = Cli.Main.cli_sub_class("pr", "reject");
+        let +sc_pol = Cli.Main.cli_sub_class_a("policy", "control");
+        let _cl = Core.Fs.rm_quiet(db);
+        assert_eq(rc_pol, 0, "cmd_policy dispatches control")
+            .wrap_add(assert_eq(rc_pctl, 0, "cmd_policy_control sets 1 llm"))
+            .wrap_add(assert_eq(rc_pcfg, 0, "cmd_policy_config ok"))
+            .wrap_add(assert_eq(rc_pvis, 0, "cmd_vis ok"))
+            .wrap_add(assert_eq(rc_ptop, 0, "cmd_topology ok"))
+            .wrap_add(assert_eq(rc_pbud, 0, "cmd_budget ok"))
+            .wrap_add(assert_eq(rc_ptch, 0, "cmd_toolchain ok"))
+            .wrap_add(assert_eq(rc_open, 0, "cmd_pr open ok"))
+            .wrap_add(assert_eq(rc_app, 0, "cmd_pr approve --model ok"))
+            .wrap_add(assert_eq(rc_rej, 0, "cmd_pr reject --model ok"))
+            .wrap_add(assert_eq(sc_pr, 1, "cli_sub_class pr reject"))
+            .wrap_add(assert_eq(sc_pol, 3, "cli_sub_class_a policy control"))
+    }
+}
+
