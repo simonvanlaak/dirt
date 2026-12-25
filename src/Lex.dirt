@@ -149,7 +149,14 @@ fn Lex.lex_loop(
             let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
             Lex.lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
         } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
-            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
+            let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
+            if cs.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
+            } else {
+                let +nl = cs.counter.bit_and(4294967295);
+                let +nc = cs.counter.shr(32);
+                Lex.lex_loop(rem.sat_sub(1), src, cs.pos, nl, nc, kinds, texts, lines, cols, offsets)
+            }
         } else {
             let +st = Lex.step_token(src, pos, line, col);
             if st.err != "" {
@@ -184,7 +191,14 @@ fn Lex.lex_loop_exp(
             let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
             Lex.lex_loop_exp(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
         } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
-            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: remove // or /* */; pass rationale via --msg" }
+            let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
+            if cs.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
+            } else {
+                let +nl = cs.counter.bit_and(4294967295);
+                let +nc = cs.counter.shr(32);
+                Lex.lex_loop_exp(rem.sat_sub(1), src, cs.pos, nl, nc, kinds, texts, lines, cols, offsets)
+            }
         } else {
             let +st = Lex.step_token(src, pos, line, col);
             if st.err != "" {
@@ -225,11 +239,31 @@ fn Lex.lex_num(rem: U64, +src: String, pos: U64, line: U64, col: U64, +kinds: Ar
 
 fn Lex.lex_source(+src: String) -> TokStream {
     let +lim = src.len().wrap_add(4);
-    Lex.Ns.merge_ns_tokens(Lex.lex_loop_exp(lim, src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()))
+    let +ts0 = Lex.lex_loop_exp(lim, src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s());
+    if ts0.err != "" {
+        ts0
+    } else {
+        let +derr = Core.Doc.validate_structured_comments(src);
+        if derr != "" {
+            TokStream { kinds: ts0.kinds, texts: ts0.texts, lines: ts0.lines, cols: ts0.cols, offsets: ts0.offsets, err: derr }
+        } else {
+            Lex.Ns.merge_ns_tokens(ts0)
+        }
+    }
 }
 
 fn Lex.lex_source_unexpanded(+src: String) -> TokStream {
-    Lex.Ns.merge_ns_tokens(Lex.lex_loop(src.len().wrap_add(4), src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()))
+    let +ts0 = Lex.lex_loop(src.len().wrap_add(4), src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s());
+    if ts0.err != "" {
+        ts0
+    } else {
+        let +derr = Core.Doc.validate_structured_comments(src);
+        if derr != "" {
+            TokStream { kinds: ts0.kinds, texts: ts0.texts, lines: ts0.lines, cols: ts0.cols, offsets: ts0.offsets, err: derr }
+        } else {
+            Lex.Ns.merge_ns_tokens(ts0)
+        }
+    }
 }
 
 fn Lex.one_char_kind(b: U64) -> U64 {

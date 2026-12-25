@@ -108,15 +108,21 @@ fn Db.Policy.budget_scan_defs_loop(
             let +dts = Lex.lex_source_unexpanded(src);
             let +toks = dts.kinds.len();
             let +prev_t = if ns_effs.contains(ns) { Core.Str.str_to_u64(ns_effs.get_str(ns)) } else { 0 };
-            let +nt = ns_effs.insert(ns, prev_t.wrap_add(toks).to_str());
+            let +nt0 = ns_effs.insert(ns, prev_t.wrap_add(toks).to_str());
+            let +wcnt = Core.Doc.count_why_notes(src);
+            let +wk = "$why:".concat(ns);
+            let +prev_w = if nt0.contains(wk) { Core.Str.str_to_u64(nt0.get_str(wk)) } else { 0 };
+            let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_str()) } else { nt0 };
             let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(dts))) } else { v1 };
             let +b2 = b1 || toks > 1000;
+            let +v2w = if wcnt > 2 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_why_per_def", nm, wcnt, 2)) } else { v2 };
+            let +b2w = b2 || wcnt > 2;
             let +bad_attr = Db.Policy.has_attr_like_scrape(nm, src);
-            let +v2 = if bad_attr { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "attr_text_scrape", nm, 1, 0)) } else { v2 };
-            let +b2 = b2 || bad_attr;
+            let +v2a = if bad_attr { v2w.push(Db.Policy.budget_fmt_viol(as_json, "block", "attr_text_scrape", nm, 1, 0)) } else { v2w };
+            let +b2a = b2w || bad_attr;
             let +bbytes = src.len();
-            let +v2b = if bbytes > 65536 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2 };
-            let +b2b = b2 || bbytes > 65536;
+            let +v2b = if bbytes > 65536 { v2a.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2a };
+            let +b2b = b2a || bbytes > 65536;
             let +cone = if cones.contains(nm) { Core.Str.str_to_u64(cones.get_str(nm)) } else { 0 };
             let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(dts))) } else { v2b };
             let +b3 = b2b || cone > 40;
@@ -142,11 +148,15 @@ fn Db.Policy.budget_scan_ns_loop(
         let +ns = ns_list.get_str(idx);
         let +cnt = Core.Str.str_to_u64(ns_counts.get_str(ns));
         let +ntok = if ns_toks.contains(ns) { Core.Str.str_to_u64(ns_toks.get_str(ns)) } else { 0 };
+        let +wk = "$why:".concat(ns);
+        let +nwhy = if ns_toks.contains(wk) { Core.Str.str_to_u64(ns_toks.get_str(wk)) } else { 0 };
         let +v1 = if cnt > 40 { viols.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_defs", ns, cnt, 40)) } else { viols };
         let +b1 = has_block || cnt > 40;
         let +v2 = if ntok > 8000 { v1.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_ns_tokens", ns, ntok, 8000)) } else { v1 };
         let +b2 = b1 || ntok > 8000;
-        Db.Policy.budget_scan_ns_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), cfg, as_json, ns_counts, ns_toks, v2, b2)
+        let +v3 = if nwhy > 6 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_why_per_ns", ns, nwhy, 6)) } else { v2 };
+        let +b3 = b2 || nwhy > 6;
+        Db.Policy.budget_scan_ns_loop(rem.sat_sub(1), ns_list, idx.wrap_add(1), cfg, as_json, ns_counts, ns_toks, v3, b3)
     }
 }
 
@@ -184,7 +194,7 @@ fn Db.Policy.check_gates_post_cov(+db: String, +br: String) -> U64 needs { Fs, P
 
 fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
     if sub == "" || sub == "list" {
-        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  mode=block");
+        let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  max_why_per_def=2  max_why_per_ns=6  mode=block");
         0
     } else if sub == "set" || sub == "rm" {
         let _e = Io.println("error: BudgetsImmutable (structural & dependency budgets are hardcoded at the language level per Axiom 5 and cannot be modified via CLI)");
@@ -196,9 +206,9 @@ fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, 
 }
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: Bool) -> U64 needs { Sqlite, Io } {
-    let +cfg_raw = "lang_v2:40:8000:1000:8:40";
-    let +sub = Core.Sql.from("defs").select("name, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "");
-    let +manifest = Core.Sql.run(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '')"));
+    let +cfg_raw = "lang_v2:40:8000:1000:8:40:2:6";
+    let +sub = Core.Sql.from("defs").select("name, hash, length(src) AS sl, length(replace(src, '// WHY:', '')) AS wl").where_eq("branch", branch).order_by("ord", "").order_by("name", "");
+    let +manifest = Core.Sql.run(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || hash || ':' || sl || ':' || wl, ','), '')"));
     let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${manifest}");
     let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
     if cached == "pass" {
@@ -432,12 +442,18 @@ fn Db.Policy.src_budget_scan_loop(
         let +t_cnt = t_en.sat_sub(t_st);
         let +toks = t_cnt.wrap_add(1);
         let +prev_t = if ns_toks.contains(ns) { Core.Str.str_to_u64(ns_toks.get_str(ns)) } else { 0 };
-        let +nt = ns_toks.insert(ns, prev_t.wrap_add(toks).to_str());
+        let +nt0 = ns_toks.insert(ns, prev_t.wrap_add(toks).to_str());
+        let +wcnt = Core.Doc.count_why_notes(dsrc);
+        let +wk = "$why:".concat(ns);
+        let +prev_w = if nt0.contains(wk) { Core.Str.str_to_u64(nt0.get_str(wk)) } else { 0 };
+        let +nt = if wcnt > 0 { nt0.insert(wk, prev_w.wrap_add(wcnt).to_str()) } else { nt0 };
         let +v2 = if toks > 1000 { v1.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_def_tokens", nm, toks, 1000, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v1 };
         let +b2 = b1 || toks > 1000;
+        let +v2w = if wcnt > 2 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_why_per_def", nm, wcnt, 2)) } else { v2 };
+        let +b2w = b2 || wcnt > 2;
         let +bbytes = dsrc.len();
-        let +v2b = if bbytes > 65536 { v2.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2 };
-        let +b2b = b2 || bbytes > 65536;
+        let +v2b = if bbytes > 65536 { v2w.push(Db.Policy.budget_fmt_viol(as_json, "block", "max_def_bytes", nm, bbytes, 65536)) } else { v2w };
+        let +b2b = b2w || bbytes > 65536;
         let +cone = Db.Policy.src_cone_count_loop(t_cnt, ts, t_st, nm, defined, Core.Util.empty_u64_map(), 0);
         let +v3 = if cone > 40 { v2b.push(Db.Policy.budget_fmt_viol_hint(as_json, "block", "max_cone", nm, cone, 40, Db.Policy.is_string_dispatch_hub(Lex.lex_source_unexpanded(dsrc)))) } else { v2b };
         let +bad_attr = Db.Policy.has_attr_like_scrape(nm, dsrc);

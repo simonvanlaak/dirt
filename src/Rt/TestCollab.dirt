@@ -157,6 +157,150 @@ host_test Rt.TestCollab.selftest_pull_prebuilt_db_gz() {
     }
 }
 
+host_test Rt.TestCollab.selftest_strict_doc_comments() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +ok_src = "/// Topology boundary doc.\ntopology Demo = platform;\n\n/// Error doc line 1.\n/// Error doc line 2.\nerror Demo.Bad { code: U64 }\n\n/// Effect boundary doc.\neffect Demo.Clock { fn now() -> U64; }\n\n/// Public fn doc.\n@public\nfn Demo.pub_fn(x: U64) -> U64 { x.wrap_add(1) }\n\n/// Exported fn doc.\n@export\nfn Demo.exp_fn(x: U64) -> U64 { x.wrap_add(2) }\n\nfn main() -> U64 { Demo.pub_fn(Demo.exp_fn(1)) }\n";
+        let +cr_ok = Emit.Build.compile_dirt_source(ok_src);
+        let +cr_priv_fn = Emit.Build.compile_dirt_source("/// forbidden\nfn Demo.priv(x: U64) -> U64 { x }\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_law = Emit.Build.compile_dirt_source("/// forbidden\nlaw Demo.l(x: U64) -> { x == x }\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_ht = Emit.Build.compile_dirt_source("/// forbidden\nhost_test Demo.ht() { 0 }\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_st = Emit.Build.compile_dirt_source("/// forbidden\nstruct Demo.S { a: U64 }\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_en = Emit.Build.compile_dirt_source("/// forbidden\nenum Demo.E { A }\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_cn = Emit.Build.compile_dirt_source("/// forbidden\nconst DEMO_X: U64 = 1;\nfn main() -> U64 { 0 }\n");
+        let +cr_priv_ly = Emit.Build.compile_dirt_source("effect Demo.C { fn n() -> U64; }\n/// forbidden\nlayer Demo.L : Demo.C { fn n() -> U64 { 0 } }\nfn main() -> U64 { 0 }\n");
+        let +cr_in_body = Emit.Build.compile_dirt_source("@public\nfn Demo.b() -> U64 {\n    /// inside body\n    0\n}\nfn main() -> U64 { 0 }\n");
+        let +cr_detached = Emit.Build.compile_dirt_source("/// detached\n\n@public\nfn Demo.d() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+        let +cr_3lines = Emit.Build.compile_dirt_source("/// line 1\n/// line 2\n/// line 3\n@public\nfn Demo.three() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+        let +long_doc = "/// aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n@public\nfn Demo.long() -> U64 { 0 }\nfn main() -> U64 { 0 }\n";
+        let +cr_long = Emit.Build.compile_dirt_source(long_doc);
+        assert_eq(cr_ok.err, "", f"all boundary /// decls compile cleanly: ${cr_ok.err}")
+            .wrap_add(assert(cr_priv_fn.err.contains("PrivateDocForbidden"), f"private fn rejected: ${cr_priv_fn.err}"))
+            .wrap_add(assert(cr_priv_law.err.contains("PrivateDocForbidden"), f"law rejected: ${cr_priv_law.err}"))
+            .wrap_add(assert(cr_priv_ht.err.contains("PrivateDocForbidden"), f"host_test rejected: ${cr_priv_ht.err}"))
+            .wrap_add(assert(cr_priv_st.err.contains("PrivateDocForbidden"), f"private struct rejected: ${cr_priv_st.err}"))
+            .wrap_add(assert(cr_priv_en.err.contains("PrivateDocForbidden"), f"private enum rejected: ${cr_priv_en.err}"))
+            .wrap_add(assert(cr_priv_cn.err.contains("PrivateDocForbidden"), f"private const rejected: ${cr_priv_cn.err}"))
+            .wrap_add(assert(cr_priv_ly.err.contains("PrivateDocForbidden"), f"private layer rejected: ${cr_priv_ly.err}"))
+            .wrap_add(assert(cr_in_body.err.contains("PrivateDocForbidden"), f"in-body /// rejected: ${cr_in_body.err}"))
+            .wrap_add(assert(cr_detached.err.contains("PrivateDocForbidden"), f"detached /// rejected: ${cr_detached.err}"))
+            .wrap_add(assert(cr_3lines.err.contains("BudgetExceeded"), f">2 /// lines rejected: ${cr_3lines.err}"))
+            .wrap_add(assert(cr_long.err.contains("BudgetExceeded"), f">120 char /// line rejected: ${cr_long.err}"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_strict_why_notes_and_budgets() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +ok_why = "fn WhyDemo.a(x: U64) -> U64 {\n    // WHY: first invariant\n    // WHY: second invariant\n    x.wrap_add(1)\n}\nfn WhyDemo.b(x: U64) -> U64 {\n    // WHY: third in ns\n    // WHY: fourth in ns\n    x.wrap_add(2)\n}\nfn WhyDemo.c(x: U64) -> U64 {\n    // WHY: fifth in ns\n    // WHY: sixth in ns\n    x.wrap_add(3)\n}\nfn Other.a(x: U64) -> U64 {\n    // WHY: separate namespace starts fresh\n    x\n}\nfn main() -> U64 { WhyDemo.a(WhyDemo.b(WhyDemo.c(Other.a(0)))) }\n";
+        let +cr_ok = Emit.Build.compile_dirt_source(ok_why);
+        let +cr_3def = Emit.Build.compile_dirt_source("fn WhyDemo.bad(x: U64) -> U64 {\n    // WHY: 1\n    // WHY: 2\n    // WHY: 3\n    x\n}\nfn main() -> U64 { 0 }\n");
+        let +bad_ns = ok_why.concat("fn WhyDemo.d(x: U64) -> U64 {\n    // WHY: seventh in WhyDemo namespace\n    x\n}\n");
+        let +cr_7ns = Emit.Build.compile_dirt_source(bad_ns);
+        let +cr_empty_why = Emit.Build.compile_dirt_source("fn WhyDemo.e(x: U64) -> U64 {\n    // WHY:   \n    x\n}\nfn main() -> U64 { 0 }\n");
+        let +long_why = "fn WhyDemo.l(x: U64) -> U64 {\n    // WHY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    x\n}\nfn main() -> U64 { 0 }\n";
+        let +cr_long_why = Emit.Build.compile_dirt_source(long_why);
+        let +cr_plain = Emit.Build.compile_dirt_source("// plain comment\nfn main() -> U64 { 0 }\n");
+        let +cr_block = Emit.Build.compile_dirt_source("/* block comment */\nfn main() -> U64 { 0 }\n");
+        let +cr_4slash = Emit.Build.compile_dirt_source("//// banner\n@public\nfn WhyDemo.s() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+        let +str_src = "fn WhyDemo.strs() -> String {\n    let +a = \"// not a comment /* */ /// // WHY:\";\n    let +b = r#\"// raw /// // WHY: /* */\"#;\n    a.concat(b)\n}\nfn main() -> U64 { WhyDemo.strs().len() }\n";
+        let +cr_str = Emit.Build.compile_dirt_source(str_src);
+        let +db = "/tmp/dt_why_budget_policy.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "WhyDemo.a", "fn WhyDemo.a(x: U64) -> U64 {\n    // WHY: 1\n    // WHY: 2\n    x\n}", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "WhyDemo.b", "fn WhyDemo.b(x: U64) -> U64 {\n    // WHY: 3\n    // WHY: 4\n    x\n}", "b");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "WhyDemo.c", "fn WhyDemo.c(x: U64) -> U64 {\n    // WHY: 5\n    // WHY: 6\n    x\n}", "c");
+        let +rc_ok_pol = Db.Policy.db_check_budgets(db, "dev", true);
+        let _t4 = Db.Store.db_tee_src_core(db, "dev", "WhyDemo.d", "fn WhyDemo.d(x: U64) -> U64 {\n    // WHY: 7\n    x\n}", "d");
+        let +rc_bad_pol = Db.Policy.db_check_budgets(db, "dev", true);
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(cr_ok.err, "", f"2/def and 6/ns WHY notes accepted: ${cr_ok.err}")
+            .wrap_add(assert(cr_3def.err.contains("BudgetExceeded"), f"3 WHY/def rejected: ${cr_3def.err}"))
+            .wrap_add(assert(cr_7ns.err.contains("BudgetExceeded"), f"7 WHY/ns rejected: ${cr_7ns.err}"))
+            .wrap_add(assert(cr_empty_why.err.contains("CommentsForbidden"), f"empty WHY rejected: ${cr_empty_why.err}"))
+            .wrap_add(assert(cr_long_why.err.contains("BudgetExceeded"), f">120 char WHY rejected: ${cr_long_why.err}"))
+            .wrap_add(assert(cr_plain.err.contains("CommentsForbidden") && cr_plain.err.contains("///") && cr_plain.err.contains("// WHY:"), f"plain // rejected with actionable hint: ${cr_plain.err}"))
+            .wrap_add(assert(cr_block.err.contains("CommentsForbidden") && cr_block.err.contains("///") && cr_block.err.contains("// WHY:"), f"/* */ rejected with actionable hint: ${cr_block.err}"))
+            .wrap_add(assert(cr_4slash.err.contains("CommentsForbidden"), f"//// banner rejected: ${cr_4slash.err}"))
+            .wrap_add(assert_eq(cr_str.err, "", f"strings/raw strings with comment-like text compile: ${cr_str.err}"))
+            .wrap_add(assert_eq(rc_ok_pol, 0, "Db.Policy accepts 6 WHY notes in namespace"))
+            .wrap_add(assert_eq(rc_bad_pol, 7, "Db.Policy rejects 7 WHY notes in namespace (and invalidates cache)"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_structured_comments_hash_and_cache() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +v0 = "@public\nfn HashDemo.inc(x: U64) -> U64 {\n    x.wrap_add(1)\n}";
+        let +v1 = "/// Increments x with wrapping arithmetic.\n@public\nfn HashDemo.inc(x: U64) -> U64 {\n    // WHY: wrap_add avoids overflow trap\n    x.wrap_add(1)\n}";
+        let +v2 = "/// Revised boundary prose doc.\n/// Second line of docs.\n@public\nfn HashDemo.inc(x: U64) -> U64 {\n    // WHY: updated invariant rationale\n    x.wrap_add(1)\n}";
+        let +h0 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(v0));
+        let +h1 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(v1));
+        let +h2 = Core.Hash.content_hash(Db.Canon.canon_decl_norm(v2));
+        let +ih0 = Db.Store.iface_hash_of(v0);
+        let +ih1 = Db.Store.iface_hash_of(v1);
+        let +ih2 = Db.Store.iface_hash_of(v2);
+        let +db = "/tmp/dt_doc_hash_cache.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _in = Db.Store.db_init(db);
+        let _t0 = Db.Store.db_tee_src_core(db, "dev", "HashDemo.inc", v0, "init");
+        let _tl = Db.Store.db_tee_src_core(db, "dev", "HashDemo.inc_law", "law HashDemo.inc_law(x: U8) -> { HashDemo.inc(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let _tm = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> U64 { HashDemo.inc(41) }", "main");
+        let +chk1 = Db.Query.db_check_opts(db, "dev", true);
+        let +vc1 = Core.Sql.run(db, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "dev").where_eq("status", "pass"));
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "HashDemo.inc", v1, "add docs and why");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "HashDemo.inc", v2, "edit docs and why");
+        let +cc_after = Core.Sql.run(db, Core.Sql.from("provenance").select("COUNT(*)").where_eq("def_name", "HashDemo.inc").where_int_eq("contract_changed", "1"));
+        let +chk2 = Db.Query.db_check_opts(db, "dev", true);
+        let +vc2 = Core.Sql.run(db, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "dev").where_eq("status", "pass"));
+        let +bh0 = Db.Ops.branch_check_verdict_hash(db, v0);
+        let +bh1 = Db.Ops.branch_check_verdict_hash(db, v1);
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(h0, h1, "canon_decl_norm hash invariant when adding /// and // WHY:")
+            .wrap_add(assert_eq(h1, h2, "canon_decl_norm hash invariant when editing /// and // WHY:"))
+            .wrap_add(assert_eq(ih0, ih1, "iface_hash invariant when adding /// and // WHY:"))
+            .wrap_add(assert_eq(ih1, ih2, "iface_hash invariant when editing /// and // WHY:"))
+            .wrap_add(assert_eq(chk1, 0, "initial db_check passes"))
+            .wrap_add(assert_eq(chk2, 0, "post-doc-edit db_check passes"))
+            .wrap_add(assert_eq(cc_after, "1", f"only initial tee sets contract_changed=1 (doc/why edits stay contract_changed=0): got ${cc_after}"))
+            .wrap_add(assert_eq(vc1, vc2, f"verdict cache hits without new rows: vc1=${vc1} vc2=${vc2}"))
+            .wrap_add(assert_eq(bh0, bh1, "branch_check_verdict_hash invariant to /// and // WHY:"))
+    }
+}
+
+host_test Rt.TestCollab.selftest_structured_comments_surfaces() {
+    provide { RealFs, RealProcess, RealEnv, RealSqlite, RealIo } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "./bin/dirt" };
+        let +ing_in = "// plain dropped\n/// Keeps pub u64 Vec::new().to_string() untouched.\n@public\nfn Surf.add(x: U64) -> U64 {\n    // WHY: keeps u64 and :: verbatim\n    x.wrap_add(1)\n}\n";
+        let +ir = Core.Ingest.normalize_source(ing_in, "");
+        let +ir2 = Core.Ingest.normalize_source(ir.src, "");
+        let +db = "/tmp/dt_doc_surfaces.db";
+        let +f_fmt = "/tmp/dt_doc_fmt.dirt";
+        let _rm = Core.Proc.run_out("rm", "-f", db, f_fmt, "", "");
+        let _in = Db.Store.db_init(db);
+        let +def_src = "/// Boundary summary for Surf.add.\n/// Second contract line.\n@public\nfn Surf.add(x: U64) -> U64 {\n    // WHY: wrap_add intentional\n    x.wrap_add(1)\n}";
+        let +t_res = Db.Store.db_tee_src_core(db, "dev", "Surf.add", def_src, "init");
+        let +cat_out = Db.Schema.get_def_src(db, "dev", "Surf.add");
+        let +ctx_out = Core.Proc.run_out(dirt, "context", db, "dev", "Surf.add", "--contracts-only");
+        let +wf = Core.Fs.write_ok(f_fmt, def_src.concat("\nfn main() -> U64 { Surf.add(1) }\n"));
+        let +r_fmt = Core.Proc.run_out(dirt, "refactor", "fmt", f_fmt, "", "");
+        let +r_chk = Core.Proc.run_out(dirt, "refactor", "fmt", f_fmt, "--check", "");
+        let +fmt_body = Core.Fs.read_or(f_fmt, "");
+        let +skill = Core.Docs.dirt_skill_text();
+        let _cl = Core.Proc.run_out("rm", "-f", db, f_fmt, "", "");
+        assert_eq(ir.dropped, 1, "strip_comments drops only plain //")
+            .wrap_add(assert(ir.src.contains("/// Keeps pub u64 Vec::new().to_string() untouched."), f"ingest preserves /// verbatim: ${ir.src}"))
+            .wrap_add(assert(ir.src.contains("// WHY: keeps u64 and :: verbatim"), f"ingest preserves // WHY: verbatim: ${ir.src}"))
+            .wrap_add(assert_eq(ir2.src, ir.src, "ingest idempotent with /// and // WHY:"))
+            .wrap_add(assert(t_res.starts_with("stored:"), f"tee stores boundary doc def: ${t_res}"))
+            .wrap_add(assert(cat_out.contains("/// Boundary summary for Surf.add.") && cat_out.contains("// WHY: wrap_add intentional"), f"cat preserves /// and // WHY:: ${cat_out}"))
+            .wrap_add(assert(ctx_out.starts_with("0\n") && ctx_out.contains("/// Boundary summary for Surf.add.") && ctx_out.contains("/// Second contract line.") && ctx_out.contains("fn Surf.add") && ctx_out.contains("// WHY:") == false, f"context --contracts-only shows /// above sig and omits body WHY: ${ctx_out}"))
+            .wrap_add(assert(wf && r_fmt.starts_with("0\n") && r_chk.starts_with("0\n"), f"fmt + fmt --check clean: fmt=${r_fmt} chk=${r_chk}"))
+            .wrap_add(assert(fmt_body.contains("/// Boundary summary for Surf.add.") && fmt_body.contains("// WHY: wrap_add intentional"), f"fmt preserves /// and // WHY:: ${fmt_body}"))
+            .wrap_add(assert(skill.len() < 4096 && skill.contains("///") && skill.contains("// WHY:"), f"skill < 4KB (${skill.len()}) and documents /// and // WHY:"))
+    }
+}
+
 host_test Rt.TestCollab.selftest_toml_bags_roundtrip() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +dir = "/tmp/dt_toml_bags/";

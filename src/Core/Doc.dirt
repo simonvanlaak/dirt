@@ -1,0 +1,604 @@
+fn Core.Doc.advance_lc(+s: String, pos: U64, end: U64, line: U64, col: U64) -> U64 {
+    if pos >= end {
+        line.wrap_add(col.wrap_mul(4294967296))
+    } else {
+        Core.Doc.advance_lc_loop(end.sat_sub(pos), s, pos, end, line, col)
+    }
+}
+
+fn Core.Doc.advance_lc_loop(rem: U64, +s: String, pos: U64, end: U64, line: U64, col: U64) -> U64 {
+    if rem == 0 || pos >= end || pos >= s.len() {
+        line.wrap_add(col.wrap_mul(4294967296))
+    } else if s.byte_at(pos) == 10 {
+        Core.Doc.advance_lc_loop(rem.sat_sub(1), s, pos.wrap_add(1), end, line.wrap_add(1), 1)
+    } else {
+        Core.Doc.advance_lc_loop(rem.sat_sub(1), s, pos.wrap_add(1), end, line, col.wrap_add(1))
+    }
+}
+
+fn Core.Doc.comment_line_res(+src: String, pos: U64, nl: U64, line: U64, col: U64, is_why: Bool) -> ExprRes {
+    let +ll = Core.Doc.line_text_len(src, pos, nl);
+    if is_why && Core.Doc.why_has_reason(src, pos, nl) == false {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: // WHY: note requires non-empty reason text | hint: write '// WHY: <invariant reason>' (<=120 chars) or remove the comment" }
+    } else if ll > 120 {
+        let +msg = if is_why {
+            f"BudgetExceeded at ${line.to_str()}:${col.to_str()}: // WHY: note is ${ll.to_str()} chars, exceeding limit of 120 | hint: shorten // WHY: note to <=120 chars"
+        } else {
+            f"BudgetExceeded at ${line.to_str()}:${col.to_str()}: /// doc-line is ${ll.to_str()} chars, exceeding limit of 120 | hint: shorten /// doc-line to <=120 chars"
+        };
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: msg }
+    } else if nl < src.len() {
+        ExprRes { pos: nl.wrap_add(1), stmts: "", expr: "", ty: "", counter: line.wrap_add(1).wrap_add(4294967296), err: "" }
+    } else {
+        ExprRes { pos: nl, stmts: "", expr: "", ty: "", counter: line.wrap_add(col.wrap_add(ll).wrap_mul(4294967296)), err: "" }
+    }
+}
+
+fn Core.Doc.comments_forbidden_msg(line: U64, col: U64) -> String {
+    f"CommentsForbidden at ${line.to_str()}:${col.to_str()}: code comments are banned (Axiom A2) | hint: use '///' (<=2 lines, <=120 chars) on boundary decls (effect/error/topology/@public/@export), '// WHY: <reason>' (<=120 chars) for rare invariants, or pass rationale via --msg"
+}
+
+fn Core.Doc.count_doc_run_loop(rem: U64, +s: String, pos: U64, cnt: U64) -> ExprRes {
+    if rem == 0 || pos >= s.len() || Core.Doc.is_doc_prefix(s, pos) == false {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: cnt, err: "" }
+    } else {
+        let +nl = Core.Doc.line_end(s, pos);
+        if nl >= s.len() {
+            ExprRes { pos: s.len(), stmts: "", expr: "", ty: "", counter: cnt.wrap_add(1), err: "" }
+        } else {
+            let +p_next = Core.Doc.skip_hws_loop(s.len().sat_sub(nl).wrap_add(1), s, nl.wrap_add(1));
+            Core.Doc.count_doc_run_loop(rem.sat_sub(1), s, p_next, cnt.wrap_add(1))
+        }
+    }
+}
+
+fn Core.Doc.count_why_loop(rem: U64, +s: String, pos: U64, cnt: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        cnt
+    } else {
+        let +se = Core.Doc.skip_str_end(s, pos);
+        if se > pos {
+            Core.Doc.count_why_loop(rem.sat_sub(1), s, se, cnt)
+        } else if Core.Doc.is_why_prefix(s, pos) {
+            let +nl = Core.Doc.line_end(s, pos);
+            Core.Doc.count_why_loop(rem.sat_sub(1), s, if nl < s.len() { nl.wrap_add(1) } else { nl }, cnt.wrap_add(1))
+        } else {
+            Core.Doc.count_why_loop(rem.sat_sub(1), s, pos.wrap_add(1), cnt)
+        }
+    }
+}
+
+fn Core.Doc.count_why_notes(+src: String) -> U64 {
+    if src.contains("// WHY:") == false {
+        0
+    } else {
+        Core.Doc.count_why_loop(src.len().wrap_add(1), src, 0, 0)
+    }
+}
+
+fn Core.Doc.decl_kw_end_name(+s: String, pos: U64) -> ExprRes {
+    let +ke = Core.Ingest.skip_scan(s.len().sat_sub(pos).wrap_add(1), s, pos, 1);
+    let +kw = s.slice(pos, ke);
+    let +dn = if Core.Doc.is_decl_kw(kw) { Core.Doc.parse_decl_name_at(s, kw, ke) } else { "" };
+    ExprRes { pos: ke, stmts: "", expr: dn, ty: "", counter: 0, err: "" }
+}
+
+fn Core.Doc.extract_docs_loop(rem: U64, +s: String, pos: U64, acc: StrBuf) -> String {
+    if rem == 0 || pos >= s.len() {
+        acc.finish()
+    } else {
+        let +p = Core.Doc.skip_hws_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+        if p < s.len() && Core.Doc.is_doc_prefix(s, p) {
+            let +nl = Core.Doc.line_end(s, p);
+            let +ll = Core.Doc.line_text_len(s, p, nl);
+            let +na = acc.push(s.slice(p, p.wrap_add(ll))).push("\n");
+            let +np = if nl < s.len() { nl.wrap_add(1) } else { nl };
+            Core.Doc.extract_docs_loop(rem.sat_sub(1), s, np, na)
+        } else {
+            acc.finish()
+        }
+    }
+}
+
+fn Core.Doc.extract_leading_docs(+src: String) -> String {
+    if src.contains("///") == false {
+        ""
+    } else {
+        let +p0 = Core.Doc.skip_ws_loop(src.len().wrap_add(1), src, 0);
+        Core.Doc.extract_docs_loop(16, src, p0, StrBuf::new())
+    }
+}
+
+fn Core.Doc.fmt_gap_comments_loop(
+    rem: U64,
+    +s: String,
+    pos: U64,
+    end: U64,
+    indent: U64,
+    at_ls: Bool,
+    acc: StrBuf,
+) -> (StrBuf, Bool) {
+    if rem == 0 || pos >= end {
+        (acc, at_ls)
+    } else {
+        let +se = Core.Doc.skip_str_end(s, pos);
+        if se > pos && se <= end {
+            Core.Doc.fmt_gap_comments_loop(rem.sat_sub(1), s, se, end, indent, at_ls, acc)
+        } else if Core.Doc.is_doc_prefix(s, pos) || Core.Doc.is_why_prefix(s, pos) {
+            let +nl0 = Core.Doc.line_end(s, pos);
+            let +nl = if nl0 > end { end } else { nl0 };
+            let +ll = Core.Doc.line_text_len(s, pos, nl);
+            let +pre = if at_ls { Core.Str.fmt_indent(indent) } else { "\n".concat(Core.Str.fmt_indent(indent)) };
+            let +na = acc.push(pre).push(s.slice(pos, pos.wrap_add(ll))).push("\n");
+            let +np = if nl < end { nl.wrap_add(1) } else { nl };
+            Core.Doc.fmt_gap_comments_loop(rem.sat_sub(1), s, np, end, indent, true, na)
+        } else {
+            Core.Doc.fmt_gap_comments_loop(rem.sat_sub(1), s, pos.wrap_add(1), end, indent, at_ls, acc)
+        }
+    }
+}
+
+fn Core.Doc.fmt_tokens_with_comments(+src: String, +ts: TokStream) -> String {
+    Core.Doc.fmt_tokens_with_comments_loop(ts.kinds.len().wrap_add(1), src, ts, 0, 0, 0, true, 0, StrBuf::new())
+}
+
+fn Core.Doc.fmt_tokens_with_comments_loop(
+    rem: U64,
+    +src: String,
+    +ts: TokStream,
+    pos: U64,
+    prev_scan: U64,
+    indent: U64,
+    at_line_start: Bool,
+    prev_k: U64,
+    acc: StrBuf,
+) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        let (a_end, ls_end) = Core.Doc.fmt_gap_comments_loop(src.len().sat_sub(prev_scan).wrap_add(1), src, prev_scan, src.len(), 0, at_line_start, acc);
+        if ls_end { a_end.finish() } else { a_end.push("\n").finish() }
+    } else {
+        let +cur_off = ts.offsets.get_u64(pos);
+        let +k = ts.kinds.get_u64(pos);
+        let (acc1, ls1) = if cur_off > prev_scan {
+            Core.Doc.fmt_gap_comments_loop(cur_off.sat_sub(prev_scan).wrap_add(1), src, prev_scan, cur_off, indent, at_line_start, acc)
+        } else {
+            (acc, at_line_start)
+        };
+        let +se = Core.Doc.skip_str_end(src, cur_off);
+        let +next_scan = if se > cur_off { se } else { cur_off.wrap_add(1) };
+        let +txt = Core.Str.fmt_tok_text(k, ts.texts.get_str(pos));
+        if k == 6 {
+            let +sp = if ls1 { Core.Str.fmt_indent(indent) } else { " " };
+            let +ni = indent.wrap_add(1);
+            Core.Doc.fmt_tokens_with_comments_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), next_scan, ni, true, k, acc1.push(sp).push("{\n"))
+        } else if k == 7 {
+            let +ni = indent.sat_sub(1);
+            let +pre = if ls1 { Core.Str.fmt_indent(ni) } else { "\n".concat(Core.Str.fmt_indent(ni)) };
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nt = Core.Str.fmt_tok_text(nk, ts.texts.get_str(pos.wrap_add(1)));
+            let +post = if nk == 10 || nk == 13 || nt == "else" { "" } else { "\n" };
+            let +next_ls = post == "\n";
+            Core.Doc.fmt_tokens_with_comments_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), next_scan, ni, next_ls, k, acc1.push(pre).push("}").push(post))
+        } else if k == 13 {
+            Core.Doc.fmt_tokens_with_comments_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), next_scan, indent, true, k, acc1.push(";\n"))
+        } else if k == 10 {
+            let +nk = ts.kinds.get_u64(pos.wrap_add(1));
+            let +nl = if indent > 0 && (nk == 1 || nk == 7) && prev_k == 7 { ",\n" } else { ", " };
+            Core.Doc.fmt_tokens_with_comments_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), next_scan, indent, nl == ",\n", k, acc1.push(nl))
+        } else {
+            let +no_sp = ls1 || k == 5 || k == 14 || k == 12 || k == 11 || k == 28 || prev_k == 4 || prev_k == 14 || prev_k == 12 || prev_k == 26 || prev_k == 29 || (k == 4 && prev_k == 1);
+            let +pre = if ls1 { Core.Str.fmt_indent(indent) } else if no_sp { "" } else { " " };
+            Core.Doc.fmt_tokens_with_comments_loop(rem.sat_sub(1), src, ts, pos.wrap_add(1), next_scan, indent, false, k, acc1.push(pre).push(txt))
+        }
+    }
+}
+
+fn Core.Doc.is_boundary_decl_at(+s: String, pos: U64) -> Bool {
+    Core.Doc.is_boundary_decl_loop(32, s, pos)
+}
+
+fn Core.Doc.is_boundary_decl_loop(rem: U64, +s: String, pos: U64) -> Bool {
+    if rem == 0 || pos >= s.len() {
+        false
+    } else {
+        let +p = Core.Doc.skip_ws_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+        if p >= s.len() {
+            false
+        } else if s.byte_at(p) == 64 {
+            let +ae = Core.Ingest.skip_scan(s.len().sat_sub(p).wrap_add(1), s, p.wrap_add(1), 1);
+            let +an = s.slice(p.wrap_add(1), ae);
+            if an == "public" || an == "export" {
+                true
+            } else if ae < s.len() && s.byte_at(ae) == 40 {
+                let +np = Core.Doc.skip_parens_loop(s.len().sat_sub(ae).wrap_add(1), s, ae.wrap_add(1), 1);
+                Core.Doc.is_boundary_decl_loop(rem.sat_sub(1), s, np)
+            } else {
+                Core.Doc.is_boundary_decl_loop(rem.sat_sub(1), s, ae)
+            }
+        } else {
+            let +ke = Core.Ingest.skip_scan(s.len().sat_sub(p).wrap_add(1), s, p, 1);
+            let +kw = s.slice(p, ke);
+            kw == "effect" || kw == "error" || kw == "topology"
+        }
+    }
+}
+
+fn Core.Doc.is_decl_kw(+kw: String) -> Bool {
+    kw == "fn" || kw == "law" || kw == "proof" || kw == "host_test"
+        || kw == "struct" || kw == "enum" || kw == "error" || kw == "effect"
+        || kw == "layer" || kw == "extern" || kw == "const" || kw == "type"
+        || kw == "topology" || kw == "trait" || kw == "impl"
+}
+
+fn Core.Doc.is_doc_prefix(+s: String, pos: U64) -> Bool {
+    pos.wrap_add(3) <= s.len()
+        && s.byte_at(pos) == 47
+        && s.byte_at(pos.wrap_add(1)) == 47
+        && s.byte_at(pos.wrap_add(2)) == 47
+        && (pos.wrap_add(3) == s.len() || s.byte_at(pos.wrap_add(3)) != 47)
+}
+
+fn Core.Doc.is_why_prefix(+s: String, pos: U64) -> Bool {
+    pos.wrap_add(7) <= s.len()
+        && s.byte_at(pos) == 47
+        && s.byte_at(pos.wrap_add(1)) == 47
+        && s.byte_at(pos.wrap_add(2)) == 32
+        && s.byte_at(pos.wrap_add(3)) == 87
+        && s.byte_at(pos.wrap_add(4)) == 72
+        && s.byte_at(pos.wrap_add(5)) == 89
+        && s.byte_at(pos.wrap_add(6)) == 58
+}
+
+fn Core.Doc.last_dot_loop(rem: U64, +s: String, idx: U64) -> U64 {
+    if rem == 0 || idx == 0 {
+        s.len()
+    } else {
+        let +p = idx.sat_sub(1);
+        if s.byte_at(p) == 46 { p } else { Core.Doc.last_dot_loop(rem.sat_sub(1), s, p) }
+    }
+}
+
+fn Core.Doc.leading_doc_start(+s: String, tok_off: U64) -> U64 {
+    if tok_off == 0 || s.contains("//") == false {
+        tok_off
+    } else {
+        let +ls = Core.Doc.line_start_before(tok_off.wrap_add(1), s, tok_off);
+        let +pnw = Core.Doc.skip_hws_loop(tok_off.sat_sub(ls).wrap_add(1), s, ls);
+        if pnw != tok_off {
+            tok_off
+        } else {
+            Core.Doc.leading_doc_start_loop(16, s, ls, tok_off)
+        }
+    }
+}
+
+fn Core.Doc.leading_doc_start_loop(rem: U64, +s: String, line_st: U64, best: U64) -> U64 {
+    if rem == 0 || line_st == 0 || s.byte_at(line_st.sat_sub(1)) != 10 {
+        best
+    } else {
+        let +prev_end = line_st.sat_sub(1);
+        let +prev_ls = Core.Doc.line_start_before(prev_end.wrap_add(1), s, prev_end);
+        let +p_nw = Core.Doc.skip_hws_loop(prev_end.sat_sub(prev_ls).wrap_add(1), s, prev_ls);
+        if p_nw < prev_end && (Core.Doc.is_doc_prefix(s, p_nw) || Core.Doc.is_why_prefix(s, p_nw)) {
+            Core.Doc.leading_doc_start_loop(rem.sat_sub(1), s, prev_ls, p_nw)
+        } else {
+            best
+        }
+    }
+}
+
+fn Core.Doc.line_end(+s: String, pos: U64) -> U64 {
+    if pos >= s.len() {
+        s.len()
+    } else {
+        Core.Doc.line_end_loop(s.len().sat_sub(pos), s, pos)
+    }
+}
+
+fn Core.Doc.line_end_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        s.len()
+    } else if s.byte_at(pos) == 10 {
+        pos
+    } else {
+        Core.Doc.line_end_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+    }
+}
+
+fn Core.Doc.line_start_before(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos == 0 {
+        0
+    } else if s.byte_at(pos.sat_sub(1)) == 10 {
+        pos
+    } else {
+        Core.Doc.line_start_before(rem.sat_sub(1), s, pos.sat_sub(1))
+    }
+}
+
+fn Core.Doc.line_text_len(+s: String, pos: U64, nl: U64) -> U64 {
+    let +e = if nl > pos && s.byte_at(nl.sat_sub(1)) == 13 { nl.sat_sub(1) } else { nl };
+    e.sat_sub(pos)
+}
+
+fn Core.Doc.ns_of(+name: String) -> String {
+    let +d = Core.Doc.last_dot_loop(name.len(), name, name.len());
+    if d >= name.len() { "(root)" } else { name.slice(0, d) }
+}
+
+fn Core.Doc.parse_decl_name_at(+s: String, +kw: String, ke: U64) -> String {
+    let +p1 = Core.Doc.skip_ws_loop(s.len().sat_sub(ke).wrap_add(1), s, ke);
+    if p1 >= s.len() {
+        ""
+    } else if kw == "extern" {
+        let +k2e = Core.Ingest.skip_scan(s.len().sat_sub(p1).wrap_add(1), s, p1, 1);
+        let +p2 = Core.Doc.skip_ws_loop(s.len().sat_sub(k2e).wrap_add(1), s, k2e);
+        let +ne = Core.Doc.scan_qident_end(s.len().sat_sub(p2).wrap_add(1), s, p2);
+        s.slice(p2, ne)
+    } else if kw == "proof" {
+        if Core.Ingest.is_ident_byte(s.byte_at(p1)) {
+            let +ne = Core.Doc.scan_qident_end(s.len().sat_sub(p1).wrap_add(1), s, p1);
+            f"${s.slice(p1, ne)}.$proof"
+        } else {
+            ""
+        }
+    } else if kw == "topology" {
+        let +ne = Core.Doc.scan_qident_end(s.len().sat_sub(p1).wrap_add(1), s, p1);
+        f"${s.slice(p1, ne)}.$topology"
+    } else {
+        let +ne = Core.Doc.scan_qident_end(s.len().sat_sub(p1).wrap_add(1), s, p1);
+        s.slice(p1, ne)
+    }
+}
+
+fn Core.Doc.scan_comment_step(+src: String, pos: U64, line: U64, col: U64) -> ExprRes {
+    let +b2 = if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    if b2 == 42 {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: Core.Doc.comments_forbidden_msg(line, col) }
+    } else if Core.Doc.is_doc_prefix(src, pos) {
+        Core.Doc.comment_line_res(src, pos, Core.Doc.line_end(src, pos), line, col, false)
+    } else if Core.Doc.is_why_prefix(src, pos) {
+        Core.Doc.comment_line_res(src, pos, Core.Doc.line_end(src, pos), line, col, true)
+    } else {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: Core.Doc.comments_forbidden_msg(line, col) }
+    }
+}
+
+fn Core.Doc.scan_qident_end(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +b = s.byte_at(pos);
+        if Core.Ingest.is_ident_byte(b) || b == 46 {
+            Core.Doc.scan_qident_end(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
+fn Core.Doc.skip_hws_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +b = s.byte_at(pos);
+        if b == 32 || b == 9 {
+            Core.Doc.skip_hws_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
+fn Core.Doc.skip_parens_loop(rem: U64, +s: String, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= s.len() || depth == 0 {
+        pos
+    } else {
+        let +se = Core.Doc.skip_str_end(s, pos);
+        if se > pos {
+            Core.Doc.skip_parens_loop(rem.sat_sub(1), s, se, depth)
+        } else {
+            let +b = s.byte_at(pos);
+            if b == 40 {
+                Core.Doc.skip_parens_loop(rem.sat_sub(1), s, pos.wrap_add(1), depth.wrap_add(1))
+            } else if b == 41 {
+                Core.Doc.skip_parens_loop(rem.sat_sub(1), s, pos.wrap_add(1), depth.sat_sub(1))
+            } else {
+                Core.Doc.skip_parens_loop(rem.sat_sub(1), s, pos.wrap_add(1), depth)
+            }
+        }
+    }
+}
+
+fn Core.Doc.skip_str_end(+s: String, pos: U64) -> U64 {
+    if pos >= s.len() {
+        pos
+    } else {
+        let +c = s.byte_at(pos);
+        let +c2 = if pos.wrap_add(1) < s.len() { s.byte_at(pos.wrap_add(1)) } else { 0 };
+        let +c3 = if pos.wrap_add(2) < s.len() { s.byte_at(pos.wrap_add(2)) } else { 0 };
+        let +c4 = if pos.wrap_add(3) < s.len() { s.byte_at(pos.wrap_add(3)) } else { 0 };
+        let +pre_ok = pos == 0 || Core.Ingest.is_ident_byte(s.byte_at(pos.sat_sub(1))) == false;
+        if pre_ok && c == 102 && c2 == 114 && c3 == 35 && c4 == 34 {
+            let +er = Core.Str.find_sub_loop(s.len().sat_sub(pos.wrap_add(4)).wrap_add(1), s, "\"#", pos.wrap_add(4));
+            if er < s.len() { er.wrap_add(2) } else { s.len() }
+        } else if pre_ok && c == 114 && c2 == 35 && c3 == 34 {
+            let +er = Core.Str.find_sub_loop(s.len().sat_sub(pos.wrap_add(3)).wrap_add(1), s, "\"#", pos.wrap_add(3));
+            if er < s.len() { er.wrap_add(2) } else { s.len() }
+        } else if pre_ok && c == 102 && c2 == 114 && c3 == 34 {
+            let +er = Core.Str.find_sub_loop(s.len().sat_sub(pos.wrap_add(3)).wrap_add(1), s, "\"", pos.wrap_add(3));
+            if er < s.len() { er.wrap_add(1) } else { s.len() }
+        } else if pre_ok && c == 114 && c2 == 34 {
+            let +er = Core.Str.find_sub_loop(s.len().sat_sub(pos.wrap_add(2)).wrap_add(1), s, "\"", pos.wrap_add(2));
+            if er < s.len() { er.wrap_add(1) } else { s.len() }
+        } else if pre_ok && c == 102 && c2 == 34 {
+            let +end = Core.Str.scan_fstr(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(2), false, 0, false);
+            if end == 0 { s.len() } else { end }
+        } else if c == 34 {
+            let +end = Core.Str.scan_str(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), false);
+            if end == 0 { s.len() } else { end }
+        } else {
+            pos
+        }
+    }
+}
+
+fn Core.Doc.skip_ws_loop(rem: U64, +s: String, pos: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        pos
+    } else {
+        let +b = s.byte_at(pos);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            Core.Doc.skip_ws_loop(rem.sat_sub(1), s, pos.wrap_add(1))
+        } else {
+            pos
+        }
+    }
+}
+
+fn Core.Doc.strip_structured_comments(+src: String) -> String {
+    if src.contains("//") == false {
+        src
+    } else {
+        Core.Doc.strip_structured_loop(src.len().wrap_add(1), src, 0, true, StrBuf::new())
+    }
+}
+
+fn Core.Doc.strip_structured_loop(rem: U64, +s: String, pos: U64, at_ls: Bool, acc: StrBuf) -> String {
+    if rem == 0 || pos >= s.len() {
+        acc.finish()
+    } else {
+        let +se = Core.Doc.skip_str_end(s, pos);
+        if se > pos {
+            Core.Doc.strip_structured_loop(rem.sat_sub(1), s, se, false, acc.push(s.slice(pos, se)))
+        } else {
+            let +c = s.byte_at(pos);
+            if c == 10 {
+                Core.Doc.strip_structured_loop(rem.sat_sub(1), s, pos.wrap_add(1), true, acc.push("\n"))
+            } else if at_ls && (c == 32 || c == 9) {
+                let +pnw = Core.Doc.skip_hws_loop(s.len().sat_sub(pos).wrap_add(1), s, pos);
+                if pnw < s.len() && (Core.Doc.is_doc_prefix(s, pnw) || Core.Doc.is_why_prefix(s, pnw)) {
+                    let +nl = Core.Doc.line_end(s, pnw);
+                    let +np = if nl < s.len() { nl.wrap_add(1) } else { nl };
+                    Core.Doc.strip_structured_loop(rem.sat_sub(1), s, np, true, acc)
+                } else {
+                    Core.Doc.strip_structured_loop(rem.sat_sub(1), s, pnw, false, acc.push(s.slice(pos, pnw)))
+                }
+            } else if Core.Doc.is_doc_prefix(s, pos) || Core.Doc.is_why_prefix(s, pos) {
+                let +nl = Core.Doc.line_end(s, pos);
+                if at_ls {
+                    let +np = if nl < s.len() { nl.wrap_add(1) } else { nl };
+                    Core.Doc.strip_structured_loop(rem.sat_sub(1), s, np, true, acc)
+                } else {
+                    Core.Doc.strip_structured_loop(rem.sat_sub(1), s, nl, false, acc)
+                }
+            } else {
+                Core.Doc.strip_structured_loop(rem.sat_sub(1), s, pos.wrap_add(1), false, acc.push(s.slice(pos, pos.wrap_add(1))))
+            }
+        }
+    }
+}
+
+fn Core.Doc.validate_doc_block(+s: String, pos: U64, line: U64, col: U64, brace_d: U64, paren_d: U64) -> ExprRes {
+    if brace_d > 0 || paren_d > 0 {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: line, err: f"PrivateDocForbidden at ${line.to_str()}:${col.to_str()}: /// doc-lines are only allowed immediately above top-level boundary declarations (effect, error, topology, @public, @export) | hint: use '// WHY: <reason>' for rare inline invariants" }
+    } else {
+        let +dr = Core.Doc.count_doc_run_loop(64, s, pos, 0);
+        let +dcnt = dr.counter;
+        let +nline = line.wrap_add(dcnt);
+        let +ap = dr.pos;
+        if ap >= s.len() || s.byte_at(ap) == 10 || s.byte_at(ap) == 13 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: line, err: f"PrivateDocForbidden at ${line.to_str()}:${col.to_str()}: /// doc-lines must appear immediately above a boundary declaration (no blank line) | hint: place /// directly above effect, error, topology, @public, or @export" }
+        } else if Core.Doc.is_boundary_decl_at(s, ap) == false {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: line, err: f"PrivateDocForbidden at ${line.to_str()}:${col.to_str()}: /// doc-lines are forbidden on private declarations (allowed only on effect, error, topology, @public, @export) | hint: remove /// or mark the boundary with @public/@export" }
+        } else if dcnt > 2 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: line, err: f"BudgetExceeded at ${line.to_str()}:${col.to_str()}: boundary declaration has ${dcnt.to_str()} /// doc-lines, exceeding limit of 2 | hint: keep boundary /// docs to at most 2 concise lines (<=120 chars each)" }
+        } else {
+            ExprRes { pos: ap, stmts: "", expr: "", ty: "", counter: nline, err: "" }
+        }
+    }
+}
+
+fn Core.Doc.validate_loop(
+    rem: U64,
+    +s: String,
+    pos: U64,
+    line: U64,
+    col: U64,
+    brace_d: U64,
+    paren_d: U64,
+    in_decl: Bool,
+    +cur_def: String,
+    +cur_ns: String,
+    def_why: U64,
+    pend_why: U64,
+    +ns_whys: Map<String, U64>,
+) -> String {
+    if rem == 0 || pos >= s.len() {
+        ""
+    } else {
+        let +se = Core.Doc.skip_str_end(s, pos);
+        if se > pos {
+            let +lc = Core.Doc.advance_lc(s, pos, se, line, col);
+            Core.Doc.validate_loop(rem.sat_sub(1), s, se, lc.bit_and(4294967295), lc.shr(32), brace_d, paren_d, in_decl, cur_def, cur_ns, def_why, pend_why, ns_whys)
+        } else if Core.Doc.is_doc_prefix(s, pos) {
+            let +dr = Core.Doc.validate_doc_block(s, pos, line, col, brace_d, paren_d);
+            if dr.err != "" { dr.err } else {
+                Core.Doc.validate_loop(rem.sat_sub(1), s, dr.pos, dr.counter, 1, brace_d, paren_d, in_decl, cur_def, cur_ns, def_why, pend_why, ns_whys)
+            }
+        } else if Core.Doc.is_why_prefix(s, pos) {
+            let +nl = Core.Doc.line_end(s, pos);
+            let +npos = if nl < s.len() { nl.wrap_add(1) } else { nl };
+            let +nline = if nl < s.len() { line.wrap_add(1) } else { line };
+            let +in_d = brace_d > 0 || paren_d > 0 || in_decl;
+            let +ndw = if in_d { def_why.wrap_add(1) } else { def_why };
+            let +npw = if in_d { pend_why } else { pend_why.wrap_add(1) };
+            let +nnw = if in_d { (if ns_whys.contains(cur_ns) { ns_whys.get_u64(cur_ns) } else { 0 }).wrap_add(1) } else { 0 };
+            if (in_d && ndw > 2) || (in_d == false && npw > 2) {
+                Core.Doc.why_budget_err(line, col, if in_d { cur_def } else { "(pending)" }, false, if in_d { ndw } else { npw })
+            } else if in_d && nnw > 6 {
+                Core.Doc.why_budget_err(line, col, cur_ns, true, nnw)
+            } else {
+                Core.Doc.validate_loop(rem.sat_sub(1), s, npos, nline, 1, brace_d, paren_d, in_decl, cur_def, cur_ns, ndw, npw, if in_d { ns_whys.insert(cur_ns, nnw) } else { ns_whys })
+            }
+        } else {
+            let +b = s.byte_at(pos);
+            if brace_d == 0 && paren_d == 0 && Core.Ingest.is_ident_byte(b) && (pos == 0 || Core.Ingest.is_ident_byte(s.byte_at(pos.sat_sub(1))) == false) {
+                let +kr = Core.Doc.decl_kw_end_name(s, pos);
+                let +dn = kr.expr;
+                let +nns = if dn != "" { Core.Doc.ns_of(dn) } else { cur_ns };
+                let +nnw = if dn != "" { (if ns_whys.contains(nns) { ns_whys.get_u64(nns) } else { 0 }).wrap_add(pend_why) } else { 0 };
+                if dn != "" && nnw > 6 {
+                    Core.Doc.why_budget_err(line, col, nns, true, nnw)
+                } else {
+                    Core.Doc.validate_loop(rem.sat_sub(1), s, kr.pos, line, col.wrap_add(kr.pos.sat_sub(pos)), 0, 0, if dn != "" { true } else { in_decl }, if dn != "" { dn } else { cur_def }, nns, if dn != "" { pend_why } else { def_why }, if dn != "" { 0 } else { pend_why }, if dn != "" && pend_why > 0 { ns_whys.insert(nns, nnw) } else { ns_whys })
+                }
+            } else {
+                let +nbd = if b == 123 { brace_d.wrap_add(1) } else if b == 125 { brace_d.sat_sub(1) } else { brace_d };
+                let +npd = if b == 40 { paren_d.wrap_add(1) } else if b == 41 { paren_d.sat_sub(1) } else { paren_d };
+                let +nid = if (b == 125 && nbd == 0) || (b == 59 && brace_d == 0 && paren_d == 0) { false } else { in_decl };
+                Core.Doc.validate_loop(rem.sat_sub(1), s, pos.wrap_add(1), if b == 10 { line.wrap_add(1) } else { line }, if b == 10 { 1 } else { col.wrap_add(1) }, nbd, npd, nid, cur_def, cur_ns, def_why, pend_why, ns_whys)
+            }
+        }
+    }
+}
+
+fn Core.Doc.validate_structured_comments(+src: String) -> String {
+    if src.contains("//") == false {
+        ""
+    } else {
+        Core.Doc.validate_loop(src.len().wrap_add(2), src, 0, 1, 1, 0, 0, false, "(root)", "(root)", 0, 0, Core.Util.empty_u64_map())
+    }
+}
+
+fn Core.Doc.why_budget_err(line: U64, col: U64, +target: String, is_ns: Bool, cnt: U64) -> String {
+    if is_ns {
+        f"BudgetExceeded at ${line.to_str()}:${col.to_str()}: namespace '${target}' has ${cnt.to_str()} '// WHY:' notes, exceeding limit of 6 | hint: keep at most 6 '// WHY:' notes per namespace"
+    } else {
+        f"BudgetExceeded at ${line.to_str()}:${col.to_str()}: def '${target}' has ${cnt.to_str()} '// WHY:' notes, exceeding limit of 2 | hint: keep at most 2 '// WHY:' notes per def"
+    }
+}
+
+fn Core.Doc.why_has_reason(+s: String, pos: U64, nl: U64) -> Bool {
+    Core.Doc.is_why_prefix(s, pos) && s.slice(pos.wrap_add(7), nl).trim() != ""
+}
+

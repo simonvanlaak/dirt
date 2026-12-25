@@ -26,7 +26,7 @@ fn pos(x: U64) -> Result<U64, Bad> { let +v = if x == 0 { Result::Err(Bad { code
 fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
 # NOT Rust / NOT TypeScript
-- ZERO COMMENTS (no // or /* */); use --msg.
+- COMMENTS: plain // and /* */ banned (CommentsForbidden); ONLY '///' on boundary decls (effect/error/topology/@public/@export; <=2 lines, <=120c) & '// WHY: <reason>' (<=120c, <=2/def, <=6/ns); excluded from hashes; else use --msg.
 - NO &/&mut/lifetimes/.clone(): Perceus; '+x' reuses.
 - NO .unwrap()/.expect()/ignored Result: match or '?'; e.trace().
 - NO bare +-*/ on ints: wrap_* sat_* checked_*.
