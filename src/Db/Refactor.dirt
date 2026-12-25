@@ -1,6 +1,7 @@
 fn Db.Refactor.batch_clean_tmp(+db: String, +tmp: String) -> String needs { Sqlite } {
+    let +dtbl = if Db.Compact.has_defs_blobs(db) { "defs_rows" } else { "defs" };
     let +tx = Core.Sql.tx()
-        .push(Core.Sql.delete_from("defs").where_eq("branch", tmp))
+        .push(Core.Sql.delete_from(dtbl).where_eq("branch", tmp))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", tmp))
@@ -9,13 +10,13 @@ fn Db.Refactor.batch_clean_tmp(+db: String, +tmp: String) -> String needs { Sqli
 }
 
 fn Db.Refactor.batch_commit_tmp(+db: String, +branch: String, +tmp: String) -> String needs { Sqlite } {
-    Core.Sql.run(db, Db.Schema.copy_branch_tx(branch, tmp, true).push(Core.Sql.insert_into("snapshots").set("branch", branch).set_str_lit("action", "batch").set_str_lit("detail", "applied")))
+    Core.Sql.run(db, Db.Schema.copy_branch_tx_ex(branch, tmp, true, Db.Compact.has_defs_blobs(db)).push(Core.Sql.insert_into("snapshots").set("branch", branch).set_str_lit("action", "batch").set_str_lit("detail", "applied")))
 }
 
 fn Db.Refactor.batch_copy_tmp(+db: String, +tmp: String, +branch: String) -> String needs { Sqlite } {
     let _ti = Db.Schema.ensure_def_iface(db);
     let _ta = Db.Store.ensure_def_attrs(db, branch);
-    Core.Sql.run(db, Db.Schema.copy_branch_tx(tmp, branch, false))
+    Core.Sql.run(db, Db.Schema.copy_branch_tx_ex(tmp, branch, false, Db.Compact.has_defs_blobs(db)))
 }
 
 fn Db.Refactor.batch_mv(+db: String, +branch: String, +header: String, +msg: String) -> String needs { Sqlite } {

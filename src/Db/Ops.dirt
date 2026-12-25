@@ -308,20 +308,44 @@ fn Db.Ops.db_rollback(+db: String, +target: String) -> U64 needs { Sqlite, Io } 
             let _e = Io.println(f"error: SnapshotNotFound (${target})");
             1
         } else {
-            let _save = Db.Ops.db_snapshot_main(db, f"before rollback to s${sid}");
-            let +tx = Core.Sql.tx()
-                .push(Core.Sql.delete_from("defs").where_eq("branch", "main"))
-                .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main"))
-                .push(Core.Sql.insert_into("defs").from_select("branch, name, kind, hash, ord, src", Core.Sql.from("trunk_defs").select("'main', name, kind, hash, ord, src").where_int_eq("snap_id", sid)))
-                .push(Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "rollback").set("detail", f"s${sid}"));
-            let +r = Core.Sql.run(db, tx);
-            if r.starts_with("ERROR") {
-                let _e = Io.println("error: RollbackFailed");
-                3
+            let +use_b = Db.Compact.has_defs_blobs(db) && Db.Compact.has_trunk_blobs(db);
+            let +ttbl = if use_b { "trunk_defs_rows" } else { "trunk_defs" };
+            let +has_rows = Core.Sql.run(db, Core.Sql.from(ttbl).select("1").where_int_eq("snap_id", sid).limit(1)) == "1";
+            if has_rows == false {
+                let _e = Io.println(f"error: SnapshotNotFound (${target})");
+                1
             } else {
-                let _rx = Db.Store.db_reindex(db, "main");
-                let _p = Io.println(f"rolled_back: main -> s${sid}");
-                0
+                let +cp_q = if use_b {
+                    Core.Sql.from("trunk_defs_rows").select("name, kind, hash, ord, blob_hash, src_inline").where_int_eq("snap_id", sid)
+                } else {
+                    Core.Sql.from("trunk_defs").select("name, kind, hash, ord, src").where_int_eq("snap_id", sid)
+                };
+                let _st = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.drop_table("temp._rb_snap")).push(Core.Sql.create_temp_as("_rb_snap", cp_q)));
+                let _save = Db.Ops.db_snapshot_main(db, f"before rollback to s${sid}");
+                let +tx = if use_b {
+                    Core.Sql.tx()
+                        .push(Core.Sql.delete_from("defs_rows").where_eq("branch", "main"))
+                        .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main"))
+                        .push(Core.Sql.insert_into("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", Core.Sql.from("temp._rb_snap").select("'main', name, kind, hash, ord, blob_hash, src_inline")))
+                        .push(Core.Sql.drop_table("temp._rb_snap"))
+                        .push(Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "rollback").set("detail", f"s${sid}"))
+                } else {
+                    Core.Sql.tx()
+                        .push(Core.Sql.delete_from("defs").where_eq("branch", "main"))
+                        .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main"))
+                        .push(Core.Sql.insert_into("defs").from_select("branch, name, kind, hash, ord, src", Core.Sql.from("temp._rb_snap").select("'main', name, kind, hash, ord, src")))
+                        .push(Core.Sql.drop_table("temp._rb_snap"))
+                        .push(Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "rollback").set("detail", f"s${sid}"))
+                };
+                let +r = Core.Sql.run(db, tx);
+                if r.starts_with("ERROR") {
+                    let _e = Io.println("error: RollbackFailed");
+                    3
+                } else {
+                    let _rx = Db.Store.db_reindex(db, "main");
+                    let _p = Io.println(f"rolled_back: main -> s${sid}");
+                    0
+                }
             }
         }
     }
@@ -334,9 +358,16 @@ fn Db.Ops.db_snapshot_main(+db: String, +msg: String) -> String needs { Sqlite }
     let _i1 = Core.Sql.run(db, Core.Sql.insert_into("trunk_history").set("snap_hash", sh).set("msg", msg));
     let +sid = Core.Sql.run(db, Core.Sql.from("trunk_history").select("MAX(id)"));
     let +keep_ids = Core.Sql.from("trunk_history").select("id").order_by("id", "DESC").limit(30);
-    let +tx = Core.Sql.tx()
-        .push(Core.Sql.insert_into("trunk_defs").from_select("snap_id, name, kind, hash, ord, src", Core.Sql.from("defs").select(f"CAST(${Core.Query.sql_quote(sid)} AS INTEGER), name, kind, hash, ord, src").where_eq("branch", "main")))
-        .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("trunk_defs"), "AND", "snap_id", keep_ids));
+    let +use_b = Db.Compact.has_defs_blobs(db) && Db.Compact.has_trunk_blobs(db);
+    let +tx = if use_b {
+        Core.Sql.tx()
+            .push(Core.Sql.insert_into("trunk_defs_rows").from_select("snap_id, name, kind, hash, ord, blob_hash, src_inline", Core.Sql.from("defs_rows").select(f"CAST(${Core.Query.sql_quote(sid)} AS INTEGER), name, kind, hash, ord, blob_hash, src_inline").where_eq("branch", "main")))
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("trunk_defs_rows"), "AND", "snap_id", keep_ids))
+    } else {
+        Core.Sql.tx()
+            .push(Core.Sql.insert_into("trunk_defs").from_select("snap_id, name, kind, hash, ord, src", Core.Sql.from("defs").select(f"CAST(${Core.Query.sql_quote(sid)} AS INTEGER), name, kind, hash, ord, src").where_eq("branch", "main")))
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("trunk_defs"), "AND", "snap_id", keep_ids))
+    };
     let _cp = Core.Sql.run(db, tx);
     sid
 }
@@ -566,6 +597,13 @@ fn Db.Ops.toolchain_ensure_table(+db: String) -> String needs { Sqlite } {
 
 fn Db.Ops.trunk_ensure_tables(+db: String) -> String needs { Sqlite } {
     let _t1 = Core.Sql.run(db, Core.Sql.create_table("trunk_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("snap_hash", "TEXT", "NOT NULL").col("msg", "TEXT", "NOT NULL DEFAULT ''").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
-    Core.Sql.run(db, Core.Sql.create_table("trunk_defs").col("snap_id", "INTEGER", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("ord", "INTEGER", "NOT NULL").col("src", "TEXT", "NOT NULL").primary_key("snap_id, name"))
+    if Db.Compact.has_table(db, "trunk_defs") {
+        "OK"
+    } else {
+        let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
+        let +r0 = Core.Sql.run(db, Db.Compact.trunk_rows_table_q());
+        let +r1 = Core.Sql.run_tx(db, Db.Compact.trunk_view_tx());
+        if r0.starts_with("ERROR") { r0 } else { r1 }
+    }
 }
 

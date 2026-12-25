@@ -68,7 +68,14 @@ fn Db.QueryCli.db_branch_prune(+db: String) -> U64 needs { Sqlite, Io } {
             let +brs = raw.split("\n");
             Db.QueryCli.db_branch_prune_loop(brs.len().wrap_add(1), db, cur, brs, 0, 0)
         };
-        let _co = Core.Sql.run_tx(db, Db.Schema.prune_orphans_tx());
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ut = Db.Compact.has_trunk_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let +hp = Db.Compact.has_table(db, "proposals");
+        let _co = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, false));
+        let _pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue));
+        let _gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
+        let _rc = Db.Compact.reclaim_space(db, false);
         let _p = Io.println(f"pruned: ${n.to_str()} stale branches");
         0
     }
@@ -82,14 +89,20 @@ fn Db.QueryCli.db_branch_prune_loop(rem: U64, +db: String, +cur: String, +brs: A
         if b == "" || b == "OK" || b == "main" || b == cur {
             Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
         } else {
+            let +ub = Db.Compact.has_defs_blobs(db);
+            let +ue = Db.Compact.has_cov_edges(db);
+            let +dtbl = if ub { "defs_rows" } else { "defs" };
             let +is_batch = b.starts_with("_batch_") || b.starts_with("_import_");
+            let +has_open_pr = Db.Compact.has_table(db, "proposals") && Core.Sql.run(db, Core.Sql.from("proposals").select("1").where_eq("src_branch", b).where_eq("status", "open").limit(1)) == "1";
             let +diff_cnt = if is_batch {
                 "0"
+            } else if has_open_pr {
+                "1"
             } else {
-                Core.Sql.run(db, Core.Sql.from_sub(Core.QueryCompile.with_except(Core.Sql.from("defs").select("name, hash").where_eq("branch", b), Core.Sql.from("defs").select("name, hash").where_eq("branch", "main"))).select("COUNT(*)"))
+                Core.Sql.run(db, Core.Sql.from_sub(Core.QueryCompile.with_except(Core.Sql.from(dtbl).select("name, hash").where_eq("branch", b), Core.Sql.from(dtbl).select("name, hash").where_eq("branch", "main"))).select("COUNT(*)"))
             };
             if is_batch || diff_cnt == "0" {
-                let _d = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx(b));
+                let _d = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(b, ub, ue));
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
             } else {
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
@@ -528,22 +541,24 @@ fn Db.QueryCli.rx_search_loop(rem: U64, +pat: String, +text: String, ti: U64) ->
 }
 
 fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, fp_changed: Bool) -> String needs { Sqlite } {
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +dtbl = if ub { "defs_rows" } else { "defs" };
     if fp_changed {
-        Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test"))
+        Core.Sql.run(db, Core.Sql.from_as(dtbl, "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test"))
     } else {
         let +sh = Db.Policy.is_self_hosting(db);
-        let +chg_base = Core.Sql.from_as("defs", "x").select("1").left_join("defs", "m", "m.branch = 'main' AND m.name = x.name").where_eq("x.branch", branch).where_col("x.hash", "!=", "COALESCE(m.hash, '')").limit(1);
+        let +chg_base = Core.Sql.from_as(dtbl, "x").select("1").left_join(dtbl, "m", "m.branch = 'main' AND m.name = x.name").where_eq("x.branch", branch).where_col("x.hash", "!=", "COALESCE(m.hash, '')").limit(1);
         let +db_cli_chg = sh && Core.Sql.run(db, chg_base.where_or(Core.Sql.pred().where("x.name", "LIKE", "Db.%").where("x.name", "LIKE", "Cli.%"))) == "1";
         let +smt_chg = sh && Core.Sql.run(db, chg_base.where_or(Core.Sql.pred().where("x.name", "LIKE", "Smt.%").where("x.name", "LIKE", "Ir.EmitSmt.%"))) == "1";
         let +comp_p = Core.Sql.pred().where("x.name", "LIKE", "Ir.%").where("x.name", "LIKE", "Emit.%").where("x.name", "LIKE", "Parse.%").where("x.name", "LIKE", "Lex.%").where("x.name", "LIKE", "Check.%");
         let +comp_chg = sh && Core.Sql.run(db, chg_base.where_or(comp_p)) == "1";
-        let +u0 = Core.Query.where_not(Core.Sql.pred(), "AND", Db.QueryCli.cov_valid_pred(branch, branch));
-        let +uncached = Core.Query.where_not(u0, "AND", Db.QueryCli.cov_valid_pred(branch, "$shared"));
+        let +u0 = Core.Query.where_not(Core.Sql.pred(), "AND", Db.CovCompact.cov_valid_pred_ex(branch, branch, ub));
+        let +uncached = Core.Query.where_not(u0, "AND", Db.CovCompact.cov_valid_pred_ex(branch, "$shared", ub));
         let +or0 = Core.Query.where_group(Core.Sql.pred(), "AND", uncached, "AND");
         let +or1 = if db_cli_chg { or0.where("d.name", "LIKE", "Test.SuiteVcs.%").where("d.name", "LIKE", "Test.SuiteLawReq.%") } else { or0 };
         let +or2 = if smt_chg { or1.where("d.name", "LIKE", "Test.SuiteProverAdt.%").where("d.name", "LIKE", "Test.SuiteZ3.%") } else { or1 };
         let +or3 = if comp_chg { or2.where("d.name", "LIKE", "Test.SuiteLang.%").where("d.name", "LIKE", "Test.SuiteReject.%") } else { or2 };
-        Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test").where_or(or3))
+        Core.Sql.run(db, Core.Sql.from_as(dtbl, "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test").where_or(or3))
     }
 }
 

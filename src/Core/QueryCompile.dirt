@@ -31,6 +31,28 @@ fn Core.QueryCompile.collect_where_params_loop(rem: U64, +clauses: Array<String>
     }
 }
 
+fn Core.QueryCompile.compile_ddl_op(+op: String, +table: String, +cols: String) -> String {
+    if op == "VACUUM" {
+        "VACUUM"
+    } else if op == "CREATE VIEW IF NOT EXISTS" {
+        "CREATE VIEW IF NOT EXISTS ".concat(table).concat(" AS ").concat(cols)
+    } else if op == "DROP VIEW IF EXISTS" {
+        "DROP VIEW IF EXISTS ".concat(table)
+    } else if op == "CREATE TRIGGER IF NOT EXISTS" {
+        "CREATE TRIGGER IF NOT EXISTS ".concat(table).concat(" ").concat(cols)
+    } else if op == "DROP TRIGGER IF EXISTS" {
+        "DROP TRIGGER IF EXISTS ".concat(table)
+    } else if op == "CREATE INDEX IF NOT EXISTS" {
+        "CREATE INDEX IF NOT EXISTS ".concat(table).concat(" ON ").concat(cols)
+    } else if op == "DROP INDEX IF EXISTS" {
+        "DROP INDEX IF EXISTS ".concat(table)
+    } else if op == "CREATE TABLE WITHOUT ROWID" {
+        "CREATE TABLE IF NOT EXISTS ".concat(table).concat(" (").concat(cols).concat(") WITHOUT ROWID")
+    } else {
+        ""
+    }
+}
+
 fn Core.QueryCompile.compile_group(+sub: DbQuery, +force_conj: String) -> String {
     let (body, _p) = Core.QueryCompile.compile_where_body_loop(sub.where_clauses.len().wrap_add(1), sub.where_clauses, sub.where_vals, 0, "?", 1, 0, force_conj, StrBuf::new());
     f"(${body})"
@@ -189,11 +211,23 @@ fn Core.QueryCompile.compile_where_body_loop(
     }
 }
 
+fn Core.QueryCompile.create_index(+name: String, +spec: String) -> DbQuery { Core.Query.new("CREATE INDEX IF NOT EXISTS", name, spec) }
+
 fn Core.QueryCompile.create_temp_as(+table: String, +subq: DbQuery) -> DbQuery {
     Core.Query.with_from_select(Core.Query.new("CREATE TEMP TABLE", table, ""), "", subq)
 }
 
+fn Core.QueryCompile.create_trigger(+name: String, +spec: String) -> DbQuery { Core.Query.new("CREATE TRIGGER IF NOT EXISTS", name, spec) }
+
+fn Core.QueryCompile.create_view(+name: String, +select_sql: String) -> DbQuery { Core.Query.new("CREATE VIEW IF NOT EXISTS", name, select_sql) }
+
+fn Core.QueryCompile.drop_index(+name: String) -> DbQuery { Core.Query.new("DROP INDEX IF EXISTS", name, "") }
+
 fn Core.QueryCompile.drop_table(+table: String) -> DbQuery { Core.Query.new("DROP TABLE IF EXISTS", table, "") }
+
+fn Core.QueryCompile.drop_trigger(+name: String) -> DbQuery { Core.Query.new("DROP TRIGGER IF EXISTS", name, "") }
+
+fn Core.QueryCompile.drop_view(+name: String) -> DbQuery { Core.Query.new("DROP VIEW IF EXISTS", name, "") }
 
 fn Core.QueryCompile.exists_kw(negated: Bool) -> String {
     if negated { "NOT EXISTS" } else { "EXISTS" }
@@ -247,6 +281,8 @@ fn Core.QueryCompile.quote_list_loop(rem: U64, +vals: Array<String>, idx: U64, +
 fn Core.QueryCompile.sql_quote(+s: String) -> String {
     "'".concat(s.replace("'", "''")).concat("'")
 }
+
+fn Core.QueryCompile.vacuum() -> DbQuery { Core.Query.new("VACUUM", "", "") }
 
 fn Core.QueryCompile.where_not_in_sub(+q: DbQuery, +conj: String, +col: String, +subq: DbQuery) -> DbQuery {
     Core.Query.with_where(q, conj, col, "NOT IN", "C", f"(${Core.QueryCompile.compile_sqlite_inline(subq)})")

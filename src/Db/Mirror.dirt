@@ -300,19 +300,23 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> U64 
             let +del_q = Core.Sql.from_as("base_defs", "b").select("b.name").where_eq("b.branch", branch).where_not_exists(Core.Sql.from_as("defs", "s").select("1").where_eq("s.branch", branch).where_col("s.name", "=", "b.name"));
             let +rb_k = Core.Sql.from("rb_keep").select("name");
             let +rb_d = Core.Sql.from("rb_del").select("name");
-            let +ins_defs = Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from("defs").select(f"${bq}, name, kind, hash, ord, src").where_eq("branch", "main"), "AND", "name", rb_k), "AND", "name", rb_d);
+            let +ub = Db.Compact.has_defs_blobs(db);
+            let +dtbl = if ub { "defs_rows" } else { "defs" };
+            let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+            let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
+            let +ins_defs = Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main"), "AND", "name", rb_k), "AND", "name", rb_d);
             let +ins_deps = Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main"), "AND", "def_name", rb_k), "AND", "def_name", rb_d);
             let +tx = Core.Sql.tx()
                 .push(Core.Sql.drop_table("temp.rb_keep"))
                 .push(Core.Sql.drop_table("temp.rb_del"))
                 .push(Core.Sql.create_temp_as("rb_keep", keep_q))
                 .push(Core.Sql.create_temp_as("rb_del", del_q))
-                .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("defs").where_eq("branch", branch), "AND", "name", rb_k))
+                .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from(dtbl).where_eq("branch", branch), "AND", "name", rb_k))
                 .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("def_deps").where_eq("branch", branch), "AND", "def_name", rb_k))
-                .push(Core.Sql.insert_into("defs").from_select("branch, name, kind, hash, ord, src", ins_defs))
+                .push(Core.Sql.insert_into(dtbl).from_select(dcols, ins_defs))
                 .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", ins_deps))
                 .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch))
-                .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select(f"${bq}, name, hash").where_eq("branch", "main")))
+                .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main")))
                 .push(Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "rebase").set("detail", "onto main"))
                 .push(Core.Sql.drop_table("temp.rb_keep"))
                 .push(Core.Sql.drop_table("temp.rb_del"));
@@ -335,13 +339,17 @@ fn Db.Mirror.db_reset_def(+db: String, +branch: String, +name: String) -> U64 ne
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
+        let +ub = Db.Compact.has_defs_blobs(db);
         let +bq = Core.Query.sql_quote(branch);
+        let +dtbl = if ub { "defs_rows" } else { "defs" };
+        let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+        let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
         let +tx = Core.Sql.tx()
-            .push(Core.Sql.delete_from("defs").where_eq("branch", branch).where_eq("name", name))
+            .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_eq("name", name))
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name))
-            .push(Core.Sql.insert_into("defs").from_select("branch, name, kind, hash, ord, src", Core.Sql.from("defs").select(f"${bq}, name, kind, hash, ord, src").where_eq("branch", "main").where_eq("name", name)))
+            .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_eq("name", name)))
             .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_eq("def_name", name)))
-            .push(Core.Sql.insert_or_replace("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select(f"${bq}, name, hash").where_eq("branch", "main").where_eq("name", name)));
+            .push(Core.Sql.insert_or_replace("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main").where_eq("name", name)));
         let +r = Core.Sql.run(db, tx);
         if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
     }

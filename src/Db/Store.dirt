@@ -428,10 +428,11 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
             let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, name);
             let _rt = Db.Schema.ensure_rationale(db);
             let _b = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", branch));
-            let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.insert_or_replace("defs").set("branch", branch).set("name", name).set("kind", dkind).set("hash", "").set_int("ord", "0").set("src", "")).push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name)));
-            let +r2 = Core.Sql.run(db, Core.Sql.update("defs").set("hash", h).where_eq("branch", branch).where_eq("name", name));
-            let +r2b = Core.Sql.run(db, Core.Sql.update("defs").set_int("ord", ord_s).where_eq("branch", branch).where_eq("name", name));
-            let +r3 = Core.Sql.run(db, Core.Sql.update("defs").set("src", cs.src).where_eq("branch", branch).where_eq("name", name));
+            let +ub = Db.Compact.has_defs_blobs(db);
+            let +r = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx(branch, name, dkind, h, ord_s, cs.src, ub));
+            let +r2 = "OK";
+            let +r2b = "OK";
+            let +r3 = "OK";
             let _ti0 = Db.Schema.ensure_def_iface(db);
             let +prev_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
             let _ih = Db.Store.db_record_iface(db, branch, name, cs.src, h);
@@ -600,9 +601,7 @@ fn Db.Store.store_split_defs_loop(
         let +dsrc = sr.srcs.get_str(idx);
         let +dh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(dsrc));
         let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
-        let +wtx = Core.Sql.tx()
-            .push(Core.Sql.insert_or_replace("defs").set("branch", branch).set("name", dname).set("kind", dkind).set("hash", dh).set_int("ord", ord_s).set("src", dsrc))
-            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", dname));
+        let +wtx = Db.Compact.upsert_def_tx(branch, dname, dkind, dh, ord_s, dsrc, Db.Compact.has_defs_blobs(db));
         let _r1 = Core.Sql.run(db, wtx);
         let _ia = Db.Store.index_def_attrs(db, branch, dname, dsrc);
         let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);

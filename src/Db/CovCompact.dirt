@@ -1,0 +1,214 @@
+fn Db.CovCompact.cov_schema_tx() -> DbQuery {
+    let +t0 = Core.Sql.tx().push(Core.Sql.create_table("cov_syms").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("val", "TEXT", "NOT NULL UNIQUE"));
+    let +t1 = Db.Compact.tx_push_ddl(t0, Core.Query.new("CREATE TABLE WITHOUT ROWID", "cov_edges", "branch_id INTEGER NOT NULL, test_id INTEGER NOT NULL, def_id INTEGER NOT NULL, hash_id INTEGER NOT NULL, PRIMARY KEY (branch_id, test_id, def_id)"));
+    let +t2 = Db.Compact.tx_push_ddl(t1, Core.QueryCompile.create_view("test_cov_b", "SELECT b.val AS branch, t.val AS test, d.val AS def, h.val AS hash FROM cov_edges e JOIN cov_syms b ON b.id = e.branch_id JOIN cov_syms t ON t.id = e.test_id JOIN cov_syms d ON d.id = e.def_id JOIN cov_syms h ON h.id = e.hash_id"));
+    let +t3 = Db.Compact.tx_push_ddl(t2, Core.QueryCompile.create_trigger("test_cov_b_ins", "INSTEAD OF INSERT ON test_cov_b BEGIN INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.branch); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.test); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.def); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.hash); INSERT OR REPLACE INTO cov_edges(branch_id, test_id, def_id, hash_id) VALUES ((SELECT id FROM cov_syms WHERE val = NEW.branch), (SELECT id FROM cov_syms WHERE val = NEW.test), (SELECT id FROM cov_syms WHERE val = NEW.def), (SELECT id FROM cov_syms WHERE val = NEW.hash)); END"));
+    let +t4 = Db.Compact.tx_push_ddl(t3, Core.QueryCompile.create_trigger("test_cov_b_del", "INSTEAD OF DELETE ON test_cov_b BEGIN DELETE FROM cov_edges WHERE branch_id = (SELECT id FROM cov_syms WHERE val = OLD.branch) AND test_id = (SELECT id FROM cov_syms WHERE val = OLD.test) AND def_id = (SELECT id FROM cov_syms WHERE val = OLD.def); END"));
+    let +t5 = Db.Compact.tx_push_ddl(t4, Core.QueryCompile.create_view("test_cov", "SELECT t.val AS test, d.val AS def, h.val AS hash FROM cov_edges e JOIN cov_syms b ON b.id = e.branch_id JOIN cov_syms t ON t.id = e.test_id JOIN cov_syms d ON d.id = e.def_id JOIN cov_syms h ON h.id = e.hash_id WHERE b.val = '$shared'"));
+    let +t6 = Db.Compact.tx_push_ddl(t5, Core.QueryCompile.create_trigger("test_cov_ins", "INSTEAD OF INSERT ON test_cov BEGIN INSERT OR IGNORE INTO cov_syms(val) VALUES ('$shared'); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.test); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.def); INSERT OR IGNORE INTO cov_syms(val) VALUES (NEW.hash); INSERT OR REPLACE INTO cov_edges(branch_id, test_id, def_id, hash_id) VALUES ((SELECT id FROM cov_syms WHERE val = '$shared'), (SELECT id FROM cov_syms WHERE val = NEW.test), (SELECT id FROM cov_syms WHERE val = NEW.def), (SELECT id FROM cov_syms WHERE val = NEW.hash)); END"));
+    Db.Compact.tx_push_ddl(t6, Core.QueryCompile.create_trigger("test_cov_del", "INSTEAD OF DELETE ON test_cov BEGIN DELETE FROM cov_edges WHERE branch_id = (SELECT id FROM cov_syms WHERE val = '$shared') AND test_id = (SELECT id FROM cov_syms WHERE val = OLD.test) AND def_id = (SELECT id FROM cov_syms WHERE val = OLD.def); END"))
+}
+
+fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: Bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +bq = Core.Query.sql_quote(branch);
+    let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
+    let +has_self = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "d.name").where_col("c.hash", "=", "d.hash");
+    let +stale = Core.Sql.from_as("test_cov_b", "c").select("1").left_join(dtbl, "x", f"x.branch = ${bq} AND x.name = c.def").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("COALESCE(x.hash, '')", "!=", "c.hash");
+    let +rt_miss = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "r.def_name");
+    let +rt_uncov = Core.Sql.from_as("def_attrs", "r").select("1").where_eq("r.branch", branch).where_eq("r.attr", "runtime").where_in("r.arg", rt_args).where_not_exists(rt_miss);
+    Core.Sql.pred().where_exists(has_self).where_not_exists(stale).where_not_exists(rt_uncov)
+}
+
+fn Db.CovCompact.migrate_cov_to_edges(+db: String) -> U64 needs { Sqlite } {
+    if Db.Compact.has_table(db, "test_cov_b") {
+        let +has_tc = Db.Compact.has_table(db, "test_cov");
+        let +dtbl = if Db.Compact.has_defs_blobs(db) { "defs_rows" } else { "defs" };
+        let +live_br = Core.Sql.from("branches").select("name");
+        let +live_t = Core.Sql.from(dtbl).distinct().select("name").where_eq("kind", "host_test");
+        let +valid_br = Core.Sql.pred().where_eq("branch", "$shared").where_in_sub("branch", live_br);
+        let +tx00 = Core.Sql.tx()
+            .push(Core.Sql.create_table("cov_syms").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("val", "TEXT", "NOT NULL UNIQUE"));
+        let +tx0 = Db.Compact.tx_push_ddl(tx00, Core.Query.new("CREATE TABLE WITHOUT ROWID", "cov_edges", "branch_id INTEGER NOT NULL, test_id INTEGER NOT NULL, def_id INTEGER NOT NULL, hash_id INTEGER NOT NULL, PRIMARY KEY (branch_id, test_id, def_id)"))
+            .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov_b").distinct().select("branch").where_or(valid_br).where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov_b").distinct().select("test").where_or(valid_br).where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov_b").distinct().select("def").where_or(valid_br).where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov_b").distinct().select("hash").where_or(valid_br).where_in_sub("test", live_t)));
+        let +tx1 = if has_tc {
+            tx0
+                .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov").distinct().select("test").where_in_sub("test", live_t)))
+                .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov").distinct().select("def").where_in_sub("test", live_t)))
+                .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("test_cov").distinct().select("hash").where_in_sub("test", live_t)))
+                .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", Core.Sql.from_as("test_cov", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_in_sub("c.test", live_t)))
+        } else {
+            tx0
+        };
+        let +sel_sh = Core.Sql.from_as("test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_eq("c.branch", "$shared").where_in_sub("c.test", live_t);
+        let +sel_m = Core.Sql.from_as("test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_eq("c.branch", "main").where_in_sub("c.test", live_t);
+        let +sel_br = Core.Sql.from_as("test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = c.branch").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_ne("c.branch", "main").where_ne("c.branch", "$shared").where_in_sub("c.branch", live_br).where_in_sub("c.test", live_t);
+        let +tx2 = tx1
+            .push(Core.Sql.insert_or_replace("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_sh))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_m))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_br))
+            .push(Core.Sql.drop_table("test_cov_b"))
+            .push(Core.Sql.drop_table("test_cov"));
+        let +r = Core.Sql.run_tx(db, tx2);
+        let _v = if r.starts_with("ERROR") == false { Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx()) } else { r };
+        if r.starts_with("ERROR") { 0 } else { 1 }
+    } else if Db.Compact.has_cov_edges(db) == false {
+        let _r = Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx());
+        0
+    } else {
+        0
+    }
+}
+
+fn Db.CovCompact.orphan_branch_del(+tbl: String, +col: String, include_merge_scratch: Bool) -> DbQuery {
+    let +br_sub = Core.Sql.from("branches").select("name");
+    let +base = Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from(tbl).where_ne(col, "main").where_ne(col, "$shared"), "AND", col, br_sub);
+    if include_merge_scratch {
+        base
+    } else {
+        let +m1 = Core.Sql.pred().where(col, "LIKE", "_m_%").where_in_sub(f"substr(${col}, 4)", br_sub);
+        let +m2 = Core.Sql.pred().where(col, "LIKE", "_m0_%").where_in_sub(f"substr(${col}, 5)", br_sub);
+        Core.Query.where_not(Core.Query.where_not(base, "AND", m1), "AND", m2)
+    }
+}
+
+fn Db.CovCompact.promote_cov_edges_tx(+branch: String, drop_branch_copy: Bool) -> DbQuery {
+    let +sh_id = Core.Sql.from("cov_syms").select("id").where_eq("val", "$shared");
+    let +br_id = Core.Sql.from("cov_syms").select("id").where_eq("val", branch);
+    let +sub_t = Core.Sql.from("cov_edges").distinct().select("test_id").where_in_sub("branch_id", br_id);
+    let +sel = Core.Sql.from_as("cov_edges", "e").select("s.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "s", "s.val = '$shared'").where_in_sub("e.branch_id", br_id);
+    let +tx0 = Core.Sql.tx()
+        .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
+        .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", sh_id).where_in_sub("test_id", sub_t))
+        .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel));
+    if drop_branch_copy {
+        tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", br_id))
+    } else {
+        tx0
+    }
+}
+
+fn Db.CovCompact.prune_cov_tx(use_blobs: Bool, use_edges: Bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +live_t = Core.Sql.from(dtbl).distinct().select("name").where_eq("kind", "host_test");
+    if use_edges {
+        let +m_id = Core.Sql.from("cov_syms").select("id").where_eq("val", "main");
+        let +live_tid = Core.Sql.from("cov_syms").select("id").where_in_sub("val", live_t);
+        let +prom_m = Core.Sql.from_as("cov_edges", "e").select("s.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "s", "s.val = '$shared'").where_in_sub("e.branch_id", m_id);
+        let +used_syms = Core.Sql.from("cov_edges").select("branch_id").union(Core.Sql.from("cov_edges").select("test_id")).union(Core.Sql.from("cov_edges").select("def_id")).union(Core.Sql.from("cov_edges").select("hash_id"));
+        Core.Sql.tx()
+            .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", prom_m))
+            .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", m_id))
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("cov_edges"), "AND", "test_id", live_tid))
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("cov_syms"), "AND", "id", used_syms))
+    } else {
+        Core.Sql.tx()
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("test_cov_b"), "AND", "test", live_t))
+            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("test_cov"), "AND", "test", live_t))
+    }
+}
+
+fn Db.CovCompact.prune_orphans_full_tx(use_blobs: Bool, use_edges: Bool, include_merge_scratch: Bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +br_sub = Core.Sql.from("branches").select("name");
+    let +cov_del = if use_edges {
+        let +cs_base = Core.QueryCompile.where_not_in_sub(Core.Sql.from("cov_syms").select("id").where_ne("val", "main").where_ne("val", "$shared"), "AND", "val", br_sub);
+        let +cs_orph = if include_merge_scratch {
+            cs_base
+        } else {
+            let +cm1 = Core.Sql.pred().where("val", "LIKE", "_m_%").where_in_sub("substr(val, 4)", br_sub);
+            let +cm2 = Core.Sql.pred().where("val", "LIKE", "_m0_%").where_in_sub("substr(val, 5)", br_sub);
+            Core.Query.where_not(Core.Query.where_not(cs_base, "AND", cm1), "AND", cm2)
+        };
+        Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", cs_orph)
+    } else {
+        Db.CovCompact.orphan_branch_del("test_cov_b", "branch", include_merge_scratch)
+    };
+    Core.Sql.tx()
+        .push(Db.CovCompact.orphan_branch_del(dtbl, "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("def_deps", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("verdicts", "branch", include_merge_scratch))
+        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Db.CovCompact.orphan_branch_del("check_snap", "branch", include_merge_scratch))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Db.CovCompact.orphan_branch_del("def_iface", "branch", include_merge_scratch))
+        .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
+        .push(Db.CovCompact.orphan_branch_del("def_attrs", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("base_defs", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("rationale", "branch", include_merge_scratch))
+        .push(cov_del)
+}
+
+fn Db.CovCompact.record_cov_edges_tx(
+    +branch: String,
+    +test: String,
+    +csv: String,
+    for_shared: Bool,
+    use_blobs: Bool,
+) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +bval = if for_shared { "$shared" } else { branch };
+    let +bq = Core.Query.sql_quote(branch);
+    let +bvq = Core.Query.sql_quote(bval);
+    let +tq = Core.Query.sql_quote(test);
+    let +rt0 = Core.Str.empty_strs().push("core").push("core2").push("sys");
+    let +need_w = csv.contains("Wasm") || csv.contains("wasm") || test.contains("wasm") || test.contains("coro");
+    let +need_e = csv.contains("Ir.Amd64Link") || csv.contains("Ir.RtBundle") || csv.contains("Emit.Core") || test.contains("http") || test.contains("net") || test.contains("pg") || test.contains("queue") || test.contains("crypto") || test.contains("archive") || test.contains("ops") || test.contains("coro") || test.contains("web") || test.contains("stdlib") || test.contains("db_pool");
+    let +rt1 = if need_w { rt0.push("wasm") } else { rt0 };
+    let +rt_args = if need_e { rt1.push("ext") } else { rt1 };
+    let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
+    let +hit_or = Core.Query.with_where(Core.Sql.pred(), "AND", "',' || d.name || ','", "", "INSTR", csv).where_eq("d.name", test).where_exists(rt_sub);
+    let +skip_k = Core.Str.empty_strs().push("fn").push("host_test").push("law").push("proof");
+    let +sel1 = Core.Sql.from_as(dtbl, "d").select("d.name AS def, d.hash AS hash").where_eq("d.branch", branch).where_or(hit_or);
+    let +sel2 = Core.Query.with_where(Core.Sql.from_as("def_deps", "p").select("x.name AS def, x.hash AS hash").join(dtbl, "x", f"x.branch = ${bq} AND x.name = p.dep_name").where_not_in("x.kind", skip_k).where_eq("p.branch", branch), "AND", "',' || p.def_name || ','", "", "INSTR", csv);
+    let +rc_sel = sel1.union(sel2);
+    let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
+    let +t_id = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
+    let +ins_edges = Core.Sql.from_as("temp._rc", "r").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", f"b.val = ${bvq}").join("cov_syms", "t", f"t.val = ${tq}").join("cov_syms", "d", "d.val = r.def").join("cov_syms", "h", "h.val = r.hash");
+    Core.Sql.tx()
+        .push(Core.Sql.drop_table("temp._rc"))
+        .push(Core.Sql.create_temp_as("_rc", rc_sel))
+        .push(Core.Sql.insert_or_ignore("cov_syms").set("val", bval))
+        .push(Core.Sql.insert_or_ignore("cov_syms").set("val", test))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("temp._rc").distinct().select("def")))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("temp._rc").distinct().select("hash")))
+        .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", b_id).where_in_sub("test_id", t_id))
+        .push(Core.Sql.insert_or_replace("cov_edges").from_select("branch_id, test_id, def_id, hash_id", ins_edges))
+        .push(Core.Sql.drop_table("temp._rc"))
+}
+
+fn Db.CovCompact.record_cov_fallback_edges_tx(
+    +branch: String,
+    +test: String,
+    for_shared: Bool,
+    use_blobs: Bool,
+) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +bval = if for_shared { "$shared" } else { branch };
+    let +bvq = Core.Query.sql_quote(bval);
+    let +tq = Core.Query.sql_quote(test);
+    let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
+    let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
+    let +rec = Core.Sql.from_as("def_deps", "p").select("p.dep_name").join("need", "n", "p.def_name = n.name").where_eq("p.branch", branch);
+    let +or_p = Core.Sql.pred().where_in_sub("d.name", Core.Sql.from("need").select("name")).where_exists(rt_sub);
+    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), rec).select("d.name AS def, d.hash AS hash").where_eq("d.branch", branch).where_or(or_p);
+    let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
+    let +t_id = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
+    let +ins_edges = Core.Sql.from_as("temp._rc", "r").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", f"b.val = ${bvq}").join("cov_syms", "t", f"t.val = ${tq}").join("cov_syms", "d", "d.val = r.def").join("cov_syms", "h", "h.val = r.hash");
+    Core.Sql.tx()
+        .push(Core.Sql.drop_table("temp._rc"))
+        .push(Core.Sql.create_temp_as("_rc", rc_sel))
+        .push(Core.Sql.insert_or_ignore("cov_syms").set("val", bval))
+        .push(Core.Sql.insert_or_ignore("cov_syms").set("val", test))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("temp._rc").distinct().select("def")))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("temp._rc").distinct().select("hash")))
+        .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", b_id).where_in_sub("test_id", t_id))
+        .push(Core.Sql.insert_or_replace("cov_edges").from_select("branch_id, test_id, def_id, hash_id", ins_edges))
+        .push(Core.Sql.drop_table("temp._rc"))
+}
+

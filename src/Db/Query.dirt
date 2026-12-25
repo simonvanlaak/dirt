@@ -558,13 +558,18 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
             let _rm1 = Core.Fs.rm_quiet(covout);
             let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, rc == 0) } else { 0 };
             let _prom = if rc == 0 {
-                let +sub_t = Core.Sql.from("test_cov_b").distinct().select("test").where_eq("branch", branch);
-                let +ptx = Core.Sql.tx()
-                    .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", "$shared").where_in_sub("test", sub_t))
-                    .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("test_cov_b").select("'$shared', test, def, hash").where_eq("branch", branch)))
-                    .push(Core.Sql.delete_from("test_cov").where_in_sub("test", sub_t))
-                    .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", Core.Sql.from("test_cov_b").select("test, def, hash").where_eq("branch", branch)));
-                Core.Sql.run(db, ptx)
+                if Db.Compact.has_cov_edges(db) {
+                    let +drop_br = branch == "main" || branch.starts_with("_m_");
+                    Core.Sql.run_tx(db, Db.CovCompact.promote_cov_edges_tx(branch, drop_br))
+                } else {
+                    let +sub_t = Core.Sql.from("test_cov_b").distinct().select("test").where_eq("branch", branch);
+                    let +ptx = Core.Sql.tx()
+                        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", "$shared").where_in_sub("test", sub_t))
+                        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("test_cov_b").select("'$shared', test, def, hash").where_eq("branch", branch)))
+                        .push(Core.Sql.delete_from("test_cov").where_in_sub("test", sub_t))
+                        .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", Core.Sql.from("test_cov_b").select("test, def, hash").where_eq("branch", branch)));
+                    Core.Sql.run(db, ptx)
+                }
             } else { "OK" };
             let _uf = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "last_test_host_fp").set("value", hfp)) } else { "OK" };
             rc
@@ -610,17 +615,27 @@ fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_s
     } else {
         let _ea = Db.Store.ensure_def_attrs(db, branch);
         let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
         if tab < ln.len() {
             let +test = ln.slice(0, tab);
             let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-            let _rb = Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, false));
-            let _rs = if update_shared { Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, true)) } else { "OK" };
+            let _rb = if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_edges_tx(branch, test, csv, false, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, false)) };
+            let _rs = if update_shared {
+                if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_edges_tx(branch, test, csv, true, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, true)) }
+            } else {
+                "OK"
+            };
             1
         } else {
             let +test = ln.trim();
             if test == "" { 0 } else {
-                let _rb = Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, false));
-                let _rs = if update_shared { Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, true)) } else { "OK" };
+                let _rb = if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_fallback_edges_tx(branch, test, false, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, false)) };
+                let _rs = if update_shared {
+                    if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_fallback_edges_tx(branch, test, true, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, true)) }
+                } else {
+                    "OK"
+                };
                 1
             }
         }

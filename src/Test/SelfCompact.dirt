@@ -1,0 +1,151 @@
+fn Test.SelfCompact.seed_legacy_fixture(+db: String) -> String needs { Sqlite } {
+    let _t0 = Test.SelfCompact.seed_legacy_schema(db);
+    Core.Sql.run_tx(db, Core.Sql.tx()
+        .push(Core.Sql.insert_or_ignore("branches").set_str_lit("name", "main"))
+        .push(Core.Sql.insert_or_ignore("branches").set_str_lit("name", "feat_active"))
+        .push(Core.Sql.insert_or_ignore("meta").set_str_lit("key", "head").set_str_lit("value", "main"))
+        .push(Core.Sql.insert_into("defs").set_str_lit("branch", "main").set_str_lit("name", "App.a").set_str_lit("kind", "fn").set_str_lit("hash", "ha1").set_int("ord", "1").set_str_lit("src", "fn App.a() -> U64 { 1 }"))
+        .push(Core.Sql.insert_into("defs").set_str_lit("branch", "main").set_str_lit("name", "App.t").set_str_lit("kind", "host_test").set_str_lit("hash", "ht1").set_int("ord", "2").set_str_lit("src", "host_test App.t() { 0 }"))
+        .push(Core.Sql.insert_into("defs").set_str_lit("branch", "feat_active").set_str_lit("name", "App.a").set_str_lit("kind", "fn").set_str_lit("hash", "ha2").set_int("ord", "1").set_str_lit("src", "fn App.a() -> U64 { 2 }"))
+        .push(Core.Sql.insert_into("defs").set_str_lit("branch", "_m_feat_active").set_str_lit("name", "App.a").set_str_lit("kind", "fn").set_str_lit("hash", "ha2").set_int("ord", "1").set_str_lit("src", "fn App.a() -> U64 { 2 }"))
+        .push(Core.Sql.insert_into("trunk_history").set_str_lit("snap_hash", "s1hash").set_str_lit("msg", "snap1"))
+        .push(Core.Sql.insert_into("trunk_defs").set_int("snap_id", "1").set_str_lit("name", "App.a").set_str_lit("kind", "fn").set_str_lit("hash", "ha0").set_int("ord", "1").set_str_lit("src", "fn App.a() -> U64 { 0 }"))
+        .push(Core.Sql.insert_into("test_cov_b").set_str_lit("branch", "main").set_str_lit("test", "App.t").set_str_lit("def", "App.a").set_str_lit("hash", "ha1"))
+        .push(Core.Sql.insert_into("test_cov_b").set_str_lit("branch", "_m_feat_active").set_str_lit("test", "App.t").set_str_lit("def", "App.a").set_str_lit("hash", "ha2"))
+        .push(Core.Sql.insert_into("test_cov_b").set_str_lit("branch", "$shared").set_str_lit("test", "App.dead_test").set_str_lit("def", "App.a").set_str_lit("hash", "ha1"))
+        .push(Core.Sql.insert_into("test_cov").set_str_lit("test", "App.t").set_str_lit("def", "App.a").set_str_lit("hash", "ha1")))
+}
+
+fn Test.SelfCompact.seed_legacy_schema(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run_tx(db, Core.Sql.tx()
+        .push(Core.Sql.create_table("defs").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL DEFAULT 'module'").col("hash", "TEXT", "NOT NULL").col("ord", "INTEGER", "NOT NULL DEFAULT 0").col("src", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.create_table("def_deps").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("dep_name", "TEXT", "NOT NULL").primary_key("branch, def_name, dep_name"))
+        .push(Core.Sql.create_table("base_defs").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.create_table("verdicts").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL DEFAULT ''").col("status", "TEXT", "NOT NULL").primary_key("branch, law_name"))
+        .push(Core.Sql.create_table("branches").col("name", "TEXT", "PRIMARY KEY"))
+        .push(Core.Sql.create_table("snapshots").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("action", "TEXT", "NOT NULL").col("detail", "TEXT", "NOT NULL"))
+        .push(Core.Sql.create_table("rationale").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("msg", "TEXT", "NOT NULL").primary_key("branch, def_name"))
+        .push(Core.Sql.create_table("proposals").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("src_branch", "TEXT", "NOT NULL").col("target_branch", "TEXT", "NOT NULL").col("is_refactor", "INTEGER", "NOT NULL DEFAULT 0").col("status", "TEXT", "NOT NULL DEFAULT 'open'").col("msg", "TEXT", "NOT NULL DEFAULT ''"))
+        .push(Core.Sql.create_table("meta").col("key", "TEXT", "PRIMARY KEY").col("value", "TEXT", "NOT NULL"))
+        .push(Core.Sql.create_table("trunk_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("snap_hash", "TEXT", "NOT NULL").col("msg", "TEXT", "NOT NULL DEFAULT ''").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"))
+        .push(Core.Sql.create_table("trunk_defs").col("snap_id", "INTEGER", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("ord", "INTEGER", "NOT NULL").col("src", "TEXT", "NOT NULL").primary_key("snap_id, name"))
+        .push(Core.Sql.create_table("test_cov").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("test, def"))
+        .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def")))
+}
+
+host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_compact_fresh.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let +rc_init = Db.Store.db_init(db);
+        let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
+        let +t_defs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "defs"));
+        let +t_trunk = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "trunk_defs"));
+        let +t_covb = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
+        let +t_cov = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov"));
+        let _b1 = Db.Vcs.db_branch_create(db, "dev1");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev1", "App.f1", "fn App.f1() -> U64 { 1 }", "init f1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev1", "App.f2", "fn App.f2() -> U64 { 1 }", "init f2");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev1", "App.t1", "host_test App.t1() { if App.f1() == 1 { 0 } else { 1 } }", "init t1");
+        let +s1 = Db.Schema.get_def_src(db, "dev1", "App.f1");
+        let +s2 = Db.Schema.get_def_src(db, "dev1", "App.f2");
+        let +inl = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_ne("src_inline", ""));
+        let +bc0 = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"));
+        let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev1", "dev1", "_m0_dev1", true, true));
+        let +sn1 = Db.Ops.db_snapshot_main(db, "snap1");
+        let _b2 = Db.Vcs.db_branch_create(db, "dev2");
+        let +bc1 = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"));
+        let _t4 = Db.Store.db_tee_src_core(db, "dev2", "App.f1", "fn App.f1() -> U64 { 99 }", "edit f1");
+        let _pm2 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev2", "dev2", "_m0_dev2", true, true));
+        let +m_after = Db.Schema.get_def_src(db, "main", "App.f1");
+        let +rc_rb = Db.Ops.db_rollback(db, f"s${sn1}");
+        let +m_rb = Db.Schema.get_def_src(db, "main", "App.f1");
+        let _rcov = Db.Query.record_cov_entry(db, "main", "App.t1\tApp.t1,App.f1,", true);
+        let _rcov_fb = Db.Query.record_cov_entry(db, "main", "App.t1", false);
+        let +cov_cnt = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1").where_eq("def", "App.f1"));
+        let +rc_gc = Cli.Ops.cmd_gc(Array::new().push("dirt").push("gc").push(db), 3);
+        let +rc_pgc = Cli.Cmd.dispatch_vcs_a(Array::new().push("dirt").push("branch").push("prune").push(db).push("--gc"), "branch", 5);
+        let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
+        let +cls = Cli.Ops.class_gc();
+        let +q_vac = Core.QueryCompile.compile_ddl_op("VACUUM", "", "");
+        let +q_ix = Core.QueryCompile.compile_ddl_op("CREATE INDEX IF NOT EXISTS", "ix1", "t(a)");
+        let +q_dix = Core.QueryCompile.compile_ddl_op("DROP INDEX IF EXISTS", "ix1", "");
+        let +q_dv = Core.QueryCompile.compile_ddl_op("DROP VIEW IF EXISTS", "v1", "");
+        let +q_dt = Core.QueryCompile.compile_ddl_op("DROP TRIGGER IF EXISTS", "tr1", "");
+        let +_dvq = Core.QueryCompile.drop_view("v1");
+        let +_dtq = Core.QueryCompile.drop_trigger("tr1");
+        let _rm3 = Core.Fs.rm_quiet(db);
+        let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        assert_eq(rc_init, 0, "db_init ok")
+            .wrap_add(assert_eq(av, "2", "auto_vacuum is INCREMENTAL"))
+            .wrap_add(assert_eq(t_defs, "view", "defs is view"))
+            .wrap_add(assert_eq(t_trunk, "view", "trunk_defs is view"))
+            .wrap_add(assert_eq(t_covb, "view", "test_cov_b is view"))
+            .wrap_add(assert_eq(t_cov, "view", "test_cov is view"))
+            .wrap_add(assert_eq(s1, "fn App.f1() -> U64 { 1 }", "f1 exact src preserved"))
+            .wrap_add(assert_eq(s2, "fn App.f2() -> U64 { 1 }", "f2 exact src preserved"))
+            .wrap_add(assert_eq(inl, "0", "zero inline src rows"))
+            .wrap_add(assert_eq(bc1, bc0, "branch create copies zero blobs"))
+            .wrap_add(assert_eq(m_after, "fn App.f1() -> U64 { 99 }", "main updated"))
+            .wrap_add(assert_eq(rc_rb, 0, "rollback ok"))
+            .wrap_add(assert_eq(m_rb, "fn App.f1() -> U64 { 1 }", "rollback lossless"))
+            .wrap_add(assert_eq(cov_cnt, "1", "test_cov view sees recorded edge"))
+            .wrap_add(assert_eq(rc_gc, 0, "cmd_gc ok"))
+            .wrap_add(assert_eq(rc_pgc, 0, "dispatch_vcs_a branch prune --gc ok"))
+            .wrap_add(assert_eq(ic, "ok", "integrity_check ok"))
+            .wrap_add(assert_eq(cls, 1, "class_gc is 1"))
+            .wrap_add(assert_eq(q_vac, "VACUUM", "vacuum sql"))
+            .wrap_add(assert_eq(q_ix, "CREATE INDEX IF NOT EXISTS ix1 ON t(a)", "create_index sql"))
+            .wrap_add(assert_eq(q_dix, "DROP INDEX IF EXISTS ix1", "drop_index sql"))
+            .wrap_add(assert_eq(q_dv, "DROP VIEW IF EXISTS v1", "drop_view sql"))
+            .wrap_add(assert_eq(q_dt, "DROP TRIGGER IF EXISTS tr1", "drop_trigger sql"))
+    } } } } }
+}
+
+host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_compact_legacy.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _sd = Test.SelfCompact.seed_legacy_fixture(db);
+        let +rc_p = Db.Compact.db_branch_prune_opts(db, true);
+        let +t_defs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "defs"));
+        let +t_trunk = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "trunk_defs"));
+        let +t_covb = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
+        let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
+        let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
+        let +feat_src = Db.Schema.get_def_src(db, "feat_active", "App.a");
+        let +orph_defs = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("branch", "_m_feat_active"));
+        let +dead_cov = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("test", "App.dead_test"));
+        let +live_cov = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t").where_eq("def", "App.a"));
+        let _leg_ins = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set_str_lit("branch", "feat_active").set_str_lit("name", "App.leg").set_str_lit("kind", "fn").set_str_lit("hash", "hl1").set_int("ord", "3").set_str_lit("src", "fn App.leg() -> U64 { 7 }"));
+        let +rc_gc2 = Db.Compact.db_gc(db, false);
+        let +leg_inl = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("name", "App.leg").where_ne("src_inline", ""));
+        let +leg_src = Db.Schema.get_def_src(db, "feat_active", "App.leg");
+        let +rc_rb = Db.Ops.db_rollback(db, "s1");
+        let +rb_src = Db.Schema.get_def_src(db, "main", "App.a");
+        let _rm3 = Core.Fs.rm_quiet(db);
+        let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        assert_eq(rc_p, 0, "prune --gc ok")
+            .wrap_add(assert_eq(t_defs, "view", "legacy defs migrated to view"))
+            .wrap_add(assert_eq(t_trunk, "view", "legacy trunk_defs migrated to view"))
+            .wrap_add(assert_eq(t_covb, "view", "legacy test_cov_b migrated to view"))
+            .wrap_add(assert_eq(av, "2", "auto_vacuum upgraded to INCREMENTAL"))
+            .wrap_add(assert_eq(ic, "ok", "integrity_check ok after migration"))
+            .wrap_add(assert_eq(feat_src, "fn App.a() -> U64 { 2 }", "active feature branch preserved"))
+            .wrap_add(assert_eq(orph_defs, "0", "orphaned _m_ scratch cleaned"))
+            .wrap_add(assert_eq(dead_cov, "0", "dead test cov pruned"))
+            .wrap_add(assert_eq(live_cov, "1", "live test cov preserved in $shared"))
+            .wrap_add(assert_eq(rc_gc2, 0, "incremental gc ok"))
+            .wrap_add(assert_eq(leg_inl, "0", "legacy trigger inline src promoted to blobs"))
+            .wrap_add(assert_eq(leg_src, "fn App.leg() -> U64 { 7 }", "legacy trigger src lossless"))
+            .wrap_add(assert_eq(rc_rb, 0, "rollback after migration ok"))
+            .wrap_add(assert_eq(rb_src, "fn App.a() -> U64 { 0 }", "rollback restored snapshot 1"))
+    } } } } }
+}
+

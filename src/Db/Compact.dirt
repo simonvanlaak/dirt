@@ -1,0 +1,325 @@
+fn Db.Compact.blobs_table_q() -> DbQuery {
+    Core.Sql.create_table("blobs").col("hash", "TEXT", "PRIMARY KEY").col("src", "TEXT", "NOT NULL")
+}
+
+fn Db.Compact.db_branch_prune_opts(+db: String, do_gc: Bool) -> U64 needs { Sqlite, Io } {
+    let +rc = Db.QueryCli.db_branch_prune(db);
+    if rc != 0 || do_gc == false { rc } else { Db.Compact.db_gc(db, true) }
+}
+
+fn Db.Compact.db_gc(+db: String, do_full: Bool) -> U64 needs { Sqlite, Io } {
+    let +md = Db.Compact.migrate_defs_to_blobs(db);
+    let +mt = Db.Compact.migrate_trunk_to_blobs(db);
+    let +mc = Db.CovCompact.migrate_cov_to_edges(db);
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ut = Db.Compact.has_trunk_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let +hp = Db.Compact.has_table(db, "proposals");
+    let _po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, do_full));
+    let _pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue));
+    let +b0 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
+    let _gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
+    let +b1 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
+    let +swept = b0.sat_sub(b1);
+    let +ok = Db.Compact.reclaim_space(db, do_full);
+    let +pcnt = Core.Sql.run(db, Core.Sql.pragma("page_count", ""));
+    let +fcnt = Core.Sql.run(db, Core.Sql.pragma("freelist_count", ""));
+    let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
+    if ok == false {
+        let _e = Io.println("error: DbGcFailed");
+        3
+    } else {
+        let _p = Io.println(f"gc: blobs=${b1.to_str()} (migrated_defs=${md.to_str()} migrated_trunk=${mt.to_str()} migrated_cov=${mc.to_str()} swept=${swept.to_str()}) pages=${pcnt} freelist=${fcnt} auto_vacuum=${av}");
+        0
+    }
+}
+
+fn Db.Compact.defs_rows_table_q() -> DbQuery {
+    Core.Sql.create_table("defs_rows")
+        .col("branch", "TEXT", "NOT NULL")
+        .col("name", "TEXT", "NOT NULL")
+        .col("kind", "TEXT", "NOT NULL DEFAULT 'module'")
+        .col("hash", "TEXT", "NOT NULL")
+        .col("ord", "INTEGER", "NOT NULL DEFAULT 0")
+        .col("blob_hash", "TEXT", "NOT NULL DEFAULT ''")
+        .col("src_inline", "TEXT", "NOT NULL DEFAULT ''")
+        .primary_key("branch, name")
+}
+
+fn Db.Compact.defs_view_tx() -> DbQuery {
+    let +t0 = Db.Compact.tx_push_ddl(Core.Sql.tx(), Core.QueryCompile.create_view("defs", "SELECT d.branch, d.name, d.kind, d.hash, d.ord, CASE WHEN d.blob_hash != '' THEN COALESCE(b.src, d.src_inline) ELSE d.src_inline END AS src FROM defs_rows d LEFT JOIN blobs b ON b.hash = d.blob_hash"));
+    let +t1 = Db.Compact.tx_push_ddl(t0, Core.QueryCompile.create_trigger("defs_ins", "INSTEAD OF INSERT ON defs BEGIN INSERT OR REPLACE INTO defs_rows(branch, name, kind, hash, ord, blob_hash, src_inline) VALUES (NEW.branch, NEW.name, COALESCE(NEW.kind, 'module'), NEW.hash, COALESCE(NEW.ord, 0), '', NEW.src); END"));
+    let +t2 = Db.Compact.tx_push_ddl(t1, Core.QueryCompile.create_trigger("defs_upd", "INSTEAD OF UPDATE ON defs BEGIN UPDATE defs_rows SET branch = NEW.branch, name = NEW.name, kind = NEW.kind, hash = NEW.hash, ord = NEW.ord, blob_hash = CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END, src_inline = CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END WHERE branch = OLD.branch AND name = OLD.name; END"));
+    Db.Compact.tx_push_ddl(t2, Core.QueryCompile.create_trigger("defs_del", "INSTEAD OF DELETE ON defs BEGIN DELETE FROM defs_rows WHERE branch = OLD.branch AND name = OLD.name; END"))
+}
+
+fn Db.Compact.gc_blobs_tx(has_trunk_blobs: Bool, has_proposals: Bool) -> DbQuery {
+    let +q0 = Core.Sql.delete_from("blobs");
+    let +q1 = Core.QueryCompile.where_not_in_sub(q0, "AND", "hash", Core.Sql.from("defs_rows").select("blob_hash").where_ne("blob_hash", ""));
+    let +q2 = Core.QueryCompile.where_not_in_sub(q1, "AND", "hash", Core.Sql.from("defs_rows").select("hash").where_ne("hash", ""));
+    let +q3 = Core.QueryCompile.where_not_in_sub(q2, "AND", "hash", Core.Sql.from("base_defs").select("hash").where_ne("hash", ""));
+    let +q4 = if has_trunk_blobs {
+        let +q3a = Core.QueryCompile.where_not_in_sub(q3, "AND", "hash", Core.Sql.from("trunk_defs_rows").select("blob_hash").where_ne("blob_hash", ""));
+        Core.QueryCompile.where_not_in_sub(q3a, "AND", "hash", Core.Sql.from("trunk_defs_rows").select("hash").where_ne("hash", ""))
+    } else {
+        q3
+    };
+    let +q5 = if has_proposals {
+        let +prop_sub = Core.Sql.from_as("defs_rows", "d").select("d.blob_hash").join("proposals", "p", "p.status = 'open' AND (d.branch = p.src_branch OR d.branch = p.target_branch)").where_ne("d.blob_hash", "");
+        Core.QueryCompile.where_not_in_sub(q4, "AND", "hash", prop_sub)
+    } else {
+        q4
+    };
+    Core.Sql.tx().push(q5)
+}
+
+fn Db.Compact.has_cov_edges(+db: String) -> Bool needs { Sqlite } {
+    Db.Compact.has_table(db, "cov_edges")
+}
+
+fn Db.Compact.has_defs_blobs(+db: String) -> Bool needs { Sqlite } {
+    Db.Compact.has_table(db, "defs_rows")
+}
+
+fn Db.Compact.has_table(+db: String, +tbl: String) -> Bool needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", tbl).limit(1)) == "1"
+}
+
+fn Db.Compact.has_trunk_blobs(+db: String) -> Bool needs { Sqlite } {
+    Db.Compact.has_table(db, "trunk_defs_rows")
+}
+
+fn Db.Compact.ingest_blobs_loop(
+    rem: U64,
+    +db: String,
+    +tbl: String,
+    +col: String,
+    +rids: Array<String>,
+    idx: U64,
+    +tx: DbQuery,
+    batch_n: U64,
+    done: U64,
+) -> U64 needs { Sqlite } {
+    if rem == 0 || idx >= rids.len() {
+        let _fl = if batch_n > 0 { Core.Sql.run_tx(db, tx) } else { "OK" };
+        done
+    } else {
+        let +rid = rids.get_str(idx).trim();
+        if rid == "" || rid == "OK" {
+            Db.Compact.ingest_blobs_loop(rem.sat_sub(1), db, tbl, col, rids, idx.wrap_add(1), tx, batch_n, done)
+        } else {
+            let +src = Core.Sql.run(db, Core.Sql.from(tbl).select(col).where_int_eq("rowid", rid));
+            if src.starts_with("ERROR") {
+                Db.Compact.ingest_blobs_loop(rem.sat_sub(1), db, tbl, col, rids, idx.wrap_add(1), tx, batch_n, done)
+            } else {
+                let +bh = Core.Hash.content_hash(src);
+                let +tx1 = tx.push(Core.Sql.insert_or_ignore("blobs").set("hash", bh).set("src", src));
+                let +bn1 = batch_n.wrap_add(1);
+                if bn1 >= 64 {
+                    let _fl = Core.Sql.run_tx(db, tx1);
+                    Db.Compact.ingest_blobs_loop(rem.sat_sub(1), db, tbl, col, rids, idx.wrap_add(1), Core.Sql.tx(), 0, done.wrap_add(1))
+                } else {
+                    Db.Compact.ingest_blobs_loop(rem.sat_sub(1), db, tbl, col, rids, idx.wrap_add(1), tx1, bn1, done.wrap_add(1))
+                }
+            }
+        }
+    }
+}
+
+fn Db.Compact.init_compact_schema(+db: String) -> Bool needs { Sqlite } {
+    let +has_legacy_defs = Db.Compact.has_table(db, "defs");
+    let +has_legacy_trunk = Db.Compact.has_table(db, "trunk_defs");
+    let +has_legacy_cov = Db.Compact.has_table(db, "test_cov_b");
+    let _av = if has_legacy_defs == false && Db.Compact.has_defs_blobs(db) == false {
+        Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "INCREMENTAL"))
+    } else {
+        "OK"
+    };
+    let _wal = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+    let +rb = Core.Sql.run(db, Db.Compact.blobs_table_q());
+    let +rd = if has_legacy_defs {
+        "OK"
+    } else {
+        let +r0 = Core.Sql.run(db, Db.Compact.defs_rows_table_q());
+        let +r1 = Core.Sql.run_tx(db, Db.Compact.defs_view_tx());
+        if r0.starts_with("ERROR") { r0 } else { r1 }
+    };
+    let +rt = if has_legacy_trunk {
+        "OK"
+    } else {
+        let _th = Core.Sql.run(db, Core.Sql.create_table("trunk_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("snap_hash", "TEXT", "NOT NULL").col("msg", "TEXT", "NOT NULL DEFAULT ''").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        let +r0 = Core.Sql.run(db, Db.Compact.trunk_rows_table_q());
+        let +r1 = Core.Sql.run_tx(db, Db.Compact.trunk_view_tx());
+        if r0.starts_with("ERROR") { r0 } else { r1 }
+    };
+    let +rc = if has_legacy_cov { "OK" } else { Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx()) };
+    rb.starts_with("ERROR") == false && rd.starts_with("ERROR") == false && rt.starts_with("ERROR") == false && rc.starts_with("ERROR") == false
+}
+
+fn Db.Compact.migrate_defs_to_blobs(+db: String) -> U64 needs { Sqlite } {
+    let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
+    if Db.Compact.has_table(db, "defs") {
+        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("MIN(rowid)").where_ne("src", "").group_by("src"));
+        let +n = if raw != "" && raw != "OK" && raw.starts_with("ERROR") == false {
+            let +rids = raw.split("\n");
+            Db.Compact.ingest_blobs_loop(rids.len().wrap_add(1), db, "defs", "src", rids, 0, Core.Sql.tx(), 0, 0)
+        } else {
+            0
+        };
+        let _ix = Core.Sql.run(db, Core.QueryCompile.create_index("_tmp_blobs_src", "blobs(src)"));
+        let +sel = Core.Sql.from_as("defs", "d")
+            .select("d.branch, d.name, d.kind, d.hash, d.ord, COALESCE(b.hash, ''), CASE WHEN b.hash IS NULL THEN d.src ELSE '' END")
+            .left_join("blobs", "b", "b.src = d.src");
+        let +swap_tx = Core.Sql.tx()
+            .push(Db.Compact.defs_rows_table_q())
+            .push(Core.Sql.insert_or_replace("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", sel))
+            .push(Core.Sql.drop_table("defs"));
+        let +sr = Core.Sql.run_tx(db, swap_tx);
+        let _vr = if sr.starts_with("ERROR") == false { Core.Sql.run_tx(db, Db.Compact.defs_view_tx()) } else { sr };
+        let _dix = Core.Sql.run(db, Core.QueryCompile.drop_index("_tmp_blobs_src"));
+        n
+    } else if Db.Compact.has_defs_blobs(db) {
+        let +raw = Core.Sql.run(db, Core.Sql.from("defs_rows").select("MIN(rowid)").where_eq("blob_hash", "").where_ne("src_inline", "").group_by("src_inline"));
+        if raw != "" && raw != "OK" && raw.starts_with("ERROR") == false {
+            let +rids = raw.split("\n");
+            let +n = Db.Compact.ingest_blobs_loop(rids.len().wrap_add(1), db, "defs_rows", "src_inline", rids, 0, Core.Sql.tx(), 0, 0);
+            let _ix = Core.Sql.run(db, Core.QueryCompile.create_index("_tmp_blobs_src", "blobs(src)"));
+            let +upd = Core.Query.with_set(
+                Core.Query.with_set(
+                    Core.Sql.update("defs_rows"),
+                    "blob_hash",
+                    "L",
+                    "COALESCE((SELECT hash FROM blobs WHERE src = defs_rows.src_inline), '')"
+                ),
+                "src_inline",
+                "L",
+                "CASE WHEN EXISTS (SELECT 1 FROM blobs WHERE src = defs_rows.src_inline) THEN '' ELSE src_inline END"
+            ).where_eq("blob_hash", "").where_ne("src_inline", "");
+            let _ur = Core.Sql.run(db, upd);
+            let _dix = Core.Sql.run(db, Core.QueryCompile.drop_index("_tmp_blobs_src"));
+            n
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn Db.Compact.migrate_trunk_to_blobs(+db: String) -> U64 needs { Sqlite } {
+    let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
+    if Db.Compact.has_table(db, "trunk_defs") {
+        let _ix = Core.Sql.run(db, Core.QueryCompile.create_index("_tmp_blobs_src", "blobs(src)"));
+        let +miss_sub = Core.Sql.from_as("blobs", "b").select("1").where_col("b.src", "=", "trunk_defs.src");
+        let +raw = Core.Sql.run(db, Core.Sql.from("trunk_defs").select("MIN(rowid)").where_ne("src", "").where_not_exists(miss_sub).group_by("src"));
+        let +n = if raw != "" && raw != "OK" && raw.starts_with("ERROR") == false {
+            let +rids = raw.split("\n");
+            Db.Compact.ingest_blobs_loop(rids.len().wrap_add(1), db, "trunk_defs", "src", rids, 0, Core.Sql.tx(), 0, 0)
+        } else {
+            0
+        };
+        let +sel = Core.Sql.from_as("trunk_defs", "t")
+            .select("t.snap_id, t.name, t.kind, t.hash, t.ord, COALESCE(b.hash, ''), CASE WHEN b.hash IS NULL THEN t.src ELSE '' END")
+            .left_join("blobs", "b", "b.src = t.src");
+        let +swap_tx = Core.Sql.tx()
+            .push(Db.Compact.trunk_rows_table_q())
+            .push(Core.Sql.insert_or_replace("trunk_defs_rows").from_select("snap_id, name, kind, hash, ord, blob_hash, src_inline", sel))
+            .push(Core.Sql.drop_table("trunk_defs"));
+        let +sr = Core.Sql.run_tx(db, swap_tx);
+        let _vr = if sr.starts_with("ERROR") == false { Core.Sql.run_tx(db, Db.Compact.trunk_view_tx()) } else { sr };
+        let _dix = Core.Sql.run(db, Core.QueryCompile.drop_index("_tmp_blobs_src"));
+        n
+    } else if Db.Compact.has_trunk_blobs(db) {
+        let +raw = Core.Sql.run(db, Core.Sql.from("trunk_defs_rows").select("MIN(rowid)").where_eq("blob_hash", "").where_ne("src_inline", "").group_by("src_inline"));
+        if raw != "" && raw != "OK" && raw.starts_with("ERROR") == false {
+            let +rids = raw.split("\n");
+            let +n = Db.Compact.ingest_blobs_loop(rids.len().wrap_add(1), db, "trunk_defs_rows", "src_inline", rids, 0, Core.Sql.tx(), 0, 0);
+            let _ix = Core.Sql.run(db, Core.QueryCompile.create_index("_tmp_blobs_src", "blobs(src)"));
+            let +upd = Core.Query.with_set(
+                Core.Query.with_set(
+                    Core.Sql.update("trunk_defs_rows"),
+                    "blob_hash",
+                    "L",
+                    "COALESCE((SELECT hash FROM blobs WHERE src = trunk_defs_rows.src_inline), '')"
+                ),
+                "src_inline",
+                "L",
+                "CASE WHEN EXISTS (SELECT 1 FROM blobs WHERE src = trunk_defs_rows.src_inline) THEN '' ELSE src_inline END"
+            ).where_eq("blob_hash", "").where_ne("src_inline", "");
+            let _ur = Core.Sql.run(db, upd);
+            let _dix = Core.Sql.run(db, Core.QueryCompile.drop_index("_tmp_blobs_src"));
+            n
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn Db.Compact.reclaim_space(+db: String, full_vacuum: Bool) -> Bool needs { Sqlite } {
+    if full_vacuum {
+        let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
+        let _s = if av != "2" { Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "INCREMENTAL")) } else { "OK" };
+        let +vr = Core.Sql.run(db, Core.QueryCompile.vacuum());
+        let +cp = Core.Sql.run(db, Core.Sql.pragma("wal_checkpoint(TRUNCATE)", ""));
+        vr.starts_with("ERROR") == false && cp.starts_with("ERROR") == false
+    } else {
+        let _iv = Core.Sql.run(db, Core.Sql.pragma("incremental_vacuum(4000)", ""));
+        let +cp = Core.Sql.run(db, Core.Sql.pragma("wal_checkpoint(TRUNCATE)", ""));
+        cp.starts_with("ERROR") == false
+    }
+}
+
+fn Db.Compact.trunk_rows_table_q() -> DbQuery {
+    Core.Sql.create_table("trunk_defs_rows")
+        .col("snap_id", "INTEGER", "NOT NULL")
+        .col("name", "TEXT", "NOT NULL")
+        .col("kind", "TEXT", "NOT NULL")
+        .col("hash", "TEXT", "NOT NULL")
+        .col("ord", "INTEGER", "NOT NULL")
+        .col("blob_hash", "TEXT", "NOT NULL DEFAULT ''")
+        .col("src_inline", "TEXT", "NOT NULL DEFAULT ''")
+        .primary_key("snap_id, name")
+}
+
+fn Db.Compact.trunk_view_tx() -> DbQuery {
+    let +t0 = Db.Compact.tx_push_ddl(Core.Sql.tx(), Core.QueryCompile.create_view("trunk_defs", "SELECT t.snap_id, t.name, t.kind, t.hash, t.ord, CASE WHEN t.blob_hash != '' THEN COALESCE(b.src, t.src_inline) ELSE t.src_inline END AS src FROM trunk_defs_rows t LEFT JOIN blobs b ON b.hash = t.blob_hash"));
+    let +t1 = Db.Compact.tx_push_ddl(t0, Core.QueryCompile.create_trigger("trunk_defs_ins", "INSTEAD OF INSERT ON trunk_defs BEGIN INSERT OR REPLACE INTO trunk_defs_rows(snap_id, name, kind, hash, ord, blob_hash, src_inline) VALUES (NEW.snap_id, NEW.name, NEW.kind, NEW.hash, NEW.ord, '', NEW.src); END"));
+    let +t2 = Db.Compact.tx_push_ddl(t1, Core.QueryCompile.create_trigger("trunk_defs_upd", "INSTEAD OF UPDATE ON trunk_defs BEGIN UPDATE trunk_defs_rows SET snap_id = NEW.snap_id, name = NEW.name, kind = NEW.kind, hash = NEW.hash, ord = NEW.ord, blob_hash = CASE WHEN NEW.src = OLD.src THEN blob_hash ELSE '' END, src_inline = CASE WHEN NEW.src = OLD.src THEN src_inline ELSE NEW.src END WHERE snap_id = OLD.snap_id AND name = OLD.name; END"));
+    Db.Compact.tx_push_ddl(t2, Core.QueryCompile.create_trigger("trunk_defs_del", "INSTEAD OF DELETE ON trunk_defs BEGIN DELETE FROM trunk_defs_rows WHERE snap_id = OLD.snap_id AND name = OLD.name; END"))
+}
+
+fn Db.Compact.tx_push_ddl(+tx: DbQuery, +q: DbQuery) -> DbQuery {
+    DbQuery {
+        op: tx.op, table: tx.table, cols: tx.cols, cte_sql: tx.cte_sql,
+        joins: tx.joins, where_clauses: tx.where_clauses, where_vals: tx.where_vals,
+        set_cols: tx.set_cols, set_vals: tx.set_vals, set_kinds: tx.set_kinds,
+        order_clauses: tx.order_clauses, has_tenant_filter: tx.has_tenant_filter, limit_n: tx.limit_n,
+        ddl_cols: tx.ddl_cols.push(Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols)),
+        meta: tx.meta,
+    }
+}
+
+fn Db.Compact.upsert_def_tx(
+    +branch: String,
+    +name: String,
+    +kind: String,
+    +hash: String,
+    +ord_s: String,
+    +src: String,
+    use_blobs: Bool,
+) -> DbQuery {
+    if use_blobs {
+        let +bh = Core.Hash.content_hash(src);
+        Core.Sql.tx()
+            .push(Core.Sql.insert_or_ignore("blobs").set("hash", bh).set("src", src))
+            .push(Core.Sql.insert_or_replace("defs_rows").set("branch", branch).set("name", name).set("kind", kind).set("hash", hash).set_int("ord", ord_s).set("blob_hash", bh).set_str_lit("src_inline", ""))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name))
+    } else {
+        Core.Sql.tx()
+            .push(Core.Sql.insert_or_replace("defs").set("branch", branch).set("name", name).set("kind", kind).set("hash", hash).set_int("ord", ord_s).set("src", src))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name))
+    }
+}
+
