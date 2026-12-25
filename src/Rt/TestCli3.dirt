@@ -30,6 +30,50 @@ host_test Rt.TestCli3.selftest_ax5_lifecycle_and_selfdoc_drift() {
     }
 }
 
+host_test Rt.TestCli3.selftest_cli_dedup_verbs() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cli_dedup_ht.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.f", "fn Demo.f(x: U64) -> U64 { x.wrap_add(1) }", "seed");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Demo.bad_law", "law Demo.bad_law(x: U64) -> { Demo.f(x) == 0 }", "bad law");
+        let +rc_nl = Db.Query.db_check_no_laws(db, "dev", false);
+        let +rc_nl_j = Db.Query.db_check_no_laws(db, "dev", true);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +sub_ok = if dirt != "" && Db.Runner.is_test_bin(dirt) == false {
+            let +r_nl = Core.Proc.run_out(dirt, "check", db, "dev", "--no-laws", "");
+            let +r_st9 = Core.Proc.run_out(dirt, "build", db, "dev", "--stage", "9");
+            let +r_hi = Core.Proc.run_out(dirt, "history", db, "dev", "Demo.f", "");
+            let +r_rm = Core.Proc.run_out(dirt, "remote", "list", db, "", "");
+            let +r_bg = Core.Proc.run_out(dirt, "bag", "list", db, "", "");
+            let +r_co = Core.Proc.run_out(dirt, "check-only", db, "dev", "", "");
+            let +r_mir = Core.Proc.run_out(dirt, "mirror", db, "", "", "");
+            let +r_bl = Core.Proc.run_out(dirt, "blame", db, "dev", "Demo.f", "");
+            let +r_pkg = Core.Proc.run_out(dirt, "pkg", "audit", "/tmp/missing.bag", "", "");
+            let +r_bp = Core.Proc.run_out(dirt, "batch-patch", db, "dev", "", "");
+            let +r_bt = Core.Proc.run_out(dirt, "bootstrap", db, "dev", "", "");
+            r_nl.starts_with("0\n")
+                && r_st9.starts_with("1\n")
+                && r_hi.starts_with("0\n")
+                && r_rm.starts_with("0\n")
+                && r_bg.starts_with("0\n")
+                && r_co.starts_with("0\n") == false
+                && r_mir.starts_with("0\n") == false
+                && r_bl.starts_with("0\n") == false
+                && r_pkg.starts_with("0\n") == false
+                && r_bp.starts_with("0\n") == false
+                && r_bt.starts_with("0\n") == false
+        } else {
+            true
+        };
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(rc_nl, 0, "db_check_no_laws succeeds despite falsified law")
+            .wrap_add(assert_eq(rc_nl_j, 0, "db_check_no_laws json succeeds"))
+            .wrap_add(assert(sub_ok, "canonical verbs succeed and removed verbs fail via CLI"))
+    }
+}
+
 host_test Rt.TestCli3.selftest_compile_budgets_and_json_check() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

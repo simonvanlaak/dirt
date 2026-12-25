@@ -27,19 +27,19 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 # NOT Rust / NOT TypeScript
 - ZERO COMMENTS (no // or /* */); pass --msg.
 - NO &/&mut/lifetimes/.clone(): Perceus; '+x' to reuse.
-- NO .unwrap()/.expect()/ignored Result (let _ = res fails DroppedResult): match or '?'; e.trace() gives return traces.
+- NO .unwrap()/.expect()/ignored Result (DroppedResult): match or '?'; e.trace() shows traces.
 - NO bare +-*/ on ints: wrap_add sat_add checked_add wrap_sub sat_sub wrap_mul wrap_div.
-- NO macros/pub/impl/trait/mod/use/async/await/null/return: dot namespaces; Io.println(f"${x}"); Array::new().push(...); StrBuf::new().push(s).finish() (NOT .to_str()); host_test: assert(cond, "msg") / assert_eq(a, b, "msg").
+- NO macros/pub/impl/trait/mod/use/async/await/null/return: dot namespaces; Io.println(f"${x}"); Array::new().push(..); StrBuf::new().push(s).finish() (not .to_str()); host_test: assert(c,"m")/assert_eq(a,b,"m").
 - Termination: shrink 1st U64 param via rem.sat_sub(1) + if rem == 0, or needs { Diverge }.
-- Explicit effects: needs { ... } or provide { Real... / Mem... } { ... }; extern effects must return Result<T, E> or @infallible.
+- Effects: needs { ... } or provide { Real*/Mem* } { ... }; extern ops return Result<T,E> or @infallible.
 - Topology: topology Ns = stream|platform|subsystem|enabling; (+ @public).
 
-# DB-First Loop (dirt.db; worktrees auto-share <git-common-dir>/dirt.db)
+# DB-First Loop (dirt.db; shared across worktrees)
 1. Query: dirt status | log | grep | find | cat | context | deps | callers
 2. Branch: dirt branch create|prune <br> | switch <br>
-3. Edit: dirt tee | patch | mv | rm | batch | batch-patch --msg "why"
-4. Verify: dirt check [--json] | test --only T | run (skip full dirt test before merge)
-5. Merge: dirt merge [--ours|--theirs] (runs gates/tests + SemVer; if PR pN opens for a contract shift, show the shifted contracts & why before asking the user for 'dirt pr approve N')
+3. Edit: dirt tee | patch | mv | rm | batch --msg "why"
+4. Verify: dirt check [--json|--no-laws] | test --only T | run
+5. Merge: dirt merge [--ours|--theirs] (gates+tests+SemVer; if contract-shift PR pN opens, explain shifts before 'dirt pr approve N')
 
 # Builtin Effects & Codecs (fallible -> Result<T, *Err>)
 - Io (RealIo): Io.println(s: String) -> Bool; Io.read_line() -> String

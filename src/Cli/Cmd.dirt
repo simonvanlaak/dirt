@@ -1,8 +1,9 @@
 fn Cli.Cmd.dispatch_bag(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
+    let +sub = if argc >= 3 { av.get_str(2) } else { "" };
     if argc < 3 {
-        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish");
+        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish|import|install");
         1
-    } else if av.get_str(2) == "add" {
+    } else if sub == "add" {
         if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
             Db.Pkg.db_pkg_add(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.flag_value(av, "--ns"))
         } else if argc >= 4 {
@@ -12,10 +13,10 @@ fn Cli.Cmd.dispatch_bag(+av: Array<String>, argc: U64) -> U64 needs { Fs, Proces
             let _p = Io.println("usage: dirt bag add [db] [branch] <spec> [--ns <alias>]");
             1
         }
-    } else if av.get_str(2) == "list" || av.get_str(2) == "ls" {
+    } else if sub == "list" || sub == "ls" {
         let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
         Db.Bags.list_installed(d)
-    } else if av.get_str(2) == "rm" || av.get_str(2) == "remove" {
+    } else if sub == "rm" || sub == "remove" {
         if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
             Db.Bags.remove_bag(av.get_str(3), av.get_str(4), av.get_str(5))
         } else if argc >= 4 {
@@ -25,7 +26,7 @@ fn Cli.Cmd.dispatch_bag(+av: Array<String>, argc: U64) -> U64 needs { Fs, Proces
             let _p = Io.println("usage: dirt bag rm [db] [branch] <@scope/name|Namespace>");
             1
         }
-    } else if av.get_str(2) == "upgrade" {
+    } else if sub == "upgrade" {
         if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
             Db.Bags.upgrade_spec(av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
         } else if argc >= 4 {
@@ -35,15 +36,37 @@ fn Cli.Cmd.dispatch_bag(+av: Array<String>, argc: U64) -> U64 needs { Fs, Proces
             let _p = Io.println("usage: dirt bag upgrade [db] [branch] <@dirt/name|url|github.com/u/r|file.bag> [--approve-caps] [--ns <alias>]");
             1
         }
-    } else if av.get_str(2) == "check-libs" {
+    } else if sub == "check-libs" {
         let +d = if argc >= 4 && Cli.Main.cli_looks_like_db(av.get_str(3)) { av.get_str(3) } else { Cli.Main.cli_default_db() };
         Db.Pkg.db_bag_check_libs(d)
-    } else if av.get_str(2) == "audit" && argc >= 4 {
+    } else if sub == "audit" && argc >= 4 {
         Cli.Main.cmd_pkg_audit(av.get_str(3))
-    } else if av.get_str(2) == "publish" && argc >= 8 {
+    } else if sub == "publish" && argc >= 8 {
         Db.Bags.publish_with_deps(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7), Core.Args.flag_value(av, "--deps"))
+    } else if sub == "import" {
+        if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
+            Db.Pkg.db_pkg_import(av.get_str(3), av.get_str(4), av.get_str(5), if argc >= 7 { av.get_str(6) } else { "" })
+        } else if argc >= 4 {
+            let +d = Cli.Main.cli_default_db();
+            Db.Pkg.db_pkg_import(d, Cli.Main.cli_current_branch(d), av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" })
+        } else {
+            let _p = Io.println("usage: dirt bag import [db] [branch] <in.bag> [alias]");
+            1
+        }
+    } else if sub == "install" {
+        if argc >= 6 && Cli.Main.cli_looks_like_db(av.get_str(3)) {
+            let +arc = Cli.Main.cmd_pkg_audit(av.get_str(5));
+            if arc != 0 { arc } else { Db.Vcs.db_pull(av.get_str(3), av.get_str(4), av.get_str(5)) }
+        } else if argc >= 4 {
+            let +d = Cli.Main.cli_default_db();
+            let +arc = Cli.Main.cmd_pkg_audit(av.get_str(3));
+            if arc != 0 { arc } else { Db.Vcs.db_pull(d, Cli.Main.cli_current_branch(d), av.get_str(3)) }
+        } else {
+            let _p = Io.println("usage: dirt bag install [db] [branch] <bag>");
+            1
+        }
     } else {
-        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish");
+        let _p = Io.println("usage: dirt bag add|upgrade|list|rm|check-libs|audit|publish|import|install");
         1
     }
 }
@@ -96,7 +119,7 @@ fn Cli.Cmd.dispatch_build(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
 }
 
 fn Cli.Cmd.dispatch_edit_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if cmd == "tee" && (argc == 4 || (argc >= 5 && (av.get_str(4) == "-" || av.get_str(4).contains(".dirt") || av.get_str(4).starts_with("--")))) {
+    if cmd == "tee" && (argc == 4 || (argc >= 5 && (av.get_str(4) == "-" || av.get_str(4).contains(".dirt") || av.get_str(4).contains("/") || av.get_str(4).starts_with("--")))) {
         let +src_arg = if argc >= 5 && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "-" };
         let +msg = Core.Args.flag_value(av, "--msg");
         Db.Store.db_tee_batch_opt(av.get_str(2), av.get_str(3), src_arg, msg, Core.Args.has_flag(av, "--no-check") == false)
@@ -167,13 +190,6 @@ fn Cli.Cmd.dispatch_edit_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
             let +bad = Core.Args.first_unknown_flag(av, 7, "--msg", "--all,--dry-run,--no-check");
             if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] <def> (<old> <new> | --old <old> --new <new> | -) [--msg <why>] [--all] [--dry-run]"); 1 } else { Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--all"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false) }
         }
-    } else if cmd == "put" {
-        if argc < 6 {
-            let _p = Io.println("usage: dirt put [db] [branch] <def> <file|-> [--msg <why>]");
-            1
-        } else {
-            Db.Store.db_put_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), Core.Args.flag_value(av, "--msg"))
-        }
     } else if cmd == "fill" {
         if argc < 7 {
             let _p = Io.println("usage: dirt fill [db] [branch] <def> <hole> <expr> [--msg <why>]");
@@ -181,7 +197,7 @@ fn Cli.Cmd.dispatch_edit_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
         } else {
             Db.Store.db_fill_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), Core.Args.flag_value(av, "--msg"))
         }
-    } else if cmd == "batch" || cmd == "batch-patch" {
+    } else if cmd == "batch" {
         Db.Store.db_batch_cli(av, argc)
     } else if cmd == "grep" {
         if argc < 5 {
@@ -189,15 +205,6 @@ fn Cli.Cmd.dispatch_edit_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
             1
         } else {
             Db.Query.db_grep_cli(av)
-        }
-    } else if cmd == "tee-batch" || cmd == "import" {
-        if argc < 4 {
-            let _p = Io.println("usage: dirt tee-batch [db] [branch] [file.dirt|-] [--msg <why>] [--no-check]");
-            1
-        } else {
-            let +src_arg = if argc >= 5 && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "-" };
-            let +msg = Core.Args.flag_value(av, "--msg");
-            Db.Store.db_tee_batch_opt(av.get_str(2), av.get_str(3), src_arg, msg, Core.Args.has_flag(av, "--no-check") == false)
         }
     } else {
         999
@@ -304,39 +311,8 @@ fn Cli.Cmd.dispatch_ops(+av: Array<String>, +cmd: String, argc: U64) -> U64 need
 }
 
 fn Cli.Cmd.dispatch_pkg(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
-    if cmd == "add" {
-        if argc < 5 {
-            let _p = Io.println("usage: dirt add [db] [branch] <url|github.com/u/r|git-repo|file.bag> [--ns <alias>]");
-            1
-        } else {
-            Db.Pkg.db_pkg_add(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.flag_value(av, "--ns"))
-        }
-    } else if cmd == "upgrade" {
-        if argc < 5 {
-            let _p = Io.println("usage: dirt upgrade [db] [branch] <@dirt/name|url|github.com/u/r|file.bag> [--approve-caps] [--ns <alias>]");
-            1
-        } else {
-            Db.Bags.upgrade_spec(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--approve-caps"), Core.Args.flag_value(av, "--ns"))
-        }
-    } else if cmd == "bag" {
+    if cmd == "bag" {
         Cli.Cmd.dispatch_bag(av, argc)
-    } else if cmd == "pkg" {
-        if argc < 4 {
-            let _p = Io.println("usage: dirt pkg audit <bag> | publish <db> <br> <@scope/name> <Ns.> <out.bag> | import <db> <br> <in.bag> [alias] | install <db> <br> <bag>");
-            1
-        } else if av.get_str(2) == "audit" {
-            Cli.Main.cmd_pkg_audit(av.get_str(3))
-        } else if av.get_str(2) == "publish" && argc >= 8 {
-            Db.Bags.publish_with_deps(av.get_str(3), av.get_str(4), av.get_str(5), av.get_str(6), av.get_str(7), Core.Args.flag_value(av, "--deps"))
-        } else if av.get_str(2) == "import" && argc >= 6 {
-            Db.Pkg.db_pkg_import(av.get_str(3), av.get_str(4), av.get_str(5), if argc >= 7 { av.get_str(6) } else { "" })
-        } else if av.get_str(2) == "install" && argc >= 6 {
-            let +arc = Cli.Main.cmd_pkg_audit(av.get_str(5));
-            if arc != 0 { arc } else { Db.Vcs.db_pull(av.get_str(3), av.get_str(4), av.get_str(5)) }
-        } else {
-            let _p = Io.println("usage: dirt pkg audit|publish|import|install");
-            1
-        }
     } else if cmd == "fmt" {
         if argc < 3 {
             let _p = Io.println("usage: dirt fmt <file.dirt> [--check]");
@@ -442,25 +418,6 @@ fn Cli.Cmd.dispatch_vcs_a(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
                 1
             }
         }
-    } else if cmd == "mirror" {
-        if argc < 3 {
-            let _p = Io.println("usage: dirt mirror <db> [<export_path> <git_remote> <git_branch> | --rm]");
-            1
-        } else {
-            let +db = av.get_str(2);
-            if argc == 3 {
-                Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("remotes").select("name, export_path, git_remote, git_branch").order_by("name", "")))
-            } else if argc == 4 && av.get_str(3) == "--rm" {
-                let _r = Core.Sql.run(db, Core.Sql.delete_from("remotes").where_eq("name", "main"));
-                let _p = Io.println("remote_removed: main");
-                0
-            } else if argc >= 6 {
-                Db.Vcs.db_remote_set(db, av.get_str(3), av.get_str(4), av.get_str(5))
-            } else {
-                let _p = Io.println("usage: dirt mirror <db> [<export_path> <git_remote> <git_branch> | --rm]");
-                1
-            }
-        }
     } else if cmd == "remote" {
         if argc < 4 {
             let _p = Io.println("usage: dirt remote list <db> | dirt remote set <db> <export_path> <git_remote> <git_branch> | dirt remote rm <db>");
@@ -518,7 +475,7 @@ fn Cli.Cmd.dispatch_vcs_b(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
         Db.History.mv_cli(av)
     } else if cmd == "rm" {
         if argc < 5 { let _p = Io.println("usage: dirt rm [db] [branch] <def...> [--msg <why>]"); 1 } else { Db.QueryCli.db_rm_many(av.len().wrap_add(1), av.get_str(2), av.get_str(3), av, 4) }
-    } else if cmd == "history" || cmd == "blame" {
+    } else if cmd == "history" {
         if argc < 5 { let _p = Io.println("usage: dirt history [db] [branch] <def>"); 1 } else { Db.Mirror.db_history(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "ci-worker" {
         if argc < 3 { let _p = Io.println("usage: dirt ci-worker [db] [--once]"); 1 } else { Db.Ops.db_ci_worker_once(av.get_str(2)) }
@@ -586,11 +543,13 @@ fn Cli.Cmd.dispatch_vcs_c(+av: Array<String>, +cmd: String, argc: U64) -> U64 ne
 }
 
 fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Io } {
-    if cmd == "check-only" {
-        if argc < 4 { 1 } else { Db.Query.db_check_opts(av.get_str(2), av.get_str(3), false) }
-    } else if cmd == "check" {
-        if argc < 4 {
-            let _p = Io.println("usage: dirt check [db] [branch] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--stats]");
+    if cmd == "check" {
+        if argc >= 4 && av.get_str(2) == "--mut" {
+            Db.Mut.check_mut_file(av.get_str(3))
+        } else if argc >= 4 && av.get_str(2).starts_with("--full:") {
+            Db.Mut.check_full_uncached(av.get_str(2).slice(7, av.get_str(2).len()), av.get_str(3))
+        } else if argc < 4 {
+            let _p = Io.println("usage: dirt check [db] [branch] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--no-laws] [--no-tests] [--stats]");
             1
         } else if Core.Args.has_flag(av, "--gates") {
             Db.Merge.check_gates_preflight(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
@@ -600,6 +559,10 @@ fn Cli.Cmd.dispatch_verify(+av: Array<String>, +cmd: String, argc: U64) -> U64 n
             if src == "" { let _e = Io.println(f"error: FileNotFound (${av.get_str(2)})"); 1 } else { Db.Policy.src_check_budgets(src, Core.Args.has_flag(av, "--json")) }
         } else if Core.Args.has_flag(av, "--budgets") {
             Db.Policy.db_check_budgets(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
+        } else if Core.Args.has_flag(av, "--no-laws") {
+            Db.Query.db_check_no_laws(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
+        } else if Core.Args.has_flag(av, "--no-gates") {
+            Db.Query.db_check_opts(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else {
             Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3))
         }

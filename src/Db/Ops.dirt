@@ -17,8 +17,27 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
             let _pc = Io.println(f"check_cached: ${label} (pass)");
             0
         } else {
-            let +sub = Db.Runner.run_self_cmd("check-only", db, branch);
-            let +r = if sub == 999 { Db.Query.db_check(db, branch) } else { sub };
+            let +exe = Db.Runner.self_exe_path();
+            let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
+                Db.Query.db_check(db, branch)
+            } else {
+                let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
+                let +ck_key = f"${db}|${branch}|${ck_h}";
+                let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
+                let _rm0 = Core.Fs.rm_quiet(out_f);
+                match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+                    Result::Ok(code) => {
+                        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        let _p = if body != "" { Io.println(body) } else { true };
+                        if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+                    },
+                    Result::Err(_e) => {
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        Db.Query.db_check(db, branch)
+                    },
+                }
+            };
             let _rc = if r == 0 { Db.Ops.branch_check_record(db, branch, ck_h) } else { "OK" };
             r
         }
