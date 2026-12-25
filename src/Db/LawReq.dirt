@@ -116,9 +116,8 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
 fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { Sqlite } {
     let _ea = Db.Store.ensure_def_attrs(db, st);
     let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
-    let +lr_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_ne("substr(s.name, 1, 1)", "_").where_not_exists(rt_attr).where("s.name", "NOT LIKE", "Test.%").where("s.name", "NOT LIKE", "Rt.%").where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_null("c.name").order_by("s.name", ""));
-    let +ht_or = Core.Sql.pred().where("s.name", "NOT LIKE", "Test.%").where_null("m.name");
-    let +ht_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").where_or(ht_or).order_by("s.name", ""));
+    let +lr_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_ne("substr(s.name, 1, 1)", "_").where_not_exists(rt_attr).where("s.name", "NOT LIKE", "Test.%").where("s.name", "NOT LIKE", "Rt.%").where_null("c.name").order_by("s.name", ""));
+    let +ht_cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", ""));
     let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
     let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
     if has_lr == false && has_ht == false {
@@ -162,8 +161,7 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
 }
 
 fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
-    let +ht_or = Core.Sql.pred().where("s.name", "NOT LIKE", "Test.%").where_col("s.hash", "!=", "COALESCE(m.hash, '')");
-    let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").where_or(ht_or).order_by("s.name", ""));
+    let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", ""));
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
