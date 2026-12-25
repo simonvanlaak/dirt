@@ -25,6 +25,8 @@ jobs:
       DIRT_TEST_TIMEOUT: "240"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: "Install toolchain (core: sqlite; optional features/tests: libssl, git, curl)"
         run: |
@@ -45,6 +47,7 @@ jobs:
         if: steps.boot.outputs.cache-hit != 'true'
         run: |
           mkdir -p bin
+          rm -f dirt.db dirt.db-wal dirt.db-shm
           RESOLVED_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/simonvanlaak/dirt/releases/latest")"
           BOOTSTRAP_TAG="${RESOLVED_URL##*/}"
           echo "Bootstrapping from GitHub Release: ${BOOTSTRAP_TAG}"
@@ -56,7 +59,85 @@ jobs:
           mv bin/dirt-linux-x86_64 bin/dirt-stage0
           rm -f bin/SHA256SUMS
           chmod +x bin/dirt-stage0
-          ./bin/dirt-stage0 build --promote || ./bin/dirt-stage0 promote
+          if [ "${BOOTSTRAP_TAG}" = "v0.57.0" ]; then
+            echo "Bridging legacy v0.57.0 -> ed224df -> 83d6274 -> HEAD stage-1..."
+            python3 - <<'PY'
+          import pathlib, shutil, subprocess
+
+          base = pathlib.Path("/tmp/dirt_boot_bridge")
+          shutil.rmtree(base, ignore_errors=True)
+          base.mkdir(parents=True)
+
+          def extract(rev, wd):
+              (wd / "bin").mkdir(parents=True, exist_ok=True)
+              p = subprocess.Popen(["git", "archive", rev, "src"], stdout=subprocess.PIPE)
+              subprocess.run(["tar", "-x", "-C", str(wd)], stdin=p.stdout, check=True)
+              if p.wait() != 0:
+                  raise SystemExit(1)
+
+          def join_src(wd, strip=False):
+              files = [l.strip() for l in (wd / "src/_manifest.txt").read_text().splitlines() if l.strip()]
+              if strip:
+                  files = [f for f in files if not (f.startswith("Test/") or (f.startswith("Rt/Test") and f != "Rt/Test.dirt"))]
+              parts = []
+              for f in files:
+                  txt = (wd / "src" / f).read_text()
+                  if strip:
+                      out, lines, i, in_raw = [], txt.splitlines(), 0, False
+                      while i < len(lines):
+                          l = lines[i]
+                          if in_raw:
+                              out.append(l)
+                              if '"#' in l:
+                                  in_raw = False
+                              i += 1
+                              continue
+                          if (l.startswith("law ") or l.startswith("proof ")) and ":=" not in l:
+                              if l.rstrip().endswith("}") and "{" in l and "proof {" not in l:
+                                  i += 1
+                                  continue
+                              i += 1
+                              while i < len(lines):
+                                  if lines[i] == "}" and (i + 1 >= len(lines) or lines[i + 1] == "" or not lines[i + 1].startswith("proof")):
+                                      i += 1
+                                      break
+                                  i += 1
+                              continue
+                          out.append(l)
+                          if 'r#"' in l and '"#' not in l.split('r#"', 1)[1]:
+                              in_raw = True
+                          i += 1
+                      txt = "\n".join(out)
+                  parts.append(txt.rstrip("\n"))
+              flat = wd / "flat.dirt"
+              flat.write_text("\n\n".join(parts) + "\n")
+              return flat
+
+          # Hop 1: v0.57.0 -> ed224df (adds dotted const names)
+          w1 = base / "h1"
+          extract("ed224dffad86b4f512aa335dc53167e9f8fc2733", w1)
+          f1 = join_src(w1)
+          b1 = base / "b1"
+          subprocess.run([str(pathlib.Path("bin/dirt-stage0").resolve()), str(f1), str(b1)], cwd=w1, check=True)
+
+          # Hop 2: ed224df -> 83d6274 (adds multi-effect provide & proof syntax)
+          w2 = base / "h2"
+          extract("83d6274bdb1a710669f1805db1889b1f1bb17b0b", w2)
+          b2 = w2 / "b2"
+          subprocess.run([str(b1), "build", str(b2)], cwd=w2, check=True)
+
+          # Hop 3: 83d6274 -> HEAD stage-1 compiler (before full 3-stage promote on complete HEAD src/)
+          w3 = base / "h3"
+          extract("HEAD", w3)
+          f3 = join_src(w3, strip=True)
+          b3 = base / "b3"
+          subprocess.run([str(b2), str(f3), str(b3)], cwd=w3, check=True)
+          shutil.copy2(b3, pathlib.Path("bin/dirt-stage0"))
+          shutil.rmtree(base, ignore_errors=True)
+          PY
+          fi
+          rm -f dirt.db dirt.db-wal dirt.db-shm
+          ./bin/dirt-stage0 build --promote
           rm -f bin/dirt-stage0
 
       - name: Enforce language-level structural & dependency budgets (Axiom 5)
@@ -78,7 +159,7 @@ jobs:
           ./bin/dirt --version
           ./bin/dirt guide --verify
           ./bin/dirt guide skill | head -n 5
-          ./bin/dirt guide skill --frontmatter > /tmp/dirt_skill_expected.md
+          ./bin/dirt guide skill --install /tmp/dirt_skill_expected.md
           diff -u .agents/skills/dirt/SKILL.md /tmp/dirt_skill_expected.md
           if [ -d bags ]; then
             ./bin/dirt init /tmp/ci_bags_verify.db
@@ -129,6 +210,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+        with:
+          fetch-depth: 0
 
       - name: Check if VERSION tag already exists
         id: ver
@@ -175,6 +258,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: dirt-proof-cache
