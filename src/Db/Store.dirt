@@ -119,7 +119,7 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
 fn Db.Store.db_batch_src(+db: String, +branch: String, +raw_in: String, +msg: String, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
     let +out = Db.Store.db_batch_core(db, branch, raw_in, msg, dry, run_check);
     let _p = Io.println(out);
-    if out.contains("ProtectedBranch") { 7 } else if out.contains("batch: nothing applied") { 5 } else { 0 }
+    if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") { 7 } else if out.contains("batch: nothing applied") { 5 } else { 0 }
 }
 
 fn Db.Store.db_config(+db: String, +key: String, +val: String) -> U64 needs { Sqlite, Io } {
@@ -147,7 +147,7 @@ fn Db.Store.db_config(+db: String, +key: String, +val: String) -> U64 needs { Sq
 fn Db.Store.db_fill_cli(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +out = Db.Store.db_fill_core(db, branch, name, hole, repl, msg);
     let _p = Io.println(out);
-    if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") { 7 } else { 5 }
+    if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") { 7 } else { 5 }
 }
 
 fn Db.Store.db_fill_core(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> String needs { Fs, Process, Sqlite } {
@@ -231,7 +231,7 @@ fn Db.Store.db_patch(+db: String, +branch: String, +name: String, +old_arg: Stri
         Db.Store.db_patch_core(db, branch, name, old_arg, new_arg, msg, allow_multi)
     };
     let _p = Io.println(res);
-    if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
+    if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
 }
 
 fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: Bool, dry: Bool, run_check: Bool) -> U64 needs { Sqlite, Io } {
@@ -297,7 +297,7 @@ fn Db.Store.db_put_cli(+db: String, +branch: String, +name: String, +file_path: 
     } else {
         let +out = Db.Store.db_put_core(db, branch, name, src, msg);
         let _p = Io.println(out);
-        if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") { 7 } else { 5 }
+        if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") { 7 } else { 5 }
     }
 }
 
@@ -373,7 +373,7 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
         let _p = Io.println(res);
         let _hn = if res.starts_with("stored:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
         let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-        if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+        if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
     }
 }
 
@@ -398,6 +398,11 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _e = Io.println("error: ".concat(sr.err));
                 5
             } else {
+                let +bad_sql = Db.SqlPolicy.check_batch_raw_sql_loop(sr.names.len().wrap_add(1), sr.names, sr.srcs, 0);
+                if bad_sql != "" {
+                    let _e = Io.println(Db.SqlPolicy.fmt_raw_sql_err(bad_sql));
+                    7
+                } else {
                 let _rt = Db.Schema.ensure_rationale(db);
                 let _b = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", branch));
                 let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
@@ -412,6 +417,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
                 let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
                 0
+                }
             }
         }
     }
@@ -425,6 +431,8 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
         let +ts = Lex.lex_source(cs.src);
         if ts.err != "" {
             "error: ".concat(ts.err)
+        } else if Db.SqlPolicy.src_violates_raw_sql(name, cs.src) {
+            Db.SqlPolicy.fmt_raw_sql_err(name)
         } else {
             let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
             let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };

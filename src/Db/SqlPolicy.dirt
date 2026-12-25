@@ -1,23 +1,52 @@
+fn Db.SqlPolicy.allows_user_ddl(+name: String) -> Bool {
+    name.starts_with("Core.Sql.") || name == "Shovel.migrate_loop"
+}
+
+fn Db.SqlPolicy.allows_user_ro(+name: String) -> Bool {
+    name.starts_with("Core.Sql.") || name == "Db.Store.db_sql" || name == "Mcp.tool_call"
+}
+
+fn Db.SqlPolicy.check_batch_raw_sql_loop(rem: U64, +names: Array<String>, +srcs: Array<String>, idx: U64) -> String {
+    if rem == 0 || idx >= names.len() {
+        ""
+    } else {
+        let +nm = names.get_str(idx);
+        let +sc = srcs.get_str(idx);
+        if Db.SqlPolicy.src_violates_raw_sql(nm, sc) {
+            nm
+        } else {
+            Db.SqlPolicy.check_batch_raw_sql_loop(rem.sat_sub(1), names, srcs, idx.wrap_add(1))
+        }
+    }
+}
+
 fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
-    let +raw1 = Core.Sql.run(
+    let +dep_or = Core.Sql.pred()
+        .where_eq("dep_name", "Core.Sql.exec")
+        .where_eq("dep_name", "Core.Sql.run_user_ro")
+        .where_eq("dep_name", "Core.Sql.run_user_ddl");
+    let +dep_raw = Core.Sql.run(
         db,
         Core.Sql.from("def_deps")
-            .select("def_name")
+            .select("def_name || '\t' || dep_name")
             .where_eq("branch", branch)
-            .where_eq("dep_name", "Core.Sql.exec")
             .where("def_name", "NOT LIKE", "Core.Sql.%")
-            .where("def_name", "NOT LIKE", "Rt.%")
+            .where_or(dep_or)
             .order_by("def_name", "ASC")
     );
-    let +v1 = if raw1 == "" || raw1 == "OK" || raw1.starts_with("ERROR") {
+    let +dep_rows = if dep_raw == "" || dep_raw == "OK" || dep_raw.starts_with("ERROR") {
         Core.Str.empty_strs()
     } else {
-        raw1.split("\n")
+        dep_raw.split("\n")
     };
+    let +v1 = Db.SqlPolicy.filter_dep_viols_loop(dep_rows.len().wrap_add(1), dep_rows, 0, Core.Str.empty_strs());
     let +raw_or = Core.Sql.pred()
         .where("src", "LIKE", "%Core.Sql.exec%")
+        .where("src", "LIKE", "%Core.Sql.run_user_ro%")
+        .where("src", "LIKE", "%Core.Sql.run_user_ddl%")
         .where("src", "LIKE", "%Sqlite.exec%")
         .where("src", "LIKE", "%DbPool.query%")
+        .where("src", "LIKE", "%DbPool.migrate%")
         .where("src", "LIKE", "%Pg.exec%");
     let +cands_raw = Core.Sql.run(
         db,
@@ -25,7 +54,6 @@ fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> U64 needs { Sq
             .select("name")
             .where_eq("branch", branch)
             .where("name", "NOT LIKE", "Core.Sql.%")
-            .where("name", "NOT LIKE", "Rt.%")
             .where_or(raw_or)
             .order_by("name", "ASC")
     );
@@ -38,33 +66,80 @@ fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> U64 needs { Sq
     if all.len() == 0 {
         0
     } else {
-        let _e = Io.println(f"error: RawSqlForbidden (${Core.Text.summarize_csv(all, 12)}) | hint: use Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run instead of raw SQL");
+        let _e = Io.println(Db.SqlPolicy.fmt_raw_sql_err(Core.Text.summarize_csv(all, 12)));
         7
     }
 }
 
-fn Db.SqlPolicy.has_direct_raw_sql_loop(rem: U64, +ts: TokStream, idx: U64) -> Bool {
+fn Db.SqlPolicy.dep_violates_raw_sql(+def_name: String, +dep_name: String) -> Bool {
+    if Db.SqlPolicy.is_raw_sql_exempt(def_name) {
+        false
+    } else if dep_name == "Core.Sql.exec" {
+        true
+    } else if dep_name == "Core.Sql.run_user_ro" {
+        Db.SqlPolicy.allows_user_ro(def_name) == false
+    } else if dep_name == "Core.Sql.run_user_ddl" {
+        Db.SqlPolicy.allows_user_ddl(def_name) == false
+    } else {
+        false
+    }
+}
+
+fn Db.SqlPolicy.filter_dep_viols_loop(rem: U64, +rows: Array<String>, idx: U64, +acc: Array<String>) -> Array<String> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +row = rows.get_str(idx);
+        let +parts = row.split("\t");
+        let +nacc = if parts.len() >= 2 && Db.SqlPolicy.dep_violates_raw_sql(parts.get_str(0), parts.get_str(1)) {
+            acc.push(parts.get_str(0))
+        } else {
+            acc
+        };
+        Db.SqlPolicy.filter_dep_viols_loop(rem.sat_sub(1), rows, idx.wrap_add(1), nacc)
+    }
+}
+
+
+
+fn Db.SqlPolicy.fmt_raw_sql_err(+target: String) -> String {
+    "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: use Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run instead of raw SQL")
+}
+
+fn Db.SqlPolicy.has_direct_raw_sql_loop(rem: U64, +ts: TokStream, idx: U64, allow_ro: Bool, allow_ddl: Bool) -> Bool {
     if rem == 0 || idx >= ts.kinds.len() {
         false
     } else {
         let +k0 = ts.kinds.get_u64(idx);
         let +t0 = ts.texts.get_str(idx);
-        let +is_raw1 = k0 == 1 && t0 == "Core.Sql.exec";
-        let +is_raw3 = idx.wrap_add(2) < ts.kinds.len()
-            && k0 == 1
-            && ts.kinds.get_u64(idx.wrap_add(1)) == 14
-            && ts.kinds.get_u64(idx.wrap_add(2)) == 1
-            && (
-                (t0 == "Sqlite" && ts.texts.get_str(idx.wrap_add(2)) == "exec") ||
-                (t0 == "DbPool" && (ts.texts.get_str(idx.wrap_add(2)) == "query" || ts.texts.get_str(idx.wrap_add(2)) == "query_params")) ||
-                (t0 == "Pg" && ts.texts.get_str(idx.wrap_add(2)) == "exec")
-            );
-        if is_raw1 || is_raw3 {
+        let +has3 = idx.wrap_add(2) < ts.kinds.len();
+        let +k1 = if has3 { ts.kinds.get_u64(idx.wrap_add(1)) } else { 0 };
+        let +k2 = if has3 { ts.kinds.get_u64(idx.wrap_add(2)) } else { 0 };
+        let +t2 = if has3 { ts.texts.get_str(idx.wrap_add(2)) } else { "" };
+        if Db.SqlPolicy.is_raw_sql_tok(k0, t0, k1, k2, t2, allow_ro, allow_ddl) {
             true
         } else {
-            Db.SqlPolicy.has_direct_raw_sql_loop(rem.sat_sub(1), ts, idx.wrap_add(1))
+            Db.SqlPolicy.has_direct_raw_sql_loop(rem.sat_sub(1), ts, idx.wrap_add(1), allow_ro, allow_ddl)
         }
     }
+}
+
+fn Db.SqlPolicy.is_raw_sql_exempt(+name: String) -> Bool {
+    name.starts_with("Core.Sql.")
+}
+
+fn Db.SqlPolicy.is_raw_sql_tok(k0: U64, +t0: String, k1: U64, k2: U64, +t2: String, allow_ro: Bool, allow_ddl: Bool) -> Bool {
+    let +is_1 = k0 == 1 && (t0 == "Core.Sql.exec" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl"));
+    let +is_3 = k0 == 1 && k1 == 14 && k2 == 1 && (
+        (t0 == "Sqlite" && t2 == "exec") ||
+        (t0 == "DbPool" && (t2 == "query" || t2 == "query_params" || t2 == "migrate")) ||
+        (t0 == "Pg" && t2 == "exec")
+    );
+    is_1 || is_3
+}
+
+fn Db.SqlPolicy.is_sql_protected_def(+name: String) -> Bool {
+    name.starts_with("Core.Sql.") || name.starts_with("Db.SqlPolicy.") || name == "Shovel.migrate_loop"
 }
 
 fn Db.SqlPolicy.scan_direct_raw_sql_loop(
@@ -79,7 +154,7 @@ fn Db.SqlPolicy.scan_direct_raw_sql_loop(
         acc
     } else {
         let +nm = names.get_str(idx);
-        let +skip = nm == "" || nm == "OK" || nm.starts_with("Core.Sql.") || nm.starts_with("Rt.");
+        let +skip = nm == "" || nm == "OK" || Db.SqlPolicy.is_raw_sql_exempt(nm);
         let +nacc = if skip {
             acc
         } else {
@@ -91,8 +166,7 @@ fn Db.SqlPolicy.scan_direct_raw_sql_loop(
                     .where_eq("name", nm)
                     .limit(1)
             );
-            let +ts = Lex.lex_source_unexpanded(src);
-            if Db.SqlPolicy.has_direct_raw_sql_loop(ts.kinds.len().wrap_add(1), ts, 0) {
+            if Db.SqlPolicy.src_violates_raw_sql(nm, src) {
                 acc.push(nm)
             } else {
                 acc
@@ -102,8 +176,67 @@ fn Db.SqlPolicy.scan_direct_raw_sql_loop(
     }
 }
 
+fn Db.SqlPolicy.src_violates_raw_sql(+name: String, +src: String) -> Bool {
+    if Db.SqlPolicy.is_raw_sql_exempt(name) {
+        false
+    } else {
+        Db.SqlPolicy.toks_violate_raw_sql(name, Lex.lex_source_unexpanded(src))
+    }
+}
+
+fn Db.SqlPolicy.toks_violate_raw_sql(+name: String, +ts: TokStream) -> Bool {
+    Db.SqlPolicy.has_direct_raw_sql_loop(ts.kinds.len(), ts, 0, Db.SqlPolicy.allows_user_ro(name), Db.SqlPolicy.allows_user_ddl(name))
+}
+
+law Db.SqlPolicy.allowlist_predicates_exact(+name: String) -> {
+    Db.SqlPolicy.is_raw_sql_exempt(name) == name.starts_with("Core.Sql.")
+        && Db.SqlPolicy.allows_user_ro(name) == (name.starts_with("Core.Sql.") || name == "Db.Store.db_sql" || name == "Mcp.tool_call")
+        && Db.SqlPolicy.allows_user_ddl(name) == (name.starts_with("Core.Sql.") || name == "Shovel.migrate_loop")
+        && Db.SqlPolicy.is_sql_protected_def(name) == (name.starts_with("Core.Sql.") || name.starts_with("Db.SqlPolicy.") || name == "Shovel.migrate_loop")
+} proof { {==} }
+
+law Db.SqlPolicy.batch_scan_zero_empty(idx: U64) -> {
+    let +es = Core.Str.empty_strs();
+    Db.SqlPolicy.check_batch_raw_sql_loop(0, es, es, idx) == ""
+} proof { {==} }
+
+law Db.SqlPolicy.dep_violates_exact(+def_name: String, +dep_name: String) -> {
+    Db.SqlPolicy.dep_violates_raw_sql(def_name, dep_name)
+        == (if Db.SqlPolicy.is_raw_sql_exempt(def_name) {
+            false
+        } else if dep_name == "Core.Sql.exec" {
+            true
+        } else if dep_name == "Core.Sql.run_user_ro" {
+            Db.SqlPolicy.allows_user_ro(def_name) == false
+        } else if dep_name == "Core.Sql.run_user_ddl" {
+            Db.SqlPolicy.allows_user_ddl(def_name) == false
+        } else {
+            false
+        })
+} proof { {==} }
+
 law Db.SqlPolicy.direct_scan_zero_false(idx: U64) -> {
     let +ts = TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), offsets: Core.Util.empty_u64s(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), err: "" };
-    Db.SqlPolicy.has_direct_raw_sql_loop(0, ts, idx) == false
+    Db.SqlPolicy.has_direct_raw_sql_loop(0, ts, idx, false, false) == false
+} proof { {==} }
+
+law Db.SqlPolicy.fmt_raw_sql_err_exact(+target: String) -> {
+    Db.SqlPolicy.fmt_raw_sql_err(target)
+        == "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: use Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run instead of raw SQL")
+} proof { {==} }
+
+law Db.SqlPolicy.is_raw_sql_tok_exact(k0: U64, +t0: String, k1: U64, k2: U64, +t2: String, allow_ro: Bool, allow_ddl: Bool) -> {
+    Db.SqlPolicy.is_raw_sql_tok(k0, t0, k1, k2, t2, allow_ro, allow_ddl)
+        == ((k0 == 1 && (t0 == "Core.Sql.exec" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl")))
+            || (k0 == 1 && k1 == 14 && k2 == 1 && ((t0 == "Sqlite" && t2 == "exec") || (t0 == "DbPool" && (t2 == "query" || t2 == "query_params" || t2 == "migrate")) || (t0 == "Pg" && t2 == "exec"))))
+} proof { {==} }
+
+law Db.SqlPolicy.src_violates_exempt(+s: String) -> {
+    Db.SqlPolicy.src_violates_raw_sql("Core.Sql.exec", s) == false
+} proof { {==} }
+
+law Db.SqlPolicy.toks_violate_empty(+nm: String) -> {
+    let +ts = TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), offsets: Core.Util.empty_u64s(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), err: "" };
+    Db.SqlPolicy.toks_violate_raw_sql(nm, ts) == false
 }
 

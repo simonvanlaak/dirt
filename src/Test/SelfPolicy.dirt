@@ -26,31 +26,70 @@ fn Test.SelfPolicy.check_dbquery_and_raw_sql_policy() -> U64 needs { Fs, Process
     let _tx_res = Core.Sql.run_tx(db, q_tx);
     let +got_lbl = Core.Sql.run(db, Core.Sql.from("items").select("label").where_int_eq("id", "1"));
     let _br_ok = Db.Vcs.db_branch_create(db, "clean_br");
-    let _t_ok = Db.Store.db_tee_src_core(db, "clean_br", "App.read", "fn App.read(+d: String) -> String needs { Sqlite } { let +s = \"Sqlite.exec\"; Core.Sql.run(d, Core.Sql.from(\"items\").select(\"label\").where_eq(\"label\", s)) }", "clean query");
+    let +t_ok = Db.Store.db_tee_src_core(db, "clean_br", "App.read", "fn App.read(+d: String) -> String needs { Sqlite } { let +s = \"Sqlite.exec\"; Core.Sql.run(d, Core.Sql.from(\"items\").select(\"label\").where_eq(\"label\", s)) }", "clean query");
+    let +t_ro_ok = Db.Store.db_tee_src_core(db, "clean_br", "Db.Store.db_sql", "fn Db.Store.db_sql(+d: String, +q: String) -> String needs { Sqlite } { Core.Sql.run_user_ro(d, q) }", "allowlisted ro");
+    let +t_ddl_ok = Db.Store.db_tee_src_core(db, "clean_br", "Shovel.migrate_loop", "fn Shovel.migrate_loop(+d: String, +q: String) -> String needs { Sqlite } { Core.Sql.run_user_ddl(d, q) }", "allowlisted ddl");
     let +rc_clean = Db.SqlPolicy.check_no_raw_sql(db, "clean_br");
+    let +hard_fail = Test.SelfPolicy.check_raw_sql_hardening(db);
     let _br_e1 = Db.Vcs.db_branch_create(db, "bad_exec");
-    let _t_e1 = Db.Store.db_tee_src_core(db, "bad_exec", "App.bad1", "fn App.bad1(+d: String) -> String needs { Sqlite } { Core.Sql.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "raw exec");
+    let _p1 = Test.SelfPolicy.put_def(db, "bad_exec", "App.bad1", "fn", "h1", "1", "fn App.bad1(+d: String) -> String needs { Sqlite } { Core.Sql.exec(d, \"SELECT 1\", \"\", \"\", \"\") }");
     let +rc_exec = Db.SqlPolicy.check_no_raw_sql(db, "bad_exec");
     let _br_e2 = Db.Vcs.db_branch_create(db, "bad_sq");
-    let _t_e2 = Db.Store.db_tee_src_core(db, "bad_sq", "App.bad2", "fn App.bad2(+d: String) -> Result<String, DbErr> needs { Sqlite } { Sqlite.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "direct sqlite");
+    let _p2 = Test.SelfPolicy.put_def(db, "bad_sq", "App.bad2", "fn", "h2", "1", "fn App.bad2(+d: String) -> Result<String, DbErr> needs { Sqlite } { Sqlite.exec(d, \"SELECT 1\", \"\", \"\", \"\") }");
     let +rc_sq = Db.SqlPolicy.check_no_raw_sql(db, "bad_sq");
     let _br_e3 = Db.Vcs.db_branch_create(db, "bad_pool");
-    let _t_e3 = Db.Store.db_tee_src_core(db, "bad_pool", "App.bad3", "fn App.bad3(p: U64) -> Result<String, DbErr> needs { DbPool } { DbPool.query(p, \"SELECT 1\", \"\", \"\", \"\") }", "direct pool");
+    let _p3 = Test.SelfPolicy.put_def(db, "bad_pool", "App.bad3", "fn", "h3", "1", "fn App.bad3(p: U64) -> Result<U64, DbErr> needs { DbPool } { DbPool.migrate(p, \"v1\", \"SELECT 1\") }");
     let +rc_pool = Db.SqlPolicy.check_no_raw_sql(db, "bad_pool");
+    let _br_e4 = Db.Vcs.db_branch_create(db, "bad_ro_br");
+    let _p4 = Test.SelfPolicy.put_def(db, "bad_ro_br", "App.bad4", "fn", "h4", "1", "fn App.bad4(+d: String) -> String needs { Sqlite } { Core.Sql.run_user_ro(d, \"SELECT 1\") }");
+    let +rc_ro = Db.SqlPolicy.check_no_raw_sql(db, "bad_ro_br");
     let +rc_mut0 = Db.Mut.check_merge_mutants_all(0, db, "clean_br", "", Lex.lex_source(""), "", 0, Core.Str.empty_strs());
     let _rm1 = Core.Fs.rm_quiet(db);
     let +ok_sel = sql_sel.contains("SELECT DISTINCT d.name FROM defs d LEFT JOIN verdicts v");
     let +ok_tail = sql_sel.contains("GROUP BY d.name HAVING COUNT(*) >= 1 ORDER BY d.name ASC LIMIT 5");
     let +ok_tx = sql_tx.starts_with("TX:") && sql_tx.contains("'O''Brien'");
-    assert(ok_sel, "fluent select sql")
+    hard_fail
+        .wrap_add(assert(ok_sel, "fluent select sql"))
         .wrap_add(assert(ok_tail, "fluent tail sql"))
         .wrap_add(assert(ok_tx, "tx quotes single quote"))
         .wrap_add(assert_eq(got_lbl, "Ada's", "tx roundtrip preserved single quote"))
-        .wrap_add(assert_eq(rc_clean, 0, "clean DbQuery + string literal passes RawSqlPolicy"))
-        .wrap_add(assert_eq(rc_exec, 7, "Core.Sql.exec blocked by RawSqlPolicy"))
-        .wrap_add(assert_eq(rc_sq, 7, "Sqlite.exec blocked by RawSqlPolicy"))
-        .wrap_add(assert_eq(rc_pool, 7, "DbPool.query blocked by RawSqlPolicy"))
+        .wrap_add(assert(t_ok.starts_with("stored:") && t_ro_ok.starts_with("stored:") && t_ddl_ok.starts_with("stored:"), "clean + allowlisted writes succeed"))
+        .wrap_add(assert_eq(rc_clean, 0, "clean DbQuery + string literal + allowlisted helpers pass RawSqlPolicy"))
+        .wrap_add(assert_eq(rc_exec, 7, "direct DB Core.Sql.exec blocked by check_no_raw_sql"))
+        .wrap_add(assert_eq(rc_sq, 7, "direct DB Sqlite.exec blocked by check_no_raw_sql"))
+        .wrap_add(assert_eq(rc_pool, 7, "direct DB DbPool.migrate blocked by check_no_raw_sql"))
+        .wrap_add(assert_eq(rc_ro, 7, "direct DB unauthorized Core.Sql.run_user_ro blocked"))
         .wrap_add(assert_eq(rc_mut0, 0, "empty mut check ok"))
+}
+
+fn Test.SelfPolicy.check_raw_sql_hardening(+db: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +bf = "/tmp/dt_sql_policy_batch.dirt";
+    let _rmb0 = Core.Fs.rm_quiet(bf);
+    let +w_exec = Db.Store.db_tee_src_core(db, "clean_br", "App.bad1", "fn App.bad1(+d: String) -> String needs { Sqlite } { Core.Sql.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "raw exec");
+    let +w_ro = Db.Store.db_tee_src_core(db, "clean_br", "App.bad_ro", "fn App.bad_ro(+d: String) -> String needs { Sqlite } { Core.Sql.run_user_ro(d, \"SELECT 1\") }", "unauth ro");
+    let +w_ddl = Db.Store.db_tee_src_core(db, "clean_br", "App.bad_ddl", "fn App.bad_ddl(+d: String) -> String needs { Sqlite } { Core.Sql.run_user_ddl(d, \"CREATE TABLE x(a)\") }", "unauth ddl");
+    let +w_sq = Db.Store.db_tee_src_core(db, "clean_br", "App.bad2", "fn App.bad2(+d: String) -> Result<String, DbErr> needs { Sqlite } { Sqlite.exec(d, \"SELECT 1\", \"\", \"\", \"\") }", "direct sqlite");
+    let +w_mig = Db.Store.db_tee_src_core(db, "clean_br", "App.bad_mig", "fn App.bad_mig(p: U64) -> Result<U64, DbErr> needs { DbPool } { DbPool.migrate(p, \"v1\", \"SELECT 1\") }", "direct migrate");
+    let +w_patch = Db.Store.db_patch_core(db, "clean_br", "App.read", "Core.Sql.run(d, Core.Sql.from(\"items\").select(\"label\").where_eq(\"label\", s))", "Core.Sql.exec(d, \"SELECT 1\", \"\", \"\", \"\")", "bad patch", false);
+    let _wb = Core.Fs.write_ok(bf, "fn App.good_b() -> U64 { 1 }\nfn App.bad_b(p: U64) -> Result<String, DbErr> needs { DbPool } { DbPool.query(p, \"SELECT 1\", \"\", \"\", \"\") }\n");
+    let +rc_batch = Db.Store.db_tee_batch_opt(db, "clean_br", bf, "bad batch", false);
+    let +has_good_b = Db.Schema.get_def_src(db, "clean_br", "App.good_b");
+    let _rmb1 = Core.Fs.rm_quiet(bf);
+    let _pm = Test.SelfPolicy.put_def(db, "main", "Db.SqlPolicy.sample", "fn", "hm1", "1", "fn Db.SqlPolicy.sample() -> U64 { 1 }");
+    let _br_sh = Db.Vcs.db_branch_create(db, "shift_pol");
+    let _ps = Test.SelfPolicy.put_def(db, "shift_pol", "Db.SqlPolicy.sample", "fn", "hm2", "1", "fn Db.SqlPolicy.sample() -> U64 { 2 }");
+    let +sh_pol = Db.Mirror.branch_has_contract_shift(db, "shift_pol");
+    let _br_add = Db.Vcs.db_branch_create(db, "add_sql");
+    let _pa = Test.SelfPolicy.put_def(db, "add_sql", "Core.Sql.extra", "fn", "ha1", "1", "fn Core.Sql.extra() -> U64 { 1 }");
+    let +sh_add = Db.Mirror.branch_has_contract_shift(db, "add_sql");
+    let +vis1 = Db.Policy.db_vis_cli(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.");
+    let +vis2 = Db.Policy.db_vis_cli(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.,App.");
+    assert(w_exec.contains("RawSqlForbidden") && w_ro.contains("RawSqlForbidden") && w_ddl.contains("RawSqlForbidden") && w_sq.contains("RawSqlForbidden") && w_mig.contains("RawSqlForbidden"), "write-time blocks all raw sql forms")
+        .wrap_add(assert(w_patch.contains("RawSqlForbidden"), "patch-time blocks raw sql"))
+        .wrap_add(assert_eq(rc_batch, 7, "tee-batch rejects raw sql with exit 7"))
+        .wrap_add(assert(has_good_b == "" || has_good_b == "OK", "tee-batch atomic: wrote 0 defs on raw sql reject"))
+        .wrap_add(assert(sh_pol && sh_add, "modifying Db.SqlPolicy or adding Core.Sql forces contract shift"))
+        .wrap_add(assert(vis1 == 0 && vis2 == 7, "Core.Sql.exec vis locked once set"))
 }
 
 fn Test.SelfPolicy.put_def(+db: String, +br: String, +nm: String, +kind: String, +h: String, +ord: String, +src: String) -> String needs { Sqlite } {
