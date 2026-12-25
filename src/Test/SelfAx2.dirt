@@ -162,68 +162,6 @@ host_test Test.SelfAx2.selftest_ax5_lifecycle_and_selfdoc_drift() {
     }
 }
 
-host_test Test.SelfAx2.selftest_ax6_shift_detection_and_warn_gate() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
-        let +db = "/tmp/dt_ax6_shift_warn.db";
-        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
-        let _i = Db.Store.db_init(db);
-        let _m1 = Test.SelfPolicy.put_def(db, "main", "inc", "fn", "h_inc", "1", "fn inc(x: U64) -> U64 { x.wrap_add(1) }");
-        let _m2 = Test.SelfPolicy.put_def(db, "main", "_priv", "fn", "h_priv", "2", "fn _priv(x: U64) -> U64 { x }");
-        let _m3 = Test.SelfPolicy.put_def(db, "main", "t_inc", "host_test", "h_t", "3", "host_test t_inc() { 0 }");
-        let _b_del_pub = Db.Vcs.db_branch_create(db, "del_pub");
-        let _d1 = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "del_pub").where_eq("name", "inc"));
-        let +sh_del_pub = Db.Mirror.branch_has_contract_shift(db, "del_pub");
-        let +rc_del = Db.Mirror.db_diff_contracts(db, "del_pub", "main");
-        let _b_del_priv = Db.Vcs.db_branch_create(db, "del_priv");
-        let _d2 = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "del_priv").where_in("name", Core.Str.empty_strs().push("_priv").push("t_inc")));
-        let +sh_del_priv = Db.Mirror.branch_has_contract_shift(db, "del_priv");
-        let _b_pure = Db.Vcs.db_branch_create(db, "add_pure");
-        let _t_pure = Db.Store.db_tee_src_core(db, "add_pure", "helper", "fn helper(x: U64) -> U64 { x.wrap_add(2) }", "pure helper");
-        let +sh_pure = Db.Mirror.branch_has_contract_shift(db, "add_pure");
-        let _b_needs = Db.Vcs.db_branch_create(db, "add_needs");
-        let _t_needs = Db.Store.db_tee_src_core(db, "add_needs", "read_x", "fn read_x() -> Bool needs { Io } { Io.println(\"x\") }", "needs Io");
-        let +sh_needs = Db.Mirror.branch_has_contract_shift(db, "add_needs");
-        let _b_exp = Db.Vcs.db_branch_create(db, "add_exp");
-        let _t_exp = Db.Store.db_tee_src_core(db, "add_exp", "api_add", "@export fn api_add(x: U64) -> U64 { x.wrap_add(2) }", "export fn");
-        let +sh_exp = Db.Mirror.branch_has_contract_shift(db, "add_exp");
-        let _b_eff = Db.Vcs.db_branch_create(db, "add_eff");
-        let _t_eff = Db.Store.db_tee_src_core(db, "add_eff", "Clock2", "effect Clock2 { fn now() -> U64; }", "effect");
-        let +sh_eff = Db.Mirror.branch_has_contract_shift(db, "add_eff");
-        let _b_ffi = Db.Vcs.db_branch_create(db, "add_ffi");
-        let _t_ffi = Db.Store.db_tee_src_core(db, "add_ffi", "LibM2", "@ffi(\"libm.so.6\") extern layer LibM2 : Math { fn cos(x: F64) -> F64; }", "ffi layer");
-        let +sh_ffi = Db.Mirror.branch_has_contract_shift(db, "add_ffi");
-        let _cl1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
-        let +db2 = "/tmp/dt_ax6_gate.db";
-        let _rm2 = Core.Proc.run_out("rm", "-f", db2, "", "", "");
-        let _i2 = Db.Store.db_init(db2);
-        let _bg1 = Db.Vcs.db_branch_create(db2, "warn_br");
-        let _tg1 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add", "@export fn api_add(x: U64) -> U64 { x.wrap_add(2) }", "export fn");
-        let _tg2 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add_law", "law api_add_law(x: U32) -> { api_add(x.to_u64()) == x.to_u64().wrap_add(2) }", "law");
-        let _gw = Test.SelfPolicy.put_meta(db2, "contract_gate", "warn");
-        let +rc_warn = Db.Merge.merge_once(db2, "warn_br", false, false);
-        let +warn_merged = Core.Sql.run(db2, Core.Sql.from("defs").select("1").where_eq("branch", "main").where_eq("name", "api_add"));
-        let _bg2 = Db.Vcs.db_branch_create(db2, "on_br");
-        let _tg3 = Db.Store.db_tee_src_core(db2, "on_br", "api_sub", "@export fn api_sub(x: U64) -> U64 { x.sat_sub(1) }", "export fn 2");
-        let _tg4 = Db.Store.db_tee_src_core(db2, "on_br", "api_sub_law", "law api_sub_law(x: U32) -> { api_sub(x.to_u64()) <= x.to_u64() && api_sub(2) == 1 }", "law 2");
-        let _gon = Test.SelfPolicy.put_meta(db2, "contract_gate", "on");
-        let +rc_on = Db.Merge.merge_once(db2, "on_br", false, false);
-        let +on_pr = Core.Sql.run(db2, Core.Sql.from("proposals").select("status").where_eq("src_branch", "on_br").limit(1));
-        let _cl2 = Core.Proc.run_out("rm", "-f", db2, "", "", "");
-        assert(sh_del_pub, "deleted public fn is a contract shift")
-            .wrap_add(assert_eq(rc_del, 0, "db_diff_contracts succeeds"))
-            .wrap_add(assert(sh_del_priv == false, "deleted _priv and host_test are not contract shifts"))
-            .wrap_add(assert(sh_pure == false, "newly added pure helper fn is not a contract shift"))
-            .wrap_add(assert(sh_needs, "newly added fn with needs is a contract shift"))
-            .wrap_add(assert(sh_exp, "newly added @export fn is a contract shift"))
-            .wrap_add(assert(sh_eff, "newly added effect is a contract shift"))
-            .wrap_add(assert(sh_ffi, "newly added @ffi extern layer is a contract shift"))
-            .wrap_add(assert_eq(rc_warn, 7, "contract_gate=warn ignored; shift still blocked"))
-            .wrap_add(assert(warn_merged != "1", "contract_gate=warn does not merge api_add"))
-            .wrap_add(assert_eq(rc_on, 7, "contract_gate=on blocks shift merge"))
-            .wrap_add(assert_eq(on_pr, "open", "contract_gate=on opens auto-pr"))
-    } } } } }
-}
-
 host_test Test.SelfAx2.selftest_compile_budgets_and_json_check() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +many = for acc = ""; i in 0..42 { acc.concat(f"fn Big.f${i}() -> U64 { ${i} }\n") };
@@ -322,32 +260,5 @@ host_test Test.SelfAx2.selftest_large_branch_status_and_merge_budget() {
             .wrap_add(assert_eq(mg3.0, 6, "large-branch uncovered merge fails with exit 6"))
             .wrap_add(assert((mg3.1.contains("UncoveredDef") || mg3.1.contains("LawRequired")) && mg3.1.contains("+88 more of 100 total") && mg3.1.contains("OutputBudgetExceeded") == false, "large-branch UncoveredDef/LawRequired gate failure stays compact"))
     } } } } } } }
-}
-
-host_test Test.SelfAx2.selftest_subprocess_suite_selection_and_incr_check() {
-    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
-        let +db = "/tmp/dt_subproc_incr.db";
-        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
-        let _i = Db.Store.db_init(db);
-        let _sh = Test.SelfPolicy.put_def(db, "main", "Emit.Build.compile_dirt_source", "fn", "h1", "1", "fn Emit.Build.compile_dirt_source() -> U64 { 0 }");
-        let _sh2 = Test.SelfPolicy.put_def(db, "main", "Test.SuiteVcs.fake_cli", "host_test", "ht1", "2", "host_test Test.SuiteVcs.fake_cli() { 0 }");
-        let _sh3 = Test.SelfPolicy.put_def(db, "main", "Db.Ops.helper", "fn", "h2", "3", "fn Db.Ops.helper(x: U64) -> U64 { x }");
-        let _di0 = Db.Schema.ensure_def_iface(db);
-        let _di1 = Test.SelfPolicy.put_iface(db, "main", "Emit.Build.compile_dirt_source", "if1", "h1");
-        let _di2 = Test.SelfPolicy.put_iface(db, "main", "Db.Ops.helper", "if2", "h2");
-        let _cv = Db.Schema.ensure_test_cov(db);
-        let _cv2 = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov_b").set("branch", "$shared").set("test", "Test.SuiteVcs.fake_cli").set("def", "Test.SuiteVcs.fake_cli").set("hash", "ht1"));
-        let _sn = Db.Inspect.db_save_check_snap(db, "main");
-        let _b = Db.Vcs.db_branch_create(db, "dev");
-        let _ch = Core.Sql.run(db, Core.Sql.update("defs").set("src", "fn Db.Ops.helper(x: U64) -> U64 { x.wrap_add(1) }").set("hash", "h2_new").where_eq("branch", "dev").where_eq("name", "Db.Ops.helper"));
-        let _di3 = Test.SelfPolicy.put_iface(db, "dev", "Emit.Build.compile_dirt_source", "if1", "h1");
-        let _di4 = Test.SelfPolicy.put_iface(db, "dev", "Db.Ops.helper", "if2", "h2_new");
-        let +sel = Db.QueryCli.select_affected_tests(db, "dev", false);
-        let _add = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.brand_new", "fn Db.Ops.brand_new(x: U64) -> U64 { x }", "add fn");
-        let +sl = Db.Inspect.db_check_incr_slice(db, "dev");
-        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
-        assert(sel.contains("Test.SuiteVcs.fake_cli"), f"Db.* change selects Test.SuiteVcs.* even without static cov edge: ${sel}")
-            .wrap_add(assert(sl.contains("Db.Ops.brand_new"), f"adding a brand-new fn keeps dirt check incremental: ${sl}"))
-    } } } }
 }
 

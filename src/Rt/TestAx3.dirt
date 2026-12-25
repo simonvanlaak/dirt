@@ -1,3 +1,27 @@
+host_test Rt.TestAx3.selftest_cat_auto_chunk_and_sql_err() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_cat_sql_ax.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let +body = for acc = "fn big(x: U64) -> U64 {\n"; i in 0..80 {
+            acc.concat("    let +v").concat(i.to_str()).concat(" = x.wrap_add(").concat(i.to_str()).concat(");\n")
+        };
+        let +big_fn = body.concat("    x\n}");
+        let _t = Db.Store.db_tee_src_core(db, "dev", "big", big_fn, "big fn");
+        let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+        let +cat_out = Core.Proc.run_out(dirt, "cat", db, "dev", "big", "");
+        let +cat_lines_out = Core.Proc.run_out(dirt, "cat", db, "dev", "big", "--lines");
+        let +sql_bad_col = Core.Proc.run_out(dirt, "sql", db, "SELECT body FROM defs", "", "");
+        let +sql_mut = Core.Proc.run_out(dirt, "sql", db, "DELETE FROM defs", "", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(cat_out.starts_with("0\n") && cat_out.contains("continue with: dirt cat big --lines"), f"oversized dirt cat auto-chunks: ${cat_out}")
+            .wrap_add(assert(cat_lines_out.starts_with("0\n") && cat_lines_out.contains("truncated at line"), f"oversized dirt cat --lines auto-chunks: ${cat_lines_out}"))
+            .wrap_add(assert(sql_bad_col.starts_with("3\n") && sql_bad_col.contains("SqlError"), f"bad column reports SqlError not ReadOnlySql: ${sql_bad_col}"))
+            .wrap_add(assert(sql_mut.starts_with("7\n") && sql_mut.contains("ReadOnlySql"), f"mutation still reports ReadOnlySql: ${sql_mut}"))
+    } } } }
+}
+
 host_test Rt.TestAx3.selftest_read_line_eof() {
     provide { RealFs } { provide { RealProcess } { provide { RealIo } {
         let +src = "fn main() -> U64 { provide { RealIo } { let +a = Io.read_line(); let +b = Io.read_line(); let +c = Io.read_line(); let +d = Io.read_line(); let _p = Io.println(f\"${a}|${b}|${c}|${d}\"); 0 } }\n";
