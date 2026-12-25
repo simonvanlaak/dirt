@@ -101,6 +101,64 @@ host_test Test.SelfCollab.selftest_contract_gate_internal_helper() {
     }
 }
 
+host_test Test.SelfCollab.selftest_hydrate_failclosed_and_race_guards() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = "/tmp/dt_hydrate_race_test";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        let _mk0 = Core.Proc.run_out("mkdir", "-p", f"${base}/partial", f"${base}/repo/src", "", "");
+        let _p1 = Core.Fs.write_ok(f"${base}/partial/_manifest.txt", "Alpha.dirt\nBeta.dirt\n");
+        let _p2 = Core.Fs.write_ok(f"${base}/partial/Alpha.dirt", "fn Alpha.f(x: U64) -> U64 { x }\n");
+        let +miss_src = Db.Mirror.read_dirt_dir(f"${base}/partial/");
+        let _p3 = Core.Fs.write_ok(f"${base}/partial/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let +full_src = Db.Mirror.read_dirt_dir(f"${base}/partial/");
+        let _g0 = Core.Proc.run_out("git", "init", "-b", "main", f"${base}/repo", "");
+        let _g1 = Core.Proc.run_out("git", "-C", f"${base}/repo", "config", "user.email", "t@t");
+        let _g2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "config", "user.name", "T");
+        let _w1 = Core.Fs.write_ok(f"${base}/repo/src/_manifest.txt", "Alpha.dirt\nBeta.dirt\n");
+        let _w2 = Core.Fs.write_ok(f"${base}/repo/src/Alpha.dirt", "fn Alpha.f(x: U64) -> U64 { x }\n");
+        let _w3 = Core.Fs.write_ok(f"${base}/repo/src/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(1) }\n");
+        let _ga = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "v1");
+        let +wdb = f"${base}/repo/dirt.db";
+        let (hrc1, _hm1) = Db.Repo.hydrate_main_core(wdb, f"${base}/repo/");
+        let _rm_b = Core.Proc.run_out("rm", "-f", f"${base}/repo/src/Beta.dirt", "", "", "");
+        let _ga2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc2 = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "broken manifest");
+        let (hrc_bad, _hm_bad) = Db.Repo.hydrate_main_core(wdb, f"${base}/repo/");
+        let +b_kept = Core.Sql.exec(wdb, "SELECT name FROM defs WHERE branch = 'main' AND name = 'Beta.g'", "", "", "");
+        let _w4 = Core.Fs.write_ok(f"${base}/repo/src/Beta.dirt", "fn Beta.g(x: U64) -> U64 { x.wrap_add(2) }\n");
+        let _ga3 = Core.Proc.run_out("git", "-C", f"${base}/repo", "add", "-A", "");
+        let _gc3 = Core.Proc.run_out("git", "-C", f"${base}/repo", "commit", "-m", "v2");
+        let _rm_src = Core.Proc.run_out("rm", "-rf", f"${base}/repo/src", "", "", "");
+        let _stale = Core.Sql.exec(wdb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('git_head', 'deadbeef')", "", "", "");
+        let +mlock = wdb.concat(".merge.lock");
+        let _mk_lk = Core.Fs.write_ok(mlock, "");
+        let +lk_out = Core.Proc.run_out("sh", "-c", f"exec 9>'${mlock}'; flock -x 9; (sleep 1) </dev/null >/dev/null 2>&1 & echo $!", "", "", "");
+        let +skip_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +head_while_locked = Db.Repo.meta_or(wdb, "git_head", "");
+        let _wait = Core.Proc.run_out("sh", "-c", f"flock -w 5 '${mlock}' true", "", "", "");
+        let +sync_rc = Db.Repo.ensure_repo_db_synced(wdb);
+        let +head_after = Db.Repo.meta_or(wdb, "git_head", "");
+        let +b_v2 = Core.Sql.exec(wdb, "SELECT src FROM defs WHERE branch = 'main' AND name = 'Beta.g'", "", "", "");
+        let +th_cnt = Core.Sql.exec(wdb, "SELECT COUNT(*) FROM trunk_history WHERE msg = 'before hydrate'", "", "", "");
+        let +sn_cnt = Core.Sql.exec(wdb, "SELECT COUNT(*) FROM snapshots WHERE branch = 'main' AND action = 'hydrate'", "", "", "");
+        let _cln = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(miss_src, "", "read_dirt_dir fails closed when manifest file is missing")
+            .wrap_add(assert(full_src.contains("fn Alpha.f") && full_src.contains("fn Beta.g"), "read_dirt_dir reads complete manifest"))
+            .wrap_add(assert_eq(hrc1, 0, "initial hydrate succeeds"))
+            .wrap_add(assert(hrc_bad != 0, "hydrate rejects broken manifest"))
+            .wrap_add(assert_eq(b_kept, "Beta.g", "failed hydrate preserves existing main defs"))
+            .wrap_add(assert(lk_out.starts_with("0\n"), "background merge lock acquired"))
+            .wrap_add(assert_eq(skip_rc, 0, "ensure_repo_db_synced returns 0 while merge lock held"))
+            .wrap_add(assert_eq(head_while_locked, "deadbeef", "ensure_repo_db_synced skips hydrate while merge lock held"))
+            .wrap_add(assert_eq(sync_rc, 0, "ensure_repo_db_synced hydrates after merge lock released"))
+            .wrap_add(assert(head_after != "deadbeef" && head_after != "", "git_head updated after sync"))
+            .wrap_add(assert(b_v2.contains("wrap_add(2)"), "sparse-hidden hydrate updated Beta.g from git archive"))
+            .wrap_add(assert(th_cnt != "0" && th_cnt != "", "hydrate snapshots main in trunk_history"))
+            .wrap_add(assert(sn_cnt != "0" && sn_cnt != "", "hydrate writes audit row in snapshots"))
+    }
+}
+
 host_test Test.SelfCollab.selftest_pull_prebuilt_db_gz() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +base = "/tmp/dt_prebuilt_db_gz";
