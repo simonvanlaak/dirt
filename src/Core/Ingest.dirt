@@ -1,0 +1,298 @@
+fn Core.Ingest.add_note(+notes: String, +tag: String) -> String {
+    if notes == "" {
+        tag
+    } else if notes.contains(tag) {
+        notes
+    } else {
+        notes.concat(", ").concat(tag)
+    }
+}
+
+fn Core.Ingest.at_kw(+s: String, pos: U64, +kw: String) -> Bool {
+    let +klen = kw.len();
+    let +end = pos.wrap_add(klen);
+    if pos == 0 && end == s.len() {
+        s == kw
+    } else if end > s.len() {
+        false
+    } else if pos > 0 && Core.Ingest.is_ident_byte(s.byte_at(pos.sat_sub(1))) {
+        false
+    } else if end < s.len() && Core.Ingest.is_ident_byte(s.byte_at(end)) {
+        false
+    } else {
+        s.slice(pos, end) == kw
+    }
+}
+
+fn Core.Ingest.is_ident_byte(b: U64) -> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn Core.Ingest.norm_decl_colon_loop(rem: U64, +s: String, pos: U64, +acc: String, changed: Bool) -> IngestRes {
+    if rem == 0 || pos >= s.len() {
+        IngestRes { src: acc, dropped: pos, lifted_msg: "", norm_count: if changed { 1 } else { 0 }, norm_notes: "" }
+    } else {
+        let +end = Core.Ingest.skip_scan(128, s, pos, 1);
+        if end == pos {
+            IngestRes { src: acc, dropped: pos, lifted_msg: "", norm_count: if changed { 1 } else { 0 }, norm_notes: "" }
+        } else {
+            let +a1 = acc.concat(s.slice(pos, end));
+            if end.wrap_add(1) < s.len() && s.byte_at(end) == 58 && s.byte_at(end.wrap_add(1)) == 58 {
+                Core.Ingest.norm_decl_colon_loop(rem.sat_sub(1), s, end.wrap_add(2), a1.concat("."), true)
+            } else if end < s.len() && s.byte_at(end) == 46 {
+                Core.Ingest.norm_decl_colon_loop(rem.sat_sub(1), s, end.wrap_add(1), a1.concat("."), changed)
+            } else {
+                IngestRes { src: a1, dropped: end, lifted_msg: "", norm_count: if changed { 1 } else { 0 }, norm_notes: "" }
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_loop(
+    rem: U64,
+    +s: String,
+    pos: U64,
+    +acc: String,
+    brace_d: U64,
+    sig_mode: U64,
+    gen_d: U64,
+    norm_c: U64,
+    +notes: String,
+) -> IngestRes {
+    if rem == 0 || pos >= s.len() {
+        IngestRes { src: acc, dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    } else {
+        let +c = s.byte_at(pos);
+        let +fl = Core.Ingest.norm_try_flat(s, pos, sig_mode, gen_d, norm_c, notes);
+        if fl.dropped > pos {
+            Core.Ingest.norm_loop(rem.sat_sub(1), s, fl.dropped, acc.concat(fl.src), brace_d, sig_mode, gen_d, fl.norm_count, fl.norm_notes)
+        } else if c == 34 {
+            let +np = Core.Ingest.skip_scan(s.len().sat_sub(pos).wrap_add(1), s, pos.wrap_add(1), 2);
+            Core.Ingest.norm_loop(rem.sat_sub(1), s, np, acc.concat(s.slice(pos, np)), brace_d, sig_mode, gen_d, norm_c, notes)
+        } else if brace_d == 0 {
+            let +dr = Core.Ingest.norm_try_decl(s, pos, sig_mode, norm_c, notes);
+            if dr.dropped > pos {
+                let +nsm = if dr.lifted_msg == "1" { 1 } else if dr.lifted_msg == "2" { 2 } else if dr.lifted_msg == "3" { 3 } else if dr.lifted_msg == "4" { 4 } else { sig_mode };
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, dr.dropped, acc.concat(dr.src), 0, nsm, 0, dr.norm_count, dr.norm_notes)
+            } else {
+                let +gr = Core.Ingest.norm_try_gen(s, pos, norm_c, notes);
+                if gr.dropped > pos {
+                    Core.Ingest.norm_loop(rem.sat_sub(1), s, gr.dropped, acc.concat(gr.src), 0, sig_mode, gen_d.wrap_add(1), gr.norm_count, gr.norm_notes)
+                } else if c == 123 {
+                    let +nsm = if sig_mode == 1 || sig_mode == 4 { 0 } else { sig_mode };
+                    Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat("{"), 1, nsm, 0, norm_c, notes)
+                } else if c == 62 && gen_d > 0 {
+                    Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat(">"), 0, sig_mode, gen_d.sat_sub(1), norm_c, notes)
+                } else if c == 10 && sig_mode == 3 {
+                    Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat(s.slice(pos, pos.wrap_add(1))), 0, 0, 0, norm_c, notes)
+                } else {
+                    Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat(s.slice(pos, pos.wrap_add(1))), 0, sig_mode, gen_d, norm_c, notes)
+                }
+            }
+        } else {
+            let +gr = Core.Ingest.norm_try_gen(s, pos, norm_c, notes);
+            if gr.dropped > pos {
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, gr.dropped, acc.concat(gr.src), brace_d, sig_mode, gen_d.wrap_add(1), gr.norm_count, gr.norm_notes)
+            } else if c == 123 {
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat("{"), brace_d.wrap_add(1), sig_mode, 0, norm_c, notes)
+            } else if c == 125 {
+                let +nbd = brace_d.sat_sub(1);
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat("}"), nbd, if nbd == 0 { 0 } else { sig_mode }, 0, norm_c, notes)
+            } else if c == 62 && gen_d > 0 {
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat(">"), brace_d, sig_mode, gen_d.sat_sub(1), norm_c, notes)
+            } else {
+                Core.Ingest.norm_loop(rem.sat_sub(1), s, pos.wrap_add(1), acc.concat(s.slice(pos, pos.wrap_add(1))), brace_d, sig_mode, gen_d, norm_c, notes)
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_open_gen(+s: String, +prefix: String, next_p: U64, norm_c: U64, +notes: String) -> IngestRes {
+    if next_p >= s.len() {
+        IngestRes { src: prefix, dropped: next_p, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    } else {
+        let +p1 = if s.byte_at(next_p) == 32 || s.byte_at(next_p) == 9 { Core.Ingest.skip_scan(64, s, next_p, 0) } else { next_p };
+        let +end = if p1 == 0 && Core.Ingest.prim_alias(s) != "" { s.len() } else { Core.Ingest.skip_scan(32, s, p1, 1) };
+        if end == p1 {
+            IngestRes { src: prefix, dropped: next_p, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+        } else {
+            let +w = if p1 == 0 && end == s.len() { s } else { s.slice(p1, end) };
+            let +canon = Core.Ingest.prim_alias(w);
+            if canon == "" {
+                IngestRes { src: prefix, dropped: next_p, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+            } else {
+                let +ws = if p1 == next_p { "" } else { s.slice(next_p, p1) };
+                IngestRes { src: prefix.concat(ws).concat(canon), dropped: end, lifted_msg: "", norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, w.concat("->").concat(canon)) }
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_try_decl(+s: String, pos: U64, sig_mode: U64, norm_c: U64, +notes: String) -> IngestRes {
+    if pos >= s.len() {
+        IngestRes { src: "", dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    } else if Core.Ingest.at_kw(s, pos, "pub") {
+        let +p_after = Core.Ingest.skip_scan(64, s, pos.wrap_add(3), 0);
+        let +is_dk = p_after > pos.wrap_add(3) && (Core.Ingest.at_kw(s, p_after, "fn") || Core.Ingest.at_kw(s, p_after, "law") || Core.Ingest.at_kw(s, p_after, "host_test") || Core.Ingest.at_kw(s, p_after, "struct") || Core.Ingest.at_kw(s, p_after, "enum") || Core.Ingest.at_kw(s, p_after, "error") || Core.Ingest.at_kw(s, p_after, "effect") || Core.Ingest.at_kw(s, p_after, "const") || Core.Ingest.at_kw(s, p_after, "type") || Core.Ingest.at_kw(s, p_after, "layer"));
+        if is_dk {
+            IngestRes { src: "", dropped: p_after, lifted_msg: "0", norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, "pub") }
+        } else {
+            IngestRes { src: "pub", dropped: pos.wrap_add(3), lifted_msg: "0", norm_count: norm_c, norm_notes: notes }
+        }
+    } else {
+        let +dm_s = if Core.Ingest.at_kw(s, pos, "fn") || Core.Ingest.at_kw(s, pos, "law") || Core.Ingest.at_kw(s, pos, "host_test") { "1" }
+        else if Core.Ingest.at_kw(s, pos, "struct") || Core.Ingest.at_kw(s, pos, "enum") || Core.Ingest.at_kw(s, pos, "error") || Core.Ingest.at_kw(s, pos, "effect") { "2" }
+        else if Core.Ingest.at_kw(s, pos, "const") || Core.Ingest.at_kw(s, pos, "type") { "3" }
+        else if Core.Ingest.at_kw(s, pos, "layer") { "4" }
+        else { "" };
+        if dm_s == "" {
+            IngestRes { src: "", dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+        } else {
+            let +kend = Core.Ingest.skip_scan(16, s, pos, 1);
+            if kend >= s.len() {
+                IngestRes { src: s.slice(pos, kend), dropped: kend, lifted_msg: dm_s, norm_count: norm_c, norm_notes: notes }
+            } else {
+                let +p_nm = Core.Ingest.skip_scan(64, s, kend, 0);
+                let +nr = Core.Ingest.norm_decl_colon_loop(16, s, p_nm, "", false);
+                if nr.norm_count > 0 {
+                    IngestRes { src: s.slice(pos, p_nm).concat(nr.src), dropped: nr.dropped, lifted_msg: dm_s, norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, "decl ::->.") }
+                } else {
+                    IngestRes { src: s.slice(pos, kend), dropped: kend, lifted_msg: dm_s, norm_count: norm_c, norm_notes: notes }
+                }
+            }
+        }
+    }
+}
+
+fn Core.Ingest.norm_try_flat(+s: String, pos: U64, sig_mode: U64, gen_d: U64, norm_c: U64, +notes: String) -> IngestRes {
+    let +c = s.byte_at(pos);
+    let +c2 = if pos.wrap_add(1) < s.len() { s.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +c3 = if pos.wrap_add(2) < s.len() { s.byte_at(pos.wrap_add(2)) } else { 0 };
+    let +c4 = if pos.wrap_add(3) < s.len() { s.byte_at(pos.wrap_add(3)) } else { 0 };
+    if c == 45 && c2 == 62 {
+        Core.Ingest.norm_open_gen(s, "->", pos.wrap_add(2), norm_c, notes)
+    } else if (pos == 0 || Core.Ingest.is_ident_byte(s.byte_at(pos.sat_sub(1))) == false) && ((c == 114 && c2 == 35 && c3 == 34) || (c == 102 && c2 == 114 && c3 == 35 && c4 == 34) || (c == 114 && c2 == 34) || (c == 102 && c2 == 114 && c3 == 34)) {
+        let +st = if c == 102 && c3 == 35 { pos.wrap_add(4) } else if (c == 114 && c2 == 35) || (c == 102 && c3 == 34) { pos.wrap_add(3) } else { pos.wrap_add(2) };
+        let +md = if (c == 114 && c2 == 35) || (c == 102 && c3 == 35) { 4 } else { 3 };
+        let +re = Core.Ingest.skip_scan(s.len().sat_sub(st).wrap_add(1), s, st, md);
+        IngestRes { src: s.slice(pos, re), dropped: re, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    } else if c == 46 && pos.wrap_add(10) < s.len() && s.slice(pos, pos.wrap_add(10)) == ".to_string" && s.byte_at(pos.wrap_add(10)) == 40 {
+        IngestRes { src: ".to_str", dropped: pos.wrap_add(10), lifted_msg: "", norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, ".to_string->.to_str") }
+    } else if c == 46 && pos.wrap_add(9) < s.len() && s.slice(pos, pos.wrap_add(9)) == ".push_str" && s.byte_at(pos.wrap_add(9)) == 40 {
+        IngestRes { src: ".push", dropped: pos.wrap_add(9), lifted_msg: "", norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, ".push_str->.push") }
+    } else if Core.Ingest.at_kw(s, pos, "Vec") && (pos == 0 || (s.byte_at(pos.sat_sub(1)) != 46 && s.byte_at(pos.sat_sub(1)) != 58)) && pos.wrap_add(8) <= s.len() && s.slice(pos, pos.wrap_add(8)) == "Vec::new" && (pos.wrap_add(8) == s.len() || Core.Ingest.is_ident_byte(s.byte_at(pos.wrap_add(8))) == false) {
+        IngestRes { src: "Array::new", dropped: pos.wrap_add(8), lifted_msg: "", norm_count: norm_c.wrap_add(1), norm_notes: Core.Ingest.add_note(notes, "Vec->Array") }
+    } else if c == 58 && c2 != 58 && (pos == 0 || s.byte_at(pos.sat_sub(1)) != 58) && sig_mode > 0 {
+        Core.Ingest.norm_open_gen(s, ":", pos.wrap_add(1), norm_c, notes)
+    } else if c == 44 && gen_d > 0 {
+        Core.Ingest.norm_open_gen(s, ",", pos.wrap_add(1), norm_c, notes)
+    } else {
+        IngestRes { src: "", dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    }
+}
+
+fn Core.Ingest.norm_try_gen(+s: String, pos: U64, norm_c: U64, +notes: String) -> IngestRes {
+    if pos > 0 && (Core.Ingest.is_ident_byte(s.byte_at(pos.sat_sub(1))) || s.byte_at(pos.sat_sub(1)) == 46 || s.byte_at(pos.sat_sub(1)) == 58) {
+        IngestRes { src: "", dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    } else if pos.wrap_add(4) <= s.len() && s.slice(pos, pos.wrap_add(4)) == "Vec<" {
+        Core.Ingest.norm_open_gen(s, "Array<", pos.wrap_add(4), norm_c.wrap_add(1), Core.Ingest.add_note(notes, "Vec->Array"))
+    } else if pos.wrap_add(6) <= s.len() && s.slice(pos, pos.wrap_add(6)) == "Array<" {
+        Core.Ingest.norm_open_gen(s, "Array<", pos.wrap_add(6), norm_c, notes)
+    } else if pos.wrap_add(7) <= s.len() && (s.slice(pos, pos.wrap_add(7)) == "Option<" || s.slice(pos, pos.wrap_add(7)) == "Result<") {
+        Core.Ingest.norm_open_gen(s, s.slice(pos, pos.wrap_add(7)), pos.wrap_add(7), norm_c, notes)
+    } else if pos.wrap_add(4) <= s.len() && (s.slice(pos, pos.wrap_add(4)) == "Map<" || s.slice(pos, pos.wrap_add(4)) == "Box<") {
+        Core.Ingest.norm_open_gen(s, s.slice(pos, pos.wrap_add(4)), pos.wrap_add(4), norm_c, notes)
+    } else {
+        IngestRes { src: "", dropped: pos, lifted_msg: "", norm_count: norm_c, norm_notes: notes }
+    }
+}
+
+fn Core.Ingest.normalize_source(+src: String, +msg: String) -> IngestRes {
+    if src.len() == 0 || src.len() > 65536 {
+        IngestRes { src: src, dropped: 0, lifted_msg: msg, norm_count: 0, norm_notes: "" }
+    } else {
+        let +cs = Core.Fmt.strip_comments(src);
+        let +em = if msg != "" { msg } else { cs.lifted_msg };
+        let +trig = cs.src.contains("pub ") || cs.src.contains(".to_string") || cs.src.contains(".push_str")
+            || cs.src.contains("Vec<") || cs.src.contains("Vec::new") || cs.src.contains("::")
+            || cs.src.contains("u8") || cs.src.contains("u32") || cs.src.contains("u64")
+            || cs.src.contains("i64") || cs.src.contains("f64") || cs.src.contains("bool");
+        if cs.src.len() == 0 || trig == false {
+            IngestRes { src: cs.src, dropped: cs.dropped, lifted_msg: em, norm_count: 0, norm_notes: "" }
+        } else {
+            let +nr = Core.Ingest.norm_loop(cs.src.len().wrap_add(1), cs.src, 0, "", 0, 0, 0, 0, "");
+            IngestRes { src: nr.src, dropped: cs.dropped, lifted_msg: em, norm_count: nr.norm_count, norm_notes: nr.norm_notes }
+        }
+    }
+}
+
+fn Core.Ingest.prim_alias(+w: String) -> String {
+    if w == "u8" {
+        "U8"
+    } else if w == "u32" {
+        "U32"
+    } else if w == "u64" {
+        "U64"
+    } else if w == "i64" {
+        "I64"
+    } else if w == "f64" {
+        "F64"
+    } else if w == "bool" {
+        "Bool"
+    } else {
+        ""
+    }
+}
+
+fn Core.Ingest.skip_scan(rem: U64, +s: String, pos: U64, mode: U64) -> U64 {
+    if rem == 0 || pos >= s.len() {
+        if mode >= 3 { s.len() } else { pos }
+    } else {
+        let +b = s.byte_at(pos);
+        if mode == 0 {
+            if b == 32 || b == 9 { Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(1), 0) } else { pos }
+        } else if mode == 1 {
+            if Core.Ingest.is_ident_byte(b) { Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(1), 1) } else { pos }
+        } else if mode == 2 {
+            if b == 92 && pos.wrap_add(1) < s.len() {
+                Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(2), 2)
+            } else if b == 34 {
+                pos.wrap_add(1)
+            } else {
+                Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(1), 2)
+            }
+        } else if b == 34 {
+            if mode == 4 {
+                if pos.wrap_add(1) < s.len() && s.byte_at(pos.wrap_add(1)) == 35 {
+                    pos.wrap_add(2)
+                } else {
+                    Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(1), 4)
+                }
+            } else {
+                pos.wrap_add(1)
+            }
+        } else {
+            Core.Ingest.skip_scan(rem.sat_sub(1), s, pos.wrap_add(1), mode)
+        }
+    }
+}
+
+fn Core.Ingest.with_warns(+prefix: String, +ir: IngestRes, +ds: String, +ns: String, +nl: String, +lp: String, +rp: String) -> String {
+    if ir.dropped > 0 {
+        let +head = prefix.concat(nl);
+        let +w2 = if ir.norm_count > 0 {
+            nl.concat("warn").concat(lp).concat("postel").concat(rp).concat(": normalized ").concat(ns).concat(" construct").concat(lp).concat("s").concat(rp).concat(" ").concat(lp).concat(ir.norm_notes).concat(rp)
+        } else {
+            ""
+        };
+        let +rest = "warn".concat(lp).concat("A2").concat(rp).concat(": dropped ").concat(ds).concat(" comment").concat(lp).concat("s").concat(rp).concat("; pass rationale via --msg").concat(w2);
+        head.concat(rest)
+    } else if ir.norm_count > 0 {
+        let +head = prefix.concat(nl);
+        let +rest = "warn".concat(lp).concat("postel").concat(rp).concat(": normalized ").concat(ns).concat(" construct").concat(lp).concat("s").concat(rp).concat(" ").concat(lp).concat(ir.norm_notes).concat(rp);
+        head.concat(rest)
+    } else {
+        prefix
+    }
+}
+

@@ -1,0 +1,93 @@
+host_test Rt.Postel.selftest_parse_foreign_hints() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +c_pub = Emit.Build.compile_dirt_source("pub fn f() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+        let +c_imp = Emit.Build.compile_dirt_source("import std;\nfn main() -> U64 { 0 }\n");
+        let +c_func = Emit.Build.compile_dirt_source("func f() -> U64 { 0 }\nfn main() -> U64 { 0 }\n");
+        let +c_iface = Emit.Build.compile_dirt_source("interface Foo {}\nfn main() -> U64 { 0 }\n");
+        let +c_sub = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x - 1 }\nfn main() -> U64 { 0 }\n");
+        let +c_mul = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { (x * 2) }\nfn main() -> U64 { 0 }\n");
+        let +c_rem = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x % 2 }\nfn main() -> U64 { 0 }\n");
+        let +c_div = Emit.Build.compile_dirt_source("fn f(x: U64) -> U64 { x / 2 }\nfn main() -> U64 { 0 }\n");
+        let +c_arr = Emit.Build.compile_dirt_source("fn f() -> U64 { [1, 2]; 0 }\nfn main() -> U64 { 0 }\n");
+        let +c_hash = Emit.Build.compile_dirt_source("# comment\nfn main() -> U64 { 0 }\n");
+        let +c_bt = Emit.Build.compile_dirt_source("fn f() -> String { `hi` }\nfn main() -> U64 { 0 }\n");
+        let +c_mac = Emit.Build.compile_dirt_source("fn f() -> U64 { println!(\"hi\"); 0 }\nfn main() -> U64 { 0 }\n");
+        let +ts_sp = Lex.lex_source("class Foo {}");
+        let +sp = Parse.Syntax.split_decls_loop(ts_sp.kinds.len().wrap_add(2), "class Foo {}", ts_sp, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+        let +db = "/tmp/dirt_test_foreign_hints.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +bad_tee = Db.Store.db_tee_src_core(db, "dev", "bad", "fn f() -> U64 { [1, 2]; 0 }\n", "bad");
+        let _rm2 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(c_pub.err.contains("no pub/impl/trait/mod/use"), "top-level pub hint")
+            .wrap_add(assert(c_imp.err.contains("no import/export"), "top-level import hint"))
+            .wrap_add(assert(c_func.err.contains("use 'fn'"), "top-level func hint"))
+            .wrap_add(assert(c_iface.err.contains("effect Name"), "top-level interface hint"))
+            .wrap_add(assert(c_sub.err.contains(".wrap_sub"), "bare '-' hint"))
+            .wrap_add(assert(c_mul.err.contains(".wrap_mul"), "bare '*' in parens hint"))
+            .wrap_add(assert(c_rem.err.contains(".wrap_rem"), "bare '%' hint"))
+            .wrap_add(assert(c_div.err.contains(".wrap_div"), "bare '/' hint"))
+            .wrap_add(assert(c_arr.err.contains("Array::new().push"), "'[' array literal hint"))
+            .wrap_add(assert(c_hash.err.contains("@attr"), "'#' hint"))
+            .wrap_add(assert(c_bt.err.contains("f-strings"), "backtick hint"))
+            .wrap_add(assert(c_mac.err.contains("Io.println"), "macro hint"))
+            .wrap_add(assert(sp.err.contains("use 'fn'"), "split_decls foreign hint"))
+            .wrap_add(assert(bad_tee.contains("Array::new().push"), "tee lex rejection preserves hint"))
+            .wrap_add(assert(Core.Fmt.hallucination_hint("for").contains("for acc = init"), "updated for hint"))
+            .wrap_add(assert(Core.Fmt.hallucination_hint("Vec").contains("Array<T>"), "Vec hint"))
+            .wrap_add(assert(Core.Fmt.hallucination_hint("u64").contains("PascalCase"), "u64 hint"))
+    } } } }
+}
+
+host_test Rt.Postel.selftest_postel_ingest() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +messy = "// normalize demo\npub struct Demo::Row { a: u8, b: f64, ok: bool }\npub fn Demo::build(n: u64, xs: Vec<u32>) -> Array<i64> {\n    let +u64 = 1;\n    let +v = Vec::new();\n    let +sb = StrBuf::new().push_str(\"pub fn Vec<u64> .to_string() -> u64\");\n    let +raw = r#\"pub fn .push_str( -> bool\"#;\n    let +s = n.to_string();\n    let +row = Demo.Row { a: 1, b: 1.0, ok: true };\n    let +m: Map<String, bool> = Map::new();\n    let +o: Option<u64> = Option::None;\n    Array::new()\n}\n";
+        let +ir = Core.Ingest.normalize_source(messy, "");
+        let +ir2 = Core.Ingest.normalize_source(ir.src, "");
+        let +w = Db.QueryCli.fmt_ingest("ok", ir);
+        let +simple = Core.Ingest.normalize_source("pub fn Math::double(x: u64) -> u64 { let +_s = x.to_string(); let +v = Vec::new(); let +_b = StrBuf::new().push_str(\"ok\"); x.wrap_add(x) }\nfn main() -> U64 { Math.double(21) }\n", "");
+        let +comp = Emit.Build.compile_dirt_source(simple.src);
+        let +keep_lit = Core.Ingest.normalize_source("struct Holder { x: U64 }\nfn f() -> Holder { let +u64 = 7; Holder { x: u64 } }\n", "");
+        let +db = "/tmp/dirt_test_postel_ingest.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let +t1 = Db.Store.db_tee_src_core(db, "dev", "Math.double", "// double it\npub fn Math::double(x: u64) -> u64 { x.wrap_add(x) }\n", "");
+        let +stored1 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'Math.double'", "", "", "");
+        let +t2 = Db.Store.batch_tee(db, "dev", "pub fn Math::id(x: bool) -> bool { x }\n", "batch");
+        let +stored2 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'Math.id'", "", "", "");
+        let +t3 = Db.Store.db_tee_src_core(db, "dev", "Math.clean", "fn Math.clean(x: U64) -> U64 { x }\n", "clean");
+        let +f_in = "/tmp/dirt_test_postel_batch.dirt";
+        let +wf_ok = match Fs.write_file(f_in, "// batch comment\npub fn Math::triple(x: u64) -> u64 { x.wrap_mul(3) }\n") {
+            Result::Ok(_) => true,
+            Result::Err(_) => false,
+        };
+        let +rc_b = Db.Store.db_tee_batch_opt(db, "dev", f_in, "", false);
+        let +stored3 = Core.Sql.exec(db, "SELECT src FROM defs WHERE branch = 'dev' AND name = 'Math.triple'", "", "", "");
+        let _rm2 = Core.Proc.run_out("rm", "-f", db, f_in, "", "");
+        assert_eq(ir.dropped, 1, "dropped 1 comment")
+            .wrap_add(assert(wf_ok, "wrote temp batch file"))
+            .wrap_add(assert_eq(ir.lifted_msg, "normalize demo", "lifted comment"))
+            .wrap_add(assert(ir.src.contains("struct Demo.Row { a: U8, b: F64, ok: Bool }"), "normalized struct pub, ::, prims"))
+            .wrap_add(assert(ir.src.contains("fn Demo.build(n: U64, xs: Array<U32>) -> Array<I64>"), "normalized fn pub, ::, Vec, prims"))
+            .wrap_add(assert(ir.src.contains("let +v = Array::new();"), "normalized Vec::new"))
+            .wrap_add(assert(ir.src.contains(".push(\"pub fn Vec<u64> .to_string() -> u64\")"), "normalized .push_str and preserved string"))
+            .wrap_add(assert(ir.src.contains("r#\"pub fn .push_str( -> bool\"#"), "preserved raw string"))
+            .wrap_add(assert(ir.src.contains("n.to_str()"), "normalized .to_string"))
+            .wrap_add(assert(ir.src.contains("Map<String, Bool>"), "normalized Map second arg"))
+            .wrap_add(assert(ir.src.contains("Option<U64>"), "normalized Option arg"))
+            .wrap_add(assert_eq(ir2.norm_count, 0, "idempotent norm_count"))
+            .wrap_add(assert_eq(ir2.src, ir.src, "idempotent src"))
+            .wrap_add(assert(w.contains("warn(A2): dropped 1 comment"), "warn(A2) present"))
+            .wrap_add(assert(w.contains("warn(postel): normalized"), "warn(postel) present"))
+            .wrap_add(assert_eq(comp.err, "", "normalized code compiles cleanly"))
+            .wrap_add(assert_eq(keep_lit.norm_count, 0, "body struct literal x: u64 untouched"))
+            .wrap_add(assert(t1.contains("warn(postel):") && t1.contains("warn(A2):"), "tee emits both warns"))
+            .wrap_add(assert(stored1.contains("fn Math.double(x: U64) -> U64"), "tee stored canonical src"))
+            .wrap_add(assert(t2.contains("warn(postel):"), "batch_tee emits postel warn"))
+            .wrap_add(assert(stored2.contains("fn Math.id(x: Bool) -> Bool"), "batch_tee stored canonical src"))
+            .wrap_add(assert_eq(t3, "stored: dev/Math.clean", "canonical input has no warns"))
+            .wrap_add(assert_eq(rc_b, 0, "db_tee_batch_opt succeeded"))
+            .wrap_add(assert(stored3.contains("fn Math.triple(x: U64) -> U64"), "db_tee_batch_opt stored canonical src"))
+    } } } }
+}
+

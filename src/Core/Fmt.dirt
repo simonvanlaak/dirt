@@ -121,10 +121,45 @@ fn Core.Fmt.fmt_diag(+code: String, +ts: TokStream, pos: U64, +detail: String, +
     let +cl = ts.cols.get_u64(pos);
     let +tok = ts.texts.get_str(pos);
     let +base = f"${code} at ${ln.to_str()}:${cl.to_str()} (token '${tok}'): ${detail}";
-    if hint == "" {
+    let +pk = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+    let +eff = if hint != "" {
+        hint
+    } else if code == "SyntaxError" {
+        let +hh = Core.Fmt.hallucination_hint(tok);
+        if hh != "" { hh } else { Core.Fmt.foreign_parse_hint_tok(tok, ts.kinds.get_u64(pos), pk) }
+    } else {
+        ""
+    };
+    if eff == "" {
         base
     } else {
-        f"${base} | hint: ${hint}"
+        f"${base} | hint: ${eff}"
+    }
+}
+
+fn Core.Fmt.foreign_parse_hint_tok(+tok: String, k: U64, prev_k: U64) -> String {
+    if k == 25 {
+        "bare '-' is not a binary int operator; use .wrap_sub, .sat_sub, or .checked_sub"
+    } else if k == 30 {
+        "bare '*' is not a binary int operator; use .wrap_mul, .sat_mul, or .checked_mul"
+    } else if k == 32 {
+        "bare '%' is not a binary int operator; use .wrap_rem or .checked_rem"
+    } else if k == 24 {
+        "bare '+' is only for Nat; use .wrap_add, .sat_add, or .checked_add, or 'let +x' for reuse"
+    } else if k == 29 && prev_k == 1 {
+        "Dirt has no macros; use Io.println with f-strings, Array::new and .push, or assert_eq"
+    } else if k == 27 {
+        "closures '|x| expr' are only valid inside .map/.filter/.fold or let-bindings"
+    } else if k == 12 {
+        "use '.' for namespaces and module calls like Ns.fn_name; '::' is for Enum::Variant and Array::new"
+    } else if k == 17 {
+        "Dirt bindings are immutable; bind a new 'let +x = ...' instead of reassigning"
+    } else if k == 11 {
+        "type annotations belong on fn/struct/const declarations, not local let bindings"
+    } else if tok == "let" {
+        "use 'const NAME: Type = val' at top level, or 'let +x = expr; body' inside blocks"
+    } else {
+        ""
     }
 }
 
@@ -137,20 +172,44 @@ fn Core.Fmt.hallucination_hint(+name: String) -> String {
         "Dirt has no macros (format!/vec!); use f\"...${x}...\" and Array::new().push(...)"
     } else if name == "pub" || name == "impl" || name == "trait" || name == "mod" || name == "use" {
         "Dirt is DB-native with dot namespaces (fn Auth.check); no pub/impl/trait/mod/use"
-    } else if name == "import" || name == "export" || name == "from" {
-        "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export statements"
+    } else if name == "import" || name == "export" || name == "from" || name == "package" || name == "namespace" {
+        "Dirt is DB-native with dot namespaces (fn Auth.check); no import/export/package/namespace statements"
     } else if name == "try" || name == "catch" || name == "throw" {
         "Dirt uses Result<T, E> and '?' propagation instead of try/catch/throw"
     } else if name == "async" || name == "await" {
         "Dirt uses explicit capabilities (needs { ... }), not async/await"
-    } else if name == "null" || name == "nil" || name == "undefined" || name == "None" {
-        "use Option::None / Option::Some(v) (no null/nil/undefined)"
+    } else if name == "null" || name == "nil" || name == "undefined" || name == "None" || name == "Some" || name == "Ok" || name == "Err" {
+        "use Option::None / Option::Some(v) or Result::Ok(v) / Result::Err(e) (no null/nil/undefined or bare variants)"
     } else if name == "return" {
-        "Dirt is expression-oriented; the last expression in a block is its return value"
+        "Dirt is expression-oriented; use 'return expr;' in statement position or omit 'return' as the block's final expression"
     } else if name == "for" {
-        "use bounded tail recursion with a decreasing U64 measure (or .map/.filter/.fold)"
-    } else if name == "function" || name == "const" || name == "var" || name == "class" {
-        "use 'fn', 'let +x = ...', 'struct', 'enum' (not JS/TS keywords)"
+        "Dirt loops use 'for acc = init; i in lo..hi { ... }' or .map/.filter/.fold"
+    } else if name == "const" {
+        "use 'let +x = ...' inside functions (top-level constants use 'const NAME: Type = val')"
+    } else if name == "function" || name == "func" || name == "def" || name == "var" || name == "class" {
+        "use 'fn', 'let +x = ...', 'struct', 'enum' (not JS/TS/Go/Python keywords)"
+    } else if name == "interface" || name == "protocol" {
+        "use 'effect Name { ... }' for capabilities or 'struct'/'enum' for data"
+    } else if name == "switch" {
+        "use 'match expr { Pat => body, _ => fallback }' instead of switch"
+    } else if name == "elif" {
+        "use 'else if cond { ... }' instead of elif"
+    } else if name == "panic" || name == "todo" || name == "unimplemented" || name == "unreachable" {
+        "Dirt forbids panics; return Result<T, E> or Option<T> instead"
+    } else if name == "Vec" {
+        "use Array<T> and Array::new() instead of Vec"
+    } else if name == "HashMap" || name == "BTreeMap" {
+        "use Map<K, V> and Map::new() instead of HashMap/BTreeMap"
+    } else if name == "u8" || name == "u32" || name == "u64" || name == "i64" || name == "f64" || name == "bool" || name == "str" || name == "usize" || name == "isize" || name == "int" || name == "float" || name == "void" {
+        "Dirt primitive types are PascalCase: U8, U32, U64, I64, F64, Bool, String, Unit"
+    } else if name == "True" || name == "False" {
+        "use lowercase 'true' / 'false'"
+    } else if name == "and" || name == "or" || name == "not" {
+        "use '&&', '||', '!' instead of and/or/not"
+    } else if name == "self" || name == "this" {
+        "Dirt has no 'self'/'this'; pass the receiver explicitly as the first parameter"
+    } else if name == "new" {
+        "construct values with TypeName { field: val } or Array::new() / Map::new()"
     } else {
         ""
     }
@@ -258,5 +317,9 @@ fn Core.Fmt.ts_has_kind_loop(rem: U64, +ks: Array<U64>, i: U64, k: U64) -> Bool 
 
 fn Core.Fmt.ts_tok(+acc: TokStream, k: U64, +t: String, line: U64, col: U64, off: U64) -> TokStream {
     TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
+}
+
+law Core.Fmt.foreign_parse_hint_pub(x: U64) -> {
+    Core.Fmt.foreign_parse_hint_tok("-", 25, 0).starts_with("bare") && (x == x)
 }
 

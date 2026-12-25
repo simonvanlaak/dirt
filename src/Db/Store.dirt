@@ -49,14 +49,15 @@ fn Db.Store.batch_apply_loop(rem: U64, +db: String, +tmp: String, +secs: Array<S
 }
 
 fn Db.Store.batch_tee(+db: String, +branch: String, +src: String, +msg: String) -> String needs { Sqlite } {
-    let +ts = Lex.lex_source(src);
+    let +cs = Core.Ingest.normalize_source(src, msg);
+    let +ts = Lex.lex_source(cs.src);
     if ts.err != "" { f"error: ${ts.err}" } else {
-        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+        let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         if sr.err != "" { f"error: ${sr.err}" } else {
             let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
             let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
-            let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
-            f"stored: ${sr.names.len()} defs"
+            let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+            Db.QueryCli.fmt_ingest(f"stored: ${sr.names.len()} defs", cs)
         }
     }
 }
@@ -429,15 +430,13 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
         7
     } else {
         let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
-        let +ts = Lex.lex_source(src);
-        if ts.err.starts_with("CommentsForbidden") {
+        let +cs = Core.Ingest.normalize_source(src, msg);
+        let +ts = Lex.lex_source(cs.src);
+        if ts.err != "" {
             let _e = Io.println("error: ".concat(ts.err));
-            2
-        } else if ts.err != "" {
-            let _e = Io.println("error: ".concat(ts.err));
-            5
+            if ts.err.starts_with("CommentsForbidden") { 2 } else { 5 }
         } else {
-            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
             if sr.err != "" {
                 let _e = Io.println("error: ".concat(sr.err));
                 5
@@ -446,11 +445,11 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
                 let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
                 let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
-                let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
-                let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, msg);
-                let +det = if msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(msg) };
+                let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+                let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
+                let +det = if cs.lifted_msg == "" { sr.names.len().to_str().concat(" defs") } else { sr.names.len().to_str().concat(" defs | ").concat(cs.lifted_msg) };
                 let _sn = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee-batch', ?2)", branch, det, "");
-                let _p = Io.println(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)");
+                let _p = Io.println(Db.QueryCli.fmt_ingest(f"stored_batch: ${branch} (${sr.names.len().to_str()} defs)", cs));
                 let +csv = Core.Text.join_names_csv_loop(sr.names.len().wrap_add(1), sr.names, 0, StrBuf::new());
                 let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
                 let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
@@ -465,40 +464,36 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
     if branch == "main" {
         "error: ProtectedBranch"
     } else {
-        let +cs = Core.Fmt.strip_comments(src);
-        let +clean_src = cs.src;
-        let +eff_msg = if msg != "" { msg } else { cs.lifted_msg };
-        let +ts = Lex.lex_source(clean_src);
+        let +cs = Core.Ingest.normalize_source(src, msg);
+        let +ts = Lex.lex_source(cs.src);
         if ts.err != "" {
             "error: ".concat(ts.err)
         } else {
-            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), clean_src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-            let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else if sr.err == "" && sr.kinds.len() == 2 && sr.kinds.get_str(0) == "law" && sr.kinds.get_str(1) == "proof" { "law" } else { "module" };
-            let +h = if clean_src.len() > 65536 || sr.kinds.len() != 1 { Core.Hash.content_hash(clean_src) } else { Core.Hash.content_hash(Db.Canon.canon_decl_norm(clean_src)) };
+            let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            let +dkind = if sr.err == "" && sr.kinds.len() == 1 { sr.kinds.get_str(0) } else { "module" };
+            let +h = if cs.src.len() > 65536 || dkind == "module" { Core.Hash.content_hash(cs.src) } else { Core.Hash.content_hash(Db.Canon.canon_decl_norm(cs.src)) };
             let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, name);
             let _rt = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS rationale (branch TEXT NOT NULL, def_name TEXT NOT NULL, msg TEXT NOT NULL, PRIMARY KEY (branch, def_name))", "", "", "");
             let _b = Core.Sql.exec(db, "INSERT OR IGNORE INTO branches(name) VALUES (?1)", branch, "", "");
             let +r = Core.Sql.exec(db, "TX:INSERT OR REPLACE INTO defs(branch, name, kind, hash, ord, src) VALUES (?1, ?2, ?3, '', 0, ''); DELETE FROM def_deps WHERE branch = ?1 AND def_name = ?2;", branch, name, dkind);
             let +r2 = Core.Sql.exec(db, "UPDATE defs SET hash = ?1 WHERE branch = ?2 AND name = ?3", h, branch, name);
             let +r2b = Core.Sql.exec(db, "UPDATE defs SET ord = CAST(?1 AS INTEGER) WHERE branch = ?2 AND name = ?3", ord_s, branch, name);
-            let +r3 = Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", clean_src, branch, name);
+            let +r3 = Core.Sql.exec(db, "UPDATE defs SET src = ?1 WHERE branch = ?2 AND name = ?3", cs.src, branch, name);
             let _ti0 = Core.Sql.exec(db, "CREATE TABLE IF NOT EXISTS def_iface (branch TEXT NOT NULL, name TEXT NOT NULL, iface_hash TEXT NOT NULL, impl_hash TEXT NOT NULL, PRIMARY KEY (branch, name))", "", "", "");
             let +prev_ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
-            let _ih = Db.Store.db_record_iface(db, branch, name, clean_src, h);
+            let _ih = Db.Store.db_record_iface(db, branch, name, cs.src, h);
             let +cur_ih = Core.Sql.exec(db, "SELECT iface_hash FROM def_iface WHERE branch = ?1 AND name = ?2", branch, name, "");
-            let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, eff_msg);
+            let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, cs.lifted_msg);
             let +nset = Db.Store.db_load_branch_names_map(db, branch).insert(name, 1);
             let _ix = Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, name, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map());
             let _rx = Db.Store.reindex_mentions_loop(2, db, branch, Core.Str.empty_strs().push(name), 0, nset, 0);
-            let _rm = if eff_msg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, eff_msg) } else { "OK" };
-            let +det = if eff_msg == "" { name } else { f"${name} | ${eff_msg}" };
+            let _rm = if cs.lifted_msg != "" { Core.Sql.exec(db, "INSERT OR REPLACE INTO rationale(branch, def_name, msg) VALUES (?1, ?2, ?3)", branch, name, cs.lifted_msg) } else { "OK" };
+            let +det = if cs.lifted_msg == "" { name } else { f"${name} | ${cs.lifted_msg}" };
             let _s = Core.Sql.exec(db, "INSERT INTO snapshots(branch, action, detail) VALUES (?1, 'tee', ?2)", branch, det, "");
             if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
                 "error: DbWriteFailed"
-            } else if cs.dropped > 0 {
-                f"stored: ${branch}/${name}\nwarn(A2): dropped ${cs.dropped.to_str()} comment(s); pass rationale via --msg"
             } else {
-                f"stored: ${branch}/${name}"
+                Db.QueryCli.fmt_ingest(f"stored: ${branch}/${name}", cs)
             }
         }
     }
