@@ -68,6 +68,11 @@
     if sh == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpListenFailed"), __dirt_str_ptr("Http.listen")) } else { Rt.Test.rt__res_ok(sh) }
 }
 
+@runtime(ext) fn Rt.Http.ext__RealHttp__listen_reuseport(port: U64) -> U64 {
+    let +sh = Rt.Http.rt_http_listen_reuseport_raw(port);
+    if sh == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpListenFailed"), __dirt_str_ptr("Http.listen_reuseport")) } else { Rt.Test.rt__res_ok(sh) }
+}
+
 @runtime(ext) fn Rt.Http.ext__RealHttp__listen_tls(port: U64, cert_pem: U64, key_pem: U64) -> U64 {
     let +lssl = Rt.Crypto.rt_libssl();
     let +f_meth = __dirt_dlsym(lssl, __dirt_str_ptr("TLS_server_method"));
@@ -92,11 +97,20 @@
     }
 }
 
-@runtime(ext) fn Rt.Http.ext__RealHttp__req_body(ch: U64) -> U64 { let +o = Rt.Net.rt_http_get(ch); if o == 0 { Rt.Coll.rt_empty_str() } else { __dirt_ld64(o, 40) } }
+@runtime(ext) fn Rt.Http.ext__RealHttp__req_body(ch: U64) -> U64 {
+    let +o = Rt.Net.rt_http_get(ch);
+    if o == 0 { Rt.Coll.rt_empty_str() } else { let _e = Rt.Http.rt_http_ensure_parsed(o); __dirt_ld64(o, 40) }
+}
 
-@runtime(ext) fn Rt.Http.ext__RealHttp__req_method(ch: U64) -> U64 { let +o = Rt.Net.rt_http_get(ch); if o == 0 { Rt.Coll.rt_empty_str() } else { __dirt_ld64(o, 24) } }
+@runtime(ext) fn Rt.Http.ext__RealHttp__req_method(ch: U64) -> U64 {
+    let +o = Rt.Net.rt_http_get(ch);
+    if o == 0 { Rt.Coll.rt_empty_str() } else { let _e = Rt.Http.rt_http_ensure_parsed(o); __dirt_ld64(o, 24) }
+}
 
-@runtime(ext) fn Rt.Http.ext__RealHttp__req_path(ch: U64) -> U64 { let +o = Rt.Net.rt_http_get(ch); if o == 0 { Rt.Coll.rt_empty_str() } else { __dirt_ld64(o, 32) } }
+@runtime(ext) fn Rt.Http.ext__RealHttp__req_path(ch: U64) -> U64 {
+    let +o = Rt.Net.rt_http_get(ch);
+    if o == 0 { Rt.Coll.rt_empty_str() } else { let _e = Rt.Http.rt_http_ensure_parsed(o); __dirt_ld64(o, 32) }
+}
 
 @runtime(ext) fn Rt.Http.ext__RealHttp__respond(ch: U64, status: U64, body: U64) -> U64 {
     if Rt.Http.rt_http_respond_hdr_raw(ch, status, 0, body) == 1 { Rt.Test.rt__res_ok(1) } else { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpRespondFailed"), __dirt_str_ptr("Http.respond")) }
@@ -131,15 +145,27 @@
 @runtime(ext) fn Rt.Http.rt_http_accept_raw(sh: U64) -> U64 {
     let +sobj = Rt.Net.rt_http_get(sh);
     if sobj == 0 { 0 } else {
-        let +cfd = __dirt_sys6(43, __dirt_ld64(sobj, 0), 0, 0, 0, 0, 0);
+        let +lfd = __dirt_ld64(sobj, 0);
+        let +hk = __dirt_gget(856);
+        let _nb = if hk != 0 { Rt.Fiber.rt_set_nonblock(lfd) } else { 0 };
+        let +cfd = Rt.Net.rt_tcp_accept_nb_loop(1000000, lfd);
         if cfd >= 9223372036854775808 { 0 } else {
-            let _t = Rt.Net.rt_set_sock_timeout(cfd, 30000);
-            let +req = Rt.Http.rt_http_read_full_req(cfd, 0, 0);
             let +cobj = __dirt_alloc(56);
             let _0 = __dirt_st64(cobj, 0, cfd);
             let _1 = __dirt_st64(cobj, 16, 0);
-            let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
-            Rt.Net.rt_http_reg(cobj)
+            if hk != 0 {
+                let _p = __dirt_st64(cobj, 8, 0);
+                let _2 = __dirt_st64(cobj, 24, Rt.Coll.rt_empty_str());
+                let _3 = __dirt_st64(cobj, 32, Rt.Coll.rt_empty_str());
+                let _4 = __dirt_st64(cobj, 40, Rt.Coll.rt_empty_str());
+                let _5 = __dirt_st64(cobj, 48, Rt.Coll.rt_empty_str());
+                Rt.Net.rt_http_reg(cobj)
+            } else {
+                let _t = Rt.Net.rt_set_sock_timeout(cfd, 30000);
+                let +req = Rt.Http.rt_http_read_full_req(cfd, 0, 0);
+                let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
+                Rt.Net.rt_http_reg(cobj)
+            }
         }
     }
 }
@@ -149,8 +175,29 @@
     if o == 0 { 0 } else { let _c = __dirt_sys6(3, __dirt_ld64(o, 0), 0, 0, 0, 0, 0); 1 }
 }
 
+@runtime(ext) fn Rt.Http.rt_http_ensure_parsed(o: U64) -> U64 {
+    if o == 0 || __dirt_ld64(o, 8) == 1 {
+        0
+    } else {
+        let _p = __dirt_st64(o, 8, 1);
+        let +cfd = __dirt_ld64(o, 0);
+        let +req = Rt.Http.rt_http_read_full_req(cfd, 0, 0);
+        Rt.Http.rt_http_parse_conn_req(o, req)
+    }
+}
+
 @runtime(ext) fn Rt.Http.rt_http_listen_raw(port: U64) -> U64 {
     let +h = Rt.Net.rt_tcp_listen_raw(port);
+    if h == 0 { 0 } else {
+        let +obj = __dirt_alloc(48);
+        let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
+        let _1 = __dirt_st64(obj, 8, 0);
+        Rt.Net.rt_http_reg(obj)
+    }
+}
+
+@runtime(ext) fn Rt.Http.rt_http_listen_reuseport_raw(port: U64) -> U64 {
+    let +h = Rt.Net.rt_tcp_listen_opts(port, 1);
     if h == 0 { 0 } else {
         let +obj = __dirt_alloc(48);
         let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
@@ -176,6 +223,7 @@
     } else {
         raw_b
     };
+    let _1 = __dirt_st64(obj, 8, 1);
     let _2 = __dirt_st64(obj, 24, m);
     let _3 = __dirt_st64(obj, 32, p);
     let _4 = __dirt_st64(obj, 40, b);
@@ -188,7 +236,7 @@
         let +r = __dirt_ccall(f_rd, ssl, buf, cap, 0, 0, 0).bit_and(4294967295);
         if r == 0 || r >= 2147483648 { 0 } else { r }
     } else {
-        let +r = __dirt_sys6(0, cfd, buf, cap, 0, 0, 0);
+        let +r = Rt.Net.rt_tcp_read_nb_loop(65536, cfd, buf, cap);
         if r == 0 || r >= 9223372036854775808 { 0 } else { r }
     }
 }

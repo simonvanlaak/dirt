@@ -212,11 +212,12 @@ fn main() -> String {
     }
 }
 fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } {
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_https_srv.bin", "", "");
+    provide { RealClock } { provide { RealHttp } { provide { RealAsync } {
+        let +sc = Async.scope_new(10000);
+        let +t = Async.scope_spawn_exec(sc, "/tmp/dt_https_srv.bin", "", "");
         let +resp = retry_https(300);
-        let +srv = Tasks.chan_recv(ch);
+        let +srv = Async.scope_await(sc, t);
+        let _cl = Async.scope_close(sc);
         f"${resp}|${srv.trim()}"
     } } }
 }
@@ -228,7 +229,7 @@ fn main() -> String {
         let +out = if ok_build && genc.starts_with("0\n") { Core.Proc.run_out("/tmp/dt_https_cli.bin", "", "", "", "", "") } else { "SKIP_OPENSSL" };
         assert_eq(cs.err, "", "https server compiles")
             .wrap_add(assert_eq(cc.err, "", "https client compiles"))
-            .wrap_add(assert(out.contains("ok:https|0\nok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
+            .wrap_add(assert(out.contains("ok:https|ok:https") || out == "SKIP_OPENSSL", f"https roundtrip: ${out}"))
     } }
 }
 

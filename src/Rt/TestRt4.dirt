@@ -147,19 +147,19 @@ fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue } {
     Result::Ok(j1 > 0 && c1.contains("\th1\t") && c2 == "")
 }
 fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealDbPool } { provide { RealQueue } {
-        let +ch1 = Tasks.chan_new();
-        let +ch2 = Tasks.chan_new();
-        let _s1 = Tasks.spawn_exec(ch1, "/tmp/dt_hard_srv1.bin", "", "");
-        let _s2 = Tasks.spawn_exec(ch2, "/tmp/dt_hard_srv2.bin", "", "");
+    provide { RealClock } { provide { RealHttp } { provide { RealAsync } { provide { RealFs } { provide { RealDbPool } { provide { RealQueue } {
+        let +sc = Async.scope_new(15000);
+        let +t1 = Async.scope_spawn_exec(sc, "/tmp/dt_hard_srv1.bin", "", "");
+        let +t2 = Async.scope_spawn_exec(sc, "/tmp/dt_hard_srv2.bin", "", "");
         let +r_redir = retry_req(200, "http://127.0.0.1:18991/start", "Authorization: Bearer secret\nCookie: sid=1\nX-Keep: yes");
         let +big = make_big(2560, StrBuf::new()).concat("END!");
         let +r_big = match Http.request_ex("POST", "http://127.0.0.1:18991/big", "Content-Type: text/plain", big, 5000, 0) {
             Result::Ok(v) => v,
             Result::Err(e) => e.msg,
         };
-        let _w1 = Tasks.chan_recv(ch1);
-        let _w2 = Tasks.chan_recv(ch2);
+        let _w1 = Async.scope_await(sc, t1);
+        let _w2 = Async.scope_await(sc, t2);
+        let _cl = Async.scope_close(sc);
         let +ok_redir = r_redir.contains("auth=|cook=|keep=yes");
         let +ok_big = r_big.contains("len=40964|tail=END!");
         let +ok_wal = match run_db_q() { Result::Ok(b) => b, Result::Err(_e) => false };

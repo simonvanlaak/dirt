@@ -58,9 +58,17 @@
 }
 
 @runtime(ext) fn Rt.Net.ext__RealNet__tcp_accept(listener: U64) -> U64 {
-    if listener == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpAcceptInvalid"), __dirt_str_ptr("Net.tcp_accept")) } else {
-        let +cfd = __dirt_sys6(43, listener.sat_sub(1), 0, 0, 0, 0, 0);
-        if cfd >= 9223372036854775808 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpAcceptFailed"), __dirt_str_ptr("Net.tcp_accept")) } else { Rt.Test.rt__res_ok(cfd.wrap_add(1)) }
+    if listener == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpAcceptInvalid"), __dirt_str_ptr("Net.tcp_accept"))
+    } else {
+        let +lfd = listener.sat_sub(1);
+        let _nb = if __dirt_gget(856) != 0 { Rt.Fiber.rt_set_nonblock(lfd) } else { 0 };
+        let +cfd = Rt.Net.rt_tcp_accept_nb_loop(1000000, lfd);
+        if cfd >= 9223372036854775808 {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpAcceptFailed"), __dirt_str_ptr("Net.tcp_accept"))
+        } else {
+            Rt.Test.rt__res_ok(cfd.wrap_add(1))
+        }
     }
 }
 
@@ -79,10 +87,17 @@
 }
 
 @runtime(ext) fn Rt.Net.ext__RealNet__tcp_read(h: U64, max_bytes: U64) -> U64 {
-    if h == 0 || max_bytes == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpReadInvalid"), __dirt_str_ptr("Net.tcp_read")) } else {
+    if h == 0 || max_bytes == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpReadInvalid"), __dirt_str_ptr("Net.tcp_read"))
+    } else {
         let +buf = Rt.Core.rt_str_alloc(max_bytes.wrap_add(1));
-        let +n = __dirt_sys6(0, h.sat_sub(1), buf, max_bytes, 0, 0, 0);
-        if n >= 9223372036854775808 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpReadFailed"), __dirt_str_ptr("Net.tcp_read")) } else { let _z = __dirt_st8(buf, n, 0); Rt.Test.rt__res_ok(buf) }
+        let +n = Rt.Net.rt_tcp_read_nb_loop(65536, h.sat_sub(1), buf, max_bytes);
+        if n >= 9223372036854775808 {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TcpReadFailed"), __dirt_str_ptr("Net.tcp_read"))
+        } else {
+            let _z = __dirt_st8(buf, n, 0);
+            Rt.Test.rt__res_ok(buf)
+        }
     }
 }
 
@@ -250,6 +265,8 @@
         let +is_ip = Rt.Net.rt_parse_ipv4_opt(host) != 0;
         let _sni = if is_ip == false && f_ctrl != 0 { __dirt_ccall(f_ctrl, ssl, 55, 0, host, 0, 0) } else { 0 };
         let _vh = if verify_tls == 1 && is_ip == false && f_host != 0 { __dirt_ccall(f_host, ssl, host, 0, 0, 0, 0) } else { 0 };
+        let +fl = __dirt_sys6(72, fd, 3, 0, 0, 0, 0);
+        let _sb = if fl < 18446744073709547520 { __dirt_sys6(72, fd, 4, fl.bit_and(18446744073709549567), 0, 0, 0) } else { 0 };
         let _sf = __dirt_ccall(f_sfd, ssl, fd, 0, 0, 0, 0);
         let +cr = __dirt_ccall(f_conn, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
         let +out = if cr != 1 { __dirt_str_ptr("ERROR: TLSConnectFailed") } else {
@@ -396,6 +413,19 @@
     }
 }
 
+@runtime(ext) fn Rt.Net.rt_tcp_accept_nb_loop(rem: U64, lfd: U64) -> U64 {
+    if rem == 0 { 18446744073709551615 } else {
+        let +hk = __dirt_gget(856);
+        let +cfd = if hk != 0 { __dirt_sys6(288, lfd, 0, 0, 526336, 0, 0) } else { __dirt_sys6(43, lfd, 0, 0, 0, 0, 0) };
+        if (cfd == 18446744073709551605 || cfd == 18446744073709551612) && hk != 0 {
+            let +w = __dirt_ccall(hk, lfd, 1, 0, 0, 0, 0);
+            if w == 1 { Rt.Net.rt_tcp_accept_nb_loop(rem.sat_sub(1), lfd) } else { 18446744073709551615 }
+        } else {
+            cfd
+        }
+    }
+}
+
 @runtime(ext) fn Rt.Net.rt_tcp_connect_raw(host: U64, port: U64) -> U64 {
     Rt.Net.rt_tcp_connect_timeout(host, port, 30000)
 }
@@ -407,28 +437,75 @@
     } else {
         let +fd = __dirt_sys6(41, 2, 1, 0, 0, 0, 0);
         if fd >= 9223372036854775808 { 0 } else {
-            let _t = Rt.Net.rt_set_sock_timeout(fd, timeout_ms);
             let +sa = Rt.Net.rt_sockaddr_loopback(port);
             let _0 = __dirt_st8(sa, 4, ip.bit_and(255));
             let _1 = __dirt_st8(sa, 5, ip.shr(8).bit_and(255));
             let _2 = __dirt_st8(sa, 6, ip.shr(16).bit_and(255));
             let _3 = __dirt_st8(sa, 7, ip.shr(24).bit_and(255));
-            let +rc = __dirt_sys6(42, fd, sa, 16, 0, 0, 0);
-            if rc != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
+            let +hk = __dirt_gget(856);
+            if hk != 0 {
+                let _nb = Rt.Fiber.rt_set_nonblock(fd);
+                let +rc = __dirt_sys6(42, fd, sa, 16, 0, 0, 0);
+                if rc == 0 {
+                    fd.wrap_add(1)
+                } else if rc == 18446744073709551501 {
+                    let +w = __dirt_ccall(hk, fd, 4, timeout_ms, 0, 0, 0);
+                    if w != 1 {
+                        let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+                        0
+                    } else {
+                        let +eb = __dirt_alloc(8);
+                        let +el = __dirt_alloc(8);
+                        let _sl = __dirt_st64(el, 0, 4);
+                        let _gs = __dirt_sys6(55, fd, 1, 4, eb, el, 0);
+                        if __dirt_ld64(eb, 0).bit_and(4294967295) != 0 {
+                            let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+                            0
+                        } else {
+                            fd.wrap_add(1)
+                        }
+                    }
+                } else {
+                    let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+                    0
+                }
+            } else {
+                let _t = Rt.Net.rt_set_sock_timeout(fd, timeout_ms);
+                let +rc = __dirt_sys6(42, fd, sa, 16, 0, 0, 0);
+                if rc != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
+            }
         }
     }
 }
 
-@runtime(ext) fn Rt.Net.rt_tcp_listen_raw(port: U64) -> U64 {
+@runtime(ext) fn Rt.Net.rt_tcp_listen_opts(port: U64, reuseport: U64) -> U64 {
     let +fd = __dirt_sys6(41, 2, 1, 0, 0, 0, 0);
     if fd >= 9223372036854775808 { 0 } else {
         let +one = __dirt_alloc(8);
         let _o = __dirt_st64(one, 0, 1);
         let _so = __dirt_sys6(54, fd, 1, 2, one, 4, 0);
+        let _rp = if reuseport == 1 { __dirt_sys6(54, fd, 1, 15, one, 4, 0) } else { 0 };
         let +sa = Rt.Net.rt_sockaddr_loopback(port);
         let +rb = __dirt_sys6(49, fd, sa, 16, 0, 0, 0);
-        let +rl = if rb == 0 { __dirt_sys6(50, fd, 128, 0, 0, 0, 0) } else { 1 };
+        let +rl = if rb == 0 { __dirt_sys6(50, fd, 512, 0, 0, 0, 0) } else { 1 };
         if rl != 0 { let _c = __dirt_sys6(3, fd, 0, 0, 0, 0, 0); 0 } else { fd.wrap_add(1) }
+    }
+}
+
+@runtime(ext) fn Rt.Net.rt_tcp_listen_raw(port: U64) -> U64 {
+    Rt.Net.rt_tcp_listen_opts(port, 0)
+}
+
+@runtime(ext) fn Rt.Net.rt_tcp_read_nb_loop(rem: U64, fd: U64, buf: U64, cap: U64) -> U64 {
+    if rem == 0 { 18446744073709551615 } else {
+        let +n = __dirt_sys6(0, fd, buf, cap, 0, 0, 0);
+        let +hk = __dirt_gget(856);
+        if (n == 18446744073709551605 || n == 18446744073709551612) && hk != 0 {
+            let +w = __dirt_ccall(hk, fd, 1, 30000, 0, 0, 0);
+            if w == 1 { Rt.Net.rt_tcp_read_nb_loop(rem.sat_sub(1), fd, buf, cap) } else { 18446744073709551615 }
+        } else {
+            n
+        }
     }
 }
 

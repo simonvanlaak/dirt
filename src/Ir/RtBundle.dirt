@@ -79,17 +79,17 @@ fn Ir.RtBundle.emit_tier_arm(ctx: DirectCtx, tier: U64, +raw: String) -> DirectC
 }
 
 fn Ir.RtBundle.intrinsic_ptys(+name: String) -> String {
-    if name == "__dirt_dlopen" || name == "__dirt_dlsym" || name == "__dirt_ccall_f64_1" || name == "__dirt_ld64" || name == "__dirt_ld8" || name == "__dirt_gset" {
+    if name == "__dirt_dlopen" || name == "__dirt_dlsym" || name == "__dirt_ccall_f64_1" || name == "__dirt_ld64" || name == "__dirt_ld8" || name == "__dirt_gset" || name == "__dirt_fiber_switch" {
         "U64;U64"
     } else if name == "__dirt_ccall" || name == "__dirt_sys6" {
         "U64;U64;U64;U64;U64;U64;U64"
     } else if name == "__dirt_ccall_f64_2" || name == "__dirt_st64" || name == "__dirt_st8" {
         "U64;U64;U64"
-    } else if name == "__dirt_str_ptr" {
+    } else if name == "__dirt_str_ptr" || name == "__dirt_fn_addr" {
         "String"
     } else if name == "__dirt_alloc" || name == "__dirt_gget" || name == "__dirt_rc_retain" || name == "__dirt_rc_release" || name == "__dirt_rc_unique" || name == "__dirt_u64_to_str" || name == "__dirt_i64_to_str" || name == "__dirt_print_str" || name == "__dirt_wasm_mem_grow" {
         "U64"
-    } else if name == "__dirt_wasm_mem_pages" {
+    } else if name == "__dirt_wasm_mem_pages" || name == "__dirt_fiber_entry_addr" {
         ""
     } else {
         "NONE"
@@ -127,6 +127,17 @@ fn Ir.RtBundle.low_intrinsic(
         Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ForbiddenIntrinsic", ts, pos, f"intrinsic '${txt}' may only be called from @runtime functions", "use a safe stdlib or effect API instead"))
     } else if iptys == "NONE" {
         Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownFn", ts, pos, f"unknown runtime intrinsic '${txt}'", ""))
+    } else if txt == "__dirt_fn_addr" {
+        let +p_lit = pos.wrap_add(2);
+        if ts.kinds.get_u64(p_lit) != 3 || ts.kinds.get_u64(p_lit.wrap_add(1)) != 5 {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("SyntaxError", ts, pos, "__dirt_fn_addr requires a single string literal symbol name", ""))
+        } else {
+            let +raw = ts.texts.get_str(p_lit);
+            let +unq = if raw.len() >= 2 && raw.byte_at(0) == 34 { raw.slice(1, raw.len().sat_sub(1)) } else { raw };
+            let +sym = Ir.RtBundle.rt_cname(unq);
+            let (ar1, nid) = Ir.Arena.push(ar, 30, "U64", txt, "fn_u____dirt_fn_addr", sym, 0, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, ds, nid, p_lit.wrap_add(2), "U64", counter)
+        }
     } else {
         let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(2), syms, vtypes, ar, ds, counter, 0, iptys);
         if ar_r.err != "" {

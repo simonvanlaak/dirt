@@ -93,7 +93,7 @@ fn run_net() -> Result<Bool, NetErr> needs { Net } {
     let +c3 = Net.tcp_close(listener)?;
     Result::Ok(dns_ok && listener > 0 && client > 0 && server > 0 && w1 == 8 && rd1 == "ping_tcp" && w2 == 8 && rd2 == "pong_tcp" && c1 && c2 && c3)
 }
-fn run_all() -> String needs { Net, Sync } {
+fn run_all() -> String needs { Net, Async } {
     let +s1 = Set::new().insert("alpha").insert("beta").insert("alpha");
     let +s1_ok = s1.len() == 2 && s1.contains("alpha") && s1.contains("beta") && s1.contains("gamma") == false;
     let +s2 = s1.insert("gamma");
@@ -119,26 +119,27 @@ fn run_all() -> String needs { Net, Sync } {
     let +r1 = MemStats::reuse_count();
     let +reuse_ok = many_n == 100 && r1 >= r0.wrap_add(90);
     let +net_ok = match run_net() { Result::Ok(ok) => ok, Result::Err(_e) => false };
-    let +mx = Sync.mutex_new();
-    let +ml = Sync.mutex_lock(mx);
-    let +mu = Sync.mutex_unlock(mx);
-    let +at = Sync.atomic_new(10);
-    let +al0 = Sync.atomic_load(at);
-    let +as1 = Sync.atomic_store(at, 40);
-    let +prev = Sync.atomic_fetch_add(at, 2);
-    let +al1 = Sync.atomic_load(at);
-    let +sync_ok = mx > 0 && ml && mu && at > 0 && al0 == 10 && as1 && prev == 40 && al1 == 42;
+    let +ch = Async.chan_new(4);
+    let +sc = Async.scope_new(5000);
+    let +t1 = Async.scope_spawn(sc, || { let _s = Async.chan_send(ch, "shared_nothing_ok"); "sent" });
+    let +msg = Async.chan_recv(ch);
+    let +aw = Async.scope_await(sc, t1);
+    let _cl = Async.scope_close(sc);
+    let _cc = Async.chan_close(ch);
+    let +sync_ok = ch > 0 && msg == "shared_nothing_ok" && aw == "sent";
     f"${s1_ok.to_str()}|${cow_ok.to_str()}|${s3_ok.to_str()}|${s4_ok.to_str()}|${u1_ok.to_str()}|${u2_ok.to_str()}|${sl_ok.to_str()}|${rc_ok.to_str()}|${reuse_ok.to_str()}|${net_ok.to_str()}|${sync_ok.to_str()}"
 }
 fn main() -> String {
-    provide { RealNet } { provide { RealSync } { run_all() } }
+    provide { RealNet } { provide { RealAsync } { run_all() } }
 }
 "#;
+        let +bad_sync = Emit.Build.compile_dirt_source("fn main() -> U64 { provide { RealSync } { Sync.mutex_new() } }\n");
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_rcns_test/t.bin") == 0;
         let +out = if ok_c { Core.Proc.run_out("/tmp/dt_rcns_test/t.bin", "", "", "", "", "") } else { cr.err };
-        assert_eq(cr.err, "", "rust_collections_net_sync compiles")
-            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_sync output: ${out}"))
+        assert_eq(cr.err, "", "rust_collections_net_async compiles")
+            .wrap_add(assert(bad_sync.err != "", "removed RealSync is rejected at compile time"))
+            .wrap_add(assert(out.contains("1|1|1|1|1|1|1|1|1|1|1"), f"rust_collections_net_async output: ${out}"))
     } }
 }
 

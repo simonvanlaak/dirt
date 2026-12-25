@@ -1,0 +1,360 @@
+host_test Test.VirtualThreads.selftest_cpu_ffi_offload_and_pure_enforcement() {
+    provide { RealFs } { provide { RealProcess } {
+        let +bad_cpu = Emit.Build.compile_dirt_source("fn main() -> String {\n    provide { RealFs } { provide { RealAsync } {\n        let +sc = Async.scope_new(1000);\n        let +t = Async.scope_spawn_cpu(sc, || { if Fs.exists(\"/tmp\") { \"y\" } else { \"n\" } });\n        Async.scope_await(sc, t)\n    } }\n}\n");
+        let +bad_pmap = Emit.Build.compile_dirt_source("fn main() -> U64 {\n    provide { RealIo } { provide { RealAsync } {\n        let +arr = Array::new().push(\"a\");\n        let +out = Async.par_map(arr, |s| { let _p = Io.println(s); s });\n        out.len()\n    } }\n}\n");
+        let +src = r#"fn fib_iter(rem: U64, a: U64, b: U64) -> U64 {
+    if rem == 0 { a } else { fib_iter(rem.sat_sub(1), b, a.wrap_add(b)) }
+}
+
+fn pure_tag(+s: String) -> String {
+    "P:".concat(s)
+}
+
+fn main() -> String {
+    provide { RealClock } { provide { RealFs } { provide { RealSqlite } { provide { RealCrypto } { provide { RealAsync } {
+        let +sc = Async.scope_new(10000);
+        let +n = 30;
+        let +t_cpu = Async.scope_spawn_cpu(sc, || fib_iter(n, 0, 1).to_str());
+        let +t_fs = Async.scope_spawn(sc, || {
+            let _w = match Fs.write_file("/tmp/dt_vt_offload.txt", "offload_disk_ok") { Result::Ok(b) => b, Result::Err(_e) => false };
+            match Fs.read_file("/tmp/dt_vt_offload.txt") { Result::Ok(s) => s, Result::Err(e) => e.msg }
+        });
+        let +t_sq = Async.scope_spawn(sc, || {
+            match Sqlite.exec("/tmp/dt_vt_offload.db", "SELECT 21 + 21;", "", "", "") { Result::Ok(s) => s.trim(), Result::Err(e) => e.msg }
+        });
+        let +t_cr = Async.scope_spawn(sc, || Crypto.pw_hash("pw1", "s1"));
+        let +items = Array::new().push("a").push("b").push("c").push("d").push("e");
+        let +pfx = "X-";
+        let +pm1 = Async.par_map(items, |x| pfx.concat(x));
+        let +pm2 = Async.par_map(items, pure_tag);
+        let +r_cpu = Async.scope_await(sc, t_cpu);
+        let +r_fs = Async.scope_await(sc, t_fs);
+        let +r_sq = Async.scope_await(sc, t_sq);
+        let +r_cr = Async.scope_await(sc, t_cr);
+        let _cl = Async.scope_close(sc);
+        let +m_pm = provide { MemAsync } { Async.par_map(items, |x| "M-".concat(x)) };
+        let +pm1_ok = pm1.len() == 5 && pm1.get_str(0) == "X-a" && pm1.get_str(4) == "X-e";
+        let +pm2_ok = pm2.len() == 5 && pm2.get_str(0) == "P:a" && pm2.get_str(4) == "P:e";
+        let +mpm_ok = m_pm.len() == 5 && m_pm.get_str(0) == "M-a" && m_pm.get_str(4) == "M-e";
+        let +cr_ok = r_cr.starts_with("$s256$s1$");
+        f"cpu=${r_cpu}|fs=${r_fs}|sq=${r_sq}|cr=${cr_ok.to_str()}|pm=${pm1_ok.to_str()}/${pm2_ok.to_str()}/${mpm_ok.to_str()}"
+    } } } } }
+}
+"#;
+        let +bin = "/tmp/dt_vt_offload.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        let (arm_im, arm_syms) = Emit.Build.lower_dirt_ir_with_syms("fn main() -> U64 { 42 }\n");
+        let (arm_hex, arm_err) = Ir.Arm64Mod.compile(arm_im, arm_syms);
+        let +arm_rc = if arm_err == "" && arm_hex.len() > 200 { 0 } else { 1 };
+        let +meta = Ir.Thunk.pack_meta(3, 1, 1);
+        let +meta_ok = Ir.Thunk.meta_count(meta) == 3 && Ir.Thunk.meta_ret_kind(meta) == 1 && Ir.Thunk.meta_flags(meta) == 1 && Ir.Thunk.ret_kind_of("Unit") == 3 && Ir.Thunk.ret_kind_of("Bool") == 4;
+        let +guide_rc = provide { RealSqlite } { provide { RealIo } { Cli.Tools.print_guide_topic("effects") } };
+        assert(bad_cpu.err.contains("MissingCapability"), f"impure spawn_cpu rejected: ${bad_cpu.err}")
+            .wrap_add(assert(bad_pmap.err.contains("MissingCapability"), f"impure par_map rejected: ${bad_pmap.err}"))
+            .wrap_add(assert_eq(cr.err, "", "vt offload compiles"))
+            .wrap_add(assert(out.contains("cpu=832040|fs=offload_disk_ok|sq=42|cr=1|pm=1/1/1"), f"cpu+ffi offload output: ${out}"))
+            .wrap_add(assert_eq(arm_rc, 0, "arm64 build with fiber stubs succeeds"))
+            .wrap_add(assert(meta_ok, "Ir.Thunk meta helpers work"))
+            .wrap_add(assert_eq(guide_rc, 0, "guide/effects prints cleanly"))
+    } }
+}
+
+host_test Test.VirtualThreads.selftest_fibers_nursery_and_cancellation() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"error Boom { msg: String }
+
+fn spawn_many(rem: U64, sc: U64, ch: U64, i: U64) -> U64 needs { Async } {
+    if rem == 0 {
+        i
+    } else {
+        let +lbl = f"f${i.to_str()}";
+        let _t = Async.scope_spawn(sc, || {
+            let _y = Async.yield_now();
+            let _s = Async.chan_send(ch, lbl);
+            lbl
+        });
+        spawn_many(rem.sat_sub(1), sc, ch, i.wrap_add(1))
+    }
+}
+
+fn drain_ch(rem: U64, ch: U64, acc: U64) -> U64 needs { Async } {
+    if rem == 0 { acc } else {
+        let +m = Async.chan_recv(ch);
+        drain_ch(rem.sat_sub(1), ch, if m.starts_with("f") { acc.wrap_add(1) } else { acc })
+    }
+}
+
+fn test_basic_and_pool() -> String needs { Async } {
+    let +ch = Async.chan_new(128);
+    let +sc = Async.scope_new(5000);
+    let _n = spawn_many(80, sc, ch, 0);
+    let +got = drain_ch(80, ch, 0);
+    let _cl = Async.scope_close(sc);
+    let +act = Async.scope_active(sc);
+    let _cc = Async.chan_close(ch);
+    f"pool=${got.to_str()}/${act.to_str()}"
+}
+
+fn test_sibling_err_cancel() -> String needs { Async, Clock } {
+    let +t0 = Clock.now();
+    let +sc = Async.scope_new(5000);
+    let +t_slow = Async.scope_spawn(sc, || {
+        let +ok = Clock.sleep_ms(5000);
+        if ok { "SLEPT_FULL" } else { "WOKE_CANCEL" }
+    });
+    let +t_err = Async.scope_spawn(sc, || {
+        let _s = Clock.sleep_ms(15);
+        Result::Err(Boom { msg: "BOOM_ERR" })
+    });
+    let +r_err = Async.scope_await(sc, t_err);
+    let +r_slow = Async.scope_await(sc, t_slow);
+    let _cl = Async.scope_close(sc);
+    let +dt = Clock.now().sat_sub(t0);
+    let +canc = Async.scope_is_cancelled(sc);
+    let +fast = dt < 2000;
+    f"err=${r_err}|slow=${r_slow}|canc=${canc.to_str()}|fast=${fast.to_str()}"
+}
+
+fn test_explicit_cancel_and_nested() -> String needs { Async, Clock } {
+    let +t0 = Clock.now();
+    let +outer = Async.scope_new(5000);
+    let +t_nested = Async.scope_spawn(outer, || {
+        let +inner = Async.scope_new(5000);
+        let +ti = Async.scope_spawn(inner, || {
+            let +ok = Clock.sleep_ms(5000);
+            if ok { "INNER_FULL" } else { "INNER_CANCEL" }
+        });
+        let +ri = Async.scope_await(inner, ti);
+        let _ci = Async.scope_close(inner);
+        ri
+    });
+    let _w = Clock.sleep_ms(15);
+    let _cx = Async.scope_cancel(outer);
+    let +rn = Async.scope_await(outer, t_nested);
+    let _co = Async.scope_close(outer);
+    let +dt = Clock.now().sat_sub(t0);
+    let +fast = dt < 2000;
+    f"nest=${rn}|fast=${fast.to_str()}|act=${Async.scope_active(outer).to_str()}"
+}
+
+fn test_cap_inherit() -> String needs { Async, Fs } {
+    let _w = match Fs.write_file("/vt/hello", "from_parent") { Result::Ok(b) => b, Result::Err(_e) => false };
+    let +sc = Async.scope_new(5000);
+    let +t1 = Async.scope_spawn(sc, || {
+        match Fs.read_file("/vt/hello") { Result::Ok(s) => s, Result::Err(e) => e.msg }
+    });
+    let +r1 = Async.scope_await(sc, t1);
+    let _cl = Async.scope_close(sc);
+    f"cap=${r1}"
+}
+
+fn main() -> String {
+    provide { RealClock } { provide { RealAsync } {
+        let +a = test_basic_and_pool();
+        let +b = test_sibling_err_cancel();
+        let +c = test_explicit_cancel_and_nested();
+        let +d = provide { MemFs } { test_cap_inherit() };
+        f"${a}##${b}##${c}##${d}"
+    } }
+}
+"#;
+        let +bin = "/tmp/dt_vt_fibers.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "vt fibers/nursery compiles")
+            .wrap_add(assert(out.contains("pool=80/0"), f"80 fibers pool: ${out}"))
+            .wrap_add(assert(out.contains("err=BOOM_ERR") && out.contains("canc=1|fast=1"), f"sibling err cancel: ${out}"))
+            .wrap_add(assert(out.contains("nest=CANCELLED|fast=1|act=0"), f"nested scope cancel: ${out}"))
+            .wrap_add(assert(out.contains("cap=from_parent"), f"capability inheritance: ${out}"))
+    } }
+}
+
+host_test Test.VirtualThreads.selftest_http_slow_client_and_reuseport_workers() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn accept_n(rem: U64, sh: U64, sc: U64) -> U64 needs { Http, Async } {
+    if rem == 0 { 0 } else {
+        match Http.accept(sh) {
+            Result::Ok(ch) => {
+                let _t = Async.scope_spawn(sc, || {
+                    let +p = Http.req_path(ch);
+                    let _r = match Http.respond(ch, 200, "ok:".concat(p)) { Result::Ok(b) => b, Result::Err(_e) => false };
+                    p
+                });
+                accept_n(rem.sat_sub(1), sh, sc)
+            },
+            Result::Err(_e) => 0,
+        }
+    }
+}
+
+fn run_slow_client_test() -> String needs { Http, Net, Async, Clock } {
+    let +sh = match Http.listen(19611) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+    if sh == 0 {
+        "LISTEN_FAIL"
+    } else {
+        let +sc = Async.scope_new(5000);
+        let +t_srv = Async.scope_spawn(sc, || {
+            let +csc = Async.scope_new(4000);
+            let _a = accept_n(3, sh, csc);
+            let _cc = Async.scope_close(csc);
+            "srv_done"
+        });
+        let _y = Async.yield_now();
+        let +slow_fd = match Net.tcp_connect("127.0.0.1", 19611) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+        let _pw = match Net.tcp_write(slow_fd, "GET /sl") { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let _y2 = Clock.sleep_ms(10);
+        let +t0 = Clock.now();
+        let +r1 = match Http.get("http://127.0.0.1:19611/fast1") { Result::Ok(s) => s, Result::Err(e) => e.msg };
+        let +r2 = match Http.get("http://127.0.0.1:19611/fast2") { Result::Ok(s) => s, Result::Err(e) => e.msg };
+        let +dt_fast = Clock.now().sat_sub(t0);
+        let _pw2 = match Net.tcp_write(slow_fd, "ow HTTP/1.1\r\nHost: x\r\n\r\n") { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let +r_slow = match Net.tcp_read(slow_fd, 256) { Result::Ok(s) => s, Result::Err(e) => e.msg };
+        let _cs = match Net.tcp_close(slow_fd) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +sd = Async.scope_await(sc, t_srv);
+        let _cl = Async.scope_close(sc);
+        let _ch = match Http.close(sh) { Result::Ok(b) => b, Result::Err(_e) => false };
+        let +fast_ok = dt_fast < 1500;
+        let +slow_ok = r_slow.contains("ok:/slow");
+        f"slow_test=${r1}|${r2}|slow=${slow_ok.to_str()}|fast=${fast_ok.to_str()}|${sd}"
+    }
+}
+
+fn accept_until_cancel(rem: U64, sh: U64, sc: U64) -> U64 needs { Http, Async } {
+    if rem == 0 || Async.scope_is_cancelled(sc) {
+        0
+    } else {
+        match Http.accept(sh) {
+            Result::Ok(ch) => {
+                let _t = Async.scope_spawn(sc, || {
+                    let +p = Http.req_path(ch);
+                    let _r = match Http.respond(ch, 200, "w:".concat(p)) { Result::Ok(b) => b, Result::Err(_e) => false };
+                    p
+                });
+                accept_until_cancel(rem.sat_sub(1), sh, sc)
+            },
+            Result::Err(_e) => 0,
+        }
+    }
+}
+
+fn send_n_gets(rem: U64, ok_cnt: U64) -> U64 needs { Http, Clock } {
+    if rem == 0 { ok_cnt } else {
+        let +res = match Http.get(f"http://127.0.0.1:19612/req${rem.to_str()}") {
+            Result::Ok(s) => if s.starts_with("w:/req") { 1 } else { 0 },
+            Result::Err(_e) => { let _z = Clock.sleep_ms(10); 0 },
+        };
+        send_n_gets(rem.sat_sub(1), ok_cnt.wrap_add(res))
+    }
+}
+
+fn run_reuseport_workers_test() -> String needs { Http, Async, Clock } {
+    let +sc = Async.scope_new(5000);
+    let +tw = Async.scope_spawn(sc, || {
+        let +n = Async.spawn_workers(2, || {
+            let +sh = match Http.listen_reuseport(19612) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+            if sh == 0 {
+                "LISTEN_RP_ERR"
+            } else {
+                let +wsc = Async.scope_new(450);
+                let _acc = Async.scope_spawn(wsc, || {
+                    let _a = accept_until_cancel(64, sh, wsc);
+                    "done"
+                });
+                let _wc = Async.scope_close(wsc);
+                let _ch = match Http.close(sh) { Result::Ok(b) => b, Result::Err(_e) => false };
+                "worker_ok"
+            }
+        });
+        n.to_str()
+    });
+    let _sl = Clock.sleep_ms(80);
+    let +ok_n = send_n_gets(8, 0);
+    let +w_done = Async.scope_await(sc, tw);
+    let _cl = Async.scope_close(sc);
+    f"rp_workers=${w_done}|reqs=${ok_n.to_str()}"
+}
+
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealNet } { provide { RealAsync } {
+        let +s1 = run_slow_client_test();
+        let +s2 = run_reuseport_workers_test();
+        f"${s1}##${s2}"
+    } } } }
+}
+"#;
+        let +bin = "/tmp/dt_vt_http.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "vt http slow-client + reuseport compiles")
+            .wrap_add(assert(out.contains("slow_test=ok:/fast1|ok:/fast2|slow=1|fast=1|srv_done"), f"slow client non-blocking http: ${out}"))
+            .wrap_add(assert(out.contains("rp_workers=2|reqs=8"), f"SO_REUSEPORT 2 workers served 8 reqs: ${out}"))
+    } }
+}
+
+host_test Test.VirtualThreads.selftest_max_concurrency_channels_and_memasync() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn spawn_bounded(rem: U64, sc: U64, ch: U64, i: U64) -> U64 needs { Async, Clock } {
+    if rem == 0 { i } else {
+        let +id = i;
+        let _t = Async.scope_spawn(sc, || {
+            let +t0 = Clock.now();
+            let _sl = Clock.sleep_ms(100);
+            let +t1 = Clock.now();
+            let _s = Async.chan_send(ch, f"${id.to_str()}:${t0.to_str()}->${t1.to_str()}");
+            "ok"
+        });
+        spawn_bounded(rem.sat_sub(1), sc, ch, i.wrap_add(1))
+    }
+}
+
+fn collect_ch(rem: U64, ch: U64, acc: StrBuf) -> String needs { Async } {
+    if rem == 0 { acc.finish() } else {
+        let +m = Async.chan_recv(ch);
+        let +a1 = if acc.len() > 0 { acc.push(",").push(m) } else { acc.push(m) };
+        collect_ch(rem.sat_sub(1), ch, a1)
+    }
+}
+
+fn run_bounded_and_chan() -> String needs { Async, Clock } {
+    let +t_start = Clock.now();
+    let +ch = Async.chan_new(2);
+    let +sc = Async.scope_new_bounded(10000, 2);
+    let _sp = spawn_bounded(6, sc, ch, 0);
+    let +log = collect_ch(6, ch, StrBuf::new());
+    let _cl = Async.scope_close(sc);
+    let +t_end = Clock.now();
+    let _cc = Async.chan_close(ch);
+    let +after_close = Async.chan_recv(ch);
+    let +s_tmo = Async.scope_new(500);
+    let +t_long = Async.scope_spawn(s_tmo, || {
+        let +ok = Clock.sleep_ms(5000);
+        if ok { "FULL" } else { "CANCELLED_SLEEP" }
+    });
+    let +r_tmo = Async.scope_await(s_tmo, t_long);
+    let _c_tmo = Async.scope_close(s_tmo);
+    let +dt = t_end.sat_sub(t_start);
+    f"dt=${dt.to_str()}|tmo=${r_tmo}|closed=${after_close}|log=${log}"
+}
+
+fn main() -> String {
+    provide { RealClock } {
+        let +m1 = provide { MemAsync } { run_bounded_and_chan() };
+        let +m2 = provide { MemAsync } { run_bounded_and_chan() };
+        f"M1=${m1}##M2=${m2}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_vt_memasync.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out(bin, "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "memasync deterministic compiles")
+            .wrap_add(assert(out.contains("dt=300|tmo=TIMEOUT|closed=|"), f"virtual time bounded max_concurrency=2 (6 tasks*100ms/2=300ms): ${out}"))
+            .wrap_add(assert(out.contains("0:1000->1100,1:1000->1100,2:1100->1200,3:1100->1200,4:1200->1300,5:1200->1300"), f"deterministic virtual-time wave schedule: ${out}"))
+    } }
+}
+

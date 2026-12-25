@@ -1,0 +1,449 @@
+@runtime(ext) fn Rt.Sched.rt__fiber_trampoline(f: U64) -> U64 {
+    let +s = Rt.Sched.rt_cur_sched();
+    let _rp = Rt.Fiber.rt_fiber_reap(s);
+    let +sc = __dirt_ld64(f, 40);
+    let +env = __dirt_ld64(f, 48);
+    let +ok_buf = __dirt_alloc(8);
+    let +res = Rt.Fiber.rt_thunk_exec(env, ok_buf);
+    let _ce = __dirt_st64(f, 48, 0);
+    let _dr = Rt.Fiber.rt_thunk_drop(env);
+    let +ok = __dirt_ld64(ok_buf, 0);
+    let +sc_canc = if sc != 0 { __dirt_ld64(sc, 40) } else { 0 };
+    let _fin = if ok == 0 {
+        let _s1 = __dirt_st64(f, 32, 9);
+        let _s2 = __dirt_st64(f, 56, res);
+        if sc != 0 { Rt.Sched.rt_scope_cancel_rec(64, s, sc, res) } else { 0 }
+    } else if sc_canc != 0 {
+        let _s1 = __dirt_st64(f, 32, 8);
+        let +fr = __dirt_ld64(sc, 48);
+        __dirt_st64(f, 56, if fr != 0 { fr } else { __dirt_str_ptr("CANCELLED") })
+    } else {
+        let _s1 = __dirt_st64(f, 32, 7);
+        __dirt_st64(f, 56, res)
+    };
+    let _up = if sc != 0 {
+        let _rc = __dirt_st64(sc, 24, __dirt_ld64(sc, 24).sat_sub(1));
+        let _ac = __dirt_st64(sc, 32, __dirt_ld64(sc, 32).sat_sub(1));
+        let _ad = Rt.Sched.rt_scope_try_admit(s, sc);
+        if __dirt_ld64(sc, 32) == 0 {
+            let +cw = __dirt_ld64(sc, 80);
+            if cw != 0 { let _z = __dirt_st64(sc, 80, 0); Rt.Sched.rt_wake_fiber(s, cw, 0) } else { 0 }
+        } else { 0 }
+    } else { 0 };
+    let +jw = __dirt_ld64(f, 120);
+    let _wj = if jw != 0 { let _z = __dirt_st64(f, 120, 0); Rt.Sched.rt_wake_fiber(s, jw, 0) } else { 0 };
+    let _reap = __dirt_st64(s, 88, f);
+    Rt.Sched.rt_sched_park(s, f)
+}
+
+@runtime(ext) fn Rt.Sched.rt__mem_now_hook() -> U64 {
+    let +s = __dirt_gget(851);
+    if s == 0 { 1000 } else { __dirt_ld64(s, 120) }
+}
+
+@runtime(ext) fn Rt.Sched.rt__mem_sleep_hook(ms: U64) -> U64 {
+    Rt.Sched.rt__sched_sleep_hook(ms)
+}
+
+@runtime(ext) fn Rt.Sched.rt__sched_sleep_hook(ms: U64) -> U64 {
+    let +s = Rt.Sched.rt_cur_sched();
+    if s == 0 {
+        let +ts = __dirt_alloc(16);
+        let _a = __dirt_st64(ts, 0, ms.wrap_div(1000));
+        let _b = __dirt_st64(ts, 8, ms.wrap_rem(1000).wrap_mul(1000000));
+        let _r = __dirt_sys6(35, ts, 0, 0, 0, 0, 0);
+        1
+    } else {
+        let +cur_f = __dirt_ld64(s, 8);
+        if Rt.Sched.rt_fiber_is_cancelled(cur_f) == 1 {
+            0
+        } else if ms == 0 {
+            let _y = Rt.Sched.rt_sched_yield(s);
+            1
+        } else {
+            let +dl = Rt.Sched.rt_now_for(s).wrap_add(ms);
+            let _st = __dirt_st64(cur_f, 32, 3);
+            let _dl = __dirt_st64(cur_f, 88, dl);
+            let _ws = __dirt_st64(cur_f, 104, 0);
+            let _aw = __dirt_st64(s, 56, Rt.Coll.rt__array_push(__dirt_ld64(s, 56), cur_f));
+            let _pk = Rt.Sched.rt_sched_park(s, cur_f);
+            if __dirt_ld64(cur_f, 104) == 2 { 0 } else { 1 }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt__sched_wait_fd_hook(fd: U64, events: U64, timeout_ms: U64) -> U64 {
+    let +s = __dirt_gget(850);
+    if s == 0 {
+        1
+    } else {
+        let +cur_f = __dirt_ld64(s, 8);
+        if Rt.Sched.rt_fiber_is_cancelled(cur_f) == 1 {
+            2
+        } else {
+            let +ep = __dirt_ld64(s, 0);
+            let +ev = __dirt_ld64(s, 104);
+            let +mask = events.bit_or(1073741824);
+            let _e0 = __dirt_st64(ev, 0, mask);
+            let _e1 = __dirt_st64(ev, 4, cur_f);
+            let +rc0 = __dirt_sys6(233, ep, 1, fd, ev, 0, 0);
+            let +rc = if rc0 == 18446744073709551599 { __dirt_sys6(233, ep, 3, fd, ev, 0, 0) } else { rc0 };
+            if Rt.Fiber.rt_is_err(rc) == 1 {
+                1
+            } else {
+                let +dl = if timeout_ms > 0 { Rt.Fiber.rt_mono_ms().wrap_add(timeout_ms) } else { 0 };
+                let _s1 = __dirt_st64(cur_f, 32, 2);
+                let _s2 = __dirt_st64(cur_f, 80, fd.wrap_add(1));
+                let _s3 = __dirt_st64(cur_f, 88, dl);
+                let _s4 = __dirt_st64(cur_f, 104, 0);
+                let _aw = __dirt_st64(s, 56, Rt.Coll.rt__array_push(__dirt_ld64(s, 56), cur_f));
+                let _pk = Rt.Sched.rt_sched_park(s, cur_f);
+                let _dl2 = Rt.Sched.rt_ep_del_if(s, cur_f);
+                let +wst = __dirt_ld64(cur_f, 104);
+                if wst == 2 { 2 } else if wst == 1 { 0 } else { 1 }
+            }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_cancel_children_loop(rem: U64, s: U64, arr: U64, i: U64, reason: U64) -> U64 {
+    if rem == 0 { 0 } else {
+        let +ln = Rt.Core.rt__array_len(arr);
+        if i >= ln { 0 } else {
+            let +cs = Rt.Core.rt__array_get_u64(arr, i);
+            let _x = if cs != 0 { Rt.Sched.rt_scope_cancel_rec(rem.sat_sub(1), s, cs, reason) } else { 0 };
+            Rt.Sched.rt_cancel_children_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), reason)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_cancel_sem_loop(rem: U64, s: U64, sc: U64, arr: U64, i: U64, reason: U64) -> U64 {
+    let +ln = Rt.Core.rt__array_len(arr);
+    if rem == 0 || i >= ln { 0 } else {
+        let +f = Rt.Core.rt__array_get_u64(arr, i);
+        let _x = if f != 0 && __dirt_ld64(f, 32) == 6 {
+            let _st = __dirt_st64(f, 32, 8);
+            let _rs = __dirt_st64(f, 56, reason);
+            let +env = __dirt_ld64(f, 48);
+            let _dr = if env != 0 { let _c = __dirt_st64(f, 48, 0); Rt.Fiber.rt_thunk_drop(env) } else { 0 };
+            let +sb = __dirt_ld64(f, 16);
+            let +ss = __dirt_ld64(f, 24);
+            let _sf = if sb != 0 { let _c = __dirt_st64(f, 16, 0); Rt.Fiber.rt_stack_free(s, sb, ss) } else { 0 };
+            let _ac = __dirt_st64(sc, 32, __dirt_ld64(sc, 32).sat_sub(1));
+            let +jw = __dirt_ld64(f, 120);
+            let _wk = if jw != 0 { let _c = __dirt_st64(f, 120, 0); Rt.Sched.rt_wake_fiber(s, jw, 2) } else { 0 };
+            1
+        } else { 0 };
+        Rt.Sched.rt_cancel_sem_loop(rem.sat_sub(1), s, sc, arr, i.wrap_add(1), reason)
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_cancel_tasks_loop(rem: U64, s: U64, arr: U64, i: U64, cur_f: U64) -> U64 {
+    let +ln = Rt.Core.rt__array_len(arr);
+    if rem == 0 || i >= ln { 0 } else {
+        let +f = Rt.Core.rt__array_get_u64(arr, i);
+        let _x = if f != 0 && f != cur_f {
+            let +st = __dirt_ld64(f, 32);
+            if st == 2 || st == 3 || st == 4 || st == 5 {
+                Rt.Sched.rt_wake_fiber(s, f, 2)
+            } else { 0 }
+        } else { 0 };
+        Rt.Sched.rt_cancel_tasks_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), cur_f)
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_check_scopes_loop(rem: U64, s: U64, arr: U64, i: U64, now: U64, min_ms: U64) -> U64 {
+    let +ln = Rt.Core.rt__array_len(arr);
+    if rem == 0 || i >= ln { min_ms } else {
+        let +sc = Rt.Core.rt__array_get_u64(arr, i);
+        let +nm = if sc != 0 && __dirt_ld64(sc, 40) == 0 && __dirt_ld64(sc, 32) > 0 {
+            let +dl = __dirt_ld64(sc, 8);
+            if dl > 0 {
+                if now >= dl {
+                    let _c = Rt.Sched.rt_scope_cancel_rec(32, s, sc, __dirt_str_ptr("TIMEOUT"));
+                    0
+                } else {
+                    let +d = dl.sat_sub(now);
+                    if min_ms == 18446744073709551615 || d < min_ms { d } else { min_ms }
+                }
+            } else { min_ms }
+        } else { min_ms };
+        Rt.Sched.rt_check_scopes_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), now, nm)
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_check_waiters_loop(rem: U64, s: U64, arr: U64, i: U64, now: U64, kept: U64, min_ms: U64) -> U64 {
+    let +ln = Rt.Core.rt__array_len(arr);
+    if rem == 0 || i >= ln {
+        let _sw = __dirt_st64(s, 56, kept);
+        min_ms
+    } else {
+        let +f = Rt.Core.rt__array_get_u64(arr, i);
+        let +st = if f != 0 { __dirt_ld64(f, 32) } else { 0 };
+        if f != 0 && (st == 2 || st == 3) {
+            let +dl = __dirt_ld64(f, 88);
+            if dl > 0 && now >= dl {
+                let +ws = if st == 3 { 0 } else { 1 };
+                let _wk = Rt.Sched.rt_wake_fiber(s, f, ws);
+                Rt.Sched.rt_check_waiters_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), now, kept, 0)
+            } else {
+                let +nm = if dl > 0 {
+                    let +d = dl.sat_sub(now);
+                    if min_ms == 18446744073709551615 || d < min_ms { d } else { min_ms }
+                } else { min_ms };
+                Rt.Sched.rt_check_waiters_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), now, Rt.Coll.rt__array_push(kept, f), nm)
+            }
+        } else {
+            Rt.Sched.rt_check_waiters_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), now, kept, min_ms)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_cur_sched() -> U64 {
+    let +s = __dirt_gget(849);
+    if s != 0 { s } else { __dirt_gget(850) }
+}
+
+@runtime(ext) fn Rt.Sched.rt_ep_del_if(s: U64, f: U64) -> U64 {
+    let +wfd = __dirt_ld64(f, 80);
+    if wfd > 0 {
+        let +ep = __dirt_ld64(s, 0);
+        let _d = __dirt_sys6(233, ep, 2, wfd.sat_sub(1), 0, 0, 0);
+        let _c = __dirt_st64(f, 80, 0);
+        1
+    } else { 0 }
+}
+
+@runtime(ext) fn Rt.Sched.rt_fiber_is_cancelled(f: U64) -> U64 {
+    if f == 0 { 0 } else {
+        let +sc = __dirt_ld64(f, 40);
+        if sc == 0 { 0 } else if __dirt_ld64(sc, 40) != 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_harvest_ep_loop(rem: U64, s: U64, buf: U64, i: U64, n: U64) -> U64 {
+    if rem == 0 || i >= n { 0 } else {
+        let +f = __dirt_ld64(buf, i.wrap_mul(12).wrap_add(4));
+        let _w = if f != 0 && __dirt_ld64(f, 32) == 2 { Rt.Sched.rt_wake_fiber(s, f, 0) } else { 0 };
+        Rt.Sched.rt_harvest_ep_loop(rem.sat_sub(1), s, buf, i.wrap_add(1), n)
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_mem_activate() -> U64 {
+    let +s0 = __dirt_gget(851);
+    let +s = if s0 == 0 { Rt.Sched.rt_sched_new_mode(1) } else { s0 };
+    let _ac = __dirt_gset(849, s);
+    let _h1 = __dirt_gset(854, Rt.Fiber.rt__sched_sleep_hook_addr());
+    let _h2 = __dirt_gset(855, Rt.Fiber.rt__mem_now_hook_addr());
+    let _h3 = __dirt_gset(856, 0);
+    let _h4 = __dirt_gset(857, 0);
+    s
+}
+
+@runtime(ext) fn Rt.Sched.rt_now_for(s: U64) -> U64 {
+    if __dirt_ld64(s, 112) == 1 { __dirt_ld64(s, 120) } else { Rt.Fiber.rt_mono_ms() }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_activate() -> U64 {
+    let +s0 = __dirt_gget(850);
+    let +s = if s0 == 0 { Rt.Sched.rt_sched_new_mode(0) } else { s0 };
+    let _ac = __dirt_gset(849, s);
+    let _h1 = __dirt_gset(854, Rt.Fiber.rt__sched_sleep_hook_addr());
+    let _h2 = __dirt_gset(855, 0);
+    let _h3 = __dirt_gset(856, Rt.Fiber.rt__sched_wait_fd_hook_addr());
+    let _h4 = __dirt_gset(857, Rt.Fiber.rt__pool_offload_hook_addr());
+    s
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_enqueue(s: U64, f: U64) -> U64 {
+    if f == 0 { 0 } else {
+        let +st = __dirt_ld64(f, 32);
+        if st == 7 || st == 8 || st == 9 { 0 } else {
+            let _s0 = __dirt_st64(f, 32, 0);
+            let +q = __dirt_ld64(s, 24);
+            let _q = __dirt_st64(s, 24, Rt.Coll.rt__array_push(q, f));
+            1
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_has_ready(s: U64) -> U64 {
+    let +q = __dirt_ld64(s, 24);
+    let +hd = __dirt_ld64(s, 32);
+    if hd < Rt.Core.rt__array_len(q) { 1 } else { 0 }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_new() -> U64 {
+    Rt.Sched.rt_sched_new_mode(0)
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_new_mode(is_mem: U64) -> U64 {
+    let +s = __dirt_alloc(128);
+    let +ep = if is_mem == 1 { 0 } else { __dirt_sys6(291, 524288, 0, 0, 0, 0, 0) };
+    let +rf = __dirt_alloc(128);
+    let +en = Rt.Fiber.rt_eff_count();
+    let +snap = Rt.Fiber.rt_eff_snapshot();
+    let _r0 = __dirt_st64(rf, 0, 0);
+    let _r1 = __dirt_st64(rf, 32, 1);
+    let _r2 = __dirt_st64(rf, 64, snap);
+    let _r3 = __dirt_st64(rf, 72, en);
+    let _s0 = __dirt_st64(s, 0, ep);
+    let _s1 = __dirt_st64(s, 8, rf);
+    let _s2 = __dirt_st64(s, 16, rf);
+    let _s3 = __dirt_st64(s, 24, Rt.Core.rt__array_new());
+    let _s4 = __dirt_st64(s, 32, 0);
+    let _s5 = __dirt_st64(s, 40, 0);
+    let _s6 = __dirt_st64(s, 48, 0);
+    let _s7 = __dirt_st64(s, 56, Rt.Core.rt__array_new());
+    let _s8 = __dirt_st64(s, 64, Rt.Core.rt__array_new());
+    let _s9 = __dirt_st64(s, 72, Rt.Core.rt__array_new());
+    let _sa = __dirt_st64(s, 80, 1);
+    let _sb = __dirt_st64(s, 88, 0);
+    let _sc = __dirt_st64(s, 96, if is_mem == 1 { 0 } else { __dirt_alloc(768) });
+    let _sd = __dirt_st64(s, 104, if is_mem == 1 { 0 } else { __dirt_alloc(16) });
+    let _se = __dirt_st64(s, 112, is_mem);
+    let _sf = __dirt_st64(s, 120, 1000);
+    let _g = __dirt_gset(if is_mem == 1 { 851 } else { 850 }, s);
+    s
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_park(s: U64, cur_f: U64) -> U64 {
+    let +nxt = Rt.Sched.rt_sched_pick_loop(100000000, s, cur_f);
+    let _st = __dirt_st64(nxt, 32, 1);
+    Rt.Fiber.rt_fiber_switch_ctx(s, cur_f, nxt)
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_pick_loop(rem: U64, s: U64, cur_f: U64) -> U64 {
+    if rem == 0 {
+        __dirt_ld64(s, 16)
+    } else {
+        let +is_mem = __dirt_ld64(s, 112);
+        let +now = Rt.Sched.rt_now_for(s);
+        let +scs = __dirt_ld64(s, 64);
+        let +m0 = Rt.Sched.rt_check_scopes_loop(Rt.Core.rt__array_len(scs).wrap_add(1), s, scs, 0, now, 18446744073709551615);
+        let +ws = __dirt_ld64(s, 56);
+        let +m1 = Rt.Sched.rt_check_waiters_loop(Rt.Core.rt__array_len(ws).wrap_add(1), s, ws, 0, now, Rt.Core.rt__array_new(), m0);
+        let +has_r = Rt.Sched.rt_sched_has_ready(s);
+        let _io = if is_mem == 1 {
+            if has_r == 0 && m1 < 18446744073709551615 {
+                let _adv = __dirt_st64(s, 120, now.wrap_add(if m1 == 0 { 1 } else { m1 }));
+                1
+            } else { 0 }
+        } else {
+            let +ep_to = if has_r == 1 { 0 } else if m1 == 18446744073709551615 { 50 } else { m1 };
+            Rt.Sched.rt_sched_poll_io(s, ep_to)
+        };
+        let +nxt = Rt.Sched.rt_sched_pop_ready(1024, s);
+        if nxt != 0 {
+            nxt
+        } else if is_mem == 1 && m1 < 18446744073709551615 {
+            Rt.Sched.rt_sched_pick_loop(rem.sat_sub(1), s, cur_f)
+        } else if Rt.Core.rt__array_len(__dirt_ld64(s, 56)) == 0 && m1 == 18446744073709551615 {
+            let +rf = __dirt_ld64(s, 16);
+            if rf != cur_f { rf } else { cur_f }
+        } else {
+            Rt.Sched.rt_sched_pick_loop(rem.sat_sub(1), s, cur_f)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_poll_io(s: U64, timeout_ms: U64) -> U64 {
+    let +ep = __dirt_ld64(s, 0);
+    let +buf = __dirt_ld64(s, 96);
+    let +n = __dirt_sys6(232, ep, buf, 64, timeout_ms, 0, 0);
+    if n > 0 && n < 18446744073709547520 {
+        let _h = Rt.Sched.rt_harvest_ep_loop(n.wrap_add(1), s, buf, 0, n);
+        n
+    } else { 0 }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_pop_ready(rem: U64, s: U64) -> U64 {
+    let +q = __dirt_ld64(s, 24);
+    let +hd = __dirt_ld64(s, 32);
+    let +ln = Rt.Core.rt__array_len(q);
+    if rem == 0 || hd >= ln {
+        let _r1 = if ln > 0 { let _a = __dirt_st64(s, 24, Rt.Core.rt__array_new()); __dirt_st64(s, 32, 0) } else { 0 };
+        0
+    } else {
+        let +f = Rt.Core.rt__array_get_u64(q, hd);
+        let +nhd = hd.wrap_add(1);
+        let _u = if nhd >= ln {
+            let _a = __dirt_st64(s, 24, Rt.Core.rt__array_new());
+            __dirt_st64(s, 32, 0)
+        } else {
+            __dirt_st64(s, 32, nhd)
+        };
+        if f != 0 && __dirt_ld64(f, 32) == 0 {
+            f
+        } else {
+            Rt.Sched.rt_sched_pop_ready(rem.sat_sub(1), s)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_sched_yield(s: U64) -> U64 {
+    let +cur_f = __dirt_ld64(s, 8);
+    let _en = Rt.Sched.rt_sched_enqueue(s, cur_f);
+    Rt.Sched.rt_sched_park(s, cur_f)
+}
+
+@runtime(ext) fn Rt.Sched.rt_scope_admit_loop(rem: U64, s: U64, sc: U64, sem: U64, i: U64) -> U64 {
+    let +ln = Rt.Core.rt__array_len(sem);
+    if rem == 0 || i >= ln { 0 } else {
+        let +f = Rt.Core.rt__array_get_u64(sem, i);
+        if f != 0 && __dirt_ld64(f, 32) == 6 {
+            let _rc = __dirt_st64(sc, 24, __dirt_ld64(sc, 24).wrap_add(1));
+            Rt.Sched.rt_sched_enqueue(s, f)
+        } else {
+            Rt.Sched.rt_scope_admit_loop(rem.sat_sub(1), s, sc, sem, i.wrap_add(1))
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_scope_cancel_rec(rem: U64, s: U64, sc: U64, reason: U64) -> U64 {
+    if rem == 0 || sc == 0 || __dirt_ld64(sc, 40) != 0 {
+        0
+    } else {
+        let _c = __dirt_st64(sc, 40, 1);
+        let +rs = if reason != 0 { reason } else { __dirt_str_ptr("CANCELLED") };
+        let _r = __dirt_st64(sc, 48, rs);
+        let +sem = __dirt_ld64(sc, 64);
+        let _sm = Rt.Sched.rt_cancel_sem_loop(Rt.Core.rt__array_len(sem).wrap_add(1), s, sc, sem, 0, rs);
+        let _cs = __dirt_st64(sc, 64, Rt.Core.rt__array_new());
+        let +ts = __dirt_ld64(sc, 56);
+        let +cur_f = __dirt_ld64(s, 8);
+        let _tk = Rt.Sched.rt_cancel_tasks_loop(Rt.Core.rt__array_len(ts).wrap_add(1), s, ts, 0, cur_f);
+        let +ch = __dirt_ld64(sc, 88);
+        let _cc = Rt.Sched.rt_cancel_children_loop(rem.sat_sub(1), s, ch, 0, rs);
+        let _cw = if __dirt_ld64(sc, 32) == 0 {
+            let +cw_f = __dirt_ld64(sc, 80);
+            if cw_f != 0 { let _z = __dirt_st64(sc, 80, 0); Rt.Sched.rt_wake_fiber(s, cw_f, 0) } else { 0 }
+        } else { 0 };
+        1
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_scope_try_admit(s: U64, sc: U64) -> U64 {
+    if sc == 0 || __dirt_ld64(sc, 40) != 0 { 0 } else {
+        let +mc = __dirt_ld64(sc, 16);
+        let +rc = __dirt_ld64(sc, 24);
+        if mc > 0 && rc >= mc { 0 } else {
+            let +sem = __dirt_ld64(sc, 64);
+            let +ln = Rt.Core.rt__array_len(sem);
+            Rt.Sched.rt_scope_admit_loop(ln.wrap_add(1), s, sc, sem, 0)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Sched.rt_wake_fiber(s: U64, f: U64, status: U64) -> U64 {
+    if f == 0 { 0 } else {
+        let +st = __dirt_ld64(f, 32);
+        if st == 2 || st == 3 || st == 4 || st == 5 {
+            let _d = Rt.Sched.rt_ep_del_if(s, f);
+            let _dl = __dirt_st64(f, 88, 0);
+            let _ws = __dirt_st64(f, 104, status);
+            Rt.Sched.rt_sched_enqueue(s, f)
+        } else { 0 }
+    }
+}
+

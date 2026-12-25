@@ -58,7 +58,7 @@ fn run_q() -> Result<Bool, QueueErr> needs { Fs, Queue, Clock } {
     Result::Ok(jid > 0 && clm.contains("\trun\t{}") && rec == 1 && cm_mon && cm_sun == false)
 }
 fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } { provide { RealProcess } { provide { RealArchive } { provide { RealDbPool } { provide { RealQueue } {
+    provide { RealClock } { provide { RealHttp } { provide { RealAsync } { provide { RealFs } { provide { RealCrypto } { provide { RealProcess } { provide { RealArchive } { provide { RealDbPool } { provide { RealQueue } {
         let +sigv4 = Crypto.aws_sigv4_headers("PUT", "https://r2.example.com/bucket/key.tgz?part=1", "auto", "s3", "AKIA", "SECRET", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20261224T120000Z");
         let +hk = Crypto.hmac_sha256_hex_key("4a656665", "what do ya want for nothing?");
         let +ok_crypto = sigv4.contains("Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261224/auto/s3/aws4_request") && hk == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
@@ -72,10 +72,11 @@ fn main() -> String {
         let +ok_proc = rc1 == 0 && pout == "clean42|" && rc_tmo == 124;
         let +ok_db = match run_db() { Result::Ok(b) => b, Result::Err(_e) => false };
         let +ok_q = match run_q() { Result::Ok(b) => b, Result::Err(_e) => false };
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "/tmp/dt_ext_srv.bin", "", "");
+        let +sc = Async.scope_new(15000);
+        let +t = Async.scope_spawn_exec(sc, "/tmp/dt_ext_srv.bin", "", "");
         let +r_http = retry_req(200, "http://127.0.0.1:18987/old");
-        let _sw = Tasks.chan_recv(ch);
+        let _sw = Async.scope_await(sc, t);
+        let _cl = Async.scope_close(sc);
         let +ok_http = r_http.starts_with("200\n") && r_http.contains("X-Stream: sse") && r_http.contains("data: tok_abc|Hello\n\ndata: done\n\n");
         f"crypto=${ok_crypto.to_str()}|tar=${ok_tar.to_str()}|proc=${ok_proc.to_str()}|db=${ok_db.to_str()}|q=${ok_q.to_str()}|http=${ok_http.to_str()}"
     } } } } } } } } }
@@ -168,15 +169,16 @@ s.close()
     }
 }
 fn main() -> String {
-    provide { RealClock } { provide { RealHttp } { provide { RealTasks } { provide { RealFs } { provide { RealCrypto } {
-        let +ch = Tasks.chan_new();
-        let _sp = Tasks.spawn_exec(ch, "python3", "/tmp/dt_hc_srv.py", "");
+    provide { RealClock } { provide { RealHttp } { provide { RealAsync } { provide { RealFs } { provide { RealCrypto } {
+        let +sc = Async.scope_new(15000);
+        let +t = Async.scope_spawn_exec(sc, "python3", "/tmp/dt_hc_srv.py", "");
         let +r1 = retry_post(200);
         let +r2 = match Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed") { Result::Ok(v) => v, Result::Err(e) => e.msg };
         let +st3 = match Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
         let +ok_rerr = match Http.request("GET", "http://127.0.0.1:1/nope", "", "") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request") };
         let +ok_serr = match Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat") { Result::Ok(_c) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request_stream") };
-        let _srv = Tasks.chan_recv(ch);
+        let _srv = Async.scope_await(sc, t);
+        let _cl = Async.scope_close(sc);
         let +in_s = match Fs.read_file("/tmp/dt_hc_in.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
         let +out_s = match Fs.read_file("/tmp/dt_hc_out.dat") { Result::Ok(s) => s, Result::Err(_e) => "" };
         let +stream_eq = in_s == out_s && out_s.len() > 40000;

@@ -1,0 +1,432 @@
+fn Ir.Thunk.addr_stub_target(+cn: String) -> String {
+    if cn == "rt__fiber_switch_addr" {
+        "__dirt_fiber_switch"
+    } else if cn == "rt__fiber_entry_addr" {
+        "__dirt_fiber_entry"
+    } else if cn == "rt__fiber_tramp_addr" {
+        "rt__fiber_trampoline"
+    } else if cn == "rt__sched_sleep_hook_addr" {
+        "rt__sched_sleep_hook"
+    } else if cn == "rt__sched_wait_fd_hook_addr" {
+        "rt__sched_wait_fd_hook"
+    } else if cn == "rt__mem_sleep_hook_addr" {
+        "rt__mem_sleep_hook"
+    } else if cn == "rt__mem_now_hook_addr" {
+        "rt__mem_now_hook"
+    } else if cn == "rt__pool_offload_hook_addr" {
+        "rt__pool_offload_hook"
+    } else if cn == "rt__exec_subproc_tramp_addr" {
+        "rt__exec_subproc_tramp"
+    } else if cn == "rt__cpu_worker_tramp_addr" {
+        "rt__cpu_worker_tramp"
+    } else {
+        ""
+    }
+}
+
+fn Ir.Thunk.build_cap_args(
+    rem: U64,
+    +caps: Array<String>,
+    idx: U64,
+    +outer_vt: Map<String, String>,
+    ar: IrArena,
+    head: U64,
+) -> (IrArena, U64) {
+    if rem == 0 || idx >= caps.len() {
+        Ir.Arena.rev_list(ar.list_val.len().wrap_add(1), ar, head, 0)
+    } else {
+        let +v = caps.get_str(idx);
+        let +vty = outer_vt.get_str(v);
+        let +ck = "$cvar:".concat(v);
+        let +cn = if outer_vt.contains(ck) { outer_vt.get_str(ck) } else { v };
+        let (ar1, vn) = Ir.Arena.push(ar, 6, vty, v, cn, "", 0, 0, 0, 0);
+        let (ar2, h2) = Ir.Arena.cons(ar1, vn, head);
+        Ir.Thunk.build_cap_args(rem.sat_sub(1), caps, idx.wrap_add(1), outer_vt, ar2, h2)
+    }
+}
+
+fn Ir.Thunk.build_inner_vtypes(
+    rem: U64,
+    +caps: Array<String>,
+    idx: U64,
+    +outer_vt: Map<String, String>,
+    +acc_vt: Map<String, String>,
+) -> Map<String, String> {
+    if rem == 0 || idx >= caps.len() {
+        acc_vt
+    } else {
+        let +v = caps.get_str(idx);
+        let +vty = outer_vt.get_str(v);
+        let +nv = acc_vt.insert(v, vty).insert("$cvar:".concat(v), v).insert("$reuse:".concat(v), "1");
+        Ir.Thunk.build_inner_vtypes(rem.sat_sub(1), caps, idx.wrap_add(1), outer_vt, nv)
+    }
+}
+
+fn Ir.Thunk.build_rc_mask(
+    rem: U64,
+    +caps: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    mask: U64,
+) -> U64 {
+    if rem == 0 || idx >= caps.len() {
+        mask
+    } else {
+        let +vty = vtypes.get_str(caps.get_str(idx));
+        let +has_f = syms.struct_fields.contains("$fields:".concat(vty)) || syms.struct_fields.contains("$fields:".concat(Ir.Layout.base_type(vty)));
+        let +is_rc = Ir.Arena.is_rc_or_box_ty(has_f, vty);
+        let +nm = if is_rc && idx < 63 { mask.bit_or(1.shl(idx)) } else { mask };
+        Ir.Thunk.build_rc_mask(rem.sat_sub(1), caps, idx.wrap_add(1), syms, vtypes, nm)
+    }
+}
+
+fn Ir.Thunk.emit_amd64_fn_addr(ctx: DirectCtx, +sym: String) -> DirectCtx {
+    let +fpos = ctx.buf.len().wrap_add(3);
+    let +b1 = Ir.Bin.u32_le(Ir.Bin.p3(ctx.buf, 72, 141, 5), 0);
+    Ir.Bin.add_fix(Ir.Bin.with_buf(ctx, b1), fpos, sym, 1)
+}
+
+fn Ir.Thunk.emit_amd64_make_thunk(
+    fuel: U64,
+    +ar: IrArena,
+    nid: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+    +epi: String,
+) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +fn_sym = ar.s1.get_str(nid);
+        let +rc_mask = Core.Str.str_to_u64(ar.s3.get_str(nid));
+        let +a = ar.a.get_u64(nid);
+        let +rk = ar.b.get_u64(nid);
+        let +fl = ar.c.get_u64(nid);
+        let (c1, tmps) = Ir.Amd64.eval_args(fuel.sat_sub(1), ar, a, syms, ctx, epi, Core.Util.empty_u64s());
+        if c1.err != "" {
+            c1
+        } else {
+            let +k = tmps.len();
+            let +c2 = Ir.Amd64Ext.alloc_words(c1, k.wrap_add(3));
+            let (c3, env_s) = Ir.Bin.alloc_slot(c2);
+            let +b0 = Ir.Amd64.st_rax(c3.buf, env_s);
+            let +fpos = b0.len().wrap_add(3);
+            let +b1 = Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0);
+            let +b2 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(b1, env_s), 0);
+            let +c4 = Ir.Bin.add_fix(Ir.Bin.with_buf(c3, b2), fpos, fn_sym, 1);
+            let +meta = Ir.Thunk.pack_meta(k, rk, fl);
+            let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(c4.buf, meta), env_s), 8);
+            let +b4 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(b3, rc_mask), env_s), 16);
+            let +c5 = Ir.Thunk.emit_store_caps_loop(k.wrap_add(1), Ir.Bin.with_buf(c4, b4), tmps, 0, env_s, rc_mask);
+            Ir.Bin.with_buf(c5, Ir.Amd64.ld_rax(c5.buf, env_s))
+        }
+    }
+}
+
+fn Ir.Thunk.emit_amd64_special_call(
+    fuel: U64,
+    +ar: IrArena,
+    nid: U64,
+    +syms: SymTables,
+    ctx: DirectCtx,
+    +epi: String,
+) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +s2 = ar.s2.get_str(nid);
+        if s2 == "fn_u____dirt_str_ptr" {
+            let +a = ar.a.get_u64(nid);
+            let +arg0 = if a > 0 { ar.list_val.get_u64(a) } else { 0 };
+            Ir.Amd64.expr(fuel.sat_sub(1), ar, arg0, syms, ctx, epi)
+        } else if s2 == "fn_u____dirt_fn_addr" {
+            Ir.Thunk.emit_amd64_fn_addr(ctx, ar.s3.get_str(nid))
+        } else {
+            Ir.Thunk.emit_amd64_make_thunk(fuel.sat_sub(1), ar, nid, syms, ctx, epi)
+        }
+    }
+}
+
+fn Ir.Thunk.emit_store_caps_loop(
+    rem: U64,
+    ctx: DirectCtx,
+    +tmps: Array<U64>,
+    idx: U64,
+    env_s: U64,
+    rc_mask: U64,
+) -> DirectCtx {
+    if rem == 0 || idx >= tmps.len() {
+        ctx
+    } else {
+        let +ts = tmps.get_u64(idx);
+        let +is_rc = idx < 63 && rc_mask.shr(idx).bit_and(1) == 1;
+        let +c1 = if is_rc {
+            let +b0 = Ir.Amd64.ld_rax(ctx.buf, ts);
+            Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, b0), "__dirt_rc_retain")
+        } else {
+            ctx
+        };
+        let +off = idx.wrap_add(3).wrap_mul(8);
+        let +b1 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rax(Ir.Amd64.ld_rcx(c1.buf, env_s), ts), off);
+        Ir.Thunk.emit_store_caps_loop(rem.sat_sub(1), Ir.Bin.with_buf(c1, b1), tmps, idx.wrap_add(1), env_s, rc_mask)
+    }
+}
+
+fn Ir.Thunk.find_arg_end(rem: U64, +ts: TokStream, pos: U64, depth: U64) -> U64 {
+    if rem == 0 || pos >= ts.kinds.len() {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 0 {
+            pos
+        } else if depth == 0 && (k == 10 || k == 5) {
+            pos
+        } else if k == 4 || k == 6 {
+            Ir.Thunk.find_arg_end(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
+        } else if k == 5 || k == 7 {
+            Ir.Thunk.find_arg_end(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1))
+        } else {
+            Ir.Thunk.find_arg_end(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
+        }
+    }
+}
+
+fn Ir.Thunk.low_named_thunk(
+    +ts: TokStream,
+    pos: U64,
+    +fname: String,
+    want_arg: Bool,
+    pure_only: Bool,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    let +req_effs = syms.fn_needs.get_str(fname);
+    if pure_only && req_effs != "" {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, f"pure offload function '${fname}' requires effects {${req_effs}} (Axiom 4 forbids effects in CPU offload)", "pass a pure function with no needs clause"))
+    } else if pure_only == false && Check.Types.check_effs_allowed(req_effs.len().wrap_add(2), req_effs, 0, vtypes) == false {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, f"spawned function '${fname}' requires effects {${req_effs}}", "declare them in needs or provide"))
+    } else {
+        let +rty = Check.Types.resolve_concrete_ty(syms.fn_ret.get_str(fname));
+        let +rk = Ir.Thunk.ret_kind_of(rty);
+        let +cn = if syms.struct_fields.contains("$fn_rt:".concat(fname)) {
+            Ir.RtBundle.rt_cname(fname)
+        } else if syms.fn_export.get_u64(fname) == 1 {
+            Core.Fmt.c_ident(fname)
+        } else {
+            "fn_u__".concat(Core.Fmt.c_ident(fname))
+        };
+        let (ar1, call_args) = if want_arg {
+            let (a0, v0) = Ir.Arena.push(ar, 6, "String", "__arg", "__arg", "", 0, 0, 0, 0);
+            Ir.Arena.cons(a0, v0, 0)
+        } else {
+            (ar, 0)
+        };
+        let (ar2, call_nid) = Ir.Arena.push(ar1, 30, rty, fname, cn, "", call_args, 0, 0, 0);
+        let +tname = f"__thunk_${ar.op.len().to_str()}_${ds.kinds.len().to_str()}_${counter.to_str()}";
+        let +fn_sym = "fn_u__".concat(tname);
+        let +c_params = if want_arg { "uint64_t __env, const char* __arg" } else { "uint64_t __env" };
+        let +ds1 = Ir.Arena.decls_push(ds, "mono_fn", tname, rty, c_params, "SKIP", "", "", fn_sym, call_nid, 0);
+        let +fl = if want_arg { 1 } else { 0 };
+        let (ar3, mk_nid) = Ir.Arena.push(ar2, 30, "U64", fn_sym, "fn_u____dirt_make_thunk", "0", 0, rk, fl, 0);
+        Ir.Arena.low_ok(ar3, ds1, mk_nid, pos.wrap_add(1), "U64", counter.wrap_add(1))
+    }
+}
+
+fn Ir.Thunk.low_thunk_arg(
+    fuel: U64,
+    +ts: TokStream,
+    pos: U64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+    +exp_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +pure_only = exp_ty == "PureThunk0" || exp_ty == "PureThunk1";
+        let +want_arg = exp_ty == "PureThunk1";
+        let +k = ts.kinds.get_u64(pos);
+        if want_arg == false && k == 23 {
+            let +end_pos = Ir.Thunk.find_arg_end(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(1), 0);
+            Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, pos.wrap_add(1), end_pos, 0, "", pure_only, syms, vtypes, ar, ds, counter)
+        } else if want_arg == false && k == 27 && ts.kinds.get_u64(pos.wrap_add(1)) == 27 {
+            let +end_pos = Ir.Thunk.find_arg_end(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 0);
+            Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, pos.wrap_add(2), end_pos, 0, "", pure_only, syms, vtypes, ar, ds, counter)
+        } else if want_arg && k == 27 && ts.kinds.get_u64(pos.wrap_add(1)) == 1 && ts.kinds.get_u64(pos.wrap_add(2)) == 27 {
+            let +pname = ts.texts.get_str(pos.wrap_add(1));
+            let +end_pos = Ir.Thunk.find_arg_end(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 0);
+            Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, pos.wrap_add(3), end_pos, 0, pname, pure_only, syms, vtypes, ar, ds, counter)
+        } else if k == 1 {
+            let +txt = ts.texts.get_str(pos);
+            if vtypes.get_str(txt) == "Closure" {
+                let +cpos = Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(txt)));
+                let +pcsv = vtypes.get_str("$closure_params:".concat(txt));
+                let +cend = Core.Scan.find_semi_balanced(ts.kinds.len().wrap_add(1), ts, cpos, 0);
+                let +pname = if want_arg { pcsv.trim() } else { "" };
+                Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, cpos, cend, pos.wrap_add(1), pname, pure_only, syms, vtypes, ar, ds, counter)
+            } else if syms.fn_ret.contains(txt) {
+                Ir.Thunk.low_named_thunk(ts, pos, txt, want_arg, pure_only, syms, vtypes, ar, ds, counter)
+            } else {
+                Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"expected task closure or function for '${exp_ty}', got '${txt}'", "pass '|| expr' or a named function"))
+            }
+        } else {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"expected task closure for '${exp_ty}'", "pass '|| expr' (or '|x| expr' for par_map)"))
+        }
+    }
+}
+
+fn Ir.Thunk.low_thunk_body(
+    fuel: U64,
+    +ts: TokStream,
+    body_pos: U64,
+    end_pos: U64,
+    after_pos: U64,
+    +param_name: String,
+    pure_only: Bool,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: U64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, body_pos, counter, "FuelExhausted")
+    } else {
+        let +caps = Ir.Thunk.scan_caps(end_pos.sat_sub(body_pos).wrap_add(2), ts, body_pos, end_pos, vtypes, param_name, Core.Util.empty_u64_map(), Core.Str.empty_strs());
+        if caps.len() > 63 {
+            Ir.Arena.low_err(ar, ds, body_pos, counter, Core.Fmt.fmt_diag("TooManyCaptures", ts, body_pos, "spawn thunk captures more than 63 variables", "group captured values into a struct"))
+        } else {
+            let +tname = f"__thunk_${ar.op.len().to_str()}_${ds.kinds.len().to_str()}_${counter.to_str()}";
+            let +fn_sym = "fn_u__".concat(tname);
+            let +base_vt = if pure_only { Core.Str.empty_str_map() } else { vtypes };
+            let +ivt0 = base_vt.insert("$cur_fn", tname).insert("$tail", "0").insert("$p0", "").insert("$in_law", "0").insert("$cur_ret", "$THUNK");
+            let +ivt1 = if param_name != "" { ivt0.insert(param_name, "String").insert("$cvar:".concat(param_name), param_name).insert("$reuse:".concat(param_name), "1") } else { ivt0 };
+            let +ivt = Ir.Thunk.build_inner_vtypes(caps.len().wrap_add(1), caps, 0, vtypes, ivt1);
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, body_pos, syms, ivt, ar, ds, counter.wrap_add(1), 0, "", 1);
+            if br.err != "" {
+                br
+            } else {
+                let +rty = Check.Types.resolve_concrete_ty(br.ty);
+                let +rk = Ir.Thunk.ret_kind_of(rty);
+                let +rc_mask = Ir.Thunk.build_rc_mask(caps.len().wrap_add(1), caps, 0, syms, vtypes, 0);
+                let (ar1, wrapped) = Ir.Thunk.wrap_cap_lets(caps.len().wrap_add(1), caps, 0, syms, vtypes, br.arena, br.node, rty);
+                let +c_params = if param_name == "" { "uint64_t __env" } else { f"uint64_t __env, const char* ${param_name}" };
+                let +ds1 = Ir.Arena.decls_push(br.decls, "mono_fn", tname, rty, c_params, "SKIP", "", "", fn_sym, wrapped, 0);
+                let (ar2, cap_args) = Ir.Thunk.build_cap_args(caps.len().wrap_add(1), caps, 0, vtypes, ar1, 0);
+                let +fl = if param_name == "" { 0 } else { 1 };
+                let (ar3, mk_nid) = Ir.Arena.push(ar2, 30, "U64", fn_sym, "fn_u____dirt_make_thunk", rc_mask.to_str(), cap_args, rk, fl, 0);
+                let +ret_pos = if after_pos > 0 { after_pos } else { br.pos };
+                Ir.Arena.low_ok(ar3, ds1, mk_nid, ret_pos, "U64", br.counter.wrap_add(1))
+            }
+        }
+    }
+}
+
+fn Ir.Thunk.meta_count(m: U64) -> U64 {
+    m.bit_and(65535)
+}
+
+fn Ir.Thunk.meta_flags(m: U64) -> U64 {
+    m.shr(24).bit_and(255)
+}
+
+fn Ir.Thunk.meta_ret_kind(m: U64) -> U64 {
+    m.shr(16).bit_and(255)
+}
+
+fn Ir.Thunk.pack_meta(cap_count: U64, ret_kind: U64, flags: U64) -> U64 {
+    cap_count.bit_and(65535).bit_or(ret_kind.bit_and(255).shl(16)).bit_or(flags.bit_and(255).shl(24))
+}
+
+fn Ir.Thunk.ret_kind_of(+ty: String) -> U64 {
+    if ty == "String" {
+        0
+    } else if ty.starts_with("Result<") {
+        1
+    } else if ty == "Unit" {
+        3
+    } else if ty == "Bool" {
+        4
+    } else {
+        2
+    }
+}
+
+fn Ir.Thunk.scan_caps(
+    rem: U64,
+    +ts: TokStream,
+    pos: U64,
+    end_pos: U64,
+    +vtypes: Map<String, String>,
+    +param_name: String,
+    +seen: Map<String, U64>,
+    +caps: Array<String>,
+) -> Array<String> {
+    if rem == 0 || pos >= end_pos {
+        caps
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        let +nm = ts.texts.get_str(pos);
+        let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
+        let +next_k = if pos.wrap_add(1) < end_pos { ts.kinds.get_u64(pos.wrap_add(1)) } else { 0 };
+        let +ok = k == 1 && prev_k != 14 && prev_k != 12 && next_k != 11 && nm != param_name && nm.starts_with("$") == false && vtypes.contains(nm) && vtypes.get_str(nm) != "Closure" && seen.contains(nm) == false;
+        if ok {
+            Ir.Thunk.scan_caps(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, vtypes, param_name, seen.insert(nm, 1), caps.push(nm))
+        } else {
+            Ir.Thunk.scan_caps(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, vtypes, param_name, seen, caps)
+        }
+    }
+}
+
+fn Ir.Thunk.wrap_cap_lets(
+    rem: U64,
+    +caps: Array<String>,
+    idx: U64,
+    +syms: SymTables,
+    +outer_vt: Map<String, String>,
+    ar: IrArena,
+    body_nid: U64,
+    +body_ty: String,
+) -> (IrArena, U64) {
+    if rem == 0 || idx >= caps.len() {
+        (ar, body_nid)
+    } else {
+        let +v = caps.get_str(idx);
+        let +vty = outer_vt.get_str(v);
+        let +has_f = syms.struct_fields.contains("$fields:".concat(vty)) || syms.struct_fields.contains("$fields:".concat(Ir.Layout.base_type(vty)));
+        let +is_rc = Ir.Arena.is_rc_or_box_ty(has_f, vty);
+        let (ar1, env_nid) = Ir.Arena.push(ar, 6, "U64", "__env", "__env", "", 0, 0, 0, 0);
+        let (ar2, fg_nid) = Ir.Arena.push(ar1, 45, vty, "", "", "", env_nid, 0, idx.wrap_add(3), 0);
+        let +fl = if is_rc { 7 } else { 5 };
+        let (ar3, let_nid) = Ir.Arena.push(ar2, 10, body_ty, v, v, vty, fg_nid, body_nid, 0, fl);
+        Ir.Thunk.wrap_cap_lets(rem.sat_sub(1), caps, idx.wrap_add(1), syms, outer_vt, ar3, let_nid, body_ty)
+    }
+}
+
+law Ir.Thunk.addr_stub_target_spec(s: String) -> {
+    Ir.Thunk.addr_stub_target("rt__fiber_switch_addr") == "__dirt_fiber_switch"
+        && Ir.Thunk.addr_stub_target("rt__fiber_entry_addr") == "__dirt_fiber_entry"
+        && Ir.Thunk.addr_stub_target("rt__fiber_tramp_addr") == "rt__fiber_trampoline"
+        && Ir.Thunk.addr_stub_target("rt__sched_sleep_hook_addr") == "rt__sched_sleep_hook"
+        && Ir.Thunk.addr_stub_target("rt__sched_wait_fd_hook_addr") == "rt__sched_wait_fd_hook"
+        && Ir.Thunk.addr_stub_target("rt__mem_sleep_hook_addr") == "rt__mem_sleep_hook"
+        && Ir.Thunk.addr_stub_target("rt__mem_now_hook_addr") == "rt__mem_now_hook"
+        && Ir.Thunk.addr_stub_target("rt__pool_offload_hook_addr") == "rt__pool_offload_hook"
+        && Ir.Thunk.addr_stub_target("rt__exec_subproc_tramp_addr") == "rt__exec_subproc_tramp"
+        && Ir.Thunk.addr_stub_target("rt__cpu_worker_tramp_addr") == "rt__cpu_worker_tramp"
+        && Ir.Thunk.addr_stub_target("unknown_fn") == ""
+        && s == s
+}
+
+law Ir.Thunk.ret_kind_bounded(s: String) -> {
+    let +k = Ir.Thunk.ret_kind_of(s);
+    if s == "String" { k == 0 } else if s.starts_with("Result<") { k == 1 } else if s == "Unit" { k == 3 } else if s == "Bool" { k == 4 } else { k == 2 }
+}
+

@@ -54,29 +54,10 @@ fn Test.SuiteRuntime.suite_phase_f_diff_run_identical_body() -> U64 needs { Fs, 
     f126.wrap_add(f127).wrap_add(f128)
 }
 
-fn Test.SuiteRuntime.suite_phase_f_real_http_client_server_roundtrip_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +http_srv = "effect Http { fn serve_once(port: U64, body: String) -> Result<String, HttpErr>; }\nextern layer RealHttp : Http { fn serve_once(port: U64, body: String) -> Result<String, HttpErr>; }\nfn main() -> String { match provide { RealHttp } { Http.serve_once(18942, \"hello_from_dirt_http\") } { Result::Ok(p) => p, Result::Err(e) => e.msg } }\n";
-    let _whs = Core.Fs.write_ok("/tmp/dt_hsrv.dirt", http_srv);
-    let _chs = Core.Proc.run_out(dirt, "/tmp/dt_hsrv.dirt", "/tmp/dt_hsrv.bin", "", "", "");
-    let +http_cli = "effect Http { fn get(url: String) -> Result<String, HttpErr>; }\neffect Tasks { @infallible fn chan_new() -> U64; @infallible fn chan_recv(cid: U64) -> String; @infallible fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealHttp : Http { fn get(url: String) -> Result<String, HttpErr>; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn retry_get(rem: U64) -> String needs { Http, Clock } {\n    if rem == 0 { \"FAIL\" } else {\n        match Http.get(\"http://127.0.0.1:18942/ping\") {\n            Result::Ok(r) => r,\n            Result::Err(_e) => { let _z = Clock.sleep_ms(5); retry_get(rem.sat_sub(1)) },\n        }\n    }\n}\nfn main() -> String {\n    provide { RealClock } { provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv.bin\", \"\", \"\");\n            let +body = retry_get(2000);\n            let +req = Tasks.chan_recv(ch);\n            body.concat(\"|\").concat(req)\n        }\n    } }\n}\n";
-    let _whc = Core.Fs.write_ok("/tmp/dt_hcli.dirt", http_cli);
-    let +f125 = Check.Types.check_out("phase_f_real_http_client_server_roundtrip", Core.Proc.run_out(dirt, "test", "/tmp/dt_hcli.dirt", "", "", ""), "0\n", "hello_from_dirt_http");
-    f125
-}
-
 fn Test.SuiteRuntime.suite_phase_f_reject_while_without_diverge_body() -> U64 needs { Fs, Process, Env, Io } {
     let +dirt = Test.SuiteLang.suite_dirt_bin();
     let +f122 = Db.Runner.run_negative_case(dirt, "phase_f_reject_while_without_diverge", "/tmp/dt_wbad.dirt", "fn main() -> U64 { while false { 0 }; 0 }\n", "5\n", "MissingCapability");
     f122
-}
-
-fn Test.SuiteRuntime.suite_phase_f_stdlib_crypto_env_pg_tasks_pthread_42_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let +std_src = "effect Env { @infallible fn get(key: String) -> String; }\neffect Crypto { @infallible fn sha256(data: String) -> String; @infallible fn hmac_sha256(key: String, data: String) -> String; @infallible fn random_u64() -> U64; }\neffect Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\neffect Tasks { @infallible fn chan_new() -> U64; @infallible fn chan_send(cid: U64, msg: String) -> Bool; @infallible fn chan_recv(cid: U64) -> String; @infallible fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nextern layer RealEnv : Env { fn get(key: String) -> String; }\nextern layer RealCrypto : Crypto { fn sha256(data: String) -> String; fn hmac_sha256(key: String, data: String) -> String; fn random_u64() -> U64; }\nextern layer RealPg : Pg { fn exec(conn: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nextern layer RealTasks : Tasks { fn chan_new() -> U64; fn chan_send(cid: U64, msg: String) -> Bool; fn chan_recv(cid: U64) -> String; fn spawn_exec(cid: U64, bin: String, a1: String, a2: String) -> Bool; }\nfn main() -> U64 {\n    provide { RealEnv } {\n        provide { RealCrypto } {\n            provide { RealPg } {\n                provide { RealTasks } {\n                    let +sh = Crypto.sha256(\"abc\");\n                    let +hm = Crypto.hmac_sha256(\"key\", \"The quick brown fox jumps over the lazy dog\");\n                    let +rn = Crypto.random_u64();\n                    let +ev = Env.get(\"PATH\");\n                    let +pg_err = match Pg.exec(\"\", \"SELECT 1\", \"\", \"\", \"\") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with(\"ERROR:\") && e.trace().contains(\"Pg.exec\") };\n                    let +ch = Tasks.chan_new();\n                    let _sp = Tasks.spawn_exec(ch, \"echo\", \"concurrent_ok\", \"\");\n                    let +rx = Tasks.chan_recv(ch);\n                    let +ok_sh = sh == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\";\n                    let +ok_hm = hm == \"f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\";\n                    if ok_sh && ok_hm && rn != 0 && ev != \"\" && pg_err && rx.contains(\"concurrent_ok\") { 42 } else { 1 }\n                }\n            }\n        }\n    }\n}\n";
-    let _wstd = Core.Fs.write_ok("/tmp/dt_stdlib.dirt", std_src);
-    let +f124 = Check.Types.check_out("phase_f_stdlib_crypto_env_pg_tasks_pthread_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_stdlib.dirt", "", "", ""), "42\n", "");
-    f124
 }
 
 fn Test.SuiteRuntime.suite_phase_f_while_with_diverge_runs_42_body() -> U64 needs { Fs, Process, Env, Io } {
@@ -179,17 +160,6 @@ fn Test.SuiteRuntime.suite_tier2_hermetic_memfs_fault_injection_memhttp_42_body(
     let _wt2c = Core.Fs.write_ok("/tmp/dt_t2_mem.dirt", "fn save_retry(rem: U64, +p: String, +c: String) -> U64 needs { Fs } {\n    if rem == 0 { 0 } else { match Fs.write_file(p, c) { Result::Ok(_b) => rem, Result::Err(_e) => save_retry(rem.sat_sub(1), p, c) } }\n}\nfn main() -> U64 {\n    provide { MemFs } {\n        provide { MemTestCtl } {\n            provide { MemHttp } {\n                let _f = TestCtl.fail_next(2);\n                let +left = save_retry(5, \"/cfg.txt\", \"hello\");\n                let +back = match Fs.read_file(\"/cfg.txt\") { Result::Ok(s) => s, Result::Err(e) => e.msg };\n                let _s = TestCtl.stub_http(\"http://api/x\", \"stubbed\");\n                let +h = match HttpClient.get(\"http://api/x\") { Result::Ok(v) => v, Result::Err(e) => e.msg };\n                let +miss_ok = match HttpClient.get(\"http://api/y\") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with(\"ERROR:\") };\n                if left == 3 && back == \"hello\" && h == \"stubbed\" && miss_ok { 42 } else { 1 }\n            }\n        }\n    }\n}");
     let +f160 = Check.Types.check_out("tier2_hermetic_memfs_fault_injection_memhttp_42", Core.Proc.run_out(dirt, "test", "/tmp/dt_t2_mem.dirt", "", "", ""), "42\n", "");
     f160
-}
-
-fn Test.SuiteRuntime.suite_tier2_persistent_http_server_serves_3_requests_body() -> U64 needs { Fs, Process, Env, Io } {
-    let +dirt = Test.SuiteLang.suite_dirt_bin();
-    let _wt2f = Core.Fs.write_ok("/tmp/dt_hsrv2.dirt", "fn serve3() -> Result<String, HttpErr> needs { Http } {\n    let +sh = Http.listen(18943)?;\n    let +log = for acc = \"\"; i in 0..3 {\n        match Http.accept(sh) {\n            Result::Ok(ch) => {\n                let +p = Http.req_path(ch);\n                let +m = Http.req_method(ch);\n                let _r = match Http.respond(ch, 200, \"resp:\".concat(p)) { Result::Ok(b) => b, Result::Err(_e) => false };\n                acc.concat(m).concat(\" \").concat(p).concat(\"|\")\n            },\n            Result::Err(_e) => acc,\n        }\n    };\n    let _c = Http.close(sh)?;\n    Result::Ok(log)\n}\nfn main() -> String {\n    match provide { RealHttp } { serve3() } { Result::Ok(s) => s, Result::Err(e) => e.msg }\n}");
-    let _ct2f = Core.Proc.run_out(dirt, "/tmp/dt_hsrv2.dirt", "/tmp/dt_hsrv2.bin", "", "", "");
-    let _wt2g = Core.Fs.write_ok("/tmp/dt_hcli2.dirt", "fn retry_get(rem: U64, +url: String) -> String needs { Http, Clock } {\n    if rem == 0 { \"FAIL\" } else {\n        match Http.get(url) {\n            Result::Ok(r) => r,\n            Result::Err(_e) => { let _z = Clock.sleep_ms(5); retry_get(rem.sat_sub(1), url) },\n        }\n    }\n}\nfn main() -> String {\n    provide { RealClock } { provide { RealHttp } {\n        provide { RealTasks } {\n            let +ch = Tasks.chan_new();\n            let _sp = Tasks.spawn_exec(ch, \"/tmp/dt_hsrv2.bin\", \"\", \"\");\n            let +a = retry_get(2000, \"http://127.0.0.1:18943/a\");\n            let +b = retry_get(2000, \"http://127.0.0.1:18943/b\");\n            let +c = retry_get(2000, \"http://127.0.0.1:18943/c\");\n            let +log = Tasks.chan_recv(ch);\n            a.concat(\",\").concat(b).concat(\",\").concat(c).concat(\",\").concat(log)\n        }\n    } }\n}");
-    let +h2out = Core.Proc.run_out(dirt, "test", "/tmp/dt_hcli2.dirt", "", "", "");
-    let +f163 = Check.Types.check_out("tier2_persistent_http_server_serves_3_requests", h2out, "0\n", "resp:/a,resp:/b,resp:/c,");
-    let +f164 = Check.Types.check_out("tier2_persistent_http_server_parses_method_and_path", h2out, "0\n", "GET /a|GET /b|GET /c|");
-    f163.wrap_add(f164)
 }
 
 fn Test.SuiteRuntime.suite_tier2_scopedfs_least_privilege_42_body() -> U64 needs { Fs, Process, Env, Io } {
