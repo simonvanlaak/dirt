@@ -93,8 +93,13 @@ fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
-        let +src = Db.Store.db_load_branch_src(db, st);
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        let +sl = Db.LawReq.slice_cands_src(db, st, cands);
+        let (im0, syms0) = if sl != "" {
+            Emit.Build.lower_dirt_ir_opts(sl, false, false)
+        } else {
+            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false)
+        };
+        let (im, syms) = if im0.err == "" { (im0, syms0) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false) };
         if im.err != "" {
             ""
         } else {
@@ -113,8 +118,18 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
     if has_lr == false && has_ht == false {
         ("", "")
     } else {
-        let +src = Db.Store.db_load_branch_src(db, st);
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        let +both = if has_lr && has_ht { f"${lr_cands}\n${ht_cands}" } else if has_lr { lr_cands } else { ht_cands };
+        let +sl = Db.LawReq.slice_cands_src(db, st, both);
+        let (im0, syms0) = if sl != "" {
+            Emit.Build.lower_dirt_ir_opts(sl, false, false)
+        } else {
+            (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: "empty" }, SymTables { eff_ret: Core.Str.empty_str_map(), eff_methods: Core.Str.empty_str_map(), layer_eff: Core.Str.empty_str_map(), layer_extern: Core.Util.empty_u64_map(), fn_ret: Core.Str.empty_str_map(), fn_needs: Core.Str.empty_str_map(), fn_export: Core.Util.empty_u64_map(), struct_fields: Core.Str.empty_str_map(), enum_set: Core.Util.empty_u64_map(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "empty" })
+        };
+        let (im, syms) = if im0.err == "" {
+            (im0, syms0)
+        } else {
+            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false)
+        };
         if im.err != "" {
             ("", "")
         } else {
@@ -145,8 +160,13 @@ fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
         ""
     } else {
-        let +src = Db.Store.db_load_branch_src(db, st);
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+        let +sl = Db.LawReq.slice_cands_src(db, st, cands);
+        let (im0, syms0) = if sl != "" {
+            Emit.Build.lower_dirt_ir_opts(sl, false, false)
+        } else {
+            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false)
+        };
+        let (im, syms) = if im0.err == "" { (im0, syms0) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false) };
         if im.err != "" {
             ""
         } else {
@@ -465,6 +485,17 @@ fn Db.LawReq.node_scalar(fuel: U64, +m: IrMod, nid: U64, +syms: SymTables, +cur_
         } else {
             false
         }
+    }
+}
+
+fn Db.LawReq.slice_cands_src(+db: String, +st: String, +cands_nl: String) -> String needs { Sqlite } {
+    if cands_nl == "" || cands_nl == "OK" || cands_nl.starts_with("ERROR") {
+        ""
+    } else {
+        let +csv = ",".concat(cands_nl.replace("\n", ",")).concat(",");
+        let +sql = "WITH RECURSIVE need(name) AS (SELECT name FROM defs WHERE branch = ?1 AND instr(?2, ',' || name || ',') > 0 UNION SELECT d.dep_name FROM def_deps d JOIN need n ON d.def_name = n.name WHERE d.branch = ?1) SELECT src || char(10) FROM defs WHERE branch = ?1 AND name != 'main' AND kind != 'law' AND (kind IN ('effect','extern','enum','struct','error','layer','const','type') OR name IN (SELECT name FROM need)) ORDER BY CASE kind WHEN 'effect' THEN 1 WHEN 'extern' THEN 2 WHEN 'enum' THEN 3 WHEN 'struct' THEN 4 WHEN 'error' THEN 5 WHEN 'layer' THEN 6 WHEN 'fn' THEN 7 ELSE 9 END, ord, name";
+        let +res = Core.Sql.exec(db, sql, st, csv, "");
+        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
     }
 }
 
