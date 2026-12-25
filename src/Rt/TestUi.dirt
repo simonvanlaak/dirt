@@ -1,0 +1,41 @@
+host_test Rt.TestUi.selftest_dirt_ui_api() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealHttp } { provide { RealIo } {
+        let mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirtui-test-XXXXXX", "", "", "");
+        let base = Core.Text.first_out_line(mk).trim();
+        if mk.starts_with("0\n") == false || base.starts_with("/tmp/apparent-dev-dirtui-test-") == false { 1 } else {
+        let db = f"${base}/test.db";
+        let +exp = f"${base}/export.html";
+
+        let _i = Db.Store.db_init(db);
+        let _a = Db.Store.db_tee_src_core(db, "dev", "Alpha.one", "fn Alpha.one(x: u64) -> u64 { x.wrap_add(1) }", "add alpha");
+        let _b = Db.Store.db_tee_src_core(db, "dev", "Beta.two", "fn Beta.two(x: u64) -> u64 { Alpha.one(x) }", "add beta");
+        let +r_idx = Db.Ui.handle_req(db, "dev", "/");
+        let +r_br = Db.Ui.handle_req(db, "dev", "/api/branches");
+        let +r_gr = Db.Ui.handle_req(db, "dev", "/api/graph?branch=dev");
+        let +r_df = Db.Ui.handle_req(db, "dev", "/api/def?branch=dev&name=Beta.two");
+        let +r_mn = Db.Ui.handle_req(db, "dev", "/api/def?branch=dev");
+        let +r_rv = Db.Ui.handle_req(db, "dev", "/api/rev?branch=dev");
+        let +r_404 = Db.Ui.handle_req(db, "dev", "/missing");
+        let +av_exp = Core.Str.empty_strs().push("dirt").push("ui").push(db).push("dev").push("--export").push(exp);
+        let +erc = Db.Ui.cmd_ui(av_exp, db, "dev");
+        let +ehtml = Core.Fs.read_or(exp, "");
+        let +av_once = Core.Str.empty_strs().push("dirt").push("ui").push("--once");
+        let +ok_h = Db.Ui.parse_port("") == 4141 && Db.Ui.parse_port("8080") == 8080 && Db.Ui.parse_max_req(av_once) == 1 && Db.Ui.url_decode_loop(12, "a+b%2Ec%24d", 0, "") == "a b.c$d" ;
+        let encoded = Db.Ui.handle_req(db, "main", "/api/def?name=Beta%2etwo&branch=dev");
+        let blank = Db.Ui.handle_req(db, "dev", "/api/graph?branch=main");
+        let _clean = Core.Proc.run_out("rm", "-f", db, exp, "", "");
+        let _dir = Core.Proc.run_out("rmdir", base, "", "", "", "");
+        assert(ok_h, "UI helpers")
+            .wrap_add(assert(encoded.2 == r_df.2 && blank.2.contains("Alpha.one") == false, "decode parameters and isolate branches"))
+            .wrap_add(assert(r_idx.0 == 200 && r_idx.2.contains("window.__DIRT_BRANCH__"), "ui index html"))
+            .wrap_add(assert(r_br.0 == 200 && r_br.2.contains("main"), "ui api branches"))
+            .wrap_add(assert(r_gr.0 == 200 && r_gr.2.contains("Alpha.one") && r_gr.2.contains("Beta.two"), "ui api graph"))
+            .wrap_add(assert(r_df.0 == 200 && r_df.2.contains("Alpha.one") && r_df.2.contains("add beta"), "ui api def"))
+            .wrap_add(assert(r_mn.0 == 400 && r_mn.2.contains("MissingName"), "ui api def missing"))
+            .wrap_add(assert(r_rv.0 == 200 && r_rv.2.contains("count"), "ui api rev"))
+            .wrap_add(assert(r_404.0 == 404, "ui api 404"))
+            .wrap_add(assert(erc == 0 && ehtml.contains("window.__DIRT_STATIC__") && ehtml.contains("fn Alpha.one") && ehtml.contains("add beta") && ehtml.contains("added"), "ui export html"))
+        }
+    } } } } }
+}
+

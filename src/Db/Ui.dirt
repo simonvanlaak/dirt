@@ -1,0 +1,210 @@
+fn Db.Ui.api_branches(db: String) -> String needs { Sqlite } {
+    Core.Sql.run_ro(db, Core.Sql.from("branches").select("json_group_array(name)"))
+}
+
+fn Db.Ui.api_def(db: String, branch: String, name: String) -> String needs { Sqlite } {
+    let cols = "json_object('name', d.name, 'kind', d.kind, 'src', d.src, 'rat', COALESCE((SELECT msg FROM rationale r WHERE r.branch=d.branch AND r.def_name=d.name), ''), 'verdict', COALESCE((SELECT status FROM verdicts v WHERE v.branch=d.branch AND v.law_name=d.name), ''), 'out', COALESCE((SELECT json_group_array(dep_name) FROM (SELECT DISTINCT dep_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.def_name=d.name AND dd.dep_name!=d.name ORDER BY dep_name)), json('[]')), 'in', COALESCE((SELECT json_group_array(def_name) FROM (SELECT DISTINCT def_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.dep_name=d.name AND dd.def_name!=d.name ORDER BY def_name)), json('[]')))";
+    let q = Core.Sql.from_as("defs", "d").select(cols).where_eq("d.branch", branch).where_eq("d.name", name);
+    let out = Core.Sql.run_ro(db, q);
+    if out.starts_with("{") { out } else { "{\"error\":\"NotFound\"}" }
+}
+
+fn Db.Ui.api_graph(db: String, branch: String, snapshot: bool) -> String needs { Sqlite } {
+    let has_cov = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("name","test_cov").limit(1));
+    let cov = if has_cov == "1" { "(d.name,d.hash) IN (SELECT def,hash FROM test_cov)" } else { "0" };
+    let src = if snapshot { "d.src, coalesce(r.msg,'')" } else { "substr(d.src,1,512), ''" };
+    let rows = f"json_array(d.name,d.kind,length(d.src)-length(replace(d.src,char(10),''))+1,${src},${cov},case v.status when 'pass' then 1 when 'fail' then 2 else 0 end,case when m.name is null then 'added' when d.hash != m.hash then 'modified' else '' end)";
+    let defs = f"(SELECT json_group_array(${rows}) FROM defs d LEFT JOIN rationale r ON r.branch=d.branch AND r.def_name=d.name LEFT JOIN verdicts v ON v.branch=d.branch AND v.law_name=d.name LEFT JOIN defs m ON m.branch='main' AND m.name=d.name WHERE d.branch=b.name)";
+    let edges = "(SELECT json_group_array(json_array(def_name,dep_name)) FROM def_deps WHERE branch=b.name AND def_name!=dep_name)";
+    let gone = "(SELECT json_group_array(name) FROM defs m WHERE m.branch='main' AND NOT EXISTS (SELECT 1 FROM defs d WHERE d.branch=b.name AND d.name=m.name))";
+    let cols = f"json_object('branch',b.name,'defs',${defs},'edges',${edges},'removed',${gone})";
+    let out = Core.Sql.run_ro(db, Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch));
+    if out.starts_with("{") { out } else { "{\"error\":\"GraphUnavailable\"}" }
+}
+
+fn Db.Ui.api_rev(db: String, branch: String) -> String needs { Sqlite } {
+    let cols = "json_object('branch', b.name, 'count', (SELECT count(*) FROM defs WHERE branch=b.name), 'rev', (SELECT max(id) FROM snapshots WHERE branch=b.name), 'main', (SELECT max(id) FROM snapshots WHERE branch='main'), 'proofs', (SELECT count(*) FROM verdicts WHERE branch=b.name AND status='pass'))";
+    Core.Sql.run_ro(db, Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch))
+}
+
+fn Db.Ui.clamp_port(p: u64) -> u64 {
+    if p == 0 { 4141 } else { p }
+}
+
+fn Db.Ui.cmd_ui(av: Vec<String>, db: String, def_br: String) -> u64 needs { Fs, Process, Sqlite, Http, Io, Arena } {
+    let exp = Core.Args.flag_value(av, "--export");
+    let br = Core.Args.flag_value(av, "--branch");
+    let short = Core.Args.flag_value(av, "-b");
+    let branch = if br != "" { br } else if short != "" { short } else { def_br };
+    let arg = Core.Args.flag_value(av, "--port");
+    let port = Db.Ui.parse_port(arg);
+    let max_arg = Core.Args.flag_value(av, "--max-requests");
+    let invalid_limit = Core.Args.has_flag(av, "--max-requests") && (max_arg != Core.Str.str_to_u64(max_arg).to_string() || max_arg == "0");
+    let invalid_branch = (Core.Args.has_flag(av,"-b") && short.is_empty()) || (Core.Args.has_flag(av,"--branch") && br.is_empty());
+    let invalid = invalid_limit || invalid_branch || (Core.Args.has_flag(av,"--port") && (arg != port.to_string() || port > 65535)) || (Core.Args.has_flag(av,"--export") && exp.is_empty());
+    if invalid || Core.Args.has_flag(av,"--help") || Core.Args.has_flag(av,"-h") {
+        let _p = Io.println("usage: dirt ui [db] [-b branch] [--port N] [--no-open] [--once] [--max-requests N] [--diff] [--export out.html]");
+        if invalid { 1 } else { 0 }
+    } else if Fs.exists(db) == false || Core.Sql.run_ro(db, Core.Sql.from("branches").select("1").where_eq("name",branch)) != "1" {
+        let _p = Io.println(f"error: UiBranchUnavailable (${db}, ${branch})");
+        3
+    } else if exp != "" {
+        let gjson = Db.Ui.api_graph(db, branch, true);
+        let mode = if Core.Args.has_flag(av, "--diff") { "true" } else { "false" };
+        let data = gjson.replace("<", "\\u003c");
+        let html = Db.UiHtml.prefix().concat(f"window.__DIRT_STATIC__=${data};window.__DIRT_BRANCH__=window.__DIRT_STATIC__.branch;window.__DIRT_DIFF__=${mode};\n").concat(Db.UiJs.bundle());
+        if gjson.starts_with("{\"error\"") || Fs.exists(exp) || Core.Fs.write_ok(exp, html) == false {
+            let _p = Io.println(f"error: ExportWriteFailed (${exp}) | hint: choose a new HTML file");
+            3
+        } else {
+            let _p = Io.println(f"exported: ${exp} (branch=${branch})");
+            0
+        }
+    } else {
+        Db.Ui.serve(if arg == "" { 10 } else { 0 }, av, db, branch, port)
+    }
+}
+
+fn Db.Ui.data_response(db: String, br: String, route: String, query: String) -> (u64, String, String) needs { Sqlite } {
+    if route == "/api/graph" {
+        (200, "application/json; charset=utf-8", Db.Ui.api_graph(db, br, false))
+    } else if route == "/api/def" {
+        let +dname = Db.Ui.query_param_loop(query.len(), query, 0, "name=");
+        if dname.is_empty() {
+            (400, "application/json; charset=utf-8", "{\"error\":\"MissingName\"}")
+        } else {
+            (200, "application/json; charset=utf-8", Db.Ui.api_def(db, br, dname))
+        }
+    } else if route == "/api/rev" {
+        (200, "application/json; charset=utf-8", Db.Ui.api_rev(db, br))
+    } else {
+        (404, "application/json; charset=utf-8", "{\"error\":\"NotFound\"}")
+    }
+}
+
+fn Db.Ui.handle_req(+db: String, +def_br: String, +req_path: String) -> (u64, String, String) needs { Sqlite } {
+    let parts = req_path.split("?");
+    let route = parts.get_str(0);
+    let query = if parts.len() > 1 { parts.get_str(1) } else { "" };
+    let +qbr = Db.Ui.query_param_loop(query.len(), query, 0, "branch=");
+    let +br = if qbr.is_empty() { def_br } else { qbr };
+    let safe = br.json_escape().replace("<", "\\u003c");
+    if route == "/" || route == "/index.html" {
+        (200, "text/html; charset=utf-8", Db.UiHtml.prefix().concat(f"window.__DIRT_BRANCH__=\"${safe}\";\n").concat(Db.UiJs.bundle()))
+    } else if route == "/api/branches" {
+        (200, "application/json; charset=utf-8", Db.Ui.api_branches(db))
+    } else {
+        Db.Ui.data_response(db, br, route, query)
+    }
+}
+
+fn Db.Ui.open_browser(url: String) -> bool needs { Process } {
+    Core.Proc.run_out("xdg-open", url, "", "", "", "").starts_with("0\n") || Core.Proc.run_out("open", url, "", "", "", "").starts_with("0\n")
+}
+
+fn Db.Ui.parse_max_req(+av: Vec<String>) -> u64 {
+    if Core.Args.has_flag(av, "--once") {
+        1
+    } else {
+        let +mr = Core.Args.flag_value(av, "--max-requests");
+        if mr == "" {
+            1000000
+        } else {
+            let +n = Core.Str.str_to_u64(mr);
+            if n == 0 { 1000000 } else { n }
+        }
+    }
+}
+
+fn Db.Ui.parse_port(+s: String) -> u64 {
+    Db.Ui.clamp_port(Core.Str.str_to_u64(s))
+}
+
+fn Db.Ui.query_param_loop(rem: u64, +qs: String, i: u64, +pat: String) -> String {
+    if rem == 0 || i >= qs.len() {
+        ""
+    } else {
+        let +amp = Core.Str.find_sub_loop(qs.len().sat_sub(i).wrap_add(1), qs, "&", i);
+        let +end = if amp < qs.len() { amp } else { qs.len() };
+        let +seg = qs.slice(i, end);
+        if seg.len() >= pat.len() && seg.slice(0, pat.len()) == pat {
+            let +val = seg.slice(pat.len(), seg.len());
+            Db.Ui.url_decode_loop(val.len().wrap_add(1), val, 0, "")
+        } else if end >= qs.len() {
+            ""
+        } else {
+            Db.Ui.query_param_loop(rem.sat_sub(1), qs, end.wrap_add(1), pat)
+        }
+    }
+}
+
+fn Db.Ui.respond(ch: u64, db: String, def_br: String) -> bool needs { Http, Sqlite } {
+    let +rp = Http.req_path(ch);
+    let method = Http.req_method(ch);
+    let host = Http.req_header(ch, "Host");
+    let local = host.starts_with("127.0.0.1:") || host.starts_with("localhost:");
+    let resp = if method == "GET" && local && rp.len() <= 4096 {
+        Db.Ui.handle_req(db, def_br, rp)
+    } else {
+        (400, "application/json", "{\"error\":\"InvalidRequest\"}")
+    };
+    let +hdrs = f"Content-Type: ${resp.1}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCache-Control: no-store\r\n";
+    match Http.respond_hdr(ch, resp.0, hdrs, resp.2) {
+        Result::Ok(b) => b,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Db.Ui.serve(attempts: u64, av: Vec<String>, db: String, branch: String, port: u64) -> u64 needs { Process, Sqlite, Http, Io, Arena } {
+    match Http.listen(port) {
+        Ok(sh) => {
+            let suffix = if Core.Args.has_flag(av, "--diff") { "/?diff=1" } else { "/" };
+            let url = f"http://127.0.0.1:${port}${suffix}";
+            let _p = Io.println(f"dirt ui listening on ${url} (db=${db}, branch=${branch})");
+            let _ob = Core.Args.has_flag(av, "--no-open") || Core.Args.has_flag(av, "--once") || Db.Ui.open_browser(url);
+            let rc = Db.Ui.serve_loop(Db.Ui.parse_max_req(av), sh, db, branch);
+            let _c = match Http.close(sh) { Ok(b) => b, Err(_e) => false };
+            rc
+        },
+        Err(e) => {
+            if attempts == 0 {
+                let _p = Io.println(f"error: UiListenFailed (port=${port}, ${e.msg})");
+                3
+            } else {
+                Db.Ui.serve(attempts.sat_sub(1), av, db, branch, port.wrap_add(1))
+            }
+        },
+    }
+}
+
+fn Db.Ui.serve_loop(rem: u64, sh: u64, +db: String, +def_br: String) -> u64 needs { Http, Sqlite, Arena } {
+    if rem == 0 {
+        0
+    } else {
+        match Http.accept(sh) {
+            Result::Ok(ch) => {
+                let mark = Arena.mark();
+                let _sent = Db.Ui.respond(ch, db, def_br);
+                let _reset = Arena.reset(mark);
+                Db.Ui.serve_loop(rem.sat_sub(1), sh, db, def_br)
+            },
+            Result::Err(_e) => 3,
+        }
+    }
+}
+
+fn Db.Ui.url_decode_loop(rem: u64, +s: String, i: u64, +acc: String) -> String {
+    if rem == 0 || i >= s.len() {
+        acc
+    } else if s.byte_at(i) == 43 {
+        Db.Ui.url_decode_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.concat(" "))
+    } else if s.byte_at(i) == 37 && i.wrap_add(3) <= s.len() {
+        let +c = Core.Text.hex_byte_at(s, i.wrap_add(1));
+        let +tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+        let +tok = tbl.slice(c.sat_sub(32), c.sat_sub(31));
+        Db.Ui.url_decode_loop(rem.sat_sub(1), s, i.wrap_add(3), acc.concat(tok))
+    } else {
+        Db.Ui.url_decode_loop(rem.sat_sub(1), s, i.wrap_add(1), acc.concat(s.slice(i, i.wrap_add(1))))
+    }
+}
+
