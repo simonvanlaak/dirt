@@ -38,7 +38,11 @@ fn Db.Control.apply_control_update(+db: String, new_lvl: U64, +new_rev: String) 
         7
     } else {
         let +r1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", new_lvl.to_str()));
-        let +r2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_reviewers").set("value", nr));
+        let +r2 = if new_lvl == 2 {
+            Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "control_reviewers"))
+        } else {
+            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_reviewers").set("value", nr))
+        };
         if r1.starts_with("ERROR") || r2.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
@@ -49,7 +53,8 @@ fn Db.Control.apply_control_update(+db: String, new_lvl: U64, +new_rev: String) 
             } else {
                 0
             };
-            let _p = Io.println(f"control: level=${new_lvl}(${Db.Control.level_name(new_lvl)}) reviewers=${nr}");
+            let +rev_s = if new_lvl == 2 { "" } else { f" reviewers=${nr}" };
+            let _p = Io.println(f"control: level=${new_lvl}(${Db.Control.level_name(new_lvl)})${rev_s}");
             0
         }
     }
@@ -104,6 +109,14 @@ fn Db.Control.db_control_cli(+db: String, +sub: String, +a1: String, +a2: String
         Db.ControlCli.show(db)
     } else {
         Db.ControlCli.mutate(db, sub, a1, a2)
+    }
+}
+
+fn Db.Control.format_status_summary(lvl: U64, +rev: String) -> String {
+    if lvl == 2 {
+        "control=2(yolo)"
+    } else {
+        f"control=${lvl}(${Db.Control.level_name(lvl)}) reviewers=${rev}"
     }
 }
 
@@ -357,8 +370,12 @@ fn Db.Control.toml_control_section(+db: String) -> String needs { Sqlite } {
         ""
     } else {
         let +lv = if has_l { Db.Control.parse_level(ml) } else { 1 };
-        let +rv = if has_r { Db.Control.normalize_reviewers(mr) } else { "human" };
-        f"\n[control]\nlevel = \"${Db.Control.level_toml_val(lv)}\"\nreviewers = \"${rv}\"\n"
+        if lv == 2 {
+            "\n[control]\nlevel = \"yolo\"\n"
+        } else {
+            let +rv = if has_r { Db.Control.normalize_reviewers(mr) } else { "human" };
+            f"\n[control]\nlevel = \"${Db.Control.level_toml_val(lv)}\"\nreviewers = \"${rv}\"\n"
+        }
     }
 }
 
