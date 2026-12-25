@@ -5,16 +5,20 @@ fn Db.Queue.branch_footprint(+db: String, +src_branch: String) -> String needs {
     let +sq = Core.Query.sql_quote(src_branch);
     let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
         .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name"));
-    let +closure = Core.Sql.from("my_mod").select("name")
-        .union(Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("closure", "c", "d.def_name = c.name").where_eq("d.branch", src_branch))
-        .union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("closure", "c", "d.dep_name = c.name").where_eq("d.branch", "main"));
-    let +reg_keys = Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
-        .union(Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
-    let +raw = Core.Sql.run(
+    let +w_step = Core.Query.with_join(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", "d.branch = 'main' AND d.dep_name = c.name");
+    let +w_cl = Core.Sql.from("my_mod").select("name").union(w_step);
+    let +r_step = Core.Query.with_join(Core.Sql.from_as("r_cl", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${sq} AND d.def_name = c.name");
+    let +r_cl = Core.Sql.from("my_mod").select("name").union(r_step);
+    let +reg_keys = Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
+        .union(Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
+    let +w_toks = Core.Sql.from("w_cl").select("'W:' || name AS name");
+    let +r_toks = Core.Sql.from("r_cl").select("'R:' || name AS name");
+    let +raw = Core.Sql.run_ro(
         db,
-        Core.Sql.from_sub(Core.Sql.from("closure").select("name").union(reg_keys))
+        Core.Sql.from_sub(w_toks.union(r_toks).union(reg_keys))
             .with_cte("my_mod", "name", my_mod)
-            .with_cte("closure", "name", closure)
+            .with_cte("w_cl", "name", w_cl)
+            .with_cte("r_cl", "name", r_cl)
             .select("name").order_by("name", "ASC")
     );
     if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
@@ -143,7 +147,8 @@ fn Db.Queue.footprints_overlap(+fp_a: String, +fp_b: String) -> Bool {
     } else {
         let +la = fp_a.split("\n");
         let +lb = fp_b.split("\n");
-        Db.Queue.footprints_overlap_loop(la.len().wrap_add(1), la, 0, lb)
+        let +ma = Db.Queue.fp_map_loop(la.len().wrap_add(1), la, 0, Core.Util.empty_u64_map());
+        Db.Queue.fp_check_loop(lb.len().wrap_add(1), lb, 0, ma)
     }
 }
 
@@ -157,6 +162,46 @@ fn Db.Queue.footprints_overlap_loop(rem: U64, +a: Array<String>, idx: U64, +b: A
         } else {
             Db.Queue.footprints_overlap_loop(rem.sat_sub(1), a, idx.wrap_add(1), b)
         }
+    }
+}
+
+fn Db.Queue.fp_check_loop(rem: U64, +lines: Array<String>, idx: U64, +m: Map<String, U64>) -> Bool {
+    if rem == 0 || idx >= lines.len() {
+        false
+    } else {
+        let +tok = lines.get_str(idx).trim();
+        let +hit = if tok == "" {
+            false
+        } else if tok.starts_with("R:") {
+            let +k = tok.slice(2, tok.len());
+            m.get_u64(k).bit_and(1) != 0
+        } else if tok.starts_with("W:") {
+            let +k = tok.slice(2, tok.len());
+            m.get_u64(k) != 0
+        } else {
+            m.get_u64(tok) != 0
+        };
+        if hit { true } else { Db.Queue.fp_check_loop(rem.sat_sub(1), lines, idx.wrap_add(1), m) }
+    }
+}
+
+fn Db.Queue.fp_map_loop(rem: U64, +lines: Array<String>, idx: U64, +m: Map<String, U64>) -> Map<String, U64> {
+    if rem == 0 || idx >= lines.len() {
+        m
+    } else {
+        let +tok = lines.get_str(idx).trim();
+        let +nm = if tok == "" {
+            m
+        } else if tok.starts_with("R:") {
+            let +k = tok.slice(2, tok.len());
+            m.insert(k, m.get_u64(k).bit_or(2))
+        } else if tok.starts_with("W:") {
+            let +k = tok.slice(2, tok.len());
+            m.insert(k, m.get_u64(k).bit_or(1))
+        } else {
+            m.insert(tok, m.get_u64(tok).bit_or(1))
+        };
+        Db.Queue.fp_map_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nm)
     }
 }
 
