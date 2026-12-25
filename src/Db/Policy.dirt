@@ -150,6 +150,38 @@ fn Db.Policy.budget_scan_ns_loop(
     }
 }
 
+fn Db.Policy.check_gates_post_cov(+db: String, +br: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _ea = Db.Store.ensure_def_attrs(db, br);
+    let +ks = Core.Str.empty_strs().push("law").push("host_test");
+    let +base = Core.Sql.from("defs").select("name").where_eq("branch", br).where_in("kind", ks);
+    let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", br).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
+    let +rt_skip = Core.Sql.pred().where("s.name", "LIKE", "Rt.%").where_exists(rt_attr);
+    let +uncov = Core.Sql.run(
+        db,
+        Core.Query.where_not(
+            Core.Sql.from_as("defs", "s")
+                .with_recursive("cov", "name", base, Db.Schema.cov_rec(br, "cov"))
+                .select("s.name")
+                .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+                .left_join("cov", "c", "c.name = s.name")
+                .where_eq("s.branch", br).where_eq("s.kind", "fn").where_ne("s.name", "main"),
+            "AND",
+            rt_skip,
+        )
+            .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+            .where_null("c.name").order_by("s.name", "")
+    );
+    let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
+    let +orph = Db.Mut.check_orphan_proofs(db, br);
+    let +law_req = Db.LawReq.check(db, br);
+    let +pure_ht = Db.LawReq.check_host_tests(db, br);
+    let _e0 = if orph != "" { Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'") } else { true };
+    let _e1 = if has_uncov { Io.println(f"error: UncoveredDef (${Core.Text.summarize_csv(uncov.split("\n"), 12)}) | hint: cover every changed fn with a law or host_test") } else { true };
+    let _e2 = if law_req != "" { Io.println(f"error: LawRequired (${Core.Text.summarize_csv(law_req.split(", "), 12)}) | hint: pure/provable-effect functions require a 'law' (not just a host_test)") } else { true };
+    let _e3 = if pure_ht != "" { Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test is restricted to external-boundary glue") } else { true };
+    if orph != "" || has_uncov || law_req != "" || pure_ht != "" { 6 } else { 0 }
+}
+
 fn Db.Policy.db_budget_cli(+db: String, +sub: String, +a1: String, +a2: String, +a3: String) -> U64 needs { Sqlite, Io } {
     if sub == "" || sub == "list" {
         let _p = Io.println("lang_budgets (immutable, Axiom 5): max_defs=40  max_ns_tokens=8000  max_def_tokens=1000  max_def_bytes=65536  max_depth=8  max_cone=40  mode=block");

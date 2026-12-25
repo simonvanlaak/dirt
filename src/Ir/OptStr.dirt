@@ -1,0 +1,115 @@
+fn Ir.OptStr.is_fresh_str_rhs(+ar: IrArena, nid: U64) -> Bool {
+    if nid == 0 || nid >= ar.op.len() {
+        false
+    } else if ar.op.get_u64(nid) == 55 {
+        let +m = ar.s1.get_str(nid);
+        if m == "concat" || m == "slice" || m == "trim" || m == "finish" || m == "to_json" || m == "json_escape" || m == "to_hex" {
+            true
+        } else if m == "to_str" {
+            ar.s2.get_str(nid) != "String"
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+fn Ir.OptStr.is_str_escaped(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 6 {
+            ar.s2.get_str(nid) == v
+        } else if op == 21 {
+            let +a = ar.a.get_u64(nid);
+            let +b = ar.b.get_u64(nid);
+            if ar.d.get_u64(nid) == 1 {
+                let +ea = if ar.op.get_u64(a) == 6 && ar.s2.get_str(a) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, a, v) };
+                let +eb = if ar.op.get_u64(b) == 6 && ar.s2.get_str(b) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, b, v) };
+                ea || eb
+            } else {
+                Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, a, v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, b, v)
+            }
+        } else if op == 55 {
+            let +m = ar.s1.get_str(nid);
+            let +lhs_ty = ar.s2.get_str(nid);
+            let +recv = ar.a.get_u64(nid);
+            let +b = ar.b.get_u64(nid);
+            let +c = ar.c.get_u64(nid);
+            let +ro_recv = m == "len" || m == "is_empty" || m == "byte_at" || m == "contains" || m == "starts_with" || m == "ends_with" || m == "slice" || m == "split" || m == "lines" || m == "trim" || m == "parse_u64" || m == "concat" || m == "blake3";
+            let +ro_b = m == "concat" || m == "contains" || m == "starts_with" || m == "ends_with" || (m == "push" && lhs_ty == "StrBuf");
+            let +er = if ro_recv && ar.op.get_u64(recv) == 6 && ar.s2.get_str(recv) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, recv, v) };
+            let +eb = if ro_b && ar.op.get_u64(b) == 6 && ar.s2.get_str(b) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, b, v) };
+            er || eb || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, c, v)
+        } else if op == 10 {
+            if Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) {
+                true
+            } else if ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+            }
+        } else if op == 18 {
+            let +d0 = ar.d.get_u64(nid);
+            if d0 > 0 && Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, d0, v) {
+                true
+            } else if ar.s1.get_str(nid) == v {
+                false
+            } else {
+                Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+            }
+        } else if op == 19 {
+            if Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v) {
+                true
+            } else if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.d.get_u64(nid), v)
+            }
+        } else if op == 20 {
+            if Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) {
+                true
+            } else if ar.s1.get_str(nid) == v || ar.s2.get_str(nid) == v {
+                false
+            } else {
+                Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+            }
+        } else {
+            Ir.OptStr.is_str_escaped_p1(fuel, ar, nid, v)
+        }
+    }
+}
+
+fn Ir.OptStr.is_str_escaped_list(fuel: U64, +ar: IrArena, lhead: U64, +v: String) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else if Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.list_val.get_u64(lhead), v) {
+        true
+    } else {
+        Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), v)
+    }
+}
+
+fn Ir.OptStr.is_str_escaped_p1(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
+    if fuel == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        if op == 14 || op == 12 || op == 35 || op == 36 {
+            Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.c.get_u64(nid), v)
+        } else if op == 11 || op == 16 || op == 23 || op == 25 || op == 56 {
+            Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 15 || op == 33 {
+            Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
+        } else if op == 13 || op == 22 || op == 24 || op == 32 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+        } else {
+            false
+        }
+    }
+}
+
