@@ -1,0 +1,1703 @@
+struct SwarmCfg {
+    profile: String,
+    dirt_bin: String,
+    src_db: String,
+    snapshot_save: String,
+    json_out: String,
+    cmp_base: String,
+    cmp_cand: String,
+    worker_spec: String,
+    writers: U64,
+    readers: U64,
+    rounds: U64,
+    repeats: U64,
+    sample_ms: U64,
+    max_regress_pct: U64,
+    do_merge: Bool,
+    do_probes: Bool,
+    do_prune: Bool,
+    keep_sandbox: Bool,
+    show_help: Bool,
+}
+
+struct WorkerSpec {
+    role: String,
+    kind: String,
+    idx: U64,
+    rounds: U64,
+    do_merge: Bool,
+    sample_ms: U64,
+    dirt_bin: String,
+    sandbox_dir: String,
+    db_path: String,
+    out_tsv: String,
+    meta_out: String,
+    query_defs_nl: String,
+    run_nonce: U64,
+}
+
+struct SwarmReport {
+    schema: U64,
+    profile: String,
+    dirt_bin: String,
+    source_db: String,
+    writers: U64,
+    readers: U64,
+    rounds: U64,
+    repeats: U64,
+    do_merge: Bool,
+    do_probes: Bool,
+    do_prune: Bool,
+    main_defs: U64,
+    main_src_kb: U64,
+    guardrails_passed: Bool,
+    error_count: U64,
+    probe_errors: U64,
+    busy_errors: U64,
+    oom_errors: U64,
+    hillclimb_cost_milli: U64,
+    makespan_ms: U64,
+    peak_agg_rss_kb: U64,
+    mean_agg_rss_kb: U64,
+    peak_single_rss_kb: U64,
+    peak_active_procs: U64,
+    total_cpu_ms: U64,
+    writer_cycle_p50_ms: U64,
+    writer_cycle_p95_ms: U64,
+    merges_attempted: U64,
+    merges_succeeded: U64,
+    reader_queries: U64,
+    reader_p50_ms: U64,
+    reader_p95_ms: U64,
+    peak_wal_kb: U64,
+    db_before_kb: U64,
+    db_after_kb: U64,
+    orphan_before: U64,
+    orphan_after: U64,
+    branch_prune_ms: U64,
+    snapshot_ms: U64,
+    probe_status_ms: U64,
+    probe_status_rss_kb: U64,
+    probe_compile_ms: U64,
+    probe_compile_cpu_ms: U64,
+    probe_compile_rss_kb: U64,
+    probe_compile_ok: Bool,
+    probe_check_ms: U64,
+    probe_check_cpu_ms: U64,
+    probe_check_rss_kb: U64,
+    probe_check_ok: Bool,
+    cmd_table_tsv: String,
+    failed_tsv: String,
+}
+
+struct PsRow {
+    pid: String,
+    ppid: String,
+    rss: U64,
+}
+
+struct ProcSnap {
+    pids: Array<String>,
+    pp_map: Map<String, String>,
+    r_map: Map<String, U64>,
+}
+
+struct SampleAgg {
+    peak_rss: U64,
+    sum_rss: U64,
+    active_ticks: U64,
+    peak_procs: U64,
+    peak_wal: U64,
+}
+
+struct RoundOut {
+    sb: StrBuf,
+    dt_ms: U64,
+    m_att: U64,
+    m_ok: U64,
+}
+
+struct WriterOut {
+    sb: StrBuf,
+    rms: StrBuf,
+    m_att: U64,
+    m_ok: U64,
+}
+
+struct ProbeRes {
+    errors: U64,
+    status_ms: U64,
+    status_rss: U64,
+    compile_ms: U64,
+    compile_cpu: U64,
+    compile_rss: U64,
+    compile_ok: Bool,
+    check_ms: U64,
+    check_cpu: U64,
+    check_rss: U64,
+    check_ok: Bool,
+}
+
+struct CmdSummary {
+    cmd_tsv: String,
+    fail_tsv: String,
+    errs: U64,
+    busy: U64,
+    oom: U64,
+    tot_cpu: U64,
+    max_rss: U64,
+    r_walls: Array<U64>,
+}
+
+struct OpAcc {
+    walls: Array<U64>,
+    errs: U64,
+    cpu: U64,
+    max_rss: U64,
+}
+
+struct TotalAcc {
+    fail_sb: StrBuf,
+    errs: U64,
+    busy: U64,
+    oom: U64,
+    tot_cpu: U64,
+    max_rss: U64,
+    r_walls: Array<U64>,
+}
+
+struct MetaAcc {
+    cycles: Array<U64>,
+    m_att: U64,
+    m_ok: U64,
+}
+
+struct ProfileDef {
+    writers: U64,
+    readers: U64,
+    rounds: U64,
+    do_merge: Bool,
+    do_probes: Bool,
+    do_prune: Bool,
+}
+
+fn Swarm.Util.parse_u64(+s: String) -> U64 {
+    match s.trim().parse_u64() {
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+}
+
+fn Swarm.Util.is_digits(+s: String) -> Bool {
+    if s.len() == 0 {
+        false
+    } else {
+        for ok = true; i in 0..s.len() {
+            let +b = s.byte_at(i);
+            ok && b >= 48 && b <= 57
+        }
+    }
+}
+
+fn Swarm.Util.rfind_byte(+s: String, target: U64) -> U64 {
+    let +n = s.len();
+    for pos = n; i in 0..n {
+        if s.byte_at(i) == target { i } else { pos }
+    }
+}
+
+fn Swarm.Util.max_u64(a: U64, b: U64) -> U64 {
+    if a > b { a } else { b }
+}
+
+fn Swarm.Util.spaces(n: U64) -> String {
+    let +sb = for b = StrBuf::new(); _i in 0..n {
+        b.push(" ")
+    };
+    sb.finish()
+}
+
+fn Swarm.Util.pad_right(+s: String, w: U64) -> String {
+    if s.len() >= w { s } else { s.concat(Swarm.Util.spaces(w.sat_sub(s.len()))) }
+}
+
+fn Swarm.Util.pad_left(+s: String, w: U64) -> String {
+    if s.len() >= w { s } else { Swarm.Util.spaces(w.sat_sub(s.len())).concat(s) }
+}
+
+fn Swarm.Util.fmt_dec1(val: U64, denom: U64) -> String {
+    let +t = val.wrap_mul(10).wrap_add(denom.wrap_div(2)).wrap_div(denom);
+    let +w = t.wrap_div(10);
+    let +f = t.wrap_rem(10);
+    f"${w.to_str()}.${f.to_str()}"
+}
+
+fn Swarm.Util.fmt_dec2(val: U64, denom: U64) -> String {
+    let +t = val.wrap_mul(100).wrap_add(denom.wrap_div(2)).wrap_div(denom);
+    let +w = t.wrap_div(100);
+    let +f = t.wrap_rem(100);
+    let +fp = if f < 10 { f"0${f.to_str()}" } else { f.to_str() };
+    f"${w.to_str()}.${fp}"
+}
+
+fn Swarm.Util.fmt_dec3(val: U64, denom: U64) -> String {
+    let +t = val.wrap_mul(1000).wrap_add(denom.wrap_div(2)).wrap_div(denom);
+    let +w = t.wrap_div(1000);
+    let +f = t.wrap_rem(1000);
+    let +fp = if f < 10 { f"00${f.to_str()}" } else if f < 100 { f"0${f.to_str()}" } else { f.to_str() };
+    f"${w.to_str()}.${fp}"
+}
+
+fn Swarm.Util.sort_u64(+arr: Array<U64>) -> Array<U64> {
+    let +n = arr.len();
+    for a = arr; i in 1..n {
+        let +key = a.get_u64(i);
+        Swarm.Util.insert_sorted(i, a, i, key)
+    }
+}
+
+fn Swarm.Util.insert_sorted(rem: U64, +arr: Array<U64>, j: U64, key: U64) -> Array<U64> {
+    if rem == 0 || j == 0 {
+        arr.set(j, key)
+    } else {
+        let +prev = arr.get_u64(j.sat_sub(1));
+        if prev > key {
+            let +a1 = arr.set(j, prev);
+            Swarm.Util.insert_sorted(rem.sat_sub(1), a1, j.sat_sub(1), key)
+        } else {
+            arr.set(j, key)
+        }
+    }
+}
+
+fn Swarm.Util.pct_u64(+sorted: Array<U64>, p: U64) -> U64 {
+    let +n = sorted.len();
+    if n == 0 {
+        0
+    } else if n == 1 {
+        sorted.get_u64(0)
+    } else {
+        let +idx = n.sat_sub(1).wrap_mul(p).wrap_add(50).wrap_div(100);
+        let +c = if idx >= n { n.sat_sub(1) } else { idx };
+        sorted.get_u64(c)
+    }
+}
+
+fn Swarm.Util.sort_strs(+arr: Array<String>) -> Array<String> {
+    let +n = arr.len();
+    for a = arr; i in 1..n {
+        let +key = a.get_str(i);
+        Swarm.Util.insert_str_sorted(i, a, i, key)
+    }
+}
+
+fn Swarm.Util.str_gt(+a: String, +b: String) -> Bool {
+    let +la = a.len();
+    let +lb = b.len();
+    let +n = if la < lb { la } else { lb };
+    Swarm.Util.str_gt_loop(n.wrap_add(1), a, b, 0, n, la, lb)
+}
+
+fn Swarm.Util.str_gt_loop(rem: U64, +a: String, +b: String, i: U64, n: U64, la: U64, lb: U64) -> Bool {
+    if rem == 0 || i >= n {
+        la > lb
+    } else {
+        let +ca = a.byte_at(i);
+        let +cb = b.byte_at(i);
+        if ca != cb { ca > cb } else { Swarm.Util.str_gt_loop(rem.sat_sub(1), a, b, i.wrap_add(1), n, la, lb) }
+    }
+}
+
+fn Swarm.Util.insert_str_sorted(rem: U64, +arr: Array<String>, j: U64, +key: String) -> Array<String> {
+    if rem == 0 || j == 0 {
+        arr.set(j, key)
+    } else {
+        let +prev = arr.get_str(j.sat_sub(1));
+        if Swarm.Util.str_gt(prev, key) {
+            let +a1 = arr.set(j, prev);
+            Swarm.Util.insert_str_sorted(rem.sat_sub(1), a1, j.sat_sub(1), key)
+        } else {
+            arr.set(j, key)
+        }
+    }
+}
+
+fn Swarm.Util.read_or(+path: String, +dflt: String) -> String needs { Fs } {
+    match Fs.read_file(path) {
+        Result::Ok(s) => s,
+        Result::Err(_e) => dflt,
+    }
+}
+
+fn Swarm.Util.write_ok(+path: String, +body: String) -> Bool needs { Fs } {
+    match Fs.write_file(path, body) {
+        Result::Ok(b) => b,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Swarm.Util.rm_quiet(+path: String) -> Bool needs { Fs } {
+    match Fs.remove_file(path) {
+        Result::Ok(b) => b,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Swarm.Util.mkdir_ok(+path: String) -> Bool needs { Fs } {
+    match Fs.mkdir_all(path) {
+        Result::Ok(b) => b,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Swarm.Util.file_size_or(+path: String) -> U64 needs { Fs } {
+    match Fs.file_size(path) {
+        Result::Ok(sz) => sz,
+        Result::Err(_e) => 0,
+    }
+}
+
+fn Swarm.Util.sanitize_tsv(+s: String) -> String {
+    let +s1 = s.replace("\t", " ").replace("\n", " ").replace("\r", " ").trim();
+    if s1.len() > 220 { s1.slice(s1.len().sat_sub(220), s1.len()) } else { s1 }
+}
+
+fn Swarm.Util.dirname(+p: String) -> String {
+    let +idx = Swarm.Util.rfind_byte(p, 47);
+    if idx == p.len() { "." } else if idx == 0 { "/" } else { p.slice(0, idx) }
+}
+
+fn Swarm.Db.sql_or(+db: String, +sql: String) -> String needs { Sqlite } {
+    match Sqlite.exec(db, sql, "", "", "") {
+        Result::Ok(s) => s.trim(),
+        Result::Err(_e) => "",
+    }
+}
+
+fn Swarm.Db.snapshot(+src_db: String, +dst_db: String, do_vacuum: Bool) -> Bool needs { Sys, Sqlite } {
+    let +ok = match Sys.sqlite_backup(src_db, dst_db) {
+        Result::Ok(b) => b,
+        Result::Err(_e) => false,
+    };
+    if ok == false {
+        false
+    } else {
+        let _dr = Swarm.Db.sql_or(dst_db, "DELETE FROM remotes");
+        let _vc = if do_vacuum { Swarm.Db.sql_or(dst_db, "VACUUM") } else { "" };
+        true
+    }
+}
+
+fn Swarm.Db.orphan_count(+db: String) -> U64 needs { Sqlite } {
+    let +c1 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM check_snap WHERE branch NOT IN (SELECT name FROM branches)"));
+    let +c2 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM def_iface WHERE branch NOT IN (SELECT name FROM branches)"));
+    let +c3 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch NOT IN (SELECT name FROM branches)"));
+    c1.wrap_add(c2).wrap_add(c3)
+}
+
+fn Swarm.Db.pick_query_defs(+db: String, +dirt_bin: String, +sandbox_dir: String) -> String needs { Sqlite, Sys, Fs } {
+    let +raw = Swarm.Db.sql_or(db, "SELECT name FROM defs WHERE branch = 'main' AND kind = 'fn' AND LENGTH(src) BETWEEN 100 AND 480 AND (name LIKE 'Cli.%' OR name LIKE 'Boot.%' OR name LIKE 'Lsp.%' OR name LIKE 'Mcp.%' OR name LIKE 'Shovel.%' OR name LIKE 'Yaml.%' OR name LIKE 'Db.Merge.%' OR name LIKE 'Db.Canon.%') ORDER BY name LIMIT 32");
+    let +cands = raw.split("\n");
+    let +env = Array::new().push(f"DIRT_DB=${db}").push("DIRT_BRANCH=main").push("DIRT_ACTOR=setup");
+    let +out_p = f"${sandbox_dir}/setup_probe.out";
+    let +err_p = f"${sandbox_dir}/setup_probe.err";
+    let +oe = f"${out_p}\n${err_p}";
+    let +picked = for acc = Array::new(); i in 0..cands.len() {
+        let +nm = cands.get_str(i).trim();
+        if nm == "" || nm == "OK" || acc.len() >= 8 {
+            acc
+        } else if Swarm.Db.def_fits_budget(dirt_bin, nm, env, sandbox_dir, oe) {
+            acc.push(nm)
+        } else {
+            acc
+        }
+    };
+    let _r1 = Swarm.Util.rm_quiet(out_p);
+    let _r2 = Swarm.Util.rm_quiet(err_p);
+    let +sb = for b = StrBuf::new(); i in 0..picked.len() {
+        let +b1 = if i > 0 { b.push("\n") } else { b };
+        b1.push(picked.get_str(i))
+    };
+    let +res = sb.finish();
+    if res != "" { res } else { "Db.Canon.skip_ht_body\nDb.Merge.clamp_verify_slots" }
+}
+
+fn Swarm.Db.def_fits_budget(+dirt_bin: String, +nm: String, +env: Array<String>, +cwd: String, +oe: String) -> Bool needs { Sys } {
+    let +verbs = Array::new().push("cat").push("deps").push("callers").push("context");
+    for ok = true; i in 0..verbs.len() {
+        if ok == false {
+            false
+        } else {
+            let +av = Array::new().push(dirt_bin).push(verbs.get_str(i)).push(nm);
+            match Sys.exec_metrics(av, env, cwd, 15000, "", oe) {
+                Result::Ok(m) => m.starts_with("0\t"),
+                Result::Err(_e) => false,
+            }
+        }
+    }
+}
+
+fn Swarm.Proc.out_body(+raw: String) -> String {
+    let +ls = raw.split("\n");
+    if ls.len() >= 2 && ls.get_str(0).trim() == "0" {
+        ls.get_str(1).trim()
+    } else {
+        ""
+    }
+}
+
+fn Swarm.Proc.git_common_root(+cwd_fallback: String) -> String needs { Process } {
+    match Process.run_bin_out("git", "rev-parse", "--git-common-dir", "", "", "") {
+        Result::Ok(s) => {
+            let +p = Swarm.Proc.out_body(s);
+            if p == "" {
+                cwd_fallback
+            } else {
+                let +parent = Swarm.Util.dirname(p);
+                if parent == "." { cwd_fallback } else { parent }
+            }
+        },
+        Result::Err(_e) => cwd_fallback,
+    }
+}
+
+fn Swarm.Proc.resolve_dirt_bin(+override_p: String) -> String needs { Env, Fs, Process } {
+    if override_p != "" && Fs.exists(override_p) {
+        override_p
+    } else {
+        let +eb = Env.get("DIRT_BIN");
+        if eb != "" && Fs.exists(eb) {
+            eb
+        } else if Fs.exists("bin/dirt") {
+            match Process.run_bin_out("realpath", "bin/dirt", "", "", "", "") {
+                Result::Ok(s) => { let +b = Swarm.Proc.out_body(s); if b != "" { b } else { "bin/dirt" } },
+                Result::Err(_e) => "bin/dirt",
+            }
+        } else {
+            let +root = Swarm.Proc.git_common_root(".");
+            let +cand = f"${root}/bin/dirt";
+            if Fs.exists(cand) {
+                cand
+            } else {
+                match Process.run_bin_out("which", "dirt", "", "", "", "") {
+                    Result::Ok(s) => { let +b = Swarm.Proc.out_body(s); if b != "" { b } else { "dirt" } },
+                    Result::Err(_e) => "dirt",
+                }
+            }
+        }
+    }
+}
+
+fn Swarm.Proc.resolve_src_db(+override_p: String) -> String needs { Env, Fs, Process } {
+    if override_p != "" && Fs.exists(override_p) {
+        override_p
+    } else {
+        let +ed = Env.get("DIRT_DB");
+        if ed != "" && Fs.exists(ed) && Swarm.Util.file_size_or(ed) > 0 {
+            ed
+        } else if Fs.exists("dirt.db") && Swarm.Util.file_size_or("dirt.db") > 0 {
+            match Process.run_bin_out("realpath", "dirt.db", "", "", "", "") {
+                Result::Ok(s) => { let +b = Swarm.Proc.out_body(s); if b != "" { b } else { "dirt.db" } },
+                Result::Err(_e) => "dirt.db",
+            }
+        } else {
+            let +root = Swarm.Proc.git_common_root(".");
+            f"${root}/dirt.db"
+        }
+    }
+}
+
+fn Swarm.Proc.run_cmd(
+    +dirt_bin: String,
+    +args: Array<String>,
+    +db: String,
+    +branch: String,
+    +agent: String,
+    +op: String,
+    +cwd: String,
+    +stdin_p: String,
+    +tmp_pfx: String,
+    timeout_ms: U64,
+) -> String needs { Sys, Fs } {
+    let +av0 = Array::new().push(dirt_bin);
+    let +av = for a = av0; i in 0..args.len() { a.push(args.get_str(i)) };
+    let +env = Array::new()
+        .push(f"DIRT_DB=${db}")
+        .push(f"DIRT_BRANCH=${branch}")
+        .push(f"DIRT_ACTOR=${agent}")
+        .push("DIRT_MODEL=swarm-emulator")
+        .push("DIRT_HARNESS=agent_swarm.dirt");
+    let +out_p = f"${tmp_pfx}.out";
+    let +err_p = f"${tmp_pfx}.err";
+    let +raw = match Sys.exec_metrics(av, env, cwd, timeout_ms, stdin_p, f"${out_p}\n${err_p}") {
+        Result::Ok(s) => s,
+        Result::Err(e) => f"127\t0\t0\t0\t0\t0\t0\t0\t${Swarm.Util.sanitize_tsv(e.msg)}",
+    };
+    let +ps = raw.split("\t");
+    let +code = if ps.len() >= 1 { Swarm.Util.parse_u64(ps.get_str(0)) } else { 127 };
+    let +wall = if ps.len() >= 2 { Swarm.Util.parse_u64(ps.get_str(1)) } else { 0 };
+    let +cpu = if ps.len() >= 3 { Swarm.Util.parse_u64(ps.get_str(2)) } else { 0 };
+    let +rss = if ps.len() >= 4 { Swarm.Util.parse_u64(ps.get_str(3)) } else { 0 };
+    let +minf = if ps.len() >= 5 { Swarm.Util.parse_u64(ps.get_str(4)) } else { 0 };
+    let +majf = if ps.len() >= 6 { Swarm.Util.parse_u64(ps.get_str(5)) } else { 0 };
+    let +to = if ps.len() >= 7 { Swarm.Util.parse_u64(ps.get_str(6)) } else { 0 };
+    let +comb = if code != 0 || to != 0 {
+        Swarm.Util.read_or(out_p, "").concat("\n").concat(Swarm.Util.read_or(err_p, ""))
+    } else {
+        ""
+    };
+    let +is_busy = if comb.contains("database is locked") || comb.contains("SQLITE_BUSY") { 1 } else { 0 };
+    let +is_oom = if code == 137 || comb.contains("OutOfMemory") { 1 } else { 0 };
+    let +snip = if code != 0 || to != 0 { Swarm.Util.sanitize_tsv(comb) } else { "" };
+    let _r1 = Swarm.Util.rm_quiet(out_p);
+    let _r2 = Swarm.Util.rm_quiet(err_p);
+    f"${agent}\t${op}\t${code.to_str()}\t${wall.to_str()}\t${cpu.to_str()}\t${rss.to_str()}\t${minf.to_str()}\t${majf.to_str()}\t${to.to_str()}\t${is_busy.to_str()}\t${is_oom.to_str()}\t${snip}"
+}
+
+fn Swarm.Sample.collect_root_pids(+pids_dir: String) -> Array<U64> needs { Fs } {
+    let +ents = match Fs.read_dir(pids_dir) {
+        Result::Ok(a) => a,
+        Result::Err(_e) => Array::new(),
+    };
+    for acc = Array::new(); i in 0..ents.len() {
+        let +nm = ents.get_str(i);
+        if nm.len() >= 4 && nm.slice(nm.len().sat_sub(4), nm.len()) == ".pid" {
+            let +v = Swarm.Util.parse_u64(Swarm.Util.read_or(f"${pids_dir}/${nm}", ""));
+            if v > 0 { acc.push(v) } else { acc }
+        } else {
+            acc
+        }
+    }
+}
+
+fn Swarm.Sample.parse_ps_line(+ln: String) -> PsRow {
+    let +t = ln.trim();
+    if t == "" {
+        PsRow { pid: "", ppid: "", rss: 0 }
+    } else {
+        let +ps = t.split(" ");
+        Swarm.Sample.ps_fields_loop(ps.len().wrap_add(1), ps, 0, "", "", 0, 0)
+    }
+}
+
+fn Swarm.Sample.ps_fields_loop(rem: U64, +ps: Array<String>, i: U64, +f0: String, +f1: String, f2: U64, got: U64) -> PsRow {
+    if rem == 0 {
+        PsRow { pid: f0, ppid: f1, rss: f2 }
+    } else if i >= ps.len() || got >= 3 {
+        PsRow { pid: f0, ppid: f1, rss: f2 }
+    } else {
+        let +tok = ps.get_str(i).trim();
+        if tok == "" {
+            Swarm.Sample.ps_fields_loop(rem.sat_sub(1), ps, i.wrap_add(1), f0, f1, f2, got)
+        } else if got == 0 {
+            Swarm.Sample.ps_fields_loop(rem.sat_sub(1), ps, i.wrap_add(1), tok, f1, f2, 1)
+        } else if got == 1 {
+            Swarm.Sample.ps_fields_loop(rem.sat_sub(1), ps, i.wrap_add(1), f0, tok, f2, 2)
+        } else {
+            Swarm.Sample.ps_fields_loop(rem.sat_sub(1), ps, i.wrap_add(1), f0, f1, Swarm.Util.parse_u64(tok), 3)
+        }
+    }
+}
+
+fn Swarm.Sample.sample_once(+pids_dir: String, +wal_path: String) -> String needs { Fs, Process } {
+    let +wal_kb = Swarm.Util.file_size_or(wal_path).wrap_div(1024);
+    let +roots = Swarm.Sample.collect_root_pids(pids_dir);
+    if roots.len() == 0 {
+        f"0\t0\t${wal_kb.to_str()}"
+    } else {
+        let +raw = match Process.run_bin_out("ps", "-eo", "pid=,ppid=,rss=", "", "", "") {
+            Result::Ok(s) => s,
+            Result::Err(_e) => "",
+        };
+        let +lines = raw.split("\n");
+        let +snap = Swarm.Sample.scan_proc_loop(lines.len().wrap_add(1), lines, 1, Array::new(), Map::new(), Map::new());
+        let +in_tree0 = for m = Map::new(); i in 0..roots.len() {
+            m.insert(roots.get_u64(i).to_str(), 1)
+        };
+        let +in_tree = Swarm.Sample.expand_tree(6, snap.pids, snap.pp_map, in_tree0);
+        let (agg_kb, cnt) = Swarm.Sample.sum_tree(snap.pids, in_tree, snap.r_map);
+        f"${agg_kb.to_str()}\t${cnt.to_str()}\t${wal_kb.to_str()}"
+    }
+}
+
+fn Swarm.Sample.scan_proc_loop(
+    rem: U64,
+    +lines: Array<String>,
+    i: U64,
+    +pids: Array<String>,
+    +m_ppid: Map<String, String>,
+    +m_rss: Map<String, U64>,
+) -> ProcSnap {
+    if rem == 0 {
+        ProcSnap { pids: pids, pp_map: m_ppid, r_map: m_rss }
+    } else if i >= lines.len() {
+        ProcSnap { pids: pids, pp_map: m_ppid, r_map: m_rss }
+    } else {
+        let +pr = Swarm.Sample.parse_ps_line(lines.get_str(i));
+        if pr.pid != "" && Swarm.Util.is_digits(pr.pid) {
+            Swarm.Sample.scan_proc_loop(rem.sat_sub(1), lines, i.wrap_add(1), pids.push(pr.pid), m_ppid.insert(pr.pid, pr.ppid), m_rss.insert(pr.pid, pr.rss))
+        } else {
+            Swarm.Sample.scan_proc_loop(rem.sat_sub(1), lines, i.wrap_add(1), pids, m_ppid, m_rss)
+        }
+    }
+}
+
+fn Swarm.Sample.expand_tree(
+    rem: U64,
+    +pids: Array<String>,
+    +pp_map: Map<String, String>,
+    +in_tree: Map<String, U64>,
+) -> Map<String, U64> {
+    if rem == 0 {
+        in_tree
+    } else {
+        let +next = for m = in_tree; i in 0..pids.len() {
+            let +p = pids.get_str(i);
+            if m.contains(p) {
+                m
+            } else {
+                let +pp = pp_map.get_str(p);
+                if pp != "" && m.contains(pp) { m.insert(p, 1) } else { m }
+            }
+        };
+        Swarm.Sample.expand_tree(rem.sat_sub(1), pids, pp_map, next)
+    }
+}
+
+fn Swarm.Sample.sum_tree(
+    +pids: Array<String>,
+    +in_tree: Map<String, U64>,
+    +r_map: Map<String, U64>,
+) -> (U64, U64) {
+    Swarm.Sample.sum_tree_loop(pids.len().wrap_add(1), pids, 0, in_tree, r_map, 0, 0)
+}
+
+fn Swarm.Sample.sum_tree_loop(
+    rem: U64,
+    +pids: Array<String>,
+    i: U64,
+    +in_tree: Map<String, U64>,
+    +r_map: Map<String, U64>,
+    tot_pages: U64,
+    cnt: U64,
+) -> (U64, U64) {
+    if rem == 0 || i >= pids.len() {
+        (tot_pages, cnt)
+    } else {
+        let +p = pids.get_str(i);
+        if in_tree.contains(p) {
+            Swarm.Sample.sum_tree_loop(rem.sat_sub(1), pids, i.wrap_add(1), in_tree, r_map, tot_pages.wrap_add(r_map.get_u64(p)), cnt.wrap_add(1))
+        } else {
+            Swarm.Sample.sum_tree_loop(rem.sat_sub(1), pids, i.wrap_add(1), in_tree, r_map, tot_pages, cnt)
+        }
+    }
+}
+
+fn Swarm.Sample.exec_sampler(+spec: WorkerSpec) -> U64 needs { Fs, Clock, Process } {
+    let +stop_p = f"${spec.sandbox_dir}/stop_sampler";
+    let +pids_dir = f"${spec.sandbox_dir}/pids";
+    let +wal_p = f"${spec.db_path}-wal";
+    let +ms = if spec.sample_ms < 50 { 50 } else { spec.sample_ms };
+    let +sa = Swarm.Sample.poll_loop(200000, stop_p, pids_dir, wal_p, ms, 0, 0, 0, 0, 0);
+    let +mean_rss = if sa.active_ticks > 0 { sa.sum_rss.wrap_div(sa.active_ticks) } else { 0 };
+    let _w = Swarm.Util.write_ok(spec.meta_out, f"${sa.peak_rss.to_str()}\t${mean_rss.to_str()}\t${sa.peak_procs.to_str()}\t${sa.peak_wal.to_str()}\n");
+    0
+}
+
+fn Swarm.Sample.poll_loop(
+    rem: U64,
+    +stop_p: String,
+    +pids_dir: String,
+    +wal_p: String,
+    ms: U64,
+    peak_rss: U64,
+    sum_rss: U64,
+    active_ticks: U64,
+    peak_procs: U64,
+    peak_wal: U64,
+) -> SampleAgg needs { Fs, Clock, Process } {
+    if rem == 0 {
+        SampleAgg { peak_rss: peak_rss, sum_rss: sum_rss, active_ticks: active_ticks, peak_procs: peak_procs, peak_wal: peak_wal }
+    } else if Fs.exists(stop_p) {
+        SampleAgg { peak_rss: peak_rss, sum_rss: sum_rss, active_ticks: active_ticks, peak_procs: peak_procs, peak_wal: peak_wal }
+    } else {
+        let +mk = Arena::mark();
+        let +s = Swarm.Sample.sample_once(pids_dir, wal_p);
+        let +ps = s.split("\t");
+        let +agg = if ps.len() >= 1 { Swarm.Util.parse_u64(ps.get_str(0)) } else { 0 };
+        let +cnt = if ps.len() >= 2 { Swarm.Util.parse_u64(ps.get_str(1)) } else { 0 };
+        let +wal = if ps.len() >= 3 { Swarm.Util.parse_u64(ps.get_str(2)) } else { 0 };
+        let _r = Arena::reset(mk);
+        let +pr = Swarm.Util.max_u64(peak_rss, agg);
+        let +sr = if cnt > 0 { sum_rss.wrap_add(agg) } else { sum_rss };
+        let +at = if cnt > 0 { active_ticks.wrap_add(1) } else { active_ticks };
+        let +pp = Swarm.Util.max_u64(peak_procs, cnt);
+        let +pw = Swarm.Util.max_u64(peak_wal, wal);
+        let _sl = Clock.sleep_ms(ms);
+        Swarm.Sample.poll_loop(rem.sat_sub(1), stop_p, pids_dir, wal_p, ms, pr, sr, at, pp, pw)
+    }
+}
+
+fn Swarm.Agent.batch_src(+mod_name: String, mul_c: U64, add_c: U64, nonce: U64) -> String {
+    let +m1 = mul_c.wrap_mul(2).wrap_add(5).wrap_add(add_c);
+    let +m2 = add_c.wrap_add(1);
+    let +nl = if nonce > 0 { f"        let nonce = ${nonce.to_str()};\n" } else { "" };
+    let +ns = if nonce > 0 { "        let +e6 = e5.wrap_add(assert(nonce > 0, \"run nonce\"));\n        e6\n" } else { "        e5\n" };
+    let +p1 = f"fn ${mod_name}.clamp_step(x: U64, hi: U64) -> U64 {\n    if x < hi { x.wrap_add(1) } else { hi }\n}\n\n";
+    let +p2 = f"fn ${mod_name}.mix_step(acc: U64, x: U64) -> U64 {\n    acc.wrap_mul(${mul_c.to_str()}).wrap_add(x).wrap_add(${add_c.to_str()})\n}\n\n";
+    let +p3 = f"law ${mod_name}.clamp_step_spec(x: U64, hi: U64) -> {\n    (if x < hi { ${mod_name}.clamp_step(x, hi) == x.wrap_add(1) } else { ${mod_name}.clamp_step(x, hi) == hi })\n        && ${mod_name}.clamp_step(10, 30) == 11\n        && ${mod_name}.clamp_step(30, 30) == 30\n        && ${mod_name}.clamp_step(50, 30) == 30\n}\n\n";
+    let +p4 = f"law ${mod_name}.mix_step_exact(a: U64, x: U64) -> {\n    ${mod_name}.mix_step(a, x) == a.wrap_mul(${mul_c.to_str()}).wrap_add(x).wrap_add(${add_c.to_str()})\n}\n\n";
+    let +p5 = f"host_test ${mod_name}.selftest_ops() {\n    provide { RealEnv } {\n        let +_actor = Env.get(\"DIRT_ACTOR\");\n${nl}        let a = ${mod_name}.clamp_step(10, 100);\n        let b = ${mod_name}.clamp_step(130, 100);\n        let c = ${mod_name}.clamp_step(30, 30);\n        let d = ${mod_name}.clamp_step(0, 0);\n        let r1 = ${mod_name}.mix_step(2, 5);\n        let r2 = ${mod_name}.mix_step(0, 1);\n        let +e0 = assert_eq(a, 11, \"below cap\");\n        let +e1 = e0.wrap_add(assert_eq(b, 100, \"above cap\"));\n        let +e2 = e1.wrap_add(assert_eq(c, 30, \"at cap\"));\n        let +e3 = e2.wrap_add(assert_eq(d, 0, \"zero cap\"));\n        let +e4 = e3.wrap_add(assert_eq(r1, ${m1.to_str()}, \"mix_step 2,5\"));\n        let +e5 = e4.wrap_add(assert_eq(r2, ${m2.to_str()}, \"mix_step 0,1\"));\n${ns}    }\n}\n";
+    StrBuf::new().push(p1).push(p2).push(p3).push(p4).push(p5).finish()
+}
+
+fn Swarm.Agent.grep_pat(idx: U64) -> String {
+    let +k = idx.wrap_rem(6);
+    if k == 0 { "db_load_branch_src" }
+    else if k == 1 { "seed_is_stale" }
+    else if k == 2 { "DIRT_BRANCH" }
+    else if k == 3 { "check_snap" }
+    else if k == 4 { "with_buf" }
+    else { "needs { Sqlite }" }
+}
+
+fn Swarm.Agent.find_pat(idx: U64) -> String {
+    let +k = idx.wrap_rem(6);
+    if k == 0 { "Db.Merge" }
+    else if k == 1 { "Ir.EmitSmt" }
+    else if k == 2 { "Rt.Core" }
+    else if k == 3 { "Emit.Core" }
+    else if k == 4 { "Parse.Decls" }
+    else { "Test.Self" }
+}
+
+fn Swarm.Agent.run_writer_orient(
+    +spec: WorkerSpec,
+    r: U64,
+    +qdef: String,
+    +br: String,
+    +tp: String,
+    +lines_in: StrBuf,
+) -> StrBuf needs { Sys, Fs } {
+    let +w = spec.idx;
+    let +r1 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("status"), spec.db_path, "main", spec.role, "status", spec.sandbox_dir, "", tp, 60000);
+    let +r2 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("find").push(Swarm.Agent.find_pat(w.wrap_add(r))), spec.db_path, "main", spec.role, "find", spec.sandbox_dir, "", tp, 60000);
+    let +r3 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("grep").push(Swarm.Agent.grep_pat(w.wrap_add(r))), spec.db_path, "main", spec.role, "grep", spec.sandbox_dir, "", tp, 60000);
+    let +r4 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("cat").push(qdef), spec.db_path, "main", spec.role, "cat", spec.sandbox_dir, "", tp, 60000);
+    let +r5 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("deps").push(qdef), spec.db_path, "main", spec.role, "deps", spec.sandbox_dir, "", tp, 60000);
+    let +r6 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("callers").push(qdef), spec.db_path, "main", spec.role, "callers", spec.sandbox_dir, "", tp, 60000);
+    let +r7 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("branch").push("create").push(br), spec.db_path, "main", spec.role, "branch_create", spec.sandbox_dir, "", tp, 60000);
+    lines_in.push(r1).push("\n").push(r2).push("\n").push(r3).push("\n").push(r4).push("\n").push(r5).push("\n").push(r6).push("\n").push(r7).push("\n")
+}
+
+fn Swarm.Agent.run_writer_patches(
+    +spec: WorkerSpec,
+    +br: String,
+    +mod_name: String,
+    mul_c: U64,
+    add_c0: U64,
+    add_c1: U64,
+    +tp: String,
+    +sb_in: StrBuf,
+) -> StrBuf needs { Sys, Fs } {
+    let +old_m1 = mul_c.wrap_mul(2).wrap_add(5).wrap_add(add_c0);
+    let +new_m1 = mul_c.wrap_mul(2).wrap_add(5).wrap_add(add_c1);
+    let +old_m2 = add_c0.wrap_add(1);
+    let +new_m2 = add_c1.wrap_add(1);
+    let +p1 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("patch").push(f"${mod_name}.mix_step").push(f".wrap_add(${add_c0.to_str()})").push(f".wrap_add(${add_c1.to_str()})").push("--msg").push("tune add"), spec.db_path, br, spec.role, "patch", spec.sandbox_dir, "", tp, 60000);
+    let +p2 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("patch").push(f"${mod_name}.mix_step_exact").push(f".wrap_add(${add_c0.to_str()})").push(f".wrap_add(${add_c1.to_str()})").push("--msg").push("tune law"), spec.db_path, br, spec.role, "patch", spec.sandbox_dir, "", tp, 60000);
+    let +p3 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("patch").push(f"${mod_name}.selftest_ops").push(f"assert_eq(r1, ${old_m1.to_str()}, \"mix_step 2,5\")").push(f"assert_eq(r1, ${new_m1.to_str()}, \"mix_step 2,5\")").push("--msg").push("tune r1"), spec.db_path, br, spec.role, "patch", spec.sandbox_dir, "", tp, 60000);
+    let +p4 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("patch").push(f"${mod_name}.selftest_ops").push(f"assert_eq(r2, ${old_m2.to_str()}, \"mix_step 0,1\")").push(f"assert_eq(r2, ${new_m2.to_str()}, \"mix_step 0,1\")").push("--msg").push("tune r2"), spec.db_path, br, spec.role, "patch", spec.sandbox_dir, "", tp, 60000);
+    sb_in.push(p1).push("\n").push(p2).push("\n").push(p3).push("\n").push(p4).push("\n")
+}
+
+fn Swarm.Agent.run_writer_round(
+    +spec: WorkerSpec,
+    r: U64,
+    +qdefs: Array<String>,
+    +lines_in: StrBuf,
+) -> RoundOut needs { Sys, Fs, Clock } {
+    let +t0 = Sys.monotonic_ms();
+    let +w = spec.idx;
+    let +br = f"bench-w${w.to_str()}-r${r.to_str()}";
+    let +mod_name = f"Rt.SwarmBenchW${w.to_str()}R${r.to_str()}";
+    let +mul_c = 29.wrap_add(w.wrap_mul(2)).wrap_add(r);
+    let +add_c0 = 13.wrap_add(w.wrap_mul(3)).wrap_add(r);
+    let +add_c1 = add_c0.wrap_add(4);
+    let +qdef = qdefs.get_str(w.wrap_add(r).wrap_rem(qdefs.len()));
+    let +tp = f"${spec.sandbox_dir}/tmp_${spec.role}_${r.to_str()}";
+    let +sb1 = Swarm.Agent.run_writer_orient(spec, r, qdef, br, tp, lines_in);
+    let +batch_p = f"${tp}_batch.dirt";
+    let +nonce = if w == 0 && r == 0 { spec.run_nonce } else { 0 };
+    let _wb = Swarm.Util.write_ok(batch_p, Swarm.Agent.batch_src(mod_name, mul_c, add_c0, nonce));
+    let +r8 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("tee-batch").push("-").push("--msg").push(f"bench ${mod_name} init"), spec.db_path, br, spec.role, "tee_batch", spec.sandbox_dir, batch_p, tp, 60000);
+    let _rb = Swarm.Util.rm_quiet(batch_p);
+    let +r9 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("check"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
+    let +sb2 = Swarm.Agent.run_writer_patches(spec, br, mod_name, mul_c, add_c0, add_c1, tp, sb1.push(r8).push("\n").push(r9).push("\n"));
+    let +r10 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("check"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
+    let +r11 = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("test").push("--only").push(f"${mod_name}.selftest_ops"), spec.db_path, br, spec.role, "test_only", spec.sandbox_dir, "", tp, 300000);
+    let +sb3 = sb2.push(r10).push("\n").push(r11).push("\n");
+    if spec.do_merge {
+        let _jit = Clock.sleep_ms(w.wrap_mul(37).wrap_rem(120));
+        let +rm = Swarm.Proc.run_cmd(spec.dirt_bin, Array::new().push("merge"), spec.db_path, br, spec.role, "merge", spec.sandbox_dir, "", tp, 600000);
+        let +m_ok = if rm.split("\t").get_str(2) == "0" { 1 } else { 0 };
+        RoundOut { sb: sb3.push(rm).push("\n"), dt_ms: Sys.monotonic_ms().sat_sub(t0), m_att: 1, m_ok: m_ok }
+    } else {
+        RoundOut { sb: sb3, dt_ms: Sys.monotonic_ms().sat_sub(t0), m_att: 0, m_ok: 0 }
+    }
+}
+
+fn Swarm.Agent.run_writer(+spec: WorkerSpec) -> U64 needs { Sys, Fs, Clock } {
+    let +pid = Sys.getpid();
+    let _wp = Swarm.Util.write_ok(f"${spec.sandbox_dir}/pids/${spec.role}.pid", pid.to_str());
+    let +qdefs = spec.query_defs_nl.split("\n");
+    let +wo = Swarm.Agent.writer_loop(spec.rounds.wrap_add(1), spec, 0, qdefs, StrBuf::new(), StrBuf::new(), 0, 0);
+    let _wo = Swarm.Util.write_ok(spec.out_tsv, wo.sb.finish());
+    let _wm = Swarm.Util.write_ok(spec.meta_out, f"${wo.m_att.to_str()}\t${wo.m_ok.to_str()}\t${wo.rms.finish()}\n");
+    0
+}
+
+fn Swarm.Agent.writer_loop(
+    rem: U64,
+    +spec: WorkerSpec,
+    r: U64,
+    +qdefs: Array<String>,
+    +sb: StrBuf,
+    +rms: StrBuf,
+    m_att: U64,
+    m_ok: U64,
+) -> WriterOut needs { Sys, Fs, Clock } {
+    if rem == 0 {
+        WriterOut { sb: sb, rms: rms, m_att: m_att, m_ok: m_ok }
+    } else if r >= spec.rounds {
+        WriterOut { sb: sb, rms: rms, m_att: m_att, m_ok: m_ok }
+    } else {
+        let +ro = Swarm.Agent.run_writer_round(spec, r, qdefs, sb);
+        let +rms1 = if r > 0 { rms.push(",").push(ro.dt_ms.to_str()) } else { rms.push(ro.dt_ms.to_str()) };
+        Swarm.Agent.writer_loop(rem.sat_sub(1), spec, r.wrap_add(1), qdefs, ro.sb, rms1, m_att.wrap_add(ro.m_att), m_ok.wrap_add(ro.m_ok))
+    }
+}
+
+fn Swarm.Agent.run_reader(+spec: WorkerSpec) -> U64 needs { Sys, Fs, Clock } {
+    let +pid = Sys.getpid();
+    let _wp = Swarm.Util.write_ok(f"${spec.sandbox_dir}/pids/${spec.role}.pid", pid.to_str());
+    let +qdefs = spec.query_defs_nl.split("\n");
+    let +stop_p = f"${spec.sandbox_dir}/stop_readers";
+    let +tp = f"${spec.sandbox_dir}/tmp_${spec.role}";
+    let (sb, qcnt) = Swarm.Agent.reader_loop(100000, spec, qdefs, stop_p, tp, spec.idx, StrBuf::new(), 0);
+    let _wo = Swarm.Util.write_ok(spec.out_tsv, sb.finish());
+    let _wm = Swarm.Util.write_ok(spec.meta_out, f"${qcnt.to_str()}\n");
+    0
+}
+
+fn Swarm.Agent.reader_loop(
+    rem: U64,
+    +spec: WorkerSpec,
+    +qdefs: Array<String>,
+    +stop_p: String,
+    +tp: String,
+    step: U64,
+    +sb: StrBuf,
+    qcnt: U64,
+) -> (StrBuf, U64) needs { Sys, Fs, Clock } {
+    if rem == 0 || Fs.exists(stop_p) {
+        (sb, qcnt)
+    } else {
+        let +k = step.wrap_rem(8);
+        let +qdef = qdefs.get_str(step.wrap_mul(3).wrap_rem(qdefs.len()));
+        let +op = if k == 0 { "reader_status" } else if k == 1 { "reader_grep" } else if k == 2 { "reader_find" } else if k == 3 { "reader_cat" } else if k == 4 { "reader_context" } else if k == 5 { "reader_deps" } else if k == 6 { "reader_callers" } else { "reader_log" };
+        let +args = if k == 0 {
+            Array::new().push("status")
+        } else if k == 1 {
+            Array::new().push("grep").push(Swarm.Agent.grep_pat(step))
+        } else if k == 2 {
+            Array::new().push("find").push(Swarm.Agent.find_pat(step))
+        } else if k == 3 {
+            Array::new().push("cat").push(qdef)
+        } else if k == 4 {
+            Array::new().push("context").push(qdef)
+        } else if k == 5 {
+            Array::new().push("deps").push(qdef)
+        } else if k == 6 {
+            Array::new().push("callers").push(qdef)
+        } else {
+            Array::new().push("log").push("-n").push("10")
+        };
+        let +rec = Swarm.Proc.run_cmd(spec.dirt_bin, args, spec.db_path, "main", spec.role, op, spec.sandbox_dir, "", tp, 60000);
+        let _sl = Clock.sleep_ms(40);
+        Swarm.Agent.reader_loop(rem.sat_sub(1), spec, qdefs, stop_p, tp, step.wrap_add(1), sb.push(rec).push("\n"), qcnt.wrap_add(1))
+    }
+}
+
+fn Swarm.Run.probes(+dirt_bin: String, +sandbox_dir: String, +db_path: String) -> ProbeRes needs { Sys, Fs, Sqlite } {
+    let +tp = f"${sandbox_dir}/probe";
+    let +st_line = Swarm.Proc.run_cmd(dirt_bin, Array::new().push("status"), db_path, "main", "probe", "probe_status", sandbox_dir, "", tp, 60000);
+    let +stp = st_line.split("\t");
+    let +st_ok = stp.get_str(2) == "0";
+    let +st_ms = Swarm.Util.parse_u64(stp.get_str(3));
+    let +st_rss = Swarm.Util.parse_u64(stp.get_str(5));
+    let +exp_src = f"${sandbox_dir}/probe_main.dirt";
+    let +comp_bin = f"${sandbox_dir}/probe_main_bin";
+    let +exp_line = Swarm.Proc.run_cmd(dirt_bin, Array::new().push("export").push(db_path).push("main").push(exp_src), db_path, "main", "probe", "probe_export", sandbox_dir, "", tp, 120000);
+    let +exp_ok = exp_line.split("\t").get_str(2) == "0";
+    let +cmp_line = Swarm.Proc.run_cmd(dirt_bin, Array::new().push(exp_src).push(comp_bin), db_path, "main", "probe", "probe_compile", sandbox_dir, "", tp, 300000);
+    let +cp = cmp_line.split("\t");
+    let +cmp_ok = cp.get_str(2) == "0";
+    let +cmp_ms = Swarm.Util.parse_u64(cp.get_str(3));
+    let +cmp_cpu = Swarm.Util.parse_u64(cp.get_str(4));
+    let +cmp_rss = Swarm.Util.parse_u64(cp.get_str(5));
+    let +cold_db = f"${sandbox_dir}/probe_cold.db";
+    let _bk = Swarm.Db.snapshot(db_path, cold_db, false);
+    let _d1 = Swarm.Db.sql_or(cold_db, "DELETE FROM check_snap");
+    let _d2 = Swarm.Db.sql_or(cold_db, "DELETE FROM verdicts");
+    let _d3 = Swarm.Db.sql_or(cold_db, "DELETE FROM action_cache");
+    let +chk_line = Swarm.Proc.run_cmd(dirt_bin, Array::new().push("check-only").push(cold_db).push("main"), cold_db, "main", "probe", "probe_check", sandbox_dir, "", tp, 300000);
+    let +kp = chk_line.split("\t");
+    let +chk_ok = kp.get_str(2) == "0";
+    let +chk_ms = Swarm.Util.parse_u64(kp.get_str(3));
+    let +chk_cpu = Swarm.Util.parse_u64(kp.get_str(4));
+    let +chk_rss = Swarm.Util.parse_u64(kp.get_str(5));
+    let _c1 = Swarm.Util.rm_quiet(exp_src);
+    let _c2 = Swarm.Util.rm_quiet(comp_bin);
+    let _c3 = Swarm.Util.rm_quiet(cold_db);
+    let _c4 = Swarm.Util.rm_quiet(f"${cold_db}-wal");
+    let _c5 = Swarm.Util.rm_quiet(f"${cold_db}-shm");
+    let +perrs = (if st_ok { 0 } else { 1 }).wrap_add(if exp_ok { 0 } else { 1 }).wrap_add(if cmp_ok { 0 } else { 1 }).wrap_add(if chk_ok { 0 } else { 1 });
+    ProbeRes {
+        errors: perrs,
+        status_ms: st_ms,
+        status_rss: st_rss,
+        compile_ms: cmp_ms,
+        compile_cpu: cmp_cpu,
+        compile_rss: cmp_rss,
+        compile_ok: cmp_ok,
+        check_ms: chk_ms,
+        check_cpu: chk_cpu,
+        check_rss: chk_rss,
+        check_ok: chk_ok,
+    }
+}
+
+fn Swarm.Run.build_cmd_table(+all_lines: Array<String>) -> CmdSummary {
+    let +ops_raw = for a = Array::new(); i in 0..all_lines.len() {
+        let +ln = all_lines.get_str(i);
+        if ln == "" {
+            a
+        } else {
+            let +op = ln.split("\t").get_str(1);
+            if op != "" && Swarm.Run.arr_has_str(a, op) == false { a.push(op) } else { a }
+        }
+    };
+    let +ops = Swarm.Util.sort_strs(ops_raw);
+    let +tbl_sb = for sb = StrBuf::new(); i in 0..ops.len() {
+        let +row = Swarm.Run.summarize_op(ops.get_str(i), all_lines);
+        let +sb1 = if i > 0 { sb.push("\n") } else { sb };
+        sb1.push(row)
+    };
+    let +tot = Swarm.Run.scan_totals(all_lines.len().wrap_add(1), all_lines, 0, StrBuf::new(), 0, 0, 0, 0, 0, 0, Array::new());
+    CmdSummary {
+        cmd_tsv: tbl_sb.finish(),
+        fail_tsv: tot.fail_sb.finish(),
+        errs: tot.errs,
+        busy: tot.busy,
+        oom: tot.oom,
+        tot_cpu: tot.tot_cpu,
+        max_rss: tot.max_rss,
+        r_walls: tot.r_walls,
+    }
+}
+
+fn Swarm.Run.arr_has_str(+arr: Array<String>, +target: String) -> Bool {
+    for found = false; i in 0..arr.len() {
+        found || arr.get_str(i) == target
+    }
+}
+
+fn Swarm.Run.summarize_op(+op: String, +lines: Array<String>) -> String {
+    let +oa = Swarm.Run.op_scan(lines.len().wrap_add(1), op, lines, 0, Array::new(), 0, 0, 0);
+    let +sw = Swarm.Util.sort_u64(oa.walls);
+    let +cnt = sw.len();
+    let +p50 = Swarm.Util.pct_u64(sw, 50);
+    let +p95 = Swarm.Util.pct_u64(sw, 95);
+    let +mx = if cnt > 0 { sw.get_u64(cnt.sat_sub(1)) } else { 0 };
+    f"${op}\t${cnt.to_str()}\t${oa.errs.to_str()}\t${p50.to_str()}\t${p95.to_str()}\t${mx.to_str()}\t${oa.cpu.to_str()}\t${oa.max_rss.to_str()}"
+}
+
+fn Swarm.Run.op_scan(
+    rem: U64,
+    +op: String,
+    +lines: Array<String>,
+    i: U64,
+    +walls: Array<U64>,
+    errs: U64,
+    cpu: U64,
+    max_rss: U64,
+) -> OpAcc {
+    if rem == 0 {
+        OpAcc { walls: walls, errs: errs, cpu: cpu, max_rss: max_rss }
+    } else if i >= lines.len() {
+        OpAcc { walls: walls, errs: errs, cpu: cpu, max_rss: max_rss }
+    } else {
+        let +ln = lines.get_str(i);
+        if ln == "" {
+            Swarm.Run.op_scan(rem.sat_sub(1), op, lines, i.wrap_add(1), walls, errs, cpu, max_rss)
+        } else {
+            let +ps = ln.split("\t");
+            if ps.len() >= 11 && ps.get_str(1) == op {
+                let +code = Swarm.Util.parse_u64(ps.get_str(2));
+                let +w = Swarm.Util.parse_u64(ps.get_str(3));
+                let +c = Swarm.Util.parse_u64(ps.get_str(4));
+                let +r = Swarm.Util.parse_u64(ps.get_str(5));
+                let +to = Swarm.Util.parse_u64(ps.get_str(8));
+                let +e1 = if code != 0 || to != 0 { errs.wrap_add(1) } else { errs };
+                Swarm.Run.op_scan(rem.sat_sub(1), op, lines, i.wrap_add(1), walls.push(w), e1, cpu.wrap_add(c), Swarm.Util.max_u64(max_rss, r))
+            } else {
+                Swarm.Run.op_scan(rem.sat_sub(1), op, lines, i.wrap_add(1), walls, errs, cpu, max_rss)
+            }
+        }
+    }
+}
+
+fn Swarm.Run.scan_totals(
+    rem: U64,
+    +lines: Array<String>,
+    i: U64,
+    +fail_sb: StrBuf,
+    fcnt: U64,
+    errs: U64,
+    busy: U64,
+    oom: U64,
+    tot_cpu: U64,
+    max_rss: U64,
+    +r_walls: Array<U64>,
+) -> TotalAcc {
+    if rem == 0 {
+        TotalAcc { fail_sb: fail_sb, errs: errs, busy: busy, oom: oom, tot_cpu: tot_cpu, max_rss: max_rss, r_walls: r_walls }
+    } else if i >= lines.len() {
+        TotalAcc { fail_sb: fail_sb, errs: errs, busy: busy, oom: oom, tot_cpu: tot_cpu, max_rss: max_rss, r_walls: r_walls }
+    } else {
+        let +ln = lines.get_str(i);
+        if ln == "" {
+            Swarm.Run.scan_totals(rem.sat_sub(1), lines, i.wrap_add(1), fail_sb, fcnt, errs, busy, oom, tot_cpu, max_rss, r_walls)
+        } else {
+            let +ps = ln.split("\t");
+            if ps.len() < 11 {
+                Swarm.Run.scan_totals(rem.sat_sub(1), lines, i.wrap_add(1), fail_sb, fcnt, errs, busy, oom, tot_cpu, max_rss, r_walls)
+            } else {
+                let +ag = ps.get_str(0);
+                let +op = ps.get_str(1);
+                let +code = Swarm.Util.parse_u64(ps.get_str(2));
+                let +w = Swarm.Util.parse_u64(ps.get_str(3));
+                let +c = Swarm.Util.parse_u64(ps.get_str(4));
+                let +r = Swarm.Util.parse_u64(ps.get_str(5));
+                let +to = Swarm.Util.parse_u64(ps.get_str(8));
+                let +bz = Swarm.Util.parse_u64(ps.get_str(9));
+                let +om = Swarm.Util.parse_u64(ps.get_str(10));
+                let +sn = if ps.len() >= 12 { ps.get_str(11) } else { "" };
+                let +is_err = code != 0 || to != 0;
+                let +rw1 = if op.starts_with("reader_") { r_walls.push(w) } else { r_walls };
+                let +fsb1 = if is_err && fcnt < 10 {
+                    let +f0 = if fcnt > 0 { fail_sb.push("\n") } else { fail_sb };
+                    f0.push(f"[${ag}] ${op} exit=${code.to_str()} busy=${bz.to_str()} oom=${om.to_str()}: ${sn}")
+                } else {
+                    fail_sb
+                };
+                Swarm.Run.scan_totals(
+                    rem.sat_sub(1),
+                    lines,
+                    i.wrap_add(1),
+                    fsb1,
+                    if is_err { fcnt.wrap_add(1) } else { fcnt },
+                    if is_err { errs.wrap_add(1) } else { errs },
+                    busy.wrap_add(bz),
+                    oom.wrap_add(om),
+                    tot_cpu.wrap_add(c),
+                    Swarm.Util.max_u64(max_rss, r),
+                    rw1,
+                )
+            }
+        }
+    }
+}
+
+fn Swarm.Run.spawn_and_await(
+    +self_bin: String,
+    +cfg: SwarmCfg,
+    +sandbox: String,
+    +db_path: String,
+    +qdefs_nl: String,
+    run_nonce: U64,
+) -> U64 needs { Sys, Fs, Tasks, Clock } {
+    let +s_spec = WorkerSpec {
+        role: "sampler", kind: "sampler", idx: 0, rounds: 0, do_merge: false, sample_ms: cfg.sample_ms,
+        dirt_bin: cfg.dirt_bin, sandbox_dir: sandbox, db_path: db_path,
+        out_tsv: "", meta_out: f"${sandbox}/out/sampler.meta", query_defs_nl: "", run_nonce: 0,
+    };
+    let +s_spec_p = f"${sandbox}/specs/sampler.json";
+    let _ws = Swarm.Util.write_ok(s_spec_p, s_spec.to_json());
+    let +t_sw0 = Sys.monotonic_ms();
+    let +has_swarm = cfg.writers > 0 || cfg.readers > 0;
+    let +s_ch = if has_swarm {
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, self_bin, "--worker", s_spec_p);
+        ch
+    } else { 0 };
+    let +r_chs = for chs = Array::new(); i in 0..cfg.readers {
+        let +sp_obj = WorkerSpec {
+            role: f"reader-${i.to_str()}", kind: "reader", idx: i, rounds: 0, do_merge: false, sample_ms: 0,
+            dirt_bin: cfg.dirt_bin, sandbox_dir: sandbox, db_path: db_path,
+            out_tsv: f"${sandbox}/out/reader-${i.to_str()}.tsv", meta_out: f"${sandbox}/out/reader-${i.to_str()}.meta",
+            query_defs_nl: qdefs_nl, run_nonce: 0,
+        };
+        let +sp_p = f"${sandbox}/specs/reader-${i.to_str()}.json";
+        let _wf = Swarm.Util.write_ok(sp_p, sp_obj.to_json());
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, self_bin, "--worker", sp_p);
+        chs.push(ch)
+    };
+    let +w_chs = for chs = Array::new(); i in 0..cfg.writers {
+        let +sp_obj = WorkerSpec {
+            role: f"writer-${i.to_str()}", kind: "writer", idx: i, rounds: cfg.rounds, do_merge: cfg.do_merge, sample_ms: 0,
+            dirt_bin: cfg.dirt_bin, sandbox_dir: sandbox, db_path: db_path,
+            out_tsv: f"${sandbox}/out/writer-${i.to_str()}.tsv", meta_out: f"${sandbox}/out/writer-${i.to_str()}.meta",
+            query_defs_nl: qdefs_nl, run_nonce: run_nonce,
+        };
+        let +sp_p = f"${sandbox}/specs/writer-${i.to_str()}.json";
+        let _wf = Swarm.Util.write_ok(sp_p, sp_obj.to_json());
+        let +ch = Tasks.chan_new();
+        let _sp = Tasks.spawn_exec(ch, self_bin, "--worker", sp_p);
+        chs.push(ch)
+    };
+    let _aw = for acc = 0; i in 0..w_chs.len() { let _rx = Tasks.chan_recv(w_chs.get_u64(i)); acc.wrap_add(1) };
+    let _sl_r = if cfg.writers == 0 && cfg.readers > 0 { Clock.sleep_ms(10000) } else { true };
+    let _sr = if cfg.readers > 0 { Swarm.Util.write_ok(f"${sandbox}/stop_readers", "1") } else { true };
+    let _ar = for acc = 0; i in 0..r_chs.len() { let _rx = Tasks.chan_recv(r_chs.get_u64(i)); acc.wrap_add(1) };
+    let +makespan_ms = if has_swarm { Sys.monotonic_ms().sat_sub(t_sw0) } else { 0 };
+    let _ss = if has_swarm {
+        let _f = Swarm.Util.write_ok(f"${sandbox}/stop_sampler", "1");
+        let _rx = Tasks.chan_recv(s_ch);
+        true
+    } else { true };
+    makespan_ms
+}
+
+fn Swarm.Run.build_report(
+    +cfg: SwarmCfg,
+    +sandbox: String,
+    +pr: ProbeRes,
+    +prune_line: String,
+    makespan_ms: U64,
+    snap_ms: U64,
+    main_defs: U64,
+    main_src_kb: U64,
+    db_before_kb: U64,
+    db_after_kb: U64,
+    orphan_before: U64,
+    orphan_after: U64,
+) -> SwarmReport needs { Fs } {
+    let +prune_ms = if prune_line != "" { Swarm.Util.parse_u64(prune_line.split("\t").get_str(3)) } else { 0 };
+    let +all_sb0 = for sb = StrBuf::new(); i in 0..cfg.writers {
+        sb.push(Swarm.Util.read_or(f"${sandbox}/out/writer-${i.to_str()}.tsv", ""))
+    };
+    let +all_sb1 = for sb = all_sb0; i in 0..cfg.readers {
+        sb.push(Swarm.Util.read_or(f"${sandbox}/out/reader-${i.to_str()}.tsv", ""))
+    };
+    let +all_txt = if prune_line != "" { all_sb1.push(prune_line).push("\n").finish() } else { all_sb1.finish() };
+    let +cs = Swarm.Run.build_cmd_table(all_txt.split("\n"));
+    let +wm = Swarm.Run.collect_writer_meta(cfg.writers, sandbox);
+    let +sw_cycles = Swarm.Util.sort_u64(wm.cycles);
+    let +sr_walls = Swarm.Util.sort_u64(cs.r_walls);
+    let +sm = Swarm.Util.read_or(f"${sandbox}/out/sampler.meta", "").trim().split("\t");
+    let +sm_peak_rss = if sm.len() >= 1 { Swarm.Util.parse_u64(sm.get_str(0)) } else { 0 };
+    let +mean_agg_rss = if sm.len() >= 2 { Swarm.Util.parse_u64(sm.get_str(1)) } else { 0 };
+    let +peak_procs = if sm.len() >= 3 { Swarm.Util.parse_u64(sm.get_str(2)) } else { 0 };
+    let +peak_wal = if sm.len() >= 4 { Swarm.Util.parse_u64(sm.get_str(3)) } else { 0 };
+    let +peak_agg_rss = Swarm.Util.max_u64(sm_peak_rss, cs.max_rss);
+    let +peak_single = Swarm.Util.max_u64(cs.max_rss, Swarm.Util.max_u64(pr.compile_rss, pr.check_rss));
+    let +cost_milli = if cfg.writers > 0 || cfg.readers > 0 {
+        makespan_ms.wrap_mul(peak_agg_rss).wrap_div(1048576)
+    } else if cfg.do_probes {
+        pr.compile_ms.wrap_mul(pr.compile_rss).wrap_div(1048576).wrap_add(pr.check_ms.wrap_mul(pr.check_rss).wrap_div(1048576))
+    } else { 0 };
+    let +g_pass = cs.errs == 0 && pr.errors == 0 && wm.m_ok == wm.m_att && cs.oom == 0 && peak_single < 3584000;
+    SwarmReport {
+        schema: 1, profile: cfg.profile, dirt_bin: cfg.dirt_bin, source_db: cfg.src_db,
+        writers: cfg.writers, readers: cfg.readers, rounds: cfg.rounds, repeats: cfg.repeats,
+        do_merge: cfg.do_merge, do_probes: cfg.do_probes, do_prune: cfg.do_prune,
+        main_defs: main_defs, main_src_kb: main_src_kb, guardrails_passed: g_pass,
+        error_count: cs.errs, probe_errors: pr.errors, busy_errors: cs.busy, oom_errors: cs.oom,
+        hillclimb_cost_milli: cost_milli, makespan_ms: makespan_ms,
+        peak_agg_rss_kb: peak_agg_rss, mean_agg_rss_kb: mean_agg_rss,
+        peak_single_rss_kb: peak_single, peak_active_procs: peak_procs, total_cpu_ms: cs.tot_cpu,
+        writer_cycle_p50_ms: Swarm.Util.pct_u64(sw_cycles, 50), writer_cycle_p95_ms: Swarm.Util.pct_u64(sw_cycles, 95),
+        merges_attempted: wm.m_att, merges_succeeded: wm.m_ok,
+        reader_queries: sr_walls.len(), reader_p50_ms: Swarm.Util.pct_u64(sr_walls, 50), reader_p95_ms: Swarm.Util.pct_u64(sr_walls, 95),
+        peak_wal_kb: peak_wal, db_before_kb: db_before_kb, db_after_kb: db_after_kb,
+        orphan_before: orphan_before, orphan_after: orphan_after,
+        branch_prune_ms: prune_ms, snapshot_ms: snap_ms,
+        probe_status_ms: pr.status_ms, probe_status_rss_kb: pr.status_rss,
+        probe_compile_ms: pr.compile_ms, probe_compile_cpu_ms: pr.compile_cpu, probe_compile_rss_kb: pr.compile_rss, probe_compile_ok: pr.compile_ok,
+        probe_check_ms: pr.check_ms, probe_check_cpu_ms: pr.check_cpu, probe_check_rss_kb: pr.check_rss, probe_check_ok: pr.check_ok,
+        cmd_table_tsv: cs.cmd_tsv, failed_tsv: cs.fail_tsv,
+    }
+}
+
+fn Swarm.Run.iteration(+self_bin: String, +cfg: SwarmCfg, rep_idx: U64) -> SwarmReport needs { Sys, Fs, Sqlite, Process, Tasks, Clock } {
+    let +pid = Sys.getpid();
+    let +ts = Clock.now();
+    let +sandbox = f"/tmp/dirt_swarm_${pid.to_str()}_${ts.to_str()}_${rep_idx.to_str()}";
+    let _m0 = Swarm.Util.mkdir_ok(f"${sandbox}/pids");
+    let _m1 = Swarm.Util.mkdir_ok(f"${sandbox}/specs");
+    let _m2 = Swarm.Util.mkdir_ok(f"${sandbox}/out");
+    let +db_path = f"${sandbox}/dirt.db";
+    let +t_snap0 = Sys.monotonic_ms();
+    let _sn = Swarm.Db.snapshot(cfg.src_db, db_path, false);
+    let +snap_ms = Sys.monotonic_ms().sat_sub(t_snap0);
+    let +main_defs = Swarm.Util.parse_u64(Swarm.Db.sql_or(db_path, "SELECT COUNT(*) FROM defs WHERE branch = 'main'"));
+    let +main_src_kb = Swarm.Util.parse_u64(Swarm.Db.sql_or(db_path, "SELECT COALESCE(SUM(LENGTH(src)), 0) FROM defs WHERE branch = 'main'")).wrap_div(1024);
+    let +db_before_kb = Swarm.Util.file_size_or(db_path).wrap_div(1024);
+    let +orphan_before = Swarm.Db.orphan_count(db_path);
+    let +qdefs_nl = Swarm.Db.pick_query_defs(db_path, cfg.dirt_bin, sandbox);
+    let +pr = if cfg.do_probes {
+        Swarm.Run.probes(cfg.dirt_bin, sandbox, db_path)
+    } else {
+        ProbeRes { errors: 0, status_ms: 0, status_rss: 0, compile_ms: 0, compile_cpu: 0, compile_rss: 0, compile_ok: true, check_ms: 0, check_cpu: 0, check_rss: 0, check_ok: true }
+    };
+    let +run_nonce = 1000000000.wrap_add(ts.wrap_mul(1000).wrap_add(pid).wrap_add(rep_idx).wrap_rem(8999999999));
+    let +makespan_ms = Swarm.Run.spawn_and_await(self_bin, cfg, sandbox, db_path, qdefs_nl, run_nonce);
+    let +prune_line = if cfg.do_prune {
+        Swarm.Proc.run_cmd(cfg.dirt_bin, Array::new().push("branch").push("prune"), db_path, "main", "hygiene", "branch_prune", sandbox, "", f"${sandbox}/prune", 60000)
+    } else { "" };
+    let +db_after_kb = Swarm.Util.file_size_or(db_path).wrap_div(1024);
+    let +orphan_after = Swarm.Db.orphan_count(db_path);
+    let +rep = Swarm.Run.build_report(cfg, sandbox, pr, prune_line, makespan_ms, snap_ms, main_defs, main_src_kb, db_before_kb, db_after_kb, orphan_before, orphan_after);
+    let _cl = if cfg.keep_sandbox == false {
+        match Process.run_bin_out("rm", "-rf", sandbox, "", "", "") { Result::Ok(_s) => true, Result::Err(_e) => false }
+    } else { true };
+    rep
+}
+
+fn Swarm.Run.collect_writer_meta(writers: U64, +sandbox: String) -> MetaAcc needs { Fs } {
+    Swarm.Run.writer_meta_loop(writers.wrap_add(1), 0, writers, sandbox, Array::new(), 0, 0)
+}
+
+fn Swarm.Run.writer_meta_loop(
+    rem: U64,
+    i: U64,
+    writers: U64,
+    +sandbox: String,
+    +cycles: Array<U64>,
+    m_att: U64,
+    m_ok: U64,
+) -> MetaAcc needs { Fs } {
+    if rem == 0 {
+        MetaAcc { cycles: cycles, m_att: m_att, m_ok: m_ok }
+    } else if i >= writers {
+        MetaAcc { cycles: cycles, m_att: m_att, m_ok: m_ok }
+    } else {
+        let +raw = Swarm.Util.read_or(f"${sandbox}/out/writer-${i.to_str()}.meta", "").trim();
+        let +ps = raw.split("\t");
+        let +ma = if ps.len() >= 1 { Swarm.Util.parse_u64(ps.get_str(0)) } else { 0 };
+        let +mo = if ps.len() >= 2 { Swarm.Util.parse_u64(ps.get_str(1)) } else { 0 };
+        let +cs = if ps.len() >= 3 { ps.get_str(2).split(",") } else { Array::new() };
+        let +c1 = for a = cycles; j in 0..cs.len() {
+            let +v = Swarm.Util.parse_u64(cs.get_str(j));
+            if v > 0 { a.push(v) } else { a }
+        };
+        Swarm.Run.writer_meta_loop(rem.sat_sub(1), i.wrap_add(1), writers, sandbox, c1, m_att.wrap_add(ma), m_ok.wrap_add(mo))
+    }
+}
+
+fn Swarm.Report.print(+r: SwarmReport) -> Bool needs { Io } {
+    let +st = if r.guardrails_passed { "PASS" } else { "FAIL (GUARDRAIL VIOLATION)" };
+    let _0 = Io.println("\n=== Dirt Multi-Agent Swarm Benchmark (Native Dirt) ===");
+    let _1 = Io.println(f"Profile: ${r.profile}  |  Writers: ${r.writers.to_str()} x ${r.rounds.to_str()}r  |  Readers: ${r.readers.to_str()}  |  Merge: ${if r.do_merge { "true" } else { "false" }}  |  Repeats: ${r.repeats.to_str()}");
+    let _2 = Io.println(f"Binary:  ${r.dirt_bin}  |  DB defs: ${r.main_defs.to_str()} (${r.main_src_kb.to_str()} KB)  |  Snapshot: ${r.snapshot_ms.to_str()} ms");
+    let _3 = Io.println(f"Status:  ${st}");
+    let _4 = Io.println("\n--- Hill-Climbing Scorecard ---");
+    let _5 = Io.println(f"  Hill-climb cost (RAM x Time):  ${Swarm.Util.pad_left(Swarm.Util.fmt_dec3(r.hillclimb_cost_milli, 1000), 8)} GB-s   (lower is better)");
+    let _sw = if r.writers > 0 || r.readers > 0 {
+        let _a = Io.println(f"  Swarm makespan:                ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.makespan_ms, 1000), 8)} s");
+        let _b = Io.println(f"  Peak aggregate RSS (swarm):    ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(r.peak_agg_rss_kb, 1024), 8)} MB  (mean: ${Swarm.Util.fmt_dec1(r.mean_agg_rss_kb, 1024)} MB, peak procs: ${r.peak_active_procs.to_str()})");
+        let _c = Io.println(f"  Peak single-proc RSS:          ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(r.peak_single_rss_kb, 1024), 8)} MB  (cap: 4096 MB)");
+        let _d = Io.println(f"  Total CPU time:                ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.total_cpu_ms, 1000), 8)} s");
+        let _e = if r.writers > 0 {
+            Io.println(f"  Writer cycle p50 / p95:        ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.writer_cycle_p50_ms, 1000), 8)} s / ${Swarm.Util.fmt_dec2(r.writer_cycle_p95_ms, 1000)} s")
+        } else { true };
+        let _f = if r.do_merge && r.writers > 0 {
+            let +mpm = if r.makespan_ms > 0 { r.merges_succeeded.wrap_mul(60000) } else { 0 };
+            let +mpm_s = if r.makespan_ms > 0 { Swarm.Util.fmt_dec2(mpm, r.makespan_ms) } else { "0.00" };
+            Io.println(f"  Concurrent merges:             ${r.merges_succeeded.to_str()}/${r.merges_attempted.to_str()}  (${mpm_s} merges/min)")
+        } else { true };
+        let _g = if r.readers > 0 {
+            let +qps_s = if r.makespan_ms > 0 { Swarm.Util.fmt_dec2(r.reader_queries.wrap_mul(1000), r.makespan_ms) } else { "0.00" };
+            Io.println(f"  Reader throughput / p95:       ${Swarm.Util.pad_left(qps_s, 8)} qps  (p50: ${r.reader_p50_ms.to_str()} ms, p95: ${r.reader_p95_ms.to_str()} ms, total: ${r.reader_queries.to_str()})")
+        } else { true };
+        let +od = if r.orphan_after >= r.orphan_before { f"+${r.orphan_after.sat_sub(r.orphan_before).to_str()}" } else { f"-${r.orphan_before.sat_sub(r.orphan_after).to_str()}" };
+        let _h = Io.println(f"  SQLite WAL peak / DB size:     ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.peak_wal_kb, 1024), 8)} MB WAL  |  DB ${Swarm.Util.fmt_dec1(r.db_before_kb, 1024)} -> ${Swarm.Util.fmt_dec1(r.db_after_kb, 1024)} MB  |  orphan delta: ${od}");
+        if r.do_prune { Io.println(f"  Post-swarm branch prune:       ${Swarm.Util.pad_left(r.branch_prune_ms.to_str(), 8)} ms") } else { true }
+    } else { true };
+    let _pr = if r.do_probes {
+        let _p0 = Io.println("\n--- Full-Repo Reference Probes ---");
+        let _p1 = Io.println(f"  Full self-compile:             ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.probe_compile_ms, 1000), 8)} s  |  CPU: ${Swarm.Util.fmt_dec2(r.probe_compile_cpu_ms, 1000)} s  |  Peak RSS: ${Swarm.Util.fmt_dec1(r.probe_compile_rss_kb, 1024)} MB  |  ok=${if r.probe_compile_ok { "true" } else { "false" }}");
+        let _p2 = Io.println(f"  Uncached full check-only:      ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.probe_check_ms, 1000), 8)} s  |  CPU: ${Swarm.Util.fmt_dec2(r.probe_check_cpu_ms, 1000)} s  |  Peak RSS: ${Swarm.Util.fmt_dec1(r.probe_check_rss_kb, 1024)} MB  |  ok=${if r.probe_check_ok { "true" } else { "false" }}");
+        Io.println(f"  dirt status:                   ${Swarm.Util.pad_left(r.probe_status_ms.to_str(), 8)} ms  |  Peak RSS: ${Swarm.Util.fmt_dec1(r.probe_status_rss_kb, 1024)} MB")
+    } else { true };
+    let _ct = if r.cmd_table_tsv != "" {
+        let _h0 = Io.println("\n--- Per-Command Breakdown ---");
+        let _h1 = Io.println("Command             Cnt  Err    p50 ms    p95 ms    Max ms    CPU ms   Max RSS");
+        let _h2 = Io.println("------------------------------------------------------------------------------");
+        let +rows = r.cmd_table_tsv.split("\n");
+        let _lp = for acc = 0; i in 0..rows.len() {
+            let +ps = rows.get_str(i).split("\t");
+            if ps.len() >= 8 {
+                let +line = f"${Swarm.Util.pad_right(ps.get_str(0), 18)} ${Swarm.Util.pad_left(ps.get_str(1), 4)} ${Swarm.Util.pad_left(ps.get_str(2), 4)} ${Swarm.Util.pad_left(ps.get_str(3), 9)} ${Swarm.Util.pad_left(ps.get_str(4), 9)} ${Swarm.Util.pad_left(ps.get_str(5), 9)} ${Swarm.Util.pad_left(ps.get_str(6), 9)} ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(Swarm.Util.parse_u64(ps.get_str(7)), 1024), 7)}MB";
+                let _o = Io.println(line);
+                acc.wrap_add(1)
+            } else { acc }
+        };
+        true
+    } else { true };
+    if r.failed_tsv != "" {
+        let _f0 = Io.println("\n--- Failed Commands (first 10) ---");
+        let +fls = r.failed_tsv.split("\n");
+        let _lp = for acc = 0; i in 0..fls.len() {
+            let _o = Io.println(f"  ${fls.get_str(i)}");
+            acc.wrap_add(1)
+        };
+        true
+    } else { true }
+}
+
+fn Swarm.Cmp.row(+label: String, bv: U64, cv: U64, denom: U64, max_reg: U64, gated: Bool) -> (U64, U64) needs { Io } {
+    if bv == 0 && cv == 0 {
+        (0, 0)
+    } else {
+        let +bs = if denom == 1 { bv.to_str() } else { Swarm.Util.fmt_dec2(bv, denom) };
+        let +cs = if denom == 1 { cv.to_str() } else { Swarm.Util.fmt_dec2(cv, denom) };
+        let +reg_pct = if bv > 0 && cv > bv { cv.sat_sub(bv).wrap_mul(1000).wrap_div(bv) } else { 0 };
+        let +imp_pct = if bv > 0 && bv > cv { bv.sat_sub(cv).wrap_mul(1000).wrap_div(bv) } else { 0 };
+        let +delta_s = if cv > bv { f"+${Swarm.Util.fmt_dec1(reg_pct, 10)}%" } else if bv > cv { f"-${Swarm.Util.fmt_dec1(imp_pct, 10)}%" } else { "+0.0%" };
+        let +fac_s = if cv > 0 { f"${Swarm.Util.fmt_dec2(bv, cv)}x" } else { "1.00x" };
+        let +is_imp = imp_pct >= 20;
+        let +is_reg = reg_pct >= max_reg.wrap_mul(10);
+        let +tag = if is_imp { "BETTER" } else if is_reg && gated { "REGRESSED" } else if is_reg { "slower" } else { "flat" };
+        let _p = Io.println(f"${Swarm.Util.pad_right(label, 28)} ${Swarm.Util.pad_left(bs, 11)} ${Swarm.Util.pad_left(cs, 11)} ${Swarm.Util.pad_left(delta_s, 10)} ${Swarm.Util.pad_left(fac_s, 9)}  ${tag}");
+        (if is_reg && gated { 1 } else { 0 }, if is_imp { 1 } else { 0 })
+    }
+}
+
+fn Swarm.Cmp.compare(+base: SwarmReport, +cand: SwarmReport, max_reg: U64) -> U64 needs { Io } {
+    let _0 = Io.println("\n=== Hill-Climb Comparison (Baseline vs Candidate) ===");
+    let _1 = Io.println(f"Baseline:  ${base.dirt_bin} (defs:${base.main_defs.to_str()}, profile:${base.profile})");
+    let _2 = Io.println(f"Candidate: ${cand.dirt_bin} (defs:${cand.main_defs.to_str()}, profile:${cand.profile})");
+    let _3 = Io.println("\nMetric                          Baseline   Candidate      Delta    Factor  Status");
+    let _4 = Io.println("----------------------------------------------------------------------------------------------");
+    let (r0, i0) = Swarm.Cmp.row("Hill-climb cost (GB-s)", base.hillclimb_cost_milli, cand.hillclimb_cost_milli, 1000, max_reg, true);
+    let (r1, i1) = Swarm.Cmp.row("Swarm makespan (s)", base.makespan_ms, cand.makespan_ms, 1000, max_reg, true);
+    let (r2, i2) = Swarm.Cmp.row("Peak aggregate RSS (MB)", base.peak_agg_rss_kb, cand.peak_agg_rss_kb, 1024, max_reg, true);
+    let (r3, i3) = Swarm.Cmp.row("Peak single-proc RSS (MB)", base.peak_single_rss_kb, cand.peak_single_rss_kb, 1024, max_reg, true);
+    let (r4, i4) = Swarm.Cmp.row("Total CPU time (s)", base.total_cpu_ms, cand.total_cpu_ms, 1000, max_reg, true);
+    let (r5, i5) = Swarm.Cmp.row("Writer cycle p50 (s)", base.writer_cycle_p50_ms, cand.writer_cycle_p50_ms, 1000, max_reg, false);
+    let (r6, i6) = Swarm.Cmp.row("Reader p95 latency (ms)", base.reader_p95_ms, cand.reader_p95_ms, 1, max_reg, true);
+    let (r7, i7) = Swarm.Cmp.row("Peak SQLite WAL (MB)", base.peak_wal_kb, cand.peak_wal_kb, 1024, max_reg, false);
+    let (r8, i8) = Swarm.Cmp.row("Full self-compile (s)", base.probe_compile_ms, cand.probe_compile_ms, 1000, max_reg, true);
+    let (r9, i9) = Swarm.Cmp.row("Full self-compile RSS (MB)", base.probe_compile_rss_kb, cand.probe_compile_rss_kb, 1024, max_reg, true);
+    let (r10, i10) = Swarm.Cmp.row("Uncached check-only (s)", base.probe_check_ms, cand.probe_check_ms, 1000, max_reg, true);
+    let (r11, i11) = Swarm.Cmp.row("Uncached check RSS (MB)", base.probe_check_rss_kb, cand.probe_check_rss_kb, 1024, max_reg, true);
+    let +regs = r0.wrap_add(r1).wrap_add(r2).wrap_add(r3).wrap_add(r4).wrap_add(r5).wrap_add(r6).wrap_add(r7).wrap_add(r8).wrap_add(r9).wrap_add(r10).wrap_add(r11);
+    let +imps = i0.wrap_add(i1).wrap_add(i2).wrap_add(i3).wrap_add(i4).wrap_add(i5).wrap_add(i6).wrap_add(i7).wrap_add(i8).wrap_add(i9).wrap_add(i10).wrap_add(i11);
+    let _5 = Io.println("\n--- Verdict ---");
+    if cand.guardrails_passed == false {
+        let _v = Io.println(f"VERDICT: REJECT (candidate failed guardrails: errors=${cand.error_count.to_str()} probe_errors=${cand.probe_errors.to_str()} oom=${cand.oom_errors.to_str()} merges=${cand.merges_succeeded.to_str()}/${cand.merges_attempted.to_str()})");
+        2
+    } else if base.guardrails_passed == false {
+        let _v = Io.println("VERDICT: PROMOTE (candidate passed all guardrails, resolving baseline failure)");
+        0
+    } else if regs > 0 {
+        let _v = Io.println(f"VERDICT: REJECT (${regs.to_str()} gated pillar regression(s) > ${max_reg.to_str()}%)");
+        2
+    } else if base.hillclimb_cost_milli > cand.hillclimb_cost_milli && base.hillclimb_cost_milli.sat_sub(cand.hillclimb_cost_milli).wrap_mul(1000).wrap_div(base.hillclimb_cost_milli) >= 20 {
+        let +imp = base.hillclimb_cost_milli.sat_sub(cand.hillclimb_cost_milli).wrap_mul(1000).wrap_div(base.hillclimb_cost_milli);
+        let _v = Io.println(f"VERDICT: PROMOTE (hill-climb cost improved by ${Swarm.Util.fmt_dec1(imp, 10)}%, zero gated regressions)");
+        0
+    } else if imps > 0 {
+        let _v = Io.println(f"VERDICT: INCONCLUSIVE / TIE (overall cost within 2% noise band; ${imps.to_str()} pillar win(s))");
+        1
+    } else {
+        let _v = Io.println("VERDICT: TIE / KEEP BASELINE");
+        1
+    }
+}
+
+fn Swarm.Cli.apply_profile(+prof: String) -> ProfileDef {
+    if prof == "stress" {
+        ProfileDef { writers: 4, readers: 4, rounds: 1, do_merge: true, do_probes: true, do_prune: true }
+    } else if prof == "check-only" {
+        ProfileDef { writers: 4, readers: 2, rounds: 1, do_merge: false, do_probes: false, do_prune: true }
+    } else if prof == "probes-only" {
+        ProfileDef { writers: 0, readers: 0, rounds: 0, do_merge: false, do_probes: true, do_prune: false }
+    } else {
+        ProfileDef { writers: 2, readers: 2, rounds: 1, do_merge: true, do_probes: true, do_prune: true }
+    }
+}
+
+fn Swarm.Cli.parse_args(+av: Array<String>) -> SwarmCfg {
+    let +prof = Swarm.Cli.flag_str(av, "--profile", "quick");
+    let +pd = Swarm.Cli.apply_profile(prof);
+    let +w = Swarm.Cli.flag_u64(av, "--writers", pd.writers);
+    let +r = Swarm.Cli.flag_u64(av, "--readers", pd.readers);
+    let +ro = Swarm.Cli.flag_u64(av, "--rounds", pd.rounds);
+    let +rep = Swarm.Util.max_u64(1, Swarm.Cli.flag_u64(av, "--repeats", 1));
+    let +sms = Swarm.Cli.flag_u64(av, "--sample-ms", 150);
+    let +mreg = Swarm.Cli.flag_u64(av, "--max-regress-pct", 5);
+    let +no_m = Swarm.Cli.has_flag(av, "--no-merge");
+    let +no_p = Swarm.Cli.has_flag(av, "--no-probes");
+    let +no_pr = Swarm.Cli.has_flag(av, "--no-prune");
+    let (cb, cc) = Swarm.Cli.compare_flags(av);
+    SwarmCfg {
+        profile: prof,
+        dirt_bin: Swarm.Cli.flag_str(av, "--dirt-bin", ""),
+        src_db: Swarm.Cli.flag_str(av, "--db", ""),
+        snapshot_save: Swarm.Cli.flag_str(av, "--snapshot-save", ""),
+        json_out: Swarm.Cli.flag_str(av, "--json", ""),
+        cmp_base: cb,
+        cmp_cand: cc,
+        worker_spec: Swarm.Cli.flag_str(av, "--worker", ""),
+        writers: w,
+        readers: r,
+        rounds: ro,
+        repeats: rep,
+        sample_ms: sms,
+        max_regress_pct: mreg,
+        do_merge: if no_m { false } else { pd.do_merge },
+        do_probes: if no_p { false } else { pd.do_probes },
+        do_prune: if no_pr { false } else { pd.do_prune },
+        keep_sandbox: Swarm.Cli.has_flag(av, "--keep-sandbox"),
+        show_help: Swarm.Cli.has_flag(av, "-h") || Swarm.Cli.has_flag(av, "--help"),
+    }
+}
+
+fn Swarm.Cli.has_flag(+av: Array<String>, +fl: String) -> Bool {
+    for found = false; i in 1..av.len() {
+        found || av.get_str(i) == fl
+    }
+}
+
+fn Swarm.Cli.flag_str(+av: Array<String>, +fl: String, +dflt: String) -> String {
+    for val = dflt; i in 1..av.len() {
+        if av.get_str(i) == fl && i.wrap_add(1) < av.len() { av.get_str(i.wrap_add(1)) } else { val }
+    }
+}
+
+fn Swarm.Cli.flag_u64(+av: Array<String>, +fl: String, dflt: U64) -> U64 {
+    let +s = Swarm.Cli.flag_str(av, fl, "");
+    if s == "" { dflt } else { Swarm.Util.parse_u64(s) }
+}
+
+fn Swarm.Cli.compare_flags(+av: Array<String>) -> (String, String) {
+    Swarm.Cli.compare_flags_loop(av.len().wrap_add(1), av, 1)
+}
+
+fn Swarm.Cli.compare_flags_loop(rem: U64, +av: Array<String>, i: U64) -> (String, String) {
+    if rem == 0 || i >= av.len() {
+        ("", "")
+    } else if av.get_str(i) == "--compare" {
+        let +b = if i.wrap_add(1) < av.len() { av.get_str(i.wrap_add(1)) } else { "" };
+        let +c0 = if i.wrap_add(2) < av.len() { av.get_str(i.wrap_add(2)) } else { "" };
+        let +c = if c0.starts_with("-") { "" } else { c0 };
+        (b, c)
+    } else {
+        Swarm.Cli.compare_flags_loop(rem.sat_sub(1), av, i.wrap_add(1))
+    }
+}
+
+fn Swarm.Cli.print_help() -> U64 needs { Io } {
+    let _0 = Io.println("usage: agent_swarm [options]");
+    let _1 = Io.println("  --profile quick|stress|check-only|probes-only   Workload preset (default: quick)");
+    let _2 = Io.println("  --writers N  --readers N  --rounds R            Override concurrency/rounds");
+    let _3 = Io.println("  --no-merge   --no-probes  --no-prune            Disable optional phases");
+    let _4 = Io.println("  --db PATH    --dirt-bin PATH                    Override source DB or candidate binary");
+    let _5 = Io.println("  --snapshot-save PATH                            Save vacuumed, remotes-stripped fixture DB");
+    let _6 = Io.println("  --repeats K  --sample-ms MS                     Median over K runs; /proc sample interval");
+    let _7 = Io.println("  --json PATH|-                                   Write schema-1 JSON report");
+    let _8 = Io.println("  --compare BASE [CAND]  --max-regress-pct N      Compare JSON reports (PROMOTE/REJECT/TIE)");
+    let _9 = Io.println("  --keep-sandbox                                  Keep temp sandbox dir for inspection");
+    0
+}
+
+fn Swarm.Cli.run_worker(+spec_path: String) -> U64 needs { Fs, Sys, Clock, Io, Process } {
+    let +raw = Swarm.Util.read_or(spec_path, "");
+    match WorkerSpec::from_json(raw) {
+        Result::Ok(spec) => {
+            if spec.kind == "sampler" {
+                Swarm.Sample.exec_sampler(spec)
+            } else if spec.kind == "reader" {
+                Swarm.Agent.run_reader(spec)
+            } else {
+                Swarm.Agent.run_writer(spec)
+            }
+        },
+        Result::Err(_e) => {
+            let _e1 = Io.println(f"error: invalid worker spec at ${spec_path}");
+            1
+        },
+    }
+}
+
+fn Swarm.Cli.run_repeats(rem: U64, +self_bin: String, +cfg: SwarmCfg, idx: U64, +best: SwarmReport, has_best: Bool) -> SwarmReport needs { Sys, Fs, Sqlite, Process, Tasks, Clock, Io } {
+    if rem == 0 || idx >= cfg.repeats {
+        best
+    } else {
+        let _p = if cfg.repeats > 1 { Io.println(f"[repeat ${idx.wrap_add(1).to_str()}/${cfg.repeats.to_str()}] profile=${cfg.profile} ...") } else { true };
+        let +cur = Swarm.Run.iteration(self_bin, cfg, idx);
+        let +pick = if has_best == false || cur.hillclimb_cost_milli < best.hillclimb_cost_milli { cur } else { best };
+        Swarm.Cli.run_repeats(rem.sat_sub(1), self_bin, cfg, idx.wrap_add(1), pick, true)
+    }
+}
+
+fn Swarm.Cli.empty_report() -> SwarmReport {
+    SwarmReport {
+        schema: 1,
+        profile: "",
+        dirt_bin: "",
+        source_db: "",
+        writers: 0,
+        readers: 0,
+        rounds: 0,
+        repeats: 1,
+        do_merge: false,
+        do_probes: false,
+        do_prune: false,
+        main_defs: 0,
+        main_src_kb: 0,
+        guardrails_passed: false,
+        error_count: 0,
+        probe_errors: 0,
+        busy_errors: 0,
+        oom_errors: 0,
+        hillclimb_cost_milli: 0,
+        makespan_ms: 0,
+        peak_agg_rss_kb: 0,
+        mean_agg_rss_kb: 0,
+        peak_single_rss_kb: 0,
+        peak_active_procs: 0,
+        total_cpu_ms: 0,
+        writer_cycle_p50_ms: 0,
+        writer_cycle_p95_ms: 0,
+        merges_attempted: 0,
+        merges_succeeded: 0,
+        reader_queries: 0,
+        reader_p50_ms: 0,
+        reader_p95_ms: 0,
+        peak_wal_kb: 0,
+        db_before_kb: 0,
+        db_after_kb: 0,
+        orphan_before: 0,
+        orphan_after: 0,
+        branch_prune_ms: 0,
+        snapshot_ms: 0,
+        probe_status_ms: 0,
+        probe_status_rss_kb: 0,
+        probe_compile_ms: 0,
+        probe_compile_cpu_ms: 0,
+        probe_compile_rss_kb: 0,
+        probe_compile_ok: false,
+        probe_check_ms: 0,
+        probe_check_cpu_ms: 0,
+        probe_check_rss_kb: 0,
+        probe_check_ok: false,
+        cmd_table_tsv: "",
+        failed_tsv: "",
+    }
+}
+
+fn Swarm.Cli.collect_args(n: U64) -> Array<String> needs { Args } {
+    for a = Array::new(); i in 0..n {
+        a.push(Args.arg(i))
+    }
+}
+
+fn main() -> U64 {
+    provide { RealArgs, RealEnv, RealClock, RealFs, RealSqlite, RealProcess, RealTasks, RealSys, RealIo } {
+        let +n = Args.arg_count();
+        let +av = Swarm.Cli.collect_args(n);
+        let +self_bin = if av.len() > 0 { av.get_str(0) } else { "" };
+        let +cfg0 = Swarm.Cli.parse_args(av);
+        if cfg0.show_help {
+            Swarm.Cli.print_help()
+        } else if cfg0.worker_spec != "" {
+            Swarm.Cli.run_worker(cfg0.worker_spec)
+        } else if cfg0.cmp_base != "" && cfg0.cmp_cand != "" {
+            let +rb = SwarmReport::from_json(Swarm.Util.read_or(cfg0.cmp_base, ""));
+            let +rc = SwarmReport::from_json(Swarm.Util.read_or(cfg0.cmp_cand, ""));
+            match rb {
+                Result::Ok(base) => match rc {
+                    Result::Ok(cand) => Swarm.Cmp.compare(base, cand, cfg0.max_regress_pct),
+                    Result::Err(_e) => { let _e1 = Io.println(f"error: cannot parse candidate JSON: ${cfg0.cmp_cand}"); 1 },
+                },
+                Result::Err(_e) => { let _e1 = Io.println(f"error: cannot parse baseline JSON: ${cfg0.cmp_base}"); 1 },
+            }
+        } else {
+            let +src_db = Swarm.Proc.resolve_src_db(cfg0.src_db);
+            if cfg0.snapshot_save != "" {
+                let +t0 = Sys.monotonic_ms();
+                let +ok = Swarm.Db.snapshot(src_db, cfg0.snapshot_save, true);
+                let +dt = Sys.monotonic_ms().sat_sub(t0);
+                if ok {
+                    let +sz_kb = Swarm.Util.file_size_or(cfg0.snapshot_save).wrap_div(1024);
+                    let +defs = Swarm.Util.parse_u64(Swarm.Db.sql_or(cfg0.snapshot_save, "SELECT COUNT(*) FROM defs WHERE branch = 'main'"));
+                    let _p = Io.println(f"Saved frozen fixture DB to ${cfg0.snapshot_save} in ${Swarm.Util.fmt_dec2(dt, 1000)}s (${Swarm.Util.fmt_dec1(sz_kb, 1024)} MB, ${defs.to_str()} main defs, remotes stripped)");
+                    0
+                } else {
+                    let _e = Io.println(f"error: snapshot failed from ${src_db} to ${cfg0.snapshot_save}");
+                    1
+                }
+            } else {
+                let +dirt_bin = Swarm.Proc.resolve_dirt_bin(cfg0.dirt_bin);
+                let +cfg = SwarmCfg {
+                    profile: cfg0.profile,
+                    dirt_bin: dirt_bin,
+                    src_db: src_db,
+                    snapshot_save: "",
+                    json_out: cfg0.json_out,
+                    cmp_base: cfg0.cmp_base,
+                    cmp_cand: "",
+                    worker_spec: "",
+                    writers: cfg0.writers,
+                    readers: cfg0.readers,
+                    rounds: cfg0.rounds,
+                    repeats: cfg0.repeats,
+                    sample_ms: cfg0.sample_ms,
+                    max_regress_pct: cfg0.max_regress_pct,
+                    do_merge: cfg0.do_merge,
+                    do_probes: cfg0.do_probes,
+                    do_prune: cfg0.do_prune,
+                    keep_sandbox: cfg0.keep_sandbox,
+                    show_help: false,
+                };
+                let +rep = Swarm.Cli.run_repeats(cfg.repeats.wrap_add(1), self_bin, cfg, 0, Swarm.Cli.empty_report(), false);
+                if cfg.json_out == "-" {
+                    let _p = Io.println(rep.to_json());
+                    if rep.guardrails_passed { 0 } else { 2 }
+                } else {
+                    let _pr = Swarm.Report.print(rep);
+                    let _wj = if cfg.json_out != "" {
+                        let _ok = Swarm.Util.write_ok(cfg.json_out, rep.to_json().concat("\n"));
+                        Io.println(f"\nWrote JSON report to ${cfg.json_out}")
+                    } else { true };
+                    if cfg.cmp_base != "" {
+                        match SwarmReport::from_json(Swarm.Util.read_or(cfg.cmp_base, "")) {
+                            Result::Ok(base) => Swarm.Cmp.compare(base, rep, cfg.max_regress_pct),
+                            Result::Err(_e) => { let _e1 = Io.println(f"error: cannot parse baseline JSON: ${cfg.cmp_base}"); 1 },
+                        }
+                    } else if rep.guardrails_passed {
+                        0
+                    } else {
+                        2
+                    }
+                }
+            }
+        }
+    }
+}
