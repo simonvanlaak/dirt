@@ -145,7 +145,8 @@ fn Cli.Verb.ls(+av: Array<String>) -> (U64, String) needs { Fs, Process, Sqlite 
 }
 
 fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap } {
-    let +stream = cmd == "run" || cmd == "dump" || cmd == "fmt" || cmd == "emit-ts" || cmd == "lsp" || cmd == "mcp";
+    let +sub = if av.len() >= 3 { av.get_str(2) } else { "" };
+    let +stream = cmd == "run" || (cmd == "db" && sub == "dump") || (cmd == "refactor" && sub == "fmt") || (cmd == "build" && Core.Args.flag_value(av, "--target") == "ts") || (cmd == "serve" && (sub == "lsp" || sub == "mcp"));
     if stream {
         let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
         (rc, "")
@@ -163,16 +164,23 @@ fn Cli.Verb.run_legacy_cli(+av: Array<String>, +cmd: String) -> (U64, String) ne
             let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };
             if Core.Proc.run_out("sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "_", ev, tpath).starts_with("0\n") { true } else { Core.Fs.write_ok(tpath, Core.Fs.read_or(tpath, "").concat(ev).concat("\n")) }
         };
-        let +v = if cmd == "" { "guide" } else { cmd };
+        let +v = if cmd == "" { "guide" } else if cmd == "db" && sub == "sql" { "sql" } else { cmd };
         if (v == "merge" || v == "test") && rc != 0 && Cli.Out.fits(raw) == false { Cli.Out.res_prioritized(rc, v, raw) } else { Cli.Out.res(rc, v, raw) }
     }
 }
 
 fn Cli.Verb.run_legacy_dispatch(+av: Array<String>, +cmd: String, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Http, Io } {
+    let +sub = if argc >= 3 { av.get_str(2) } else { "" };
     if argc < 2 {
         Cli.Tools.print_guide_topic("")
     } else if Core.Args.has_flag(av, "--help") || Core.Args.has_flag(av, "-h") {
-        Cli.Tools.print_guide_topic(cmd)
+        if cmd == "serve" && sub == "shovel" {
+            Cli.Cmd.dispatch_ops(av, cmd, argc)
+        } else if cmd == "db" && sub == "telemetry" {
+            Cli.Tools.print_guide_topic("telemetry")
+        } else {
+            Cli.Tools.print_guide_topic(cmd)
+        }
     } else {
         let +r1 = Cli.Cmd.dispatch_info(av, cmd, argc);
         if r1 != 999 { r1 } else {

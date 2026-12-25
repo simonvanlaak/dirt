@@ -1,46 +1,77 @@
 topology Boot = stream;
 
 fn Boot.build_cli(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +bad = Core.Args.first_unknown_flag(av, 4, "--config,--target,--stage,--out", "--direct,--no-laws,--stats,--no-cache,--json");
-    if bad != "" {
-        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt build [db] [branch] <out.bin> [--direct] [--target <triple>] [--config <cfg>] [--stage 2|3] [--stats] [--no-laws] [--no-cache] [--json]");
-        1
+    if Core.Args.has_flag(av, "--promote") {
+        let +a2 = if argc >= 3 && av.get_str(2) != "--promote" { av.get_str(2) } else { "" };
+        let +a3 = if argc >= 4 && av.get_str(3) != "--promote" { av.get_str(3) } else { "" };
+        let +db_arg = if a2 != "" { a2 } else { a3 };
+        Db.Ops.cmd_promote(db_arg)
     } else {
-        let +has_st = Core.Args.has_flag(av, "--stage");
-        let +st_s = Core.Args.flag_value(av, "--stage");
-        let +no_laws = Core.Args.has_flag(av, "--no-laws");
-        if has_st && st_s == "" {
-            let _e = Io.println("error: MissingFlagValue (--stage) | expected --stage 2 or --stage 3");
-            1
-        } else if st_s != "" {
-            let +st_n = Core.Str.str_to_u64(st_s);
-            if st_n != 2 && st_n != 3 {
-                let _e = Io.println(f"error: InvalidStage (${st_s}) | expected --stage 2 or --stage 3");
-                1
-            } else {
-                let +pos_out = if argc >= 5 && av.get_str(4).starts_with("-") == false { av.get_str(4) } else { "" };
-                let +flag_out = Core.Args.flag_value(av, "--out");
-                let +out_p = if flag_out != "" { flag_out } else { pos_out };
-                Boot.db_bootstrap(av.get_str(2), av.get_str(3), st_n, out_p, no_laws == false, Core.Args.has_flag(av, "--no-cache"), Core.Args.has_flag(av, "--json"))
-            }
-        } else if argc < 5 || av.get_str(4).starts_with("-") {
-            let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct] [--target <triple>] [--config release|dev|asan|wasm32|direct-elf|bootstrap] [--stage 2|3] [--out <bin>] [--stats] [--no-laws] [--no-cache] [--json]");
+        let +bad = Core.Args.first_unknown_flag(av, 4, "--config,--target,--stage,--out", "--direct,--no-laws,--stats,--no-cache,--json,--promote");
+        if bad != "" {
+            let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt build [db] [branch] <out.bin> [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config <cfg>] [--stage 2|3 [--out <bin>]] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
             1
         } else {
-            let +cfg_p = Core.Args.flag_value(av, "--config");
+            let +has_st = Core.Args.has_flag(av, "--stage");
+            let +st_s = Core.Args.flag_value(av, "--stage");
+            let +no_laws = Core.Args.has_flag(av, "--no-laws");
             let +tgt_p = Core.Args.flag_value(av, "--target");
-            if tgt_p != "" {
-                Db.Inspect.db_build_target(av.get_str(2), av.get_str(3), av.get_str(4), tgt_p)
-            } else if cfg_p != "" {
-                Db.Query.db_build_config(av.get_str(2), av.get_str(3), av.get_str(4), cfg_p)
-            } else if Core.Args.has_flag(av, "--direct") {
-                Db.Build.build_direct_elf(Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
-            } else if Core.Args.has_flag(av, "--stats") {
-                Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--json"))
+            if has_st && st_s == "" {
+                let _e = Io.println("error: MissingFlagValue (--stage) | expected --stage 2 or --stage 3");
+                1
+            } else if st_s != "" {
+                let +st_n = Core.Str.str_to_u64(st_s);
+                if st_n != 2 && st_n != 3 {
+                    let _e = Io.println(f"error: InvalidStage (${st_s}) | expected --stage 2 or --stage 3");
+                    1
+                } else {
+                    let +pos_out = if argc >= 5 && av.get_str(4).starts_with("-") == false { av.get_str(4) } else { "" };
+                    let +flag_out = Core.Args.flag_value(av, "--out");
+                    let +out_p = if flag_out != "" { flag_out } else { pos_out };
+                    Boot.db_bootstrap(av.get_str(2), av.get_str(3), st_n, out_p, no_laws == false, Core.Args.has_flag(av, "--no-cache"), Core.Args.has_flag(av, "--json"))
+                }
+            } else if tgt_p != "" {
+                Boot.build_target_cli(av, argc, tgt_p)
+            } else if argc < 5 || av.get_str(4).starts_with("-") {
+                let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config release|dev|asan|wasm32|direct-elf|bootstrap] [--stage 2|3 [--out <bin>]] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
+                1
             } else {
-                Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false)
+                let +cfg_p = Core.Args.flag_value(av, "--config");
+                if cfg_p != "" {
+                    Db.Query.db_build_config(av.get_str(2), av.get_str(3), av.get_str(4), cfg_p)
+                } else if Core.Args.has_flag(av, "--direct") {
+                    Db.Build.build_direct_elf(Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
+                } else if Core.Args.has_flag(av, "--stats") {
+                    Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--json"))
+                } else {
+                    Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false)
+                }
             }
         }
+    }
+}
+
+fn Boot.build_target_cli(+av: Array<String>, argc: U64, +tgt_p: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +pos_out = if argc >= 5 && av.get_str(4).starts_with("-") == false { av.get_str(4) } else { "" };
+    let +flag_out = Core.Args.flag_value(av, "--out");
+    let +out_p = if flag_out != "" { flag_out } else { pos_out };
+    if tgt_p == "ts" {
+        Db.Query.db_emit_ts(av.get_str(2), av.get_str(3), out_p)
+    } else if out_p == "" {
+        let _p = Io.println("usage: dirt build [db] [branch] <out> --target wasm|wasm-direct|coro-wasm|web|ts|<triple> [--direct]");
+        1
+    } else if tgt_p == "wasm" || tgt_p == "wasm-direct" {
+        if tgt_p == "wasm-direct" || Core.Args.has_flag(av, "--direct") {
+            Db.Build.build_direct_wasm(Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3)), out_p)
+        } else {
+            Db.Query.db_build_wasm(av.get_str(2), av.get_str(3), out_p)
+        }
+    } else if tgt_p == "web" {
+        Db.Inspect.db_build_web(av.get_str(2), av.get_str(3), out_p)
+    } else if tgt_p == "coro-wasm" {
+        Db.Inspect.db_build_coro_wasm(av.get_str(2), av.get_str(3), out_p)
+    } else {
+        Db.Inspect.db_build_target(av.get_str(2), av.get_str(3), out_p, tgt_p)
     }
 }
 

@@ -1,37 +1,77 @@
-@register(CliCmdClass, "state")
-fn Cli.Ops.class_state() -> U64 { 2 }
+@register(CliCmdClass, "branch")
+fn Cli.Ops.class_branch() -> U64 {
+    3
+}
 
-@register(CliCmdClass, "topology")
-fn Cli.Ops.class_topology() -> U64 { 3 }
-
-@register(CliOps, "budget")
 fn Cli.Ops.cmd_budget(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt budget list | dirt budget set <ns|*> <metric> <val> | dirt budget rm <ns|*>");
+        let _p = Io.println("usage: dirt policy budget list | set <ns|*> <metric> <val> | rm <ns|*>");
         1
     } else {
         Db.Policy.db_budget_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))
     }
 }
 
-@register(CliOps, "clone")
 fn Cli.Ops.cmd_clone(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 3 {
-        let _p = Io.println("usage: dirt clone <url|owner/repo|github.com/u/r> [dir]");
+        let _p = Io.println("usage: dirt remote clone <url|owner/repo|github.com/u/r> [dir]");
         1
     } else {
         Db.Repo.cmd_clone(av.get_str(2), if argc >= 4 { av.get_str(3) } else { "" })
     }
 }
 
-@register(CliOps, "dump")
+@register(CliOps, "db")
+fn Cli.Ops.cmd_db(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt db sql|state|reindex|cache|dump|rollback|telemetry|ci-worker ...");
+        1
+    } else {
+        let +sub = av.get_str(2);
+        let +sav = Cli.Main.cli_strip_sub(av);
+        let +sc = sav.len();
+        if sub == "sql" {
+            Cli.Ops.cmd_sql(sav, sc)
+        } else if sub == "state" {
+            Cli.Ops.cmd_state(sav, sc)
+        } else if sub == "reindex" {
+            if sc < 4 { let _p = Io.println("usage: dirt db reindex [db] [branch]"); 1 } else { Db.Store.db_reindex(sav.get_str(2), sav.get_str(3)) }
+        } else if sub == "cache" {
+            if sc < 4 {
+                let _p = Io.println("usage: dirt db cache stats|sync|export|import|pull|push [db] [arg]");
+                1
+            } else {
+                let +a4 = if sc >= 5 { sav.get_str(4) } else { "" };
+                Db.Ops.db_cache_cli(sav.get_str(3), sav.get_str(2), a4)
+            }
+        } else if sub == "dump" {
+            Cli.Ops.cmd_dump(sav, sc)
+        } else if sub == "rollback" {
+            if sc < 3 { let _p = Io.println("usage: dirt db rollback [db] <sN|hash|--list>"); 1 } else { Db.Ops.db_rollback(sav.get_str(2), if sc >= 4 { sav.get_str(3) } else { "--list" }) }
+        } else if sub == "telemetry" {
+            let +arg_p = Cli.TelemetryReport.parse_path_arg(sav);
+            let +path = if arg_p != "" { arg_p } else { Cli.Telemetry.resolve_path(Env.get("DIRT_TELEMETRY_LOG"), "1", Env.get("XDG_STATE_HOME"), Env.get("HOME")) };
+            let +top_n = Cli.TelemetryReport.parse_top_arg(sav);
+            let +as_json = Core.Args.has_flag(sav, "--json");
+            let +body = Core.Fs.read_or(path, "");
+            let _p = Io.println(Cli.TelemetryReport.render(path, body, top_n, as_json));
+            0
+        } else if sub == "ci-worker" {
+            if sc < 3 { let _p = Io.println("usage: dirt db ci-worker [db] [--once]"); 1 } else { Db.Ops.db_ci_worker_once(sav.get_str(2)) }
+        } else {
+            let _e = Io.println(f"error: UnknownSubcommand (db ${sub}) | usage: dirt db sql|state|reindex|cache|dump|rollback|telemetry|ci-worker ...");
+            1
+        }
+    }
+}
+
 fn Cli.Ops.cmd_dump(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     let +bad = Core.Args.first_unknown_flag(av, 4, "", "--ast,--norm,--c,--rc,--dump-rc,--json");
     if argc < 4 {
-        let _p = Io.println("usage: dirt dump [db] [branch] [--ast|--norm|--c|--rc [fn]|--dump-rc [fn]] [--json]");
+        let _p = Io.println("usage: dirt db dump [db] [branch] [--ast|--norm|--c|--rc [fn]|--dump-rc [fn]] [--json]");
         1
     } else if bad != "" {
-        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt dump [db] [branch] [--ast|--norm|--c|--rc [fn]|--dump-rc [fn]] [--json]");
+        let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt db dump [db] [branch] [--ast|--norm|--c|--rc [fn]|--dump-rc [fn]] [--json]");
         1
     } else {
         let +src = Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3));
@@ -85,71 +125,192 @@ fn Cli.Ops.cmd_dump(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, S
     }
 }
 
-@register(CliOps, "emit-ts")
-fn Cli.Ops.cmd_emit_ts(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if argc < 4 {
-        let _p = Io.println("usage: dirt emit-ts [db] [branch] [out.ts]");
+@register(CliOps, "policy")
+fn Cli.Ops.cmd_policy(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt policy vis|topology|budget|config|toolchain ...");
         1
     } else {
-        Db.Query.db_emit_ts(av.get_str(2), av.get_str(3), if argc >= 5 { av.get_str(4) } else { "" })
+        let +sub = av.get_str(2);
+        let +sav = Cli.Main.cli_strip_sub(av);
+        let +sc = sav.len();
+        if sub == "vis" {
+            Cli.Ops.cmd_vis(sav, sc)
+        } else if sub == "topology" {
+            Cli.Ops.cmd_topology(sav, sc)
+        } else if sub == "budget" {
+            Cli.Ops.cmd_budget(sav, sc)
+        } else if sub == "toolchain" {
+            Cli.Ops.cmd_toolchain(sav, sc)
+        } else if sub == "config" {
+            if sc < 4 {
+                let _p = Io.println("usage: dirt policy config [db] <key> [value]");
+                1
+            } else {
+                let +v = if sc >= 5 { sav.get_str(4) } else { "" };
+                Db.Store.db_config(sav.get_str(2), sav.get_str(3), v)
+            }
+        } else {
+            let _e = Io.println(f"error: UnknownSubcommand (policy ${sub}) | usage: dirt policy vis|topology|budget|config|toolchain ...");
+            1
+        }
     }
 }
 
 @register(CliOps, "pr")
 fn Cli.Ops.cmd_pr(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if argc < 4 {
-        let _p = Io.println("usage: dirt pr list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
+    if argc < 3 {
+        let _p = Io.println("usage: dirt pr open [db] [branch] [--refactor] [--msg <why>] | list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
+        1
+    } else if av.get_str(2) == "open" {
+        let +sav = Cli.Main.cli_strip_sub(av);
+        if sav.len() < 4 {
+            let _p = Io.println("usage: dirt pr open [db] [branch] [--refactor] [--msg <why>]");
+            1
+        } else {
+            let +is_ref = Core.Args.has_flag(sav, "--refactor");
+            let +msg = Core.Args.flag_value(sav, "--msg");
+            Db.Ops.db_propose(sav.get_str(2), sav.get_str(3), "main", is_ref, msg)
+        }
+    } else if argc < 4 {
+        let _p = Io.println("usage: dirt pr open [db] [branch] [--refactor] [--msg <why>] | list | show <id> | comment <id> <def> <msg> | approve <id> | merge <id>");
         1
     } else {
         Db.Ops.db_pr_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))
     }
 }
 
-@register(CliOps, "promote")
-fn Cli.Ops.cmd_promote(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +db_arg = if argc >= 3 { av.get_str(2) } else { "" };
-    Db.Ops.cmd_promote(db_arg)
+@register(CliOps, "remote")
+fn Cli.Ops.cmd_remote(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt remote list|set|rm|clone|pull|sync|bundle|export ...");
+        1
+    } else {
+        let +sub = av.get_str(2);
+        let +sav = Cli.Main.cli_strip_sub(av);
+        let +sc = sav.len();
+        if sub == "list" && sc >= 3 {
+            Core.Util.print_sql_rows(Core.Sql.run(sav.get_str(2), Core.Sql.from("remotes").select("name, export_path, git_remote, git_branch").order_by("name", "")))
+        } else if sub == "rm" && sc >= 3 {
+            let _r = Core.Sql.run(sav.get_str(2), Core.Sql.delete_from("remotes").where_eq("name", "main"));
+            let _p = Io.println("remote_removed: main");
+            0
+        } else if sub == "set" && sc >= 6 {
+            Db.Vcs.db_remote_set(sav.get_str(2), sav.get_str(3), sav.get_str(4), sav.get_str(5))
+        } else if sub == "clone" {
+            Cli.Ops.cmd_clone(sav, sc)
+        } else if sub == "pull" {
+            if sc < 3 {
+                let _p = Io.println("usage: dirt remote pull [db] | dirt remote pull [db] <branch> <in.dirt.bundle>");
+                1
+            } else if sc >= 5 {
+                Db.Vcs.db_pull(sav.get_str(2), sav.get_str(3), sav.get_str(4))
+            } else if sc == 4 {
+                Db.Vcs.db_pull(sav.get_str(2), Cli.Main.cli_current_branch(sav.get_str(2)), sav.get_str(3))
+            } else {
+                Db.Repo.cmd_git_pull(sav.get_str(2))
+            }
+        } else if sub == "sync" {
+            if sc < 4 {
+                let _p = Io.println("usage: dirt remote sync push [db] <branch> <hub> | pull [db] <branch> <hub> | pg-rbac");
+                1
+            } else if sav.get_str(2) == "pg-rbac" {
+                let _p = Io.println(Core.Fmt.pg_rbac_schema_sql());
+                0
+            } else if sc < 6 {
+                let _p = Io.println("usage: dirt remote sync push [db] <branch> <hub> | pull [db] <branch> <hub> | pg-rbac");
+                1
+            } else if sav.get_str(2) == "push" {
+                Db.Ops.db_sync_push(sav.get_str(3), sav.get_str(4), sav.get_str(5))
+            } else if sav.get_str(2) == "pull" {
+                Db.Ops.db_sync_pull(sav.get_str(3), sav.get_str(4), sav.get_str(5))
+            } else {
+                let _e = Io.println("usage: dirt remote sync push|pull|pg-rbac");
+                1
+            }
+        } else if sub == "bundle" {
+            if sc < 5 { let _p = Io.println("usage: dirt remote bundle [db] [branch] <out.dirt.bundle>"); 1 } else { Db.Query.db_bundle(sav.get_str(2), sav.get_str(3), sav.get_str(4)) }
+        } else if sub == "export" {
+            let +bad = Core.Args.first_unknown_flag(sav, 4, "", "");
+            if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt remote export [db] [branch] <out.dirt> | <dir/>"); 1 } else if sc < 5 { let _p = Io.println("usage: dirt remote export [db] [branch] <out.dirt> | <dir/>"); 1 } else if sav.get_str(4).slice(sav.get_str(4).len().sat_sub(1), sav.get_str(4).len()) == "/" { Db.Vcs.db_export_dir(sav.get_str(2), sav.get_str(3), sav.get_str(4)) } else { Db.Vcs.db_export(sav.get_str(2), sav.get_str(3), sav.get_str(4)) }
+        } else {
+            let _e = Io.println(f"error: UnknownSubcommand (remote ${sub}) | usage: dirt remote list|set|rm|clone|pull|sync|bundle|export ...");
+            1
+        }
+    }
 }
 
-@register(CliOps, "sql")
+@register(CliOps, "serve")
+fn Cli.Ops.cmd_serve(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt serve lsp [db] | mcp [db] | shovel <subcommand>");
+        1
+    } else {
+        let +sub = av.get_str(2);
+        let +sav = Cli.Main.cli_strip_sub(av);
+        dispatch CliServe(sub, sav, sav.len()) else {
+            let _e = Io.println(f"error: UnknownSubcommand (serve ${sub}) | usage: dirt serve lsp|mcp|shovel ...");
+            1
+        }
+    }
+}
+
 fn Cli.Ops.cmd_sql(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    if argc < 4 { let _p = Io.println("usage: dirt sql <db> <SELECT ...>"); 1 } else { Db.Store.db_sql(av.get_str(2), av.get_str(3)) }
+    if argc < 4 { let _p = Io.println("usage: dirt db sql [db] <SELECT ...>"); 1 } else { Db.Store.db_sql(av.get_str(2), av.get_str(3)) }
 }
 
-@register(CliOps, "state")
 fn Cli.Ops.cmd_state(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt state [db] [branch] [--json]");
+        let _p = Io.println("usage: dirt db state [db] [branch] [--json]");
         1
     } else {
         Db.Policy.db_state_cli(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
     }
 }
 
-@register(CliOps, "toolchain")
 fn Cli.Ops.cmd_toolchain(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+        let _p = Io.println("usage: dirt policy toolchain status [db] | pin [db]");
         1
     } else {
         Db.Ops.db_toolchain_cli(av.get_str(3), av.get_str(2))
     }
 }
 
-@register(CliOps, "topology")
 fn Cli.Ops.cmd_topology(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt topology list [db] [branch] | set [db] <branch> <Ns> <role> | rm [db] <branch> <Ns>");
+        let _p = Io.println("usage: dirt policy topology list [db] [branch] | set [db] <branch> <Ns> <role> | rm [db] <branch> <Ns>");
         1
     } else {
         Db.Topology.db_topology_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))
     }
 }
 
-@register(CliOps, "vis")
+@register(CliOps, "trace")
+fn Cli.Ops.cmd_trace(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 {
+        let _p = Io.println("usage: dirt trace record [db] [branch] <trace.log> | replay [db] [branch] <trace.log> | diff [db] <br1> <br2> <trace.log>");
+        1
+    } else {
+        let +sub = av.get_str(2);
+        let +sav = Cli.Main.cli_strip_sub(av);
+        let +sc = sav.len();
+        if sub == "record" {
+            if sc < 5 { let _p = Io.println("usage: dirt trace record [db] [branch] <trace.log>"); 1 } else { Db.Store.db_record_or_replay(sav.get_str(2), sav.get_str(3), sav.get_str(4), true) }
+        } else if sub == "replay" {
+            if sc < 5 { let _p = Io.println("usage: dirt trace replay [db] [branch] <trace.log>"); 1 } else { Db.Store.db_record_or_replay(sav.get_str(2), sav.get_str(3), sav.get_str(4), false) }
+        } else if sub == "diff" {
+            if sc < 6 { let _p = Io.println("usage: dirt trace diff [db] <br1> <br2> <trace.log>"); 1 } else { Db.Vcs.db_diff_run(sav.get_str(2), sav.get_str(3), sav.get_str(4), sav.get_str(5)) }
+        } else {
+            let _e = Io.println(f"error: UnknownSubcommand (trace ${sub}) | usage: dirt trace record|replay|diff ...");
+            1
+        }
+    }
+}
+
 fn Cli.Ops.cmd_vis(+av: Array<String>, argc: U64) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist] | dirt vis rm <def|Ns.>");
+        let _p = Io.println("usage: dirt policy vis list | set <def|Ns.> <public|private|allowlist> [allowlist] | rm <def|Ns.>");
         1
     } else {
         Db.Policy.db_vis_cli(av.get_str(3), av.get_str(2), av.get_str(4), av.get_str(5), av.get_str(6))

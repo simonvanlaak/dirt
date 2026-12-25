@@ -44,7 +44,7 @@ host_test Rt.TestCli3.selftest_cli_dedup_verbs() {
         let +sub_ok = if dirt != "" && Db.Runner.is_test_bin(dirt) == false {
             let +r_nl = Core.Proc.run_out(dirt, "check", db, "dev", "--no-laws", "");
             let +r_st9 = Core.Proc.run_out(dirt, "build", db, "dev", "--stage", "9");
-            let +r_hi = Core.Proc.run_out(dirt, "history", db, "dev", "Demo.f", "");
+            let +r_hi = Core.Proc.run_out(dirt, "log", db, "dev", "Demo.f", "");
             let +r_rm = Core.Proc.run_out(dirt, "remote", "list", db, "", "");
             let +r_bg = Core.Proc.run_out(dirt, "bag", "list", db, "", "");
             let +r_co = Core.Proc.run_out(dirt, "check-only", db, "dev", "", "");
@@ -71,6 +71,61 @@ host_test Rt.TestCli3.selftest_cli_dedup_verbs() {
         assert_eq(rc_nl, 0, "db_check_no_laws succeeds despite falsified law")
             .wrap_add(assert_eq(rc_nl_j, 0, "db_check_no_laws json succeeds"))
             .wrap_add(assert(sub_ok, "canonical verbs succeed and removed verbs fail via CLI"))
+    }
+}
+
+host_test Rt.TestCli3.selftest_cli_nest_verbs() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_cli_nest_ht.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Demo.f", "fn Demo.f(x: U64) -> U64 { x.wrap_add(1) }", "seed");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Demo.g", "fn Demo.g(x: U64) -> U64 { Demo.f(x) }", "caller");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +sub_ok = if dirt != "" && Db.Runner.is_test_bin(dirt) == false {
+            let +r_sql = Core.Proc.run_out(dirt, "db", "sql", db, "SELECT 1", "");
+            let +r_st = Core.Proc.run_out(dirt, "db", "state", db, "dev", "--json");
+            let +r_pol = Core.Proc.run_out(dirt, "policy", "vis", "list", db, "");
+            let +r_cfg = Core.Proc.run_out(dirt, "policy", "config", db, "coverage_policy", "off");
+            let +r_rel = Core.Proc.run_out(dirt, "release", "version", db, "", "");
+            let +r_sk = Core.Proc.run_out(dirt, "guide", "skill", "--ebnf", "", "");
+            let +r_ev = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" run \"${db}\" dev -e 'Demo.g(41)'", "", "", "");
+            let +r_tr = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" deps \"${db}\" dev Demo.f --tree --reverse", "", "", "");
+            let +r_lg = Core.Proc.run_out(dirt, "log", db, "dev", "Demo.f", "");
+            let +r_sh = Core.Proc.run_out(dirt, "serve", "shovel", "--help", "", "");
+            let +r_old_sql = Core.Proc.run_out(dirt, "sql", db, "SELECT 1", "", "");
+            let +r_old_sk = Core.Proc.run_out(dirt, "skill", "", "", "", "");
+            let +r_old_ver = Core.Proc.run_out(dirt, "version", db, "", "", "");
+            let +r_old_ev = Core.Proc.run_out(dirt, "eval", db, "dev", "1", "");
+            let +r_old_hi = Core.Proc.run_out(dirt, "history", db, "dev", "Demo.f", "");
+            let +r_old_vis = Core.Proc.run_out(dirt, "vis", "list", db, "", "");
+            let +r_old_sh = Core.Proc.run_out(dirt, "shovel", "routes", db, "dev", "");
+            let +r_old_tr = Core.Proc.run_out(dirt, "tree", db, "dev", "Demo.f", "");
+            r_sql.starts_with("0\n1")
+                && r_st.starts_with("0\n")
+                && r_pol.starts_with("0\n")
+                && r_cfg.starts_with("7\n")
+                && r_rel.starts_with("0\n")
+                && r_sk.starts_with("0\n")
+                && r_ev.starts_with("0\n42")
+                && r_tr.starts_with("0\n") && r_tr.contains("Demo.g")
+                && r_lg.starts_with("0\n") && r_lg.contains("Demo.f")
+                && r_sh.starts_with("0\n")
+                && r_old_sql.starts_with("1\n")
+                && r_old_sk.starts_with("1\n")
+                && r_old_ver.starts_with("1\n")
+                && r_old_ev.starts_with("1\n")
+                && r_old_hi.starts_with("1\n")
+                && r_old_vis.starts_with("1\n")
+                && r_old_sh.starts_with("1\n")
+                && r_old_tr.starts_with("1\n")
+        } else {
+            true
+        };
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sub_ok, "nested CLI verbs work and removed top-level verbs are rejected")
     }
 }
 
@@ -175,7 +230,7 @@ host_test Rt.TestCli3.selftest_lead_time_batch_and_sliced_tests() {
         let +xa_after_rb = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModX.a"));
         let +mcp_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dirt_batch","arguments":{"branch":"dev","msg":"mcp mix","script":"@@patch ModX.a\n<<<OLD\nwrap_add(1)\n===NEW\nwrap_add(10)\n>>>END\n@@tee\nfn ModZ.c(x: U64) -> U64 { x }\n"}}}"#;
         let _wr = Core.Fs.write_ok(req_f, mcp_req.concat("\n"));
-        let +mcp_res = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" mcp \"${db}\" < \"${req_f}\"", "", "", "");
+        let +mcp_res = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" serve mcp \"${db}\" < \"${req_f}\"", "", "", "");
         let +xa_after_mcp = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModX.a"));
         let +zc_after_mcp = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModZ.c"));
         let +prot_rc = Db.Store.db_batch(db, "main", "prot", true, false);
@@ -219,7 +274,7 @@ host_test Rt.TestCli3.selftest_rust_tooling_bench_fuzz_lsp() {
             && Db.Inspect.db_build_target(tdb, "main", "/tmp/dirt_tgt_bad.bin", "riscv64-unknown") == 2;
         let +reqs = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"symbol\":\"double_u64\",\"branch\":\"main\"}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\",\"symbol\":\"double_u64\",\"branch\":\"main\"}\n";
         let _wl = Core.Fs.write_ok(lreq, reqs);
-        let +lsp_resp = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" lsp \"${tdb}\" < \"${lreq}\"", "", "", "");
+        let +lsp_resp = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" serve lsp \"${tdb}\" < \"${lreq}\"", "", "", "");
         let +hover_ok = lsp_resp.contains("fn double_u64") && lsp_resp.contains("doubles a u64") && lsp_resp.contains("law_double_ok:proved(z3)");
         let +def_ok = lsp_resp.contains("dirt://main/double_u64") && lsp_resp.contains("\"range\":") && lsp_resp.contains("\"kind\":\"fn\"");
         let +cr = Emit.Build.compile_dirt_source("fn double_u64(x: U64) -> U64 { x.wrap_add(x) }\nfn main() -> U64 { double_u64(5) }\n");
