@@ -136,3 +136,23 @@ host_test Rt.TestCli.selftest_sliced_mut_gate_and_fn_cache() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_small_alloc_freelist_reclaim() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +src = "fn one_iter(k: U64) -> U64 {\n    let +sb = for s = StrBuf::new(); i in 0..32 { s.push(\"0123456789abcdef0123456789abcdef\") };\n    let +a = for arr = Array::new(); j in 0..64 { arr.push(j.wrap_add(k)) };\n    a.len().wrap_add(sb.len())\n}\nfn main() -> U64 {\n    let +tot = for acc = 0; it in 0..25000 { acc.wrap_add(one_iter(it)) };\n    if tot == 27200000 { 42 } else { 1 }\n}\n";
+        let +src_p = "/tmp/dt_freelist_reclaim.dirt";
+        let +bin = "/tmp/dt_freelist_reclaim_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let _ws = Core.Fs.write_ok(src_p, src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && DIRT_MEM_STATS=1 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(src_p);
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(comp.starts_with("0\n"), f"freelist reclaim test binary compiles: ${comp}")
+            .wrap_add(assert(out.starts_with("42\n"), f"25000 small-object alloc/release iterations (~80+ MiB churn) stay under 32 MiB RLIMIT_DATA via freelist: ${out}"))
+    } } } }
+}
+
