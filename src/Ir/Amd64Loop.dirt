@@ -128,3 +128,64 @@ fn Ir.Amd64Loop.inline_len_or_empty(c0: DirectCtx, is_empty: Bool) -> DirectCtx 
     Ir.Bin.with_buf(c0, bl2)
 }
 
+fn Ir.Amd64Loop.method_tail(c4: DirectCtx, +ar: IrArena, nid: U64, sa: U64, sb: U64, sc: U64) -> DirectCtx {
+    let +mname = ar.s1.get_str(nid);
+    let +lhs_ty = ar.s2.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    if mname == "finish" && lhs_ty == "StrBuf" && Ir.Opt.is_fresh_rc_env(8, ar, a, "", false) {
+        Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa)), "rt__strbuf_finish_consume")
+    } else {
+        let +c5 = Ir.Amd64Meth.method_p1(c4, sa, sb, sc, mname, lhs_ty, ar.s3.get_str(nid), ar.d.get_u64(nid));
+        Ir.Amd64Loop.release_fresh_str_args(c5, ar, nid, sa, sb)
+    }
+}
+
+fn Ir.Amd64Loop.release_fresh_str_args(c5: DirectCtx, +ar: IrArena, nid: U64, sa: U64, sb: U64) -> DirectCtx {
+    if c5.err.len() > 0 {
+        c5
+    } else {
+        let +mname = ar.s1.get_str(nid);
+        let +lhs_ty = ar.s2.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +mk = f"|${mname}|";
+        let +is_str = lhs_ty == "String";
+        let +ro_a = is_str && "|concat|slice|trim|blake3|contains|starts_with|ends_with|len|is_empty|parse_u64|byte_at|split|lines|".contains(mk);
+        let +ro_b = (is_str && "|concat|contains|starts_with|ends_with|".contains(mk)) || (lhs_ty == "StrBuf" && "|push|".contains(mk));
+        let +fa = ro_a && Ir.OptStr.is_fresh_str_rhs(ar, a);
+        let +fb = ro_b && b > 0 && Ir.OptStr.is_fresh_str_rhs(ar, b);
+        if fa == false && fb == false {
+            c5
+        } else {
+            let (c6, rv_s) = Ir.Bin.alloc_slot(c5);
+            let +c7 = Ir.Bin.with_buf(c6, Ir.Amd64.st_rax(c6.buf, rv_s));
+            let +c8 = if fa { Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c7, Ir.Amd64.ld_rax(c7.buf, sa)), "rt__rc_release_str") } else { c7 };
+            let +c9 = if fb { Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c8, Ir.Amd64.ld_rax(c8.buf, sb)), "rt__rc_release_str") } else { c8 };
+            Ir.Bin.with_buf(c9, Ir.Amd64.ld_rax(c9.buf, rv_s))
+        }
+    }
+}
+
+law Ir.Amd64Loop.meth_dbg_spec(x: U64) -> {
+    let +c = Ir.Bin.ctx_new();
+    (x == 0 || x > 0)
+        && Ir.Amd64Meth.emit_val_dbg(c, 0, "Bool", false).fix_sym.get_str(0) == "rt__bool_to_str"
+        && Ir.Amd64Meth.emit_val_dbg(c, 0, "String", false).fix_sym.len() == 0
+        && Ir.Amd64Meth.method_dbg(c, 0, "Bool").fix_sym.get_str(0) == "rt__bool_to_str"
+}
+
+law Ir.Amd64Loop.method_tail_spec(x: U64) -> {
+    let +c = Ir.Bin.ctx_new();
+    let +ar = IrArena { op: Array::new().push(0).push(56).push(55), ty: Array::new().push("").push("StrBuf").push("String"), s1: Array::new().push("").push("StrBuf").push("finish"), s2: Array::new().push("").push("new").push("StrBuf"), s3: Array::new().push("").push("").push(""), a: Array::new().push(0).push(0).push(1), b: Array::new().push(0).push(0).push(0), c: Array::new().push(0).push(0).push(0), d: Array::new().push(0).push(0).push(0), list_val: Array::new().push(0), list_nxt: Array::new().push(0) };
+    (x == 0 || x > 0)
+        && Ir.Amd64Loop.method_tail(c, ar, 2, 0, 1, 2).fix_sym.get_str(0) == "rt__strbuf_finish_consume"
+}
+
+law Ir.Amd64Loop.release_fresh_str_args_spec(x: U64, ar: IrArena) -> {
+    let +c = Ir.Bin.ctx_new();
+    let +ce = Ir.Bin.set_err(c, "e");
+    (x == 0 || x > 0)
+        && Ir.Amd64Loop.release_fresh_str_args(ce, ar, 0, 0, 1).err == "e"
+        && Ir.Amd64Loop.release_fresh_str_args(c, Ir.Arena.new(), 0, 0, 1).buf.len() == 0
+}
+

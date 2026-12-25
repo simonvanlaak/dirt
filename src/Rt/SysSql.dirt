@@ -3,7 +3,7 @@
         0
     } else {
         let +idx = poff.wrap_add(i);
-        let +val = if idx < plen { Rt.Coll.rt__array_get_str(parr, idx) } else { Rt.Coll.rt_empty_str() };
+        let +val = if idx < plen { Rt.Coll.rt__array_get_str(parr, idx) } else { __dirt_str_ptr("") };
         let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), val, 18446744073709551615, 0, 0);
         Rt.SysSql.bind_slice(rem.sat_sub(1), f_bind, stmt, parr, poff, plen, i.wrap_add(1), bc)
     }
@@ -29,6 +29,28 @@
         } else {
             acc
         }
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.release_str_arr(arr: U64) -> U64 {
+    let +n = Rt.Core.rt__array_len(arr);
+    let _f = for _k = 0; i in 0..n {
+        Rt.Coll.rt__rc_release_str(Rt.Core.rt__array_get_u64(arr, i))
+    };
+    Rt.Coll.rt__rc_release_coll(arr)
+}
+
+@runtime(sys) fn Rt.SysSql.rt_arena_unmap_large_loop(rem: U64, cur: U64, m_seq: U64) -> U64 {
+    if rem == 0 || cur == 0 {
+        cur
+    } else if __dirt_ld64(cur, 16) <= m_seq {
+        cur
+    } else {
+        let +nxt = __dirt_ld64(cur, 8);
+        let +sz = __dirt_ld64(cur, 40).bit_and(18446744073709551614);
+        let _u = __dirt_sys6(11, cur, sz, 0, 0, 0, 0);
+        let _mc = __dirt_gset(15, __dirt_gget(15).wrap_add(1));
+        Rt.SysSql.rt_arena_unmap_large_loop(rem.sat_sub(1), nxt, m_seq)
     }
 }
 
@@ -61,6 +83,9 @@
             let +tail_p = __dirt_alloc(8);
             let +prc = __dirt_ccall(f_prep, db, cur, 18446744073709551615, stmt_p, tail_p, 0).bit_and(4294967295);
             let +stmt = __dirt_ld64(stmt_p, 0);
+            let +nxt = __dirt_ld64(tail_p, 0);
+            let _rsp = __dirt_rc_release(stmt_p);
+            let _rtp = __dirt_rc_release(tail_p);
             if prc != 0 || stmt == 0 {
                 1
             } else {
@@ -71,7 +96,6 @@
                 if err != 0 {
                     1
                 } else {
-                    let +nxt = __dirt_ld64(tail_p, 0);
                     Rt.SysSql.run_stmts_params(rem.sat_sub(1), lib, db, nxt, parr, poff.wrap_add(bc), plen, sb)
                 }
             }

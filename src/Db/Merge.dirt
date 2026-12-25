@@ -219,7 +219,7 @@ fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -
     (ov == "" || ov == "OK") && Db.QueueRun.reg_keys_disjoint(db, src_branch, snap_br)
 }
 
-fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +rc = Db.QueueRun.dispatch_merge_cli(av, db, target);
     let _pr = if rc == 0 && target != "main" && target != "--drain" && target != "--mirror-flush" && target != "--queue" && Env.get("DIRT_QUEUE_WORKER") == "" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "" {
         Db.Runner.prune_tmp_artifacts("/tmp", 120, 16)
@@ -229,7 +229,7 @@ fn Db.Merge.merge_cli(+av: Array<String>, +db: String, +target: String) -> U64 n
     rc
 }
 
-fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bool) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let _tb = Db.Schema.ensure_base_defs(db);
     if src_branch != "main" && Db.Store.branch_exists(db, src_branch) == false && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", src_branch).limit(1)) != "1" {
         let _e = Io.println(f"error: BranchNotFound (${src_branch})");
@@ -301,7 +301,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: Bool, keep: Bo
     }
 }
 
-fn Db.Merge.merge_with_retries(rem: U64, +db: String, +src_branch: String, do_push: Bool, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Merge.merge_with_retries(rem: U64, +db: String, +src_branch: String, do_push: Bool, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +rrc = if mode != "" && src_branch != "main" {
         Db.Mirror.db_rebase_opts(db, src_branch, mode)
     } else {
@@ -393,68 +393,6 @@ fn Db.Merge.promote_tx_ex(+st: String, +src_branch: String, +snap_br: String, us
                 .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
                 .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
         }
-    }
-}
-
-fn Db.Merge.run_locked_merge(+lock_p: String, +exe: String, +db: String, +target: String, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(lock_p).push("env").push(f"DIRT_MERGE_LOCKED=${lock_p}").push(exe).push("merge").push(db).push(target);
-    let +av1 = if keep { av0.push("--keep") } else { av0 };
-    let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
-    let +lk_key = f"${lock_p}|${target}|${mode}";
-    let +out_f = f"/tmp/dirt_mlk_${Core.Hash.content_hash(lk_key)}.out";
-    let _rm0 = Core.Fs.rm_quiet(out_f);
-    match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-        Result::Ok(code) => {
-            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            let _p = if body != "" { Io.println(body) } else { true };
-            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
-        },
-        Result::Err(_e) => {
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            if mode != "" {
-                Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
-            } else {
-                Db.Vcs.db_merge_entry(db, target, true, keep)
-            }
-        },
-    }
-}
-
-fn Db.Merge.run_verify_slotted(+exe: String, +db: String, +target: String, keep: Bool, +mode: String) -> U64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +raw_c = Core.Str.str_to_u64(Env.get("DIRT_MERGE_CONCURRENCY"));
-    let +slots = Db.Merge.clamp_verify_slots(raw_c, Db.Policy.is_self_hosting(db));
-    let +is_prop = target.starts_with("p") && target.len() > 1 && Lex.is_digit(target.byte_at(1)) && Db.Store.branch_exists(db, target) == false;
-    let +br_key = if is_prop {
-        let +sbr = Core.Sql.run(db, Core.Sql.from("proposals").select("src_branch").where_int_eq("id", target.slice(1, target.len())));
-        if sbr != "" && sbr != "OK" && sbr.starts_with("ERROR") == false { sbr } else { target }
-    } else { target };
-    let +br_lock = f"${db}.branch.${Core.Hash.content_hash(br_key).slice(0, 16)}.lock";
-    let +hb = Core.Hash.content_hash(br_key).byte_at(0);
-    let +fb = hb.wrap_sub(hb.wrap_div(slots).wrap_mul(slots));
-    let +slot = if slots <= 1 { 0 } else { Db.Merge.pick_verify_slot_loop(slots.wrap_add(1), db, 0, slots, fb) };
-    let +slot_p = f"${db}.verify.${slot.to_str()}.lock";
-    let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(br_lock).push("flock").push("-w").push("900").push(slot_p).push("env").push("-u").push("DIRT_HOST_TESTS").push(f"DIRT_VERIFY_LOCKED=${db}").push(exe).push("merge").push(db).push(target);
-    let +av1 = if keep { av0.push("--keep") } else { av0 };
-    let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
-    let +mk = Core.Proc.run_out("mktemp", "/tmp/dirt_vlk_XXXXXX", "", "", "", "");
-    let +lk_key = f"${slot_p}|${target}|${mode}";
-    let +out_f = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { f"/tmp/dirt_vlk_${Core.Hash.content_hash(lk_key)}.out" };
-    match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-        Result::Ok(code) => {
-            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            let _p = if body != "" { Io.println(body) } else { true };
-            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
-        },
-        Result::Err(_e) => {
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            if mode != "" {
-                Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
-            } else {
-                Db.Vcs.db_merge_entry(db, target, true, keep)
-            }
-        },
     }
 }
 

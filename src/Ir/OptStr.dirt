@@ -1,18 +1,28 @@
 fn Ir.OptStr.is_fresh_str_rhs(+ar: IrArena, nid: U64) -> Bool {
-    if nid == 0 || nid >= ar.op.len() {
+    Ir.OptStr.is_fresh_str_rhs_go(8, ar, nid)
+}
+
+fn Ir.OptStr.is_fresh_str_rhs_go(fuel: U64, +ar: IrArena, nid: U64) -> Bool {
+    if fuel == 0 || nid == 0 || nid >= ar.op.len() {
         false
     } else if ar.op.get_u64(nid) == 55 {
         let +m = ar.s1.get_str(nid);
-        if m == "concat" || m == "slice" || m == "trim" || m == "finish" || m == "to_json" || m == "json_escape" || m == "to_hex" {
+        if "|concat|slice|trim|finish|to_json|json_escape|to_hex|blake3|escape_c|".contains(f"|${m}|") {
             true
         } else if m == "to_str" {
-            ar.s2.get_str(nid) != "String"
+            if ar.s2.get_str(nid) != "String" { true } else { Ir.OptStr.is_fresh_str_rhs_go(fuel.sat_sub(1), ar, ar.a.get_u64(nid)) }
         } else {
             false
         }
+    } else if ar.op.get_u64(nid) == 30 {
+        "|Core.Sql.run|Core.Sql.exec|Core.Proc.run_out|Core.Hash.content_hash|Db.Mut.fn_mut_slice_src|".contains(f"|${ar.s1.get_str(nid)}|")
     } else {
         false
     }
+}
+
+fn Ir.OptStr.is_ro_call(+fnm: String) -> Bool {
+    fnm != "" && "|Core.Str.find_sub_loop|Core.Hash.content_hash|Core.Fs.write_ok|Core.Fs.rm_quiet|Core.Proc.run_out|Core.Sql.run|Core.Sql.exec|Db.Mut.run_fn_mutants_loop|Db.Mut.run_one_mutant|Db.Mut.check_mut_src_inproc|Db.Mut.find_fn_mutations|Lex.lex_source|Io.println|".contains(f"|${fnm}|")
 }
 
 fn Ir.OptStr.is_str_escaped(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bool {
@@ -40,8 +50,8 @@ fn Ir.OptStr.is_str_escaped(fuel: U64, +ar: IrArena, nid: U64, +v: String) -> Bo
             let +c = ar.c.get_u64(nid);
             let +ro_recv = m == "len" || m == "is_empty" || m == "byte_at" || m == "contains" || m == "starts_with" || m == "ends_with" || m == "slice" || m == "split" || m == "lines" || m == "trim" || m == "parse_u64" || m == "concat" || m == "blake3";
             let +ro_b = m == "concat" || m == "contains" || m == "starts_with" || m == "ends_with" || (m == "push" && lhs_ty == "StrBuf");
-            let +er = if ro_recv && ar.op.get_u64(recv) == 6 && ar.s2.get_str(recv) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, recv, v) };
-            let +eb = if ro_b && ar.op.get_u64(b) == 6 && ar.s2.get_str(b) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, b, v) };
+            let +er = if ro_recv && Ir.OptStr.is_var_or_tostr(ar, recv, v) { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, recv, v) };
+            let +eb = if ro_b && Ir.OptStr.is_var_or_tostr(ar, b, v) { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, b, v) };
             er || eb || Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, c, v)
         } else if op == 10 {
             if Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) {
@@ -105,11 +115,58 @@ fn Ir.OptStr.is_str_escaped_p1(fuel: U64, +ar: IrArena, nid: U64, +v: String) ->
             Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v) || Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.b.get_u64(nid), v)
         } else if op == 13 || op == 57 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
             Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
-        } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+        } else if op == 30 {
+            if Ir.OptStr.is_ro_call(ar.s1.get_str(nid)) {
+                Ir.OptStr.is_str_escaped_ro_args(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+            } else {
+                Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
+            }
+        } else if op == 31 || op == 40 || op == 43 || op == 44 {
             Ir.OptStr.is_str_escaped_list(fuel.sat_sub(1), ar, ar.a.get_u64(nid), v)
         } else {
             false
         }
     }
+}
+
+fn Ir.OptStr.is_str_escaped_ro_args(fuel: U64, +ar: IrArena, lhead: U64, +v: String) -> Bool {
+    if fuel == 0 || lhead == 0 {
+        false
+    } else {
+        let +an = ar.list_val.get_u64(lhead);
+        let +esc = if ar.op.get_u64(an) == 6 && ar.s2.get_str(an) == v { false } else { Ir.OptStr.is_str_escaped(fuel.sat_sub(1), ar, an, v) };
+        if esc {
+            true
+        } else {
+            Ir.OptStr.is_str_escaped_ro_args(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), v)
+        }
+    }
+}
+
+fn Ir.OptStr.is_var_or_tostr(+ar: IrArena, nid: U64, +v: String) -> Bool {
+    (ar.op.get_u64(nid) == 6 && ar.s2.get_str(nid) == v) || (ar.op.get_u64(nid) == 55 && ar.s1.get_str(nid) == "to_str" && ar.op.get_u64(ar.a.get_u64(nid)) == 6 && ar.s2.get_str(ar.a.get_u64(nid)) == v)
+}
+
+law Ir.OptStr.is_ro_call_exact(x: U64) -> {
+    Ir.OptStr.is_ro_call("Core.Sql.run")
+        && Ir.OptStr.is_ro_call("Core.Proc.run_out")
+        && Ir.OptStr.is_ro_call("Core.Hash.content_hash")
+        && Ir.OptStr.is_ro_call("Core.Fs.write_ok")
+        && Ir.OptStr.is_ro_call("Db.Mut.run_one_mutant")
+        && Ir.OptStr.is_ro_call("Lex.lex_source")
+        && Ir.OptStr.is_ro_call("Io.println")
+        && Ir.OptStr.is_ro_call("Unknown.fn") == false
+        && Ir.OptStr.is_ro_call("") == false
+}
+
+law Ir.OptStr.is_var_and_fresh_spec(x: U64) -> {
+    let +ar = IrArena { op: Array::new().push(0).push(55).push(6).push(30), ty: Array::new().push("").push("String").push("String").push("String"), s1: Array::new().push("").push("concat").push("v").push("Core.Sql.run"), s2: Array::new().push("").push("String").push("v").push(""), s3: Array::new().push("").push("").push("").push(""), a: Array::new().push(0).push(2).push(0).push(0), b: Array::new().push(0).push(2).push(0).push(0), c: Array::new().push(0).push(0).push(0).push(0), d: Array::new().push(0).push(0).push(0).push(0), list_val: Array::new().push(0).push(2), list_nxt: Array::new().push(0).push(0) };
+    (x == 0 || x > 0)
+        && Ir.OptStr.is_var_or_tostr(ar, 2, "v")
+        && Ir.OptStr.is_var_or_tostr(ar, 2, "w") == false
+        && Ir.OptStr.is_fresh_str_rhs_go(2, ar, 1)
+        && Ir.OptStr.is_fresh_str_rhs_go(2, ar, 3)
+        && Ir.OptStr.is_fresh_str_rhs_go(0, ar, 1) == false
+        && Ir.OptStr.is_str_escaped_ro_args(2, ar, 1, "v") == false
 }
 

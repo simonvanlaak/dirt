@@ -6,6 +6,26 @@ fn Rt.TestProf.rc_diag_sample_src() -> String {
     "struct BoxArr { items: Array<U64>, tag: U64 }\nfn map_shared(+m: Map<String, U64>) -> U64 { let +m2 = m.insert(\"k\", 1); m.len().wrap_add(m2.len()) }\nfn map_single(m: Map<String, U64>) -> U64 { m.len() }\nfn struct_conflict(+b: BoxArr) -> U64 { let +a = b.items.push(1); b.items.len().wrap_add(a.len()) }\nfn struct_ro(b: BoxArr) -> U64 { b.items.len() }\nfn let_cases(n: U64) -> U64 { let +a = Array::new().push(n); let +b = a; let +c = Array::new().push(1); b.len().wrap_add(a.len()).wrap_add(c.len()) }\nfn main() -> U64 { provide { RealIo } { let _p = Io.println(\"ok\"); let +m = Map::new(); let +v = map_shared(m).wrap_add(map_single(Map::new())).wrap_add(struct_conflict(BoxArr { items: Array::new(), tag: 0 })).wrap_add(struct_ro(BoxArr { items: Array::new(), tag: 0 })).wrap_add(let_cases(7)); if v > 0 { 0 } else { 1 } } }\n"
 }
 
+host_test Rt.TestProf.selftest_arena_large_mmap_unmap() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn make_big(n: U64) -> String {\n    let +s = for acc = StrBuf::new(); i in 0..n { acc.push(\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\") };\n    s.finish()\n}\nfn one_phase(+keep_big: String, k: U64) -> U64 {\n    let +v = Array::new().push(keep_big.concat(k.to_str()));\n    let +tmp = keep_big.concat(\"!\");\n    v.get_str(0).len().wrap_add(tmp.len())\n}\nfn main() -> U64 {\n    provide { RealEnv, RealArena } {\n        let +keep_big = make_big(2048);\n        let +keep_mid = make_big(2048);\n        let +tot = for acc = 0; i in 0..250 {\n            let +mk = Arena.mark();\n            let +n = one_phase(keep_big, i);\n            let +mk2 = Arena.mark();\n            let +n2 = one_phase(keep_mid, i.wrap_add(1000));\n            let _r2 = Arena.reset(mk2);\n            let _r1 = Arena.reset(mk);\n            acc.wrap_add(n).wrap_add(n2)\n        };\n        let +ok_keep = keep_big.len() == 131072 && keep_big.starts_with(\"0123456789abcdef\") && keep_big.ends_with(\"0123456789abcdef\") && keep_mid.len() == 131072;\n        if tot > 0 && ok_keep { 42 } else { 1 }\n    }\n}\n";
+        let +src_p = "/tmp/dt_arena_large_unmap.dirt";
+        let +bin = "/tmp/dt_arena_large_unmap_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let _ws = Core.Fs.write_ok(src_p, src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && DIRT_MEM_STATS=1 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(src_p);
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(comp.starts_with("0\n"), f"arena large mmap test binary compiles: ${comp}")
+            .wrap_add(assert(out.starts_with("42\n") && out.contains("munmaps="), f"250 nested RealArena >128KB mmap phases (>64MB churn) stay under 32 MiB RLIMIT_DATA with intact pre-mark large strings: ${out}"))
+    } } }
+}
+
 host_test Rt.TestProf.selftest_compiler_stats_bench_and_verbose_test() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
         let +bb = Env.get("DIRT_BRANCH_BIN"); let +sb = Env.get("DIRT_SELF_BIN"); let +dirt = if bb != "" { bb } else if sb != "" { sb } else { Db.Runner.self_exe_path() }; if dirt.contains("dirt_test_slice_") { let _e = Io.println("error: RefusingToSelfExecSlice"); 1 } else {
@@ -43,6 +63,26 @@ host_test Rt.TestProf.selftest_compiler_stats_bench_and_verbose_test() {
             .wrap_add(assert(ht_show2.starts_with("0\n") && ht_show2.contains("PASSING_DIAG_MARKER_42"), f"dirt test --show-output prints passing host_test stdout: ${ht_show2}"))
         }
     } } } }
+}
+
+host_test Rt.TestProf.selftest_large_str_and_strbuf_reclaim() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn make_big(n: U64) -> String {\n    let +s = for acc = StrBuf::new(); i in 0..n { acc.push(\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\") };\n    s.finish()\n}\nfn one_iter(+big: String, k: U64) -> U64 {\n    let +k_s = k.to_str();\n    let +ms = \"\\n\".concat(big).concat(\"\\n\").concat(k_s);\n    let +h = ms.blake3().slice(0, 16);\n    let +f = f\"p-${k_s}-${h}-${big.slice(0, 32)}\";\n    let +sb_s = StrBuf::new().push(big).push(f).finish();\n    sb_s.len()\n}\nfn main() -> U64 {\n    provide { RealEnv } {\n        let +big = make_big(2048);\n        let +tot = for acc = 0; i in 0..200 { acc.wrap_add(one_iter(big, i)) };\n        if tot > 0 { 42 } else { 1 }\n    }\n}\n";
+        let +src_p = "/tmp/dt_large_str_reclaim.dirt";
+        let +bin = "/tmp/dt_large_str_reclaim_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let _ws = Core.Fs.write_ok(src_p, src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && DIRT_MEM_STATS=1 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(src_p);
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(comp.starts_with("0\n"), f"large str reclaim binary compiles: ${comp}")
+            .wrap_add(assert(out.starts_with("42\n") && out.contains("munmaps="), f"200 large (>128KB) concat/f-string/StrBuf iterations stay under 32 MiB RLIMIT_DATA with munmap reclaim: ${out}"))
+    } } }
 }
 
 host_test Rt.TestProf.selftest_rc_dump_and_mmap_memstats() {

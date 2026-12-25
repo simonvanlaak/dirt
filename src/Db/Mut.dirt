@@ -1,38 +1,40 @@
-fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> String needs { Fs, Process, Sqlite } {
+fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> U64 needs { Fs, Process, Sqlite } {
     let +slice_src = Db.Mut.fn_mut_slice_src(db, st, fname);
-    if slice_src == "" {
-        ""
+    if slice_src.len() == 0 {
+        0
     } else {
         let +ckey = f"$fn_mut:${fname}";
-        let +fmh = Core.Hash.content_hash(f"dirt-fn-mut-v1|prover=${prover}|fn=${fname}\n${slice_src}");
-        if Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1)) == "pass" {
-            ""
+        let +fmk = f"dirt-fn-mut-v1|prover=${prover}|fn=${fname}\n${slice_src}";
+        let +fmh = Core.Hash.content_hash(fmk);
+        let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
+        if ver.starts_with("pass") {
+            0
         } else {
             let +fn_src = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", st).where_eq("name", fname).limit(1));
-            if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
-                ""
+            if fn_src.len() == 0 || fn_src == "OK" || fn_src.starts_with("ERROR") {
+                0
             } else {
                 let +fn_ts = Lex.lex_source(fn_src);
                 let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
                 let +total = mut_fns.len();
                 if total == 0 {
                     let _c0 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
-                    ""
+                    0
                 } else {
                     let +padded = "\n".concat(slice_src).concat("\n");
                     let +needle = "\n".concat(fn_src).concat("\n");
                     let +pos = Core.Str.find_sub_loop(padded.len().wrap_add(1), padded, needle, 0);
                     if pos >= padded.len() {
-                        ""
+                        0
                     } else {
                         let +pre = padded.slice(1, pos.wrap_add(1));
                         let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
                         let +killed = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe);
                         if killed > 0 {
                             let _c1 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
-                            ""
+                            0
                         } else {
-                            f"${fname}: killed=0/${total.to_str()}"
+                            total
                         }
                     }
                 }
@@ -137,7 +139,7 @@ fn Db.Mut.check_merge_mutants_sliced(
     +prover: String,
     +exe: String,
     +weak: Array<String>,
-) -> U64 needs { Fs, Process, Sqlite, Io } {
+) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= fn_rows.len() {
         let +wn = weak.len();
         if wn == 0 {
@@ -154,14 +156,23 @@ fn Db.Mut.check_merge_mutants_sliced(
             6
         }
     } else {
+        let _w = if idx == 0 {
+            let _r = Core.Sql.run(db, Core.Sql.from("meta").select("k").limit(1));
+            let _w0 = Core.Sql.run(db, Core.Sql.delete_from("verdicts").where_eq("branch", "$warmup_noop").where_eq("law_name", "$warmup_noop"));
+            0
+        } else {
+            0
+        };
         let +nl = Core.Str.find_sub_loop(fn_rows.len().sat_sub(idx).wrap_add(1), fn_rows, "\n", idx);
         let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
         let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
         if fname == "" || fname == "OK" {
             Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, weak)
         } else {
-            let +wmsg = Db.Mut.check_fn_mutant_sliced(db, st, fname, prover, exe);
-            let +nweak = if wmsg != "" { weak.push(wmsg) } else { weak };
+            let +mk = Arena.mark();
+            let +fail_total = Db.Mut.check_fn_mutant_sliced(db, st, fname, prover, exe);
+            let _rst = Arena.reset(mk);
+            let +nweak = if fail_total > 0 { weak.push(f"${fname}: killed=0/${fail_total.to_str()}") } else { weak };
             Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, nweak)
         }
     }
@@ -252,29 +263,10 @@ fn Db.Mut.run_fn_mutants_loop(
 ) -> U64 needs { Fs, Process, Sqlite } {
     if rem == 0 || idx >= mut_fns.len() {
         0
+    } else if Db.Mut.run_one_mutant(pre, mut_fns.get_str(idx), post, exe) > 0 {
+        1
     } else {
-        let +ms = pre.concat(mut_fns.get_str(idx)).concat(post);
-        let +is_killed = if exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +mh = Core.Hash.content_hash(ms).slice(0, 16);
-            let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
-            let _w = Core.Fs.write_ok(tmp_in, ms);
-            let +out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, "check", "--mut", tmp_in);
-            let _r1 = Core.Fs.rm_quiet(tmp_in);
-            if out.starts_with("0\n") {
-                0
-            } else if out.starts_with("6\n") || out.starts_with("5\n") {
-                1
-            } else {
-                Db.Mut.check_mut_src_inproc(ms)
-            }
-        } else {
-            Db.Mut.check_mut_src_inproc(ms)
-        };
-        if is_killed > 0 {
-            1
-        } else {
-            Db.Mut.run_fn_mutants_loop(rem.sat_sub(1), idx.wrap_add(1), mut_fns, pre, post, exe)
-        }
+        Db.Mut.run_fn_mutants_loop(rem.sat_sub(1), idx.wrap_add(1), mut_fns, pre, post, exe)
     }
 }
 
@@ -336,6 +328,26 @@ fn Db.Mut.run_mutations_loop(rem: U64, idx: U64, +muts: Array<String>, killed: U
             if vrc == 6 { 1 } else { 0 }
         };
         Db.Mut.run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
+    }
+}
+
+fn Db.Mut.run_one_mutant(+pre: String, +mut_fn: String, +post: String, +exe: String) -> U64 needs { Fs, Process, Sqlite } {
+    let +ms = pre.concat(mut_fn).concat(post);
+    if exe != "" && Db.Runner.is_test_bin(exe) == false {
+        let +mh = Core.Hash.content_hash(ms).slice(0, 16);
+        let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
+        let _w = Core.Fs.write_ok(tmp_in, ms);
+        let +out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, "check", "--mut", tmp_in);
+        let _r1 = Core.Fs.rm_quiet(tmp_in);
+        if out.starts_with("0\n") {
+            0
+        } else if out.starts_with("6\n") || out.starts_with("5\n") {
+            1
+        } else {
+            Db.Mut.check_mut_src_inproc(ms)
+        }
+    } else {
+        Db.Mut.check_mut_src_inproc(ms)
     }
 }
 
