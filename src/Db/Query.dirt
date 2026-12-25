@@ -174,7 +174,7 @@ fn Db.Query.db_check_finish(+db: String, +branch: String, +ch: String, as_json: 
 }
 
 fn Db.Query.db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, Sqlite, Io } {
-    let +exp_raw = Core.Sql.run(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
+    let +exp_raw = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
     let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
     let +mh = Db.Schema.get_meta(db, "mirror_hash");
     if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") || mh == "" || mh == "OK" || mh.starts_with("ERROR") || (exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/") {
@@ -184,7 +184,7 @@ fn Db.Query.db_check_mirror_guard(+db: String, strict: Bool) -> U64 needs { Fs, 
         if disk != "" && Core.Hash.content_hash(disk) == mh {
             0
         } else {
-            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt tee', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt merge' on main to resync mirror)";
+            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', 'dirt batch', or MCP tools (or run 'dirt merge' on main to resync mirror)";
             if strict { let _e = Io.println(f"error: ${msg}"); 7 } else { let _w = Io.println(f"warn: ${msg}"); 0 }
         }
     }
@@ -221,67 +221,36 @@ fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: Bool) -> U64 ne
     } else if db.starts_with("--full:") {
         Db.Mut.check_full_uncached(db.slice(7, db.len()), branch)
     } else {
-    let +selfhost = Db.Policy.is_self_hosting(db);
-    let +sh_s = if selfhost { "1" } else { "0" };
-    let +z3_ver = Core.Hash.probe_z3_version();
-    let +comp_h = Core.Hash.probe_file_hash("/proc/self/exe");
-    let +manifest = Core.Sql.run(db, Core.Sql.from_sub(Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "")).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
-    if manifest.starts_with("ERROR") {
-        let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
-        3
-    } else {
-        let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
-        let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", ch).where_eq("status", "pass").limit(1));
-        if cached == "pass" {
-            if as_json {
-                let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
-                0
-            } else {
-                let +laws_raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "law").order_by("ord", "").order_by("name", ""));
-                let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
-                    let +la = laws_raw.split("\n");
-                    Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
-                } else {
-                    0
-                };
-                let _p = Io.println("check: ok");
-                0
-            }
+        let +selfhost = Db.Policy.is_self_hosting(db);
+        let +sh_s = if selfhost { "1" } else { "0" };
+        let +z3_ver = Core.Hash.probe_z3_version();
+        let +comp_h = Core.Hash.probe_file_hash("/proc/self/exe");
+        let +manifest = Core.Sql.run_ro(db, Core.Sql.from_sub(Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "")).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
+        if manifest.starts_with("ERROR") {
+            let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
+            3
         } else {
-            let +sl = Db.Inspect.db_check_incr_slice(db, branch);
-            let +cr_inc = if sl != "" {
-                Emit.Build.check_dirt_source(if selfhost { Db.Canon.blank_host_tests(sl) } else { sl })
-            } else {
-                CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "fallback" }
-            };
-            if sl != "" && cr_inc.err == "" {
-                Db.Query.db_check_finish(db, branch, ch, as_json, cr_inc)
-            } else {
-                let +src = Db.Store.db_load_branch_src(db, branch);
-                if src.starts_with("ERROR") {
-                    let _e = Io.println("error: DbReadFailed");
-                    3
+            let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
+            let +cached = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", ch).where_eq("status", "pass").limit(1));
+            if cached == "pass" {
+                if as_json {
+                    let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
+                    0
                 } else {
-                    let +cr = Emit.Build.check_dirt_source(if selfhost { Db.Canon.blank_host_tests(src) } else { src });
-                    if cr.err != "" {
-                        let +errs = cr.err.split("\n@@ERR@@\n");
-                        if as_json {
-                            let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
-                            let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
-                            5
-                        } else {
-                            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
-                            let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
-                            let _fh = if fixable > 0 { Io.println(f"hint: run 'dirt check --fix' to mechanically propagate needs to ${fixable} internal caller(s)") } else { true };
-                            5
-                        }
+                    let +laws_raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "law").order_by("ord", "").order_by("name", ""));
+                    let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
+                        let +la = laws_raw.split("\n");
+                        Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
                     } else {
-                        Db.Query.db_check_finish(db, branch, ch, as_json, cr)
-                    }
+                        0
+                    };
+                    let _p = Io.println("check: ok");
+                    0
                 }
+            } else {
+                Db.Build.run_check_body(db, branch, ch, as_json)
             }
         }
-    }
     }
 }
 
@@ -519,21 +488,26 @@ fn Db.Query.db_refactor_fstrings_loop(rem: U64, +db: String, +branch: String, +n
 fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let _ct = Db.Schema.ensure_test_cov(db);
     let _ea = Db.Store.ensure_def_attrs(db, branch);
-    let +full = Db.Store.db_load_branch_src(db, branch);
-    let +ht_total = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"));
-    if full.starts_with("ERROR") {
+    let +ht_total = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"));
+    if ht_total.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
-        let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-        let +th = Core.Hash.content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
-        if Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
-            let _p = Io.println(f"test_cached: ${branch} (pass)");
-            0
+        let +full = Db.Store.db_load_branch_src(db, branch);
+        if full.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
         } else {
-            let +rc = Db.Runner.run_test_src(full);
-            let _u = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
-            rc
+            let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+            let +th = Core.Hash.content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
+            if Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
+                let _p = Io.println(f"test_cached: ${branch} (pass)");
+                0
+            } else {
+                let +rc = Db.Runner.run_test_src(full);
+                let _u = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
+                rc
+            }
         }
     } else {
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
@@ -545,34 +519,28 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
             0
         } else {
-            let +nsel = sel.split(",").len();
-            let +selfhost = Db.Policy.is_self_hosting(db);
-            let +sl = if selfhost == false && nsel < Core.Str.str_to_u64(ht_total) { Db.Runner.test_slice_src(db, branch, sel) } else { "" };
-            let +sl_ok = sl != "";
-            let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change" });
-            let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash((if sl_ok { sl } else { full }).concat(sel)));
-            let _rm0 = Core.Fs.rm_quiet(covout);
-            let +rc0 = if selfhost { Db.Runner.run_test_selfhost(full, f"${covout}|${sel}") } else if sl_ok { Db.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", f"${covout}|${sel}") } else { Db.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", f"${covout}|${sel}") };
-            let +rc = if sl_ok && (rc0 == 4 || rc0 == 5) { Db.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", f"${covout}|${sel}") } else { rc0 };
-            let +cov = Core.Fs.read_or(covout, "");
-            let _rm1 = Core.Fs.rm_quiet(covout);
-            let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, rc == 0) } else { 0 };
-            let _prom = if rc == 0 {
-                if Db.Compact.has_cov_edges(db) {
-                    let +drop_br = branch == "main" || branch.starts_with("_m_");
-                    Core.Sql.run_tx(db, Db.CovCompact.promote_cov_edges_tx(branch, drop_br))
-                } else {
-                    let +sub_t = Core.Sql.from("test_cov_b").distinct().select("test").where_eq("branch", branch);
-                    let +ptx = Core.Sql.tx()
-                        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", "$shared").where_in_sub("test", sub_t))
-                        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("test_cov_b").select("'$shared', test, def, hash").where_eq("branch", branch)))
-                        .push(Core.Sql.delete_from("test_cov").where_in_sub("test", sub_t))
-                        .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", Core.Sql.from("test_cov_b").select("test, def, hash").where_eq("branch", branch)));
-                    Core.Sql.run(db, ptx)
-                }
-            } else { "OK" };
-            let _uf = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "last_test_host_fp").set("value", hfp)) } else { "OK" };
-            rc
+            let +lrc = Db.Runner.run_test_locked(db, branch);
+            if lrc != 999 {
+                lrc
+            } else {
+                let +cov_k = f"${db}|${branch}|${sel}";
+                let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash(cov_k));
+                let _rm0 = Core.Fs.rm_quiet(covout);
+                let +rc = Db.Runner.run_test_dispatch(db, branch, sel, ht_total, covout);
+                let +cov = Core.Fs.read_or(covout, "");
+                let _rm1 = Core.Fs.rm_quiet(covout);
+                let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, false) } else { 0 };
+                let _prom = if rc == 0 {
+                    if Db.Compact.has_cov_edges(db) {
+                        let +drop_br = branch == "main" || branch.starts_with("_m_");
+                        Core.Sql.run_tx(db, Db.CovCompact.promote_cov_edges_tx(branch, drop_br))
+                    } else {
+                        Db.CovCompact.promote_cov_sel(db, branch, sel)
+                    }
+                } else { "OK" };
+                let _uf = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "last_test_host_fp").set("value", hfp)) } else { "OK" };
+                rc
+            }
         }
     }
 }
@@ -580,7 +548,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> U64 needs { Fs, Proc
 fn Db.Query.db_test_only(+db: String, +branch: String, +only: String) -> U64 needs { Fs, Process, Sqlite, Io } {
     let +selfhost = Db.Policy.is_self_hosting(db);
     let +sl = Db.Runner.test_slice_src(db, branch, only);
-    let +needs_full = selfhost && (sl.contains("suite_dirt_bin(") || sl.contains("DIRT_BRANCH_BIN"));
+    let +needs_full = selfhost && (sl.contains("suite_dirt_bin(") || sl.contains("DIRT_BRANCH_BIN") || sl.contains("compile_direct_bin") || sl.contains("compile_file") || sl.contains("tier_src("));
     let +s_rc = if sl != "" && needs_full == false { Db.Runner.run_test_slice(sl, only) } else { 999 };
     if s_rc != 999 {
         s_rc
@@ -649,9 +617,12 @@ fn Db.Query.record_cov_loop(rem: U64, +db: String, +branch: String, +lines: Arra
 fn Db.Query.record_cov_loop_ex(rem: U64, +db: String, +branch: String, +lines: Array<String>, idx: U64, n: U64, update_shared: Bool) -> U64 needs { Sqlite } {
     if rem == 0 || idx >= lines.len() {
         n
-    } else {
+    } else if Db.Compact.has_cov_edges(db) {
         let +add = Db.Query.record_cov_entry(db, branch, lines.get_str(idx), update_shared);
         Db.Query.record_cov_loop_ex(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared)
+    } else {
+        let _ea = Db.Store.ensure_def_attrs(db, branch);
+        Db.CovCompact.record_cov_batch_loop(rem, db, branch, lines, idx, n, update_shared, Core.Sql.tx(), 0)
     }
 }
 

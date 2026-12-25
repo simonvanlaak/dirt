@@ -7,6 +7,13 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> U64 needs { Fs, Process, 
         7
     } else {
         let +r = Core.Sql.run(db, Db.Schema.branch_create_full_tx_ex(b, Db.Compact.has_defs_blobs(db)));
+        let _sm = if r.starts_with("ERROR") == false && Db.Policy.is_self_hosting(db) && Db.Schema.get_meta(db, "seed_manifest") == "" {
+            let +sh0 = Db.Schema.get_meta(db, "seed_hash");
+            let +mh0 = Db.Vcs.main_manifest_hash(db);
+            if sh0 != "" && mh0 != "" && sh0 == Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main")) {
+                Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh0}:${mh0}"))
+            } else { "OK" }
+        } else { "OK" };
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
@@ -472,14 +479,13 @@ fn Db.Vcs.db_rm(+db: String, +branch: String, +name: String) -> U64 needs { Sqli
 }
 
 fn Db.Vcs.db_status(+db: String, +b: String) -> U64 needs { Fs, Sqlite, Io } {
-    let _vt = Db.Policy.vis_ensure_table(db);
-    let +changed = Core.Sql.run(db, Core.Sql.from_as("defs", "a").select("COUNT(*)").left_join("defs", "m", "m.branch = 'main' AND m.name = a.name").where_eq("a.branch", b).where_col("a.hash", "!=", "COALESCE(m.hash, '')"));
-    let +props = Core.Sql.run(db, Core.Sql.from("proposals").select("COUNT(*)").where_eq("src_branch", b).where_eq("status", "open"));
+    let +changed = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "a").select("COUNT(*)").left_join("defs", "m", "m.branch = 'main' AND m.name = a.name").where_eq("a.branch", b).where_col("a.hash", "!=", "COALESCE(m.hash, '')"));
+    let +props = Core.Sql.run_ro(db, Core.Sql.from("proposals").select("COUNT(*)").where_eq("src_branch", b).where_eq("status", "open"));
     let +sh_s = if Db.Policy.is_self_hosting(db) { "true" } else { "false" };
     let +auto_s = if Db.Policy.is_automated_actor(db) { "true" } else { "false" };
-    let +vc0 = Core.Sql.run(db, Core.Sql.from("visibility").select("COUNT(*)"));
+    let +vc0 = Core.Sql.run_ro(db, Core.Sql.from("visibility").select("COUNT(*)"));
     let +vc = if vc0 == "" || vc0 == "OK" || vc0.starts_with("ERROR") { "0" } else { vc0 };
-    let +tc0 = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", b).where_eq("kind", "topology"));
+    let +tc0 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", b).where_eq("kind", "topology"));
     let +tc = if tc0 == "" || tc0 == "OK" || tc0.starts_with("ERROR") { "0" } else { tc0 };
     let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] contract_gate=on[locked]\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
     let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
@@ -526,6 +532,12 @@ fn Db.Vcs.db_write_skill_mirror(+db: String) -> String needs { Fs, Process } {
     let +spath = Core.Util.resolve_rel_to_db(db, ".agents/skills/dirt/SKILL.md");
     let _mk = Core.Proc.run_out("mkdir", "-p", sdir, "", "", "");
     if Core.Fs.write_ok(spath, Core.Docs.dirt_skill_md().concat("\n")) { spath } else { "" }
+}
+
+fn Db.Vcs.main_manifest_hash(+db: String) -> String needs { Sqlite } {
+    let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", "main").order_by("ord", "").order_by("name", "");
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
+    if raw.starts_with("ERROR") { "" } else { Core.Hash.content_hash(raw) }
 }
 
 fn Db.Vcs.ns_collect_list(rem: U64, +names: Array<String>, idx: U64, +seen: Map<String, U64>, +acc: Array<String>) -> Array<String> {
@@ -575,7 +587,18 @@ fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> Bool needs { Process,
 }
 
 fn Db.Vcs.seed_is_stale(+db: String) -> Bool needs { Sqlite } {
-    Db.Policy.is_self_hosting(db) && Db.Schema.get_meta(db, "seed_hash") != Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))
+    if Db.Policy.is_self_hosting(db) == false {
+        false
+    } else {
+        let +sh = Db.Schema.get_meta(db, "seed_hash");
+        let +sm = Db.Schema.get_meta(db, "seed_manifest");
+        let +mh = Db.Vcs.main_manifest_hash(db);
+        if sh != "" && mh != "" && sm == f"${sh}:${mh}" {
+            false
+        } else {
+            sh != Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))
+        }
+    }
 }
 
 fn Db.Vcs.worktree_git_dir() -> String needs { Process, Fs, Env } {

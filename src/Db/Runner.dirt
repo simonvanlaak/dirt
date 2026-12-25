@@ -1,3 +1,33 @@
+fn Db.Runner.branch_touches_compiler(+db: String, +branch: String) -> Bool needs { Sqlite } {
+    if branch == "main" {
+        Db.Vcs.seed_is_stale(db)
+    } else {
+        let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "x.name").where_eq("a.attr", "runtime");
+        let +comp_or = Core.Sql.pred()
+            .where("x.name", "LIKE", "Lex.%")
+            .where("x.name", "LIKE", "Parse.%")
+            .where("x.name", "LIKE", "Check.%")
+            .where("x.name", "LIKE", "Ir.%")
+            .where("x.name", "LIKE", "Emit.%")
+            .where("x.name", "LIKE", "Smt.%")
+            .where("x.name", "LIKE", "Db.%")
+            .where("x.name", "LIKE", "Cli.%")
+            .where("x.name", "LIKE", "Core.%")
+            .where("x.name", "LIKE", "Boot.%")
+            .where_eq("x.name", "main")
+            .where_exists(rt_sub);
+        let +q = Core.Sql.from_as("defs", "x")
+            .select("1")
+            .left_join("defs", "m", "m.branch = 'main' AND m.name = x.name")
+            .where_eq("x.branch", branch)
+            .where_col("x.hash", "!=", "COALESCE(m.hash, '')")
+            .where_or(comp_or)
+            .limit(1);
+        let +hit = Core.Sql.run_ro(db, q);
+        hit == "1" || hit.starts_with("ERROR")
+    }
+}
+
 fn Db.Runner.clamp_test_slots(raw: U64, is_selfhost: Bool) -> U64 {
     if raw == 0 {
         if is_selfhost { 2 } else { 0 }
@@ -283,10 +313,13 @@ fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: St
         crc
     } else {
         let +self_exe = Db.Runner.self_exe_path();
+        let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
         let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
+        } else if ek != "" {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
         } else {
-            Core.Proc.run_env(out_bin, ek, ev, "", "")
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
@@ -294,6 +327,106 @@ fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: St
         let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
         code
+    }
+}
+
+fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_total: String, +covout: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +nsel = sel.split(",").len();
+    let +selfhost = Db.Policy.is_self_hosting(db);
+    let +comp_chg = if selfhost { Db.Runner.branch_touches_compiler(db, branch) } else { false };
+    let +can_slice = (selfhost == false || comp_chg == false) && nsel < Core.Str.str_to_u64(ht_total);
+    let +sl0 = if can_slice { Db.Runner.test_slice_src(db, branch, sel) } else { "" };
+    let +needs_bin = selfhost && (sl0.contains("suite_dirt_bin(") || sl0.contains("DIRT_BRANCH_BIN") || sl0.contains("compile_direct_bin") || sl0.contains("compile_file") || sl0.contains("tier_src("));
+    let +sl = if needs_bin { "" } else { sl0 };
+    let +sl_ok = sl != "";
+    let +spec = f"${covout}|${sel}";
+    let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_str()}/${ht_total} affected by this change" });
+    let +s_rc = if sl_ok && selfhost {
+        Db.Runner.run_test_slice_cov(sl, spec, false)
+    } else if sl_ok {
+        Db.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", spec)
+    } else {
+        999
+    };
+    if s_rc != 999 && (sl_ok == false || (s_rc != 4 && s_rc != 5)) {
+        s_rc
+    } else {
+        let +full = Db.Store.db_load_branch_src(db, branch);
+        if full.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if selfhost && comp_chg == false {
+            Db.Runner.run_test_full_direct(full, spec)
+        } else if selfhost {
+            Db.Runner.run_test_selfhost(full, spec)
+        } else {
+            Db.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", spec)
+        }
+    }
+}
+
+fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +h = Core.Hash.content_hash(full);
+    let +sp = f"/tmp/dirt_sh_${h}.dirt";
+    let +s2 = f"/tmp/dirt_sht1_${h}";
+    let +have_s2 = Core.Proc.run_out("test", "-x", s2, "", "", "").starts_with("0\n");
+    let +build_rc = if have_s2 {
+        0
+    } else {
+        let +s2_tmp = f"/tmp/dirt_sht1_${h}.${Core.Hash.content_hash(spec).slice(0, 12)}.tmp";
+        let _w = Core.Fs.write_ok(sp, full);
+        let +exe = Db.Runner.self_exe_path();
+        let +c1 = if exe != "" && Db.Runner.is_test_bin(exe) == false {
+            let +r = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", exe, sp, s2_tmp, "--no-laws");
+            if r.starts_with("0\n") { 0 } else { Db.Build.compile_file_opts(full, s2_tmp, false) }
+        } else {
+            Db.Build.compile_file_opts(full, s2_tmp, false)
+        };
+        if c1 != 0 {
+            let _rm = Core.Fs.rm_quiet(s2_tmp);
+            c1
+        } else {
+            let _mv = Core.Fs.rename_ok(s2_tmp, s2);
+            0
+        }
+    };
+    if build_rc != 0 {
+        build_rc
+    } else {
+        let +res = Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2);
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
+        let _x = Io.println(f"test_exit: ${code}");
+        code
+    }
+}
+
+fn Db.Runner.run_test_locked(+db: String, +branch: String) -> U64 needs { Fs, Process, Io } {
+    let +lock_p = db.concat(".test.lock");
+    let +ev = Core.Proc.run_out("printenv", "DIRT_TEST_LOCKED", "", "", "", "");
+    let +locked = ev.starts_with("0\n") && ev.slice(2, ev.len()).trim() == lock_p;
+    let +exe = if locked { "" } else { Db.Runner.self_exe_path() };
+    if locked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+        let +av = Core.Str.empty_strs().push("flock").push("-w").push("900").push(lock_p).push("env").push("DIRT_HOST_TESTS=").push(f"DIRT_TEST_LOCKED=${lock_p}").push(exe).push("test").push(db).push(branch);
+        let +lk_k = f"${lock_p}|${branch}";
+        let +out_f = f"/tmp/dirt_tlk_${Core.Hash.content_hash(lk_k)}.out";
+        let _rm0 = Core.Fs.rm_quiet(out_f);
+        match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+            Result::Ok(code) => {
+                let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                let _p = if body != "" { Io.println(body) } else { true };
+                if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_str()) }
+            },
+            Result::Err(_e) => {
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                999
+            },
+        }
+    } else {
+        999
     }
 }
 
@@ -326,7 +459,7 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> U64 needs { Fs, 
     if build_rc != 0 {
         build_rc
     } else {
-        let +res = Core.Proc.run_out("env", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2, "", "");
+        let +res = Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2);
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -348,15 +481,50 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String) -> U64 needs { Fs, Pr
     } else {
         let +self_exe = Db.Runner.self_exe_path();
         let +res = if self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=|${only}", f"DIRT_SELF_BIN=${self_exe}", out_bin)
         } else {
-            Core.Proc.run_env(out_bin, "DIRT_HOST_TESTS", f"|${only}", "", "")
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=|${only}", out_bin, "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
         let _p = if body != "" { Io.println(body) } else { true };
         let _x = Io.println("test_exit: ".concat(code.to_str()));
+        code
+    }
+}
+
+fn Db.Runner.run_test_slice_cov(+slice: String, +spec: String, use_self_bin: Bool) -> U64 needs { Fs, Process, Io } {
+    let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(slice)));
+    let +ready = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+        true
+    } else {
+        let +tmp_bin = f"${out_bin}.${Core.Hash.content_hash(spec).slice(0, 12)}.tmp";
+        if Emit.Build.compile_direct_bin(slice, tmp_bin) == 0 {
+            let _mv = Core.Fs.rename_ok(tmp_bin, out_bin);
+            true
+        } else {
+            let _rm = Core.Fs.rm_quiet(tmp_bin);
+            false
+        }
+    };
+    if ready == false {
+        999
+    } else {
+        let +self_exe = Db.Runner.self_exe_path();
+        let +has_exe = self_exe != "" && Db.Runner.is_test_bin(self_exe) == false;
+        let +res = if use_self_bin && has_exe {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${self_exe}", out_bin)
+        } else if has_exe {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_SELF_BIN=${self_exe}", out_bin)
+        } else {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", out_bin, "")
+        };
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
+        let _x = Io.println(f"test_exit: ${code}");
         code
     }
 }
@@ -397,10 +565,13 @@ fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> U64 nee
         crc
     } else {
         let +self_exe = Db.Runner.self_exe_path();
+        let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
         let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_env(out_bin, ek, ev, "DIRT_SELF_BIN", self_exe)
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
+        } else if ek != "" {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
         } else {
-            Core.Proc.run_env(out_bin, ek, ev, "", "")
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));

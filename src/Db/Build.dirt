@@ -175,6 +175,10 @@ fn Db.Build.compile_file(+src: String, +out_path: String) -> U64 needs { Fs, Pro
 }
 
 fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Build.compile_file_arena_opts(src, in_path, out_path, true, true)
+}
+
+fn Db.Build.compile_file_arena_opts(+src: String, +in_path: String, +out_path: String, check_budgets: Bool, verify_laws: Bool) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
     let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
     if im.err.starts_with("CommentsForbidden") {
         let _e = Io.println("error: ".concat(im.err));
@@ -183,27 +187,36 @@ fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String
         let _e = Io.println("error: ".concat(im.err));
         5
     } else {
-        let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
-        let +brc = if brc_sub != 999 {
-            brc_sub
+        let +brc = if check_budgets == false {
+            0
         } else {
-            let +mk1 = Arena.mark();
-            let +r = Db.Policy.src_check_budgets(src, false);
-            let _r1 = Arena.reset(mk1);
-            r
+            let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
+            if brc_sub != 999 {
+                brc_sub
+            } else {
+                let +mk1 = Arena.mark();
+                let +r = Db.Policy.src_check_budgets(src, false);
+                let _r1 = Arena.reset(mk1);
+                r
+            }
         };
         if brc != 0 {
             brc
         } else {
-            let +mk2 = Arena.mark();
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            let +vrc = if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
+            let +vrc = if verify_laws == false {
+                0
             } else {
-                Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+                let +mk2 = Arena.mark();
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                let +r = if sr.err != "" {
+                    let _e = Io.println("error: ".concat(sr.err));
+                    5
+                } else {
+                    Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+                };
+                let _r2 = Arena.reset(mk2);
+                r
             };
-            let _r2 = Arena.reset(mk2);
             if vrc != 0 {
                 vrc
             } else {
@@ -321,6 +334,48 @@ fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verif
     }
 }
 
+fn Db.Build.db_check_finish_ir(
+    +db: String,
+    +branch: String,
+    +ch: String,
+    as_json: Bool,
+    +cr: CompileRes,
+    +im: IrMod,
+    +syms: SymTables,
+    has_ir: Bool,
+    only_changed: Bool,
+) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
+    let +vrc = if as_json {
+        Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db, db, branch, Core.Hash.probe_file_hash("/proc/self/exe"))
+    } else {
+        Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch)
+    };
+    if vrc != 0 {
+        let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
+        vrc
+    } else {
+        let (lr, ht) = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
+        if lr != "" {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "pure/provable functions require a law (not just a host_test)", as_json));
+            6
+        } else if ht.starts_with("EXT:") {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
+            6
+        } else if ht != "" {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "host_test is restricted to external-boundary glue (provide Real*/extern layer); write a law instead", as_json));
+            6
+        } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
+            7
+        } else {
+            let _v = Db.QueryCli.record_check_pass(db, branch, ch);
+            let _sn = Db.Inspect.db_save_check_snap(db, branch);
+            let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
+            0
+        }
+    }
+}
+
 fn Db.Build.db_check_fix(+db: String, +branch: String) -> U64 needs { Sqlite, Io } {
     if branch == "main" {
         let _e = Io.println("error: ProtectedBranch");
@@ -410,6 +465,131 @@ fn Db.Build.rfind_ident_start(rem: U64, +src: String, idx: U64) -> U64 {
             idx
         } else {
             Db.Build.rfind_ident_start(rem.sat_sub(1), src, prev)
+        }
+    }
+}
+
+fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: Bool) -> U64 needs { Fs, Process, Sqlite, Io } {
+    let +sl = Db.Inspect.db_check_incr_slice(db, branch);
+    let +empty_ir = IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: "fallback" };
+    let +empty_sym = SymTables { eff_ret: Core.Str.empty_str_map(), eff_methods: Core.Str.empty_str_map(), layer_eff: Core.Str.empty_str_map(), layer_extern: Core.Util.empty_u64_map(), fn_ret: Core.Str.empty_str_map(), fn_needs: Core.Str.empty_str_map(), fn_export: Core.Util.empty_u64_map(), struct_fields: Core.Str.empty_str_map(), enum_set: Core.Util.empty_u64_map(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let (im_i, syms_i) = if sl != "" { Emit.Build.lower_dirt_ir_opts(sl, false, true) } else { (empty_ir, empty_sym) };
+    let +sr_i = if sl != "" && im_i.err == "" { Ir.EmitSmt.mod(im_i, syms_i) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im_i.err } };
+    if sl != "" && im_i.err == "" && sr_i.err == "" {
+        Db.Build.db_check_finish_ir(db, branch, ch, as_json, sr_i, im_i, syms_i, false, branch != "main")
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
+            let +cr = if im.err != "" {
+                CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
+            } else {
+                Ir.EmitSmt.mod(im, syms)
+            };
+            if cr.err != "" {
+                let +errs = cr.err.split("\n@@ERR@@\n");
+                if as_json {
+                    let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
+                    let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
+                    5
+                } else {
+                    let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
+                    let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
+                    let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_str()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
+                    5
+                }
+            } else {
+                Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false)
+            }
+        }
+    }
+}
+
+fn Db.Build.verify_laws_arena(
+    rem: U64,
+    idx: U64,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,
+    +db_path: String,
+    +branch: String,
+) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    if rem == 0 || idx >= law_names.len() {
+        0
+    } else {
+        let +z3_ver = Core.Hash.probe_z3_version();
+        let +comp_h = if db_path != "" { Core.Hash.probe_file_hash("/proc/self/exe") } else { "" };
+        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0)
+    }
+}
+
+fn Db.Build.verify_laws_arena_inner(
+    rem: U64,
+    idx: U64,
+    +law_names: Array<String>,
+    +law_smts: Array<String>,
+    +law_labels: Array<String>,
+    +db_path: String,
+    +branch: String,
+    +z3_ver: String,
+    +compiler_hash: String,
+    +batch: DbQuery,
+    passed: U64,
+    cached: U64,
+    +extra: String,
+    +fail_lines: Array<String>,
+    err_rc: U64,
+) -> U64 needs { Fs, Process, Sqlite, Io, Arena } {
+    if rem == 0 || idx >= law_names.len() {
+        let _fl = Smt.flush_verdicts(db_path, batch);
+        Smt.print_law_summary(passed, cached, extra, fail_lines, err_rc)
+    } else {
+        let +lname = law_names.get_str(idx);
+        let +smt = law_smts.get_str(idx);
+        let +lbl = law_labels.get_str(idx);
+        let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
+        let +is_cached = if db_path != "" {
+            Core.Sql.run_ro(db_path, Core.Sql.from("verdicts").select("status").where_eq("law_name", lname).where_eq("hash", sh).where_eq("status", "pass").limit(1)) == "pass"
+        } else {
+            false
+        };
+        let +is_refl = is_cached == false && smt.starts_with("REFL:");
+        let +mk = Arena.mark();
+        let +is_man = is_cached == false && is_refl == false && smt.starts_with("Z3H:") && Smt.Kernel.prove_manual_smt(smt);
+        let +is_nat = is_cached == false && is_refl == false && is_man == false && Smt.fast_prove_smt(smt);
+        let _ar = Arena.reset(mk);
+        if is_cached || is_refl || is_man || is_nat {
+            let +albl = if is_man { "proved(manual)" } else { lbl };
+            let +ex = if albl == "" || albl == "proved(native)" || albl == "proved(z3)" || extra.contains(albl) {
+                extra
+            } else if extra == "" {
+                albl
+            } else {
+                f"${extra}, ${albl}"
+            };
+            let +nb = if is_cached { batch } else { Smt.push_verdict_sql(db_path, branch, lname, sh, batch) };
+            let +nc = if is_cached { cached.wrap_add(1) } else { cached };
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb, passed.wrap_add(1), nc, ex, fail_lines, err_rc)
+        } else {
+            let +native_ce = Smt.Eval.find_counterexample(smt);
+            let _u = if db_path != "" {
+                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
+            } else {
+                "OK"
+            };
+            let +msg = if native_ce != "" {
+                f"error: LawFalsified (${lname}) | counterexample: ${native_ce}"
+            } else if smt.starts_with("Z3H:") {
+                f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged"
+            } else {
+                f"error: ProofRequired (${lname}) | hint: simplify '${lname}' to linear/Bool/ite or add a manual proof block"
+            };
+            let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
+            let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed, cached, extra, fail_lines.push(msg), nrc)
         }
     }
 }

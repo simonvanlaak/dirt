@@ -160,6 +160,72 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
     }
 }
 
+fn Db.LawReq.check_gates_with_ir(
+    +db: String,
+    +st: String,
+    +im_in: IrMod,
+    +syms_in: SymTables,
+    has_ir: Bool,
+    only_changed: Bool,
+) -> (String, String) needs { Sqlite } {
+    let _ea = Db.Store.ensure_def_attrs(db, st);
+    let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
+    let +lr_q0 = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_ne("substr(s.name, 1, 1)", "_").where_not_exists(rt_attr).where("s.name", "NOT LIKE", "Test.%").where("s.name", "NOT LIKE", "Rt.%").where_null("c.name");
+    let +lr_q = if only_changed {
+        lr_q0.left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
+    } else {
+        lr_q0.order_by("s.name", "")
+    };
+    let +ht_q0 = Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test");
+    let +ht_q = if only_changed {
+        ht_q0.left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", "")
+    } else {
+        ht_q0.order_by("s.name", "")
+    };
+    let +lr_cands = Core.Sql.run_ro(db, lr_q);
+    let +ht_cands = Core.Sql.run_ro(db, ht_q);
+    let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
+    let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
+    if has_lr == false && has_ht == false {
+        ("", "")
+    } else {
+        let (im, syms) = if has_ir && im_in.err == "" {
+            (im_in, syms_in)
+        } else {
+            let +both = if has_lr && has_ht { f"${lr_cands}\n${ht_cands}" } else if has_lr { lr_cands } else { ht_cands };
+            let +sl = Db.LawReq.slice_cands_src(db, st, both);
+            let (im0, syms0) = if sl != "" {
+                Emit.Build.lower_dirt_ir_opts(sl, false, false)
+            } else {
+                (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: "empty" }, syms_in)
+            };
+            if im0.err == "" { (im0, syms0) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false) }
+        };
+        if im.err != "" {
+            ("", "")
+        } else {
+            let +lr = if has_lr {
+                let +names = lr_cands.split("\n");
+                Db.LawReq.filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
+            } else {
+                ""
+            };
+            let +ht = if lr == "" && has_ht {
+                let +hnames = ht_cands.split("\n");
+                let +bnd = Db.LawReq.ht_boundary_loop(hnames.len().wrap_add(1), db, st, im, syms, hnames, 0, "");
+                if bnd != "" {
+                    "EXT:".concat(bnd)
+                } else {
+                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+                }
+            } else {
+                ""
+            };
+            (lr, ht)
+        }
+    }
+}
+
 fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
     let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", ""));
     if cands == "OK" || cands == "" || cands.starts_with("ERROR") {

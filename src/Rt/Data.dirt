@@ -12,8 +12,18 @@
 
 @runtime(core2) fn Rt.Data.rt__blake3_hex(s: U64) -> U64 {
     let +ln = Rt.Core.rt__str_len(s);
-    let +stack = __dirt_alloc(512);
-    let +cv = Rt.Data.rt_b3_chunks_loop(ln.wrap_div(1024).wrap_add(2), s, 0, ln, 0, stack, 0);
+    let +scratch = __dirt_alloc(4800);
+    let +iv = scratch.wrap_add(576);
+    let _0 = __dirt_st64(iv, 0, 1779033703);
+    let _1 = __dirt_st64(iv, 8, 3144134277);
+    let _2 = __dirt_st64(iv, 16, 1013904242);
+    let _3 = __dirt_st64(iv, 24, 2773480762);
+    let _4 = __dirt_st64(iv, 32, 1359893119);
+    let _5 = __dirt_st64(iv, 40, 2600822924);
+    let _6 = __dirt_st64(iv, 48, 528734635);
+    let _7 = __dirt_st64(iv, 56, 1541459225);
+    let +stack = scratch.wrap_add(640);
+    let +cv = Rt.Data.rt_b3_chunks_s(ln.wrap_div(1024).wrap_add(2), s, 0, ln, 0, stack, 0, scratch);
     let +out = Rt.Core.rt_str_alloc(65);
     let _f = for _k = 0; i in 0..8 {
         let +w = __dirt_ld64(cv, i.wrap_mul(8));
@@ -144,6 +154,22 @@
     }
 }
 
+@runtime(core2) fn Rt.Data.rt_b3_chunk_s(rem: U64, ptr: U64, off: U64, clen: U64, cidx: U64, is_root: U64, cv: U64, scratch: U64) -> U64 {
+    if rem == 0 {
+        cv
+    } else {
+        let +left = clen.sat_sub(off);
+        let +blen = if left > 64 { 64 } else { left };
+        let +is_last = off.wrap_add(blen) >= clen;
+        let +f0 = if off == 0 { 1 } else { 0 };
+        let +f1 = if is_last { f0.bit_or(2) } else { f0 };
+        let +fl = if is_last && is_root == 1 { f1.bit_or(8) } else { f1 };
+        let +blk = Rt.Data.rt_b3_load_blk_s(ptr.wrap_add(off), blen, scratch.wrap_add(384));
+        let +ncv = Rt.Data.rt_b3_compress_s(cv, blk, blen, cidx, fl, cv, scratch);
+        if is_last { ncv } else { Rt.Data.rt_b3_chunk_s(rem.sat_sub(1), ptr, off.wrap_add(64), clen, cidx, is_root, ncv, scratch) }
+    }
+}
+
 @runtime(core2) fn Rt.Data.rt_b3_chunks_loop(rem: U64, s: U64, off: U64, total_len: U64, cidx: U64, stack: U64, sp: U64) -> U64 {
     if rem == 0 {
         Rt.Data.rt_b3_iv()
@@ -164,10 +190,60 @@
     }
 }
 
+@runtime(core2) fn Rt.Data.rt_b3_chunks_s(rem: U64, s: U64, off: U64, total_len: U64, cidx: U64, stack: U64, sp: U64, scratch: U64) -> U64 {
+    if rem == 0 {
+        scratch.wrap_add(576)
+    } else {
+        let +left = total_len.sat_sub(off);
+        let +clen = if left > 1024 { 1024 } else { left };
+        let +is_last = off.wrap_add(clen) >= total_len;
+        let +is_single = cidx == 0 && is_last;
+        let +cv = scratch.wrap_add(512);
+        let _ci = Rt.Core.rt_memcpy(cv, scratch.wrap_add(576), 64);
+        let _c = Rt.Data.rt_b3_chunk_s(20, s.wrap_add(off), 0, clen, cidx, if is_single { 1 } else { 0 }, cv, scratch);
+        if is_single {
+            cv
+        } else if is_last {
+            Rt.Data.rt_b3_final_s(64, stack, sp, cv, scratch)
+        } else {
+            let +nsp = Rt.Data.rt_b3_merge_s(64, stack, sp, cidx.wrap_add(1), cv, scratch);
+            Rt.Data.rt_b3_chunks_s(rem.sat_sub(1), s, off.wrap_add(1024), total_len, cidx.wrap_add(1), stack, nsp, scratch)
+        }
+    }
+}
+
 @runtime(core2) fn Rt.Data.rt_b3_compress(cv: U64, blk: U64, blen: U64, ctr: U64, flags: U64, out_cv: U64) -> U64 {
     let +st = __dirt_alloc(128);
     let +m = __dirt_alloc(128);
     let +tmp = __dirt_alloc(128);
+    let _c0 = Rt.Core.rt_memcpy(st, cv, 64);
+    let _c1 = Rt.Core.rt_memcpy(m, blk, 128);
+    let _i8 = __dirt_st64(st, 64, 1779033703);
+    let _i9 = __dirt_st64(st, 72, 3144134277);
+    let _i10 = __dirt_st64(st, 80, 1013904242);
+    let _i11 = __dirt_st64(st, 88, 2773480762);
+    let _i12 = __dirt_st64(st, 96, ctr.bit_and(4294967295));
+    let _i13 = __dirt_st64(st, 104, ctr.shr(32).bit_and(4294967295));
+    let _i14 = __dirt_st64(st, 112, blen);
+    let _i15 = __dirt_st64(st, 120, flags);
+    let _r0 = Rt.Data.rt_b3_round(st, m); let _p0 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r1 = Rt.Data.rt_b3_round(st, m); let _p1 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r2 = Rt.Data.rt_b3_round(st, m); let _p2 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r3 = Rt.Data.rt_b3_round(st, m); let _p3 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r4 = Rt.Data.rt_b3_round(st, m); let _p4 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r5 = Rt.Data.rt_b3_round(st, m); let _p5 = Rt.Data.rt_b3_perm(m, tmp);
+    let _r6 = Rt.Data.rt_b3_round(st, m);
+    let _x = for _k = 0; i in 0..8 {
+        let +off = i.wrap_mul(8);
+        __dirt_st64(out_cv, off, __dirt_ld64(st, off).bit_xor(__dirt_ld64(st, off.wrap_add(64))).bit_and(4294967295))
+    };
+    out_cv
+}
+
+@runtime(core2) fn Rt.Data.rt_b3_compress_s(cv: U64, blk: U64, blen: U64, ctr: U64, flags: U64, out_cv: U64, scratch: U64) -> U64 {
+    let +st = scratch;
+    let +m = scratch.wrap_add(128);
+    let +tmp = scratch.wrap_add(256);
     let _c0 = Rt.Core.rt_memcpy(st, cv, 64);
     let _c1 = Rt.Core.rt_memcpy(m, blk, 128);
     let _i8 = __dirt_st64(st, 64, 1779033703);
@@ -204,6 +280,20 @@
         let +fl = if nsp == 0 { 12 } else { 4 };
         let +pcv = Rt.Data.rt_b3_compress(Rt.Data.rt_b3_iv(), blk, 64, 0, fl, __dirt_alloc(64));
         Rt.Data.rt_b3_final_merge(rem.sat_sub(1), stack, nsp, pcv)
+    }
+}
+
+@runtime(core2) fn Rt.Data.rt_b3_final_s(rem: U64, stack: U64, sp: U64, cv: U64, scratch: U64) -> U64 {
+    if rem == 0 || sp == 0 {
+        cv
+    } else {
+        let +nsp = sp.sat_sub(1);
+        let +blk = scratch.wrap_add(384);
+        let _1 = Rt.Core.rt_memcpy(blk, stack.wrap_add(nsp.wrap_mul(64)), 64);
+        let _2 = Rt.Core.rt_memcpy(blk.wrap_add(64), cv, 64);
+        let +fl = if nsp == 0 { 12 } else { 4 };
+        let _pcv = Rt.Data.rt_b3_compress_s(scratch.wrap_add(576), blk, 64, 0, fl, cv, scratch);
+        Rt.Data.rt_b3_final_s(rem.sat_sub(1), stack, nsp, cv, scratch)
     }
 }
 
@@ -250,6 +340,42 @@
         __dirt_st64(blk, i.wrap_mul(8), b0.bit_or(b1.shl(8)).bit_or(b2.shl(16)).bit_or(b3.shl(24)))
     };
     blk
+}
+
+@runtime(core2) fn Rt.Data.rt_b3_load_blk_s(ptr: U64, ln: U64, blk: U64) -> U64 {
+    if ln == 64 {
+        let _f = for _k = 0; i in 0..8 {
+            let +w = __dirt_ld64(ptr, i.wrap_mul(8));
+            let +o = i.wrap_mul(16);
+            let _a = __dirt_st64(blk, o, w.bit_and(4294967295));
+            __dirt_st64(blk, o.wrap_add(8), w.shr(32))
+        };
+        blk
+    } else {
+        let _f = for _k = 0; i in 0..16 {
+            let +bo = i.wrap_mul(4);
+            let +b0 = if bo < ln { __dirt_ld8(ptr, bo) } else { 0 };
+            let +b1 = if bo.wrap_add(1) < ln { __dirt_ld8(ptr, bo.wrap_add(1)) } else { 0 };
+            let +b2 = if bo.wrap_add(2) < ln { __dirt_ld8(ptr, bo.wrap_add(2)) } else { 0 };
+            let +b3 = if bo.wrap_add(3) < ln { __dirt_ld8(ptr, bo.wrap_add(3)) } else { 0 };
+            __dirt_st64(blk, i.wrap_mul(8), b0.bit_or(b1.shl(8)).bit_or(b2.shl(16)).bit_or(b3.shl(24)))
+        };
+        blk
+    }
+}
+
+@runtime(core2) fn Rt.Data.rt_b3_merge_s(rem: U64, stack: U64, sp: U64, total: U64, cv: U64, scratch: U64) -> U64 {
+    if rem == 0 || sp == 0 || total.bit_and(1) != 0 {
+        let _s = Rt.Core.rt_memcpy(stack.wrap_add(sp.wrap_mul(64)), cv, 64);
+        sp.wrap_add(1)
+    } else {
+        let +nsp = sp.sat_sub(1);
+        let +blk = scratch.wrap_add(384);
+        let _1 = Rt.Core.rt_memcpy(blk, stack.wrap_add(nsp.wrap_mul(64)), 64);
+        let _2 = Rt.Core.rt_memcpy(blk.wrap_add(64), cv, 64);
+        let _pcv = Rt.Data.rt_b3_compress_s(scratch.wrap_add(576), blk, 64, 0, 4, cv, scratch);
+        Rt.Data.rt_b3_merge_s(rem.sat_sub(1), stack, nsp, total.shr(1), cv, scratch)
+    }
 }
 
 @runtime(core2) fn Rt.Data.rt_b3_merge_stack(rem: U64, stack: U64, sp: U64, total: U64, cv: U64) -> U64 {
