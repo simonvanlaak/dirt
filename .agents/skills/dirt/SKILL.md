@@ -35,13 +35,14 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible.
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
-# Run dirt directly in the workspace. No setup exports.
-1. dirt status log grep find cat context deps callers
-2. Once per agent: dirt switch <br> (creates if missing)
-3. Edit: dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
-   `dirt search` lists operations. `dirt search patch` matches signatures and branch definitions.
-   Script: dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script
-   In scripts use Dirt.search("patch") or call repository functions directly.
+# Run dirt directly. No setup exports.
+1. dirt status log grep find context deps callers
+   Batch: `dirt cat Foo.a Foo.b:2..5 Bar.c:8..` or `dirt cat --full Foo.{a,b}` (Bash).
+2. Once/agent: dirt switch <br> (creates if missing)
+3. dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
+   dirt search [patch] lists operations or matches signatures and defs.
+   dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script
+   Scripts: Dirt.search("patch") or call repo functions.
 4. Verify: dirt check [--fix --json --no-laws] | test --only T | run | build
 5. Merge: dirt merge [--ours --theirs] (control 0=all-pr 1=contract 2=yolo; on auto_pr_opened with llm reviewers, spawn a DIFFERENT-model review agent to run dirt pr approve/reject N --model <m>)
 

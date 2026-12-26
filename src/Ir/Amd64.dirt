@@ -126,9 +126,10 @@ fn Ir.Amd64.bind_pay_fields(rem: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +
 }
 
 fn Ir.Amd64.call_sym(ctx: DirectCtx, +sym: String) -> DirectCtx {
-    let +pos = ctx.buf.len().wrap_add(1);
-    let +b1 = Ir.Bin.u32_le(Ir.Bin.p1(ctx.buf, 232), 0);
-    Ir.Bin.add_fix(Ir.Bin.with_buf(ctx, b1), pos, sym, 1)
+    // WHY: Memory primitives have operands in ABI registers and lower to a single instruction.
+    if sym == "__dirt_ld64" { Ir.Bin.with_buf(ctx, Ir.Bin.p4(ctx.buf, 72, 139, 4, 55)) }
+    else if sym == "__dirt_ld8" { Ir.Bin.with_buf(ctx, Ir.Bin.p4(ctx.buf, 15, 182, 4, 55)) }
+    else { Ir.Amd64.store_or_call(ctx, sym) }
 }
 
 fn Ir.Amd64.call_with_args(ctx: DirectCtx, +tmps: Vec<u64>, +sym: String, is_indirect: bool, gaddr: u64) -> DirectCtx {
@@ -163,7 +164,8 @@ fn Ir.Amd64.copy_tco_args(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) ->
     if rem == 0 || idx >= tmps.len() {
         buf
     } else {
-        let +b1 = Ir.Amd64.st_rax(Ir.Amd64.ld_rax(buf, tmps.get_u64(idx)), idx);
+        let +slot = tmps.get_u64(idx);
+        let +b1 = if slot == idx { buf } else { Ir.Amd64.st_rax(Ir.Amd64.ld_rax(buf, slot), idx) };
         Ir.Amd64.copy_tco_args(rem.sat_sub(1), b1, tmps, idx.wrap_add(1))
     }
 }
@@ -187,6 +189,12 @@ fn Ir.Amd64.eval_args(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, ctx
     } else {
         let +nid = ar.list_val.get_u64(lhead);
         let +nxt = ar.list_nxt.get_u64(lhead);
+        let +local = ar.s2.get_str(nid);
+        let +slot = ctx.locals.get_u64(local);
+        // WHY: Tail calls install arguments left to right. Snapshot a local if a preceding move could overwrite it.
+        if fuel > 1 && ar.op.get_u64(nid) == 6 && ctx.locals.contains(local) && slot >= tmps.len() {
+            Ir.Amd64.eval_args(fuel.sat_sub(1), ar, nxt, syms, ctx, epi, tmps.push(slot))
+        } else {
         let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, nid, syms, ctx, epi);
         if c1.err != "" {
             (c1, tmps)
@@ -194,6 +202,7 @@ fn Ir.Amd64.eval_args(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, ctx
             let (c2, ts) = Ir.Bin.alloc_slot(c1);
             let +b1 = Ir.Amd64.st_rax(c2.buf, ts);
             Ir.Amd64.eval_args(fuel.sat_sub(1), ar, nxt, syms, Ir.Bin.with_buf(c2, b1), epi, tmps.push(ts))
+        }
         }
     }
 }
@@ -554,6 +563,18 @@ fn Ir.Amd64.st_rax(buf: Vec<u64>, slot: u64) -> Vec<u64> {
         Ir.Amd64.mov_rr(buf, Ir.Amd64.slot_r(slot), Ir.Amd64.slot_hi(slot), 0, 0)
     } else {
         Ir.Amd64.rbp_mem(buf, 72, 137, 0, slot)
+    }
+}
+
+fn Ir.Amd64.store_or_call(ctx: DirectCtx, +sym: String) -> DirectCtx {
+    if sym == "__dirt_st64" {
+        Ir.Bin.with_buf(ctx, Ir.Bin.p4(ctx.buf, 72, 137, 20, 55))
+    } else if sym == "__dirt_st8" {
+        Ir.Bin.with_buf(ctx, Ir.Bin.p3(ctx.buf, 136, 20, 55))
+    } else {
+        let +pos = ctx.buf.len().wrap_add(1);
+        let +b1 = Ir.Bin.u32_le(Ir.Bin.p1(ctx.buf, 232), 0);
+        Ir.Bin.add_fix(Ir.Bin.with_buf(ctx, b1), pos, sym, 1)
     }
 }
 
