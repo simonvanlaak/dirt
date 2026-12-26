@@ -64,3 +64,38 @@ fn main()->String {provide {RealDbPool}{match Demo.run(){Ok(s)=>s,Err(e)=>e.msg}
     }
 }
 
+host_test Rt.ConsumerSql.selftest_layer_needs() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-layer-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','consumer')
+ src='''effect MyDb { fn read()->String; }
+layer LiveDb : MyDb needs { HttpClient } { fn read()->String { match HttpClient.request_ex("GET","invalid","","",100,0){Err(_)=>"handled",Ok(_)=>"unexpected"} } }
+effect View { fn show()->String; }
+layer Display(prefix:String) : View needs { MyDb, Clock } { fn show()->String { prefix.concat(MyDb.read()).concat(Clock.now().to_string()) } }
+fn render()->String needs { MyDb, Clock } { provide { Display("ok:") } { View.show() } }
+fn main()->String { provide { RealHttpClient, LiveDb, FixedClock(42) } { render() } }'''
+ cli('-b','consumer','tee','--msg','layers',src=src)
+ cli('-b','consumer','build','app')
+ out=sp.check_output(['./app'],text=True).strip()
+ assert out=="ok:handled42",out
+ for body in ['provide { LiveDb } { MyDb.read() }','provide { FixedClock(42), Display("") } { View.show() }']:
+  cli('-b','consumer','tee','--no-check','--msg','missing',src='fn main()->String { '+body+' }')
+  err=cli('-b','consumer','build','bad',fail=True)
+  assert 'MissingCapability' in err,err
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        let +ts = Syntax.Lex.lex_source("needs { Clock, MyDb } {");
+        assert_eq(Parse.Collect.layer_needs(ts, 0).expr, "Clock,MyDb", "layer prerequisites")
+            .wrap_add(assert_eq(Parse.Collect.layer_needs(ts, 6).pos, 6, "plain layer"))
+            .wrap_add(assert(out.starts_with("0\n"), out))
+    }
+}
+
