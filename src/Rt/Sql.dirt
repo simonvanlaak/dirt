@@ -49,7 +49,7 @@
     let +f_open = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_open"));
     let +f_busy = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_busy_timeout"));
     let +dbp = __dirt_alloc(8);
-    let +orc = __dirt_ccall(f_open, p, dbp, 0, 0, 0, 0).bit_and(4294967295);
+    let +orc = if p == 0 { 1 } else { __dirt_ccall(f_open, p, dbp, 0, 0, 0, 0).bit_and(4294967295) };
     let +sq = __dirt_ld64(dbp, 0);
     if orc != 0 || sq == 0 {
         Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbOpenFailed"), __dirt_str_ptr("DbPool.open"))
@@ -75,7 +75,7 @@
 
 @runtime(ext) fn Rt.Sql.ext__RealDbPool__query_params(pid: u64, sql: u64, params_arr: u64) -> u64 {
     let +sq = Rt.Sql.rt_pool_sq(pid);
-    if sq == 0 {
+    if sq == 0 || Rt.Strings.has_nul(sql) {
         Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: DbPoolClosed"), __dirt_str_ptr("DbPool.query_params"))
     } else {
         let +lib = Rt.Sys.rt_sq_lib();
@@ -278,7 +278,7 @@
 
 @runtime(ext) fn Rt.Sql.rt_pool_query_raw(pid: u64, sql: u64, p1: u64, p2: u64, p3: u64) -> u64 {
     let +sq = Rt.Sql.rt_pool_sq(pid);
-    if sq == 0 {
+    if sq == 0 || Rt.Strings.has_nul(sql) {
         __dirt_str_ptr("ERROR: DbPoolClosed")
     } else if Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("TX:")) == 1 {
         Rt.SysDb.rt_sqlite_exec_raw(Rt.Sql.rt_pool_path(pid), sql, p1, p2, p3)
@@ -296,9 +296,9 @@
         if rc != 0 || stmt == 0 {
             __dirt_str_ptr("ERROR: SqlPrepare")
         } else {
-            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, 18446744073709551615, 0, 0) } else { 0 };
-            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, 18446744073709551615, 0, 0) } else { 0 };
-            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, 18446744073709551615, 0, 0) } else { 0 };
+            let _b1 = if p1 != 0 && Rt.Core.rt__str_len(p1) > 0 { __dirt_ccall(f_bind, stmt, 1, p1, Rt.Core.rt__str_len(p1), 0, 0) } else { 0 };
+            let _b2 = if p2 != 0 && Rt.Core.rt__str_len(p2) > 0 { __dirt_ccall(f_bind, stmt, 2, p2, Rt.Core.rt__str_len(p2), 0, 0) } else { 0 };
+            let _b3 = if p3 != 0 && Rt.Core.rt__str_len(p3) > 0 { __dirt_ccall(f_bind, stmt, 3, p3, Rt.Core.rt__str_len(p3), 0, 0) } else { 0 };
             let +sb = Rt.Coll.rt__strbuf_new();
             let _sr = Rt.Sys.rt_sq_step_loop(65536, f_step, f_ccount, f_ctext, stmt, sb, 0);
             let _f = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
@@ -322,7 +322,7 @@
         0
     } else {
         let +v = Rt.Coll.rt__array_get_str(arr, i);
-        let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), v, 18446744073709551615, 0, 0);
+        let _b = __dirt_ccall(f_bind, stmt, i.wrap_add(1), v, Rt.Core.rt__str_len(v), 0, 0);
         Rt.Sql.rt_sq_bind_arr(rem.sat_sub(1), f_bind, stmt, arr, i.wrap_add(1), n)
     }
 }
@@ -351,7 +351,7 @@
             if txt != 0 { Rt.Coll.rt__strbuf_push(sb2, txt) } else { Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("0")) }
         } else {
             let +txt = __dirt_ccall(f_ctext, stmt, col, 0, 0, 0, 0);
-            let +s = if txt != 0 { txt } else { Rt.Coll.rt_empty_str() };
+            let +s = if txt != 0 { Rt.Coll.rt__strbuf_finish_consume(Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt__strbuf_new(), txt, Rt.SysSql.column_bytes(stmt, col))) } else { Rt.Coll.rt_empty_str() };
             Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("\"")), Rt.Text.rt__str_json_escape(s)), __dirt_str_ptr("\""))
         };
         Rt.Sql.rt_sq_json_cols(rem.sat_sub(1), f_cname, f_ctype, f_ctext, stmt, col.wrap_add(1), nc, sb3)

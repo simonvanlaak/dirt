@@ -36,13 +36,14 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
 # Run dirt directly. No setup exports.
-1. dirt status log grep find context deps callers
+1. dirt status log find context deps callers
+   dirt grep PATTERN --ns Ns -l (names only)
    Batch: `dirt cat Foo.a Foo.b:2..5 Bar.c:8..` or `dirt cat --full Foo.{a,b}` (Bash).
 2. Once/agent: dirt switch <br> (creates if missing)
 3. dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
-   dirt search [patch] lists operations or matches signatures and defs.
+   dirt search [patch] lists ops or matches defs.
    dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script
-   Scripts: Dirt.search("patch") or call repo functions.
+   Scripts: Dirt.search("patch") or repo calls.
 4. Verify: dirt check [--fix --json --no-laws] | test --only T | run | build
 5. Merge: dirt merge [--ours --theirs] (control 0=all-pr 1=contract 2=yolo; on auto_pr_opened with llm reviewers, spawn a DIFFERENT-model review agent to run dirt pr approve/reject N --model <m>)
 

@@ -1,0 +1,68 @@
+host_test Rt.TestNul.selftest_literal_storage() {
+    provide { RealIo } {
+        let +lit = "\"a\\0b\"";
+        let (c, off) = Ir.Bin.add_rodata(Ir.Bin.ctx_new(), lit);
+        let (dup, same) = Ir.Bin.add_rodata(c, lit);
+        let (next, offset) = Ir.Bin.add_rodata(dup, "\"\\0\"");
+        let +b = next.rodata;
+        assert(off == 8 && same == off && offset == 20 && b.len() == 22, "interned literal offsets include headers and terminators")
+            .wrap_add(assert(b.get_u64(0) == 3 && b.get_u64(12) == 1, "header stores decoded byte count"))
+            .wrap_add(assert(b.get_u64(8) == 97 && b.get_u64(9) == 0 && b.get_u64(10) == 98 && b.get_u64(11) == 0, "data and terminator remain separate"))
+    }
+}
+
+host_test Rt.TestNul.selftest_string_bytes() {
+    provide { RealIo, RealEnv } {
+        let +runner = Env.get("DIRT_BRANCH_BIN");
+        let +a = "a\0b";
+        let +b = "\0".concat(a).concat("\0");
+        let +m = Core.Util.empty_u64_map().insert(a, 1).insert("a\0c", 2).insert("a", 3);
+        let +buf = StrBuf::new().push("\0").push(a).push("\0").finish();
+        let +back = match Bytes::from_utf8(Bytes::from_str(b)) { Some(x) => x, None => "" };
+        assert(a.len() == 3 && a.byte_at(1) == 0 && a.byte_at(2) == 98, "literal byte count")
+            .wrap_add(assert(b.len() == 5 && b.chars_len() == 5 && b == buf && b == back, "buffer and bytes"))
+            .wrap_add(assert(b.slice(1,4) == a && b.slice(3,5) == "b\0", "slice across zero"))
+            .wrap_add(assert(m.get_u64(a) == 1 && m.get_u64("a\0c") == 2 && m.get_u64("a") == 3, "distinct map keys"))
+            .wrap_add(assert(a.contains("\0b") && a != "a\0c" && a != "a", "compare through zero"))
+            .wrap_add(assert_eq(a.json_escape(), "a\\u0000b", "JSON control escape"))
+            .wrap_add(assert_eq(Smt.Str.unquote(Core.Fmt.dirt_quote(a)), a, "verifier literal round trip"))
+            .wrap_add(assert_eq(Core.Fmt.dirt_unescape("a\\0b"), a, "compiler literal round trip"))
+            .wrap_add(assert(runner != "", "self-hosted test runner"))
+    }
+}
+
+host_test Rt.TestNul.selftest_string_io() {
+    provide { RealFs, RealProcess, MemSqlite, RealIo, RealEnv } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-nul-test-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-nul-test-") == false {
+            assert(false, "temporary directory")
+        } else {
+            let +p = dir.concat("/data");
+            let +bad = p.concat("\0suffix");
+            let +raw = "123\0";
+            let +ok = Core.Fs.write_ok(p, raw);
+            let +bad_write = Core.Fs.write_ok(bad, "wrong");
+            let +read = Core.Fs.read_or(p, "");
+            let +miss = Core.Fs.read_or(bad, "missing");
+            let +invalid = match Process.run_bin_out("echo", "a\0b", "", "", "", "") { Ok(_) => false, Err(_) => true };
+            let +db = match SqlTest.batch("SELECT ?1", Vec::new().push(raw)) { Ok(v) => v, Err(_) => "" };
+            let +src = dir.concat("/print.dirt");
+            let +bin = dir.concat("/print");
+            let +w = Core.Fs.write_ok(src, r#"fn main() -> u64 { provide { RealIo } { let _w = Io.println("a\0b"); 0 } }"#);
+            let +built = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), src, bin, "", "", "");
+            let +out = if w && built.starts_with("0\n") { Core.Proc.run_out(bin, "", "", "", "", "") } else { built };
+            let +big = for s = raw; _i in 0..14 { s.concat(s) };
+            let +wide = Core.Fs.write_ok(p, big) && Core.Fs.read_or(p, "") == big && big.len() == 65536;
+            let _src = Core.Fs.rm_quiet(src);
+            let _bin = Core.Fs.rm_quiet(bin);
+            let _rm = Core.Fs.rm_quiet(p);
+            let _rd = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            assert(ok && read == raw && read.len() == 4, "trailing zero round trip")
+                .wrap_add(assert(bad_write == false && miss == "missing" && invalid, "reject truncated paths and arguments"))
+                .wrap_add(assert(wide, "large counted allocation round trip"))
+                .wrap_add(assert_eq(out, "0\na\0b\n", "native output and process capture"))
+                .wrap_add(assert_eq(db, raw, "SQLite bind and result lengths"))
+        }
+    }
+}
+

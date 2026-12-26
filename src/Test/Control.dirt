@@ -1,4 +1,4 @@
-fn Rt.TestControl.verify_pure_helpers() -> u64 {
+fn Test.Control.verify_pure_helpers() -> u64 {
     let (l1, r1) = Db.Control.parse_toml_control("[toolchain]\nprover = \"x\"\n\n[control]\nlevel = \"yolo\"\nreviewers = \"claude,codex\"\n\n[visibility]\nA. = \"private\"\n");
     let (l2, r2) = Db.Control.parse_toml_control("[toolchain]\nlevel = \"0\"\n");
     assert_eq(Db.Control.ascii_lower("YoLo-1"), "yolo-1", "ascii_lower mixed")
@@ -32,7 +32,7 @@ fn Rt.TestControl.verify_pure_helpers() -> u64 {
         .wrap_add(assert_eq(Db.Review.check_llm_approval("claude,codex", "g", "a", "claude-opus-4-6", "b"), "", "check distinct model+session ok"))
 }
 
-host_test Rt.TestControl.selftest_control_levels_merge() {
+host_test Test.Control.selftest_control_levels_merge() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
         let +base = "/tmp/dt_ctrl_merge_test";
         let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
@@ -46,7 +46,7 @@ host_test Rt.TestControl.selftest_control_levels_merge() {
         let _mm2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
         let +def_lvl = Db.Control.read_level(db);
         let +def_rev = Db.Control.read_reviewers(db);
-        let _c0 = Db.Control.db_control_cli(db, "set", "0", "human");
+        let _c0 = Cli.Control.run(db, "set", "0", "human");
         let _b0 = Db.Vcs.db_branch_create(db, "lvl0_ref");
         let _e0 = Db.Store.db_tee_src_core(db, "lvl0_ref", "App.inc", "fn App.inc(x: u64) -> u64 { let y = x.wrap_add(1); y }", "pure body refactor");
         let (g0, l0) = Db.Control.needs_pr_gate(db, "lvl0_ref");
@@ -54,12 +54,12 @@ host_test Rt.TestControl.selftest_control_levels_merge() {
         let +pid0 = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", "lvl0_ref"));
         let +rc_ap0 = Db.Review.pr_approve(db, pid0, "");
         let +rc_m0_ok = Db.Vcs.db_merge(db, "lvl0_ref", false, false);
-        let _c1 = Db.Control.db_control_cli(db, "level", "1", "");
+        let _c1 = Cli.Control.run(db, "level", "1", "");
         let _b1 = Db.Vcs.db_branch_create(db, "lvl1_ref");
         let _e1 = Db.Store.db_tee_src_core(db, "lvl1_ref", "App.inc", "fn App.inc(x: u64) -> u64 { x.wrap_add(1) }", "contract-preserving refactor");
         let (g1, l1) = Db.Control.needs_pr_gate(db, "lvl1_ref");
         let +rc_m1 = Db.Vcs.db_merge(db, "lvl1_ref", false, false);
-        let _c2 = Db.Control.db_control_cli(db, "set", "yolo", "llm");
+        let _c2 = Cli.Control.run(db, "set", "yolo", "llm");
         let _b2 = Db.Vcs.db_branch_create(db, "yolo_shift");
         let _e2a = Db.Store.db_tee_src_core(db, "yolo_shift", "App.inc", "fn App.inc(x: u64, y: u64) -> u64 { x.wrap_add(y) }", "sig shift in yolo");
         let _e2b = Db.Store.db_tee_src_core(db, "yolo_shift", "App.inc_law", "law App.inc_law(x: u64, y: u64) -> { App.inc(x, y) == x.wrap_add(y) } proof { {==} }", "update law for sig shift");
@@ -84,7 +84,7 @@ host_test Rt.TestControl.selftest_control_levels_merge() {
     }
 }
 
-host_test Rt.TestControl.selftest_control_toml_and_cli() {
+host_test Test.Control.selftest_control_toml_and_cli() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +base = "/tmp/dt_ctrl_toml_test";
         let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
@@ -93,12 +93,12 @@ host_test Rt.TestControl.selftest_control_toml_and_cli() {
         let +db2 = f"${base}/b.db";
         let _i1 = Db.Store.db_init(db);
         let _i2 = Db.Store.db_init(db2);
-        let _c2 = Db.Control.db_control_cli(db, "set", "yolo", "");
+        let _c2 = Cli.Control.run(db, "set", "yolo", "");
         let +wt_yolo = Db.Repo.write_dirt_toml(db, f"${base}/");
         let +toml_yolo = Core.Fs.read_or(f"${base}/dirt.toml", "");
         let +ld_yolo = Db.Repo.load_dirt_toml(db2, f"${base}/");
         let +db2_yolo = Db.Control.read_level(db2);
-        let _c1 = Db.Control.db_control_cli(db, "set", "1", "llm");
+        let _c1 = Cli.Control.run(db, "set", "1", "llm");
         let +wt_rc = Db.Repo.write_dirt_toml(db, f"${base}/");
         let +toml = Core.Fs.read_or(f"${base}/dirt.toml", "");
         let +ld_rc = Db.Repo.load_dirt_toml(db2, f"${base}/");
@@ -108,11 +108,11 @@ host_test Rt.TestControl.selftest_control_toml_and_cli() {
         let +live_lvl = Db.Control.read_level(db);
         let +live_rev = Db.Control.read_reviewers(db);
         let _act = Db.Store.db_config(db, "actor", "agent-1");
-        let +rc_weak = Db.Control.db_control_cli(db, "set", "yolo", "");
-        let +rc_rev_chg = Db.Control.db_control_cli(db, "reviewers", "llm", "");
-        let +rc_tight = Db.Control.db_control_cli(db, "reviewers", "human", "");
-        let +rc_show = Db.Control.db_control_cli(db, "show", "", "");
-        let +rc_bad = Db.Control.db_control_cli(db, "set", "bogus", "");
+        let +rc_weak = Cli.Control.run(db, "set", "yolo", "");
+        let +rc_rev_chg = Cli.Control.run(db, "reviewers", "llm", "");
+        let +rc_tight = Cli.Control.run(db, "reviewers", "human", "");
+        let +rc_show = Cli.Control.run(db, "show", "", "");
+        let +rc_bad = Cli.Control.run(db, "set", "bogus", "");
         let _cl = Core.Proc.run_out("rm", "-rf", base, "", "", "");
         assert_eq(wt_yolo, 0, "write_dirt_toml yolo ok")
             .wrap_add(assert(toml_yolo.contains("[control]") && toml_yolo.contains("level = \"yolo\"") && toml_yolo.contains("reviewers =") == false, "yolo dirt.toml omits reviewers"))
@@ -133,21 +133,21 @@ host_test Rt.TestControl.selftest_control_toml_and_cli() {
     }
 }
 
-host_test Rt.TestControl.selftest_llm_reviewer_model_and_session_enforcement() {
+host_test Test.Control.selftest_llm_reviewer_model_and_session_enforcement() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
-        let +pure_rc = Rt.TestControl.verify_pure_helpers();
+        let +pure_rc = Test.Control.verify_pure_helpers();
         let +db = "/tmp/dt_llm_review_test.db";
         let _rm = Core.Fs.rm_quiet(db);
         let _i = Db.Store.db_init(db);
         let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "f").set("kind", "fn").set("hash", "h0").set_int("ord", "1").set("src", "fn f(x: u64) -> u64 { x }"));
         let _b = Db.Vcs.db_branch_create(db, "rev_br");
         let _e = Db.Store.db_tee_src_core(db, "rev_br", "f", "fn f(x: u64) -> u64 needs { Io } { x }", "shift needs Io");
-        let _c_hum = Db.Control.db_control_cli(db, "set", "1", "human");
+        let _c_hum = Cli.Control.run(db, "set", "1", "human");
         let +rc_open = Db.Ops.db_propose(db, "rev_br", "main", false, "add Io");
         let _pm_rec = Db.Review.record_pr_meta(db, "1", "rev_br", "gemini-4-neon");
         let _gd = Db.Review.emit_open_guidance(db, "1", "rev_br", "gemini-4-neon");
         let +rc_hum_llm = Db.Review.pr_approve(db, "1", "claude-opus-4-6");
-        let _c_llm = Db.Control.db_control_cli(db, "set", "1", "claude,codex");
+        let _c_llm = Cli.Control.run(db, "set", "1", "claude,codex");
         let _pm_diff = Core.Sql.run(db, Core.Sql.update("pr_meta").set("author_handles", "t3code:author-thread-1").where_int_eq("pr_id", "1"));
         let +rc_same_mdl = Db.Review.pr_approve(db, "1", "Gemini-4-Neon");
         let +rc_bad_mdl = Db.Review.pr_approve(db, "1", "llama-3");

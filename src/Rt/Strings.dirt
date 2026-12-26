@@ -1,0 +1,62 @@
+@runtime(core) fn Rt.Strings.array_has_nul(rem: u64, a: u64) -> bool {
+    if rem == 0 { false }
+    else if Rt.Strings.has_nul(Rt.Coll.rt__array_get_str(a, rem.sat_sub(1))) { true }
+    else { Rt.Strings.array_has_nul(rem.sat_sub(1), a) }
+}
+
+@runtime(ext) fn Rt.Strings.exec_failed(bin0: u64) -> u64 {
+    let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcExecFailed: "), bin0);
+    Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Process.exec"))
+}
+
+@runtime(ext) fn Rt.Strings.exec_has_nul(argv_arr: u64, env_arr: u64, cwd: u64, stdout_path: u64, stderr_path: u64) -> bool {
+    Rt.Strings.has_nul(cwd) || Rt.Strings.has_nul(stdout_path) || Rt.Strings.has_nul(stderr_path)
+        || Rt.Strings.array_has_nul(Rt.Core.rt__array_len(argv_arr), argv_arr)
+        || Rt.Strings.array_has_nul(Rt.Core.rt__array_len(env_arr), env_arr)
+}
+
+@runtime(core) fn Rt.Strings.has_nul(s: u64) -> bool {
+    let +n = Rt.Core.rt__str_len(s);
+    n > 0 && Rt.Core.rt_strlen_loop(n, s, 0) < n
+}
+
+@runtime(core) fn Rt.Strings.in_chunk(rem: u64, chunk: u64, s: u64) -> bool {
+    if rem == 0 || chunk == 0 { false }
+    else if s > chunk && s < chunk.wrap_add(4194304) { true }
+    else { Rt.Strings.in_chunk(rem.sat_sub(1), __dirt_ld64(chunk, 0), s) }
+}
+
+@runtime(core) fn Rt.Strings.rt_measured_len(s: u64) -> u64 {
+    let +off = s.bit_and(4095);
+    let +tag = if s >= 4194312 && s < 67108864 {
+        __dirt_ld64(s.sat_sub(8), 0)
+    } else if s >= 67174400 && off.bit_and(15) == 0 && (off != 0 || Rt.Strings.in_chunk(1048576, __dirt_gget(9), s)) {
+        __dirt_ld64(s.sat_sub(8), 0)
+    } else { 0 };
+    if s < 67108864 && tag.shr(32) == 3512160844 {
+        tag.bit_and(4294967295)
+    } else if tag.shr(32) == 3517434622 && tag.bit_and(3) == 2 && tag.bit_and(4294967232) != 0 {
+        tag.shr(6).bit_and(67108863).sat_sub(1)
+    } else if (off == 48 || off == 16) && tag.bit_and(4095) == 4089 && tag >= 32761 && tag < 4294967296 {
+        __dirt_ld64(s.sat_sub(off), tag.sat_sub(1))
+    } else {
+        Rt.Core.rt_strlen_loop(1073741824, s, 0)
+    }
+}
+
+@runtime(core) fn Rt.Strings.rt_str_finish(s: u64, n: u64) -> u64 {
+    let _z = __dirt_st8(s, n, 0);
+    let +h = s.sat_sub(8);
+    let +tag = __dirt_ld64(h, 0);
+    // WHY: Slabs reserve bits 6..31 above the size class. Zero means an uncounted C string.
+    let _mark = if tag.bit_and(1) == 0 {
+        __dirt_st64(h, 0, tag.bit_or(n.wrap_add(1).shl(6)))
+    } else {
+        // WHY: Exclude the reserved footer from the mmap size. munmap rounds back up to the same page.
+        let +size = tag.sat_sub(9);
+        let _len = __dirt_st64(s.sat_sub(s.bit_and(4095)), size, n);
+        __dirt_st64(h, 0, size.wrap_add(1))
+    };
+    s
+}
+
