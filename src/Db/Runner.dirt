@@ -406,13 +406,11 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
     }
 }
 
-fn Db.Runner.run_test_locked(+db: String, +branch: String) -> u64 needs { Fs, Process, Io } {
+fn Db.Runner.run_test_locked(+db: String, +branch: String, reuse: bool) -> u64 needs { Fs, Process, Io } {
     let +lock_p = db.concat(".test.lock");
-    let +ev = Core.Proc.run_out("printenv", "DIRT_TEST_LOCKED", "", "", "", "");
-    let +ev_v = if ev.starts_with("0\n") { ev.slice(2, ev.len()).trim() } else { "" };
+    let +ev_v = Core.Text.first_out_line(Core.Proc.run_out("printenv", "DIRT_TEST_LOCKED", "", "", "", ""));
     let +locked = ev_v == lock_p || ev_v == db;
-    let +ce = Core.Proc.run_out("printenv", "DIRT_TEST_CONCURRENCY", "", "", "", "");
-    let +ce_v = if ce.starts_with("0\n") { ce.slice(2, ce.len()).trim() } else { "" };
+    let +ce_v = Core.Text.first_out_line(Core.Proc.run_out("printenv", "DIRT_TEST_CONCURRENCY", "", "", "", ""));
     let +disabled = ce_v == "0";
     let +exe = if locked || disabled { "" } else { Db.Runner.self_exe_path() };
     if locked == false && disabled == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
@@ -421,7 +419,8 @@ fn Db.Runner.run_test_locked(+db: String, +branch: String) -> u64 needs { Fs, Pr
         let +fb = hb.wrap_sub(hb.wrap_div(slots).wrap_mul(slots));
         let +slot = if slots <= 1 { 0 } else { Db.Runner.pick_test_slot_loop(slots.wrap_add(1), db, 0, slots, fb) };
         let +slot_p = f"${db}.test.${slot.to_string()}.lock";
-        let +av = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push("DIRT_HOST_TESTS=").push(f"DIRT_TEST_LOCKED=${db}").push(exe).push("test").push(db).push(branch);
+        let +base = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push("DIRT_HOST_TESTS=").push(f"DIRT_TEST_LOCKED=${db}").push(exe).push("test").push(db).push(branch);
+        let +av = if reuse { base } else { base.push("--no-cache") };
         let +lk_k = f"${slot_p}|${branch}";
         let +out_f = f"/tmp/dirt_tlk_${Core.Hash.content_hash(lk_k)}.out";
         let _rm0 = Core.Fs.rm_quiet(out_f);

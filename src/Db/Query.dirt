@@ -421,6 +421,10 @@ fn Db.Query.db_refactor_fstrings_loop(rem: u64, +db: String, +branch: String, +n
 }
 
 fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    Db.Query.db_test_mode(db, branch, true)
+}
+
+fn Db.Query.db_test_mode(+db: String, +branch: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
     let _ct = Db.Schema.ensure_test_cov(db);
     let _ea = Db.Store.ensure_def_attrs(db, branch);
     let +ht_total = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"));
@@ -428,37 +432,9 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Proc
         let _e = Io.println("error: DbReadFailed");
         3
     } else if ht_total == "0" || ht_total == "" || ht_total == "OK" {
-        let +full = Db.Store.db_load_branch_src(db, branch);
-        if full.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else {
-            let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-            let +th = Core.Hash.content_hash(f"dirt-test-v4|fp=${hfp}\n${full}");
-            if Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
-                let _p = Io.println(f"test_cached: ${branch} (pass)");
-                0
-            } else {
-                let +rc = Db.Runner.run_test_src(full);
-                let _u = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
-                rc
-            }
-        }
+        Db.HostTests.run_branch(db, branch, reuse)
     } else {
-        let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-        let +sel = Db.QueryCli.select_affected_tests(db, branch, hfp);
-        if sel == "" || sel == "OK" {
-            let _gc = Db.Runner.prune_passes(db, db);
-            let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
-            0
-        } else {
-            let +lrc = Db.Runner.run_test_locked(db, branch);
-            if lrc != 999 {
-                lrc
-            } else {
-                Db.Query.resume_tests(db, branch, hfp, sel, ht_total)
-            }
-        }
+        Db.HostTests.run_affected(db, branch, ht_total, reuse)
     }
 }
 
@@ -551,14 +527,14 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
     }
 }
 
-fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: String, +ht_total: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") || src == "" { 3 } else {
         let +key = Core.Hash.content_hash(f"host-passes-v1|${hfp}\n${src}");
         let +path = f"${db}.passes.${key}";
         let _gc = Db.Runner.prune_passes(db, path);
         let +saved = Db.Query.import_passes(db, branch, path, sel, hfp);
-        let +todo = if saved > 0 { Db.QueryCli.select_affected_tests(db, branch, hfp) } else { sel };
+        let +todo = if reuse && saved > 0 { Db.QueryCli.select_affected_tests(db, branch, hfp) } else { sel };
         if todo.starts_with("ERROR") { 3 } else if todo == "" || todo == "OK" {
             let _p = Io.println(f"host_tests: recovered ${saved} passes");
             0

@@ -1,0 +1,103 @@
+fn Test.Upgrade.fixture() -> String needs { Process, Env, Sqlite, Fs, Io } {
+    let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-upgrade-XXXXXX", "", "", ""));
+    if job.starts_with("/tmp/apparent-dev-dirt-upgrade-") {
+        let +bin = Test.SuiteLang.suite_dirt_bin();
+        let _cp = Core.Proc.run_out("cp", bin, job.concat("/dirt"), "", "", "");
+        let _db = Db.Store.db_init(job.concat("/dirt.db"));
+        job
+    } else {
+        ""
+    }
+}
+
+fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: String) -> String needs { Process, Fs } {
+    let +base = Vec::new().push("/usr/bin/env").push("-uDIRT_HOST_TESTS").push(f"-C${job}").push(f"DIRT_DB=${job}/dirt.db").push("./dirt").push("-b").push(branch).push(verb);
+    let +args = if flag == "" { base } else { base.push(flag) };
+    let +out = job.concat("/output");
+    match Process.exec(args, Vec::new(), false, "", 0, out, out) {
+        Result::Ok(code) => f"${code.to_string()}\n${Core.Fs.read_or(out, "")}",
+        Result::Err(_e) => "exec failed",
+    }
+}
+
+host_test Test.Upgrade.selftest_check_upgrade() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _a = Db.Vcs.db_branch_create(db, "good");
+            let _b = Db.Vcs.db_branch_create(db, "old");
+            let _law = Db.Store.db_tee_src_core(db, "good", "monotone", "law monotone(n: u64) -> { n.sat_add(1) >= n }", "valid law");
+            let _get = Db.Store.db_tee_src_core(db, "old", "first", "fn first(xs: Vec<u64>) -> u64 { xs.get(0) }", "previous API");
+            let +cold = Test.Upgrade.invoke(job, "good", "check", "");
+            let +warm = Test.Upgrade.invoke(job, "good", "check", "");
+            let +key = Core.Hash.content_hash(Db.Identity.check_inputs(db, "old"));
+            let +seed = Db.Identity.record_check(db, "old", key);
+            let +prior = Test.Upgrade.invoke(job, "old", "check", "");
+            let _swap = Core.Proc.run_out("sh", "-c", "printf upgrade >> \"$1\"", "fixture", job.concat("/dirt"), "");
+            let +changed = Test.Upgrade.invoke(job, "good", "check", "");
+            let +again = Test.Upgrade.invoke(job, "good", "check", "");
+            let +normal = Test.Upgrade.invoke(job, "old", "check", "");
+            let +fresh = Test.Upgrade.invoke(job, "old", "check", "--no-cache");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold.starts_with("0\n") && warm.starts_with("0\n") && warm.contains("1 cached") && changed.starts_with("0\n") && changed.contains("1 cached") == false && again.starts_with("0\n") && again.contains("1 cached"), f"cold, warm and replaced compiler: ${cold} ${warm} ${changed} ${again}")
+                .wrap_add(assert(seed == "" && prior.starts_with("0\n") && normal.starts_with("5\n") && normal.contains("TypeMismatch") && fresh.starts_with("5\n") && fresh.contains("TypeMismatch"), f"stale Vec.get pass invalidated: ${prior} ${normal} ${fresh}"))
+        }
+    }
+}
+
+host_test Test.Upgrade.selftest_compiler_version() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +exe = job.concat("/dirt");
+            let _ver = Db.Pkg.db_version_set(db, "91.82.73");
+            let +v = Test.Upgrade.invoke(job, "main", "--version", "");
+            let _file = Core.Fs.write_ok(job.concat("/VERSION"), "unrelated project\n");
+            let _ln = Core.Proc.run_out("ln", "-s", exe, job.concat("/alias"), "", "");
+            let +short = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", f"-C${job}", "./alias", "-V", "");
+            let +outside = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", "-C/", exe, "--version", "");
+            let +project = Test.Upgrade.invoke(job, "main", "release", "version");
+            let +digest = Core.Hash.probe_file_hash(exe);
+            let +build = Core.Identity.build().split("|");
+            let +version = if build.len() == 2 { build.get_str(0) } else { "unstamped-bootstrap" };
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(v.starts_with(f"0\ndirt ${version} (self-hosted)") && v == short && v == outside, f"same binary in consumer, via alias and outside: ${v} ${short} ${outside}")
+                .wrap_add(assert(digest.len() == 64 && v.contains(f"compiler_sha256=${digest}") && v.contains("91.82.73") == false && project.starts_with("0\n") && project.contains("91.82.73"), "compiler identity is distinct from release version"))
+        }
+    }
+}
+
+host_test Test.Upgrade.selftest_coverage_upgrade() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _a = Db.Vcs.db_branch_create(db, "a");
+            let _b = Db.Vcs.db_branch_create(db, "b");
+            let _ha = Db.Store.db_tee_src_core(db, "a", "Rt.a", "host_test Rt.a() { provide { RealIo } { let _ = Io.println(\"a\"); 0 } }", "a");
+            let _hb = Db.Store.db_tee_src_core(db, "b", "Rt.b", "host_test Rt.b() { provide { RealIo } { let _ = Io.println(\"b\"); 0 } }", "b");
+            let _legacy = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("defs").select("branch, name, name, hash").where_eq("branch", "b")));
+            let +first = Test.Upgrade.invoke(job, "b", "test", "");
+            let +warm = Test.Upgrade.invoke(job, "b", "test", "");
+            let +hfp = Db.Identity.fingerprint(db);
+            let +src = Db.Store.db_load_branch_src(db, "b");
+            let +key = Core.Hash.content_hash(f"host-passes-v1|${hfp}\n${src}");
+            let +saved = Core.Fs.write_ok(f"${db}.passes.${key}", "Rt.b\n");
+            let +forced = Test.Upgrade.invoke(job, "b", "test", "--no-cache");
+            let _swap = Core.Proc.run_out("sh", "-c", "printf upgrade >> \"$1\"", "fixture", job.concat("/dirt"), "");
+            let +other = Test.Upgrade.invoke(job, "a", "test", "");
+            let +recheck = Test.Upgrade.invoke(job, "b", "check", "");
+            let +again = Test.Upgrade.invoke(job, "b", "check", "");
+            let +fresh = Test.Upgrade.invoke(job, "b", "check", "--no-cache");
+            let +direct = Test.Upgrade.invoke(job, "b", "test", "--no-cache");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(first.starts_with("0\n") && first.contains("host_test_pass: Rt.b") && warm.starts_with("0\n") && warm.contains("0 to run") && other.starts_with("0\n") && other.contains("host_test_pass: Rt.a"), f"coverage preconditions: ${first} ${warm} ${other}")
+                .wrap_add(assert(saved && forced.starts_with("0\n") && forced.contains("host_test_pass: Rt.b"), f"fresh test must run despite a saved pass: ${forced}"))
+                .wrap_add(assert(recheck.starts_with("0\n") && recheck.contains("host_test_pass: Rt.b") && again.starts_with("0\n") && again.contains("0 to run"), f"another branch cannot refresh stale coverage: ${recheck} ${again}"))
+                .wrap_add(assert(fresh.starts_with("0\n") && fresh.contains("host_test_pass: Rt.b") && direct.starts_with("0\n") && direct.contains("host_test_pass: Rt.b"), f"fresh host tests through the lock: ${fresh} ${direct}"))
+        }
+    }
+}
+

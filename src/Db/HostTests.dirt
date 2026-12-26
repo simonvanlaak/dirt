@@ -1,0 +1,35 @@
+fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +hfp = Db.Identity.fingerprint(db);
+    let +sel = Db.QueryCli.select_affected_tests(db, branch, if reuse { hfp } else { "" });
+    if sel.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else if sel == "" || sel == "OK" {
+        let _gc = Db.Runner.prune_passes(db, db);
+        let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
+        0
+    } else {
+        let +lrc = Db.Runner.run_test_locked(db, branch, reuse);
+        if lrc != 999 { lrc } else { Db.Query.resume_tests(db, branch, hfp, sel, ht_total, reuse) }
+    }
+}
+
+fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +full = Db.Store.db_load_branch_src(db, branch);
+    if full.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +hfp = Db.Identity.fingerprint(db);
+        let +th = Core.Hash.content_hash(f"dirt-test-v5|fp=${hfp}\n${full}");
+        if reuse && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
+            let _p = Io.println(f"test_cached: ${branch} (pass)");
+            0
+        } else {
+            let +rc = Db.Runner.run_test_src(full);
+            let _u = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
+            rc
+        }
+    }
+}
+
