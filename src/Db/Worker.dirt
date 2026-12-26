@@ -104,6 +104,9 @@ async function invoke(name,event,env){
   }
   async function call(code,a,b,c,d,e,f){
     const op=str(code);
+    if(op==="Async.yield_now"){await Promise.resolve();return 1n}
+    if(op==="Crypto.uuid_v4")return put(crypto.randomUUID());
+    if(op==="Crypto.url_encode")return put(encodeURIComponent(str(a)).replace(/[!*()\x27]/g,x=>"%"+x.charCodeAt(0).toString(16).toUpperCase()));
     if(op==="Arena.mark"){
       const id=BigInt(next++);
       marks.push({id,hp:load(0n,0),free:load(0n,8)});
@@ -128,7 +131,13 @@ async function invoke(name,event,env){
         if(!/^(?:[0-9a-fA-F]{2})*$/.test(encoded))throw TypeError("invalid hexadecimal key");
         secret=Uint8Array.from(encoded.match(/../g)??[],x=>parseInt(x,16));
       }
-      const key=await subtle.importKey("raw",secret.length?secret:new Uint8Array(64),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+      const key=await subtle.importKey("raw",secret.length?secret:new Uint8Array(64),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+      if(op==="Crypto.hmac_sha256_verify"){
+        const tag=str(c).replace(/^sha256=/,"");
+        if(!/^[a-f0-9]{64}$/.test(tag))return 0n;
+        const sig=Uint8Array.from(tag.match(/../g),x=>parseInt(x,16));
+        return await subtle.verify("HMAC",key,sig,bytes(b))?1n:0n;
+      }
       return put(hex(await subtle.sign("HMAC",key,bytes(b))));
     }
     if(op.startsWith("Crypto.jwt_")){
@@ -163,6 +172,12 @@ async function invoke(name,event,env){
         if(!await db.prepare("SELECT version FROM _dirt_migrations WHERE version=?").bind(v).first())
           await db.batch([db.prepare(str(c)),db.prepare("INSERT INTO _dirt_migrations VALUES (?)").bind(v)]);
         return ok(1n);
+      }
+      if(op==="HttpClient.get_tls"){
+        const url=str(a);
+        if(!url.startsWith("https://"))return box(0n,box(put("ERROR:NotHttps"),put("Http.get_tls")),0n);
+        const res=await fetch(url,{redirect:"manual"});
+        return ok(put(await limited(res.body,1048575)));
       }
       if(op==="HttpClient.stream_head")return ok(put(streams.get(a).head));
       if(op==="HttpClient.stream_close"){
