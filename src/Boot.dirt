@@ -1,6 +1,6 @@
 topology Boot = stream;
 
-fn Boot.build_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Boot.build_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     if Core.Args.has_flag(av, "--promote") {
         let +a2 = if argc >= 3 && av.get_str(2) != "--promote" { av.get_str(2) } else { "" };
         let +a3 = if argc >= 4 && av.get_str(3) != "--promote" { av.get_str(3) } else { "" };
@@ -15,6 +15,7 @@ fn Boot.build_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlit
             let +has_st = Core.Args.has_flag(av, "--stage");
             let +st_s = Core.Args.flag_value(av, "--stage");
             let +no_laws = Core.Args.has_flag(av, "--no-laws");
+            let +cache = Core.Args.has_flag(av, "--no-cache") == false;
             let +tgt_p = Core.Args.flag_value(av, "--target");
             if has_st && st_s == "" {
                 let _e = Io.println("error: MissingFlagValue (--stage) | expected --stage 2 or --stage 3");
@@ -42,9 +43,9 @@ fn Boot.build_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlit
                 } else if Core.Args.has_flag(av, "--direct") {
                     Db.Build.build_direct_elf(Db.Store.db_load_branch_src(av.get_str(2), av.get_str(3)), av.get_str(4))
                 } else if Core.Args.has_flag(av, "--stats") {
-                    Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--json"))
+                    Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--json"), cache)
                 } else {
-                    Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false)
+                    Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false, cache)
                 }
             }
         }
@@ -76,7 +77,7 @@ fn Boot.build_target_cli(+av: Vec<String>, argc: u64, +tgt_p: String) -> u64 nee
 }
 
 @register(CliOps, "build")
-fn Boot.cmd_build(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Boot.cmd_build(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     Boot.build_cli(av, argc)
 }
 
@@ -224,8 +225,32 @@ fn Boot.run_stage(+bin: String, +src_path: String, +out_path: String, +stat_path
     }
 }
 
+host_test Boot.selftest_build_proof_scratch() {
+    provide { RealFs, RealArena, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_build_scratch.db";
+        let +out = "/tmp/dt_build_scratch_bin";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _main = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { 42 }", "run");
+        let _law = Db.Store.db_tee_src_core(db, "dev", "proof_scratch", "law proof_scratch(x: u64) -> { x.wrap_add(0) == x }", "identity");
+        let +args = Core.Str.empty_strs().push("dirt").push("build").push(db).push("dev").push(out);
+        let +cold = Boot.cmd_build(args.push("--no-cache"), 6);
+        let +stats = Boot.cmd_build(args.push("--no-cache").push("--stats"), 7);
+        let +query = Core.Sql.from("verdicts").select("count(*)").where_eq("law_name", "proof_scratch");
+        let +empty = Core.Sql.run(db, query);
+        let +warm = Boot.cmd_build(args, 5);
+        let +populated = Core.Sql.run(db, query);
+        let +actual = Core.Proc.run_out(out, "", "", "", "", "");
+        let _cl = Core.Fs.rm_quiet(db);
+        let _co = Core.Fs.rm_quiet(out);
+        assert(cold == 0 && stats == 0 && empty == "0", "uncached builds do not write verdicts")
+            .wrap_add(assert(warm == 0 && Core.Str.str_to_u64(populated) > 0 && actual.starts_with("42\n"), "cached build records verdicts and emits executable"))
+    }
+}
+
 host_test Boot.selftest_cmd_build() {
-    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +rc_bld_bad = Boot.cmd_build(Vec::new().push("dirt").push("build"), 2);
         assert_eq(rc_bld_bad, 1, "Boot.cmd_build usage error returns 1")
     } } } } }
