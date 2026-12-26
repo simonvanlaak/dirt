@@ -23,6 +23,7 @@ fn Db.SqlPolicy.check_batch_raw_sql_loop(rem: u64, +names: Vec<String>, +srcs: V
 fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
     let +dep_or = Core.Sql.pred()
         .where_eq("dep_name", "Core.Sql.exec")
+        .where_eq("dep_name", "Core.Sql.run_pool_tx_loop")
         .where_eq("dep_name", "Core.Sql.run_user_ro")
         .where_eq("dep_name", "Core.Sql.run_user_ddl");
     let +dep_raw = Core.Sql.run(
@@ -42,6 +43,7 @@ fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> u64 needs { Sq
     let +v1 = Db.SqlPolicy.filter_dep_viols_loop(dep_rows.len().wrap_add(1), dep_rows, 0, Core.Str.empty_strs());
     let +raw_or = Core.Sql.pred()
         .where("src", "LIKE", "%Core.Sql.exec%")
+        .where("src", "LIKE", "%Core.Sql.run_pool_tx_loop%")
         .where("src", "LIKE", "%Core.Sql.run_user_ro%")
         .where("src", "LIKE", "%Core.Sql.run_user_ddl%")
         .where("src", "LIKE", "%Sqlite.exec%")
@@ -74,7 +76,7 @@ fn Db.SqlPolicy.check_no_raw_sql(+db: String, +branch: String) -> u64 needs { Sq
 fn Db.SqlPolicy.dep_violates_raw_sql(+def_name: String, +dep_name: String) -> bool {
     if Db.SqlPolicy.is_raw_sql_exempt(def_name) {
         false
-    } else if dep_name == "Core.Sql.exec" {
+    } else if dep_name == "Core.Sql.exec" || dep_name == "Core.Sql.run_pool_tx_loop" {
         true
     } else if dep_name == "Core.Sql.run_user_ro" {
         Db.SqlPolicy.allows_user_ro(def_name) == false
@@ -101,7 +103,7 @@ fn Db.SqlPolicy.filter_dep_viols_loop(rem: u64, +rows: Vec<String>, idx: u64, +a
 }
 
 fn Db.SqlPolicy.fmt_raw_sql_err(+target: String) -> String {
-    "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: consumer host_test: provide { MemSqlite } { SqlTest.batch(sql, params) } (fresh memory DB, Vec<String> in statement order, Result<String, DbErr> TSV); compiler DB: Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run")
+    "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: consumer host_test: provide { MemSqlite } { SqlTest.batch(sql, params) } (fresh memory DB, Vec<String> in statement order, Result<String, DbErr> TSV); durable: Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run_pool or Core.Sql.run")
 }
 
 fn Db.SqlPolicy.has_direct_raw_sql_loop(rem: u64, +ts: TokStream, idx: u64, allow_ro: bool, allow_ddl: bool) -> bool {
@@ -127,7 +129,7 @@ fn Db.SqlPolicy.is_raw_sql_exempt(+name: String) -> bool {
 }
 
 fn Db.SqlPolicy.is_raw_sql_tok(k0: u64, +t0: String, k1: u64, k2: u64, +t2: String, allow_ro: bool, allow_ddl: bool) -> bool {
-    let +is_1 = k0 == 1 && (t0 == "Core.Sql.exec" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl"));
+    let +is_1 = k0 == 1 && (t0 == "Core.Sql.exec" || t0 == "Core.Sql.run_pool_tx_loop" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl"));
     let +is_3 = k0 == 1 && k1 == 14 && k2 == 1 && (
         (t0 == "Sqlite" && t2 == "exec") ||
         (t0 == "DbPool" && (t2 == "query" || t2 == "query_params" || t2 == "migrate")) ||
@@ -202,7 +204,7 @@ law Db.SqlPolicy.dep_violates_exact(+def_name: String, +dep_name: String) -> {
     Db.SqlPolicy.dep_violates_raw_sql(def_name, dep_name)
         == (if Db.SqlPolicy.is_raw_sql_exempt(def_name) {
             false
-        } else if dep_name == "Core.Sql.exec" {
+        } else if dep_name == "Core.Sql.exec" || dep_name == "Core.Sql.run_pool_tx_loop" {
             true
         } else if dep_name == "Core.Sql.run_user_ro" {
             Db.SqlPolicy.allows_user_ro(def_name) == false
@@ -220,12 +222,12 @@ law Db.SqlPolicy.direct_scan_zero_false(idx: u64) -> {
 
 law Db.SqlPolicy.fmt_raw_sql_err_exact(+target: String) -> {
     Db.SqlPolicy.fmt_raw_sql_err(target)
-        == "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: consumer host_test: provide { MemSqlite } { SqlTest.batch(sql, params) } (fresh memory DB, Vec<String> in statement order, Result<String, DbErr> TSV); compiler DB: Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run")
+        == "error: RawSqlForbidden ".concat(Core.QueryCompile.LP).concat(target).concat(Core.QueryCompile.RP).concat(" | hint: consumer host_test: provide { MemSqlite } { SqlTest.batch(sql, params) } (fresh memory DB, Vec<String> in statement order, Result<String, DbErr> TSV); durable: Core.Sql.from/insert_into/update/delete_from/create_table/tx + Core.Sql.run_pool or Core.Sql.run")
 } proof { {==} }
 
 law Db.SqlPolicy.is_raw_sql_tok_exact(k0: u64, +t0: String, k1: u64, k2: u64, +t2: String, allow_ro: bool, allow_ddl: bool) -> {
     Db.SqlPolicy.is_raw_sql_tok(k0, t0, k1, k2, t2, allow_ro, allow_ddl)
-        == ((k0 == 1 && (t0 == "Core.Sql.exec" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl")))
+        == ((k0 == 1 && (t0 == "Core.Sql.exec" || t0 == "Core.Sql.run_pool_tx_loop" || (allow_ro == false && t0 == "Core.Sql.run_user_ro") || (allow_ddl == false && t0 == "Core.Sql.run_user_ddl")))
             || (k0 == 1 && k1 == 14 && k2 == 1 && ((t0 == "Sqlite" && t2 == "exec") || (t0 == "DbPool" && (t2 == "query" || t2 == "query_params" || t2 == "migrate")) || (t0 == "Pg" && t2 == "exec"))))
 } proof { {==} }
 

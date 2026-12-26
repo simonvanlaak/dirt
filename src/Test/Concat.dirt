@@ -1,0 +1,19 @@
+host_test Test.Concat.selftest_migration_concat_type() {
+    let +src = r#"fn main()->u64 { provide {RealDbPool,RealIo} {
+ match DbPool.open("capture.db",4) {Ok(p)=>{
+ let _m=match DbPool.migrate(p,"0001","CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, v TEXT);"){Ok(s)=>Io.println("migrate ok: ".concat(s)),Err(e)=>Io.println(e.trace())};
+ match DbPool.close(p){Ok(_)=>0,Err(_)=>1}
+ },Err(_)=>2}
+} }"#;
+    let +bad = Emit.Build.check_dirt_source(src);
+    let +good = Emit.Build.check_dirt_source(src.replace("concat(s)", "concat(s.to_string())"));
+    let +recv = Emit.Build.check_dirt_source("fn test(b:bool)->String { b.concat(\"x\") }");
+    let +empty = Emit.Build.check_dirt_source("fn test(s:String)->String { s.concat() }");
+    let +extra = Emit.Build.check_dirt_source("fn test(s:String)->String { s.concat(s,s) }");
+    assert(bad.err.contains("TypeMismatch") && bad.err.contains("String.concat") && bad.err.contains("bool"), bad.err)
+        .wrap_add(assert(good.err == "", good.err))
+        .wrap_add(assert(recv.err.contains("TypeMismatch"), recv.err))
+        .wrap_add(assert(empty.err.contains("TypeMismatch"), empty.err))
+        .wrap_add(assert(extra.err.contains("TypeMismatch"), extra.err))
+}
+

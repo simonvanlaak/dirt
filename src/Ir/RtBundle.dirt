@@ -26,6 +26,28 @@ fn Ir.RtBundle.collect_bundles(+src: String, +ts: TokStream, +syms: SymTables) -
     let +sf2 = Ir.RtBundle.collect_one_tier(src, ts, sf1, "sys");
     let +sf3 = Ir.RtBundle.collect_one_tier(src, ts, sf2, "ext");
     let +sf4 = Ir.RtBundle.collect_one_tier(src, ts, sf3, "wasm");
+    let +sf5 = if sf4.contains("$rt_bundle:has") && syms.fn_ret.contains("Core.Sql.from") {
+        // WHY: Ship canonical declarations with the compiler so consumers need neither the compiler DB nor a copied builder.
+        let (common, pool, sqlite) = for (a,b,c) = (StrBuf::new(),StrBuf::new(),StrBuf::new()); i in 0..ts.kinds.len() {
+            let +kw = ts.texts.get_str(i);
+            if kw != "fn" && kw != "struct" && kw != "impl" && kw != "const" { (a,b,c) } else {
+                let +name = ts.texts.get_str(i.wrap_add(1));
+                let +pool_op = "|Core.Sql.run_pool|Core.Sql.run_pool_tx_loop|Core.Sql.run_pool_tenant|Core.Sql.migrate_pool|".contains(f"|${name}|");
+                let +sqlite_op = "|Core.Sql.run|Core.Sql.exec|Core.Sql.run_tx|Core.Sql.run_ro|Core.Sql.run_tenant|".contains(f"|${name}|");
+                let +builder = name == "DbQuery" || name.starts_with("Core.Query.") || name.starts_with("Core.QueryCompile.") || name.starts_with("Core.QueryDdl.") || name == "Core.QueryOps";
+                let +helper = "|Core.Str.empty_strs|Core.Str.empty_str_map|Core.Str.join_strs_loop|Core.Str.str_to_u64|Core.Str.parse_u64_str|".contains(f"|${name}|");
+                let +api = name.starts_with("Core.Sql.") && "|Core.Sql.run_user_ro|Core.Sql.run_user_ddl|Core.Sql.run_pg|Core.Sql.run_pg_tenant|Core.Sql.close_all|Core.Sql.read_boundary|".contains(f"|${name}|") == false;
+                if builder || helper || api {
+                    let +n = ts.kinds.len();
+                    let +brace = Core.Scan.find_body_brace_loop(n,ts,i,0,false);
+                    let +end = if kw == "const" { i.wrap_add(7) } else { Core.Ast.skip_braced(n,ts,brace.wrap_add(1),1) };
+                    let +part = src.slice(ts.offsets.get_u64(i),ts.offsets.get_u64(end.sat_sub(1)).wrap_add(1));
+                    if pool_op { (a,b.push("\n").push(part),c) } else if sqlite_op { (a,b,c.push("\n").push(part)) } else { (a.push("\n").push(part),b,c) }
+                } else { (a,b,c) }
+            }
+        };
+        sf4.insert("$sql:builder",common.finish()).insert("$sql:pool",pool.finish()).insert("$sql:sqlite",sqlite.finish())
+    } else { sf4 };
     SymTables {
         eff_ret: syms.eff_ret,
         eff_methods: syms.eff_methods,
@@ -34,7 +56,7 @@ fn Ir.RtBundle.collect_bundles(+src: String, +ts: TokStream, +syms: SymTables) -
         fn_ret: syms.fn_ret,
         fn_needs: syms.fn_needs,
         fn_export: syms.fn_export,
-        struct_fields: sf4,
+        struct_fields: sf5,
         enum_set: syms.enum_set,
         c_types: syms.c_types,
         c_effs: syms.c_effs,
@@ -73,7 +95,10 @@ fn Ir.RtBundle.emit_bundle_fn(ctx: DirectCtx, +syms: SymTables) -> DirectCtx {
     let (index, blob) = Ir.Object.compile(syms);
     let +i5 = Ir.RtBundle.emit_tier_arm(i4, 49, index);
     let +i6 = Ir.RtBundle.emit_tier_arm(i5, 50, blob);
-    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(i6, "");
+    let +s1 = Ir.RtBundle.emit_tier_arm(i6, 51, syms.struct_fields.get_str("$sql:builder"));
+    let +s2 = Ir.RtBundle.emit_tier_arm(s1, 52, syms.struct_fields.get_str("$sql:pool"));
+    let +s3 = Ir.RtBundle.emit_tier_arm(s2, 53, syms.struct_fields.get_str("$sql:sqlite"));
+    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(s3, "");
     let +fpos = c6.buf.len().wrap_add(3);
     let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(c6.buf, 72, 141, 5), 0), 195);
     Ir.Bin.add_fix(Ir.Bin.with_buf(c6, b1), fpos, off_empty.to_string(), 2)

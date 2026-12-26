@@ -32,7 +32,9 @@ fn Core.QueryCompile.collect_where_params_loop(rem: u64, +clauses: Vec<String>, 
 }
 
 fn Core.QueryCompile.compile_ddl_op(+op: String, +table: String, +cols: String) -> String {
-    if op == "VACUUM" {
+    if op == "ADD COLUMN" || op == "RENAME COLUMN" || op == "RENAME TO" {
+        f"ALTER TABLE ${table} ${op} ${cols}"
+    } else if op == "VACUUM" {
         "VACUUM"
     } else if op == "CREATE VIEW IF NOT EXISTS" {
         "CREATE VIEW IF NOT EXISTS ".concat(table).concat(" AS ").concat(cols)
@@ -112,7 +114,8 @@ fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u
         let +cstr = Core.Str.join_strs_loop(q.ddl_cols.len().wrap_add(1), q.ddl_cols, 0, ", ", "");
         let +pk = if q.meta.contains("ddl_pk") { q.meta.get_str("ddl_pk") } else { "" };
         let +body = if pk == "" { cstr } else { f"${cstr}, PRIMARY KEY (${pk})" };
-        f"CREATE TABLE IF NOT EXISTS ${q.table} (${body})"
+        let +suffix = if q.meta.contains("strict") { " STRICT" } else { "" };
+        f"CREATE TABLE IF NOT EXISTS ${q.table} (${body})${suffix}"
     } else if q.op == "INSERT" || q.op == "INSERT OR REPLACE" || q.op == "INSERT OR IGNORE" {
         if q.cte_sql != "" {
             f"${q.op} INTO ${q.table}(${q.cols}) ${q.cte_sql}"

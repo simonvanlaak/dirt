@@ -1,0 +1,54 @@
+host_test Rt.ConsumerSql.selftest_builder() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,sqlite3,sys,tempfile,subprocess as sp
+with tempfile.TemporaryDirectory(prefix='apparent-dev-sqlbuilder-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','consumer')
+ for expr in ['DbPool.query_params(1,"SELECT 1",Vec::new())','DbPool.query(1,"","","","")','Sqlite.exec("","","","","")','Core.Sql.run_pool_tx_loop(1,1,Vec::new(),Vec::new(),Vec::new(),0,0,"")']:
+  assert 'RawSqlForbidden' in cli('-b','consumer','tee','--msg','blocked',src='fn App.bad()->String { '+expr+' }',fail=True)
+ cli('-b','consumer','tee','--msg','builder',src=r'''fn Demo.run()->Result<String,DbErr> needs {DbPool} {
+ let p=DbPool.open("store.db",4)?;
+ let q=Core.Sql.strict(Core.Sql.create_table("items").col("id","TEXT","PRIMARY KEY").col("name","TEXT","NOT NULL UNIQUE"));
+ let a=Core.Sql.migrate_pool(p,"0001",q);
+ let b=Core.Sql.migrate_pool(p,"0002",Core.Sql.Ddl.add_column("items","age","INTEGER","CHECK(age >= 0)"));
+ let c=Core.Sql.migrate_pool(p,"0003",Core.Sql.Ddl.rename_column("items","age","years"));
+ let d=Core.Sql.migrate_pool(p,"0004",Core.Sql.Ddl.rename_table("items","rows1"));
+ let e=Core.Sql.run_pool(p,Core.Sql.Ddl.create_index("ix_name","rows1(name)"));
+ let f=Core.Sql.run_pool(p,Core.Sql.drop_index("ix_name"));
+ let val="O'Brien; -- 雪";
+ let ins=Core.Sql.run_pool(p,Core.Sql.insert_or_ignore("rows1").set("id","a").set("name","initial"));
+ let up=Core.Sql.run_pool(p,Core.Sql.update("rows1").set("name",val).where_eq("id","a"));
+ let tx=Core.Sql.tx().push(Core.Sql.insert_into("rows1").set("id","b").set("name","temp")).push(Core.Sql.insert_into("rows1").set("id","c").set("name",val));
+ let rb=Core.Sql.run_pool(p,tx);
+ let commit=Core.Sql.run_pool(p,Core.Sql.tx().push(Core.Sql.insert_into("rows1").set("id","z").set("name","to remove")));
+ let del=Core.Sql.run_pool(p,Core.Sql.delete_from("rows1").where_eq("id","z"));
+ let all=Core.Sql.run_pool(p,Core.Sql.from("rows1").select("name"));
+ let close=DbPool.close(p)?;
+ Ok(a.concat(b).concat(c).concat(d).concat(e).concat(f).concat(ins).concat(up).concat(rb).concat(commit).concat(del).concat(all))
+}
+fn main()->String {provide {RealDbPool}{match Demo.run(){Ok(s)=>s,Err(e)=>e.msg}}}''')
+ cli('-b','consumer','build','app')
+ for _ in range(2):
+  out=sp.check_output(['./app'],text=True).strip()
+  assert out=="""OKOKOKOK[][][][]ERROR: SqlStep[][][{"name":"O'Brien; -- 雪"}]""",out
+  db=sqlite3.connect('store.db')
+  assert db.execute('select count(*) from _dirt_migrations').fetchone()==(4,)
+  assert db.execute("select strict from pragma_table_list where name='rows1'").fetchone()==(1,)
+  assert db.execute("select id,years from rows1").fetchall()==[('a',None)]
+  db.close()
+ cli('branch','create','scalar')
+ cli('-b','scalar','tee','--msg','scalar',src='fn main()->String {provide {RealSqlite}{Core.Sql.run("store.db",Core.Sql.from("rows1").select("name").where_eq("id","a"))}}')
+ cli('-b','scalar','build','scalar')
+ assert sp.check_output(['./scalar'],text=True).strip()=="O'Brien; -- 雪"
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+
