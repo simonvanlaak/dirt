@@ -131,3 +131,73 @@ fn main() -> u64 {
     }
 }
 
+host_test Rt.TestPull.selftest_request_bytes() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import http.server as http,os,resource,subprocess as sp,sys,tempfile,threading,time
+from pathlib import Path
+src=r'''fn empty()->Vec<u8>{Vec::new()}
+fn send(url:String,x:Vec<u8>,r:u64,t:u64)->String needs {HttpClient} {
+ match HttpClient.request_bytes("POST",url,"Content-Type: application/x-protobuf",x,t,r){Err(_)=>"err",Ok(s)=>s}
+}
+fn main()->u64 {provide {RealHttpClient,RealEnv,RealArena,RealIo}{
+ let u=Env.get("URL");
+ let x=for v=Vec::new();i in 0..65542 { v.push((if i==0 {10}else if i==1 {0}else if i==2 {122}else if i==3 || i==4 {128}else if i==5 {4}else{(i-|6).bit_and(255)}).to_u8()) };
+ let count=for n=0;i in 0..640 {
+ let m=Arena.mark();
+ let ok=send(u.concat("/v1/traces"),x,0,1500).ends_with("ok");
+ let _r=Arena.reset(m);
+ if ok{n+|1}else{break n}
+ };
+ let zero=send(u.concat("/zero"),empty(),0,1500).starts_with("200\n");
+ let keep=send(u.concat("/307"),x,1,1500).starts_with("200\n");
+ let drop=send(u.concat("/303"),x,1,1500).starts_with("200\n");
+ let stop=send(u.concat("/307"),x,0,1500).starts_with("307\n");
+ let old=match HttpClient.request_ex("POST",u.concat("/text"),"","hello",1500,0){Ok(s)=>s.ends_with("ok"),Err(_)=>false};
+ let fail=send(u.concat("/slow"),x,0,50)=="err";
+ if count==640 && zero && keep && drop && stop && old && fail {0}else{1}
+}}'''
+mem=r'''fn main()->u64 {provide {MemHttp,MemTestCtl}{
+ let url="http://mock/test";
+ let _stub=TestCtl.stub_http(url,"abc");
+ let b=Vec::new().push(255.to_u8());
+ let ok=match HttpClient.request_bytes("POST",url,"",b,10,0){Ok(s)=>s=="200\n\nabc",Err(_)=>false};
+ let missing=match HttpClient.request_bytes("POST","http://mock/missing","",b,10,0){Ok(_)=>false,Err(_)=>true};
+ if ok && missing {0}else{1}
+}}'''
+events=[]
+payload=b'\x0a\x00\x7a\x80\x80\x04'+bytes(range(256))*256
+class Handler(http.BaseHTTPRequestHandler):
+ def log_message(self,*a):pass
+ def do_POST(self):
+  raw=self.rfile.read(int(self.headers.get('Content-Length',0)))
+  want=b'hello' if self.path=='/text' else b'' if self.command=='GET' or self.path=='/zero' else payload
+  assert raw==want and (self.path=='/text' or self.headers['Content-Type']=='application/x-protobuf')
+  events.append((self.command,self.path))
+  if self.path=='/slow':time.sleep(1);self.server.late=True;return
+  redirect=self.path in ('/303','/307')
+  self.send_response(int(self.path[1:]) if redirect else 200)
+  if redirect:self.send_header('Location','/next')
+  self.send_header('Content-Length','2');self.end_headers();self.wfile.write(b'ok')
+ do_GET=do_POST
+with tempfile.TemporaryDirectory(prefix='apparent-dev-httpbytes-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ for name,code in [('real',src),('mem',mem),('bad',mem.replace('255.to_u8()','255.to_u64()'))]:
+  Path(name+'.dirt').write_text(code)
+  p=sp.run([sys.argv[1],name+'.dirt',name+'bin'],capture_output=True)
+  if name=='bad':assert p.returncode and b'TypeMismatch' in p.stdout+p.stderr,p
+  else:assert not p.returncode,p
+ sp.run(['./membin'],check=True)
+ with http.HTTPServer(('127.0.0.1',0),Handler) as server:
+  threading.Thread(target=server.serve_forever,daemon=True).start()
+  def limit():resource.setrlimit(resource.RLIMIT_DATA,(32<<20,32<<20))
+  p=sp.run(['./realbin'],env=dict(os.environ,URL='http://127.0.0.1:%s'%server.server_port),timeout=15,preexec_fn=limit)
+  assert not getattr(server,'late',False)
+  server.shutdown()
+  assert p.returncode==0 and events==[('POST','/v1/traces')]*640+[('POST',s) for s in ['/zero','/307','/next','/303']]+[('GET','/next'),('POST','/307'),('POST','/text'),('POST','/slow')],events[-9:]
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

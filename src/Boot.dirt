@@ -6,7 +6,10 @@ fn Boot.build_cli(+av: Vec<String>, argc: u64) -> u64 needs { Arena, Fs, Process
     let +out = Boot.output(av);
     let +promotion = Core.Args.has_flag(av, "--promote") || Core.Args.flag_value(av, "--config") == "bootstrap";
     let +requested = Core.Args.has_flag(av, "--manifest") || Core.Args.has_flag(av, "--verify-manifest");
-    if requested == false {
+    if Core.Args.has_flag(av, "--out") && argc >= 5 && av.get_str(4).starts_with("-") == false {
+        let _e = Io.println("error: ConflictingOutputs (use positional output or --out)");
+        1
+    } else if requested == false {
         Boot.build_resolved(av, argc)
     } else if promotion || (manifest == "") == (verify == "") || Boot.distinct_paths(av, out, if verify == "" { manifest } else { verify }) == false {
         let _e = Io.println("error: ManifestRequiresDistinctArtifactAndPath");
@@ -25,9 +28,10 @@ fn Boot.build_resolved(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, 
     } else {
         let +bad = Core.Commands.legacy_flag("build", av, 4);
         if bad != "" {
-            let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt build [db] [branch] <out.bin> [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config <cfg>] [--stage 2|3 [--out <bin>]] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
+            let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt build [db] [branch] (<out.bin> | --out <bin>) [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config <cfg>] [--stage 2|3] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
             1
         } else {
+            let +out = Boot.output(av);
             let +has_st = Core.Args.has_flag(av, "--stage");
             let +st_s = Core.Args.flag_value(av, "--stage");
             let +no_laws = Core.Args.has_flag(av, "--no-laws");
@@ -49,19 +53,19 @@ fn Boot.build_resolved(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, 
                 }
             } else if tgt_p != "" {
                 Boot.build_target_cli(av, argc, tgt_p)
-            } else if argc < 5 || av.get_str(4).starts_with("-") {
-                let _p = Io.println("usage: dirt build [db] [branch] <out.bin> [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config release|dev|asan|wasm32|direct-elf|bootstrap] [--stage 2|3 [--out <bin>]] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
+            } else if out == "" {
+                let _p = Io.println("usage: dirt build [db] [branch] (<out.bin> | --out <bin>) [--direct] [--target wasm|wasm-direct|coro-wasm|web|ts|<triple>] [--config release|dev|asan|wasm32|direct-elf|bootstrap] [--stage 2|3] [--promote] [--stats] [--no-laws] [--no-cache] [--json]");
                 1
             } else {
                 let +cfg_p = Core.Args.flag_value(av, "--config");
                 if cfg_p != "" {
-                    Db.Query.build_profile(av.get_str(2), av.get_str(3), av.get_str(4), cfg_p, cache)
+                    Db.Query.build_profile(av.get_str(2), av.get_str(3), out, cfg_p, cache)
                 } else if Core.Args.has_flag(av, "--direct") {
-                    Db.Build.build_direct_elf(Db.Identity.compiler_source(av.get_str(2), av.get_str(3)), av.get_str(4))
+                    Db.Build.build_direct_elf(Db.Identity.compiler_source(av.get_str(2), av.get_str(3)), out)
                 } else if Core.Args.has_flag(av, "--stats") {
-                    Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), av.get_str(4), Core.Args.has_flag(av, "--json"), cache)
+                    Db.Stats.db_build_stats(av.get_str(2), av.get_str(3), out, Core.Args.has_flag(av, "--json"), cache)
                 } else {
-                    Db.Build.db_build_opts(av.get_str(2), av.get_str(3), av.get_str(4), no_laws == false, cache)
+                    Db.Build.db_build_opts(av.get_str(2), av.get_str(3), out, no_laws == false, cache)
                 }
             }
         }
@@ -163,7 +167,7 @@ fn Boot.distinct_paths(+av: Vec<String>, +out: String, +path: String) -> bool ne
     let +target = Core.Args.has_flag(av, "--target");
     let +pos = av.get_str(4).starts_with("-") == false;
     let +remote = db.starts_with("postgres://") || db.starts_with("postgresql://");
-    if out == "" || path == "" || out == "-" || path == "-" || (flag && (pos || (stage == false && target == false))) || (target && stage) {
+    if out == "" || path == "" || out == "-" || path == "-" || (flag && pos) || (target && stage) {
         false
     } else {
         Boot.same_file(out, path) == false && (remote || (Boot.same_file(db, path) == false && Boot.same_file(db, out) == false))
