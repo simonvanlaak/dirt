@@ -231,20 +231,8 @@ fn Cli.ScriptHost.exec_phase2(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +a1
 }
 
 fn Cli.ScriptHost.exec_search(mem: Cli.InterpMem.Mem, +query: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
-    let +q = query.trim();
-    let +cat = Cli.ScriptHost.search_catalog();
-    let +hits0 = for acc = Core.Str.empty_strs(); item in cat {
-        if q.is_empty() || item.contains(q) { acc.push(item) } else { acc }
-    };
-    let +db_q = Core.Sql.from("defs").select("kind, name").where_eq("branch", mem.active_branch).where_contains("name", q).order_by("name", "").limit(30);
-    let +rows = if q.is_empty() { "" } else { Core.Sql.run(mem.db, db_q) };
-    let +hits1 = if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) {
-        hits0
-    } else {
-        let +rls = rows.trim().split("\n");
-        for acc = hits0; r in rls { acc.push(r) }
-    };
-    let (m1, av) = Cli.InterpMem.mk_str_arr(mem, hits1);
+    let (_, hits) = Cli.ScriptHost.search_rows(mem.db, mem.active_branch, query);
+    let (m1, av) = Cli.InterpMem.mk_str_arr(mem, hits);
     Cli.InterpMem.ok(m1, av, fuel)
 }
 
@@ -437,6 +425,23 @@ fn Cli.ScriptHost.search_catalog() -> Vec<String> {
         .push("op\tDirt.check(defs_csv: String) -> Result<String, DirtErr>")
         .push("op\tDirt.cmd(verb: String, args: Vec<String>, stdin_txt: String) -> (u64, String)")
         .push("op\tDirt.abort(reason: String) -> Unit")
+}
+
+fn Cli.ScriptHost.search_rows(+db: String, +branch: String, +query: String) -> (bool, Vec<String>) needs { Sqlite } {
+    let +q = query.trim();
+    let +cat = Cli.ScriptHost.search_catalog();
+    let +hits0 = for acc = Core.Str.empty_strs(); item in cat {
+        if q.is_empty() || item.contains(q) { acc.push(item) } else { acc }
+    };
+    let +db_q = Core.Sql.from("defs").select("kind, name").where_eq("branch", branch).where_contains("name", q).order_by("name", "").limit(30);
+    let +rows = if q.is_empty() { "" } else { Core.Sql.run(db, db_q) };
+    let +hits1 = if rows.starts_with("ERROR") || Cli.Verb.sql_empty(rows) {
+        hits0
+    } else {
+        let +rls = rows.trim().split("\n");
+        for acc = hits0; r in rls { acc.push(r) }
+    };
+    (rows.starts_with("ERROR"), hits1)
 }
 
 fn Cli.ScriptHost.split_ws(+s: String) -> Vec<String> {

@@ -80,6 +80,8 @@
     let +m_str = __dirt_gget(base.wrap_add(3));
     let +m_seq = __dirt_gget(idx.wrap_add(764));
     let _sql = Rt.SysSql.rt_sq_reset_arena(idx);
+    // WHY: Rewind only the replay cache allocated in this frame, preserving the cursor in 661.
+    let _clock = if __dirt_gget(660) == idx { __dirt_gset(662, 0) } else { 0 };
     let +cur_chk = __dirt_gget(9);
     let +cur_ptr = __dirt_gget(0);
     let +new_cur = if cur_chk == m_chk {
@@ -119,16 +121,30 @@
     let +day = doy.wrap_sub(mp.wrap_mul(153).wrap_add(2).wrap_div(5)).wrap_add(1);
     let +mon = if mp < 10 { mp.wrap_add(3) } else { mp.sat_sub(9) };
     let +yr = if mon <= 2 { y0.wrap_add(1) } else { y0 };
+    let +y = Rt.SysFs.rt_pad4(yr);
+    let +m = Rt.SysFs.rt_pad2(mon);
+    let +d = Rt.SysFs.rt_pad2(day);
+    let +h = Rt.SysFs.rt_pad2(hr);
+    let +min = Rt.SysFs.rt_pad2(mn);
+    let +s = Rt.SysFs.rt_pad2(sc);
     let +sb = Rt.Coll.rt__strbuf_new();
-    let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, Rt.SysFs.rt_pad4(yr)), __dirt_str_ptr("-")), Rt.SysFs.rt_pad2(mon)), __dirt_str_ptr("-")), Rt.SysFs.rt_pad2(day));
-    let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("T")), Rt.SysFs.rt_pad2(hr)), __dirt_str_ptr(":")), Rt.SysFs.rt_pad2(mn)), __dirt_str_ptr(":")), Rt.SysFs.rt_pad2(sc));
-    Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("Z")))
+    let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb, y), __dirt_str_ptr("-")), m), __dirt_str_ptr("-")), d);
+    let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, __dirt_str_ptr("T")), h), __dirt_str_ptr(":")), min), __dirt_str_ptr(":")), s);
+    let _y = Rt.Coll.rt__rc_release_str(y);
+    let _m = Rt.Coll.rt__rc_release_str(m);
+    let _d = Rt.Coll.rt__rc_release_str(d);
+    let _h = Rt.Coll.rt__rc_release_str(h);
+    let _min = Rt.Coll.rt__rc_release_str(min);
+    let _s = Rt.Coll.rt__rc_release_str(s);
+    Rt.Coll.rt__strbuf_finish_consume(Rt.Coll.rt__strbuf_push(sb2, __dirt_str_ptr("Z")))
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealClock__now_rfc3339() -> u64 {
     let +ts = __dirt_alloc(16);
     let _r = __dirt_sys6(228, 0, ts, 0, 0, 0, 0);
-    Rt.SysFs.ext__RealClock__format_rfc3339(__dirt_ld64(ts, 0))
+    let +seconds = __dirt_ld64(ts, 0);
+    let _free = __dirt_rc_release(ts);
+    Rt.SysFs.ext__RealClock__format_rfc3339(seconds)
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealFsRead__read_file(path: u64) -> u64 { Rt.Sys.ext__RealFs__read_file(path) }
@@ -298,11 +314,11 @@
 
 @runtime(sys) fn Rt.SysFs.rt_env_scan_last(rem: u64, envp: u64, idx: u64, key: u64, lk: u64, best: u64) -> u64 {
     if rem == 0 {
-        if best != 0 { best } else { Rt.Coll.rt_empty_str() }
+        if best != 0 { best } else { __dirt_str_ptr("") }
     } else {
         let +ent = __dirt_ld64(envp, idx.wrap_mul(8));
         if ent == 0 {
-            if best != 0 { best } else { Rt.Coll.rt_empty_str() }
+            if best != 0 { best } else { __dirt_str_ptr("") }
         } else if Rt.Core.rt_memeq_loop(lk.wrap_add(1), ent, key, 0, lk) == 1 && __dirt_ld8(ent, lk) == 61 {
             Rt.SysFs.rt_env_scan_last(rem.sat_sub(1), envp, idx.wrap_add(1), key, lk, ent.wrap_add(lk).wrap_add(1))
         } else {
@@ -369,7 +385,9 @@
             let +buf = __dirt_alloc(16);
             let _a = __dirt_st64(buf, 0, lim);
             let _b = __dirt_st64(buf, 8, lim);
-            __dirt_sys6(302, 0, 2, buf, 0, 0, 0)
+            let +rc = __dirt_sys6(302, 0, 2, buf, 0, 0, 0);
+            let _free = __dirt_rc_release(buf);
+            rc
         }
     }
 }
@@ -388,15 +406,21 @@
 
 @runtime(sys) fn Rt.SysFs.rt_pad2(v: u64) -> u64 {
     let +s = __dirt_u64_to_str(v);
-    if v < 10 { Rt.Core.rt__str_concat(__dirt_str_ptr("0"), s) } else { s }
+    if v < 10 {
+        let +out = Rt.Core.rt__str_concat(__dirt_str_ptr("0"), s);
+        let _free = Rt.Coll.rt__rc_release_str(s);
+        out
+    } else { s }
 }
 
 @runtime(sys) fn Rt.SysFs.rt_pad4(v: u64) -> u64 {
     let +s = __dirt_u64_to_str(v);
-    if v < 10 { Rt.Core.rt__str_concat(__dirt_str_ptr("000"), s) }
-    else if v < 100 { Rt.Core.rt__str_concat(__dirt_str_ptr("00"), s) }
-    else if v < 1000 { Rt.Core.rt__str_concat(__dirt_str_ptr("0"), s) }
-    else { s }
+    if v >= 1000 { s } else {
+        let +pad = if v < 10 { __dirt_str_ptr("000") } else if v < 100 { __dirt_str_ptr("00") } else { __dirt_str_ptr("0") };
+        let +out = Rt.Core.rt__str_concat(pad, s);
+        let _free = Rt.Coll.rt__rc_release_str(s);
+        out
+    }
 }
 
 @runtime(sys) fn Rt.SysFs.rt_parse_u64_ascii(rem: u64, ptr: u64, idx: u64, acc: u64) -> u64 {
