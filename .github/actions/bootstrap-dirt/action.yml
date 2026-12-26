@@ -3,13 +3,13 @@ description: Restore the compiler for this source tree or bootstrap and promote 
 runs:
   using: composite
   steps:
-    - name: Restore self-hosted compiler (keyed on src/**)
+    - name: Restore self-hosted compiler (keyed on source and bootstrap action)
       id: boot
       uses: actions/cache@v4
       with:
         path: |
           bin/dirt
-        key: dirt-boot-v3-${{ runner.os }}-${{ hashFiles('src/**/*.dirt', 'src/_manifest.txt') }}
+        key: dirt-boot-v3-${{ runner.os }}-${{ hashFiles('src/**/*.dirt', 'src/_manifest.txt', '.github/actions/bootstrap-dirt/action.yml') }}
 
     - name: Bootstrap from latest GitHub Release (SHA-256 verified) and verify 3-stage bit-identical fixpoint
       if: steps.boot.outputs.cache-hit != 'true'
@@ -29,24 +29,22 @@ runs:
         rm -f bin/SHA256SUMS
         chmod +x bin/dirt-stage0
         if [ "${BOOTSTRAP_TAG}" = "v0.132.0" ]; then
-          # The 0.132.0 prover cannot discharge ten laws in 0.142.0.
-          # Only the pinned intermediate compiler skips laws. Check its
-          # digest before use, then prove the full source twice.
+          # This release cannot prove all current compiler laws. First promote
+          # the verifier from a revision that the release can fully verify.
           echo '88ccc6d412fe00247374c4348aca1208c84ad04716bcb5458bc659b49dc834ad  bin/dirt-stage0' | sha256sum -c -
+          rev=1321a1dd0029888e7f3f9d59b6ae16c075048531
+          echo "Building verified intermediate compiler at $rev"
           bridge="$(mktemp -d "$RUNNER_TEMP/dirt-bridge-XXXXXX")"
           seed="$PWD/bin/dirt-stage0"
-          git archive b6852cde62174fc639f7ffd039dafdf835536c46 src | tar -x -C "$bridge"
+          git archive "$rev" src | tar -x -C "$bridge"
           (
             cd "$bridge"
-            export DIRT_DB="$PWD/dirt.db"
-            "$seed" -b main remote export "$PWD/flat.dirt"
-            "$seed" flat.dirt ./candidate --no-budgets --no-laws
-            echo '460154341dac6ea437efc2d686e9aafa4dfe3f8bbb42687d559cad71c8030f18  candidate' | sha256sum -c -
-            ./candidate flat.dirt ./checked --no-budgets
-            ./checked flat.dirt ./rebuilt --no-budgets
-            cmp checked rebuilt
+            unset DIRT_DB DIRT_BRANCH
+            mkdir -p bin
+            "$seed" build --promote
+            echo '6ad30b9fc3c9776e5e7d88b0d9ed06634724342df36cec2005c4b79f058a53a8  bin/dirt' | sha256sum -c -
           )
-          cp "$bridge/checked" bin/dirt-stage0
+          cp "$bridge/bin/dirt" bin/dirt-stage0
           rm -rf "$bridge"
         elif [ "${BOOTSTRAP_TAG}" = "v0.96.1" ]; then
           # The release predates String.is_empty and SMT support for DirectCtx.
