@@ -401,7 +401,7 @@ fn Smt.verify_laws_inner(
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
-        let verdict = Smt.Cert.verify(db_path, branch, lname, smt, sh, true);
+        let verdict = Smt.Cert.verify(db_path, branch, lname, smt, sh, Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash), true);
         let is_cached = verdict == 1;
         if verdict == 3 { let _e = Io.println("error: ProofWriteFailed"); 3 } else if verdict != 0 {
             let +albl = law_labels.get_str(idx);
@@ -471,16 +471,9 @@ fn Smt.verify_laws_quiet_loop(
         let +smt = law_smts.get_str(idx);
         let +ro = tmp_prefix.starts_with("RO:");
         let +skip_unrel = ro && branch != "" && branch.contains(f",${lname},") == false;
-        let +sh = if skip_unrel {
-            ""
-        } else if ro {
-            Core.Hash.z3_verdict_key(smt, tmp_prefix.slice(3, tmp_prefix.len()), "500000", compiler_hash)
-        } else if db_path != "" {
-            Core.Hash.z3_verdict_key(smt, Core.Hash.probe_z3_version(), "500000", compiler_hash)
-        } else {
-            ""
-        };
-        let verdict = if skip_unrel { 1 } else { Smt.Cert.verify(if ro { "" } else { db_path }, branch, lname, smt, sh, tmp_prefix != "uncached") };
+        let +z3_ver = if ro { tmp_prefix.slice(3, tmp_prefix.len()) } else { Core.Hash.probe_z3_version() };
+        let +sh = if skip_unrel || db_path == "" { "" } else { Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash) };
+        let verdict = if skip_unrel { 1 } else { Smt.Cert.verify(if ro { "" } else { db_path }, branch, lname, smt, sh, Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash), tmp_prefix != "uncached") };
         if verdict == 3 { 3 } else if verdict != 0 {
             Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch, compiler_hash)
         } else {

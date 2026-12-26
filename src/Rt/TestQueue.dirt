@@ -10,6 +10,28 @@ fn Rt.TestQueue.check_legacy_pass(+db: String) -> u64 needs { Sqlite, Io } {
     assert(Db.Compact.has_cov_edges(db) == false && sel == "ta" && other == "tb" && n == "2", f"legacy toolchains: ${sel} / ${other} shared=${n}")
 }
 
+fn Rt.TestQueue.check_metrics(+db: String, +src: String) -> u64 needs { Sqlite, Process, Io } {
+    let +compiler = Core.Hash.compiler_id();
+    let +saved = Core.Sql.run(db, Core.Sql.from("meta").select("value").where_eq("key", "budget_lex:leaf"));
+    let (tokens, arms, hit) = Db.Budget.lex_metrics(src, compiler, saved);
+    let (fresh, fresh_arms, record) = Db.Budget.lex_metrics(src, compiler, "");
+    let (_n, _h, stale) = Db.Budget.lex_metrics(src, compiler, saved.concat("x"));
+    let (_a, _b, changed) = Db.Budget.lex_metrics("fn leaf() -> u64 { 2 }", compiler, saved);
+    let (_c, _d, tool) = Db.Budget.lex_metrics(src, Core.Hash.content_hash("another compiler"), saved);
+    let +edges = for tx = Core.Sql.tx(); i in 0..41 {
+        tx.push(Core.Sql.insert_into("def_deps").set("branch", "left").set("def_name", "leaf").set("dep_name", f"dep${i}"))
+    };
+    let _change = Core.Sql.run_tx(db, edges);
+    let warm = Db.Policy.budget_mode(db, "left", false, true);
+    let cold = Db.Policy.budget_mode(db, "left", false, false);
+    let +delta = Core.Sql.run(db, Db.Mirror.rebase_delta(db, "left"));
+    let +rb = Db.Mirror.db_rebase(db, "left");
+    let +after = Db.Policy.budget_mode(db, "left", false, true);
+    assert(saved == record && hit == "" && tokens == fresh && arms == fresh_arms, "exact metrics reused")
+        .wrap_add(assert(stale == record && changed != "" && tool != "", "stale evidence, source and compiler changes miss"))
+        .wrap_add(assert(warm == 7 && cold == warm && delta == "leaf" && rb == 0 && after == 0, f"edge-only drift: ${warm} / ${cold} / ${delta} / ${rb} / ${after}"))
+}
+
 fn Rt.TestQueue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
     let _ensure = Db.Queue.ensure_tables(db);
     let _ins = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "retry").set("status", "verifying"));
@@ -41,6 +63,19 @@ fn Rt.TestQueue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
     let _fail = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "_m_chunk", "chunk0", "new", "fail"));
     let +shared = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("branch", "$shared").where_eq("law_name", "chunk0"));
     assert(early == "16" && all == "17" && shared == "hash", f"proof batch: ${early} then ${all}, shared=${shared}")
+}
+
+fn Rt.TestQueue.check_rebase_dependency(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let _change = Core.Sql.run(db, Core.Sql.update("defs").set("hash", "second").set("src", "fn leaf() -> u64 { 2 }").where_eq("branch", "main").where_eq("name", "leaf"));
+    let +rb = Db.Mirror.db_rebase(db, "left");
+    let +warm = Db.Query.check_mode(db, "left", false, true);
+    let +cold = Db.Query.check_mode(db, "left", false, false);
+    let _edit = Db.Store.db_tee_src_core(db, "left", "leaf", "fn leaf() -> u64 { 3 }", "own edit");
+    let _del = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "main").where_eq("name", "leaf"));
+    let +conflict = Db.Mirror.db_rebase(db, "left");
+    let +kept = Db.Schema.get_def_src(db, "left", "leaf");
+    assert(rb == 0 && warm == 6 && warm == cold, f"changed dependency invalidates proof: ${rb} ${warm} / ${cold}")
+        .wrap_add(assert(conflict == 9 && kept.contains("3"), "main deletion conflicts with local edit"))
 }
 
 fn Rt.TestQueue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
@@ -197,6 +232,36 @@ host_test Rt.TestQueue.selftest_directed_footprint_and_commutativity() {
             .wrap_add(assert(ov_au && bar_u, f"editing callee of branch+compiler overlaps and triggers @barrier: fpu=${fpu}"))
             .wrap_add(assert(comm_ab, "sibling branches sharing callee+caller commute cleanly"))
     } } } }
+}
+
+host_test Rt.TestQueue.selftest_incremental_rebase() {
+    provide { RealFs, RealArena, RealEnv, RealProcess, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-rebase-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-rebase-") == false { 1 } else {
+            let +dir = mk.slice(2, mk.len()).trim();
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let +src = "fn leaf() -> u64 { 1 }";
+            let _seed = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "leaf").set("kind", "fn").set("hash", "initial").set_int("ord", "1").set("src", src));
+            let _a = Db.Vcs.db_branch_create(db, "left");
+            let _b = Db.Vcs.db_branch_create(db, "right");
+            let _own = Db.Store.db_tee_src_core(db, "left", "own", "law own(x: u64) -> { leaf() == 1 && x == x }", "depends on leaf");
+            let _other = Db.Store.db_tee_src_core(db, "right", "other", "law other(x: u64) -> { x == x }", "independent");
+            let +before = Db.Merge.preflight_mode(db, "left", false, true);
+            let +landed = Db.Merge.merge_once(db, "right", false, false);
+            let +incoming = Core.Sql.run(db, Db.Mirror.rebase_delta(db, "left"));
+            let +rb = Db.Mirror.db_rebase(db, "left");
+            let +again = Core.Sql.run(db, Core.Sql.from_sub(Db.Mirror.rebase_delta(db, "left")).select("COUNT(*)"));
+            let +warm = Db.Merge.preflight_mode(db, "left", false, true);
+            let +cold = Db.Merge.preflight_mode(db, "left", false, false);
+            let +metrics = Rt.TestQueue.check_metrics(db, src);
+            let +dep = Rt.TestQueue.check_rebase_dependency(db);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(before == 0 && landed == 0 && incoming == "other" && rb == 0 && again == "0", f"only incoming row transferred: ${before} ${landed} ${incoming} ${rb} ${again}")
+                .wrap_add(assert(warm == 0 && warm == cold, f"incremental and fresh agree: ${warm} / ${cold}"))
+                .wrap_add(metrics).wrap_add(dep)
+        }
+    }
 }
 
 host_test Rt.TestQueue.selftest_merge_retry_cache() {

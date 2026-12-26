@@ -36,16 +36,17 @@ fn Smt.Cert.portable(+subject: String, +file: String) -> bool {
 fn Smt.Cert.prepare(db: String) -> bool needs { Sqlite } {
     // WHY: Cached SQLite handles and symbols must outlive temporary proof arenas.
     db == "" || (Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("1").limit(1)).starts_with("ERROR") == false
+        && Core.Sql.run(db, Smt.Cert.hint_schema()).starts_with("ERROR") == false
         && Core.Sql.run(db, Smt.Cert.schema()).starts_with("ERROR") == false)
 }
 
-fn Smt.Cert.resolve(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> (String, bool, bool) needs { Sqlite } {
+fn Smt.Cert.resolve(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool) -> (String, bool, bool) needs { Sqlite } {
     let hit = reuse && db != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass";
     let code = if hit { Smt.Cert.lookup(db, br, name, script) } else { "" };
     if code != "" && Smt.Replay.check(script, code) { (code, true, true) }
     else {
         let steps = if reuse && db != "" && hit == false {
-            Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", Smt.Cert.hint_key(script)).limit(1))
+            Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", goal).limit(1))
         } else { "" };
         if steps != "" && steps != "OK" && steps.starts_with("ERROR") == false && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, steps) {
             (steps, false, true)
@@ -66,8 +67,8 @@ fn Smt.Cert.unpack(+name: String, +script: String, +file: String) -> String {
     if code != "" && Smt.Cert.pack(name, script, code) == file { code } else { "" }
 }
 
-fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> u64 needs { Sqlite } {
-    let (code, hit, replayed) = Smt.Cert.resolve(db, br, name, script, key, reuse);
+fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool) -> u64 needs { Sqlite } {
+    let (code, hit, replayed) = Smt.Cert.resolve(db, br, name, script, key, goal, reuse);
     if code == "" { 0.to_u64() } else if hit { 1.to_u64() }
     else if db == "" { 2.to_u64() } else {
         let cert = Core.Sql.insert_or_replace("proof_certificates")
@@ -75,7 +76,7 @@ fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +ke
             .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
         let hint = Core.Sql.insert_or_replace("proof_hints")
             .set("branch", br).set("law_name", name)
-            .set("goal", Smt.Cert.hint_key(script)).set("steps", code);
+            .set("goal", goal).set("steps", code);
         let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()).push(hint);
         let tx = Smt.push_verdict_sql(db, br, name, key, batch);
         if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }

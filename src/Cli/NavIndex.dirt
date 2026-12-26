@@ -4,9 +4,16 @@ fn Cli.NavIndex.add(+raw: String, +name: String, +kind: String, +why: String) ->
 }
 
 fn Cli.NavIndex.build(+d: Cli.Nav.Defs) -> Cli.Nav.Graph {
+    let +methods = Cli.NavIndex.method_names(d);
+    let (syms, standard) = Cli.NavIndex.method_symbols(d, methods.len() > 0);
+    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
+        let (es, ns) = state;
+        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
+    };
     let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in d.names {
         let (out, rev) = state;
-        let +links = Cli.NavIndex.scan(d, name, Lex.lex_source(d.sources.get_str(name)));
+        let +ts = Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs);
+        let +links = Cli.NavIndex.method_links(d, name, ts, syms, methods, Cli.NavIndex.scan(d, name, ts));
         let +by_to = for m = rev; row in links.split("\n") {
             if row == "" { m } else {
                 let +to = row.split("|").get_str(0);
@@ -107,6 +114,49 @@ fn Cli.NavIndex.layer(+ts: TokStream) -> String {
     }
 }
 
+fn Cli.NavIndex.method_links(+d: Cli.Nav.Defs, +name: String, +ts: TokStream, +syms: SymTables, +methods: Map<String, u64>, +raw: String) -> String {
+    let +candidate = for found = false; i in 0..ts.kinds.len() {
+        if ts.kinds.get_u64(i) == 14 && ts.kinds.get_u64(i +| 2) == 4 && methods.contains(ts.texts.get_str(i +| 1)) { break true } else { found }
+    };
+    if candidate == false { raw } else {
+        let +ar = Ir.LowMod.mod(ts, syms).arena;
+        let +rel = Cli.NavIndex.classify(d.kinds.get_str(name), "fn", "(");
+        for links = raw; i in 0..ar.op.len() {
+            if ar.op.get_u64(i) == 33 {
+                let +symbol = ar.s1.get_str(i);
+                let +owner = symbol.slice(0, symbol.len() -| ar.s3.get_str(i).len() -| 2);
+                if d.kinds.get_str(owner) == "impl" { Cli.NavIndex.add(links, owner, rel, "") } else { links }
+            } else { links }
+        }
+    }
+}
+
+fn Cli.NavIndex.method_names(+d: Cli.Nav.Defs) -> Map<String, u64> {
+    for methods = Core.Util.empty_u64_map(); name in d.names {
+        if d.kinds.get_str(name) != "impl" { methods } else {
+            let +ts = Lex.lex_source(d.sources.get_str(name));
+            for m = methods; i in 0..ts.kinds.len() {
+                if ts.texts.get_str(i) == "fn" { m.insert(ts.texts.get_str(i +| 1), 1) } else { m }
+            }
+        }
+    }
+}
+
+fn Cli.NavIndex.method_symbols(+d: Cli.Nav.Defs, has_impl: bool) -> (SymTables, Map<String, u64>) {
+    let +empty = Emit.Build.lower_tokens("", Lex.lex_source(""), false, false).syms;
+    if has_impl == false { (empty, Core.Util.empty_u64_map()) } else {
+        let +buf = for b = StrBuf::new(); name in d.names {
+            b.push(d.sources.get_str(name)).push("\n")
+        };
+        let +src = buf.finish();
+        let +prelude = Emit.Core.std_prelude_for(src);
+        let +pt = Lex.lex_source(prelude);
+        let +effects = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
+        let +ts = Lex.lex_source(src.concat(prelude));
+        (Parse.Decls.collect_decls_loop(ts.kinds.len() +| 2, ts, 0, empty, 0), effects)
+    }
+}
+
 fn Cli.NavIndex.observed(+db: String, +branch: String, +root: String, +d: Cli.Nav.Defs) -> String needs { Sqlite } {
     let +branches = Core.Str.empty_strs().push("$shared").push(branch);
     let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("test_cov_b", "c").distinct()
@@ -177,6 +227,14 @@ fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String 
         }
     };
     result
+}
+
+fn Cli.NavIndex.tokens(+src: String, +effects: Map<String, u64>, +defs: Map<String, u64>) -> TokStream {
+    let +v = Core.Util.empty_u64s();
+    let +ts = Lex.lex_loop_exp(src.len() +| 4, src, 0, 1, 1, v, Core.Str.empty_strs(), v, v, v);
+    if ts.err != "" { ts } else {
+        Lex.Ns.merge_ns_loop(ts.kinds.len() +| 1, ts, 0, effects, defs, v, Core.Str.empty_strs(), v, v, v)
+    }
 }
 
 law Cli.NavIndex.classify_mentions(x: u64) -> {

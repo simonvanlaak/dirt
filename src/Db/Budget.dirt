@@ -1,0 +1,57 @@
+fn Db.Budget.lex_metrics(+src: String, +compiler: String, +saved: String) -> (u64, u64, String) {
+    let +fields = saved.split(":");
+    let +counts = f"${fields.get_str(0)}:${fields.get_str(1)}";
+    let +input = f"dirt-budget-lex-v1\n${compiler}\n${src}";
+    if compiler.len() == 64 && fields.len() == 3 && fields.get_str(2) == Core.Hash.content_hash(f"${counts}\n${input}") {
+        (Core.Str.str_to_u64(fields.get_str(0)), Core.Str.str_to_u64(fields.get_str(1)), "")
+    } else {
+        let +ts = Lex.lex_source_unexpanded(src);
+        let tokens = ts.kinds.len();
+        let arms = Db.PolicyHub.dispatch_hub_arms(ts);
+        let +pair = f"${tokens}:${arms}";
+        let +seal = Core.Hash.content_hash(f"${pair}\n${input}");
+        (tokens, arms, f"${pair}:${seal}")
+    }
+}
+
+fn Db.Budget.queue_metrics(+db: String, +pending: DbQuery, +nm: String, +update: String) -> DbQuery needs { Sqlite } {
+    if update == "" { pending } else {
+        let +next = pending.push(Core.Sql.insert_or_replace("meta").set("key", f"budget_lex:${nm}").set("value", update));
+        if next.set_vals.len() < 128 { next } else {
+            let _flush = Core.Sql.run_tx(db, next);
+            Core.Sql.tx()
+        }
+    }
+}
+
+fn Db.Budget.scan(+db: String, +branch: String, as_json: bool, reuse: bool, +compiler: String, +bh: String, is_sh: bool) -> u64 needs { Sqlite, Io } {
+    let _meta = Db.Schema.ensure_meta(db);
+    let +cfg = Map::new().insert("_compiler", compiler).insert("_sh", if is_sh { "1" } else { "0" });
+    let +cone_raw = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name, COUNT(DISTINCT dep_name)").where_eq("branch", branch).group_by("def_name"));
+    let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
+        Db.Policy.budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
+    } else { Map::new() };
+    let +has_pkgs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "packages").limit(1)) == "1";
+    let +pkg_sub = Core.Sql.from_as("packages", "p").select("1").where_col("defs.name", "=", "p.namespace || '.bundle'");
+    let +q0 = Core.Sql.from("defs").where_eq("branch", branch);
+    let +cols = "name, replace(replace(replace(replace(src, '%', '%25'), char(9), '%09'), char(10), '%0A'), char(13), '%0D')";
+    let +q_n = if reuse { q0.select(cols.concat(", CASE WHEN c.value NOT GLOB '*[^0-9a-f:]*' THEN c.value ELSE '' END")).left_join("meta", "c", "c.key = 'budget_lex:' || defs.name") } else { q0.select(cols) };
+    let +names_raw = Core.Sql.run(db, (if has_pkgs { q_n.where_not_exists(pkg_sub) } else { q_n }).order_by("ord", "").order_by("name", ""));
+    let +names = if names_raw == "OK" || names_raw == "" { Vec::new() } else { names_raw.split("\n") };
+    let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false, Core.Sql.tx());
+    let (viols, has_block) = res;
+    let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
+    let _v = if cone_raw.starts_with("ERROR") || names_raw.starts_with("ERROR") { "" } else { Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$budgets", bh, status)) };
+    if cone_raw.starts_with("ERROR") || names_raw.starts_with("ERROR") { 3 } else if as_json {
+        let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
+        let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"violations\":[${j}]}");
+        if has_block { 7 } else { 0 }
+    } else if viols.len() == 0 {
+        0
+    } else {
+        let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
+        let _p = Io.println(out);
+        if has_block { 7 } else { 0 }
+    }
+}
+

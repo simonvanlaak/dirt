@@ -15,6 +15,51 @@ fn Db.Mirror.added_needs_shift(+db: String, +base_br: String, +nm: String, +s1: 
     }
 }
 
+fn Db.Mirror.advance_base(+tx: DbQuery, +branch: String, +dtbl: String) -> DbQuery {
+    let +bq = Core.Query.sql_quote(branch);
+    let +same = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name").where_col("m.hash", "=", "base_defs.hash");
+    let +missing = Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_null("b.name");
+    tx.push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(same))
+      .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", missing))
+}
+
+fn Db.Mirror.apply_rebase(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
+    let +bq = Core.Query.sql_quote(branch);
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +dtbl = if ub { "defs_rows" } else { "defs" };
+    let +keep = Core.Sql.run(db, Db.Mirror.rebase_keep(dtbl, branch));
+    let +delta = Db.Mirror.rebase_delta(db, branch);
+    let +changed = Core.Sql.from("rb_delta").select("name");
+    let _a = Db.Store.ensure_def_attrs(db, "main");
+    let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+    let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
+    let +ins_defs = Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_in_sub("name", changed);
+    let +ins_deps = Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_in_sub("def_name", changed);
+    let +attrs = Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main").where_in_sub("def_name", changed);
+    let +rows = Core.Sql.tx()
+        .push(Core.Sql.drop_table("temp.rb_delta"))
+        .push(Core.Sql.create_temp_as("rb_delta", delta))
+        .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_in_sub("name", changed))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_in_sub("def_name", changed))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_in_sub("def_name", changed))
+        .push(Core.Sql.insert_into(dtbl).from_select(dcols, ins_defs))
+        .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", ins_deps))
+        .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", attrs));
+    let +tx = Db.Mirror.advance_base(rows, branch, dtbl)
+        .push(Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "rebase").set("detail", "onto main"))
+        .push(Core.Sql.drop_table("temp.rb_delta"));
+    let +r = if keep.starts_with("ERROR") { keep } else { Core.Sql.run(db, tx) };
+    if r.starts_with("ERROR") {
+        let _e = Io.println("error: DbWriteFailed");
+        3
+    } else {
+        let +ks = if keep == "" || keep == "OK" { Core.Str.empty_strs() } else { keep.split("\n") };
+        let _rx = Db.Store.reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
+        let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
+        0
+    }
+}
+
 fn Db.Mirror.branch_added_shift_loop(rem: u64, +db: String, +br: String, +names: Vec<String>, idx: u64, self_hosting: bool) -> bool needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         false
@@ -281,7 +326,8 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> u64 
         let +bq = Core.Query.sql_quote(branch);
         let +c1 = Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = s.name").where_eq("s.branch", branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')").where_col("m.hash", "!=", "COALESCE(b.hash, '')").where_col("m.hash", "!=", "s.hash");
         let +c2 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "m", "m.branch = 'main' AND m.name = b.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = b.name").where_eq("b.branch", branch).where_null("s.name").where_col("m.hash", "!=", "b.hash");
-        let +conflicts = Core.Sql.run(db, Core.Sql.from_sub(c1.union(c2)).select("name").order_by("name", ""));
+        let +c3 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "s", f"s.branch = ${bq} AND s.name = b.name").left_join("defs", "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", branch).where_null("m.name").where_col("s.hash", "!=", "b.hash");
+        let +conflicts = Core.Sql.run(db, Core.Sql.from_sub(c1.union(c2).union(c3)).select("name").order_by("name", ""));
         if conflicts.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -295,42 +341,7 @@ fn Db.Mirror.db_rebase_opts(+db: String, +branch: String, +mode: String) -> u64 
                 let +cs = conflicts.split("\n");
                 Db.Mirror.reset_conflicts_loop(cs.len().wrap_add(1), db, branch, cs, 0)
             } else { 0 };
-            let +same_b = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", branch).where_col("b.name", "=", "s.name").where_col("b.hash", "=", "s.hash");
-            let +keep_q = Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", branch).where_not_exists(same_b);
-            let +keep = Core.Sql.run(db, keep_q);
-            let +del_q = Core.Sql.from_as("base_defs", "b").select("b.name").where_eq("b.branch", branch).where_not_exists(Core.Sql.from_as("defs", "s").select("1").where_eq("s.branch", branch).where_col("s.name", "=", "b.name"));
-            let +rb_k = Core.Sql.from("rb_keep").select("name");
-            let +rb_d = Core.Sql.from("rb_del").select("name");
-            let +ub = Db.Compact.has_defs_blobs(db);
-            let +dtbl = if ub { "defs_rows" } else { "defs" };
-            let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
-            let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
-            let +ins_defs = Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main"), "AND", "name", rb_k), "AND", "name", rb_d);
-            let +ins_deps = Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main"), "AND", "def_name", rb_k), "AND", "def_name", rb_d);
-            let +tx = Core.Sql.tx()
-                .push(Core.Sql.drop_table("temp.rb_keep"))
-                .push(Core.Sql.drop_table("temp.rb_del"))
-                .push(Core.Sql.create_temp_as("rb_keep", keep_q))
-                .push(Core.Sql.create_temp_as("rb_del", del_q))
-                .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from(dtbl).where_eq("branch", branch), "AND", "name", rb_k))
-                .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("def_deps").where_eq("branch", branch), "AND", "def_name", rb_k))
-                .push(Core.Sql.insert_into(dtbl).from_select(dcols, ins_defs))
-                .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", ins_deps))
-                .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch))
-                .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main")))
-                .push(Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "rebase").set("detail", "onto main"))
-                .push(Core.Sql.drop_table("temp.rb_keep"))
-                .push(Core.Sql.drop_table("temp.rb_del"));
-            let +r = Core.Sql.run(db, tx);
-            if r.starts_with("ERROR") {
-                let _e = Io.println("error: DbWriteFailed");
-                3
-            } else {
-                let +ks = if keep == "" || keep == "OK" { Core.Str.empty_strs() } else { keep.split("\n") };
-                let _rx = Db.Store.reindex_rows_loop(ks.len().wrap_add(1), db, branch, ks, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
-                let _p = Io.println(f"rebased: ${branch} onto main (${ks.len()} own changes kept)");
-                0
-            }
+            Db.Mirror.apply_rebase(db, branch)
         }
     }
 }
@@ -696,6 +707,34 @@ fn Db.Mirror.read_dirt_dir_loop(rem: u64, +dir: String, +files: Vec<String>, idx
             }
         }
     }
+}
+
+fn Db.Mirror.rebase_delta(+db: String, +branch: String) -> DbQuery needs { Sqlite } {
+    let +bq = Core.Query.sql_quote(branch);
+    let +compact = Db.Compact.has_defs_blobs(db);
+    let +table = if compact { "defs_rows" } else { "defs" };
+    let +meta = Core.Sql.pred().where_col("m.hash", "!=", "s.hash").where_col("m.kind", "!=", "s.kind").where_col("m.ord", "!=", "s.ord");
+    let +diff = if compact { meta.where_col("COALESCE(m.blob_hash, '')", "!=", "COALESCE(s.blob_hash, '')").where_col("m.src_inline", "!=", "s.src_inline") } else { meta.where_col("m.src", "!=", "s.src") };
+    let +incoming = Core.Sql.from_as(table, "m").select("m.name").left_join(table, "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_or(diff.where_null("s.name"));
+    let +removed = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(table, "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", branch).where_null("m.name");
+    let +local = Core.Sql.from_as(table, "l").select("1").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = l.name").where_eq("l.branch", branch).where_col("l.name", "=", "x.dep_name").where_null("b.name");
+    let +stale = Db.Mirror.rebase_edges(branch, "main").where_not_exists(local);
+    let +all = incoming.union(removed).union(Db.Mirror.rebase_edges("main", branch)).union(stale);
+    let +keep_q = Db.Mirror.rebase_keep(table, branch);
+    let +del_q = Core.Sql.from_as("base_defs", "b").select("b.name").where_eq("b.branch", branch).where_not_exists(Core.Sql.from_as(table, "s").select("1").where_eq("s.branch", branch).where_col("s.name", "=", "b.name"));
+    Core.QueryCompile.where_not_in_sub(Core.QueryCompile.where_not_in_sub(Core.Sql.from_sub(all).select("name"), "AND", "name", keep_q), "AND", "name", del_q)
+}
+
+fn Db.Mirror.rebase_edges(+src: String, +dst: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    Core.Sql.from_as("def_deps", "x").select("x.def_name AS name")
+        .left_join("def_deps", "y", f"y.branch = ${dq} AND y.def_name = x.def_name AND y.dep_name = x.dep_name")
+        .where_eq("x.branch", src).where_null("y.def_name")
+}
+
+fn Db.Mirror.rebase_keep(+dtbl: String, +branch: String) -> DbQuery {
+    let +same_b = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", branch).where_col("b.name", "=", "s.name").where_col("b.hash", "=", "s.hash");
+    Core.Sql.from_as(dtbl, "s").select("s.name").where_eq("s.branch", branch).where_not_exists(same_b)
 }
 
 fn Db.Mirror.reset_conflicts_loop(rem: u64, +db: String, +branch: String, +cs: Vec<String>, i: u64) -> u64 needs { Sqlite, Io } {
