@@ -212,7 +212,7 @@ struct YamlAlias { doc: YamlDoc, pos: u64, target: u64, anchors: Map<String, u64
 
 struct YamlCursor { fuel: u64, pos: u64, col: u64 }
 
-struct JsonSpan { end: u64, text: String, nul: bool }
+struct JsonSpan { end: u64, text: String }
 
 struct JsonResult { raw: String, items: Vec<String>, valid: bool }
 
@@ -4995,7 +4995,7 @@ fn Yaml.Value.flat_get(m: Map<String, String>, k: String) -> String {
 
 fn Json.Text.byte(c: u64) -> String {
     // WHY: Dirt slices byte offsets but has no scalar constructor. Each table selects one UTF-8 byte from valid text.
-    if c == 0 || c > 244 { "" }
+    if c == 0 { "\0" } else if c > 244 { "" }
     else if c < 128 { "\t\n\r !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".slice(c.sat_sub(1), c) }
     else if c < 192 {
         let p = c.sat_sub(128).wrap_mul(2).wrap_add(1);
@@ -5175,19 +5175,16 @@ fn Yaml.Parse.checked(d: YamlDoc) -> YamlDoc {
 
 fn Json.Text.in_str(rem: u64, s: String, i: u64, from: u64, decode: bool, buf: StrBuf) -> JsonSpan {
     let c = s.byte_at(i);
-    if rem == 0 || c < 32 { JsonSpan { end: 0, text: "", nul: false } }
+    if rem == 0 || c < 32 { JsonSpan { end: 0, text: "" } }
     else if c == 34 {
         let v = if decode { buf.push(s.slice(from, i)).finish() } else { "" };
-        JsonSpan { end: i.wrap_add(1), text: v, nul: false }
+        JsonSpan { end: i.wrap_add(1), text: v }
     } else if c == 92 {
         let cp = Json.Text.in_esc(s, i.wrap_add(1), s.len());
         let width = if cp >= 65536 { 12 } else if s.byte_at(i.wrap_add(1)) == 117 { 6 } else { 2 };
         let next = i.wrap_add(width);
-        if cp > 1114111 { JsonSpan { end: 0, text: "", nul: false } }
-        else if cp == 0 && decode {
-            let tail = Json.Text.in_str(rem.sat_sub(1), s, next, next, false, buf);
-            JsonSpan { end: tail.end, text: "", nul: true }
-        } else {
+        if cp > 1114111 { JsonSpan { end: 0, text: "" } }
+        else {
             let out = if decode { buf.push(s.slice(from, i)).push(Json.Text.scalar(cp)) } else { buf };
             Json.Text.in_str(rem.sat_sub(1), s, next, next, decode, out)
         }
@@ -5262,7 +5259,7 @@ fn Yaml.Directive.allowed(pending: bool, kind: u64) -> bool {
 }
 
 fn Json.Read.setkey(out: JsonCapture, span: JsonSpan) -> JsonCapture {
-    let found = out.raw == "" && span.nul == false && span.text == out.key;
+    let found = out.raw == "" && span.text == out.key;
     JsonCapture { key: out.key, hit: found, pos: 0, raw: out.raw, items: out.items }
 }
 
@@ -5460,14 +5457,14 @@ fn Yaml.Utf8.hex(s: String, pos: u64, digits: u64) -> YamlLexeme {
     }
 }
 
-/// Decode a top-level string field. An embedded NUL cannot be represented in a native Dirt string.
+/// Decode a top-level string field. Escaped Unicode includes U+0000.
 @public
 fn Json.get_str(s: String, key: String) -> Option<String> {
     let raw = Json.Read.parse(s, key, 123).raw;
-    if raw == "" || raw.byte_at(0) != 34 { None } else {
-        let span = Json.Text.in_str(raw.len(), raw, 1, 1, true, StrBuf::new());
-        if span.nul || span.end == 0 { None } else { Some(span.text) }
-    }
+    // WHY: The scanner validated this exact span before returning it. Missing fields have no opening quote.
+    if raw.byte_at(0) == 34 {
+        Some(Json.Text.in_str(raw.len(), raw, 1, 1, true, StrBuf::new()).text)
+    } else { None }
 }
 
 fn Yaml.Parse.map_node(doc: YamlDoc, pairs: Vec<u64>, tag: String) -> YamlDoc {
@@ -5661,7 +5658,10 @@ law Ui.Widget.next_index_in_bounds(idx: u64, count: u64) -> {
 }
 
 law Ui.Widget.prev_index_in_bounds(idx: u64, count: u64) -> {
-    count == 0 || Ui.Widget.prev_index(idx, count) < count
+    // WHY: Supply an intermediate upper bound so the verifier can check the two inequalities separately.
+    let upper = if idx == 0 || idx >= count { count.sat_sub(1) } else { idx };
+    let prev = Ui.Widget.prev_index(idx, count);
+    count == 0 || prev < count || (prev <= upper && upper < count)
 }
 
 law Ui.progress_never_exceeds_100(pct: u64) -> {
@@ -5706,7 +5706,10 @@ law UiDev.page_next_in_bounds(page: u64, pc: u64) -> {
 }
 
 law UiDev.page_prev_in_bounds(page: u64, pc: u64) -> {
-    pc == 0 || UiDev.page_prev(page, pc) < pc
+    // WHY: The clamped page witnesses the bound even when the decrement saturates.
+    let upper = UiDev.page_clamp(page, pc);
+    let prev = UiDev.page_prev(page, pc);
+    pc == 0 || prev < pc || (prev <= upper && upper < pc)
 }
 
 law UiDev.page_offset_bounded(page: u64, total: u64, per_page: u64) -> {
@@ -6257,7 +6260,7 @@ law Json.Contracts.start(out: JsonCapture, p: u64) -> {
 
 law Json.Contracts.first(key: String) -> {
     let o = JsonCapture { key: key, hit: false, pos: 0, raw: "", items: Vec::new() };
-    let k = JsonSpan { text: key, end: 2, nul: false };
+    let k = JsonSpan { text: key, end: 2 };
     let a = Json.Read.setkey(o,k);
     let b = Json.Read.place("null",a,1,false,4);
     a.hit && b.raw == "null" && Json.Read.setkey(b,k).hit == false
@@ -6317,7 +6320,8 @@ law Yaml.Proof.plain_126(c: u64, n: u64) -> {
 }
 
 law Json.Contracts.scalar(cp: u64) -> {
-    (cp >= 128 || Json.Text.scalar(cp) == Json.Text.byte(cp)) && Json.Text.byte(0) == "" && Json.Text.scalar(1114112) == ""
+    (if cp < 128 { Json.Text.scalar(cp) == Json.Text.byte(cp) } else { true })
+        && Json.Text.byte(0) == "\0" && Json.Text.scalar(1114112) == ""
 }
 
 law Yaml.Proof.directive_run(k: u64) -> {
@@ -6353,7 +6357,7 @@ law Json.Contracts.zero(key: String) -> {
 }
 
 law Json.Contracts.short_unit(s: String, n: u64) -> {
-    n >= 4 || Json.Text.unit(s,0,n) == 1114112
+    if 4 > n { Json.Text.unit(s,0,n) == 1114112 } else { true }
 }
 
 law Json.Contracts.non_array(key: String) -> {
@@ -6683,12 +6687,13 @@ host_test Test.Bags.selftest_json_traversal() {
 
 host_test Test.Bags.selftest_json_closed() {
     provide { RealIo } {
-        let bad = Vec::new().push("[01]").push("[1 2]").push("[true,]").push(r#"[1,"\uD800"]"#).push(r#"["\z"]"#).push("[1e+]").push("{]").push("[1]x").push("[\"raw\t\"]").push(r#"["\u12xz"]"#);
+        let bad = Vec::new().push("123\0").push("[01]").push("[1 2]").push("[true,]").push(r#"[1,"\uD800"]"#).push(r#"["\z"]"#).push("[1e+]").push("{]").push("[1]x").push("[\"raw\t\"]").push(r#"["\u12xz"]"#);
         let ok = for good = true; s in bad { good && Json.valid(s) == false && Json.items(s).len() == 0 };
         let late = match Json.get_raw(r#"{"k":true,"x":[1,]}"#,"k") { Some(_) => false, None => true };
         let lone = match Json.get_str(r#"{"k":"ok","k":"\uDC00"}"#,"k") { Some(_) => false, None => true };
-        let nul = match Json.get_str(r#"{"k":"a\u0000b"}"#,"k") { Some(_) => false, None => true };
-        assert(ok && late && lone && nul, "invalid suffixes and malformed strings never produce a partial result")
+        let nul = match Json.get_str(r#"{"k":"a\u0000b"}"#,"k") { Some(v) => v == "a\0b" && v.len() == 3, None => false };
+        assert(ok && late && lone, "invalid suffixes and malformed strings never produce a partial result")
+            .wrap_add(assert(nul, "escaped zero preserves the entire decoded value"))
             .wrap_add(assert(Json.valid(" -0.2e+3 ") && Json.valid("true") && Json.valid("null") && Json.valid(r#""\u0000""#) && Json.items("{}").len() == 0, "valid scalar roots and non-arrays"))
     }
 }
@@ -6749,6 +6754,17 @@ host_test Test.Bags.selftest_yaml_structure() {
             .wrap_add(assert(Yaml.load("? a\n: - b\n").err == "" && Yaml.load("a: &b\n  - c\nx: *b").err == "", "compact explicit value and anchored sequence"))
             .wrap_add(assert(Yaml.load("a:\n\tb: 2").err != "" && Yaml.load("a: |\n\t\nb: x").err != "", "indentation uses spaces"))
             .wrap_add(assert(Yaml.Value.text(Yaml.load("--- >\na\nb\n"), 0) == "a b\n", "root block scalar"))
+    }
+}
+
+host_test Test.Bags.selftest_json_zero_byte() {
+    provide { RealIo } {
+        let +doc = r#"{"k\u0000x":"a\u0000b","k":"plain"}"#;
+        let +decoded = match Json.get_str(doc, "k\0x") { Some(v) => v == "a\0b" && v.len() == 3, None => false };
+        let +exact = match Json.get_str(doc, "k") { Some(v) => v == "plain", None => false };
+        let +raw = match Json.get_raw(doc, "k\0x") { Some(v) => v == r#""a\u0000b""#, None => false };
+        assert(decoded && exact && raw, "escaped zero in keys and values")
+            .wrap_add(assert(Json.valid("123\0") == false && Json.valid("\"a\0b\"") == false, "raw zero is never JSON whitespace or string text"))
     }
 }
 
