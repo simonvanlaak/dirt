@@ -1,0 +1,101 @@
+@runtime(sys) fn Rt.MemSql.authorize(_ctx: u64, code: u64, _a: u64, _b: u64, _db: u64, _origin: u64) -> u64 {
+    // WHY: Deny PRAGMA, ATTACH (also VACUUM INTO), DETACH, virtual tables and unknown SQLite authorizer actions.
+    let +op = code.bit_and(4294967295);
+    if (op >= 1 && op <= 18) || (op >= 20 && op <= 23) || (op >= 26 && op <= 28) || (op >= 31 && op <= 33) { 0 } else { 1 }
+}
+
+@runtime(sys) fn Rt.MemSql.bind(rem: u64, bind_fn: u64, stmt: u64, params: u64, offset: u64, slot: u64) -> u64 {
+    if rem == 0 {
+        0
+    } else {
+        let +value = Rt.Coll.rt__array_get_str(params, offset);
+        let +rc = __dirt_ccall(bind_fn, stmt, slot, value, 18446744073709551615, 0, 0).bit_and(4294967295);
+        if rc != 0 { rc } else {
+            Rt.MemSql.bind(rem.sat_sub(1), bind_fn, stmt, params, offset.wrap_add(1), slot.wrap_add(1))
+        }
+    }
+}
+
+@runtime(sys) fn Rt.MemSql.ext__MemSqlite__batch(sql: u64, params: u64) -> u64 {
+    let +lib = Rt.Sys.rt_sq_lib();
+    let +sb = Rt.Coll.rt__strbuf_new();
+    let +err = if lib == 0 { __dirt_str_ptr("SQLite unavailable") } else { Rt.MemSql.run(lib, Rt.Sys.rt_sq_syms(lib), sql, params, sb) };
+    if err == 0 {
+        Rt.Test.rt__res_ok(Rt.Coll.rt__strbuf_finish_consume(sb))
+    } else {
+        let _drop = Rt.Coll.rt__rc_release_coll(sb);
+        Rt.Test.rt__res_err1(err, __dirt_str_ptr("SqlTest.batch"))
+    }
+}
+
+@runtime(sys) fn Rt.MemSql.rows(rem: u64, syms: u64, stmt: u64, sb: u64, row: u64) -> u64 {
+    // WHY: Share row numbers across statements. Zero means failure, including a limit reached before SQLITE_DONE.
+    let +rc = __dirt_ccall(__dirt_ld64(syms, 72), stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+    if rc == 101 {
+        row
+    } else if rc != 100 || rem == 0 {
+        0
+    } else {
+        let +out = if row > 1 { Rt.Coll.rt__strbuf_push(sb, __dirt_str_ptr("\n")) } else { sb };
+        let +n = __dirt_ccall(__dirt_ld64(syms, 80), stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+        let +next = Rt.Sys.rt_sq_cols_loop(n.wrap_add(1), __dirt_ld64(syms, 88), stmt, 0, n, out);
+        Rt.MemSql.rows(rem.sat_sub(1), syms, stmt, next, row.wrap_add(1))
+    }
+}
+
+@runtime(sys) fn Rt.MemSql.run(lib: u64, syms: u64, sql: u64, params: u64, sb: u64) -> u64 {
+    let +auth = __dirt_dlsym(lib, __dirt_str_ptr("sqlite3_set_authorizer"));
+    let +out = __dirt_alloc(8);
+    let +rc = __dirt_ccall(__dirt_ld64(syms, 0), __dirt_str_ptr(":memory:"), out, 0, 0, 0, 0).bit_and(4294967295);
+    let +db = __dirt_ld64(out, 0);
+    let _release = __dirt_rc_release(out);
+    let +err = if rc != 0 || db == 0 || auth == 0 {
+        __dirt_str_ptr("In-memory SQLite unavailable")
+    } else {
+        let +init = __dirt_ccall(__dirt_ld64(syms, 32), db, __dirt_str_ptr("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;"), 0, 0, 0, 0);
+        if init.bit_and(4294967295) != 0 || __dirt_ccall(auth, db, __dirt_fn_addr("Rt.MemSql.authorize"), 0, 0, 0, 0).bit_and(4294967295) != 0 {
+            __dirt_str_ptr("Cannot isolate SQLite batch")
+        } else {
+            Rt.MemSql.script(4096, syms, db, sql, params, 0, sb, 1)
+        }
+    };
+    let _close = if db != 0 { __dirt_ccall(__dirt_ld64(syms, 16), db, 0, 0, 0, 0, 0) } else { 0 };
+    err
+}
+
+@runtime(sys) fn Rt.MemSql.script(rem: u64, syms: u64, db: u64, sql: u64, params: u64, offset: u64, sb: u64, row: u64) -> u64 {
+    let +total = Rt.Core.rt__array_len(params);
+    if sql == 0 || __dirt_ld8(sql, 0) == 0 {
+        if offset == total { 0 } else { __dirt_str_ptr("SQL batch has extra parameters") }
+    } else if rem == 0 {
+        __dirt_str_ptr("SQL batch statement limit")
+    } else {
+        let +out = __dirt_alloc(16);
+        let +rc = __dirt_ccall(__dirt_ld64(syms, 48), db, sql, 18446744073709551615, out, out.wrap_add(8), 0).bit_and(4294967295);
+        let +stmt = __dirt_ld64(out, 0);
+        let +tail = __dirt_ld64(out, 8);
+        let _release = __dirt_rc_release(out);
+        if rc != 0 {
+            __dirt_str_ptr("SQL batch preparation failed or operation forbidden")
+        } else if stmt == 0 {
+            Rt.MemSql.script(rem.sat_sub(1), syms, db, tail, params, offset, sb, row)
+        } else {
+            let +n = __dirt_ccall(__dirt_ld64(syms, 56), stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+            let +end = offset.wrap_add(n);
+            let +next = if end > total || Rt.MemSql.bind(n, __dirt_ld64(syms, 64), stmt, params, offset, 1) != 0 {
+                0
+            } else {
+                Rt.MemSql.rows(1048576, syms, stmt, sb, row)
+            };
+            let +fin = __dirt_ccall(__dirt_ld64(syms, 96), stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+            if end > total {
+                __dirt_str_ptr("SQL batch is missing parameters")
+            } else if next == 0 || fin != 0 {
+                __dirt_str_ptr("SQL batch execution failed")
+            } else {
+                Rt.MemSql.script(rem.sat_sub(1), syms, db, tail, params, end, sb, next)
+            }
+        }
+    }
+}
+

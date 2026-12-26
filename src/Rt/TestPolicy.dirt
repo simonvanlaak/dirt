@@ -281,6 +281,59 @@ host_test Rt.TestPolicy.selftest_raw_sql_hardening() {
 }
 }
 
+host_test Rt.TestPolicy.selftest_sqlite_batch_consumer() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-sql-XXXXXX", "", "", "");
+        if mk.starts_with("0\n") == false || bin == "" { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/consumer.db");
+            let +init = Db.Store.db_init(db);
+            let +br = Db.Vcs.db_branch_create(db, "probe");
+            let +good = Db.Store.db_tee_src_core(db, "probe", "Rt.Sample.memory", r#"host_test Rt.Sample.memory() {
+    provide { MemSqlite } {
+        let +ddl = "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL) STRICT;";
+        let +ins = "INSERT INTO items VALUES (?1,?2) ON CONFLICT(id) DO NOTHING;";
+        let +sql = ddl.concat(ins).concat(ins).concat(ins).concat("SELECT id,label FROM items WHERE id >= ? ORDER BY id;");
+        let +args = Vec::new().push("2").push("a';b").push("1").push("one").push("1").push("replaced").push("1");
+        match SqlTest.batch(sql, args) {
+            Ok(s) => assert_eq(s, "1\tone\n2\ta';b", "strict ordered"),
+            Err(e) => assert(false, e.msg),
+        }
+    }
+}"#, "bound SQLite batch");
+            let +bad = Db.Store.db_tee_src_core(db, "probe", "Rt.Sample.errors", r#"host_test Rt.Sample.errors() {
+    provide { MemSqlite } {
+        let +empty = Vec::new().push("x");
+        let +no = Vec::new();
+        let +ddl = "CREATE TABLE v(n INTEGER) STRICT; INSERT INTO v VALUES (?);";
+        let +strict = match SqlTest.batch(ddl, empty) { Err(_) => true, Ok(_) => false };
+        let +missing = match SqlTest.batch("SELECT ?;", no) { Err(_) => true, Ok(_) => false };
+        let +extra = match SqlTest.batch("SELECT 1;", empty) { Err(_) => true, Ok(_) => false };
+        let +before = match SqlTest.batch("CREATE TABLE original(k INTEGER);", no) { Ok(_) => true, Err(_) => false };
+        let +fresh = match SqlTest.batch("SELECT * FROM original", no) { Err(_) => true, Ok(_) => false };
+        let +attach = match SqlTest.batch("ATTACH DATABASE ? AS other;", Vec::new().push(":memory:")) { Err(_) => true, Ok(_) => false };
+        let +pragma = match SqlTest.batch("PRAGMA temp_store=FILE;", no) { Err(_) => true, Ok(_) => false };
+        let +vac = match SqlTest.batch("VACUUM INTO ':memory:';", no) { Err(_) => true, Ok(_) => false };
+        let +many = match SqlTest.batch("SELECT ?1,?1; SELECT ?; -- tail", Vec::new().push("foo").push("bar")) { Err(_) => false, Ok(s) => s == "foo\tfoo\nbar" };
+        assert(strict && missing && extra && before && fresh, "strict, arity, fresh")
+            .wrap_add(assert(attach && pragma && vac, "isolation"))
+            .wrap_add(assert(many, "statements"))
+    }
+}"#, "isolation and failure modes");
+            let +raw = Db.Store.db_tee_src_core(db, "probe", "Rt.Sample.raw", r#"host_test Rt.Sample.raw() { provide { RealSqlite } { match Sqlite.exec(":memory:", "SELECT 1", "", "", "") { Ok(_) => 0, Err(_) => 1 } } }"#, "blocked");
+            let +out = Core.Proc.run_out(bin, "test", db, "probe", "", "");
+            let _close = Core.Sql.close_all();
+            let _rm = Core.Fs.rm_quiet(db);
+            let _lock = Core.Fs.rm_quiet(db.concat(".test.0.lock"));
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            assert(init == 0 && br == 0 && good.starts_with("stored:") && bad.starts_with("stored:"), f"consumer ingest ${good} ${bad}")
+                .wrap_add(assert(raw.contains("RawSqlForbidden") && raw.contains("SqlTest.batch"), raw))
+                .wrap_add(assert(out.starts_with("0\n") && out.contains("host_tests: 2/2 passed"), out))
+        }
+    }
+}
+
 host_test Rt.TestPolicy.selftest_tcb_contract_gate() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealArena } {
         let +db1 = "/tmp/dt_tcb_gate_user.db";
