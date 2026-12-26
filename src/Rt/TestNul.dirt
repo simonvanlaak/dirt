@@ -51,6 +51,12 @@ host_test Rt.TestNul.selftest_string_io() {
             let +w = Core.Fs.write_ok(src, r#"fn main() -> u64 { provide { RealIo } { let _w = Io.println("a\0b"); 0 } }"#);
             let +built = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), src, bin, "", "", "");
             let +out = if w && built.starts_with("0\n") { Core.Proc.run_out(bin, "", "", "", "", "") } else { built };
+            let +decimal = Core.Fs.write_ok(src, "fn show(x: i64) -> String { x.to_string() } fn main() -> String { show(-123) }");
+            let +dc = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), src, bin, "", "", "");
+            let +digits = if decimal && dc.starts_with("0\n") { Core.Proc.run_out(bin, "", "", "", "", "") } else { dc };
+            let +mixed = Core.Fs.write_ok(src, r#"fn main() -> String { if 1 == 1 { "x\0" } else { 42.to_string() } }"#);
+            let +mc = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), src, bin, "", "", "");
+            let +literal = if mixed && mc.starts_with("0\n") { Core.Proc.run_out(bin, "", "", "", "", "") } else { mc };
             let +big = for s = raw; _i in 0..14 { s.concat(s) };
             let +wide = Core.Fs.write_ok(p, big) && Core.Fs.read_or(p, "") == big && big.len() == 65536;
             let _src = Core.Fs.rm_quiet(src);
@@ -61,6 +67,8 @@ host_test Rt.TestNul.selftest_string_io() {
                 .wrap_add(assert(bad_write == false && miss == "missing" && invalid, "reject truncated paths and arguments"))
                 .wrap_add(assert(wide, "large counted allocation round trip"))
                 .wrap_add(assert_eq(out, "0\na\0b\n", "native output and process capture"))
+                .wrap_add(assert_eq(digits, "0\n-123\n", "decimal output without literal data"))
+                .wrap_add(assert_eq(literal, "0\nx\0\n", "counted literal and decimal output in one program"))
                 .wrap_add(assert_eq(db, raw, "SQLite bind and result lengths"))
         }
     }

@@ -1,0 +1,32 @@
+fn Cli.Compile.file(+av: Vec<String>, +cmd: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +src = Db.Identity.stamp(Core.Fs.read_or(cmd, ""), "");
+    if src == "" {
+        let _e = Io.println(f"error: FileNotFound (${cmd}) | hint: run 'dirt guide' for CLI syntax");
+        1
+    } else {
+        let +out_path = av.get_str(2);
+        let +want_rc = Core.Args.has_flag(av, "--dump-rc") || Core.Args.has_flag(av, "--rc");
+        let +want_stats = Core.Args.has_flag(av, "--stats");
+        let +as_json = Core.Args.has_flag(av, "--json");
+        let +no_laws = Core.Args.has_flag(av, "--no-laws");
+        let +no_budgets = Core.Args.has_flag(av, "--no-budgets");
+        if want_rc && out_path.starts_with("-") {
+            Compiler.Inspect.dump_rc(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 2), as_json)
+        } else if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
+            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
+            1
+        } else {
+            let +rc = if want_stats {
+                Compiler.File.compile_with_stats(src, cmd, out_path, as_json)
+            } else {
+                Compiler.File.compile_with_options(src, cmd, out_path, no_budgets == false, no_laws == false)
+            };
+            if rc != 0 || want_rc == false {
+                rc
+            } else {
+                Compiler.Inspect.dump_rc(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 3), as_json)
+            }
+        }
+    }
+}
+

@@ -117,65 +117,6 @@ fn Db.Build.compile_file(+src: String, +out_path: String) -> u64 needs { Fs, Pro
     Db.Build.compile_file_opts(src, out_path, true)
 }
 
-fn Db.Build.compile_file_arena(+src: String, +in_path: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    Db.Build.compile_file_arena_opts(src, in_path, out_path, true, true)
-}
-
-fn Db.Build.compile_file_arena_opts(+src: String, +in_path: String, +out_path: String, check_budgets: bool, verify_laws: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
-    if im.err.starts_with("CommentsForbidden") {
-        let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, im.err));
-        2
-    } else if im.err != "" {
-        let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, im.err));
-        5
-    } else {
-        let +brc = if check_budgets == false {
-            0
-        } else if in_path == "" || src.contains("fn Core.Identity.build()") == false {
-            // WHY: Validate the same bytes we lower. Stamped compiler builds still check the original file on disk.
-            Db.Build.validate_input(src)
-        } else {
-            let +brc_sub = Db.Runner.run_self_cmd("check", in_path, "--budgets");
-            if brc_sub != 999 {
-                brc_sub
-            } else {
-                Db.Policy.src_check_budgets(src, false)
-            }
-        };
-        if brc != 0 {
-            brc
-        } else {
-            let +vrc = if verify_laws == false {
-                0
-            } else {
-                let +sr = Ir.EmitSmt.mod(im, syms);
-                if sr.err != "" {
-                    let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, sr.err));
-                    5
-                } else {
-                    Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
-                }
-            };
-            if vrc != 0 {
-                vrc
-            } else {
-                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                if err != "" {
-                    let _e = Io.println(f"error: CompileError (${err})");
-                    4
-                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                    let _ok = Io.println("compiled_by_dirtc: ok");
-                    0
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
-                }
-            }
-        }
-    }
-}
-
 fn Db.Build.compile_file_opts(+src: String, +out_path: String, verify_laws: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
     let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
     if im.err.starts_with("CommentsForbidden") {

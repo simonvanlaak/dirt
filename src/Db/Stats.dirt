@@ -23,92 +23,6 @@ fn Db.Stats.bench_wrap(+slice_src: String, +call_expr: String, +it_s: String) ->
     StrBuf::new().push(slice_src).push("\n").push(kb_fn).push("\n").push(loop_fn).push("\n").push(m1).push(it_s).push(m2).push(it_s).push(m3).push("\n").finish()
 }
 
-fn Db.Stats.compile_file_cli(+av: Vec<String>, +cmd: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +src = Db.Identity.stamp(Core.Fs.read_or(cmd, ""), "");
-    if src == "" {
-        let _e = Io.println(f"error: FileNotFound (${cmd}) | hint: run 'dirt guide' for CLI syntax");
-        1
-    } else {
-        let +out_path = av.get_str(2);
-        let +want_rc = Core.Args.has_flag(av, "--dump-rc") || Core.Args.has_flag(av, "--rc");
-        let +want_stats = Core.Args.has_flag(av, "--stats");
-        let +as_json = Core.Args.has_flag(av, "--json");
-        let +no_laws = Core.Args.has_flag(av, "--no-laws");
-        let +no_budgets = Core.Args.has_flag(av, "--no-budgets");
-        if want_rc && out_path.starts_with("-") {
-            Db.Stats.dump_rc_src(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 2), as_json)
-        } else if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
-            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
-            1
-        } else {
-            let +rc = if want_stats {
-                Db.Stats.compile_file_stats(src, cmd, out_path, as_json)
-            } else {
-                Db.Build.compile_file_arena_opts(src, cmd, out_path, no_budgets == false, no_laws == false)
-            };
-            if rc != 0 || want_rc == false {
-                rc
-            } else {
-                Db.Stats.dump_rc_src(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 3), as_json)
-            }
-        }
-    }
-}
-
-fn Db.Stats.compile_file_stats(+src: String, +in_path: String, +out_path: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +s0 = Db.Stats.snap();
-    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
-    let +s1 = Db.Stats.snap();
-    if im.err.starts_with("CommentsForbidden") {
-        let _e = Io.println("error: ".concat(im.err));
-        2
-    } else if im.err != "" {
-        let _e = Io.println("error: ".concat(im.err));
-        5
-    } else {
-        let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
-        let +brc = if brc_sub != 999 {
-            brc_sub
-        } else {
-            Db.Policy.src_check_budgets(src, false)
-        };
-        let +s2 = Db.Stats.snap();
-        if brc != 0 {
-            brc
-        } else {
-            let +sr = Ir.EmitSmt.mod(im, syms);
-            let +vrc = if sr.err != "" {
-                let _e = Io.println("error: ".concat(sr.err));
-                5
-            } else {
-                Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
-            };
-            let +s3 = Db.Stats.snap();
-            if vrc != 0 {
-                vrc
-            } else {
-                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                if err != "" {
-                    let _e = Io.println(f"error: CompileError (${err})");
-                    4
-                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                    let +s4 = Db.Stats.snap();
-                    let _ok = if as_json == false { Io.println("compiled_by_dirtc: ok") } else { true };
-                    let _ps = if as_json {
-                        Db.Stats.print_compile_summary(true, Db.Stats.fmt_phase_json("lower", s0, s1), Db.Stats.fmt_phase_json("budgets", s1, s2), Db.Stats.fmt_phase_json("laws", s2, s3), Db.Stats.fmt_phase_json("codegen", s3, s4), Db.Stats.fmt_phase_json("total", s0, s4))
-                    } else {
-                        Db.Stats.print_compile_summary(false, Db.Stats.fmt_phase("lower", s0, s1), Db.Stats.fmt_phase("budgets", s1, s2), Db.Stats.fmt_phase("laws", s2, s3), Db.Stats.fmt_phase("codegen", s3, s4), Db.Stats.fmt_phase("total", s0, s4))
-                    };
-                    0
-                } else {
-                    let _e = Io.println("error: IoFailed");
-                    3
-                }
-            }
-        }
-    }
-}
-
 fn Db.Stats.count_nonempty_lines(+s: String) -> u64 {
     if s == "" {
         0
@@ -189,23 +103,6 @@ fn Db.Stats.db_run_stats(+db: String, +branch: String) -> u64 needs { Fs, Proces
             let _p = if body != "" { Io.println(body) } else { true };
             let _ps = Io.println(f"run_stats: compile_ms=${t1.sat_sub(t0).to_string()} run_ms=${t2.sat_sub(t1).to_string()} exit=${code.to_string()}");
             code
-        }
-    }
-}
-
-fn Db.Stats.dump_rc_src(+src: String, +filt: String, as_json: bool) -> u64 needs { Io } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-    if im.err != "" {
-        let _e = Io.println("error: ".concat(im.err));
-        5
-    } else {
-        let (out, cnt) = Ir.DumpRc.mod(im, syms, filt, as_json);
-        if filt != "" && cnt == 0 {
-            let _e = Io.println(f"error: DefNotFound (${filt})");
-            1
-        } else {
-            let _p = Io.println(out);
-            0
         }
     }
 }

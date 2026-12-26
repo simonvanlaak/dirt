@@ -1,0 +1,113 @@
+fn Compiler.File.compile(+src: String, +in_path: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    Compiler.File.compile_with_options(src, in_path, out_path, true, true)
+}
+
+@public fn Compiler.File.compile_with_options(+src: String, +in_path: String, +out_path: String, check_budgets: bool, verify_laws: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, im.err));
+        5
+    } else {
+        let +brc = if check_budgets == false {
+            0
+        } else if in_path == "" || src.contains("fn Core.Identity.build()") == false {
+            // WHY: Validate the same bytes we lower. Stamped compiler builds still check the original file on disk.
+            Db.Build.validate_input(src)
+        } else {
+            let +brc_sub = Db.Runner.run_self_cmd("check", in_path, "--budgets");
+            if brc_sub != 999 {
+                brc_sub
+            } else {
+                Db.Policy.src_check_budgets(src, false)
+            }
+        };
+        if brc != 0 {
+            brc
+        } else {
+            let +vrc = if verify_laws == false {
+                0
+            } else {
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                if sr.err != "" {
+                    let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, sr.err));
+                    5
+                } else {
+                    Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+                }
+            };
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let _ok = Io.println("compiled_by_dirtc: ok");
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
+@public fn Compiler.File.compile_with_stats(+src: String, +in_path: String, +out_path: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +s0 = Db.Stats.snap();
+    let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
+    let +s1 = Db.Stats.snap();
+    if im.err.starts_with("CommentsForbidden") {
+        let _e = Io.println("error: ".concat(im.err));
+        2
+    } else if im.err != "" {
+        let _e = Io.println("error: ".concat(im.err));
+        5
+    } else {
+        let +brc_sub = if in_path != "" { Db.Runner.run_self_cmd("check", in_path, "--budgets") } else { 999 };
+        let +brc = if brc_sub != 999 {
+            brc_sub
+        } else {
+            Db.Policy.src_check_budgets(src, false)
+        };
+        let +s2 = Db.Stats.snap();
+        if brc != 0 {
+            brc
+        } else {
+            let +sr = Ir.EmitSmt.mod(im, syms);
+            let +vrc = if sr.err != "" {
+                let _e = Io.println("error: ".concat(sr.err));
+                5
+            } else {
+                Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
+            };
+            let +s3 = Db.Stats.snap();
+            if vrc != 0 {
+                vrc
+            } else {
+                let (hex, err) = Ir.Amd64Mod.compile(im, syms);
+                if err != "" {
+                    let _e = Io.println(f"error: CompileError (${err})");
+                    4
+                } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                    let +s4 = Db.Stats.snap();
+                    let _ok = if as_json == false { Io.println("compiled_by_dirtc: ok") } else { true };
+                    let _ps = if as_json {
+                        Db.Stats.print_compile_summary(true, Db.Stats.fmt_phase_json("lower", s0, s1), Db.Stats.fmt_phase_json("budgets", s1, s2), Db.Stats.fmt_phase_json("laws", s2, s3), Db.Stats.fmt_phase_json("codegen", s3, s4), Db.Stats.fmt_phase_json("total", s0, s4))
+                    } else {
+                        Db.Stats.print_compile_summary(false, Db.Stats.fmt_phase("lower", s0, s1), Db.Stats.fmt_phase("budgets", s1, s2), Db.Stats.fmt_phase("laws", s2, s3), Db.Stats.fmt_phase("codegen", s3, s4), Db.Stats.fmt_phase("total", s0, s4))
+                    };
+                    0
+                } else {
+                    let _e = Io.println("error: IoFailed");
+                    3
+                }
+            }
+        }
+    }
+}
+
