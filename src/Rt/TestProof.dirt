@@ -67,6 +67,36 @@ host_test Rt.TestProof.selftest_guarded_bounds() {
     }
 }
 
+host_test Rt.TestProof.selftest_instruction_corruption() {
+    provide { RealIo } {
+        let forms = "amd64 arm64 wasm amd64.imm amd64.local".split(" ");
+        let count = for acc = 0.to_u64(); ty in "u8 u32 u64 i64".split(" ") {
+            for n = acc; op in "sat_add sat_sub".split(" ") {
+                for k = n; form in forms {
+                    let shortcut = form.starts_with("amd64.");
+                    let legal = shortcut == false || (op == "sat_sub" && ty != "i64");
+                    let ctx = Ir.Sat.emit(Ir.Bin.ctx_new(), op, ty, form, 16383);
+                    let pat = Ir.Sat.pattern(Ir.Sat.rule(op, ty), form);
+                    let buf = ctx.buf;
+                    let valid = Ir.Sat.matches(buf, 0, pat, 16383);
+                    let rejected = for ok = true; i in 0..buf.len() {
+                        let flipped = for bytes = Core.Util.empty_u64s(); j in 0..buf.len() {
+                            let b = buf.get_u64(j);
+                            bytes.push(if i == j { b.bit_xor(1) } else { b })
+                        };
+                        ok && Ir.Sat.matches(flipped, 0, pat, 16383) == false
+                    };
+                    if legal == valid && (ctx.err == "") == legal && rejected { k.wrap_add(1) } else {
+                        let _e = Io.println(f"bad saturation block: ${ty} ${op} ${form}");
+                        k
+                    }
+                }
+            }
+        };
+        assert_eq(count, 40, "all legal blocks, single-byte corruptions and illegal forms")
+    }
+}
+
 host_test Rt.TestProof.selftest_signed_saturation() {
     provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite } {
         let root = Env.get("TMPDIR");
@@ -94,6 +124,58 @@ host_test Rt.TestProof.selftest_smt_forward_callee_law() {
         let +rc = Db.Build.compile_file(src, out);
         let _rm2 = Core.Fs.rm_quiet(out);
         assert_eq(rc, 0, "law before recursive callee proves cleanly in whole-program SMT slice")
+    }
+}
+
+host_test Rt.TestProof.selftest_translation_rules() {
+    provide { RealCrypto, RealIo } {
+        // WHY: Pin all 30 reviewed patterns in order. Any rule change requires a fresh equivalence check.
+        let cases = "u8 u32 u64 i64".split(" ");
+        let ops = "sat_add sat_sub".split(" ");
+        let rules = for rows = ""; ty in cases {
+            for ts = rows; op in ops {
+                let r = Ir.Sat.rule(op, ty);
+                let targets = if r.sub && r.signed == false { "amd64 arm64 wasm amd64.imm amd64.local" } else { "amd64 arm64 wasm" };
+                for out = ts; target in targets.split(" ") {
+                    let p = Ir.Sat.pattern(r, target);
+                    f"${out}${ty} ${op} ${target} ${p}\n"
+                }
+            }
+        };
+        let ok = Crypto.sha256(rules) == "e628efae779814feef81555a418c88312d75096b37484379ad5890b461d3a204";
+        let buf = Core.Util.empty_u64s().push(3).push(32).push(128).push(1);
+        let malformed = Core.Util.empty_u64s().push(32).push(128).push(0);
+        let at = Ir.Sat.matches(buf, 1, "20@a", 128);
+        let bad = Ir.Sat.matches(buf, 1, "21@a", 128) || Ir.Sat.matches(buf, 1, "20@a", 129) || Ir.Sat.matches(buf, 1, "20", 0)
+            || Ir.Sat.matches(buf, 1, "20@a00", 128) || Ir.Sat.matches(malformed, 0, "20@a", 0) || Ir.Sat.matches(buf, 0, "", 0);
+        let fast = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_sub", "u8", "amd64.imm", 17);
+        let wasm = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "i64", "wasm", 16383);
+        let unknown = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "u64", "unknown", 0);
+        let stale = Ir.Sat.matches(fast.buf, 0, Ir.Sat.pattern(Ir.Sat.rule("sat_sub", "u8"), "amd64.imm"), 18);
+        let narrow = Ir.Sat.value(Ir.Sat.rule("sat_add", "u8"), 250, 10);
+        let neg = Ir.Sat.value(Ir.Sat.rule("sat_sub", "i64"), 0, 1);
+        let _p = if ok { true } else { Io.println(rules) };
+        assert(ok && at && bad == false && fast.err == "" && wasm.err == "" && stale == false && unknown.err.starts_with("UncheckedTranslation") && narrow == 255 && neg == 18446744073709551615, "reviewed rules and strict instruction decoder")
+    }
+}
+
+host_test Rt.TestProof.selftest_trusted_budgets() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-trust-XXXXXX", "", "", ""));
+        let db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _a = Db.Store.db_tee_src_core(db, "dev", "Leaf.f", "fn Leaf.f() -> u64 { 1 }", "helper");
+        let _b = Db.Store.db_tee_src_core(db, "dev", "Root.f", "fn Root.f() -> u64 { Leaf.f() }", "entry");
+        let roots = Core.Str.empty_strs().push("Root.f");
+        let ok = Db.Trust.measure(db, "dev", roots, 2, 128);
+        let too_many = Db.Trust.measure(db, "dev", roots, 1, 128);
+        let too_large = Db.Trust.measure(db, "dev", roots, 2, 32);
+        let missing = Db.Trust.measure(db, "dev", roots.push("Absent.f"), 3, 128);
+        let bound = Db.Trust.bound(db, "dev", "Root.f", "Leaf.f");
+        let unbound = Db.Trust.bound(db, "dev", "Leaf.f", "Root.f");
+        let rejected = Db.Trust.check(db, "dev");
+        let _rm = if job.starts_with("/tmp/apparent-dev-dirt-trust-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(ok == "" && too_many != "" && too_large != "" && missing != "" && bound && unbound == false && rejected == 7, "transitive definition and byte limits, missing dependencies and missing roots")
     }
 }
 

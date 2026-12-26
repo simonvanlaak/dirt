@@ -1,0 +1,228 @@
+struct Ir.Sat.Rule { sub: bool, signed: bool, max: u64, valid: bool }
+
+fn Ir.Sat.arm64(+r: Ir.Sat.Rule) -> String {
+    // WHY: x9 and x0 hold lhs and rhs. On overflow select the signed limit or zero on unsigned borrow.
+    let mask = if r.max == 255 { "001c4092" } else if r.max == 4294967295 { "e003002a" } else { "" };
+    if r.signed {
+        let op = if r.sub { "200100eb" } else { "200100ab" };
+        f"eaff9fd2eaffbff2eaffdff2eaffeff22bfd7f934a010bca${op}4061809a"
+    } else if r.sub { "200100eb00209f9a".concat(mask) }
+    else if mask == "" { "200100ab0a0080924021809a" }
+    else {
+        let lim = if r.max == 255 { "ea1f80d2" } else { "eaff9fd2eaffbff2" };
+        f"2001008b${lim}1f000aeb4081809a"
+    }
+}
+
+fn Ir.Sat.emit(ctx: DirectCtx, +op: String, +ty: String, +target: String, arg: u64) -> DirectCtx {
+    // WHY: Instantiate one checked instruction rule. Decode the block before appending it to the caller.
+    let pattern = Ir.Sat.pattern(Ir.Sat.rule(op, ty), target);
+    if pattern == "" { Ir.Bin.set_err(ctx, "UncheckedTranslation: missing saturation rule") } else {
+        let out = for dst = Core.Util.empty_u64s(); i in 0..pattern.len().wrap_div(2) {
+            let at = i.wrap_mul(2);
+            let tag = pattern.byte_at(at.wrap_add(1));
+            if pattern.byte_at(at) == 64 {
+                if tag == 105 { Ir.Bin.u32_le(dst, arg) } else {
+                    let offset = if tag == 97 { 0 } else if tag == 98 { 1 } else { 2 };
+                    Ir.Bin.uleb(5, dst, arg.wrap_add(offset))
+                }
+            } else { dst.push(Core.Text.hex_byte_at(pattern, at)) }
+        };
+        if Ir.Sat.matches(out, 0, pattern, arg) { Ir.Bin.with_buf(ctx, Ir.Bin.append(out.len(), ctx.buf, out, 0)) }
+        else { Ir.Bin.set_err(ctx, f"UncheckedTranslation: ${target} ${op}(${ty}) at byte ${ctx.buf.len()}") }
+    }
+}
+
+fn Ir.Sat.formula(+r: Ir.Sat.Rule, +le: String, +re: String) -> String {
+    let raw = if r.sub { f"(- ${le} ${re})" } else { f"(+ ${le} ${re})" };
+    let hi = r.max.to_string();
+    let lo = if r.signed { "(- 9223372036854775808)" } else { "0" };
+    f"(ite (> ${raw} ${hi}) ${hi} (ite (< ${raw} ${lo}) ${lo} ${raw}))"
+}
+
+fn Ir.Sat.matches(+buf: Vec<u64>, start: u64, +pattern: String, arg: u64) -> bool {
+    if start >= buf.len() || pattern == "" || pattern.len().wrap_rem(2) != 0 { false } else {
+        let end = for pos = start; i in 0..pattern.len().wrap_div(2) {
+            let at = i.wrap_mul(2);
+            let hi = pattern.byte_at(at);
+            let lo = pattern.byte_at(at.wrap_add(1));
+            if pos >= buf.len() || (i != 0 && pos == 0) { 0 }
+            else if hi != 64 {
+                let hex = "0123456789abcdef";
+                let v = buf.get_u64(pos);
+                if v > 255 || hex.byte_at(v.wrap_div(16)) != hi || hex.byte_at(v.wrap_rem(16)) != lo { 0 }
+                else { pos.wrap_add(1) }
+            } else if lo == 105 {
+                if buf.len().sat_sub(pos) < 4 || arg > 2147483647 { 0 } else {
+                    let ok = buf.get_u64(pos) == arg.wrap_rem(256)
+                        && buf.get_u64(pos.wrap_add(1)) == arg.wrap_div(256).wrap_rem(256)
+                        && buf.get_u64(pos.wrap_add(2)) == arg.wrap_div(65536).wrap_rem(256)
+                        && buf.get_u64(pos.wrap_add(3)) == arg.wrap_div(16777216);
+                    if ok { pos.wrap_add(4) } else { 0 }
+                }
+            } else if arg > 4294967293 || (lo != 97 && lo != 98 && lo != 115) { 0 }
+            else {
+                let idx = if lo == 97 { arg } else if lo == 98 { arg.wrap_add(1) } else { arg.wrap_add(2) };
+                Ir.Sat.slot_end(5, buf, pos, idx)
+            }
+        };
+        end == buf.len()
+    }
+}
+
+fn Ir.Sat.pattern(+r: Ir.Sat.Rule, +target: String) -> String {
+    if r.valid == false { "" }
+    else if target == "wasm" { Ir.Sat.wasm(r) }
+    else if target == "arm64" { Ir.Sat.arm64(r) }
+    else if target == "amd64" { Ir.Sat.x64(r, "pair") }
+    else if target == "amd64.imm" { Ir.Sat.x64(r, "imm") }
+    else if target == "amd64.local" { Ir.Sat.x64(r, "local") }
+    else { "" }
+}
+
+fn Ir.Sat.rule(+op: String, +ty: String) -> Ir.Sat.Rule {
+    // WHY: Clamp a +/- b to the type bounds. Nat and unsuffixed literals use the u64 representation.
+    let signed = ty == "i64";
+    let hi = if signed { 9223372036854775807 } else if ty == "u8" { 255 } else if ty == "u32" { 4294967295 } else { 18446744073709551615 };
+    Ir.Sat.Rule { sub: op == "sat_sub", signed: signed, max: hi, valid: Ir.Int.is_sat(op) && Lex.is_int_type(ty) }
+}
+
+fn Ir.Sat.slot_end(rem: u64, +buf: Vec<u64>, pos: u64, expected: u64) -> u64 {
+    // WHY: Check each seven-bit group, including the final continuation bit. An empty or overlong ULEB is invalid.
+    if rem == 0 || pos >= buf.len() || expected > 4294967295 { 0 }
+    else if expected < 128 {
+        if buf.get_u64(pos) == expected { pos.wrap_add(1) } else { 0 }
+    } else if buf.get_u64(pos) != expected.wrap_rem(128).wrap_add(128) { 0 }
+    else { Ir.Sat.slot_end(rem.sat_sub(1), buf, pos.wrap_add(1), expected.wrap_div(128)) }
+}
+
+fn Ir.Sat.value(+r: Ir.Sat.Rule, a: u64, b: u64) -> u64 {
+    if r.signed {
+        if r.sub { a.to_i64().sat_sub(b.to_i64()).to_u64() } else { a.to_i64().sat_add(b.to_i64()).to_u64() }
+    } else if r.sub { a.sat_sub(b) } else if b > r.max.sat_sub(a) { r.max } else { a.wrap_add(b) }
+}
+
+fn Ir.Sat.wasm(+r: Ir.Sat.Rule) -> String {
+    // WHY: @a, @b and @s are fresh consecutive locals. Check canonical ULEB128 at every store and use.
+    let start = "21@b21@a20@a20@b";
+    if r.signed {
+        let op = Core.Text.hex_byte(Ir.Wasm.sat_opcode(r.sub));
+        let sign = if Ir.Wasm.sat_sign_local(r.sub, 0, 2) == 0 { "@a" } else { "@s" };
+        f"${start}${op}21@s42ffffffffffffffffff0020@a423f878520@s20@a20@s8520@b20${sign}85834200531b"
+    } else if r.sub {
+        let mask = if r.max == 255 { "42ff0183" } else if r.max == 4294967295 { "42ffffffff0f83" } else { "" };
+        f"${start}7d420020@a20@b5a1b${mask}"
+    } else if r.max == 18446744073709551615 { f"${start}7c21@s427f20@s20@s20@a541b" }
+    else {
+        let lim = if r.max == 255 { "ff01" } else { "ffffffff0f" };
+        f"${start}7c21@s42${lim}20@s20@s42${lim}561b"
+    }
+}
+
+fn Ir.Sat.x64(+r: Ir.Sat.Rule, +form: String) -> String {
+    // WHY: AMD64 starts with lhs in rcx, rhs in rax. Unsigned subtract shortcuts start with lhs in rax.
+    let mask = if r.max == 255 { "0fb6c0" } else if r.max == 4294967295 { "89c0" } else { "" };
+    if form == "imm" && r.sub && r.signed == false { "482d@ib900000000480f42c1".concat(mask) }
+    else if form == "local" && r.sub && r.signed == false { "4829c8ba00000000480f42c2".concat(mask) }
+    else if form != "pair" { "" }
+    else if r.signed {
+        let op = if r.sub { "29" } else { "01" };
+        f"4889ca48c1fa3f49b8ffffffffffffff7f4c31c248${op}c1480f40ca4889c8"
+    } else if r.sub { "4829c1b800000000480f43c1".concat(mask) }
+    else if mask == "" { "4801c848c7c2ffffffff480f42c2" }
+    else {
+        let lim = if r.max == 255 { "ff000000" } else { "ffffffff" };
+        f"4801c8ba${lim}4839d0480f47c2"
+    }
+}
+
+law Ir.Sat.clamp_u8(x: u64) -> {
+    if x == 255 {
+        Ir.Sat.value(Ir.Sat.rule("sat_add", "u8"), x, 1) == 255
+        && Ir.Sat.value(Ir.Sat.rule("sat_sub", "u8"), x, 1) == 254
+        && Ir.Sat.value(Ir.Sat.rule("sat_sub", "u8"), 1, x) == 0
+    } else { true }
+}
+
+law Ir.Sat.immediate_bytes(x: u64) -> {
+    let buf = Core.Util.empty_u64s().push(120).push(86).push(52).push(18);
+    Ir.Sat.matches(buf, 0, "@i", 305419896)
+    && Ir.Sat.matches(buf, 0, "@i", 305419897) == false
+    && Ir.Sat.matches(Core.Util.empty_u64s().push(x), 0, "@i", x) == false
+}
+
+law Ir.Sat.invalid_type(arg: u64) -> {
+    Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "f64", "amd64", arg).err == "UncheckedTranslation: missing saturation rule"
+    && Ir.Sat.emit(Ir.Bin.ctx_new(), "wrap_add", "u8", "wasm", arg).err == "UncheckedTranslation: missing saturation rule"
+}
+
+law Ir.Sat.local_bytes(x: u64) -> {
+    let buf = Core.Util.empty_u64s().push(128).push(1);
+    Ir.Sat.matches(buf, 0, "@a", 128)
+    && Ir.Sat.matches(buf, 0, "@b", 127)
+    && Ir.Sat.matches(buf, 0, "@s", 126)
+    && Ir.Sat.matches(buf, 0, "@s", 127) == false
+    && Ir.Sat.matches(buf, 0, "@x", x) == false
+}
+
+law Ir.Sat.local_truncation(x: u64) -> {
+    Ir.Sat.slot_end(0, Core.Util.empty_u64s().push(x), 0, x) == 0
+    && Ir.Sat.slot_end(5, Core.Util.empty_u64s().push(128), 0, 128) == 0
+    && Ir.Sat.slot_end(5, Core.Util.empty_u64s().push(128).push(1), 0, 128) == 2
+    && Ir.Sat.slot_end(5, Core.Util.empty_u64s().push(128).push(0), 0, 0) == 0
+}
+
+law Ir.Sat.one_byte(arg: u64) -> {
+    let buf = Core.Util.empty_u64s().push(32);
+    Ir.Sat.matches(buf, 0, "20", arg)
+    && Ir.Sat.matches(buf, 0, "21", arg) == false
+    && Ir.Sat.matches(buf, 0, "2", arg) == false
+    && Ir.Sat.matches(buf, 1, "20", arg) == false
+    && Ir.Sat.matches(Core.Util.empty_u64s().push(288), 0, "20", arg) == false
+    && Ir.Sat.matches(buf, 0, "30", arg) == false
+}
+
+law Ir.Sat.reject_empty_slot(expected: u64) -> {
+    Ir.Sat.slot_end(5, Core.Util.empty_u64s(), 0, expected) == 0
+}
+
+law Ir.Sat.reject_empty_template(x: u64) -> {
+    Ir.Sat.matches(Core.Util.empty_u64s().push(x), 0, "", 0) == false
+}
+
+law Ir.Sat.reject_missing_block(arg: u64) -> {
+    Ir.Sat.matches(Core.Util.empty_u64s(), 0, "20@a", arg) == false
+}
+
+law Ir.Sat.reject_missing_rule(arg: u64) -> {
+    Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "i64", "unknown", arg).err == "UncheckedTranslation: missing saturation rule"
+}
+
+law Ir.Sat.reject_unknown_target(x: String) -> {
+    Ir.Sat.pattern(Ir.Sat.rule(x, "u64"), "unknown") == ""
+}
+
+law Ir.Sat.signed_modes(sub: bool) -> {
+    let r = Ir.Sat.rule(if sub { "sat_sub" } else { "sat_add" }, "i64");
+    r.valid && r.signed && r.sub == sub && r.max == 9223372036854775807
+}
+
+law Ir.Sat.signed_sub_spec(x: String) -> {
+    let r = Ir.Sat.rule("sat_sub", "i64");
+    let hi = r.max.to_string();
+    let raw = f"(- ${x} 1)";
+    Ir.Sat.formula(r, x, "1") == f"(ite (> ${raw} ${hi}) ${hi} (ite (< ${raw} (- 9223372036854775808)) (- 9223372036854775808) ${raw}))"
+}
+
+law Ir.Sat.unsigned_sub_blocks(x: String) -> {
+    let r = Ir.Sat.rule("sat_sub", "u64");
+    Ir.Sat.x64(r, x) == (if x == "imm" { "482d@ib900000000480f42c1" } else if x == "local" { "4829c8ba00000000480f42c2" } else if x == "pair" { "4829c1b800000000480f43c1" } else { "" })
+    && Ir.Sat.arm64(r) == "200100eb00209f9a"
+    && Ir.Sat.wasm(r) == "21@b21@a20@a20@b7d420020@a20@b5a1b"
+}
+
+law Ir.Sat.width_bounds(x: String) -> {
+    Ir.Sat.rule(x, "u8").max == 255 && Ir.Sat.rule(x, "u32").max == 4294967295 && Ir.Sat.rule(x, "u64").max == 18446744073709551615
+    && Ir.Sat.rule(x, "f64").valid == false
+}
+

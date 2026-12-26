@@ -77,13 +77,14 @@ fn Db.Policy.budget_mode(+db: String, +branch: String, as_json: bool, reuse: boo
     let +is_sh = Db.Policy.is_self_hosting(db);
     let +sh_tag = if is_sh && branch != "main" { "sh_ratchet" } else if is_sh { "sh_main" } else { "full" };
     let +compiler = Core.Hash.compiler_id();
-    let +cfg_raw = f"lang_v5:${compiler}:40:8000:1000:8:40:2:6:3:${sh_tag}";
+    let +cfg_raw = f"lang_v6:${compiler}:40:8000:1000:8:40:2:6:3:${sh_tag}";
     let +deps = Db.Identity.closure(db, branch);
     let +src = Db.Identity.source(db, branch);
     let +base = if sh_tag == "sh_ratchet" { Db.Identity.source(db, "main") } else { "none" };
     let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${deps}\n${src}\n${base}");
     let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
-    if deps.len() == 0 || src.len() == 0 || base.len() == 0 { 3 } else if is_sh && Db.Identity.has_commands(db, branch) && Db.Identity.dispatch_gate(db, branch) != 0 { 7 } else if reuse && compiler.len() == 64 && cached == "pass" {
+    let has_kernel = is_sh && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", Core.Str.empty_strs().push("main").push(branch)).where_eq("name", "Smt.Cert.portable").limit(1)) == "1";
+    if deps.len() == 0 || src.len() == 0 || base.len() == 0 { 3 } else if has_kernel && Db.Trust.check(db, branch) != 0 { 7 } else if is_sh && Db.Identity.has_commands(db, branch) && Db.Identity.dispatch_gate(db, branch) != 0 { 7 } else if reuse && compiler.len() == 64 && cached == "pass" {
         let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"violations\":[]}") } else { true };
         0
     } else {
@@ -388,6 +389,8 @@ fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: bool) -> bool
         if self_hosting {
             name.starts_with("Smt.")
                 || name.starts_with("Check.")
+                || name.starts_with("Ir.Sat.")
+                || name.starts_with("Db.Trust.")
                 || name.starts_with("Db.Policy.")
                 || name.starts_with("Db.Merge.")
                 || name.starts_with("Db.LawReq.")
@@ -567,6 +570,8 @@ law Db.Policy.is_tcb_def_exact(+name: String, +src: String, self_hosting: bool) 
             if self_hosting {
                 name.starts_with("Smt.")
                     || name.starts_with("Check.")
+                    || name.starts_with("Ir.Sat.")
+                    || name.starts_with("Db.Trust.")
                     || name.starts_with("Db.Policy.")
                     || name.starts_with("Db.Merge.")
                     || name.starts_with("Db.LawReq.")

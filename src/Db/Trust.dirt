@@ -1,0 +1,44 @@
+fn Db.Trust.bound(+db: String, +br: String, +src: String, +dep: String) -> bool needs { Sqlite } {
+    Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", br).where_eq("def_name", src).where_eq("dep_name", dep).limit(1)) == "1"
+}
+
+fn Db.Trust.check(+db: String, +br: String) -> u64 needs { Sqlite, Io } {
+    // WHY: Bound reachable definitions and UTF-8 bytes separately. These fixed caps do not grow with main.
+    let replay = Db.Trust.measure(db, br, Core.Str.empty_strs().push("Smt.Cert.portable"), 165, 102400);
+    let types = Db.Trust.measure(db, br, "Check.Types.types_compat Check.Types.check_binop_ok Check.Types.resolve_concrete_ty Check.Types.unify_types Lex.is_int_type".split(" "), 14, 4800);
+    let sat = Db.Trust.measure(db, br, "Ir.Sat.emit Ir.Sat.formula Ir.Sat.value".split(" "), 25, 10500);
+    let err = if replay != "" { f"replay: ${replay}" } else if types != "" { f"integer typing: ${types}" } else if sat != "" { f"saturation: ${sat}" } else { "" };
+    if err != "" {
+        let _e = Io.println(f"error: TrustedCoreBudget (${err})");
+        7
+    } else {
+        let bindings = "Ir.Amd64Op.int_op:Ir.Sat.emit Ir.Amd64Op.int_op_slow:Ir.Sat.emit Ir.Arm64.int_op:Ir.Sat.emit Ir.Wasm.int_op:Ir.Sat.emit Ir.Sat.emit:Ir.Sat.matches Ir.EmitSmt.int_op:Ir.Sat.formula Cli.InterpOps.eval_intop:Ir.Sat.value Smt.Cert.portable:Smt.Replay.check".split(" ");
+        let broken = for missing = ""; edge in bindings {
+            let pair = edge.split(":");
+            if Db.Trust.bound(db, br, pair.get_str(0), pair.get_str(1)) { missing } else { break edge }
+        };
+        if broken == "" { 0 } else {
+            let _e = Io.println(f"error: UncheckedTranslation (missing dependency ${broken})");
+            7
+        }
+    }
+}
+
+fn Db.Trust.measure(+db: String, +br: String, +roots: Vec<String>, defs: u64, bytes: u64) -> String needs { Sqlite } {
+    // WHY: Follow the same transitive dependency graph as kernel export. Moving work into a helper still counts.
+    let seed = Core.Sql.from("defs").select("name").where_eq("branch", br).where_in("name", roots);
+    let seen = Core.Sql.run_ro(db, seed.order_by("name", ""));
+    let q = Core.Sql.from("defs").with_recursive("needed", "name", seed, Db.Schema.cov_rec(br, "needed"))
+        .select("COUNT(*), COALESCE(SUM(length(CAST(src AS BLOB))), 0)").where_eq("branch", br)
+        .where_in_sub("name", Core.Sql.from("needed").select("name"));
+    let stats = Core.Sql.run_ro(db, q);
+    let fields = stats.split("\t");
+    let n = Core.Str.str_to_u64(fields.get_str(0));
+    let size = Core.Str.str_to_u64(fields.get_str(1));
+    if seen.starts_with("ERROR") || seen == "OK" || seen == "" || seen.split("\n").len() != roots.len() {
+        f"missing root (found ${seen})"
+    } else if fields.len() != 2 || n < roots.len() || size == 0 { f"invalid dependency closure (${stats})" }
+    else if n > defs || size > bytes { f"${n}/${defs} definitions, ${size}/${bytes} source bytes" }
+    else { "" }
+}
+
