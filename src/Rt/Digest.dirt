@@ -1,0 +1,96 @@
+@runtime(ext) fn Rt.Digest.error(msg:u64)->u64 { Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Crypto.sha256")) }
+
+@runtime(ext) fn Rt.Digest.ext__RealCrypto__sha256_abort(id:u64)->u64 {
+    let +slot = if id == 0 { 0 } else { Rt.Digest.slot(32,id) };
+    if slot == 0 { Rt.Digest.error(__dirt_str_ptr("Invalid SHA-256 handle")) } else {
+        let _drop = Rt.Digest.release(slot);
+        Rt.Test.rt__res_ok(1)
+    }
+}
+
+@runtime(ext) fn Rt.Digest.ext__RealCrypto__sha256_finish(id:u64)->u64 {
+    let +slot = if id == 0 { 0 } else { Rt.Digest.slot(32,id) };
+    if slot == 0 { Rt.Digest.error(__dirt_str_ptr("Invalid SHA-256 handle")) } else {
+        let +p = __dirt_gget(slot);
+        let +buf = __dirt_alloc(72);
+        let +ok = __dirt_ccall(__dirt_ld64(p,40),__dirt_ld64(p,16),buf,buf.wrap_add(64),0,0,0);
+        let _drop = Rt.Digest.release(slot);
+        if ok == 1 && __dirt_ld64(buf,64).bit_and(4294967295) == 32 { Rt.Test.rt__res_ok(Rt.Crypto.rt_bytes_to_hex_loop(33,buf,0,32,Rt.Core.rt_str_alloc(65))) } else { Rt.Digest.error(__dirt_str_ptr("SHA-256 finish failed")) }
+    }
+}
+
+@runtime(ext) fn Rt.Digest.ext__RealCrypto__sha256_init()->u64 {
+    let +slot = Rt.Digest.slot(32,0);
+    let +id = __dirt_gget(685).wrap_add(1);
+    let +old = __dirt_gget(684);
+    let +lib = if old != 0 { old } else { __dirt_dlopen(__dirt_str_ptr("libcrypto.so.3"),2) };
+    if lib == 0 { Rt.Digest.error(__dirt_str_ptr("OpenSSL 3 unavailable")) } else {
+        let _save = __dirt_gset(684,lib);
+        if slot == 0 || id == 0 { Rt.Digest.error(__dirt_str_ptr("SHA-256 handle limit")) } else { Rt.Digest.start(lib,slot,id) }
+    }
+}
+
+@runtime(ext) fn Rt.Digest.ext__RealCrypto__sha256_update(id:u64,chunk:u64)->u64 {
+    let +slot = if id == 0 { 0 } else { Rt.Digest.slot(32,id) };
+    if slot == 0 { Rt.Digest.error(__dirt_str_ptr("Invalid SHA-256 handle")) } else {
+        let +p = __dirt_gget(slot);
+        if __dirt_ccall(__dirt_ld64(p,32),__dirt_ld64(p,16),__dirt_ld64(chunk,8),__dirt_ld64(chunk,0),0,0,0) == 1 { Rt.Test.rt__res_ok(1) } else {
+            let _drop = Rt.Digest.release(slot);
+            Rt.Digest.error(__dirt_str_ptr("SHA-256 update failed"))
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Digest.reap(rem:u64,owner:u64)->u64 {
+    if rem == 0 { 0 } else {
+        let +slot = rem.wrap_add(963);
+        let +p = __dirt_gget(slot);
+        let _drop = if p != 0 && __dirt_ld64(p,8) == owner { Rt.Digest.release(slot) } else { 0 };
+        Rt.Digest.reap(rem.sat_sub(1),owner)
+    }
+}
+
+@runtime(ext) fn Rt.Digest.release(slot:u64)->u64 {
+    let +p = __dirt_gget(slot);
+    let _clear = __dirt_gset(slot,0);
+    let _free = __dirt_ccall(__dirt_ld64(p,24),__dirt_ld64(p,16),0,0,0,0,0);
+    __dirt_sys6(11,p,4096,0,0,0,0)
+}
+
+@runtime(ext) fn Rt.Digest.slot(rem:u64,id:u64)->u64 {
+    if rem == 0 { 0 } else {
+        let +slot = rem.wrap_add(963);
+        let +p = __dirt_gget(slot);
+        if (p == 0 && id == 0) || (p != 0 && id != 0 && __dirt_ld64(p,0) == id && __dirt_ld64(p,8) == __dirt_gget(858)) { slot }
+        else { Rt.Digest.slot(rem.sat_sub(1),id) }
+    }
+}
+
+@runtime(ext) fn Rt.Digest.start(lib:u64,slot:u64,id:u64)->u64 {
+    let +f0 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_MD_CTX_new"));
+    let +f1 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_MD_CTX_free"));
+    let +f2 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_sha256"));
+    let +f3 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_DigestInit_ex"));
+    let +f4 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_DigestUpdate"));
+    let +f5 = __dirt_dlsym(lib,__dirt_str_ptr("EVP_DigestFinal_ex"));
+    if f0 == 0 || f1 == 0 || f2 == 0 || f3 == 0 || f4 == 0 || f5 == 0 { Rt.Digest.error(__dirt_str_ptr("Missing OpenSSL EVP symbols")) } else {
+        let +md = __dirt_ccall(f2,0,0,0,0,0,0);
+        let +ctx = __dirt_ccall(f0,0,0,0,0,0,0);
+        let +p = if ctx != 0 && md != 0 && __dirt_ccall(f3,ctx,md,0,0,0,0) == 1 { __dirt_sys6(9,0,4096,3,34,18446744073709551615,0) } else { 0 };
+        if p == 0 || p >= 18446744073709547520 {
+            let _free = if ctx != 0 { __dirt_ccall(f1,ctx,0,0,0,0,0) } else { 0 };
+            Rt.Digest.error(__dirt_str_ptr("SHA-256 initialization failed"))
+        } else {
+            let _id = __dirt_st64(p,0,id);
+            let _owner = __dirt_st64(p,8,__dirt_gget(858));
+            let _ctx = __dirt_st64(p,16,ctx);
+            let _free = __dirt_st64(p,24,f1);
+            let _update = __dirt_st64(p,32,f4);
+            let _final = __dirt_st64(p,40,f5);
+            let _next = __dirt_gset(685,id);
+            let _live = __dirt_gset(slot,p);
+            Rt.Test.rt__res_ok(id)
+        }
+    }
+}
+
