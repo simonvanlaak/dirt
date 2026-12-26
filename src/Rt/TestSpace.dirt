@@ -17,6 +17,26 @@ host_test Rt.TestSpace.selftest_capacity_wrappers() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_check_proof_scratch() {
+    provide { RealFs, RealArena, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_check_scratch.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _main = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { 42 }", "run");
+        let _a = Db.Store.db_tee_src_core(db, "dev", "alpha", "law alpha(x: u64) -> { x.wrap_add(0) == x }", "identity");
+        let _b = Db.Store.db_tee_src_core(db, "dev", "beta", "law beta(x: u64) -> { x.wrap_add(1) == x }", "counterexample");
+        let +quiet = Db.Query.db_check_opts(db, "dev", true);
+        let +failed = Core.Sql.run(db, Core.Sql.from("verdicts").select("count(*)").where_eq("branch", "dev").where_eq("law_name", "beta").where_eq("status", "fail"));
+        let +loud = Db.Query.db_check_opts(db, "dev", false);
+        let _fix = Db.Store.db_tee_src_core(db, "dev", "beta", "law beta(x: u64) -> { x.sat_sub(0) == x }", "identity");
+        let +ok = Db.Query.db_check_opts(db, "dev", true);
+        let _cl = Core.Fs.rm_quiet(db);
+        assert(quiet == 6 && loud == 6 && failed == "1", "both check paths report the second law after resetting the first")
+            .wrap_add(assert(ok == 0, "fixed law rechecks successfully after a failure"))
+    }
+}
+
 host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
         let +src = "fn main() -> u64 { provide { RealClock, RealFs } {\n    let +a = MemStats::alloc_count();\n    let +f = MemStats::free_count();\n    let +now = for t = 0; i in 0..10000 { Clock.now() };\n    let +clock_a = MemStats::alloc_count().sat_sub(a);\n    let +clock_f = MemStats::free_count().sat_sub(f);\n    let +fa = MemStats::alloc_count();\n    let +ff = MemStats::free_count();\n    let +bytes = for v = 0; j in 0..10000 { match Fs.read_file(\"/dev/null\") { Ok(s) => v.wrap_add(s.len()), Err(e) => 1 } };\n    let +read_a = MemStats::alloc_count().sat_sub(fa);\n    let +read_f = MemStats::free_count().sat_sub(ff);\n    if now == 0 || bytes != 0 { 1 }\n    else if clock_a != clock_f { 2 }\n    else if read_f < 20000 || read_a > read_f.wrap_add(30000) { 3 }\n    else { 42 }\n} }";
