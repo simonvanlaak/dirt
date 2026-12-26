@@ -97,6 +97,20 @@ host_test Rt.TestProof.selftest_instruction_corruption() {
     }
 }
 
+host_test Rt.TestProof.selftest_predecessor_bounds() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let cases = Emit.Build.compile_dirt_source("fn clamp(i: u64, n: u64) -> u64 { if n == 0 { 0 } else if i >= n { n.sat_sub(1) } else { i } }\nfn prev(i: u64, n: u64) -> u64 { let c = clamp(i, n); c.sat_sub(1) }\nlaw nested(i: u64, n: u64) -> { n == 0 || prev(i, n) < n }\nlaw guarded(i: u64, n: u64) -> { n == 0 || i > n || i.sat_sub(1) < n }\nlaw zero(i: u64, n: u64) -> { prev(i, n) < n }\nlaw off_by_one(i: u64, n: u64) -> { n == 0 || i > n || i.sat_sub(0) < n }\nfn main() -> u64 { 0 }\n");
+        let errors = assert(cases.err == "" && cases.law_names.len() == 4, "lower predecessor controls");
+        for n = errors; i in 0..2 {
+            let good = cases.law_smts.get_str(i);
+            let bad = cases.law_smts.get_str(i +% 2);
+            let code = Smt.Derive.issue(good);
+            n +% assert(code != "" && Smt.Replay.check(good, code), cases.law_names.get_str(i))
+              +% assert(Smt.Derive.issue(bad) == "" && !Smt.Replay.check(bad, code), cases.law_names.get_str(i +% 2))
+        }
+    }
+}
+
 host_test Rt.TestProof.selftest_signed_saturation() {
     provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite } {
         let root = Env.get("TMPDIR");

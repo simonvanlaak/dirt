@@ -1,0 +1,128 @@
+fn Cli.Discovery.cases() -> Vec<String> {
+    r#"cat.batch|1|cat Foo.a Foo.b Foo.c Foo.d Foo.e Foo.f|fn Foo.f|dirt cat
+cat.ranges|1|cat Foo.a Foo.b:1..12 Bar.c:1..8|8:|dirt cat Foo.a Foo.b:1..12 Bar.c:1..8
+grep.scoped|1|grep Foo.a --ns Foo -l|Foo.b|--ns
+callers.direct|1|callers Foo.a --direct|Foo.a <- Foo.b|callers
+context.edit|1|context Foo.a --for edit|Foo.b|context
+check.budgets|1|check --budgets||dirt check
+patch.multi|1|patch Foo.b 7 9 --all --msg edit --dry-run|9|patch
+find.recovery|2|cat Foo.missing~find Foo.a|Foo.a|find
+mv.namespace|1|mv Foo.a Foo.b --to Moved. --msg move|Moved.b|mv"#.split("\n")
+}
+
+fn Cli.Discovery.example(+db: String, +cmd: String) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let args = cmd.split(" ");
+    let head = Core.Str.empty_strs().push("dirt").push(args.get_str(0)).push(db).push("dev");
+    let av = Cli.Args.drop_prefix_loop(args.len(), args, 1, head);
+    let spec = Cli.Registry.resolve(av);
+    let (parsed, err) = Cli.Parse.prepare(spec, av, Core.Str.empty_strs());
+    if err != "" || parsed.db != db || parsed.branch != "dev" { (1, err) } else {
+        let ctx = Cli.Execution.selected(parsed, av, "");
+        let q = Cli.Execution.attach(parsed, ctx);
+        if Cli.Execution.guard(ctx) != "" || q.db != db || q.branch != "dev" { (9, "invalid fixture") }
+        else if spec.binding == "adapter" {
+            let _start = IoCap.clear();
+            let (rc, _, _) = Cli.Execute.operation(q, q.av);
+            (rc, IoCap.drain())
+        } else {
+            let result = Cli.Execute.dispatch(q);
+            Cli.Render.checked(q, result, Cli.Page.snapshot(q))
+        }
+    }
+}
+
+fn Cli.Discovery.matches(+id: String, +text: String, +db: String) -> bool needs { Sqlite } {
+    if id == "cat.batch" {
+        let names = "Foo.a Foo.b Foo.c Foo.d Foo.e Foo.f".split(" ");
+        let sources = for all = Core.Str.empty_strs(); name in names { all.push(Db.Schema.get_def_src(db, "dev", name)) };
+        text == Cli.Registry.join(sources, "\n\n")
+    } else if id == "cat.ranges" {
+        text.contains("12:") && text.contains("13:") == false && text.ends_with("8:     let _c6 = 6;")
+    } else if id == "grep.scoped" { text == "Foo.a\nFoo.b" }
+    else if id == "patch.multi" { text.contains("9.wrap_add(9)") && text.contains("dry-run") }
+    else if id == "mv.namespace" { Db.Schema.get_def_src(db, "dev", "Moved.b").contains("Moved.a()") }
+    else { true }
+}
+
+fn Cli.Discovery.observe(+path: String, +raw: Vec<String>, rc: u64, bytes: u64) -> bool needs { Process } {
+    let input = Cli.Parse.global(raw);
+    let av = input.args;
+    let cmd = Cli.Registry.resolve(av).path;
+    let args = input.globals;
+    let branch = Core.Args.has_flag(args, "--branch");
+    let help = Core.Args.has_flag(args, "--help") || cmd == "help";
+    let range = Core.Args.has_flag(av, "--lines") || (cmd == "cat" && Cli.Registry.join(av, " ").contains(":"));
+    let json = Core.Args.has_flag(args, "--json");
+    let single = cmd == "cat" && av.len() == 3;
+    let event = f"{\"cmd\":\"${cmd.json_escape()}\",\"exit\":${rc},\"bytes\":${bytes},\"branch\":${branch},\"help\":${help},\"range\":${range},\"json\":${json},\"single\":${single}}";
+    Core.Proc.run_out("sh", "-c", "umask 077; printf '%s\\n' \"$1\" >> \"$2\"", "_", event, path).starts_with("0\n")
+}
+
+fn Cli.Discovery.run() -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-contract-XXXXXX", "", "", "");
+    let dir = Core.Text.first_out_line(mk);
+    if mk.starts_with("0\n") == false || dir.starts_with("/tmp/apparent-dev-dirt-contract-") == false {
+        Cli.Result.text(3, "FixtureFailed", "error: cannot create fixture")
+    } else {
+        let db = dir.concat("/fixture.db");
+        let setup = Db.Schema.init_core_tables(db);
+        let names = "Foo.a Foo.b Foo.c Foo.d Foo.e Foo.f Bar.c".split(" ");
+        let ready = for ok = setup; name in names {
+            let body = for acc = ""; i in 0..12 { acc.concat(f"    let _c${i} = ${i};\n") };
+            let src = if name == "Foo.b" { f"fn Foo.b() -> u64 {\n${body}    Foo.a().wrap_add(7.wrap_add(7))\n}" }
+                else if name == "Bar.c" { f"fn Bar.c() -> u64 {\n${body}    0\n}" }
+                else { f"fn ${name}() -> u64 { 1 }" };
+            let result = Db.Store.db_tee_src_core(db, "dev", name, src, "fixture");
+            ok && result.starts_with("error:") == false
+        };
+        let cases = Cli.Discovery.cases();
+        let (passed, lines) = for (n, log) = (0, Core.Str.empty_strs()); row in cases {
+            let (ok, line) = Cli.Discovery.verify(db, row);
+            (if ok { n.wrap_add(1) } else { n }, log.push(line))
+        };
+        let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        let summary = Cli.Registry.join(lines.push(f"${passed}/${cases.len()} passed"), "\n");
+        if ready && passed == cases.len() { Cli.Result.text(0, "OK", summary) }
+        else { Cli.Result.text(7, "DiscoveryFailure", summary) }
+    }
+}
+
+fn Cli.Discovery.verify(+db: String, +row: String) -> (bool, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let v = row.split("|");
+    let id = v.get_str(0);
+    let cmds = v.get_str(2).split("~");
+    let verb = cmds.get_str(0).split(" ").get_str(0);
+    let help = Cli.Result.help(verb, false);
+    let schema = Cli.Result.help(verb, true);
+    let example = "dirt ".concat(Cli.Registry.join(cmds, "\n  dirt "));
+    let limit = Core.Str.str_to_u64(v.get_str(1));
+    let skill = Core.Docs.dirt_skill_text().contains(v.get_str(4));
+    let docs = Cli.Registry.join(help.lines, "\n").contains(example) && schema.details.contains(example.json_escape()) && schema.details.contains(id);
+    let allowed = Cli.Discovery.within(cmds.len(), limit);
+    let (valid, text) = if allowed == false { (false, "") } else { for (ok, out) = (true, ""); cmd in cmds {
+        let (rc, body) = Cli.Discovery.example(db, cmd);
+        let matched = if cmd == "cat Foo.missing" { rc == 3 && body.contains("DefNotFound") } else { rc == 0 };
+        (ok && matched, body)
+    } };
+    let expected = v.get_str(3);
+    let output = (expected == "" || text.contains(expected)) && Cli.Discovery.matches(id, text, db);
+    let reason = if allowed == false { "over budget" } else if skill && docs {
+        if valid && output { "" } else { "unexpected result" }
+    } else { "skill, help or schema drift" };
+    let mark = if reason.is_empty() { "PASS" } else { "FAIL" };
+    (reason == "", f"${mark} ${id} ${cmds.len()}/${limit} ${reason}".trim())
+}
+
+fn Cli.Discovery.within(count: u64, limit: u64) -> bool {
+    count > 0 && count <= limit
+}
+
+law Cli.Discovery.budget_spec(n: u64) -> {
+    Cli.Discovery.within(n, n) == (n > 0) && Cli.Discovery.within(0, n) == false
+    && Cli.Discovery.within(n, n.sat_sub(1)) == false
+}
+
+law Cli.Discovery.catalog_spec(x: u64) -> {
+    Cli.Discovery.cases().len() == 9 && x == x
+}
+

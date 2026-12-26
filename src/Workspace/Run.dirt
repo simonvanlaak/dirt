@@ -1,0 +1,22 @@
+@public fn Workspace.Run.execute(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +h = Db.Identity.artifact_key(db, src);
+        let +bin = f"/tmp/dirt_bin_${h}";
+        let +brc = Db.Identity.compile_cached(src, bin, db, branch);
+        if brc != 0 {
+            brc
+        } else {
+            let +res = Core.Proc.run_out(bin, "", "", "", "", "");
+            let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+            let +code = Core.Str.str_to_u64(res.slice(0, nl));
+            let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+            let _p = if body != "" { Io.println(body) } else { true };
+            code
+        }
+    }
+}
+
