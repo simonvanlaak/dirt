@@ -1,6 +1,7 @@
 fn Ir.RtBundle.add_rodata_raw(ctx: DirectCtx, +raw: String) -> (DirectCtx, u64) {
-    let +off = ctx.rodata.len();
-    let +ro1 = Ir.Bin.push_ascii(raw.len().wrap_add(1), ctx.rodata, raw, 0).push(0);
+    let +off = ctx.rodata.len() +| 8;
+    let +head = Ir.Bin.u32_le(Ir.Bin.u32_le(ctx.rodata, raw.len()), 3512160844);
+    let +ro1 = Ir.Bin.push_ascii(raw.len().wrap_add(1), head, raw, 0).push(0);
     let +nc = DirectCtx {
         buf: ctx.buf,
         rodata: ro1,
@@ -69,14 +70,17 @@ fn Ir.RtBundle.emit_bundle_fn(ctx: DirectCtx, +syms: SymTables) -> DirectCtx {
     let +i2 = Ir.RtBundle.emit_tier_arm(i1, 34, syms.struct_fields.get_str("$rt_index:core2"));
     let +i3 = Ir.RtBundle.emit_tier_arm(i2, 36, syms.struct_fields.get_str("$rt_index:sys"));
     let +i4 = Ir.RtBundle.emit_tier_arm(i3, 40, syms.struct_fields.get_str("$rt_index:ext"));
-    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(i4, "");
+    let (index, blob) = Ir.Object.compile(syms);
+    let +i5 = Ir.RtBundle.emit_tier_arm(i4, 49, index);
+    let +i6 = Ir.RtBundle.emit_tier_arm(i5, 50, blob);
+    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(i6, "");
     let +fpos = c6.buf.len().wrap_add(3);
     let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(c6.buf, 72, 141, 5), 0), 195);
     Ir.Bin.add_fix(Ir.Bin.with_buf(c6, b1), fpos, off_empty.to_string(), 2)
 }
 
 fn Ir.RtBundle.emit_tier_arm(ctx: DirectCtx, tier: u64, +raw: String) -> DirectCtx {
-    let (c1, off) = Ir.RtBundle.add_rodata_raw(ctx, raw);
+    let (c1, off) = if tier == 50 { Ir.Object.binary(ctx, raw) } else { Ir.RtBundle.add_rodata_raw(ctx, raw) };
     let +b0 = Ir.Bin.p2(Ir.Bin.p4(c1.buf, 72, 131, 255, tier), 117, 8);
     let +fpos = b0.len().wrap_add(3);
     let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0), 195);

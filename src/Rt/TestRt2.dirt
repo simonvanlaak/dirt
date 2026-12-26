@@ -127,6 +127,16 @@ host_test Rt.TestRt2.selftest_first_class_runtime() {
     let +root = Ir.Bin.add_fix(Ir.Bin.ctx_new(), 0, "fn_u__Rt__Demo__probe", 1);
     let _idx = assert(index.starts_with("fn_u__Rt__Demo__probe ") && Ir.Amd64Link.slice(root, bundle, index) == bundle.concat("\n"), "runtime index resolves a reachable function");
     let _fallback = assert_eq(Ir.Amd64Link.slice(root, bundle, ""), bundle, "missing index preserves full runtime");
+    let (objects, code) = Ir.Object.compile(syms_ok);
+    let _packed = assert(objects.starts_with("fn_u__Rt__Demo__probe 1 0 ") && code.len() > 0, "runtime object collected");
+    let +calls = "entry 1 0 8 1 0 leaf 4 @0\nleaf 2 18 1 0\n";
+    let +blob = "abcdefghZx";
+    let +base = Ir.Bin.add_fix(Ir.Bin.with_buf(Ir.Bin.ctx_new(), Core.Util.empty_u64s().push(0)), 0, "entry", 1);
+    let +limited = Ir.Object.link(base, 1, calls, blob);
+    let _mask = assert(limited.fn_off.contains("leaf") == false && Ir.Amd64Link.has_unresolved(16, limited, 0), "unavailable tier requires fallback");
+    let +linked = Ir.Object.link(base, 3, calls, blob);
+    let _rel = assert(linked.fn_off.get_u64("entry") == 1 && linked.fn_off.get_u64("leaf") == 9 && linked.buf.get_u64(9) == 120 && linked.fix_pos.get_u64(1) == 1, "runtime functions and call relocated");
+    let _data = assert(linked.rodata.get_u64(0) == 90 && linked.fix_pos.get_u64(2) == 5 && linked.fix_kind.get_u64(2) == 2 && Ir.Amd64Link.has_unresolved(16, linked, 0) == false, "data and transitive closure resolved");
     let (hex, err) = Ir.Amd64Mod.compile(im_ok, syms_ok);
     let _c4 = assert_eq(err, "", "bundled binary compiles");
     let +outp = "/tmp/dirt_rt_bundle_test";

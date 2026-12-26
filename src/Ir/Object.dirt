@@ -1,0 +1,196 @@
+fn Ir.Object.append(ctx: DirectCtx, +row: Vec<String>, +blob: String) -> DirectCtx {
+    let +start = Core.Str.str_to_u64(row.get_str(2)).wrap_div(2);
+    let +len = Core.Str.str_to_u64(row.get_str(3));
+    let +base = ctx.buf.len();
+    let +next = Ir.Bin.def_sym(ctx, row.get_str(0), base);
+    let code = for b = next.buf; i in 0..len {
+        b.push(blob.byte_at(start +| i))
+    };
+    let +robase = next.rodata.len();
+    let +rstart = start +| len;
+    let +rn = Core.Str.str_to_u64(row.get_str(4));
+    let +ro = for b = next.rodata; i in 0..rn {
+        b.push(blob.byte_at(rstart +| i))
+    };
+    let +joined = DirectCtx {
+        buf: code, rodata: ro, str_off: next.str_off, fn_idx: next.fn_idx, fn_off: next.fn_off,
+        locals: next.locals, providers: next.providers, fix_pos: next.fix_pos, fix_sym: next.fix_sym,
+        fix_kind: next.fix_kind, n_locals: next.n_locals, tco_off: next.tco_off, err: next.err,
+    };
+    for c = joined; k in 0..row.len().sat_sub(5).wrap_div(2) {
+        let +p = 5 +| k.wrap_mul(2);
+        let +pos = base +| Core.Str.str_to_u64(row.get_str(p));
+        let +sym = row.get_str(p +| 1);
+        if sym.starts_with("@") {
+            Ir.Bin.add_fix(c, pos, (robase +| Core.Str.str_to_u64(sym.slice(1, sym.len()))).to_string(), 2)
+        } else { Ir.Bin.add_fix(c, pos, sym, 1) }
+    }
+}
+
+fn Ir.Object.binary(ctx: DirectCtx, +raw: String) -> (DirectCtx, u64) {
+    let +off = ctx.rodata.len() +| 8;
+    let +n = raw.len().wrap_div(2);
+    let +head = Ir.Bin.u32_le(Ir.Bin.u32_le(ctx.rodata, n), 3512160844);
+    let +payload = for b = head; i in 0..n { b.push(Core.Text.hex_byte_at(raw, i.wrap_mul(2))) };
+    let +ro1 = payload.push(0);
+    let +nc = DirectCtx {
+        buf: ctx.buf,
+        rodata: ro1,
+        str_off: ctx.str_off,
+        fn_idx: ctx.fn_idx,
+        fn_off: ctx.fn_off,
+        locals: ctx.locals,
+        providers: ctx.providers,
+        fix_pos: ctx.fix_pos,
+        fix_sym: ctx.fix_sym,
+        fix_kind: ctx.fix_kind,
+        n_locals: ctx.n_locals,
+        tco_off: ctx.tco_off,
+        err: ctx.err,
+    };
+    (nc, off)
+}
+
+fn Ir.Object.compile(+syms: SymTables) -> (String, String) {
+    let +sf = syms.struct_fields;
+    let +rsrc = StrBuf::new().push(sf.get_str("$rt_bundle:core")).push("\n").push(sf.get_str("$rt_bundle:core2")).push("\n").push(sf.get_str("$rt_bundle:sys")).push("\n").push(sf.get_str("$rt_bundle:ext")).finish();
+    let +ts = Lex.lex_source(rsrc);
+    let +init_syms = SymTables {
+        eff_ret: Core.Str.empty_str_map(),
+        eff_methods: Core.Str.empty_str_map(),
+        layer_eff: Core.Str.empty_str_map(),
+        layer_extern: Core.Util.empty_u64_map(),
+        fn_ret: Core.Str.empty_str_map(),
+        fn_needs: Core.Str.empty_str_map(),
+        fn_export: Core.Util.empty_u64_map(),
+        struct_fields: Core.Str.empty_str_map(),
+        enum_set: Core.Util.empty_u64_map(),
+        c_types: "",
+        c_effs: "",
+        c_fwd: StrBuf::new(),
+        wasm_fwd: StrBuf::new(),
+        smt_sorts: "",
+        smt_ctors: "",
+        main_ret: "",
+        err: "",
+    };
+    let +rsyms = Parse.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+    if ts.err != "" || rsyms.err != "" { ("", "") } else {
+        let +rim = Ir.LowMod.mod(ts, rsyms);
+        if rim.err != "" { ("", "") } else { Ir.Object.pack(rim.arena, rim.decls, rsyms, Ir.Object.tiers(syms)) }
+    }
+}
+
+fn Ir.Object.encode(+c: DirectCtx, +cn: String) -> (String, String) {
+    // WHY: Internal branches are PC-relative and remain valid after moving a whole function.
+    let (code, fixes) = for (buf, sb) = (c.buf, StrBuf::new()); k in 0..c.fix_sym.len() {
+        let +sym = c.fix_sym.get_str(k);
+        let +pos = c.fix_pos.get_u64(k);
+        if c.fix_kind.get_u64(k) == 2 {
+            (buf, sb.push(" ").push(pos.to_string()).push(" @").push(sym))
+        } else if c.fn_off.contains(sym) && sym != cn {
+            (Ir.Amd64.patch_rel(buf, pos, c.fn_off.get_u64(sym)), sb)
+        } else {
+            (buf, sb.push(" ").push(pos.to_string()).push(" ").push(sym))
+        }
+    };
+    (Ir.Bin.to_hex_sb(code.len() +| 1, code, 0, StrBuf::new()).finish(), fixes.finish())
+}
+
+fn Ir.Object.fallback(ctx: DirectCtx, fn_ord: u64, +syms: SymTables, mask: u64, use_emb: bool, +emb_core: String) -> DirectCtx {
+    let +s_core = if use_emb { emb_core } else { syms.struct_fields.get_str("$rt_bundle:core") };
+    let +s_core2 = if use_emb { Ir.RtBundle.tier_src(2) } else { syms.struct_fields.get_str("$rt_bundle:core2") };
+    let +s_sys = if use_emb { Ir.RtBundle.tier_src(4) } else { syms.struct_fields.get_str("$rt_bundle:sys") };
+    let +s_ext = if use_emb { Ir.RtBundle.tier_src(8) } else { syms.struct_fields.get_str("$rt_bundle:ext") };
+    let +sb0 = StrBuf::new().push(s_core);
+    let +sb1 = if mask.bit_and(2) != 0 { sb0.push("\n").push(s_core2) } else { sb0 };
+    let +sb2 = if mask.bit_and(4) != 0 { sb1.push("\n").push(s_sys) } else { sb1 };
+    let +sb3 = if mask.bit_and(8) != 0 { sb2.push("\n").push(s_ext) } else { sb2 };
+    let +full = sb3.finish();
+    let +index = if use_emb {
+        let +i2 = if mask.bit_and(2) != 0 { Ir.RtBundle.tier_src(34) } else { "" };
+        let +i3 = if mask.bit_and(4) != 0 { Ir.RtBundle.tier_src(36) } else { "" };
+        let +i4 = if mask.bit_and(8) != 0 { Ir.RtBundle.tier_src(40) } else { "" };
+        Ir.RtBundle.tier_src(33).concat(i2).concat(i3).concat(i4)
+    } else { "" };
+    if index == "" { Ir.Amd64Link.lower(ctx, fn_ord, full) } else {
+        // WHY: Implicit calls can introduce new fixups. Retry with all declarations on a missed dependency.
+        let +slice = Ir.Amd64Link.slice(ctx, full, index);
+        let +trial = Ir.Amd64Link.lower(ctx, fn_ord, slice);
+        if trial.err != "" || Ir.Amd64Link.has_unresolved(trial.fix_sym.len() +| 1, trial, 0) {
+            Ir.Amd64Link.lower(ctx, fn_ord, full)
+        } else { trial }
+    }
+}
+
+fn Ir.Object.fresh(+ids: Map<String, u64>) -> DirectCtx {
+    DirectCtx {
+        buf: Core.Util.empty_u64s(),
+        rodata: Core.Util.empty_u64s(),
+        str_off: Core.Util.empty_u64_map(),
+        fn_idx: ids,
+        fn_off: Core.Util.empty_u64_map(),
+        locals: Core.Util.empty_u64_map(),
+        providers: Core.Str.empty_str_map(),
+        fix_pos: Core.Util.empty_u64s(),
+        fix_sym: Core.Str.empty_strs(),
+        fix_kind: Core.Util.empty_u64s(),
+        n_locals: 0,
+        tco_off: 0,
+        err: "",
+    }
+}
+
+fn Ir.Object.link(ctx: DirectCtx, mask: u64, +index: String, +blob: String) -> DirectCtx {
+    let +rows = index.split("\n");
+    let +lookup = for m = Core.Util.empty_u64_map(); i in 0..rows.len() {
+        let +row = rows.get_str(i);
+        if row == "" { m } else { m.insert(row.split(" ").get_str(0), i) }
+    };
+    let (out, _end) = for (c, start) = (ctx, 0.to_u64()); _depth in 0..32 {
+        if start >= c.fix_sym.len() { break (c, start) } else {
+            let +end = c.fix_sym.len();
+            let +next = for cur = c; i in start..end {
+                let +sym = cur.fix_sym.get_str(i);
+                if cur.fix_kind.get_u64(i) != 1 || cur.fn_off.contains(sym) || lookup.contains(sym) == false { cur } else {
+                    let +row = rows.get_str(lookup.get_u64(sym)).split(" ");
+                    if mask.bit_and(Core.Str.str_to_u64(row.get_str(1))) == 0 { cur } else { Ir.Object.append(cur, row, blob) }
+                }
+            };
+            (next, end)
+        }
+    };
+    out
+}
+
+fn Ir.Object.pack(+ar: IrArena, +ds: IrDecls, +syms: SymTables, +tiers: Map<String, u64>) -> (String, String) {
+    let (indexed, _nf) = Ir.Bin.index_decls(ds.kinds.len() +| 1, ds, 0, Ir.Bin.ctx_new(), 100000);
+    let (idx, data, _end) = for (rows, blob, offset) = (StrBuf::new(), StrBuf::new(), 0.to_u64()); i in 0..ds.kinds.len() {
+        let +cn = Ir.Bin.decl_cname(ds, i);
+        if ds.kinds.get_str(i) != "fn" || tiers.contains(cn) == false || cn.starts_with("fn_u____dirt_") {
+            (rows, blob, offset)
+        } else {
+            let +c = Ir.Amd64Link.emit_one(ar, ds, i, syms, Ir.Object.fresh(indexed.fn_idx), 0);
+            if c.err != "" { (rows, blob, offset) } else {
+                let (hex, rel) = Ir.Object.encode(c, cn);
+                let +ro = Ir.Bin.to_hex_sb(c.rodata.len() +| 1, c.rodata, 0, StrBuf::new()).finish();
+                let +rn = c.rodata.len();
+                let +tier = tiers.get_u64(cn);
+                let +len = c.buf.len();
+                (rows.push(f"${cn} ${tier} ${offset} ${len} ${rn}${rel}\n"), blob.push(hex).push(ro), offset +| hex.len() +| ro.len())
+            }
+        }
+    };
+    (idx.finish(), data.finish())
+}
+
+fn Ir.Object.tiers(+syms: SymTables) -> Map<String, u64> {
+    let names = Core.Str.empty_strs().push("core").push("core2").push("sys").push("ext");
+    for tiers = Core.Util.empty_u64_map(); i in 0..4 {
+        let +rows = syms.struct_fields.get_str("$rt_index:".concat(names.get_str(i))).split("\n");
+        for m = tiers; row in rows {
+            if row == "" { m } else { m.insert(row.split(" ").get_str(0), 1.shl(i)) }
+        }
+    }
+}
+
