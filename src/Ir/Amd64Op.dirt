@@ -114,7 +114,7 @@ fn Ir.Amd64Op.compare(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: 
                     let +iv = if bop == 3 { if ar.a.get_u64(bn) == 1 { 1 } else { 0 } } else { Ir.Bin.int_val(ar, bn) };
                     if iv == 0 { Ir.Bin.p3(c1.buf, 72, 133, 192) } else if iv <= 127 { Ir.Bin.p4(c1.buf, 72, 131, 248, iv) } else { Ir.Bin.u32_le(Ir.Bin.p2(c1.buf, 72, 61), iv) }
                 } else {
-                    Ir.Bin.p3(Ir.Amd64.ld_rcx(c1.buf, c1.locals.get_u64(ar.s2.get_str(bn))), 72, 57, 200)
+                    Ir.Alu.from_slot(c1.buf, 59, c1.locals.get_u64(ar.s2.get_str(bn)))
                 };
                 // WHY: Invert SETcc to the corresponding false Jcc while the comparison flags are live.
                 if jump { Ir.Bin.with_buf(c1, Ir.Bin.u32_le(Ir.Bin.p2(b0, 15, cc.bit_xor(17)), 0)) }
@@ -150,28 +150,26 @@ fn Ir.Amd64Op.int_op(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
                 let +ext = if opn == "wrap_add" { 0 } else if opn == "wrap_sub" { 5 } else if opn == "bit_and" { 4 } else if opn == "bit_or" { 1 } else { 6 };
                 Ir.Alu.immediate(c1, opn == "wrap_mul", ext, rty, iv)
             }
-        } else if is_loc && fast {
-            let +b0 = Ir.Amd64.ld_rcx(c1.buf, c1.locals.get_u64(ar.s2.get_str(bn)));
-            if opn == "sat_sub" { Ir.Sat.emit(Ir.Bin.with_buf(c1, b0), opn, rty, "amd64.local", 0) } else {
-                let +b1 = if opn == "wrap_add" {
-                    Ir.Bin.p3(b0, 72, 1, 200)
-                } else if opn == "wrap_sub" {
-                    Ir.Bin.p3(b0, 72, 41, 200)
-                } else if opn == "wrap_mul" {
-                    Ir.Bin.p4(b0, 72, 15, 175, 193)
-                } else if opn == "bit_and" {
-                    Ir.Bin.p3(b0, 72, 33, 200)
-                } else if opn == "bit_or" {
-                    Ir.Bin.p3(b0, 72, 9, 200)
-                } else if opn == "bit_xor" {
-                    Ir.Bin.p3(b0, 72, 49, 200)
-                } else {
-                    let +sm = if rty == "u8" { 7 } else if rty == "u32" { 31 } else { 63 };
-                    let +sh = if opn == "shl" { 224 } else if is_s { 248 } else { 232 };
-                    Ir.Bin.p3(Ir.Bin.p3(b0, 131, 225, sm), 72, 211, sh)
-                };
-                Ir.Bin.with_buf(c1, Ir.Amd64.mask_ty(b1, rty))
-            }
+        } else if (is_loc || (bop == 1 && ar.d.get_u64(bn) == 0)) && fast {
+            let +slot = c1.locals.get_u64(ar.s2.get_str(bn));
+            let +opc = if opn == "wrap_add" { 3 } else if opn == "wrap_sub" { 43 } else if opn == "bit_and" { 35 } else if opn == "bit_or" { 11 } else if opn == "bit_xor" { 51 } else { 0 };
+            if is_loc && opc != 0 {
+                Ir.Bin.with_buf(c1, Ir.Amd64.mask_ty(Ir.Alu.from_slot(c1.buf, opc, slot), rty))
+            } else {
+                let +b0 = if is_loc { Ir.Amd64.ld_rcx(c1.buf, slot) } else { Ir.Bin.u64_le(Ir.Bin.p2(c1.buf, 72, 185), Ir.Bin.int_val(ar, bn)) };
+                if opn == "sat_sub" { Ir.Sat.emit(Ir.Bin.with_buf(c1, b0), opn, rty, "amd64.local", 0) } else {
+                    let +b1 = if opc != 0 {
+                        Ir.Bin.p3(b0, 72, opc, 193)
+                    } else if opn == "wrap_mul" {
+                        Ir.Bin.p4(b0, 72, 15, 175, 193)
+                    } else {
+                        let +sm = if rty == "u8" { 7 } else if rty == "u32" { 31 } else { 63 };
+                        let +sh = if opn == "shl" { 224 } else if is_s { 248 } else { 232 };
+                        Ir.Bin.p3(Ir.Bin.p3(b0, 131, 225, sm), 72, 211, sh)
+                    };
+                    Ir.Bin.with_buf(c1, Ir.Amd64.mask_ty(b1, rty))
+                }
+                }
         } else {
             Ir.Amd64Op.int_op_slow(fuel.sat_sub(1), ar, bn, opn, rty, is_s, syms, c1, epi)
         }
