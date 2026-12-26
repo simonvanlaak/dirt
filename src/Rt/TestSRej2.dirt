@@ -46,3 +46,22 @@ host_test Rt.TestSRej2.suite_reject_float_eq_in_law() {
 } } } } }
 }
 
+host_test Rt.TestSRej2.suite_reject_numeric_map_keys() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-map-XXXXXX", "", "", "");
+        if mk.starts_with("0\n") == false || bin == "" { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +path = dir.concat("/key.dirt");
+            let +insert = Db.Runner.run_negative_case(bin, "map_insert", path, r#"fn main() -> u64 { Map::new().insert(11,"x").len() }"#, "5\n", "Map.insert requires a String key");
+            let +get = Db.Runner.run_negative_case(bin, "map_get", path, r#"fn main() -> u64 { let m = Map::new().insert("11","x"); match m.get(11) { Some(_) => 1, None => 0 } }"#, "5\n", "Map.get requires a String key");
+            let +good = Db.Runner.run_negative_case(bin, "map_string", path, r#"fn main() -> u64 { let m = Map::new().insert("11","x"); match m.get("11") { Some(v) => if v == "x" { 0 } else { 1 }, None => 1 } }"#, "0\n", "");
+            let +run = Core.Proc.run_out(path.concat(".bin"), "", "", "", "", "");
+            let _src = Core.Fs.rm_quiet(path);
+            let _exe = Core.Fs.rm_quiet(path.concat(".bin"));
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            insert.wrap_add(get).wrap_add(good).wrap_add(assert(run.starts_with("0\n"), run))
+        }
+    }
+}
+

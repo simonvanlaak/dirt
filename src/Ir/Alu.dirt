@@ -1,0 +1,84 @@
+fn Ir.Alu.immediate(ctx: DirectCtx, multiply: bool, ext: u64, +rty: String, iv: u64) -> DirectCtx {
+    let +buf = if multiply {
+        if iv <= 127 { Ir.Bin.p4(ctx.buf, 72, 107, 192, iv) }
+        else { Ir.Bin.u32_le(Ir.Bin.p3(ctx.buf, 72, 105, 192), iv) }
+    } else {
+        // WHY: Group 1 immediate forms sign extend the operand. Use the short form only through 127.
+        let +bits = ext.wrap_mul(8);
+        if iv <= 127 { Ir.Bin.p4(ctx.buf, 72, 131, 192.wrap_add(bits), iv) }
+        else { Ir.Bin.u32_le(Ir.Bin.p2(ctx.buf, 72, 5.wrap_add(bits)), iv) }
+    };
+    Ir.Bin.with_buf(ctx, Ir.Amd64.mask_ty(buf, rty))
+}
+
+fn Ir.Alu.intrinsic(ctx: DirectCtx, +tmps: Vec<u64>, +sym: String) -> DirectCtx {
+    let +n = tmps.len();
+    let +wide = sym == "__dirt_ld64";
+    if sym == "__dirt_gget" && n == 1 && tmps.get_u64(0) >= 4294967296 && tmps.get_u64(0) < 4294975488 {
+        let +addr = tmps.get_u64(0).sat_sub(4294967296).wrap_mul(8).wrap_add(67108864);
+        Ir.Bin.with_buf(ctx, Ir.Bin.u32_le(Ir.Bin.p4(ctx.buf, 72, 139, 4, 37), addr))
+    } else if n == 2 && tmps.get_u64(1) >= 4294967296 && tmps.get_u64(1) <= 4294967423 && (wide || sym == "__dirt_ld8") {
+        // WHY: Address the field directly from its base register when its byte offset fits a displacement.
+        let +base = Ir.Alu.load_rax(ctx.buf, tmps.get_u64(0));
+        let +off = tmps.get_u64(1).sat_sub(4294967296);
+        let +op = if wide { Ir.Bin.p2(base, 72, 139) } else { Ir.Bin.p2(base, 15, 182) };
+        Ir.Bin.with_buf(ctx, if off == 0 { Ir.Bin.p1(op, 0) } else { Ir.Bin.p2(op, 64, off) })
+    } else {
+        Ir.Amd64.call_with_args(ctx, tmps, sym, false, 0)
+    }
+}
+
+fn Ir.Alu.load_arg(buf: Vec<u64>, idx: u64, slot: u64) -> Vec<u64> {
+    let +ahi = if idx >= 4 { 1 } else { 0 };
+    let +areg = if idx == 0 { 7 } else if idx == 1 { 6 } else if idx == 2 { 2 } else if idx == 3 { 1 } else if idx == 4 { 0 } else { 1 };
+    if slot >= 4294967296 {
+        let v = slot.sat_sub(4294967296);
+        if v == 0 {
+            let b = if ahi == 1 { Ir.Bin.p1(buf, 69) } else { buf };
+            Ir.Bin.p2(b, 49, 192.wrap_add(areg.wrap_mul(9)))
+        } else {
+            let b = if ahi == 1 { Ir.Bin.p1(buf, 65) } else { buf };
+            Ir.Bin.u32_le(Ir.Bin.p1(b, 184.wrap_add(areg)), v)
+        }
+    } else { Ir.Amd64.arg_mem(buf, 139, idx, slot) }
+}
+
+fn Ir.Alu.load_rax(buf: Vec<u64>, slot: u64) -> Vec<u64> {
+    if slot >= 4294967296 {
+        Ir.Amd64.mov_imm(buf, slot.sat_sub(4294967296))
+    } else { Ir.Amd64.ld_rax(buf, slot) }
+}
+
+law Ir.Alu.calls(slot: u64) -> {
+    let +c = Ir.Bin.ctx_new();
+    let +b = Core.Util.empty_u64s();
+    let +load = Ir.Alu.intrinsic(c, b.push(slot).push(4294967296), "__dirt_ld64");
+    load.buf == Ir.Bin.p1(Ir.Bin.p2(Ir.Alu.load_rax(b, slot), 72, 139), 0)
+}
+
+law Ir.Alu.effect_args(slot: u64) -> {
+    let +c = Ir.Bin.ctx_new();
+    Ir.Amd64Prov.emit_ctx_push(c, 8, false, slot, 0, 4).buf == Ir.Amd64Prov.emit_ctx_push(c, 8, false, 0, 0, 4).buf
+}
+
+law Ir.Alu.global_load(c: DirectCtx) -> {
+    let +b = Core.Util.empty_u64s();
+    let +global = Ir.Alu.intrinsic(c, b.push(4294967296), "__dirt_gget");
+    global.buf == Ir.Bin.u32_le(Ir.Bin.p4(c.buf, 72, 139, 4, 37), 67108864)
+}
+
+law Ir.Alu.immediate_widths(ext: u64) -> {
+    let +c = Ir.Bin.ctx_new();
+    Ir.Alu.immediate(c, true, ext, "u64", 127).buf == Ir.Bin.p4(c.buf, 72, 107, 192, 127)
+        && Ir.Alu.immediate(c, true, ext, "u64", 128).buf.len() == 7
+        && Ir.Alu.immediate(c, false, 5, "u64", 1).buf == Ir.Bin.p4(c.buf, 72, 131, 232, 1)
+        && Ir.Alu.immediate(c, false, 5, "u64", 128).buf.len() == 6
+}
+
+law Ir.Alu.literal_loads(b: Vec<u64>) -> {
+    Ir.Alu.load_rax(b, 4294967296) == Ir.Bin.p2(b, 49, 192)
+        && Ir.Alu.load_rax(b, 4) == Ir.Amd64.rbp_mem(b, 72, 139, 0, 4)
+        && Ir.Alu.load_arg(b, 0, 4294967296) == Ir.Bin.p2(b, 49, 255)
+        && Ir.Alu.load_arg(b, 4, 4294967297) == Ir.Bin.u32_le(Ir.Bin.p2(b, 65, 184), 1)
+}
+

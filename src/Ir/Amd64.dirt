@@ -165,7 +165,7 @@ fn Ir.Amd64.copy_tco_args(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) ->
         buf
     } else {
         let +slot = tmps.get_u64(idx);
-        let +b1 = if slot == idx { buf } else { Ir.Amd64.st_rax(Ir.Amd64.ld_rax(buf, slot), idx) };
+        let +b1 = if slot == idx { buf } else { Ir.Amd64.st_rax(Ir.Alu.load_rax(buf, slot), idx) };
         Ir.Amd64.copy_tco_args(rem.sat_sub(1), b1, tmps, idx.wrap_add(1))
     }
 }
@@ -189,11 +189,16 @@ fn Ir.Amd64.eval_args(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, ctx
     } else {
         let +nid = ar.list_val.get_u64(lhead);
         let +nxt = ar.list_nxt.get_u64(lhead);
+        let +op = ar.op.get_u64(nid);
         let +local = ar.s2.get_str(nid);
         let +slot = ctx.locals.get_u64(local);
         // WHY: Tail calls install arguments left to right. Snapshot a local if a preceding move could overwrite it.
-        if fuel > 1 && ar.op.get_u64(nid) == 6 && ctx.locals.contains(local) && slot >= tmps.len() {
+        if fuel > 1 && op == 6 && ctx.locals.contains(local) && slot >= tmps.len() {
             Ir.Amd64.eval_args(fuel.sat_sub(1), ar, nxt, syms, ctx, epi, tmps.push(slot))
+        } else if fuel > 1 && (op == 1 || op == 3 || op == 5) && (op != 1 || Ir.Bin.int_val(ar, nid) <= 4294967295) {
+            // WHY: Frame offsets fit in 32 bits. Bit 32 marks a deferred literal that needs no spill slot.
+            let v = if op == 1 { Ir.Bin.int_val(ar, nid) } else if op == 3 && ar.a.get_u64(nid) == 1 { 1 } else { 0 };
+            Ir.Amd64.eval_args(fuel.sat_sub(1), ar, nxt, syms, ctx, epi, tmps.push(4294967296.bit_or(v)))
         } else {
         let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, nid, syms, ctx, epi);
         if c1.err != "" {
@@ -287,10 +292,14 @@ fn Ir.Amd64.expr_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
         let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
         if op == 14 {
-            let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
+            let k = ar.c.get_u64(a);
+            let +c1 = if fuel > 2 && ar.op.get_u64(a) == 21 && k != 22 && k != 23 {
+                Ir.Amd64Op.compare(fuel.sat_sub(2), ar, a, syms, ctx, epi, true)
+            } else { Ir.Amd64Op.test_false(Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi)) };
+            let p_else = c1.buf.len().sat_sub(4);
             if c1.err != "" { c1 } else {
-                let (b1, p_else) = Ir.Amd64.jz_placeholder(c1.buf);
-                let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), epi);
+
+                let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, c1, epi);
                 if c2.err != "" { c2 } else {
                     let (b2, p_end) = Ir.Amd64.jmp_placeholder(c2.buf);
                     let +e_off = b2.len();
@@ -367,7 +376,7 @@ fn Ir.Amd64.expr_p3(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
                 let (b2, p_jmp) = Ir.Amd64.jmp_placeholder(b1);
                 Ir.Bin.with_buf(clean, Ir.Amd64.patch_rel(b2, p_jmp, clean.tco_off))
             } else if s2.starts_with("fn_u____dirt_") {
-                Ir.Amd64.call_with_args(c1, tmps, s2.slice(6, s2.len()), false, 0)
+                Ir.Alu.intrinsic(c1, tmps, s2.slice(6, s2.len()))
             } else if c1.fn_idx.contains(s2) {
                 Ir.Borrow.call(ar, a, tmps, s2, c1)
             } else {
@@ -466,7 +475,7 @@ fn Ir.Amd64.load_arg_regs(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) ->
     if rem == 0 || idx >= tmps.len() || idx >= 6 {
         buf
     } else {
-        Ir.Amd64.load_arg_regs(rem.sat_sub(1), Ir.Amd64.arg_mem(buf, 139, idx, tmps.get_u64(idx)), tmps, idx.wrap_add(1))
+        Ir.Amd64.load_arg_regs(rem.sat_sub(1), Ir.Alu.load_arg(buf, idx, tmps.get_u64(idx)), tmps, idx.wrap_add(1))
     }
 }
 
@@ -534,7 +543,7 @@ fn Ir.Amd64.push_stack_args(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) 
     if rem == 0 || idx < 6 {
         buf
     } else {
-        let +b1 = Ir.Bin.p1(Ir.Amd64.ld_rax(buf, tmps.get_u64(idx)), 80);
+        let +b1 = Ir.Bin.p1(Ir.Alu.load_rax(buf, tmps.get_u64(idx)), 80);
         if idx == 6 { b1 } else { Ir.Amd64.push_stack_args(rem.sat_sub(1), b1, tmps, idx.sat_sub(1)) }
     }
 }
