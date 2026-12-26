@@ -69,7 +69,7 @@ fn Db.Vcs.db_diff(+db: String, +br1: String, +br2: String) -> u64 needs { Sqlite
         } else {
             let +ns_sum = Db.Vcs.db_diff_ns_summary(db, br1, br2);
             let _pn = if ns_sum != "" { Io.println(ns_sum) } else { true };
-            let _p = Io.println(Core.Text.summarize_lines(lines, 18, 100, "use 'dirt ls <Ns.>' or 'dirt find --ns <Ns>' to inspect"));
+            let _p = Io.println(rows);
             0
         }
     }
@@ -490,26 +490,8 @@ fn Db.Vcs.db_rm(+db: String, +branch: String, +name: String) -> u64 needs { Sqli
 }
 
 fn Db.Vcs.db_status(+db: String, +b: String) -> u64 needs { Fs, Sqlite, Io } {
-    let +changed = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "a").select("COUNT(*)").left_join("defs", "m", "m.branch = 'main' AND m.name = a.name").where_eq("a.branch", b).where_col("a.hash", "!=", "COALESCE(m.hash, '')"));
-    let +props = Core.Sql.run_ro(db, Core.Sql.from("proposals").select("COUNT(*)").where_eq("src_branch", b).where_eq("status", "open"));
-    let +sh_s = if Db.Policy.is_self_hosting(db) { "true" } else { "false" };
-    let +auto_s = if Db.Policy.is_automated_actor(db) { "true" } else { "false" };
-    let +vc0 = Core.Sql.run_ro(db, Core.Sql.from("visibility").select("COUNT(*)"));
-    let +vc = if vc0 == "" || vc0 == "OK" || vc0.starts_with("ERROR") { "0" } else { vc0 };
-    let +tc0 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", b).where_eq("kind", "topology"));
-    let +tc = if tc0 == "" || tc0 == "OK" || tc0.starts_with("ERROR") { "0" } else { tc0 };
-    let +ctrl_s = Db.Control.format_status_summary(Db.Control.read_level(db), Db.Control.read_reviewers(db));
-    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] ${ctrl_s}\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
-    let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
-    let _mg = Db.Query.db_check_mirror_guard(db, false);
-    if b == "main" {
-        0
-    } else {
-        let +ag = Db.Agent.branch_agents_summary(db, b);
-        let _pa = if ag != "" { Io.println(f"agents: ${ag}") } else { true };
-        let _ov = Db.Agent.print_branch_overlaps(db, b);
-        Db.Vcs.db_diff(db, b, "main")
-    }
+    let (rc, _details) = Db.Vcs.status_result(db, b);
+    rc
 }
 
 fn Db.Vcs.db_switch(+db: String, +b: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
@@ -622,6 +604,37 @@ fn Db.Vcs.seed_is_stale(+db: String) -> bool needs { Sqlite } {
     }
 }
 
+fn Db.Vcs.status_count(+s: String) -> String {
+    if s == "" || s == "OK" || s.starts_with("ERROR") { "0" } else { s }
+}
+
+fn Db.Vcs.status_result(+db: String, +b: String) -> (u64, String) needs { Fs, Sqlite, Io } {
+    let +changed = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "a").select("COUNT(*)").left_join("defs", "m", "m.branch = 'main' AND m.name = a.name").where_eq("a.branch", b).where_col("a.hash", "!=", "COALESCE(m.hash, '')"));
+    let +props = Core.Sql.run_ro(db, Core.Sql.from("proposals").select("COUNT(*)").where_eq("src_branch", b).where_eq("status", "open"));
+    let +sh_s = if Db.Policy.is_self_hosting(db) { "true" } else { "false" };
+    let +auto_s = if Db.Policy.is_automated_actor(db) { "true" } else { "false" };
+    let +vc0 = Core.Sql.run_ro(db, Core.Sql.from("visibility").select("COUNT(*)"));
+    let +vc = Db.Vcs.status_count(vc0);
+    let +tc0 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", b).where_eq("kind", "topology"));
+    let +tc = Db.Vcs.status_count(tc0);
+    let +ctrl_s = Db.Control.format_status_summary(Db.Control.read_level(db), Db.Control.read_reviewers(db));
+    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] ${ctrl_s}\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
+    let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
+    let _mg = Db.Query.db_check_mirror_guard(db, false);
+    let rc = if b == "main" {
+        0
+    } else {
+        let +ag = Db.Agent.branch_agents_summary(db, b);
+        let _pa = if ag != "" { Io.println(f"agents: ${ag}") } else { true };
+        let _ov = Db.Agent.print_branch_overlaps(db, b);
+        Db.Vcs.db_diff(db, b, "main")
+    };
+    let detail = if changed.starts_with("ERROR") || props.starts_with("ERROR") { "" } else {
+        f"\"db\":\"${db.json_escape()}\",\"branch\":\"${b.json_escape()}\",\"changed_vs_main\":${changed},\"open_proposals\":${props},\"self_hosting\":${sh_s},\"visibility_rules\":${vc},\"topology_units\":${tc}"
+    };
+    (if detail == "" { 3 } else { rc }, detail)
+}
+
 fn Db.Vcs.worktree_git_dir() -> String needs { Process, Fs, Env } {
     if Core.Util.has_git_marker() == false {
         ""
@@ -634,5 +647,9 @@ fn Db.Vcs.worktree_git_dir() -> String needs { Process, Fs, Env } {
             if ls.len() < 2 { "" } else { ls.get_str(1).trim() }
         }
     }
+}
+
+law Db.Vcs.status_count_spec(x: String) -> {
+    Db.Vcs.status_count(x) == (if x == "" || x == "OK" || x.starts_with("ERROR") { "0" } else { x })
 }
 

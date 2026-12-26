@@ -42,7 +42,6 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
    Script: dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script
 4. Verify: dirt check [--fix --json --no-laws] | test --only T | run | build
 5. Merge: dirt merge [--ours --theirs] (control 0=all-pr 1=contract 2=yolo; on auto_pr_opened with llm reviewers, spawn a DIFFERENT-model review agent to run dirt pr approve/reject N --model <m>)
-6. Groups: dirt pr bag remote policy db trace guide release serve
 
 # Builtin Effects & Codecs (fallible -> Result<T, *Err>)
 - Io (RealIo): Io.println(s: String) -> bool; Io.read_line() -> String
@@ -57,3 +56,6 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
 # Exit Codes
 0=ok 1=usage 2=syntax 3=io/db 4=compile 5=type/cap 6=law/test 7=budget/protected 9=conflict
+
+dirt schema [verb] --json | capabilities | VERB --help
+--branch:s -b:s --help -h --json --limit:positive -n:positive --max-tokens:positive --cursor:s --full

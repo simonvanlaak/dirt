@@ -1,0 +1,43 @@
+fn Cli.Page.fingerprint(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +snapshot: String) -> String {
+    let args = for buf = StrBuf::new(); i in 1..q.av.len() {
+        let arg = q.av.get_str(i);
+        buf.push(arg.len().to_string()).push(":").push(arg)
+    };
+    let policy = if q.spec.mode.semantic { q.budget.to_string() } else { "" };
+    let a = args.finish();
+    let b = Core.Hash.content_hash(Cli.Registry.join(r.lines, "\n"));
+    let c = Core.Hash.content_hash(Cli.Registry.join(r.records, "\n"));
+    Core.Hash.content_hash(f"v1|${q.db.len()}:${q.db}|${q.branch.len()}:${q.branch}|${policy}|${snapshot}|${a}|${b}|${c}")
+}
+
+fn Cli.Page.record(+r: Cli.Contract.Result, i: u64) -> String {
+    if r.records.len() > 0 { r.records.get_str(i) } else {
+        f"{\"line\":${i.wrap_add(1)},\"text\":\"${r.lines.get_str(i).json_escape()}\"}"
+    }
+}
+
+fn Cli.Page.size(+q: Cli.Contract.Request, +r: Cli.Contract.Result, start: u64) -> (u64, bool) {
+    if q.full { (r.lines.len(), false) } else {
+        let end = start.sat_add(q.limit);
+        let stop = if end > r.lines.len() { r.lines.len() } else { end };
+        let (count, cost) = for (n, used) = (0, 0); i in start..stop {
+            let item = if q.json { Cli.Page.record(r, i) } else { r.lines.get_str(i) };
+            let next = used.sat_add(Cli.Out.est_tokens(item)).sat_add(1);
+            if n > 0 && next > q.budget { break (n, used) } else { (n.wrap_add(1), next) }
+        };
+        (count, cost > q.budget)
+    }
+}
+
+fn Cli.Page.snapshot(+q: Cli.Contract.Request) -> String needs { Sqlite } {
+    if q.branch == "" || q.db == "" || q.full { "" } else {
+        let rows = Core.Sql.from("defs").select("name, hash").where_eq("branch", q.branch).order_by("name", "");
+        Core.Hash.content_hash(Core.Sql.run_ro(q.db, rows))
+    }
+}
+
+fn Cli.Page.token(+id: String, offset: u64) -> String {
+    let seal = Core.Hash.content_hash(f"${id}:${offset}");
+    f"1.${offset}.${seal}"
+}
+

@@ -161,17 +161,15 @@ fn Db.Mirror.db_diff_contracts_collect(
         let +s2r = Db.Schema.get_def_src(db, br2, nm);
         let +in1 = s1 != "OK" && s1 != "" && s1.starts_with("ERROR") == false;
         let +in2 = s2r != "OK" && s2r != "" && s2r.starts_with("ERROR") == false;
-        let +keep_c = names.len() <= 12 && cutoff_lines.len() < 12;
-        let +keep_s = shift_lines.len() < 12;
         if in1 == false && in2 {
             let +k2 = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br2).where_eq("name", nm));
             let +tcb2 = Db.Policy.is_tcb_def(nm, s2r, self_hosting);
             if tcb2 || k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
                 let +tag = if tcb2 { "tcb_modified" } else { "deleted" };
-                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s2r).replace("\n", " ")}") } else { shift_lines };
+                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s2r).replace("\n", " ")}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
-                let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
+                let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
             }
         } else if in1 && in2 == false {
@@ -180,51 +178,30 @@ fn Db.Mirror.db_diff_contracts_collect(
             let +is_shift = tcb1 || Db.SqlPolicy.is_sql_protected_def(nm) || Db.Mirror.is_boundary_cap_src(k1, s1) || Db.Mirror.added_needs_shift(db, br2, nm, s1);
             if is_shift {
                 let +tag = if tcb1 { "tcb_modified" } else { "added_boundary" };
-                let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
+                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
-                let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
+                let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
             }
         } else if Db.Policy.is_tcb_def(nm, s1, self_hosting) || Db.Policy.is_tcb_def(nm, s2r, self_hosting) {
-            let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\ttcb_modified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
+            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\ttcb_modified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
         } else if Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2r) {
-            let +next_c = if keep_c { cutoff_lines.push(f"early_cutoff\t${nm}") } else { cutoff_lines };
+            let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
         } else {
-            let +next_s = if keep_s { shift_lines.push(f"contract_shifted\t${nm}\tmodified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}") } else { shift_lines };
+            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\tmodified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
         }
     }
 }
 
 fn Db.Mirror.db_diff_contracts_emit(+shift_lines: Vec<String>, +cutoff_lines: Vec<String>, cutoffs: u64, shifts: u64, total: u64) -> u64 needs { Io } {
-    if total <= 12 {
-        let _p1 = if shift_lines.len() > 0 { Io.println(Core.Text.summarize_lines(shift_lines, 12, 0, "")) } else { true };
-        let _p2 = if cutoff_lines.len() > 0 { Io.println(Core.Text.summarize_lines(cutoff_lines, 12, 0, "")) } else { true };
-        let _s = Io.println(f"summary: early_cutoff=${cutoffs.to_string()} contract_shifted=${shifts.to_string()}");
-        0
-    } else {
-        let _p1 = if shift_lines.len() > 0 {
-            Io.println(Core.Text.summarize_lines(shift_lines, 10, 100, ""))
-        } else {
-            true
-        };
-        let _p2 = if shifts > 10 {
-            let +om = shifts.sat_sub(10);
-            Io.println(f"... (${om.to_string()} more contract_shifted of ${shifts.to_string()} total; inspect with 'dirt cat <def>')")
-        } else {
-            true
-        };
-        let _p3 = if cutoffs > 0 {
-            Io.println(f"... (${cutoffs.to_string()} early_cutoff defs omitted)")
-        } else {
-            true
-        };
-        let _s = Io.println(f"summary: early_cutoff=${cutoffs.to_string()} contract_shifted=${shifts.to_string()}");
-        0
-    }
+    let _s = Io.println(f"summary: early_cutoff=${cutoffs} contract_shifted=${shifts} total=${total}");
+    let _p = if shifts > 0 { Io.println(Core.Text.join_lines_loop(shifts.wrap_add(1), shift_lines, 0, StrBuf::new(), "\n")) } else { true };
+    let _c = if cutoffs > 0 { Io.println(Core.Text.join_lines_loop(cutoffs.wrap_add(1), cutoff_lines, 0, StrBuf::new(), "\n")) } else { true };
+    0
 }
 
 fn Db.Mirror.db_diff_contracts_loop(rem: u64, +db: String, +br1: String, +br2: String, +names: Vec<String>, idx: u64, cutoffs: u64, shifts: u64) -> u64 needs { Sqlite, Io } {
@@ -267,10 +244,10 @@ fn Db.Mirror.db_history(+db: String, +branch: String, +def_name: String) -> u64 
     };
     let _p1 = if rat != "OK" && rat != "" && rat.starts_with("ERROR") == false { Io.println(f"why: ${rat}") } else { true };
     let _tp = Core.Fmt.prov_ensure_table(db);
-    let +provs = Core.Sql.run(db, Core.Sql.from("provenance").select("ts || '\t' || branch || '\t' || actor || '/' || model || CASE WHEN harness != '' AND harness != 'dirt-cli' THEN '\t' || harness ELSE '' END || '\tcc=' || contract_changed || '\t' || intent").where_eq("def_name", def_name).order_by("id", "DESC").limit(20));
+    let +provs = Core.Sql.run(db, Core.Sql.from("provenance").select("ts || '\t' || branch || '\t' || actor || '/' || model || CASE WHEN harness != '' AND harness != 'dirt-cli' THEN '\t' || harness ELSE '' END || '\tcc=' || contract_changed || '\t' || intent").where_eq("def_name", def_name).order_by("id", "DESC"));
     let _pp = if provs != "OK" && provs != "" && provs.starts_with("ERROR") == false { Io.println(provs) } else { true };
     let +sn_p = Core.Sql.pred().where("detail", "LIKE", f"${def_name}@%").where("detail", "LIKE", f"% ${def_name} %");
-    let +snaps = Core.Sql.run(db, Core.Sql.from("snapshots").select("id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail").where_or(sn_p).order_by("id", "DESC").limit(20));
+    let +snaps = Core.Sql.run(db, Core.Sql.from("snapshots").select("id || '  ' || ts || '  ' || branch || '  ' || action || '  ' || detail").where_or(sn_p).order_by("id", "DESC"));
     if snaps != "OK" && snaps != "" && snaps.starts_with("ERROR") == false {
         let _p2 = Io.println(snaps);
         0
@@ -282,7 +259,7 @@ fn Db.Mirror.db_history(+db: String, +branch: String, +def_name: String) -> u64 
 
 fn Db.Mirror.db_log_contracts(+db: String) -> u64 needs { Sqlite, Io } {
     let _tp = Core.Fmt.prov_ensure_table(db);
-    let +rows = Core.Sql.run(db, Core.Sql.from("provenance").select("ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent").where_int_eq("contract_changed", "1").order_by("id", "DESC").limit(50));
+    let +rows = Core.Sql.run(db, Core.Sql.from("provenance").select("ts || '\t' || branch || '\t' || def_name || '\t' || actor || '/' || model || '\t' || intent").where_int_eq("contract_changed", "1").order_by("id", "DESC"));
     if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
         let _p = Io.println("contracts: (no contract shifts recorded)");
         0

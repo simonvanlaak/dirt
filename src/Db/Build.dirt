@@ -194,10 +194,7 @@ fn Db.Build.compile_file_arena_opts(+src: String, +in_path: String, +out_path: S
             if brc_sub != 999 {
                 brc_sub
             } else {
-                let +mk1 = Arena.mark();
-                let +r = Db.Policy.src_check_budgets(src, false);
-                let _r1 = Arena.reset(mk1);
-                r
+                Db.Policy.src_check_budgets(src, false)
             }
         };
         if brc != 0 {
@@ -206,16 +203,13 @@ fn Db.Build.compile_file_arena_opts(+src: String, +in_path: String, +out_path: S
             let +vrc = if verify_laws == false {
                 0
             } else {
-                let +mk2 = Arena.mark();
                 let +sr = Ir.EmitSmt.mod(im, syms);
-                let +r = if sr.err != "" {
+                if sr.err != "" {
                     let _e = Io.println(Core.Diag.fmt_file_errs(in_path, src, sr.err));
                     5
                 } else {
                     Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, "", "")
-                };
-                let _r2 = Arena.reset(mk2);
-                r
+                }
             };
             if vrc != 0 {
                 vrc
@@ -469,19 +463,19 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io } {
     let +sl = Db.Inspect.db_check_incr_slice(db, branch);
     let +empty_ir = IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: "fallback" };
     let +empty_sym = SymTables { eff_ret: Core.Str.empty_str_map(), eff_methods: Core.Str.empty_str_map(), layer_eff: Core.Str.empty_str_map(), layer_extern: Core.Util.empty_u64_map(), fn_ret: Core.Str.empty_str_map(), fn_needs: Core.Str.empty_str_map(), fn_export: Core.Util.empty_u64_map(), struct_fields: Core.Str.empty_str_map(), enum_set: Core.Util.empty_u64_map(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
     let (im_i, syms_i) = if sl != "" { Emit.Build.lower_dirt_ir_opts(sl, false, true) } else { (empty_ir, empty_sym) };
     let +sr_i = if sl != "" && im_i.err == "" { Ir.EmitSmt.mod(im_i, syms_i) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im_i.err } };
     if sl != "" && im_i.err == "" && sr_i.err == "" {
-        Db.Build.db_check_finish_ir(db, branch, ch, as_json, sr_i, im_i, syms_i, false, branch != "main")
+        (Db.Build.db_check_finish_ir(db, branch, ch, as_json, sr_i, im_i, syms_i, false, branch != "main"), "", false)
     } else {
         let +src = Db.Store.db_load_branch_src(db, branch);
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
-            3
+            (3, "", false)
         } else {
             let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
             let +cr = if im.err != "" {
@@ -494,15 +488,15 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: b
                 if as_json {
                     let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
                     let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
-                    5
+                    (5, j, false)
                 } else {
                     let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
                     let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
                     let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
-                    5
+                    (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
                 }
             } else {
-                Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false)
+                (Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false), "", false)
             }
         }
     }

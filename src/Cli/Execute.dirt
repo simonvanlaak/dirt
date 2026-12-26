@@ -1,0 +1,173 @@
+fn Cli.Execute.builtin(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    if q.spec.binding == "navigation" { Cli.Execute.navigation(q) }
+    else if q.spec.binding == "adapter" { Cli.Execute.capture(q) }
+    else { Cli.Result.failure("InvalidBinding", q.spec.path) }
+}
+
+fn Cli.Execute.capture(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let stream = Cli.Registry.stream(q.spec, q.av);
+    let av = if Cli.Execute.native_json(q) { q.av.push("--json") } else { q.av };
+    let _start = if stream { false } else { IoCap.clear() };
+    let (rc, diags, fields) = Cli.Execute.operation(q, av);
+    let raw = if stream { "" } else { IoCap.drain().strip_suffix("\n") };
+    let _log = Cli.Execute.telemetry(av, av.get_str(1), rc, raw);
+    Cli.Execute.payload(q, rc, raw, fields, diags)
+}
+
+fn Cli.Execute.coverage(+db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let exe = Db.Runner.self_exe_path();
+    if exe == "" || Db.Runner.is_test_bin(exe) {
+        Db.Policy.check_gates_post_cov(db, br)
+    } else {
+        let proc = Core.Proc.run_out(exe, "check-only", db, br, "--coverage", "");
+        let split = Core.Str.find_sub_loop(proc.len().wrap_add(1), proc, "\n", 0);
+        let body = if split < proc.len() { proc.slice(split.wrap_add(1), proc.len()).strip_suffix("\n") } else { "" };
+        let _print = if body == "" { true } else { Io.println(body) };
+        let code = proc.slice(0, split);
+        if Cli.Parse.numeric(code, false) { Core.Str.str_to_u64(code) } else { 127 }
+    }
+}
+
+fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let path = q.spec.path;
+    if q.spec.binding == "discovery" {
+        let filter = Cli.Registry.join(Cli.Args.drop_prefix_loop(q.av.len(), q.av, 2, Core.Str.empty_strs()), " ");
+        Cli.Result.help(filter, path != "help")
+    } else {
+        if q.spec.binding == "command" {
+            dispatch CliCommand(path, q.call) else Cli.Result.failure("MissingHandler", path)
+        } else { Cli.Execute.builtin(q) }
+    }
+}
+
+fn Cli.Execute.invoke(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
+    let path = q.spec.path;
+    if path == "check" {
+        Cli.Execute.verify(av)
+    } else if q.call.options.contains("--coverage") {
+        (Db.Policy.check_gates_post_cov(q.db, q.branch), "", "")
+    } else if path == "<file.dirt>" {
+        (Db.Stats.compile_file_cli(av, av.get_str(1)), "", "")
+    } else {
+        let slot = if path == "test" { Cli.Execute.test_slot(av) } else { 999 };
+        let rc = if slot == 999 { Cli.Verb.run_legacy_dispatch(av, av.get_str(1), av.len()) } else { slot };
+        (rc, "", "")
+    }
+}
+
+fn Cli.Execute.native_json(+q: Cli.Contract.Request) -> bool {
+    let path = q.spec.path;
+    let stats = Core.Args.has_flag(q.av, "--stats");
+    let rc = Core.Args.has_flag(q.av, "--rc") || Core.Args.has_flag(q.av, "--dump-rc");
+    q.json && (path == "db state" || path == "db telemetry" || (path == "db dump" && rc) || (path == "<file.dirt>" && (stats || rc)) || (path == "build" && (stats || Core.Args.has_flag(q.av, "--stage"))))
+}
+
+fn Cli.Execute.navigation(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Sqlite } {
+    let c = q.call;
+    let f = c.options;
+    let direct = Core.Args.has_flag("context laws effects related".split(" "), c.path);
+    let depth = if f.contains("--depth") { Core.Str.str_to_u64(f.get_str("--depth")) }
+        else if f.contains("--direct") || (direct && f.contains("--transitive") == false) { 1 } else { 0 };
+    let task = if f.contains("--for") { f.get_str("--for") } else { "edit" };
+    let result = Cli.Nav.query(c.db, c.branch, c.path, c.operands, task, f.get_str("--since"), depth, f.contains("--reverse"), f.contains("--tree"), f.contains("--contracts-only"), q.budget);
+    if result.status == 0 {
+        Cli.Result.rows(result.lines, result.records, f"{\"depth\":${depth},\"task\":\"${task}\"}")
+    } else {
+        let target = Cli.Registry.join(c.operands, " ");
+        Cli.Result.text(result.status, result.code, f"error: ${result.code} (${target})")
+    }
+}
+
+fn Cli.Execute.operation(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
+    if q.spec.path == "ui" { (Db.Ui.cmd_ui(av, q.db, q.branch), "", "") } else if q.spec.path == "status" {
+        let (rc, detail) = Db.Vcs.status_result(q.db, q.branch);
+        let _hs = if q.call.options.contains("--hotspots") { Db.History.print_hotspots(q.db) } else { 0 };
+        (rc, "", detail)
+    } else { Cli.Execute.invoke(q, av) }
+}
+
+fn Cli.Execute.payload(+q: Cli.Contract.Request, rc: u64, +raw: String, +fields: String, +diags: String) -> Cli.Contract.Result needs { Sqlite } {
+    let native = Cli.Execute.native_json(q) && rc == 0 && raw != "";
+    let valid = if native {
+        Cli.Render.valid(raw)
+    } else { false };
+    let details = if valid { raw } else { f"{${fields}}" };
+    let code = if rc == 1 && q.spec.path == "check" { "HostTestFailed" } else { Cli.Result.code(rc) };
+    let r = Cli.Result.text(rc, code, if valid { "" } else { raw });
+    Cli.Contract.Result { status: rc, code: code, lines: r.lines, records: r.records, diagnostics: diags, details: details }
+}
+
+fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let checked = Cli.Cmd.dispatch_verify(av, "check-only", av.len());
+    if checked != 0 { checked } else {
+        let cov = Cli.Execute.coverage(db, br);
+        let budget = Db.Policy.db_check_budgets(db, br, false);
+        let visibility = Db.Policy.db_check_visibility(db, br);
+        let topology = Db.Topology.db_check_topology(db, br);
+        if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else {
+            let _ok = Io.println("gates: ok");
+            0
+        }
+    }
+}
+
+fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let (q, err) = Cli.Parse.prepare(s, av, g);
+    if err != "" {
+        Cli.Render.whole(q, Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
+    } else {
+        let snapshot = Cli.Page.snapshot(q);
+        let r = Cli.Execute.dispatch(q);
+        Cli.Render.checked(q, r, snapshot)
+    }
+}
+
+@register(CliCommand, "-V")
+fn Cli.Execute.short_version(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
+    let (rc, text) = Cli.Verb.version_short(call.operands); Cli.Result.text(rc, Cli.Result.code(rc), text)
+}
+
+fn Cli.Execute.telemetry(+av: Vec<String>, +cmd: String, rc: u64, +raw: String) -> bool needs { Fs, Process, Sqlite, Env } {
+        let +tpath = if Cli.Telemetry.should_record(cmd) { Cli.Telemetry.resolve_path(Env.get("DIRT_TELEMETRY_LOG"), Env.get("DIRT_TELEMETRY"), Env.get("XDG_STATE_HOME"), Env.get("HOME")) } else { "" };
+        if tpath == "" {
+            false
+        } else {
+            let +ts = Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", "strftime('%Y-%m-%dT%H:%M:%SZ','now')")).trim();
+            let +ev = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
+            let +dir = Core.Str.path_dir(tpath);
+            let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };
+            if Core.Proc.run_out("sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "_", ev, tpath).starts_with("0\n") { true } else { Core.Fs.write_ok(tpath, Core.Fs.read_or(tpath, "").concat(ev).concat("\n")) }
+        }
+}
+
+fn Cli.Execute.test_slot(+av: Vec<String>) -> u64 needs { Fs, Process, Env, Sqlite, Io } {
+    let db = av.get_str(2);
+    let free = Env.get("DIRT_TEST_LOCKED") == "" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "";
+    if free && Cli.Main.cli_looks_like_db(db) && Env.get("DIRT_TEST_CONCURRENCY") != "0" {
+        let slots = Db.Runner.clamp_test_slots(Core.Str.str_to_u64(Env.get("DIRT_TEST_CONCURRENCY")), Db.Policy.is_self_hosting(db));
+        let exe = if slots > 0 { Db.Runner.self_exe_path() } else { "" };
+        if exe != "" && Db.Runner.is_test_bin(exe) == false { Db.Runner.run_test_slotted(exe, db, av, slots) } else { 999 }
+    } else { 999 }
+}
+
+fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Io } {
+    let db = av.get_str(2);
+    let br = av.get_str(3);
+    let special = Core.Args.has_flag(av, "--no-laws") || Core.Args.has_flag(av, "--no-gates") || Core.Args.has_flag(av, "--budgets") || Core.Args.has_flag(av, "--gates");
+    if Core.Args.has_flag(av, "--gates") && Cli.Main.cli_looks_like_db(db) {
+        (Cli.Execute.preflight(av, db, br), "", "\"host_tests\":\"skipped\"")
+    } else if special || db.starts_with("--") {
+        (Cli.Cmd.dispatch_verify(av, "check", av.len()), "", "\"host_tests\":\"skipped\"")
+    } else {
+        let fix = if Core.Args.has_flag(av, "--fix") { Db.Build.db_check_fix(db, br) } else { 0 };
+        if fix != 0 { (fix, "", "\"host_tests\":\"blocked\"") }
+        else { Cli.Cmd.run_check_stats(av, db, br) }
+    }
+}
+
+@register(CliCommand, "--version")
+fn Cli.Execute.version(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
+    let (rc, text) = Cli.Verb.version_long(call.operands);
+    Cli.Result.text(rc, Cli.Result.code(rc), text)
+}
+

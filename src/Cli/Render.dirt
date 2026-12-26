@@ -1,0 +1,95 @@
+fn Cli.Render.checked(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +snapshot: String) -> (u64, String) needs { Sqlite } {
+    let (rc, text) = Cli.Render.finish(q, r, snapshot);
+    if q.json == false || Cli.Render.valid(text) { (rc, text) } else {
+        let raw = Cli.Registry.join(r.lines, "\n");
+        let fallback = Cli.Result.text(r.status, r.code, raw);
+        Cli.Render.finish(q, fallback, snapshot)
+    }
+}
+
+fn Cli.Render.escape_controls(+s: String) -> String {
+    let digits = "0123456789abcdef";
+    let out = for (buf, start) = (StrBuf::new(), 0); i in 0..s.len() {
+        let c = s.byte_at(i);
+        if c < 32 {
+            let a = c.wrap_div(16);
+            let b = c.wrap_rem(16);
+            let esc = "\\u00".concat(digits.slice(a, a.wrap_add(1))).concat(digits.slice(b, b.wrap_add(1)));
+            (buf.push(s.slice(start, i)).push(esc), i.wrap_add(1))
+        } else { (buf, start) }
+    };
+    out.0.push(s.slice(out.1, s.len())).finish()
+}
+
+fn Cli.Render.finish(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +snapshot: String) -> (u64, String) {
+    let total = r.lines.len();
+    let start = Core.Str.str_to_u64(q.cursor.split(".").get_str(1));
+    let id = if q.full { "" } else { Cli.Page.fingerprint(q, r, snapshot) };
+    if q.spec.path == "merge" && r.status == 7 && q.json == false && q.call.options.contains("--full") == false && Cli.Out.fits(Cli.Registry.join(r.lines, "\n")) == false {
+        Cli.Render.receipt(q, r)
+    } else if r.records.len() != 0 && r.records.len() != total {
+        Cli.Render.whole(q, Cli.Result.failure("InvalidResult", "Record count mismatch"))
+    } else if q.cursor != "" && (start == 0 || start >= total || Cli.Page.token(id, start) != q.cursor) {
+        Cli.Render.whole(q, Cli.Result.failure("InvalidCursor", "InvalidCursor (query, budget or snapshot changed)"))
+    } else {
+        let (count, big) = Cli.Page.size(q, r, start);
+        let next = start.wrap_add(count);
+        let cursor = if next < total { Cli.Page.token(id, next) } else { "" };
+        Cli.Render.page(q, r, Cli.Contract.Page { start: start, count: count, total: total, cursor: cursor, oversized: big })
+    }
+}
+
+fn Cli.Render.hint(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> String {
+    if r.status == 0 { "" }
+    else if r.code == "InvalidCursor" { "Restart without --cursor. Keep the same query, branch, snapshot and semantic budget." }
+    else if r.code == "DefNotFound" { "Use dirt find or dirt ls to locate the definition on this branch." }
+    else if r.code == "HostTestFailed" { "Run dirt test --show-output on this branch." }
+    else if q.spec.path == "<file.dirt>" { "Run dirt schema '<file.dirt>' for compiler arguments." }
+    else if q.spec.path == "" { "Run dirt schema --json to list commands." }
+    else { f"Run dirt ${q.spec.path} --help for usage." }
+}
+
+fn Cli.Render.json(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Contract.Page, +body: String) -> String {
+    let ok = if r.status == 0 { "true" } else { "false" };
+    let more = if p.cursor == "" { "false" } else { "true" };
+    let big = if p.oversized { "true" } else { "false" };
+    let hint = Cli.Render.hint(q, r).json_escape();
+    let message = if r.code == "HostTestFailed" { "Host test failed" } else if r.lines.len() == 0 || q.spec.path == "check" { r.code } else { r.lines.get_str(0) };
+    let diags = if r.diagnostics != "" { r.diagnostics } else if r.status == 0 { "" } else {
+        f"{\"code\":\"${r.code.json_escape()}\",\"message\":\"${message.json_escape()}\",\"hint\":\"${hint}\"}"
+    };
+    let meta = f"\"version\":1,\"command\":\"${q.spec.path.json_escape()}\",\"branch\":\"${q.branch.json_escape()}\",\"ok\":${ok},\"exit_code\":${r.status},\"code\":\"${r.code.json_escape()}\"";
+    let page = f"{\"offset\":${p.start},\"count\":${p.count},\"total\":${p.total},\"has_more\":${more},\"next_cursor\":\"${p.cursor}\",\"oversized_item\":${big},\"limit\":${q.limit},\"max_tokens\":${q.budget}}";
+    f"{${meta},\"data\":{\"items\":[${body}],\"details\":${r.details}},\"diagnostics\":[${diags}],\"hint\":\"${hint}\",\"pagination\":${page}}"
+}
+
+fn Cli.Render.page(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Contract.Page) -> (u64, String) {
+    let end = p.start.wrap_add(p.count);
+    let slice = for v = Core.Str.empty_strs(); i in p.start..end {
+        v.push(if q.json { Cli.Page.record(r, i) } else { r.lines.get_str(i) })
+    };
+    let body = Cli.Registry.join(slice, if q.json { "," } else { "\n" });
+    if q.json { (r.status, Cli.Render.escape_controls(Cli.Render.json(q, r, p, body))) }
+    else if p.cursor != "" {
+        let msg = f"... (${p.total.sat_sub(end)} more of ${p.total} total; repeat with --cursor ${p.cursor} or use --full)";
+        (r.status, f"${body}\n${msg}")
+    } else if r.status != 0 && (r.code != Cli.Result.code(r.status) || body == "") {
+        (r.status, f"${body}\nhint: ${Cli.Render.hint(q, r)}")
+    } else { (r.status, body) }
+}
+
+fn Cli.Render.receipt(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> (u64, String) {
+    let (head, count) = Cli.Out.append_fit_loop(r.lines.len().wrap_add(1), r.lines, 0, "", Cli.Out.max_tokens().sat_sub(100), 0);
+    let omitted = r.lines.len().sat_sub(count);
+    let hint = f"... (${omitted} more lines; inspect the proposal with dirt pr show, or run dirt diff --contracts --branch ${q.branch} --full)";
+    (r.status, f"${head}\n${hint}")
+}
+
+fn Cli.Render.valid(+s: String) -> bool needs { Sqlite } {
+    Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", f"json_valid(${Core.Query.sql_quote(s)})")) == "1"
+}
+
+fn Cli.Render.whole(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> (u64, String) {
+    Cli.Render.page(q, r, Cli.Contract.Page { start: 0, count: r.lines.len(), total: r.lines.len(), cursor: "", oversized: false })
+}
+

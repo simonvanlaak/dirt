@@ -163,32 +163,26 @@ fn Cli.Cmd.dispatch_edit_b(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
         let +h_old = Core.Args.has_flag(av, "--old");
         let +h_new = Core.Args.has_flag(av, "--new");
         let +has_on = h_old && h_new;
-        if argc >= 6 && av.get_str(5) == "--fill" {
+        if Core.Args.has_flag(av, "--fill") {
             if argc < 8 {
                 let _p = Io.println("usage: dirt patch [db] [branch] <def> --fill <hole> <expr> [--msg <why>]");
                 1
             } else {
-                Db.Store.db_fill_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(6), av.get_str(7), Core.Args.flag_value(av, "--msg"))
+                let pos = if av.get_str(5) == "--fill" { 6 } else { 8 };
+                Db.Store.db_fill_cli(av.get_str(2), av.get_str(3), av.get_str(4), av.get_str(pos), av.get_str(pos.wrap_add(1)), Core.Args.flag_value(av, "--msg"))
             }
         } else if h_old != h_new {
             let _e = Io.println("error: MissingFlag (--old and --new must be passed together) | usage: dirt patch [db] [branch] (<def> (<old> <new> | --old <old> --new <new> | --fill <hole> <expr> | -) | -) [--msg <why>] [--all] [--dry-run] [--propagate]");
             1
         } else if argc >= 5 && av.get_str(4) == "-" {
-            let +bad = Core.Args.first_unknown_flag(av, 5, "--msg", "--all,--dry-run,--no-check");
-            if bad != "" {
-                let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] (<def> (<old> <new> | --old <old> --new <new> | --fill <hole> <expr> | -) | -) [--msg <why>] [--all] [--dry-run] [--propagate]");
-                1
-            } else {
-                Db.Patch.db_patch_multi_cli(av.get_str(2), av.get_str(3), Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false)
-            }
+            Db.Patch.db_patch_multi_cli(av.get_str(2), av.get_str(3), Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false)
         } else if argc < 6 || (av.get_str(5) != "-" && argc < 7) {
             let _p = Io.println("usage: dirt patch [db] [branch] (<def> (<old> <new> | --old <old> --new <new> | --fill <hole> <expr> | -) | -) [--msg <why>] [--all] [--dry-run] [--propagate]");
             1
         } else {
             let +is_stdin = has_on == false && av.get_str(5) == "-";
             let +fstart = if has_on { 5 } else if is_stdin { 6 } else { 7 };
-            let +vflags = if has_on { "--old,--new,--msg" } else { "--msg" };
-            let +bad = Core.Args.first_unknown_flag(av, fstart, vflags, "--all,--dry-run,--no-check,--propagate");
+            let +bad = Core.Commands.legacy_flag("patch", av, fstart);
             if bad != "" {
                 let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt patch [db] [branch] (<def> (<old> <new> | --old <old> --new <new> | --fill <hole> <expr> | -) | -) [--msg <why>] [--all] [--dry-run] [--propagate]");
                 1
@@ -510,7 +504,7 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
             1
         } else if Core.Args.has_flag(av, "--fix") {
             let +frc = Db.Build.db_check_fix(av.get_str(2), av.get_str(3));
-            if frc != 0 { frc } else { Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3)) }
+            if frc != 0 { frc } else { Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3)).0 }
         } else if Core.Args.has_flag(av, "--gates") {
             Db.Merge.check_gates_preflight(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else if Core.Args.has_flag(av, "--budgets") && Cli.Main.cli_looks_like_db(av.get_str(2)) == false {
@@ -524,7 +518,7 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
         } else if Core.Args.has_flag(av, "--no-gates") {
             Db.Query.db_check_opts(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else {
-            Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3))
+            Cli.Cmd.run_check_stats(av, av.get_str(2), av.get_str(3)).0
         }
     } else if cmd == "test" {
         let +sub = if argc >= 3 { av.get_str(2) } else { "" };
@@ -539,17 +533,13 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
     }
 }
 
-fn Cli.Cmd.run_check_stats(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.run_check_stats(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Io } {
     if Core.Args.has_flag(av, "--stats") {
         let +s0 = Db.Stats.snap();
-        let +rc = Cli.Cmd.run_unified_check(av, db, br);
-        let +s1 = Db.Stats.snap();
-        let _ps = if Core.Args.has_flag(av, "--json") {
-            Io.println(f"{${Db.Stats.fmt_phase_json("check", s0, s1)}}")
-        } else {
-            Io.println(Db.Stats.fmt_phase("check", s0, s1))
-        };
-        rc
+        let (rc, diagnostics, fields) = Cli.Cmd.run_unified_check(av, db, br);
+        let s1 = Db.Stats.snap();
+        let _ps = Io.println(Db.Stats.fmt_phase("check", s0, s1));
+        (rc, diagnostics, fields.concat(",").concat(Db.Stats.fmt_phase_json("check", s0, s1)))
     } else {
         Cli.Cmd.run_unified_check(av, db, br)
     }
@@ -589,17 +579,17 @@ fn Cli.Cmd.run_test_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process,
     }
 }
 
-fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Io } {
     let _nc = if Core.Args.has_flag(av, "--no-cache") {
         Core.Sql.run(db, Core.Query.with_where(Core.Sql.delete_from("verdicts").where_eq("branch", br), "OR", "law_name", "=", "P", "$branch_check_m"))
     } else {
         "OK"
     };
     let +st = Core.Args.has_flag(av, "--strict");
-    let +as_json = Core.Args.has_flag(av, "--json");
+    let +as_json = false;
     let +tcr = Db.Ops.db_toolchain_check(db, st);
     let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(db, st) } else { tcr };
-    let +crc = if mgr != 0 { mgr } else { Db.Query.db_check_opts(db, br, as_json) };
+    let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else { Db.Query.check_result(db, br, false) };
     let _bcr = if crc == 0 {
         let +br_src = Db.Store.db_load_branch_src(db, br);
         if br_src.starts_with("ERROR") {
@@ -612,7 +602,13 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> u64 
     };
     let +brc = if crc == 0 { Db.Policy.db_check_budgets(db, br, as_json) } else { crc };
     let +trc = if brc == 0 { Db.Topology.db_check_topology(db, br) } else { brc };
-    let +has_ht = as_json == false && trc == 0 && Core.Args.has_flag(av, "--no-tests") == false && Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", br).where_eq("kind", "host_test")) != "0";
-    if has_ht { Db.Query.db_test_cached(db, br) } else { trc }
+    let skip = Core.Args.has_flag(av, "--no-tests");
+    let tests = if trc != 0 || skip { "0" } else {
+        Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", br).where_eq("kind", "host_test"))
+    };
+    let rc = if tests.starts_with("ERROR") { 3 } else if tests != "0" { Db.Query.db_test_cached(db, br) } else { trc };
+    let state = if skip { "skipped" } else if trc != 0 { "blocked" } else if tests == "0" { "none" } else if rc == 0 { "passed" } else { "failed" };
+    let hit = if cached { "true" } else { "false" };
+    (rc, diagnostics, f"\"cached\":${hit},\"host_tests\":\"${state}\"")
 }
 

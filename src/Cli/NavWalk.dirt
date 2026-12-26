@@ -1,0 +1,133 @@
+fn Cli.NavWalk.edge(+link: String) -> Cli.Nav.Edge {
+    let +p = link.split("|");
+    Cli.Nav.Edge {
+        parent: p.get_str(0), name: p.get_str(1), role: Cli.NavWalk.role(p.get_str(2)),
+        direction: p.get_str(3), evidence: p.get_str(4), depth: Core.Str.str_to_u64(p.get_str(5)),
+    }
+}
+
+fn Cli.NavWalk.filter(+q: Cli.Nav.Request, +g: Cli.Nav.Graph, +w: Cli.Nav.Walk) -> Vec<String> {
+    if q.cmd == "path" {
+        Cli.NavWalk.path(w, q.target)
+    } else if q.tree || q.cmd == "effects" || q.cmd == "related" {
+        for acc = Core.Str.empty_strs(); link in w.links {
+            let +e = Cli.NavWalk.edge(link);
+            let +eff = e.role.effect;
+            if q.cmd == "effects" && eff == false { acc } else { acc.push(link) }
+        }
+    } else {
+        for acc = Core.Str.empty_strs(); name in w.names {
+            if name == q.root || (q.cmd == "laws" && g.defs.kinds.get_str(name) != "law") { acc } else { acc.push(w.paths.get_str(name)) }
+        }
+    }
+}
+
+fn Cli.NavWalk.identity(+link: String) -> String {
+    let +e = Cli.NavWalk.edge(link);
+    f"${e.parent}|${e.name}|${e.role.label}|${e.direction}|${e.evidence}"
+}
+
+fn Cli.NavWalk.neighbors(+q: Cli.Nav.Request, +g: Cli.Nav.Graph, +node: Cli.Nav.Edge, +extra: String) -> String {
+    let +both = q.cmd == "context" || q.cmd == "related";
+    let +back = q.reverse || q.cmd == "laws";
+    let +out = if both || back == false { g.outgoing.get_str(node.name) } else { "" };
+    let +incoming = if both || back { g.incoming.get_str(node.name) } else { "" };
+    let +evidence = if node.depth == 0 { extra } else { "" };
+    let +observed = node.role.observed;
+    if (q.depth > 0 && node.depth >= q.depth) || observed {
+        ""
+    } else {
+        out.replace("\n", "|out\n").concat(incoming.replace("\n", "|in\n")).concat(evidence.replace("\n", "|evidence\n"))
+    }
+}
+
+fn Cli.NavWalk.path(+w: Cli.Nav.Walk, +target: String) -> Vec<String> {
+    let (back, _end) = for state = (Core.Str.empty_strs(), target); _i in 0..w.names.len() {
+        let (rev, name) = state;
+        let +link = w.paths.get_str(name);
+        if link == "" { break (rev, "") } else { (rev.push(link), Cli.NavWalk.edge(link).parent) }
+    };
+    for result = Core.Str.empty_strs(); i in 0..back.len() {
+        result.push(back.get_str(back.len() -| i -| 1))
+    }
+}
+
+fn Cli.NavWalk.role(+kind: String) -> Cli.Nav.Relation {
+    Cli.Nav.Relation {
+        label: kind,
+        effect: kind == "requires" || kind == "provides" || kind == "implements" || kind == "uses_effect",
+        observed: kind == "covered_by" || kind == "co_change",
+    }
+}
+
+fn Cli.NavWalk.step(+neighbors: String, +node: Cli.Nav.Edge, +walk: Cli.Nav.Walk) -> Cli.Nav.Walk {
+    let +depth = node.depth +| 1;
+    let +rows = neighbors.split("\n");
+    let (names, paths, links, edges) = for state = (walk.names, walk.paths, walk.links, walk.edges); row in rows {
+        let (ns, ps, ls, es) = state;
+        if row.starts_with("|") || row == "" {
+            (ns, ps, ls, es)
+        } else {
+            let +cols = row.split("|");
+            let +dir = cols.get_str(3);
+            let +to = cols.get_str(0);
+            let +key = f"${node.name}|${to}|${cols.get_str(1)}|${dir}|${cols.get_str(2)}";
+            let +link = f"${key}|${depth}";
+            let +seen = ps.contains(to);
+            let +queue = if seen { ns } else { ns.push(to) };
+            let +next = if seen { ps } else { ps.insert(to, link) };
+            (queue, next, ls.push(link), es.insert(key, 1))
+        }
+    };
+    Cli.Nav.Walk { names: names, paths: paths, links: links, edges: edges }
+}
+
+fn Cli.NavWalk.tree(+w: Cli.Nav.Walk, +root: String) -> Vec<String> {
+    let (children, sizes) = for state = (Core.Str.empty_str_map(), Core.Util.empty_u64_map()); link in w.links {
+        let (m, count) = state;
+        let +from = Cli.NavWalk.edge(link).parent;
+        let +n = count.get_u64(from);
+        (m.insert(f"${from}|${n}", link), count.insert(from, n +| 1))
+    };
+    let +start = Core.Str.empty_strs().push(w.paths.get_str(root));
+    let (rows, _pos, _node) = for state = (start, Core.Util.empty_u64_map(), root); _i in 0..w.links.len() *% 2 +| 2 {
+        let (out, pos, node) = state;
+        let +i = pos.get_u64(node);
+        if i >= sizes.get_u64(node) {
+            if node == root { break (out, pos, node) } else { (out, pos, Cli.NavWalk.edge(w.paths.get_str(node)).parent) }
+        } else {
+            let +link = children.get_str(f"${node}|${i}");
+            let +to = Cli.NavWalk.edge(link).name;
+            let +next = if w.paths.get_str(to) == link { to } else { node };
+            (out.push(link), pos.insert(node, i +| 1), next)
+        }
+    };
+    rows
+}
+
+fn Cli.NavWalk.walk(+g: Cli.Nav.Graph, +q: Cli.Nav.Request, +extra: String) -> Cli.Nav.Walk {
+    let +origin = f"|${q.root}|root|self||0";
+    let +start = Cli.Nav.Walk {
+        names: Core.Str.empty_strs().push(q.root), paths: Core.Str.empty_str_map().insert(q.root, origin),
+        links: Core.Str.empty_strs(), edges: Core.Util.empty_u64_map(),
+    };
+    if g.defs.kinds.contains(q.root) == false {
+        Cli.Nav.Walk { names: Core.Str.empty_strs(), paths: Core.Str.empty_str_map(), links: Core.Str.empty_strs(), edges: Core.Util.empty_u64_map() }
+    } else { for w = start; i in 0..g.defs.names.len() +| 1 {
+        if i >= w.names.len() {
+            break w
+        } else {
+            let +node = Cli.NavWalk.edge(w.paths.get_str(w.names.get_str(i)));
+            let +adj = Cli.NavWalk.neighbors(q, g, node, extra);
+            if adj == "" { w } else { Cli.NavWalk.step(adj, node, w) }
+        }
+    } }
+}
+
+law Cli.NavWalk.relation_categories(kind: String) -> {
+    let +r = Cli.NavWalk.role(kind);
+    r.label == kind
+    && r.effect == (kind == "requires" || kind == "provides" || kind == "implements" || kind == "uses_effect")
+    && r.observed == (kind == "covered_by" || kind == "co_change")
+}
+

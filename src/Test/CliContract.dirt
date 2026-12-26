@@ -1,0 +1,234 @@
+fn Test.CliContract.array(+s: String) -> String needs { Sqlite } {
+    let v = Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", f"json_extract(${Core.Query.sql_quote(s)}, '$.data.items')"));
+    if v.starts_with("[") { v.slice(1, v.len().sat_sub(1)) } else { "" }
+}
+
+fn Test.CliContract.each(+row: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Http, Arena } {
+    let spec = Cli.Registry.decode(row);
+    let path = spec.path;
+    let words = path.split(" ");
+    let args = Cli.Args.drop_prefix_loop(words.len(), words, 0, Core.Str.empty_strs().push("dirt"));
+    let (rc, help) = Cli.Main.run_cli(args.push("--help").push("--json"));
+    let (bad, err) = Cli.Main.run_cli(args.push("--invalid-option").push("--json"));
+    let read = Cli.Registry.pageable(spec);
+    let (schema_rc, schema) = Cli.Main.run_cli(Core.Str.empty_strs().push("dirt").push("schema").push(path).push("--json").push("--full"));
+    let bind = spec.binding;
+    let valid = bind == "adapter" || bind == "discovery" || bind == "command" || bind == "navigation" || bind == "proof";
+    let p = Cli.Parse.page_error(spec, Core.Str.empty_strs().push("--cursor").push("invalid"), args);
+    let signature = f"\"path\":\"${path}\"";
+    let help_ok = rc == 0 && Test.CliContract.valid(help) && help.contains("usage: dirt ".concat(path));
+    let err_ok = bad != 0 && Test.CliContract.valid(err) && err.contains("\"ok\":false") && err.contains("\"diagnostics\":[{");
+    let schema_ok = schema_rc == 0 && Test.CliContract.valid(schema) && schema.contains(signature);
+    let policy = Core.Args.has_flag("read semantic exact protocol payload once".split(" "), spec.policy);
+    let options = Test.CliContract.policy(spec);
+    let ok = options && valid && policy && Cli.Registry.resolve(args).path == path && (p == "") == read && schema_ok && help_ok && err_ok;
+    if ok { 0 } else { let _e = Io.println(f"contract failure ${path}: ${help} ${err} ${schema}"); 1 }
+}
+
+fn Test.CliContract.exact(+db: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let a = Core.Str.empty_strs().push("Demo.a");
+    let empty = Core.Str.empty_str_map();
+    let q = Cli.Contract.Call { db: db, branch: "dev", path: "cat", operands: a, options: empty.insert("--lines", "1..") };
+    let search = Cli.Query.search(Cli.Parse.call(Cli.Registry.lookup("search"), db, "dev", a, Core.Str.empty_strs()));
+    let v = Cli.Execute.version(q);
+    let alias = Cli.Execute.short_version(q);
+    let cat = Cli.Query.cat(q);
+    let list = Cli.Query.list(Cli.Contract.Call { db: db, branch: "dev", path: "ls", operands: a, options: empty });
+    let find = Cli.Query.find(Cli.Contract.Call { db: db, branch: "dev", path: "find", operands: Core.Str.empty_strs(), options: empty.insert("--kind", "fn") });
+    let grep = Cli.Query.grep(Cli.Contract.Call { db: db, branch: "dev", path: "grep", operands: a, options: empty });
+    assert(v.status == 0 && v.lines.get_str(0) == alias.lines.get_str(0), "version aliases")
+        .wrap_add(assert(search.status == 0 && search.lines.len() == 1 && search.lines.get_str(0).contains("Demo.a"), "search rows"))
+        .wrap_add(assert(cat.status == 0 && cat.records.len() >= 3 && cat.records.get_str(1).contains("\"line\":2"), "source records"))
+        .wrap_add(assert(list.records.len() == 1 && list.records.get_str(0).contains("\"name\":\"Demo.a\""), "ls records"))
+        .wrap_add(assert(find.records.len() == 2 && grep.records.len() == 2 && grep.records.get_str(0).contains("\"matched\":true"), "find and grep records"))
+}
+
+fn Test.CliContract.policy(+s: Cli.Contract.Spec) -> bool {
+    let v = s.path;
+    let semantic = Core.Args.has_flag("context deps callers path laws effects related impact".split(" "), v);
+    let tree = Core.Args.has_flag("deps callers impact".split(" "), v);
+    let rev = v == "path" || v == "deps";
+    let ok = Cli.Registry.option(s.options, "--depth") == "positive" && Cli.Registry.option(s.options, "--direct") == "bool" && Cli.Registry.option(s.options, "--transitive") == "bool";
+    let scoped = (Cli.Registry.option(s.options, "--tree") != "") == tree && (Cli.Registry.option(s.options, "--reverse") != "") == rev;
+    let contextual = (Cli.Registry.option(s.options, "--contracts-only") != "") == (v == "context") && (Cli.Registry.option(s.options, "--for") != "") == (v == "context") && (Cli.Registry.option(s.options, "--since") != "") == (v == "context");
+    semantic == s.mode.semantic && (semantic == false || (ok && scoped && contextual && s.binding == "navigation" && s.layout == 2 && s.mode.pageable))
+}
+
+fn Test.CliContract.valid(+s: String) -> bool needs { Sqlite } {
+    Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", f"json_valid(${Core.Query.sql_quote(s)})")) == "1"
+}
+
+fn Test.CliContract.walk(+args: Vec<String>, expected: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Http, Arena } {
+    let request = args.push("--json");
+    let (rc, all) = Cli.Main.run_cli(request.push("--full"));
+    let whole = Test.CliContract.array(all);
+    let limited = request.push("--limit").push("9").push("--max-tokens").push("1200");
+    let (pages, tail) = for (acc, cur) = (Core.Str.empty_strs(), ""); i in 0..expected {
+        let av = if i == 0 { limited } else { limited.push("--cursor").push(cur) };
+        let (code, json) = Cli.Main.run_cli(av);
+        let got = Test.CliContract.array(json);
+        let more = Cli.TelemetryReport.json_str(json, "next_cursor");
+        if code != 0 || got == "" || json.contains(f"\"total\":${expected}") == false {
+            break (acc, "invalid")
+        } else if more == "" { break (acc.push(got), "") } else { (acc.push(got), more) }
+    };
+    let rows = Cli.Registry.join(pages, ",");
+    assert(rc == 0 && whole != "" && tail == "" && pages.len() > 1 && rows == whole, f"lossless ${args.get_str(1)} continuation over ${expected} items")
+}
+
+host_test Test.CliContract.all_commands() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let rows = Core.Commands.rows();
+        let (seen, failures) = for (paths, n) = (Core.Str.empty_str_map(), 0); row in rows {
+            let path = Cli.Registry.decode(row).path;
+            let bad = if paths.contains(path) { 1 } else { Test.CliContract.each(row) };
+            (paths.insert(path, row), n.wrap_add(bad))
+        };
+        let ext = Emit.Build.check_dirt_source("@register(CliVerb, \"unlisted\") fn escape() -> (u64, String) { (0, \"x\") }");
+        let bypass = Emit.Build.check_dirt_source("@register(CliOps, \"unlisted\") fn escape() -> u64 { 0 }");
+        let wrong = Emit.Build.check_dirt_source("@register(CliCommand, \"unlisted\") fn escape() -> u64 { 0 }");
+        assert(rows.len() > 100 && seen.contains("check") && failures == 0, f"all command envelopes and policies: ${failures} failures")
+            .wrap_add(assert(ext.err.contains("CliRegistrationClosed") && bypass.err.contains("CliRegistrationClosed") && wrong.err.contains("CliCommandReturnType"), "legacy and untyped registrations rejected"))
+    }
+}
+
+host_test Test.CliContract.check_parity() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Env.get("TMPDIR");
+        let db = (if dir == "" { "/tmp" } else { dir }).concat("/dt_cli_contract_parity.db");
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _m = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { 0 }", "main");
+        let _t = Db.Store.db_tee_src_core(db, "dev", "broken", "host_test broken() { provide { RealIo } { let _ = Io.println(\"ran broken\"); 1 } }", "broken");
+        let bin = Env.get("DIRT_BRANCH_BIN");
+        let exe = if bin == "" { Db.Runner.self_exe_path() } else { bin };
+        let json = Core.Proc.run_out(exe, "check", db, "dev", "--json", "");
+        let plain = Core.Proc.run_out(exe, "check", db, "dev", "", "");
+        let cached = Core.Proc.run_out(exe, "check", db, "dev", "--json", "");
+        let skip = Core.Proc.run_out(exe, "check", db, "dev", "--json", "--no-tests");
+        let skip_plain = Core.Proc.run_out(exe, "check", db, "dev", "--no-tests", "");
+        let typo = Core.Proc.run_out(exe, "check", db, "dev", "--typo", "--no-tests");
+        let _cl = Core.Fs.rm_quiet(db);
+        assert(json.starts_with("1\n") && json.contains("ran broken") && Test.CliContract.valid(json.slice(2, json.len())), f"JSON failure ${json}")
+            .wrap_add(assert(plain.starts_with("1\n") && plain.contains("ran broken"), f"plain failure ${plain}"))
+            .wrap_add(assert(cached.starts_with("1\n") && cached.contains("ran broken") && cached.contains("\"cached\":true") && Test.CliContract.valid(cached.slice(2, cached.len())), f"cached failure ${cached}"))
+            .wrap_add(assert(skip.starts_with("0\n") && skip.contains("\"host_tests\":\"skipped\"") && skip_plain.starts_with("0\n") && skip_plain.contains("ran broken") == false, "explicit test skip"))
+            .wrap_add(assert(typo.starts_with("1\n") && typo.contains("UnknownFlag") && typo.contains("check: ok") == false, "validate before check"))
+    }
+}
+
+host_test Test.CliContract.compiler_failure() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let dir = Env.get("TMPDIR");
+        let path = (if dir == "" { "/tmp" } else { dir }).concat("/dt_cli_contract_failure.dirt");
+        let bin = path.concat(".bin");
+        let _w = Core.Fs.write_ok(path, "law bad_u8_ce(x: u8) -> { x.wrap_add(1) > x }\nfn main() -> u64 { 0 }\n");
+        let args = Core.Str.empty_strs().push("dirt").push(path).push(bin);
+        let (a, text) = Cli.Main.run_cli(args);
+        let (b, json) = Cli.Main.run_cli(args.push("--json"));
+        let (c, stats) = Cli.Main.run_cli(args.push("--stats").push("--json"));
+        let _clean = Core.Fs.rm_quiet(path);
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(a == 6 && b == a && c == a && text.contains("bad_u8_ce"), f"file diagnostics survive nested checks ${a} ${b} ${c} ${text}")
+            .wrap_add(assert(Test.CliContract.valid(json) && json.contains("bad_u8_ce") && Test.CliContract.valid(stats) && stats.contains("bad_u8_ce"), "counterexample in single JSON result including stats"))
+    }
+}
+
+host_test Test.CliContract.future_specs() {
+    provide { RealIo } {
+        let header = "struct Cli.Contract.Call { x: u64 }\nstruct Cli.Contract.Result { x: u64 }\nfn main() -> u64 { Cli.Main.run_compiler() }\nfn Cli.Main.run_compiler() -> u64 { 0 }\n";
+        let valid = "fn Core.Commands.rows() -> Vec<String> { \"new-verb|2|read|name||command\".split(\"\\n\") }\n";
+        let handler = "@register(CliCommand, \"new-verb\") fn handler(+c: Cli.Contract.Call) -> Cli.Contract.Result { Cli.Contract.Result { x: c.x } }";
+        let ok = Emit.Build.check_dirt_source(header.concat(valid).concat(handler));
+        let missing = Emit.Build.check_dirt_source(header.concat(valid));
+        let unsealed = Emit.Build.check_dirt_source(header.concat(valid.replace("||command", "||adapter")));
+        let bad = Emit.Build.check_dirt_source(header.concat(valid.replace("|read|", "|bypass|")).concat(handler));
+        let opt = Emit.Build.check_dirt_source(header.concat(valid.replace("||command", "|--limit:s|command")).concat(handler));
+        let _d = if ok.err != "" { Io.println(ok.err) } else { true };
+        assert(ok.err == "", f"new typed handler and spec compile together ${ok.err}")
+            .wrap_add(assert(missing.err.contains("CliMissingHandler"), f"spec without handler ${missing.err}"))
+            .wrap_add(assert(unsealed.err.contains("CliRegistrationClosed"), f"new adapter denied ${unsealed.err}"))
+            .wrap_add(assert(opt.err.contains("CliInvalidSpec"), "global flag cannot be shadowed"))
+            .wrap_add(assert(bad.err.contains("CliInvalidSpec"), f"invalid policy denied ${bad.err}"))
+    }
+}
+
+host_test Test.CliContract.large_results() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let dir = Env.get("TMPDIR");
+        let db = (if dir == "" { "/tmp" } else { dir }).concat("/dt_cli_contract_large.db");
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let body = for b = StrBuf::new().push("fn Demo.f0() -> u64 {\n"); i in 0..62 {
+            b.push(f"    let _v${i} = ${i};\n")
+        };
+        let _a = Db.Store.db_tee_src_core(db, "dev", "Demo.f0", body.push("    0\n}").finish(), "source");
+        let _chain = for ok = true; i in 1..66 {
+            let code = f"fn Demo.f${i}() -> u64 { Demo.f${i.sat_sub(1)}() }";
+            let r = Db.Store.db_tee_src_core(db, "dev", f"Demo.f${i}", code, "chain");
+            ok && r.starts_with("error:") == false
+        };
+        let av = Core.Str.empty_strs().push("dirt");
+        let search = Test.CliContract.walk(av.push("search").push(db).push("dev").push("Demo.f"), 66);
+        let ls = Test.CliContract.walk(av.push("ls").push(db).push("dev"), 66);
+        let cat = Test.CliContract.walk(av.push("cat").push(db).push("dev").push("Demo.f0").push("--lines").push("1.."), 65);
+        let deps = Test.CliContract.walk(av.push("deps").push(db).push("dev").push("Demo.f65"), 65);
+        let (err, miss) = Cli.Main.run_cli(av.push("context").push(db).push("dev").push("No.SuchDef").push("--json"));
+        let (rc, status) = Cli.Main.run_cli(av.push("status").push(db).push("dev").push("--json"));
+        let _clean = Core.Fs.rm_quiet(db);
+        ls.wrap_add(cat).wrap_add(deps).wrap_add(search)
+            .wrap_add(assert(err == 3 && miss.contains("DefNotFound") && Test.CliContract.valid(miss), "missing context is an error"))
+            .wrap_add(assert(rc == 0 && status.contains("\"changed_vs_main\":66") && Test.CliContract.valid(status), "structured branch status"))
+    }
+}
+
+host_test Test.CliContract.pages() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let dir = Env.get("TMPDIR");
+        let db = (if dir == "" { "/tmp" } else { dir }).concat("/dt_cli_contract_pages.db");
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _a = Db.Store.db_tee_src_core(db, "dev", "Demo.a", "fn Demo.a() -> u64 {\n    0\n}", "first");
+        let _b = Db.Store.db_tee_src_core(db, "dev", "Demo.b", "fn Demo.b() -> u64 { Demo.a() }", "second");
+        let av = Core.Str.empty_strs().push("dirt").push("ls").push(db).push("dev");
+        let checks = Test.CliContract.exact(db);
+        let (rc, first) = Cli.Main.run_cli(av.push("--limit").push("1").push("--json"));
+        let cursor = Cli.TelemetryReport.json_str(first, "next_cursor");
+        let (rc2, second) = Cli.Main.run_cli(av.push("--cursor").push(cursor).push("--json"));
+        let (rc3, all) = Cli.Main.run_cli(av.push("--full"));
+        let (rc4, _bad) = Cli.Main.run_cli(av.push("Demo.").push("--cursor").push(cursor));
+        let base = Core.Str.empty_strs().push("dirt");
+        let (mut_rc, _mut) = Cli.Main.run_cli(base.push("rm").push(db).push("dev").push("Demo.a").push("--cursor").push(cursor));
+        let (bad_rc, _err) = Cli.Main.run_cli(base.push("rm").push(db).push("dev").push("Demo.a").push("--typo"));
+        let list = base.push("db").push("rollback").push(db).push("--list").push("--json");
+        let (list_rc, listed) = Cli.Main.run_cli(list.push("--limit").push("1"));
+        let (mixed_rc, mixed) = Cli.Main.run_cli(list.push("s1"));
+        let patch = base.push("patch").push(db).push("dev").push("Demo.a").push("--json");
+        let (fill_rc, fill) = Cli.Main.run_cli(patch.push("--msg").push("fill").push("--fill").push("a").push("1").push("--dry-run"));
+        let (miss_rc, miss) = Cli.Main.run_cli(patch.push("--msg").push("missing"));
+        let (cat_rc, cat) = Cli.Main.run_cli(base.push("cat").push(db).push("Demo.a").push("--branch").push("dev").push("--lines").push("2..3").push("--json"));
+        let _c = Db.Store.db_tee_src_core(db, "dev", "Demo.c", "fn Demo.c() -> u64 { 2 }", "third");
+        let (stale, msg) = Cli.Main.run_cli(av.push("--cursor").push(cursor).push("--json"));
+        let _clean = Core.Fs.rm_quiet(db);
+        assert(rc == 0 && rc2 == 0 && rc3 == 0 && first.contains("\"total\":2") && first.contains("Demo.a") && second.contains("Demo.b") && all == "Demo.a\nDemo.b", f"exact continuation ${first} ${second}")
+            .wrap_add(assert(list_rc == 0 && Test.CliContract.valid(listed) && mixed_rc == 1 && mixed.contains("ConflictingListArguments"), "read mode cannot also apply a snapshot"))
+            .wrap_add(assert(fill_rc == 1 && fill.contains("ConflictingFlags") && miss_rc == 1 && miss.contains("InvalidArguments"), "reject ambiguous writes before dispatch"))
+            .wrap_add(checks)
+            .wrap_add(assert(rc4 == 1 && stale == 1 && msg.contains("InvalidCursor"), "query and snapshot binding"))
+            .wrap_add(assert(mut_rc == 1 && bad_rc == 1 && cat_rc == 0 && cat.contains("\"line\":2") && cat.contains("\"line\":3"), f"mutations rejected before execution and line interval retained ${cat}"))
+    }
+}
+
+host_test Test.CliContract.reject_registration() {
+    provide { RealIo } {
+        let common = "struct Cli.Contract.Call { x: u64 }\nstruct Cli.Contract.Result { x: u64 }\n";
+        let unknown = Emit.Build.check_dirt_source(common.concat("@register(CliCommand, \"new-verb\") fn handler(+c: Cli.Contract.Call) -> Cli.Contract.Result { Cli.Contract.Result { x: c.x } }"));
+        let print = Emit.Build.check_dirt_source(common.concat("@register(CliCommand, \"ls\") fn handler(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Io } { let _p = Io.println(\"raw\"); Cli.Contract.Result { x: c.x } }"));
+        let raw = Emit.Build.check_dirt_source(common.concat("@register(CliCommand, \"ls\") fn handler(+args: Vec<String>) -> Cli.Contract.Result { Cli.Contract.Result { x: args.len() } }"));
+        let _d = if unknown.err == "" || raw.err == "" || print.err == "" { Io.println("unexpectedly accepted direct command registration") } else { true };
+        assert(unknown.err.contains("CliMissingSpec"), f"missing spec: ${unknown.err}")
+            .wrap_add(assert(print.err.contains("CliCommandBoundary"), f"direct output: ${print.err}"))
+            .wrap_add(assert(raw.err.contains("CliCommandParameter"), f"unparsed argv: ${raw.err}"))
+    }
+}
+

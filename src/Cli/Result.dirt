@@ -1,0 +1,38 @@
+fn Cli.Result.code(rc: u64) -> String {
+    let codes = "OK CommandFailed SyntaxError IoError CompileError TypeError VerificationFailed PolicyViolation CommandFailed Conflict".split(" ");
+    if rc < codes.len() { codes.get_str(rc) } else { "CommandFailed" }
+}
+
+fn Cli.Result.failure(+code: String, +msg: String) -> Cli.Contract.Result {
+    Cli.Result.text(1, code, f"error: ${msg}")
+}
+
+fn Cli.Result.help(+filter: String, schema: bool) -> Cli.Contract.Result {
+    let rows = Core.Commands.rows();
+    let (lines, records) = for (l, r) = (Core.Str.empty_strs(), Core.Str.empty_strs()); row in rows {
+        let s = Cli.Registry.decode(row);
+        if filter == "" || s.path == filter || s.path.starts_with(filter.concat(" ")) {
+            (l.push(Cli.Registry.synopsis(s)), r.push(Cli.Registry.describe(s)))
+        } else { (l, r) }
+    };
+    let opts = Core.Commands.options();
+    let globals = Cli.Registry.join(Cli.Registry.descriptors(opts), ",");
+    let meta = f"{\"globals\":[${globals}],\"default_limit\":40,\"default_max_tokens\":${Cli.Out.max_tokens()},\"cursor\":\"query and snapshot bound\",\"version\":1}";
+    if lines.len() == 0 { Cli.Result.failure("UnknownCommand", f"UnknownCommand (${filter})") }
+    else if schema { Cli.Result.rows(lines, records, meta) }
+    else if filter == "" { Cli.Result.text(0, "OK", Core.Commands.overview()) }
+    else {
+        let note = if filter == "db telemetry" { "\nDIRT_TELEMETRY_LOG selects the local events file." } else { "" };
+        Cli.Result.text(0, "OK", Cli.Registry.join(lines, "\n").concat(f"\nGlobal: ${Cli.Registry.join_help(opts)}${note}"))
+    }
+}
+
+fn Cli.Result.rows(+lines: Vec<String>, +records: Vec<String>, +details: String) -> Cli.Contract.Result {
+    Cli.Contract.Result { status: 0, code: "OK", lines: lines, records: records, details: details, diagnostics: "" }
+}
+
+fn Cli.Result.text(rc: u64, +code: String, +out: String) -> Cli.Contract.Result {
+    let v = if out == "" { Core.Str.empty_strs() } else { out.split("\n") };
+    Cli.Contract.Result { status: rc, code: code, lines: v, records: Core.Str.empty_strs(), details: "{}", diagnostics: "" }
+}
+

@@ -1,3 +1,42 @@
+fn Db.Query.check_result(+db: String, +branch: String, as_json: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io } {
+    if db == "--mut" {
+        (Db.Mut.check_mut_file(branch), "", false)
+    } else if db.starts_with("--full:") {
+        (Db.Mut.check_full_uncached(db.slice(7, db.len()), branch), "", false)
+    } else {
+        let +selfhost = Db.Policy.is_self_hosting(db);
+        let +sh_s = if selfhost { "1" } else { "0" };
+        let +z3_ver = Core.Hash.probe_z3_version();
+        let +comp_h = Core.Hash.probe_file_hash("/proc/self/exe");
+        let +manifest = Core.Sql.run_ro(db, Core.Sql.from_sub(Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "")).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
+        if manifest.starts_with("ERROR") {
+            let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
+            (3, "", false)
+        } else {
+            let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
+            let +cached = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", ch).where_eq("status", "pass").limit(1));
+            if cached == "pass" {
+                if as_json {
+                    let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
+                    (0, "", true)
+                } else {
+                    let +laws_raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "law").order_by("ord", "").order_by("name", ""));
+                    let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
+                        let +la = laws_raw.split("\n");
+                        Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
+                    } else {
+                        0
+                    };
+                    let _p = Io.println("check: ok");
+                    (0, "", true)
+                }
+            } else {
+                Db.Build.run_check_body(db, branch, ch, as_json)
+            }
+        }
+    }
+}
+
 fn Db.Query.db_build(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     Db.Build.db_build_opts(db, branch, out_path, true)
 }
@@ -184,42 +223,8 @@ fn Db.Query.db_check_no_laws(+db: String, +branch: String, as_json: bool) -> u64
 }
 
 fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
-    if db == "--mut" {
-        Db.Mut.check_mut_file(branch)
-    } else if db.starts_with("--full:") {
-        Db.Mut.check_full_uncached(db.slice(7, db.len()), branch)
-    } else {
-        let +selfhost = Db.Policy.is_self_hosting(db);
-        let +sh_s = if selfhost { "1" } else { "0" };
-        let +z3_ver = Core.Hash.probe_z3_version();
-        let +comp_h = Core.Hash.probe_file_hash("/proc/self/exe");
-        let +manifest = Core.Sql.run_ro(db, Core.Sql.from_sub(Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "")).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
-        if manifest.starts_with("ERROR") {
-            let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
-            3
-        } else {
-            let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
-            let +cached = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", ch).where_eq("status", "pass").limit(1));
-            if cached == "pass" {
-                if as_json {
-                    let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
-                    0
-                } else {
-                    let +laws_raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "law").order_by("ord", "").order_by("name", ""));
-                    let _pl = if laws_raw != "" && laws_raw != "OK" && laws_raw.starts_with("ERROR") == false {
-                        let +la = laws_raw.split("\n");
-                        Db.Inspect.print_cached_laws_loop(la.len().wrap_add(1), la, 0)
-                    } else {
-                        0
-                    };
-                    let _p = Io.println("check: ok");
-                    0
-                }
-            } else {
-                Db.Build.run_check_body(db, branch, ch, as_json)
-            }
-        }
-    }
+    let (rc, _diags, _cached) = Db.Query.check_result(db, branch, as_json);
+    rc
 }
 
 fn Db.Query.db_covers(+db: String, +def_name: String) -> u64 needs { Sqlite, Io } {

@@ -1,0 +1,75 @@
+fn Cli.NavRank.changes(+now: Cli.Nav.Walk, +old: Cli.Nav.Walk, +d: Cli.Nav.Defs) -> Vec<String> {
+    let +removed = for acc = Core.Str.empty_strs(); name in old.names {
+        if now.paths.contains(name) { acc } else {
+            let +state = if d.hashes.contains(name) { "no_longer_relevant" } else { "removed" };
+            acc.push(state.concat("|").concat(old.paths.get_str(name)))
+        }
+    };
+    let +invalid = for acc = removed; link in old.links {
+        if now.edges.contains(Cli.NavWalk.identity(link)) { acc } else { acc.push("invalidated|".concat(link)) }
+    };
+    for acc = invalid; link in now.links {
+        if old.edges.contains(Cli.NavWalk.identity(link)) { acc } else { acc.push("added|".concat(link)) }
+    }
+}
+
+fn Cli.NavRank.delta(+now: Cli.Nav.Defs, +old: Cli.Nav.Defs, +before: Cli.Nav.Walk, +name: String) -> String {
+    if before.paths.contains(name) == false { "newly_relevant" }
+    else if now.hashes.get_str(name) != old.hashes.get_str(name) { "changed" }
+    else { "unchanged" }
+}
+
+fn Cli.NavRank.order(+q: Cli.Nav.Request, +d: Cli.Nav.Defs, +w: Cli.Nav.Walk) -> Vec<String> {
+    let +all = for ns = d.names; name in w.names {
+        if d.kinds.contains(name) { ns } else { ns.push(name) }
+    };
+    let (buckets, high) = for state = (Core.Str.empty_str_map(), 0); name in all {
+        let (m, top) = state;
+        if w.paths.contains(name) {
+            let +link = w.paths.get_str(name);
+            let +score = Cli.NavRank.score(q, d, Cli.NavWalk.edge(link));
+            let +key = score.to_string();
+            let +group = m.get_str(key).concat(link).concat("\n");
+            (m.insert(key, group), if score > top { score } else { top })
+        } else { (m, top) }
+    };
+    for acc = Core.Str.empty_strs(); i in 0..high +| 1 {
+        for out = acc; link in buckets.get_str(i.to_string()).split("\n") {
+            if link == "" { out } else { out.push(link) }
+        }
+    }
+}
+
+fn Cli.NavRank.priority(+task: String, +e: Cli.Nav.Edge, +kind: String) -> u64 {
+    let +proof = kind == "law" || e.role.label == "law";
+    let +test = kind == "host_test" || e.role.label == "covered_by";
+    let +contract = e.role.label == "requires" || e.role.label == "provides" || e.role.label == "uses_type";
+    let +dispatch = e.role.label == "dispatch";
+    if e.depth == 0 { 0 }
+    else if e.role.label == "co_change" { 7 }
+    else if task == "proof" { if proof { 1 } else if contract { 2 } else if test { 5 } else { 3 } }
+    else if task == "debug" { if test { 1 } else if e.direction == "in" { 2 } else if dispatch { 3 } else { 4 } }
+    else if task == "review" { if contract { 1 } else if proof || test { 2 } else if e.direction == "in" { 3 } else { 4 } }
+    else if task == "refactor" { if dispatch { 1 } else if e.direction == "in" { 2 } else if contract { 3 } else { 4 } }
+    else if e.direction == "out" { if contract { 2 } else { 1 } }
+    else if proof || test { 3 } else { 4 }
+}
+
+fn Cli.NavRank.score(+q: Cli.Nav.Request, +d: Cli.Nav.Defs, +e: Cli.Nav.Edge) -> u64 {
+    e.depth *% 8 +| Cli.NavRank.priority(q.task, e, d.kinds.get_str(e.name))
+}
+
+law Cli.NavRank.root_and_history(depth: u64) -> {
+    let +e = Cli.Nav.Edge { parent: "a", name: "b", role: Cli.NavWalk.role("co_change"), direction: "evidence", evidence: "1_branch", depth: depth };
+    Cli.NavRank.priority("edit", e, "fn") == (if depth == 0 { 0 } else { 7 })
+}
+
+law Cli.NavRank.task_priorities(depth: u64) -> {
+    let +e = Cli.Nav.Edge { parent: "a", name: "b", role: Cli.NavWalk.role("calls"), direction: "in", evidence: "", depth: depth };
+    depth == 0 || (Cli.NavRank.priority("edit", e, "fn") == 4
+        && Cli.NavRank.priority("proof", e, "law") == 1
+        && Cli.NavRank.priority("debug", e, "host_test") == 1
+        && Cli.NavRank.priority("review", e, "fn") == 3
+        && Cli.NavRank.priority("refactor", e, "fn") == 2)
+}
+

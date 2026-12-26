@@ -1,0 +1,84 @@
+fn Cli.NavSelect.choose(+q: Cli.Nav.Request, +d: Cli.Nav.Defs, +e: Cli.Nav.Edge, +change: String, left: u64) -> Cli.Nav.Item {
+    let +score = Cli.NavRank.score(q, d, e);
+    let +hash = if change == "" { "" } else { d.hashes.get_str(e.name) };
+    let +src = d.sources.get_str(e.name);
+    let +small = Cli.NavSelect.item(e, "name", "", score, change, hash);
+    if change == "unchanged" || src == "" {
+        Cli.NavSelect.item(e, "reference", "", score, change, hash)
+    } else if q.budget > 0 && left <= Cli.NavSelect.cost(small) {
+        small
+    } else {
+        let +full = Cli.NavSelect.item(e, "body", src, score, change, hash);
+        if q.contracts == false && (q.budget == 0 || Cli.NavSelect.cost(full) <= left) {
+            full
+        } else {
+            let +sig = Core.Doc.extract_leading_docs(src).concat(Db.Canon.extract_contract_sig(src));
+            let +contract = Cli.NavSelect.item(e, "contract", sig, score, change, hash);
+            if q.budget == 0 || Cli.NavSelect.cost(contract) <= left { contract } else { small }
+        }
+    }
+}
+
+fn Cli.NavSelect.context(+q: Cli.Nav.Request, +d: Cli.Nav.Defs, +w: Cli.Nav.Walk, +old: Cli.Nav.Defs, +prior: Cli.Nav.Walk, delta: bool) -> Cli.Nav.Result {
+    let +links = Cli.NavRank.order(q, d, w);
+    let (lines, records, _left) = for state = (Core.Str.empty_strs(), Core.Str.empty_strs(), q.budget); link in links {
+        let (ls, rs, left) = state;
+        let +e = Cli.NavWalk.edge(link);
+        let +change = if delta { Cli.NavRank.delta(d, old, prior, e.name) } else { "" };
+        let +item = Cli.NavSelect.choose(q, d, e, change, left);
+        let +rest = if left == 0 { 0 } else { left -| Cli.NavSelect.cost(item) };
+        (ls.push(Cli.NavSelect.line(item, false)), rs.push(item.to_json()), rest)
+    };
+    let +diff = if delta { Cli.NavRank.changes(w, prior, d) } else { Core.Str.empty_strs() };
+    let (text, data) = for state = (lines, records); row in diff {
+        let (ls, rs) = state;
+        let +change = row.split("|").get_str(0);
+        let +e = Cli.NavWalk.edge(row.slice(change.len() +| 1, row.len()));
+        let +hash = if change == "added" { d.hashes.get_str(e.name) } else { old.hashes.get_str(e.name) };
+        let +item = Cli.NavSelect.item(e, "edge", "", 0, change, hash);
+        (ls.push(Cli.NavSelect.line(item, false)), rs.push(item.to_json()))
+    };
+    Cli.Nav.Result { status: 0, code: "", lines: text, records: data }
+}
+
+fn Cli.NavSelect.cost(+item: Cli.Nav.Item) -> u64 {
+    let +json = Cli.Out.est_tokens(item.to_json());
+    let +plain = Cli.Out.est_tokens(Cli.NavSelect.line(item, false));
+    (if json > plain { json } else { plain }) +| 1
+}
+
+fn Cli.NavSelect.graph(+q: Cli.Nav.Request, +g: Cli.Nav.Graph, +w: Cli.Nav.Walk) -> Cli.Nav.Result {
+    let +links = if q.tree { Cli.NavWalk.tree(w, q.root) } else { Cli.NavWalk.filter(q, g, w) };
+    let (text, data) = for state = (Core.Str.empty_strs(), Core.Str.empty_strs()); link in links {
+        let (ls, rs) = state;
+        let +e = Cli.NavWalk.edge(link);
+        let +detail = if q.tree && w.paths.get_str(e.name) != link { "reference" } else { "edge" };
+        let +item = Cli.NavSelect.item(e, detail, "", 0, "", "");
+        let +mark = if detail == "reference" { " [seen]" } else { "" };
+        (ls.push(Cli.NavSelect.line(item, q.tree).concat(mark)), rs.push(item.to_json()))
+    };
+    Cli.Nav.Result { status: 0, code: "", lines: text, records: data }
+}
+
+fn Cli.NavSelect.item(+e: Cli.Nav.Edge, +detail: String, +src: String, score: u64, +change: String, +hash: String) -> Cli.Nav.Item {
+    let +retrieve = if detail == "contract" || detail == "name" { "dirt cat ".concat(e.name) } else { "" };
+    Cli.Nav.Item {
+        name: e.name, parent: e.parent, relation: e.role.label, direction: e.direction,
+        depth: e.depth, evidence: e.evidence, detail: detail, content: src, score: score,
+        change: change, hash: hash, retrieve: retrieve,
+    }
+}
+
+fn Cli.NavSelect.line(+item: Cli.Nav.Item, tree: bool) -> String {
+    let +arrow = if item.direction == "in" { "<-" } else { "->" };
+    let +why = if item.evidence == "" { "" } else { f" (${item.evidence})" };
+    let +prefix = if tree { Core.Str.repeat_char(item.depth, "  ", "") } else { "" };
+    let +rel = if item.depth == 0 { item.name } else { f"${item.parent} ${arrow} ${item.name} [${item.relation}${why}, depth=${item.depth}]" };
+    let +delta = if item.change == "" { "" } else { f"${item.change} " };
+    let +hash = if item.hash == "" { "" } else { f" #${item.hash}" };
+    let +rank = if item.detail == "edge" || item.detail == "reference" { "" } else { f" [score=${item.score} ${item.detail}]" };
+    let +more = if item.retrieve == "" { "" } else { f" (${item.retrieve})" };
+    let +content = if item.content == "" { "" } else { "\n".concat(item.content) };
+    f"${prefix}${delta}${rel}${hash}${rank}${more}${content}"
+}
+

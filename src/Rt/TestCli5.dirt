@@ -34,7 +34,11 @@ host_test Rt.TestCli5.selftest_cli_ops_register() {
         let +r4 = Core.Proc.run_out(dirt, "policy", "vis", "", "", "");
         let +r5 = Core.Proc.run_out(dirt, "policy", "topology", "", "", "");
         let +r6 = Core.Proc.run_out(dirt, "policy", "toolchain", "", "", "");
-        let +r7 = Core.Proc.run_out(dirt, "build", "--target", "ts", "", "");
+        let dir = Env.get("TMPDIR");
+        let db = (if dir == "" { "/tmp" } else { dir }).concat("/dt_ops_ts_payload.db");
+        let _init = Db.Store.db_init(db);
+        let +r7 = Core.Proc.run_out(dirt, "build", db, "main", "--target", "ts");
+        let _clean = Core.Fs.rm_quiet(db);
         let +r8 = Core.Proc.run_out(dirt, "policy", "budget", "", "", "");
         let +r9 = Core.Proc.run_out(dirt, "serve", "shovel", "", "", "");
         assert(r1.starts_with("1\n"), f"sql usage: ${r1}")
@@ -43,7 +47,7 @@ host_test Rt.TestCli5.selftest_cli_ops_register() {
             .wrap_add(assert(r4.starts_with("1\n"), f"vis usage: ${r4}"))
             .wrap_add(assert(r5.starts_with("1\n"), f"topology usage: ${r5}"))
             .wrap_add(assert(r6.starts_with("1\n"), f"toolchain usage: ${r6}"))
-            .wrap_add(assert(r7.starts_with("0\n") || r7.starts_with("1\n"), f"emit-ts handled: ${r7}"))
+            .wrap_add(assert(r7.starts_with("0\nexport class DirtClient"), f"emit-ts handled: ${r7}"))
             .wrap_add(assert(r8.starts_with("1\n"), f"budget usage: ${r8}"))
             .wrap_add(assert(r9.starts_with("0\n"), f"shovel help: ${r9}"))
     }
@@ -91,8 +95,8 @@ host_test Rt.TestCli5.selftest_large_branch_status_and_merge_budget() {
         let _rm2 = Core.Fs.rm_quiet(f1);
         let _rm3 = Core.Fs.rm_quiet(f2);
         assert(c_ok && sl_ok && sc_ok, "Core.Text bounded summarization helpers work")
-            .wrap_add(assert(st_res.starts_with("0\n") && st_res.contains("namespaces:") && st_res.contains("more of 133 total"), f"large-branch status summarizes semantically: ${st_res}"))
-            .wrap_add(assert(dc_res.starts_with("0\n") && dc_res.contains("more contract_shifted") && dc_res.contains("summary: early_cutoff="), f"large-branch diff --contracts summarizes shifts: ${dc_res}"))
+            .wrap_add(assert(st_res.starts_with("0\n") && st_res.contains("namespaces:") && st_res.contains("--cursor "), f"large-branch status summarizes semantically: ${st_res}"))
+            .wrap_add(assert(dc_res.starts_with("0\n") && dc_res.contains("--cursor ") && dc_res.contains("summary: early_cutoff="), f"large-branch diff --contracts summarizes shifts: ${dc_res}"))
             .wrap_add(assert(mg1.starts_with("7\n") && mg1.contains("auto_pr_opened: p1") && mg1.contains("OutputBudgetExceeded") == false, f"large-branch auto PR output stays under budget: ${mg1}"))
             .wrap_add(assert(mg2.starts_with("0\n") && mg2.contains("merged: big_br -> main") && mg2.contains("version:"), f"approved large-branch merge succeeds: ${mg2}"))
             .wrap_add(assert(mg3.starts_with("6\n") && (mg3.contains("UncoveredDef") || mg3.contains("LawRequired")) && mg3.contains("+88 more of 100 total") && mg3.contains("OutputBudgetExceeded") == false, f"large-branch gate failure stays compact: ${mg3}"))

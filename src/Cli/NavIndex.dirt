@@ -1,0 +1,197 @@
+fn Cli.NavIndex.add(+raw: String, +name: String, +kind: String, +why: String) -> String {
+    let +edge = f"\n${name}|${kind}|${why}\n";
+    if name == "" || raw.contains(edge) { raw } else { raw.concat(edge) }
+}
+
+fn Cli.NavIndex.build(+d: Cli.Nav.Defs) -> Cli.Nav.Graph {
+    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in d.names {
+        let (out, rev) = state;
+        let +links = Cli.NavIndex.scan(d, name, Lex.lex_source(d.sources.get_str(name)));
+        let +by_to = for m = rev; row in links.split("\n") {
+            if row == "" { m } else {
+                let +to = row.split("|").get_str(0);
+                let +back = m.get_str(to).concat(name).concat(row.slice(to.len(), row.len())).concat("\n");
+                m.insert(to, back)
+            }
+        };
+        (out.insert(name, links), by_to)
+    };
+    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
+}
+
+fn Cli.NavIndex.classify(+source: String, +kind: String, +next: String) -> String {
+    if kind == "struct" || kind == "enum" || kind == "type" || kind == "error" {
+        "uses_type"
+    } else if kind == "const" {
+        "uses_const"
+    } else if kind == "effect" {
+        "uses_effect"
+    } else if (kind == "fn" || kind == "law") && (next == "(" || next == "<") {
+        if source == "law" { "law" } else if source == "host_test" { "tests" } else { "calls" }
+    } else { "" }
+}
+
+fn Cli.NavIndex.decode(+raw: String, historical: bool) -> Cli.Nav.Defs {
+    let +err = if raw.starts_with("ERROR") { "DbReadFailed" } else if historical && (raw.is_empty() || raw == "OK") { "SnapshotNotFound" } else { "" };
+    let +empty = Core.Str.empty_str_map();
+    let +rows = raw.split("\n");
+    let (names, kinds, hashes, sources) = for state = (Core.Str.empty_strs(), empty, empty, empty); row in rows {
+        let (ns, ks, hs, ss) = state;
+        let +fields = row.split("|");
+        if fields.len() < 4 {
+            (ns, ks, hs, ss)
+        } else {
+            let +name = fields.get_str(0);
+            let +kind = fields.get_str(1);
+            let +hash = fields.get_str(2);
+            let +off = name.len() +| kind.len() +| hash.len() +| 3;
+            let +src = row.slice(off, row.len()).replace("%0A", "\n").replace("%25", "%");
+            (ns.push(name), ks.insert(name, kind), hs.insert(name, hash), ss.insert(name, src))
+        }
+    };
+    let (layers, groups) = for state = (empty, empty); name in names {
+        let (ls, gs) = state;
+        let +kind = kinds.get_str(name);
+        let +src = sources.get_str(name);
+        let +l = if kind == "layer" || kind == "extern" { ls.insert(name, Cli.NavIndex.layer(Lex.lex_source_unexpanded(src))) } else { ls };
+        let +g = if src.contains("register") { Cli.NavIndex.registrations(gs, name, Lex.lex_source_unexpanded(src)) } else { gs };
+        (l, g)
+    };
+    Cli.Nav.Defs { names: names, kinds: kinds, hashes: hashes, sources: sources, layers: layers, groups: groups, error: err }
+}
+
+fn Cli.NavIndex.evidence(+db: String, +branch: String, +q: Cli.Nav.Request, +d: Cli.Nav.Defs) -> String needs { Sqlite } {
+    let +both = q.cmd == "related" || q.cmd == "context";
+    let +tests = if both || q.cmd == "impact" { Cli.NavIndex.observed(db, branch, q.root, d) } else { "" };
+    if both { tests.concat(Cli.NavIndex.history(db, q.root, d, q.cmd == "context")) } else { tests }
+}
+
+fn Cli.NavIndex.expand(+raw: String, +d: Cli.Nav.Defs, +mode: String, +name: String) -> String {
+    if mode == "dispatch" {
+        for acc = raw; impl_name in d.groups.get_str(name).split("\n") {
+            Cli.NavIndex.add(acc, impl_name, "dispatch", name)
+        }
+    } else if mode == "needs" {
+        Cli.NavIndex.add(raw, name, "requires", "")
+    } else {
+        let +effect = if d.layers.contains(name) { d.layers.get_str(name) } else { Db.Canon.std_layer_effect(name) };
+        let +next = if d.layers.contains(name) { Cli.NavIndex.add(raw, name, "uses_layer", "") } else { raw };
+        Cli.NavIndex.add(next, effect, "provides", name)
+    }
+}
+
+fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bool) -> String needs { Sqlite } {
+    let +branches = Core.Sql.from("provenance").select("branch").where_eq("def_name", root).where_ne("branch", "main");
+    let +total = Core.Str.str_to_u64(Core.Sql.run_ro(db, Core.Sql.from("provenance").select("COUNT(DISTINCT branch)").where_eq("def_name", root).where_ne("branch", "main")));
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from("provenance")
+        .select("def_name || '|' || COUNT(DISTINCT branch)")
+        .where_in_sub("branch", branches).where_ne("def_name", root)
+        .group_by("def_name").order_by("COUNT(DISTINCT branch)", "DESC").order_by("def_name", ""));
+    for acc = ""; row in rows.split("\n") {
+        let +cols = row.split("|");
+        let +name = cols.get_str(0);
+        let +count = Core.Str.str_to_u64(cols.get_str(1));
+        if d.hashes.contains(name) && (ranked == false || (count >= 4 && count *% 4 >= total *% 3)) {
+            Cli.NavIndex.add(acc, name, "co_change", f"${count}/${total}_branches")
+        } else { acc }
+    }
+}
+
+fn Cli.NavIndex.layer(+ts: TokStream) -> String {
+    for res = ""; i in 0..ts.kinds.len() {
+        if ts.texts.get_str(i) == "{" {
+            break res
+        } else if ts.texts.get_str(i) == ":" {
+            ts.texts.get_str(i +| 1)
+        } else { res }
+    }
+}
+
+fn Cli.NavIndex.observed(+db: String, +branch: String, +root: String, +d: Cli.Nav.Defs) -> String needs { Sqlite } {
+    let +branches = Core.Str.empty_strs().push("$shared").push(branch);
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("test_cov_b", "c").distinct()
+        .select("c.test || '|' || s.hash")
+        .join("test_cov_b", "s", "s.branch = c.branch AND s.test = c.test AND s.def = c.test")
+        .where_in("c.branch", branches).where_eq("c.def", root).where_ne("c.test", root)
+        .where_eq("c.hash", d.hashes.get_str(root)).order_by("c.test", ""));
+    for acc = ""; row in rows.split("\n") {
+        let +cols = row.split("|");
+        let +name = cols.get_str(0);
+        if d.kinds.get_str(name) == "host_test" && d.hashes.get_str(name) == cols.get_str(1) {
+            Cli.NavIndex.add(acc, name, "covered_by", "recorded_test_and_target_hashes")
+        } else { acc }
+    }
+}
+
+fn Cli.NavIndex.read(+db: String, +branch: String, +since: String) -> String needs { Sqlite } {
+    let +sid = if since == "" {
+        ""
+    } else {
+        Core.Sql.run_ro(db, Core.Sql.from("trunk_history").select("id").where_or(Core.Sql.pred().where_eq("CAST(id AS TEXT)", since).where_eq("snap_hash", since)).order_by("id", "DESC").limit(1))
+    };
+    let +cols = "name || '|' || kind || '|' || hash || '|' || replace(replace(src, '%', '%25'), char(10), '%0A')";
+    let +q = if since == "" {
+        Core.Sql.from("defs").select(cols).where_eq("branch", branch)
+    } else {
+        Core.Sql.from("trunk_defs").select(cols).where_eq("snap_id", sid)
+    };
+    Core.Sql.run_ro(db, q.order_by("name", ""))
+}
+
+fn Cli.NavIndex.registrations(+groups: Map<String, String>, +name: String, +ts: TokStream) -> Map<String, String> {
+    for m = groups; i in 0..ts.kinds.len() {
+        if ts.texts.get_str(i) == "register" && i > 0 && ts.texts.get_str(i -| 1) == "@" {
+            let +group = ts.texts.get_str(i +| 2);
+            let +prior = m.get_str(group);
+            m.insert(group, prior.concat(name).concat("\n"))
+        } else { m }
+    }
+}
+
+fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String {
+    let +kind = d.kinds.get_str(name);
+    let +initial = Cli.NavIndex.add("", d.layers.get_str(name), "implements", "");
+    let (result, _mode, _level) = for state = (initial, "", 0); i in 0..ts.kinds.len() {
+        let (raw, mode, level) = state;
+        let +t = ts.texts.get_str(i);
+        let +prev = if i > 0 { ts.texts.get_str(i -| 1) } else { "" };
+        let +next = ts.texts.get_str(i +| 1);
+        let +k = ts.kinds.get_u64(i);
+        if (t == "needs" || t == "provide") && next == "{" {
+            (raw, t, 0)
+        } else if mode != "" && t == "}" {
+            (raw, "", 0)
+        } else if mode != "" && (t == "(" || t == ")") {
+            (raw, mode, if t == "(" { level +| 1 } else { level -| 1 })
+        } else if k != 1 || prev == "." || prev == "fn" || prev == "law" || prev == "host_test" || prev == "struct" || prev == "enum" || prev == "type" || prev == "error" || prev == "effect" || prev == "layer" {
+            (raw, mode, level)
+        } else if prev == "dispatch" || (mode != "" && level == 0 && (prev == "{" || prev == ",")) {
+            (Cli.NavIndex.expand(raw, d, if prev == "dispatch" { prev } else { mode }, t), mode, level)
+        } else {
+            let +rel = Cli.NavIndex.classify(kind, d.kinds.get_str(t), next);
+            if rel == "" || (name == t && rel != "calls") {
+                (raw, mode, level)
+            } else {
+                (Cli.NavIndex.add(raw, t, rel, ""), mode, level)
+            }
+        }
+    };
+    result
+}
+
+law Cli.NavIndex.classify_mentions(x: u64) -> {
+    let +at = "(";
+    (x == 0 || x > 0) && Cli.NavIndex.classify("fn", "fn", "<") == "calls"
+    &&
+    Cli.NavIndex.classify("fn", "fn", at) == "calls"
+    && Cli.NavIndex.classify("fn", "fn", ".") == ""
+    && Cli.NavIndex.classify("law", "fn", at) == "law"
+    && Cli.NavIndex.classify("host_test", "fn", at) == "tests"
+    && Cli.NavIndex.classify("fn", "struct", at) == "uses_type"
+    && Cli.NavIndex.classify("fn", "type", at) == "uses_type"
+    && Cli.NavIndex.classify("fn", "enum", at) == "uses_type"
+    && Cli.NavIndex.classify("fn", "error", at) == "uses_type"
+    && Cli.NavIndex.classify("fn", "effect", at) == "uses_effect"
+    && Cli.NavIndex.classify("fn", "const", at) == "uses_const"
+}
+

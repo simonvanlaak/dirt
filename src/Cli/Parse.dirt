@@ -1,0 +1,245 @@
+fn Cli.Parse.adapter(+av: Vec<String>, +s: Cli.Contract.Spec, +br: String) -> Vec<String> {
+    if (av.get_str(1) == "refactor" || av.get_str(1) == "proof") && s.layout == 2 {
+        let h = Core.Str.empty_strs().push(av.get_str(0)).push(av.get_str(1)).push(av.get_str(3)).push(av.get_str(4)).push(av.get_str(2));
+        Cli.Args.drop_prefix_loop(av.len(), av, 5, h)
+    } else if br != "" && s.path == "branch agents" && av.len() == 4 {
+        av.push(br)
+    } else if br != "" && s.path == "log" {
+        Cli.Main.cli_insert(av, 3, br)
+    } else if br != "" && (s.path == "serve shovel routes" || s.path == "serve shovel jobs" || s.path == "policy topology list") {
+        Cli.Main.cli_insert(av, 5, br)
+    } else { av }
+}
+
+fn Cli.Parse.alias(+key: String) -> String {
+    if key == "-b" { "--branch" } else if key == "-n" { "--limit" } else if key == "-h" { "--help" } else { key }
+}
+
+fn Cli.Parse.arity(+s: Cli.Contract.Spec, n: u64) -> bool {
+    let fields = s.operands.split(" ");
+    let low = Cli.Parse.required(s);
+    let high = if s.operands == "" { 0 } else { fields.len() };
+    n >= low && (n <= high || s.operands.contains("..."))
+}
+
+fn Cli.Parse.call(+s: Cli.Contract.Spec, +db: String, +branch: String, +args: Vec<String>, +flags: Vec<String>) -> Cli.Contract.Call {
+    let map = for m = Core.Str.empty_str_map(); i in 0..flags.len() {
+        let key = flags.get_str(i);
+        let kind = if key == "--full" { "bool" } else { Cli.Registry.option(s.options, key) };
+        if kind == "" { m } else {
+            let v = if kind == "bool" || kind == "listing" { "true" } else { flags.get_str(i.wrap_add(1)) };
+            m.insert(key, v)
+        }
+    };
+    Cli.Contract.Call { db: db, branch: branch, path: s.path, operands: args, options: map }
+}
+
+fn Cli.Parse.canonical(+av: Vec<String>) -> Vec<String> {
+    let ref = (av.get_str(1) == "refactor" || av.get_str(1) == "proof") && Cli.Main.cli_looks_like_db(av.get_str(2)) && av.len() > 4;
+    if ref {
+        let h = Core.Str.empty_strs().push(av.get_str(0)).push(av.get_str(1)).push(av.get_str(4)).push(av.get_str(2)).push(av.get_str(3));
+        Cli.Args.drop_prefix_loop(av.len(), av, 5, h)
+    } else { av }
+}
+
+fn Cli.Parse.constraints(+path: String, +flags: Vec<String>, n: u64) -> String {
+    let groups = " --ours,--theirs --why,--lines --src,--contracts --direct,--transitive,--depth --rc,--dump-rc,--ast,--norm,--c -e,--eval,--repl --ebnf,--frontmatter --old,--fill --new,--fill --gates,--budgets,--no-laws,--no-gates,--fix".trim().split(" ");
+    let conflict = for error = ""; group in groups {
+        let members = group.split(",");
+        let count = for k = 0; flag in members {
+            if Core.Args.has_flag(flags, flag) { k.wrap_add(1) } else { k }
+        };
+        if count > 1 { break f"ConflictingFlags (${group})" } else { error }
+    };
+    if conflict != "" { conflict } else if path == "refactor fstrings" && (n == 1) == Core.Args.has_flag(flags, "--all") { "ExpectedDefOrAll" }
+    else if path == "cat" && flags.len() > 0 && n != 1 { "ExpectedSingleDefinition" }
+    else if path == "find" && Cli.Parse.multiple_filters(flags, n) { "ConflictingFilters" }
+    else if path == "patch" && Core.Args.has_flag(flags, "--old") != Core.Args.has_flag(flags, "--new") { "MissingFlag (--old and --new must be passed together)" }
+    else { "" }
+}
+
+fn Cli.Parse.global(+av: Vec<String>) -> Cli.Contract.Input {
+    let head = Core.Str.empty_strs().push(av.get_str(0));
+    Cli.Parse.scan(av.len(), av, 1, Core.Commands.options(), true, head, Core.Str.empty_strs(), "")
+}
+
+fn Cli.Parse.implicit_branch(+s: Cli.Contract.Spec, +br: String, +args: Vec<String>, layout: u64) -> bool {
+    let count = for n = 0; i in 2..args.len() {
+        let v = args.get_str(i);
+        if v.starts_with("-") && v != "-" { break n } else { n.wrap_add(1) }
+    };
+    layout >= 2 && br == "" && count <= Cli.Parse.required(s) && Cli.Main.cli_looks_like_db(args.get_str(2)) == false
+}
+
+fn Cli.Parse.multiple_filters(+flags: Vec<String>, n: u64) -> bool {
+    let count = for k = n; key in flags {
+        if key.starts_with("-") && key != "-" && key != "--raw" { k.wrap_add(1) } else { k }
+    };
+    count > 1
+}
+
+fn Cli.Parse.named_operand(+args: Vec<String>, +tok: String) -> bool {
+    (args.get_str(1) == "schema" || args.get_str(1) == "help") && (tok == "-V" || tok == "--version")
+}
+
+fn Cli.Parse.normalize(+s: Cli.Contract.Spec, +av: Vec<String>, +br: String) -> (Vec<String>, u64, u64) needs { Fs, Process, Sqlite, Env } {
+    let words = s.path.split(" ");
+    let offset = words.len().wrap_add(1);
+    let args = Cli.Args.drop_prefix_loop(av.len(), av, offset, Core.Str.empty_strs().push(av.get_str(0)).push(s.path));
+    let a = args.get_str(2);
+    let file = s.layout == 4 && (a == "-" || a.ends_with("/") || a == "--mut" || a.starts_with("--full:") || (a.contains(".dirt") && Cli.Main.cli_looks_like_db(a) == false));
+    let layout = if file { 0 } else { s.layout };
+    let operand_only = Cli.Parse.implicit_branch(s, br, args, layout);
+    let selected = if operand_only { Cli.Main.cli_current_branch(Cli.Main.cli_default_db()) } else { br };
+    let norm = Cli.Main.normalize_with_class(args, selected, s.path, layout);
+    let head = for v = Core.Str.empty_strs().push(av.get_str(0)); i in 1..offset { v.push(av.get_str(i)) };
+    let full = Cli.Args.drop_prefix_loop(norm.len(), norm, 2, head);
+    let extra = if layout >= 2 { 2 } else if file { if a == "--mut" || a.starts_with("--full:") { 2 } else { 1 } } else { layout };
+    (full, offset.wrap_add(extra), layout)
+}
+
+fn Cli.Parse.numeric(+v: String, positive: bool) -> bool {
+    let n = Core.Str.str_to_u64(v);
+    v != "" && n.to_string() == v && (n > 0 || positive == false)
+}
+
+fn Cli.Parse.page_error(+spec: Cli.Contract.Spec, +g: Vec<String>, +av: Vec<String>) -> String {
+    let paging = Core.Args.has_flag(g, "--limit") || Core.Args.has_flag(g, "--max-tokens") || Core.Args.has_flag(g, "--cursor");
+    let protocol = Cli.Registry.stream(spec, av);
+    if protocol && Core.Args.has_flag(g, "--json") && Core.Args.has_flag(g, "--help") == false { "StreamRequiresPlainOutput" }
+    else if paging && Cli.Registry.pageable(spec) == false && Cli.Registry.listing(spec, av) == false { "NotPageable" }
+    else if paging && (Core.Args.has_flag(av, "--raw") || Core.Args.has_flag(g, "--full")) { "ConflictingPageOptions" }
+    else { "" }
+}
+
+fn Cli.Parse.preflight(+spec: Cli.Contract.Spec, +av: Vec<String>) -> String {
+    let start = spec.path.split(" ").len().wrap_add(1);
+    let first = av.get_str(start);
+    let private = spec.layout == 4 && (first == "--mut" || first.starts_with("--full:"));
+    if spec.path == "" || private { "" } else {
+        let head = Core.Str.empty_strs().push(av.get_str(0)).push(av.get_str(1));
+        Cli.Parse.scan(av.len(), av, start, spec.options, false, head, Core.Str.empty_strs(), "").error
+    }
+}
+
+fn Cli.Parse.prepare(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> (Cli.Contract.Request, String) needs { Fs, Process, Sqlite, Env } {
+    let branch = Core.Args.flag_value(g, "--branch");
+    let offset = s.path.split(" ").len().wrap_add(1);
+    let promote = s.path == "build" && Core.Args.has_flag(av, "--promote");
+    let (norm, start, layout) = if promote { (Cli.Main.normalize_cli_args(av), 2, 0) } else { Cli.Parse.normalize(s, av, branch) };
+    let head = for v = Core.Str.empty_strs(); i in 0..start { v.push(norm.get_str(i)) };
+    let parsed = Cli.Parse.scan(norm.len(), norm, start, s.options, false, head, Core.Str.empty_strs(), "");
+    let n = parsed.args.len().sat_sub(start);
+    let args = Cli.Args.drop_prefix_loop(parsed.globals.len(), parsed.globals, 0, parsed.args);
+    let db = if layout == 0 { "" } else { norm.get_str(offset) };
+    let br = if layout >= 2 { norm.get_str(offset.wrap_add(1)) } else { branch };
+    let err = if parsed.error != "" { parsed.error }
+        else if promote && (parsed.globals.len() != 1 || (n == 1 && Cli.Main.cli_looks_like_db(args.get_str(2)) == false)) { "InvalidPromotionArguments" }
+        else if Cli.Registry.listing(s, parsed.globals) && (n != 0 || parsed.globals.len() != 1) { "ConflictingListArguments" }
+        else if Cli.Parse.arity(s, n) == false { "InvalidArguments" }
+        else { Cli.Parse.constraints(s.path, parsed.globals, n) };
+    let flags = if s.path == "merge" && Core.Args.has_flag(g, "--full") { parsed.globals.push("--full") } else { parsed.globals };
+    let call = Cli.Parse.call(s, db, br, Cli.Args.drop_prefix_loop(parsed.args.len(), parsed.args, start, Core.Str.empty_strs()), flags);
+    (Cli.Parse.request(s, call, Cli.Parse.adapter(args, s, branch), g, db, br), Cli.Parse.shape(call, err))
+}
+
+fn Cli.Parse.range(+v: String) -> bool {
+    let p = v.split("..");
+    let a = p.get_str(0);
+    let b = p.get_str(1);
+    let ok = (a == "" || Cli.Parse.numeric(a, true)) && (b == "" || Cli.Parse.numeric(b, true));
+    ok && v != "" && p.len() <= 2 && (b == "" || Core.Str.str_to_u64(a) <= Core.Str.str_to_u64(b))
+}
+
+fn Cli.Parse.read_option(+av: Vec<String>, i: u64, +key: String, +kind: String, +flags: Vec<String>) -> (u64, Vec<String>, String) {
+    let tok = av.get_str(i);
+    let eq = tok.contains("=");
+    let j = i.wrap_add(1);
+    let v = if eq { tok.slice(tok.split("=").get_str(0).len().wrap_add(1), tok.len()) } else { av.get_str(j) };
+    let default_range = kind == "range" && eq == false && (v == "" || v.starts_with("-"));
+    let next = if eq { j } else { j.wrap_add(1) };
+    if Core.Args.has_flag(flags, key) && key != "--only" {
+        (j, flags, f"DuplicateFlag (${key})")
+    } else if default_range { (j, flags.push(key).push("1.."), "")
+    } else if kind == "bool" || kind == "listing" {
+        (j, flags.push(key), if eq { f"UnexpectedValue (${key})" } else { "" })
+    } else if kind == "dir" || (kind == "?" && eq == false && (v == "" || v.starts_with("-"))) {
+        (j, flags.push(tok), "")
+    } else if kind == "pair" {
+        let v2 = av.get_str(next);
+        let err = if v == "" || v2 == "" || v.starts_with("--") || v2.starts_with("--") { f"MissingFlagValue (${key})" } else { "" };
+        (next.wrap_add(1), flags.push(key).push(v).push(v2), err)
+    } else {
+        (next, flags.push(key).push(v), Cli.Parse.value_error(kind, key, v))
+    }
+}
+
+fn Cli.Parse.request(+s: Cli.Contract.Spec, +call: Cli.Contract.Call, +av: Vec<String>, +g: Vec<String>, +db: String, +br: String) -> Cli.Contract.Request {
+    let n = Core.Str.str_to_u64(Core.Args.flag_value(g, "--limit"));
+    let t = Core.Str.str_to_u64(Core.Args.flag_value(g, "--max-tokens"));
+    let full = Core.Args.has_flag(av, "--raw") || Core.Args.has_flag(g, "--full") || (Cli.Registry.pageable(s) == false && Cli.Registry.listing(s, av) == false);
+    Cli.Contract.Request { spec: s, call: call, av: av, db: db, branch: br, json: Core.Args.has_flag(g, "--json"), full: full,
+        limit: if full { 0 } else if n == 0 { 40 } else { n },
+        budget: if full { 0 } else if t == 0 { Cli.Out.max_tokens() } else { t },
+        cursor: Core.Args.flag_value(g, "--cursor") }
+}
+
+fn Cli.Parse.required(+s: Cli.Contract.Spec) -> u64 {
+    let fields = s.operands.split(" ");
+    for k = 0; f in fields {
+        if f == "" || f.starts_with("[") { k } else { k.wrap_add(1) }
+    }
+}
+
+fn Cli.Parse.scan(rem: u64, +av: Vec<String>, i: u64, +options: String, global: bool, +args: Vec<String>, +flags: Vec<String>, +err: String) -> Cli.Contract.Input {
+    if rem == 0 || i >= av.len() || err != "" {
+        Cli.Contract.Input { args: args, globals: flags, error: err }
+    } else {
+        let tok = av.get_str(i);
+        let key = Cli.Parse.alias(tok.split("=").get_str(0));
+        let kind = if tok.starts_with("-") && tok != "-" { Cli.Registry.option(options, key) } else { "" };
+        if kind == "" {
+            let named = Cli.Parse.named_operand(args, tok);
+            let bad = global == false && tok.starts_with("-") && tok != "-" && named == false;
+            let msg = if bad { f"UnknownFlag (${tok})" } else { "" };
+            Cli.Parse.scan(rem.sat_sub(1), av, i.wrap_add(1), options, global, args.push(tok), flags, msg)
+        } else {
+            let (next, f, e) = Cli.Parse.read_option(av, i, key, kind, flags);
+            Cli.Parse.scan(rem.sat_sub(1), av, next, options, global, args, f, e)
+        }
+    }
+}
+
+fn Cli.Parse.shape(+c: Cli.Contract.Call, +error: String) -> String {
+    let a = c.operands;
+    let f = c.options;
+    let n = a.len();
+    let first = a.get_str(0);
+    if error != "" { error }
+    else if c.path == "patch" {
+        let fill = f.contains("--fill");
+        let named = fill || f.contains("--old");
+        if fill && (f.contains("--all") || f.contains("--propagate") || f.contains("--dry-run") || f.contains("--no-check")) { "ConflictingFlags (--fill accepts only --msg)" }
+        else if first == "-" && (n != 1 || named || f.contains("--propagate")) { "InvalidArguments (multi-patch reads stdin)" }
+        else if named && n != 1 { "InvalidArguments (use either positional or named patch arguments)" }
+        else if named || first == "-" || (n == 2 && a.get_str(1) == "-") || (n == 3 && a.get_str(1) != "-") { "" }
+        else { "InvalidArguments (expected old and new, stdin or --fill)" }
+    } else if c.path == "mv" && n == 1 && f.contains("--to") == false { "MissingDestination" }
+    else if c.path == "tee" || c.path == "tee-batch" {
+        let batch = first == "-" || first.contains(".dirt") || first.contains("/");
+        if n == 0 || (n == 1 && batch) || (n == 2 && batch == false) { "" } else { "InvalidArguments (expected file or name and file)" }
+    } else { "" }
+}
+
+fn Cli.Parse.value_error(+kind: String, +key: String, +v: String) -> String {
+    if v == "" || (v.starts_with("-") && v != "-" && kind != "pair") {
+        f"MissingFlagValue (${key})"
+    } else if (kind == "positive" || kind == "n") && Cli.Parse.numeric(v, kind == "positive") == false {
+        f"InvalidNumber (${key})"
+    } else if kind == "range" && Cli.Parse.range(v) == false {
+        f"InvalidRange (${v})"
+    } else if kind == "task" && Core.Args.has_flag("edit debug proof review refactor".split(" "), v) == false {
+        f"InvalidTask (${v})"
+    } else { "" }
+}
+

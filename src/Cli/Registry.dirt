@@ -1,0 +1,107 @@
+fn Cli.Registry.arg_label(+ty: String) -> String {
+    if ty == "s" { "value" } else if ty == "n" { "number" } else if ty == "positive" { "positive integer" }
+    else if ty == "dir" { "directory" } else if ty == "range" { "start..end" } else if ty == "pair" { "hole> <expression" }
+    else if ty == "task" { "edit|debug|proof|review|refactor" } else { "value" }
+}
+
+fn Cli.Registry.decode(+row: String) -> Cli.Contract.Spec {
+    let v = row.split("|");
+    let policy = v.get_str(2);
+    let mode = Cli.Contract.PolicyMode { pageable: policy == "read" || policy == "exact" || policy == "semantic",
+        protocol: policy == "protocol", semantic: policy == "semantic" };
+    Cli.Contract.Spec { path: v.get_str(0), layout: Core.Str.str_to_u64(v.get_str(1)), mode: mode,
+        policy: policy, operands: v.get_str(3), options: v.get_str(4), binding: v.get_str(5) }
+}
+
+fn Cli.Registry.describe(+s: Cli.Contract.Spec) -> String {
+    let fields = Cli.Registry.descriptors(s.options);
+    let paging = if Cli.Registry.pageable(s) { "true" } else { "false" };
+    f"{\"path\":\"${s.path.json_escape()}\",\"json\":\"${Cli.Registry.json_mode(s)}\",\"policy\":\"${s.policy}\",\"layout\":${s.layout},\"operands\":\"${s.operands.json_escape()}\",\"pagination\":${paging},\"options\":[${Cli.Registry.join(fields, ",")}]}"
+}
+
+fn Cli.Registry.descriptors(+options: String) -> Vec<String> {
+    let opts = options.split(" ");
+    let fields = for acc = Core.Str.empty_strs(); o in opts {
+        let v = o.split(":");
+        let ty = if v.len() < 2 { "bool" } else { v.get_str(1) };
+        if o == "" { acc } else { acc.push(f"{\"name\":\"${v.get_str(0).json_escape()}\",\"type\":\"${ty}\"}") }
+    };
+    fields
+}
+
+fn Cli.Registry.flag_help(+o: String) -> String {
+    let parts = o.split(":");
+    let key = parts.get_str(0);
+    let kind = parts.get_str(1);
+    let label = Cli.Registry.arg_label(kind);
+    if kind == "" { key } else if kind == "listing" { key.concat(" (pageable)") } else if kind == "dir" { f"${key}[=DIR]" } else if kind == "?" { f"${key} [value]" }
+    else { f"${key} <${label}>" }
+}
+
+fn Cli.Registry.join(+v: Vec<String>, +sep: String) -> String {
+    Core.Text.join_lines_loop(v.len().wrap_add(1), v, 0, StrBuf::new(), sep)
+}
+
+fn Cli.Registry.join_help(+options: String) -> String {
+    let flags = for a = Core.Str.empty_strs(); s in options.split(" ") { a.push(Cli.Registry.flag_help(s)) };
+    Cli.Registry.join(flags, " ")
+}
+
+fn Cli.Registry.json_mode(+s: Cli.Contract.Spec) -> String {
+    if s.mode.protocol { "protocol" } else if s.path == "run" { "except --repl" } else if s.path == "ui" { "with --export" } else { "envelope" }
+}
+
+fn Cli.Registry.listing(+spec: Cli.Contract.Spec, +av: Vec<String>) -> bool {
+    for found = false; flag in spec.options.split(" ") {
+        let p = flag.split(":");
+        if p.get_str(1) == "listing" && Core.Args.has_flag(av, p.get_str(0)) { break true } else { found }
+    }
+}
+
+fn Cli.Registry.lookup(+path: String) -> Cli.Contract.Spec {
+    Cli.Registry.decode(Core.Commands.find(path))
+}
+
+fn Cli.Registry.option(+options: String, +key: String) -> String {
+    let flags = options.split(" ");
+    for kind = ""; f in flags {
+        if f == key { break "bool" } else if f.starts_with(key.concat(":")) {
+            break f.slice(key.len().wrap_add(1), f.len())
+        } else { kind }
+    }
+}
+
+fn Cli.Registry.pageable(+spec: Cli.Contract.Spec) -> bool {
+    spec.mode.pageable
+}
+
+fn Cli.Registry.resolve(+av: Vec<String>) -> Cli.Contract.Spec {
+    let verb = av.get_str(1);
+    let pair = f"${verb} ${av.get_str(2)}";
+    let triple = Cli.Registry.lookup(f"${pair} ${av.get_str(3)}");
+    if triple.path != "" { triple } else {
+        let sub = Cli.Registry.lookup(pair);
+        if sub.path != "" { sub } else if verb.ends_with(".dirt") {
+            Cli.Registry.lookup("<file.dirt>")
+        } else { Cli.Registry.lookup(verb) }
+    }
+}
+
+fn Cli.Registry.stream(+s: Cli.Contract.Spec, +av: Vec<String>) -> bool {
+    let mode = Cli.Registry.json_mode(s);
+    if mode == "protocol" { true }
+    else if mode == "except --repl" { Core.Args.has_flag(av, "--repl") }
+    else if mode == "with --export" { Core.Args.has_flag(av, "--export") == false }
+    else { false }
+}
+
+fn Cli.Registry.synopsis(+s: Cli.Contract.Spec) -> String {
+    let opts = s.options.split(" ");
+    let args = for acc = ""; o in opts {
+        if o == "" { acc } else { f"${acc} [${Cli.Registry.flag_help(o)}]" }
+    };
+    let scope = if s.layout == 1 { " [db]" } else if s.layout > 1 { " [db] [branch]" } else { "" };
+    let pos = if s.operands == "" { "" } else { " ".concat(s.operands) };
+    f"usage: dirt ${s.path}${scope}${pos}${args}"
+}
+

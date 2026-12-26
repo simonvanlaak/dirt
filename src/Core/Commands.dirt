@@ -1,0 +1,65 @@
+fn Core.Commands.find(+path: String) -> String {
+    let prefix = path.concat("|");
+    let rows = Core.Commands.rows();
+    let row = for found = ""; r in rows {
+        if r.starts_with(prefix) { break r } else { found }
+    };
+    row
+}
+
+fn Core.Commands.index() -> String {
+    let rows = Core.Commands.rows();
+    let paths = for acc = Core.Str.empty_strs(); row in rows {
+        let path = row.split("|").get_str(0);
+        let verb = path.split(" ").get_str(0);
+        if Core.Args.has_flag(acc, verb) { acc } else { acc.push(verb) }
+    };
+    Core.Text.join_lines_loop(paths.len().wrap_add(1), paths, 0, StrBuf::new(), " ")
+}
+
+fn Core.Commands.legacy_flag(+path: String, +av: Vec<String>, start: u64) -> String {
+    let s = Core.Commands.find(path).split("|").get_str(4);
+    let args = Core.Commands.option_names(s, true);
+    let flags = Core.Commands.option_names(s, false);
+    Core.Args.first_unknown_flag(av, start, args, flags.concat(",--json"))
+}
+
+fn Core.Commands.option_names(+options: String, values: bool) -> String {
+    let names = for v = Core.Str.empty_strs(); opt in options.split(" ") {
+        let words = opt.split(":");
+        if opt != "" && (words.len() > 1) == values { v.push(words.get_str(0)) } else { v }
+    };
+    Core.Text.join_lines_loop(names.len().wrap_add(1), names, 0, StrBuf::new(), ",")
+}
+
+fn Core.Commands.options() -> String {
+    "--branch:s -b:s --help -h --json --limit:positive -n:positive --max-tokens:positive --cursor:s --full"
+}
+
+fn Core.Commands.overview() -> String {
+    let opts = Core.Commands.options();
+    f"dirt commands: ${Core.Commands.index()}\nDiscover: dirt schema [command] --json | dirt capabilities --json | dirt <command> --help\nGlobal: ${opts}\nRead pages: repeat the same query with --cursor TOKEN. --full returns every item. The token estimate covers data, excluding metadata. An indivisible oversized item is marked. Writes and payloads return complete output. Protocol sessions require plain mode."
+}
+
+fn Core.Commands.registered(+path: String) -> bool {
+    let rows = Core.Commands.rows();
+    let prefix = path.concat("|");
+    for found = false; row in rows {
+        if row.starts_with(prefix) && row.ends_with("|command") { break true } else { found }
+    }
+}
+
+fn Core.Commands.rows() -> Vec<String> {
+    "schema|0|read|[command...]||discovery\ncapabilities|0|read|||discovery\nhelp|0|read|[command...]||discovery\n--version|0|read|||command\n-V|0|read|||command\n<file.dirt>|0|once|[output]|--stats --no-laws --no-budgets --rc:? --dump-rc:?|adapter\nls|2|exact|[prefix]|--raw|command\ncat|2|exact|def...|--lines:range --why|command\ngrep|2|exact|pattern|-E --regex -A:n -B:n -C:n --def:s --no-tests --exclude-ns:s --raw|command\nfind|2|exact|[pattern]|--kind:s --needs:s --ns:s --exclude-ns:s --no-tests --count --group-by-ns --dup --complex --unproved --raw|command\ncontext|2|semantic|name|--depth:positive --direct --transitive --for:task --since:s --contracts-only|navigation\ndeps|2|semantic|name|--raw --depth:positive --direct --transitive --tree --reverse|navigation\ncallers|2|semantic|name|--raw --depth:positive --direct --transitive --tree|navigation\nimpact|2|semantic|name|--depth:positive --direct --transitive --tree|navigation\npath|2|semantic|from to|--depth:positive --direct --transitive --reverse|navigation\nlaws|2|semantic|name|--depth:positive --direct --transitive|navigation\neffects|2|semantic|name|--depth:positive --direct --transitive|navigation\nrelated|2|semantic|name|--depth:positive --direct --transitive|navigation\ntee|2|once|[name] [file-or-stdin]|--msg:s --no-check --propagate|adapter\ntee-batch|2|once|[name] [file-or-stdin]|--msg:s --no-check --propagate|adapter\nexport|2|once|out.dirt||adapter\npatch|2|once|def-or-stdin [old] [new]|--msg:s --no-check --all --dry-run --propagate --old:s --new:s --fill:pair|adapter\nbatch|2|once|[file-or-stdin]|--msg:s --dry-run --no-check|adapter\nmv|2|once|def...|--to:s --msg:s|adapter\nrm|2|once|def...|--msg:s|adapter\nrefactor fstrings|2|once|[def]|--all|adapter\nrefactor public|2|once|namespace|--dry|adapter\nrefactor refs|2|read|target||adapter\nrefactor fmt|0|once|file.dirt|--check|adapter"
+        .concat("\n")
+        .concat("refactor quote|0|payload|||adapter\ninit|1|once||--force|adapter\nswitch|1|once|branch||adapter\nstatus|2|read||--hotspots|adapter\nbranch list|1|read||--agents -v|adapter\nbranch agents|1|read|[branch]||adapter\nbranch create|1|once|branch||adapter\nbranch rm|1|once|branch||adapter\nbranch prune|1|once|||adapter\ndiff|2|read|[against]|--src --contracts|adapter\nlog|1|read|[branch] [def]|--contracts --def:s|adapter\nrebase|2|once||--ours --theirs|adapter\nmerge|2|once||--ours --theirs --keep --queue:listing --drain --mirror-flush --sync-mirror --queue-worker:s --commit-staged:s --no-push-commit|adapter\nreset|2|once|def||adapter\ncheck|4|once||--fix --gates --budgets --strict --no-cache --no-laws --no-tests --no-gates --stats|adapter\ncheck-only|4|once||--coverage|adapter\ntest|4|once||--no-cache --only:s --replay:n --show-output --verbose|adapter\ntest falsify|4|once||--replay:n|adapter\ntest mutate|2|once|fn||adapter\ntest fuzz|2|once|fn-or-law|--iters:n --seed:n|adapter\ntest diff|0|once||--n:n --seed:n|adapter\ntest bench|2|once|fn|--iters:n|adapter\ntest covers|1|read|def||adapter\nrun|2|payload||--stats -e:s --eval:s --repl --allow-read:dir --allow-write:dir --allow-sqlite --allow-env|adapter")
+        .concat("\n")
+        .concat("build|2|once|[out]|--config:s --target:s --stage:n --out:s --direct --no-laws --stats --no-cache --promote|adapter\npr open|2|once||--refactor --msg:s --model:s --reviewer:s|adapter\npr list|1|read|||adapter\npr show|1|read|id||adapter\npr comment|1|once|id def message||adapter\npr approve|1|once|id|--model:s --reviewer:s|adapter\npr reject|1|once|id message|--model:s --reviewer:s|adapter\npr merge|1|once|id||adapter\nbag add|2|once|spec|--ns:s|adapter\nbag upgrade|2|once|spec|--ns:s --approve-caps|adapter\nbag list|1|read|||adapter\nbag ls|1|read|||adapter\nbag rm|2|once|spec||adapter\nbag remove|2|once|spec||adapter\nbag check-libs|1|read|||adapter\nbag audit|0|read|bag||adapter\nbag publish|2|once|namespace version output|--deps:s|adapter\nbag import|2|once|bag [alias]||adapter\nbag install|2|once|bag||adapter\nremote list|1|read|||adapter\nremote set|1|once|export-path remote branch||adapter\nremote rm|1|once|||adapter\nremote clone|0|once|url [dir]||adapter\nremote pull|1|once|[branch] [bundle]||adapter")
+        .concat("\n")
+        .concat("remote sync push|1|once|branch hub||adapter\nremote sync pull|1|once|branch hub||adapter\nremote sync pg-rbac|1|read|||adapter\nremote bundle|2|once|output||adapter\nremote export|2|once|output||adapter\npolicy vis list|1|read|||adapter\npolicy vis set|1|once|target policy [allowlist]||adapter\npolicy vis rm|1|once|target||adapter\npolicy topology list|1|read|[branch]||adapter\npolicy topology set|1|once|branch namespace role||adapter\npolicy topology rm|1|once|branch namespace||adapter\npolicy budget list|1|read|||adapter\npolicy budget set|1|once|namespace metric value||adapter\npolicy budget rm|1|once|namespace||adapter\npolicy config|1|once|key [value]||adapter\npolicy control|1|read|||adapter\npolicy control show|1|read|||adapter\npolicy control status|1|read|||adapter\npolicy control set|1|once|level [reviewers]||adapter\npolicy control level|1|once|level||adapter\npolicy control reviewers|1|once|reviewers||adapter\npolicy toolchain status|1|read|||adapter\npolicy toolchain pin|1|once|||adapter\ndb sql|1|read|query||adapter")
+        .concat("\n")
+        .concat("db state|2|read|||adapter\ndb reindex|2|once|||adapter\ndb cache stats|1|read|||adapter\ndb cache sync|1|once|remote.db||adapter\ndb cache export|1|once|out.tsv.gz||adapter\ndb cache import|1|once|in.tsv.gz||adapter\ndb cache pull|1|once|||adapter\ndb cache push|1|once|||adapter\ndb dump|2|payload||--ast --norm --c --rc:? --dump-rc:?|adapter\ndb rollback|1|once|[snapshot]|--list:listing|adapter\ndb migrate|1|once||--status:listing|adapter\ndb telemetry|0|read|[file]|--top:n|adapter\ndb ci-worker|1|once||--once|adapter\ntrace record|2|once|file||adapter\ntrace replay|2|once|file||adapter\ntrace diff|1|once|branch1 branch2 file||adapter\nguide|0|read|[topic]|--verify|adapter\nguide skill|0|payload||--install:? --frontmatter --ebnf|adapter\nrelease|1|once||--dry-run --msg:s|adapter\nrelease cut|1|once||--dry-run --msg:s|adapter\nrelease version|1|read|||adapter\nrelease derive|1|once||--sync|adapter\nrelease log|1|read|||adapter\nrelease set|1|once|version||adapter")
+        .concat("\n")
+        .concat("serve lsp|1|protocol|||adapter\nserve shovel|0|read|||adapter\nserve shovel help|1|read|||adapter\nserve shovel routes|1|read|[branch]||adapter\nserve shovel jobs|1|read|[branch]||adapter\nserve shovel migrate|1|once|app.db schema.sql|--dry-run|adapter\nserve shovel work|1|once|[app.db]|--once|adapter\nserve shovel eval|1|once|expr||adapter").concat("\n").concat("ui|2|once||--export:s --port:n --once --no-open --diff --max-requests:positive|adapter").concat("\n").concat("script|2|once|[definition-or-file]|--msg:s --dry-run --no-check --fuel:positive -e:s|adapter").concat("\n").concat("search|2|read|[query]||command").split("\n")
+}
+

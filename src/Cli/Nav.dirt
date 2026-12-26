@@ -1,0 +1,108 @@
+struct Cli.Nav.Result {
+    status: u64,
+    code: String,
+    lines: Vec<String>,
+    records: Vec<String>,
+}
+
+struct Cli.Nav.Defs {
+    names: Vec<String>,
+    kinds: Map<String, String>,
+    hashes: Map<String, String>,
+    sources: Map<String, String>,
+    layers: Map<String, String>,
+    groups: Map<String, String>,
+    error: String,
+}
+
+struct Cli.Nav.Graph {
+    defs: Cli.Nav.Defs,
+    outgoing: Map<String, String>,
+    incoming: Map<String, String>,
+}
+
+struct Cli.Nav.Request {
+    cmd: String,
+    root: String,
+    target: String,
+    task: String,
+    depth: u64,
+    reverse: bool,
+    tree: bool,
+    contracts: bool,
+    budget: u64,
+}
+
+struct Cli.Nav.Edge {
+    parent: String,
+    name: String,
+    role: Cli.Nav.Relation,
+    direction: String,
+    evidence: String,
+    depth: u64,
+}
+
+struct Cli.Nav.Walk {
+    names: Vec<String>,
+    paths: Map<String, String>,
+    links: Vec<String>,
+    edges: Map<String, u64>,
+}
+
+struct Cli.Nav.Item {
+    name: String,
+    parent: String,
+    relation: String,
+    direction: String,
+    depth: u64,
+    evidence: String,
+    detail: String,
+    content: String,
+    score: u64,
+    change: String,
+    hash: String,
+    retrieve: String,
+}
+
+struct Cli.Nav.Relation {
+    label: String,
+    effect: bool,
+    observed: bool,
+}
+
+fn Cli.Nav.fail(+code: String) -> Cli.Nav.Result {
+    Cli.Nav.Result { status: 3, code: code, lines: Core.Str.empty_strs(), records: Core.Str.empty_strs() }
+}
+
+fn Cli.Nav.guide() -> String {
+    "deps NAME | callers NAME | impact NAME [--tree] | path FROM TO [--reverse] (default transitive). deps also accepts --reverse.\nlaws NAME | effects NAME | related NAME | context NAME [--for edit|debug|review|proof|refactor] [--contracts-only] [--since SNAPSHOT_ID_OR_HASH] (default direct).\nAll navigation accepts --direct, --depth N or --transitive. Context ranks root first, then by distance, task priority and name (lower scores first). --max-tokens N selects body, contract or name. cat NAME retrieves exact detail. --since compares static relationships against retained trunk snapshots. related lists historical co-change on distinct non-main branches. context includes it at four or more shared branches and 75% of root branches."
+}
+
+fn Cli.Nav.query(+db: String, +branch: String, +cmd: String, +names: Vec<String>, +task: String, +since: String, depth: u64, reverse: bool, tree: bool, contracts: bool, budget: u64) -> Cli.Nav.Result needs { Sqlite } {
+    let +q = Cli.Nav.Request {
+        cmd: cmd, root: names.get_str(0), target: names.get_str(1), task: task,
+        depth: depth, reverse: reverse || cmd == "callers" || cmd == "impact",
+        tree: tree, contracts: contracts, budget: budget,
+    };
+    Cli.Nav.run(db, branch, since, q)
+}
+
+fn Cli.Nav.run(+db: String, +branch: String, +since: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
+    let +d = Cli.NavIndex.decode(Cli.NavIndex.read(db, branch, ""), false);
+    let +delta = since != "";
+    let +old = if delta { Cli.NavIndex.decode(Cli.NavIndex.read(db, branch, since), true) } else { d };
+    if d.error != "" { Cli.Nav.fail(d.error) }
+    else if old.error != "" { Cli.Nav.fail(old.error) }
+    else if d.kinds.contains(q.root) == false && old.kinds.contains(q.root) == false { Cli.Nav.fail("DefNotFound") }
+    else if q.cmd == "path" && d.kinds.contains(q.target) == false { Cli.Nav.fail("DefNotFound") }
+    else {
+        let +g = Cli.NavIndex.build(d);
+        let +extra = if delta { "" } else { Cli.NavIndex.evidence(db, branch, q, d) };
+        let +w = Cli.NavWalk.walk(g, q, extra);
+        if q.cmd == "context" {
+            let +before = if delta { Cli.NavWalk.walk(Cli.NavIndex.build(old), q, "") } else { w };
+            Cli.NavSelect.context(q, d, w, old, before, delta)
+        } else { Cli.NavSelect.graph(q, g, w) }
+    }
+}
+

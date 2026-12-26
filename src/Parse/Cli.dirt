@@ -1,0 +1,108 @@
+fn Parse.Cli.candidate(+ts: TokStream, start: u64) -> Vec<String> {
+    let stop = Core.Ast.skip_braced(ts.kinds.len(), ts, start, 1);
+    let joined = for b = StrBuf::new(); i in start..stop {
+        let v = ts.texts.get_str(i);
+        if ts.kinds.get_u64(i) == 3 && v.contains("|") {
+            b.push(Core.Fmt.dirt_unescape(v.slice(1, v.len().sat_sub(1)))).push("\n")
+        } else { b }
+    };
+    joined.finish().strip_suffix("\n").split("\n")
+}
+
+fn Parse.Cli.finish(+ts: TokStream, +syms: SymTables) -> SymTables {
+    let sf = syms.struct_fields;
+    let pos = Core.Str.str_to_u64(sf.get_str("$fn_bpos:Core.Commands.rows"));
+    let registered = sf.get_str("$reg_keys:CliCommand");
+    if registered == "" && pos == 0 { syms } else {
+        let keys = registered.split("\n");
+        let complete = pos != 0 && syms.fn_ret.contains("main") && syms.fn_ret.contains("Cli.Main.run_compiler");
+        let err = if pos == 0 {
+            for e = ""; k in keys {
+                let path = k.slice(1, k.len().sat_sub(1));
+                if Core.Commands.registered(path) { e } else { break "CliMissingSpec" }
+            }
+        } else { Parse.Cli.validate(Parse.Cli.candidate(ts, pos), sf, keys, complete) };
+        if err == "" { syms } else {
+            Parse.Collect.cli_verb_err(ts, pos, syms, err, "command declarations and Core.Commands.rows disagree", "declare one unique command spec and typed @register(CliCommand, key) handler")
+        }
+    }
+}
+
+fn Parse.Cli.guard(+group: String, +key: String, +name: String, +ret: String, +params: String, +effects: String, +ts: TokStream, start: u64, end: u64) -> String {
+    if group == "" { "" } else if Core.Args.has_flag("CliCommand CliVerb CliOps CliCmdClass CliServe CliPolicy".split(" "), group) == false { "" }
+    else if group != "CliCommand" {
+        if Parse.Cli.legacy(group, key, name) { "" } else { "CliRegistrationClosed" }
+    } else if ret != "Cli.Contract.Result" { "CliCommandReturnType" }
+    else if params != "Cli.Contract.Call" { "CliCommandParameter" }
+    else {
+        let forbidden = "Io IoCap Args Env".split(" ");
+        let bad = for hit = false; eff in forbidden {
+            if Parse.Collect.needs_has_eff(effects, eff) { break true } else { hit }
+        };
+        let blocked = "provide dispatch Io IoCap Args Cli.Out Cli.Page Cli.Render Cli.Parse Cli.Main Cli.Execute".split(" ");
+        let bypass = for hit = false; i in start..end {
+            let word = ts.texts.get_str(i);
+            let tokens = word.split(".");
+            let prefix = tokens.get_str(0).concat(".").concat(tokens.get_str(1));
+            if Core.Args.has_flag(blocked, tokens.get_str(0)) || Core.Args.has_flag(blocked, prefix) { break true } else { hit }
+        };
+        if bad || bypass { "CliCommandBoundary" } else { "" }
+    }
+}
+
+fn Parse.Cli.legacy(+group: String, +key: String, +name: String) -> bool {
+    let frozen = "CliOps:db:Cli.Ops.cmd_db CliOps:build:Boot.cmd_build CliOps:pr:Cli.Ops.cmd_pr CliOps:remote:Cli.Ops.cmd_remote CliOps:serve:Cli.Ops.cmd_serve CliOps:policy:Cli.Ops.cmd_policy CliOps:trace:Cli.Ops.cmd_trace CliServe:shovel:Shovel.cmd_shovel CliServe:lsp:Lsp.cmd_lsp CliPolicy:vis:Cli.Ops.cmd_vis CliPolicy:budget:Cli.Ops.cmd_budget CliPolicy:control:Cli.Ops.cmd_policy_control CliPolicy:config:Cli.Ops.cmd_policy_config CliPolicy:topology:Cli.Ops.cmd_topology CliPolicy:toolchain:Cli.Ops.cmd_toolchain CliCmdClass:branch:Cli.Ops.class_branch CliCmdClass:proof:Cli.Proof.class_proof CliVerb:proof:Cli.Proof.run CliCmdClass:search:Cli.Script.class_search CliCmdClass:script:Cli.Script.class_script CliCmdClass:ui:Cli.Ops.class_ui CliOps:script:Cli.Script.cmd_script CliOps:run:Cli.Script.cmd_run";
+    Core.Args.has_flag(frozen.split(" "), f"${group}:${key}:${name}")
+}
+
+fn Parse.Cli.options(+s: String) -> bool {
+    let kinds = "s n positive dir task pair range ? listing".split(" ");
+    let globals = Core.Commands.options().split(" ");
+    let seen = for names = Core.Str.empty_str_map(); flag in globals {
+        names.insert(flag.split(":").get_str(0), "global")
+    };
+    let (_all, valid) = for (m, ok) = (seen, true); option in s.split(" ") {
+        let v = option.split(":");
+        let key = v.get_str(0);
+        let kind = v.get_str(1);
+        let type_ok = v.len() == 1 || (v.len() == 2 && Core.Args.has_flag(kinds, kind));
+        if s == "" { break (m, true) }
+        else if key.starts_with("-") == false || key == "-" || key.contains("=") || m.contains(key) || type_ok == false {
+            break (m, false)
+        } else { (m.insert(key, kind), ok) }
+    };
+    valid
+}
+
+fn Parse.Cli.validate(+rows: Vec<String>, +sf: Map<String, String>, +keys: Vec<String>, complete: bool) -> String {
+    let known = for m = Core.Str.empty_str_map(); row in Core.Commands.rows() {
+        let p = row.split("|");
+        m.insert(p.get_str(0), p.get_str(5))
+    };
+    let (specs, error) = for (m, e) = (Core.Str.empty_str_map(), ""); row in rows {
+        let p = row.split("|");
+        let err = Parse.Cli.validate_row(p, known, m, sf, complete);
+        if err != "" { break (m, err) } else { (m.insert(p.get_str(0), p.get_str(5)), e) }
+    };
+    if error != "" { error } else {
+        for err = ""; key in keys {
+            let path = key.slice(1, key.len().sat_sub(1));
+            if key != "" && specs.get_str(path) != "command" { break "CliMissingSpec" } else { err }
+        }
+    }
+}
+
+fn Parse.Cli.validate_row(+parts: Vec<String>, +known: Map<String, String>, +seen: Map<String, String>, +sf: Map<String, String>, complete: bool) -> String {
+    let path = parts.get_str(0);
+    let registration = f"$reg_fn:CliCommand:\"${path}\"";
+    let binding = parts.get_str(5);
+    let command = binding == "command";
+    let layout = Core.Args.has_flag("0 1 2 4".split(" "), parts.get_str(1));
+    let mode = Core.Args.has_flag("exact semantic read once payload protocol".split(" "), parts.get_str(2));
+    let fmt = parts.len() == 6 && path != "" && binding != "" && path.split(" ").len() <= 3 && layout && mode;
+    if (command && parts.get_str(4).contains(":listing")) || fmt == false || seen.contains(path) || Parse.Cli.options(parts.get_str(4)) == false { "CliInvalidSpec" }
+    else if command == false && known.get_str(path) != binding { "CliRegistrationClosed" }
+    else if command && complete && sf.contains(registration) == false { "CliMissingHandler" }
+    else { "" }
+}
+

@@ -410,87 +410,33 @@ fn Cli.Main.normalize_with_class(+av0: Vec<String>, +flag_br: String, +cmd: Stri
     }
 }
 
-fn Cli.Main.run_cli(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    let +argc = av.len();
-    if argc < 2 {
-        Cli.Verb.run_legacy_cli(av, "")
+fn Cli.Main.run_cli(+raw: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let input = Cli.Parse.global(raw);
+    let av = Cli.Parse.canonical(input.args);
+    let s = Cli.Registry.resolve(av);
+    let g = if Core.Args.has_flag(raw, "--json") && Core.Args.has_flag(input.globals, "--json") == false { input.globals.push("--json") } else { input.globals };
+    let q = Cli.Parse.request(s, Cli.Parse.call(s, "", "", Core.Str.empty_strs(), Core.Str.empty_strs()), av, g, "", Core.Args.flag_value(g, "--branch"));
+    let pre = Cli.Parse.preflight(s, av);
+    let err = if input.error != "" { input.error } else if pre != "" { pre } else { Cli.Parse.page_error(s, g, av) };
+    if err != "" {
+        Cli.Render.whole(q, Cli.Result.failure(err.split(" ").get_str(0), err))
+    } else if av.len() < 2 || Core.Args.has_flag(g, "--help") {
+        let filter = if s.path != "" { s.path } else { Cli.Registry.join(Cli.Args.drop_prefix_loop(av.len(), av, 1, Core.Str.empty_strs()), " ") };
+        Cli.Render.whole(q, Cli.Result.help(filter, false))
+    } else if s.path == "" {
+        let verb = av.get_str(1);
+        let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
+        Cli.Render.whole(q, Cli.Result.failure(code, f"${code} (${verb} ${av.get_str(2)})"))
     } else {
-        let +cmd = av.get_str(1);
-        if cmd == "ui" {
-            (Db.Ui.cmd_ui(av, av.get_str(2), av.get_str(3)), "")
-        } else if Core.Args.has_flag(av, "--help") || Core.Args.has_flag(av, "-h") {
-            Cli.Verb.run_legacy_cli(av, cmd)
-        } else {
-            dispatch CliVerb(cmd, av) else Cli.Verb.run_legacy_cli(av, cmd)
-        }
+        Cli.Execute.run(s, av, g)
     }
 }
 
 fn Cli.Main.run_compiler() -> u64 needs { Fs, Process, Sqlite, Args, Env, Http, Io, IoCap, Arena } {
-    let +n = Args.arg_count();
-    let +raw = Cli.Main.cli_collect_args(n.wrap_add(1), 0, n, Core.Str.empty_strs());
-    let +av = Cli.Main.normalize_cli_args(raw);
-    let +cmd = if av.len() >= 2 { av.get_str(1) } else { "" };
-    let +sub = if av.len() >= 3 { av.get_str(2) } else { "" };
-    if cmd == "serve" && sub == "lsp" {
-        Cli.Cmd.dispatch_ops(av, cmd, av.len())
-    } else if av.len() >= 3 && cmd.len() >= 5 && cmd.slice(cmd.len().sat_sub(5), cmd.len()) == ".dirt" {
-        Db.Stats.compile_file_cli(av, cmd)
-    } else if cmd == "check" && av.len() >= 4 && Core.Args.has_flag(av, "--gates") {
-        let +db = av.get_str(2);
-        let +br = av.get_str(3);
-        let +as_json = Core.Args.has_flag(av, "--json");
-        let +mk0 = Arena.mark();
-        let +crc = Db.Query.db_check_opts(db, br, as_json);
-        let _z0 = Arena.reset(mk0);
-        if crc != 0 {
-            crc
-        } else {
-            let +mk1 = Arena.mark();
-            let +grc = Db.Policy.check_gates_post_cov(db, br);
-            let _z1 = Arena.reset(mk1);
-            let +mk2 = Arena.mark();
-            let +brc = Db.Policy.db_check_budgets(db, br, as_json);
-            let _z2 = Arena.reset(mk2);
-            let +mk3 = Arena.mark();
-            let +vrc = Db.Policy.db_check_visibility(db, br);
-            let _z3 = Arena.reset(mk3);
-            let +mk4 = Arena.mark();
-            let +trc = Db.Topology.db_check_topology(db, br);
-            let _z4 = Arena.reset(mk4);
-            if grc != 0 {
-                grc
-            } else if brc != 0 {
-                brc
-            } else if vrc != 0 || trc != 0 {
-                7
-            } else {
-                let _ok = Io.println("gates: ok");
-                0
-            }
-        }
-    } else if cmd == "test" && av.len() >= 4 && Cli.Main.cli_looks_like_db(av.get_str(2)) && Env.get("DIRT_TEST_LOCKED") == "" && Env.get("DIRT_VERIFY_LOCKED") == "" && Env.get("DIRT_MERGE_LOCKED") == "" && Env.get("DIRT_TEST_CONCURRENCY") != "0" {
-        let +db = av.get_str(2);
-        let +slots = Db.Runner.clamp_test_slots(Core.Str.str_to_u64(Env.get("DIRT_TEST_CONCURRENCY")), Db.Policy.is_self_hosting(db));
-        let +exe = if slots > 0 { Db.Runner.self_exe_path() } else { "" };
-        if slots > 0 && exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +src = Db.Runner.run_test_slotted(exe, db, av, slots);
-            if src == 999 {
-                let +res = Cli.Main.run_cli(av);
-                let _p = if res.1 != "" { Io.println(res.1) } else { true };
-                res.0
-            } else {
-                src
-            }
-        } else {
-            let +res = Cli.Main.run_cli(av);
-            let _p = if res.1 != "" { Io.println(res.1) } else { true };
-            res.0
-        }
-    } else {
-        let +res = Cli.Main.run_cli(av);
-        let _p = if res.1 != "" { Io.println(res.1) } else { true };
-        res.0
-    }
+    let n = Args.arg_count();
+    let raw = Cli.Main.cli_collect_args(n.wrap_add(1), 0, n, Core.Str.empty_strs());
+    let (rc, text) = Cli.Main.run_cli(raw);
+    let _p = if text != "" { Io.println(text) } else { true };
+    rc
 }
 

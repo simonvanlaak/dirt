@@ -1,4 +1,3 @@
-@register(CliVerb, "callers")
 fn Cli.Verb.callers(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 5 {
@@ -8,7 +7,6 @@ fn Cli.Verb.callers(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqli
     }
 }
 
-@register(CliVerb, "deps")
 fn Cli.Verb.deps(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 5 {
@@ -47,35 +45,22 @@ fn Cli.Verb.deps(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite 
     }
 }
 
-@register(CliVerb, "find")
 fn Cli.Verb.find(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 4 {
-        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [pattern|--kind K|--needs E|--ns Ns|--exclude-ns Ns|--no-tests|--count|--group-by-ns|--limit N|--dup|--complex|--unproved|--raw]")
+        Cli.Out.err(1, "find", "usage: dirt find <db> <branch> [pattern|--kind K|--needs E|--ns Ns|--exclude-ns Ns|--no-tests|--count|--group-by-ns|--limit N|--dup|--complex|--unproved]")
     } else {
         let +db = av.get_str(2);
         let +branch = av.get_str(3);
-        let +raw = Core.Args.has_flag(av, "--raw");
-        let +f0 = if argc >= 5 { av.get_str(4) } else { "" };
-        let +flag = if f0 == "--raw" { "" } else { f0 };
-        let +v0 = if argc >= 6 { av.get_str(5) } else { "" };
-        let +val = if v0 == "--raw" { "" } else { v0 };
-        let +lim0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "--limit"));
-        let +lim1 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-n"));
-        let +max_l = if lim0 > 0 { lim0 } else if lim1 > 0 { lim1 } else { 40 };
-        if Cli.Verb.find_flag_ok(flag) == false {
-            Cli.Out.err(1, "find", f"error: UnknownFlag (${flag}) | hint: pass a name pattern or --kind K, --needs E, --ns Ns, --exclude-ns Ns, --no-tests, --count, --group-by-ns, --limit N, --dup, --complex, --unproved")
+        let +flag = if argc >= 5 && av.get_str(4) != "--raw" { av.get_str(4) } else { "" };
+        let +val = if argc >= 6 { av.get_str(5) } else { "" };
+        let +rows = Cli.Verb.find_rows(db, branch, flag, val);
+        if rows.starts_with("ERROR") {
+            Cli.Out.err(3, "find", rows)
+        } else if rows == "" || rows == "OK" {
+            Cli.Out.ok("find", "")
         } else {
-            let +rows = Cli.Verb.find_rows(db, branch, flag, val);
-            if rows.starts_with("ERROR") {
-                Cli.Out.err(3, "find", rows)
-            } else if Cli.Verb.sql_empty(rows) {
-                if raw { (0, "") } else { Cli.Out.ok("find", "") }
-            } else if raw {
-                (0, rows.trim())
-            } else {
-                Cli.Out.summarize_lines("find", rows.trim().split("\n"), max_l, "filter with a name pattern, --ns, --kind, --needs, or --group-by-ns")
-            }
+            (0, rows.strip_suffix("\n"))
         }
     }
 }
@@ -145,67 +130,16 @@ fn Cli.Verb.find_rows_c(+db: String, +branch: String, +flag: String) -> String n
     } else if flag == "--dup" {
         Core.Sql.run(db, Core.Sql.from("defs").select("hash, GROUP_CONCAT(name, ',')").where_eq("branch", branch).group_by("hash").having("COUNT(*) > 1").order_by("hash", ""))
     } else if flag == "--complex" {
-        Core.Sql.run(db, Core.Sql.from("defs").select("name, kind, LENGTH(src)").where_eq("branch", branch).order_by("LENGTH(src)", "DESC").limit(20))
+        Core.Sql.run(db, Core.Sql.from("defs").select("name, kind, LENGTH(src)").where_eq("branch", branch).order_by("LENGTH(src)", "DESC").order_by("name", ""))
     } else {
         "$NEXT"
     }
 }
 
-@register(CliVerb, "grep")
 fn Cli.Verb.grep(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
-    let +argc = av.len();
-    let +pat = if argc >= 5 { Cli.Verb.grep_pat(argc.wrap_add(1), av, 4) } else { "" };
-    if argc < 5 || pat == "" {
-        Cli.Out.err(1, "grep", "usage: dirt grep [db] [branch] <pattern> [-E|--regex] [-A N] [-B N] [-C N] [--def NAME] [--no-tests] [--limit N] [--raw]")
-    } else {
-        let +db = av.get_str(2);
-        let +br = av.get_str(3);
-        let +raw = Core.Args.has_flag(av, "--raw");
-        let +c = Core.Str.str_to_u64(Core.Args.flag_value(av, "-C"));
-        let +a0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-A"));
-        let +b0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-B"));
-        let +a = if a0 > 0 { a0 } else { c };
-        let +b = if b0 > 0 { b0 } else { c };
-        let +only_def = Core.Args.flag_value(av, "--def");
-        let +exc0 = Core.Args.flag_value(av, "--exclude-ns");
-        let +exc_ns = if exc0 != "" { exc0 } else if Core.Args.has_flag(av, "--no-tests") { "Test." } else { "" };
-        let +lim0 = Core.Str.str_to_u64(Core.Args.flag_value(av, "--limit"));
-        let +lim1 = Core.Str.str_to_u64(Core.Args.flag_value(av, "-n"));
-        let +lim = if lim0 > 0 { lim0 } else { lim1 };
-        let +use_rx = Core.Args.has_flag(av, "-E") || Core.Args.has_flag(av, "--regex") || pat.contains("\\|");
-        let +out = if use_rx {
-            let +rx_pat = pat.replace("\\|", "|");
-            let +q0 = Core.Sql.from("defs").select("name").where_eq("branch", br);
-            let +q = (if only_def != "" { q0.where_eq("name", only_def) } else { q0 }).order_by("ord", "").order_by("name", "");
-            let +rows = Core.Sql.run(db, q);
-            if rows.starts_with("ERROR") {
-                "error: DbReadFailed"
-            } else if rows == "OK" || rows == "" {
-                ""
-            } else {
-                let +names = rows.split("\n");
-                Db.QueryCli.grep_regex_defs(names.len().wrap_add(1), db, br, names, 0, rx_pat, exc_ns, lim, 0, StrBuf::new())
-            }
-        } else {
-            let +lit = Db.Query.db_grep_ctx_core(db, br, pat, b, a, only_def);
-            if lit == "" || lit.starts_with("error:") || (exc_ns == "" && lim == 0) {
-                lit
-            } else {
-                let +ls = lit.trim().split("\n");
-                Db.QueryCli.grep_filter_lines(ls.len().wrap_add(1), ls, 0, exc_ns, lim, 0, StrBuf::new())
-            }
-        };
-        if out.starts_with("error:") {
-            Cli.Out.err(3, "grep", out)
-        } else if out.trim() == "" {
-            let +looks_rx = use_rx == false && (pat.contains("|") || pat.contains(".*") || pat.contains("\\.") || pat.starts_with("^"));
-            let +msg = if looks_rx { "hint: dirt grep is literal by default; pass -E for regex" } else { "" };
-            if raw { (0, "") } else { Cli.Out.err(1, "grep", msg) }
-        } else if raw {
-            (0, out.trim())
-        } else {
-            Cli.Out.summarize_lines("grep", out.trim().split("\n"), 30, "narrow the search pattern or pass --def NAME")
-        }
+    if av.len() < 5 { (1, "usage: dirt grep <pattern>") } else {
+        let result = Cli.Query.grep(Cli.Parse.call(Cli.Registry.lookup("grep"), av.get_str(2), av.get_str(3), Core.Str.empty_strs().push(av.get_str(4)), Core.Str.empty_strs()));
+        if result.code == "NoMatches" && Core.Args.has_flag(av, "--raw") { (0, "") } else { (result.status, Cli.Registry.join(result.lines, "\n")) }
     }
 }
 
@@ -224,53 +158,28 @@ fn Cli.Verb.grep_pat(rem: u64, +av: Vec<String>, idx: u64) -> String {
     }
 }
 
-@register(CliVerb, "ls")
 fn Cli.Verb.ls(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     let +argc = av.len();
     if argc < 4 {
-        Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix] [--raw]")
+        Cli.Out.err(1, "ls", "usage: dirt ls [db] [branch] [Ns.prefix]")
     } else {
-        let +raw = Core.Args.has_flag(av, "--raw");
-        let +a4 = if argc >= 5 { av.get_str(4) } else { "" };
-        let +pfx = if a4 == "--raw" { "" } else { a4 };
+        let +pfx = if argc >= 5 && av.get_str(4) != "--raw" { av.get_str(4) } else { "" };
         let +q0 = Core.Sql.from("defs").select("name").where_eq("branch", av.get_str(3));
         let +q = (if pfx != "" { q0.where_starts_with("name", pfx) } else { q0 }).order_by("name", "");
         let +rows = Core.Sql.run(av.get_str(2), q);
         if rows.starts_with("ERROR") {
             Cli.Out.err(3, "ls", rows)
         } else if rows == "" || rows == "OK" {
-            if raw { (0, "") } else { Cli.Out.ok("ls", "") }
-        } else if raw {
-            (0, rows.trim())
+            Cli.Out.ok("ls", "")
         } else {
-            Cli.Out.summarize_lines("ls", rows.trim().split("\n"), 40, "pass a namespace prefix like 'dirt ls Core.'")
+            (0, rows.strip_suffix("\n"))
         }
     }
 }
 
 fn Cli.Verb.run_legacy_cli(+av: Vec<String>, +cmd: String) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    let +sub = if av.len() >= 3 { av.get_str(2) } else { "" };
-    let +stream = cmd == "run" || (cmd == "db" && sub == "dump") || (cmd == "refactor" && sub == "fmt") || (cmd == "build" && Core.Args.flag_value(av, "--target") == "ts") || (cmd == "serve" && sub == "lsp");
-    if stream {
-        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
-        (rc, "")
-    } else {
-        let _cl = IoCap.clear();
-        let +rc = Cli.Verb.run_legacy_dispatch(av, cmd, av.len());
-        let +raw = IoCap.drain().strip_suffix("\n");
-        let +tpath = if Cli.Telemetry.should_record(cmd) { Cli.Telemetry.resolve_path(Env.get("DIRT_TELEMETRY_LOG"), Env.get("DIRT_TELEMETRY"), Env.get("XDG_STATE_HOME"), Env.get("HOME")) } else { "" };
-        let _tel = if tpath == "" {
-            false
-        } else {
-            let +ts = Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", "strftime('%Y-%m-%dT%H:%M:%SZ','now')")).trim();
-            let +ev = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
-            let +dir = Core.Str.path_dir(tpath);
-            let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };
-            if Core.Proc.run_out("sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "_", ev, tpath).starts_with("0\n") { true } else { Core.Fs.write_ok(tpath, Core.Fs.read_or(tpath, "").concat(ev).concat("\n")) }
-        };
-        let +v = if cmd == "" { "guide" } else if cmd == "db" && sub == "sql" { "sql" } else { cmd };
-        if (v == "merge" || v == "test" || v == "check") && rc != 0 && Cli.Out.fits(raw) == false { Cli.Out.res_prioritized(rc, v, raw) } else { Cli.Out.res(rc, v, raw) }
-    }
+    let _cmd = cmd;
+    Cli.Main.run_cli(av)
 }
 
 fn Cli.Verb.run_legacy_dispatch(+av: Vec<String>, +cmd: String, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
@@ -310,7 +219,8 @@ fn Cli.Verb.run_legacy_dispatch(+av: Vec<String>, +cmd: String, argc: u64) -> u6
         if r9 != 999 { r9 } else {
         let +r10 = Cli.Cmd.dispatch_pkg(av, cmd, argc);
         if r10 != 999 { r10 } else {
-        Cli.Cmd.dispatch_fallback(av, cmd, argc)
+        let _missing = Io.println(f"error: MissingHandler (${cmd})");
+        1
         } } } } } } } } } } }
         };
         let _ag1 = if rc == 0 { Db.Agent.touch_cli_write(av, cmd) } else { "OK" };
@@ -318,7 +228,6 @@ fn Cli.Verb.run_legacy_dispatch(+av: Vec<String>, +cmd: String, argc: u64) -> u6
     }
 }
 
-@register(CliVerb, "search")
 fn Cli.Verb.search(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     if av.len() < 4 || av.len() > 5 {
         Cli.Out.err(1, "search", "usage: dirt search [query]")
@@ -333,15 +242,13 @@ fn Cli.Verb.sql_empty(+s: String) -> bool {
     s.is_empty() || s == "OK"
 }
 
-@register(CliVerb, "--version")
 fn Cli.Verb.version_long(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     let _av = av;
-    let +fv = Fs.read_file("VERSION").trim();
+    let +fv = Core.Fs.read_or("VERSION", "").trim();
     let +v = if fv != "" { fv } else if Core.Proc.run_out("test", "-f", "dirt.db", "", "", "").starts_with("0\n") { Db.Pkg.db_version_get("dirt.db") } else { "0.2.0" };
     Cli.Out.ok("--version", f"dirt ${v} (self-hosted)")
 }
 
-@register(CliVerb, "-V")
 fn Cli.Verb.version_short(+av: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
     Cli.Verb.version_long(av)
 }

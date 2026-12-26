@@ -1,0 +1,107 @@
+fn Cli.NavTest.context(+db: String, +sid: String) -> u64 needs { Sqlite } {
+    let +names = Core.Str.empty_strs().push("Demo.root");
+    let +tiny = Cli.Nav.query(db, "dev", "context", names, "edit", "", 1, false, false, false, 1);
+    let +full = Cli.Nav.query(db, "dev", "context", names, "edit", "", 1, false, false, false, 0);
+    let +proof = Cli.Nav.query(db, "dev", "context", names, "proof", "", 1, false, false, true, 1200);
+    let +debug = Cli.Nav.query(db, "dev", "context", names, "debug", "", 1, false, false, false, 1200);
+    let +delta = Cli.Nav.query(db, "dev", "context", names, "edit", sid, 1, false, false, false, 1200);
+    let +hash = Core.Sql.run_ro(db, Core.Sql.from("trunk_history").select("snap_hash").where_eq("id", sid));
+    let +other = Cli.Nav.query(db, "dev", "context", names, "edit", hash, 1, false, false, false, 1200);
+    let +text = Cli.NavTest.text(delta);
+    assert(tiny.lines.len() == full.lines.len() && tiny.lines.get_str(0).contains("dirt cat Demo.root"), "stable selection, explicit retrieval")
+        .wrap_add(assert(full.lines.get_str(0).contains("decoy") && full.lines.get_str(1).contains("Demo.mid"), "root and edit order"))
+        .wrap_add(assert(proof.lines.get_str(0).contains("decoy") == false && proof.lines.get_str(1).contains("Demo.prop"), "contract proof order"))
+        .wrap_add(assert(debug.lines.get_str(1).contains("Demo.exercise"), "debug order"))
+        .wrap_add(assert(text.contains("changed Demo.root") && text.contains("newly_relevant") && text.contains("invalidated") && text.contains("removed") && text.contains("added"), f"incremental changes ${text}"))
+        .wrap_add(assert(hash.len() == 16 && text == Cli.NavTest.text(other), "snapshot id and hash identical"))
+        .wrap_add(assert(Cli.NavTest.query(db, "deps", "missing", 0).code == "DefNotFound", "unknown definition"))
+}
+
+fn Cli.NavTest.details(+db: String) -> u64 needs { Sqlite } {
+    let _a = Db.Store.db_tee_src_core(db, "dev", "Demo.Value", "struct Demo.Value { x: u64 }", "shape");
+    let +pad = Core.Str.repeat_char(80, "normal long body ", "");
+    let _b = Db.Store.db_tee_src_core(db, "dev", "Demo.big", f"fn Demo.big(v: Demo.Value) -> u64 { let +pad = \"${pad}\"; Demo.mid() }", "long body");
+    let +args = Core.Str.empty_strs().push("Demo.big");
+    let +r = Cli.Nav.query(db, "dev", "context", args, "edit", "", 1, false, false, false, 360);
+    let +again = Cli.Nav.query(db, "dev", "context", args, "edit", "", 1, false, false, false, 360);
+    let +review = Cli.Nav.query(db, "dev", "context", args, "review", "", 1, false, false, false, 360);
+    let +reverse = Cli.NavTest.query(db, "callers", "Demo.route", 1);
+    let +copy = Core.Sql.run(db, Core.Sql.insert_into("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", Core.Sql.from("defs_rows").select("'main', name, kind, hash, ord, blob_hash, src_inline").where_eq("branch", "dev").where_eq("name", "Demo.big")));
+    let +same = Db.Ops.db_snapshot_main(db, "same");
+    let +delta = Cli.Nav.query(db, "dev", "context", args, "refactor", same, 1, false, false, false, 360);
+    let +bad = Cli.Nav.query(db, "dev", "context", args, "edit", "unknown", 1, false, false, false, 360);
+    assert(r.lines.get_str(0).contains("contract") && r.lines.get_str(1).contains("body"), "contract leaves budget for smaller body")
+        .wrap_add(assert(r.lines.len() == r.records.len() && Cli.NavTest.text(r) == Cli.NavTest.text(again), "deterministic records"))
+        .wrap_add(assert(review.lines.get_str(1).contains("uses_type"), "review prioritizes types"))
+        .wrap_add(assert(reverse.lines.get_str(0).contains("Demo.run"), "registration to dispatch"))
+        .wrap_add(assert(delta.lines.get_str(0).contains("unchanged Demo.big #") && delta.lines.get_str(0).contains("normal long") == false, "unchanged hash reference"))
+        .wrap_add(assert(bad.code == "SnapshotNotFound", "unknown snapshot fails"))
+}
+
+fn Cli.NavTest.graph(+db: String) -> u64 needs { Sqlite } {
+    let +direct = Cli.NavTest.query(db, "deps", "Demo.root", 1);
+    let +path = Cli.NavTest.query(db, "path", "Demo.root", 0);
+    let +short = Cli.NavTest.query(db, "path", "Demo.root", 1);
+    let +args = Core.Str.empty_strs().push("Demo.root");
+    let +tree = Cli.Nav.query(db, "dev", "deps", args, "edit", "", 0, false, true, false, 0);
+    let +rev = Cli.NavTest.query(db, "callers", "Demo.root", 1);
+    let +impact = Cli.NavTest.query(db, "impact", "Demo.root", 0);
+    let +laws = Cli.NavTest.query(db, "laws", "Demo.root", 1);
+    let +effects = Cli.NavTest.query(db, "effects", "Demo.root", 0);
+    let +rel = Cli.NavTest.text(Cli.NavTest.query(db, "related", "Demo.root", 1));
+    let +reg = Cli.NavTest.text(Cli.NavTest.query(db, "deps", "Demo.run", 1));
+    assert(direct.lines.len() == 1 && direct.lines.get_str(0).contains("Demo.mid"), "direct dependencies")
+        .wrap_add(assert(path.lines.len() == 3 && short.lines.len() == 0, "shortest path honors depth"))
+        .wrap_add(assert(tree.lines.len() == 5 && Cli.NavTest.text(tree).contains("[seen]"), "cycles terminate with references"))
+        .wrap_add(assert(rev.lines.len() == 3 && Cli.NavTest.text(impact).contains("Demo.mid"), "direct and transitive reverse"))
+        .wrap_add(assert(laws.lines.len() == 1 && laws.lines.get_str(0).contains("Demo.prop"), "associated law"))
+        .wrap_add(assert(Cli.NavTest.text(effects).contains("requires"), "transitive effects"))
+        .wrap_add(assert(rel.contains("covered_by") && rel.contains("co_change") && rel.contains("tests"), f"coverage distinct from static and history ${rel}"))
+        .wrap_add(assert(reg.contains("dispatch") && reg.contains("Demo.route") && reg.contains("provides"), f"dispatch and providers ${reg}"))
+}
+
+fn Cli.NavTest.query(+db: String, +cmd: String, +name: String, depth: u64) -> Cli.Nav.Result needs { Sqlite } {
+    Cli.Nav.query(db, "dev", cmd, Core.Str.empty_strs().push(name).push("Demo.end"), "edit", "", depth, false, false, false, 1200)
+}
+
+fn Cli.NavTest.seed(+db: String) -> String needs { Sqlite, Io } {
+    let _init = Db.Store.db_init(db);
+    let _cov = Db.Schema.ensure_test_cov(db);
+    let _old = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx("main", "Demo.root", "fn", "old", "1", "fn Demo.root() -> u64 { Demo.removed() }", true));
+    let _gone = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx("main", "Demo.removed", "fn", "gone", "2", "fn Demo.removed() -> u64 { 1 }", true));
+    let +sid = Db.Ops.db_snapshot_main(db, "prior");
+    let _a = Db.Store.db_tee_src_core(db, "dev", "Demo.root", "fn Demo.root() -> u64 { let +decoy = \"Demo.removed()\"; Demo.mid() }", "edit");
+    let _b = Db.Store.db_tee_src_core(db, "dev", "Demo.mid", "fn Demo.mid() -> u64 { Demo.end() }", "mid");
+    let _c = Db.Store.db_tee_src_core(db, "dev", "Demo.end", "fn Demo.end() -> u64 needs { Io } { Demo.root() }", "end");
+    let _d = Db.Store.db_tee_src_core(db, "dev", "Demo.prop", "law Demo.prop(x: u64) -> { Demo.root() == x }", "law");
+    let _e = Db.Store.db_tee_src_core(db, "dev", "Demo.exercise", "host_test Demo.exercise() { Demo.root() }", "test");
+    let _f = Db.Store.db_tee_src_core(db, "dev", "Demo.route", "@register(Route, \"go\") fn Demo.route() -> u64 { 1 }", "reg");
+    let _g = Db.Store.db_tee_src_core(db, "dev", "Demo.run", "fn Demo.run() -> u64 { provide { RealIo } { dispatch Route(\"go\") else 0 } }", "impl");
+    let _h = Db.Store.db_tee_src_core(db, "dev", "Demo.unused", "fn Demo.unused() -> u64 { 9 }", "other");
+    let _i = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("defs").select("branch, 'Demo.exercise', name, hash").where_eq("branch", "dev")));
+    sid
+}
+
+fn Cli.NavTest.text(+r: Cli.Nav.Result) -> String {
+    Core.Str.join_strs_loop(r.lines.len(), r.lines, 0, "\n", r.code)
+}
+
+host_test Cli.NavTest.navigation() {
+    provide { RealProcess, RealSqlite, RealIo } {
+        let +tmp = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-navtest-XXXXXX", "", "", "");
+        if tmp.starts_with("0\n/tmp/apparent-dev-navtest-") == false {
+            assert(false, f"private fixture setup ${tmp}")
+        } else {
+            let +dir = tmp.slice(2, tmp.len()).trim();
+            let +db = dir.concat("/test.db");
+            let +sid = Cli.NavTest.seed(db);
+            let +a = Cli.NavTest.graph(db);
+            let +b = Cli.NavTest.context(db, sid);
+            let +c = Cli.NavTest.details(db);
+            let _clean = Core.Proc.run_out("rm", "-f", db, "", "", "");
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            a +| b +| c +| assert(Cli.Nav.guide().contains("--since"), "snapshot discovery")
+        }
+    }
+}
+
