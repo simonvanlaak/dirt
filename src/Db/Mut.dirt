@@ -314,12 +314,16 @@ fn Db.Mut.run_mutations_any_loop(rem: u64, idx: u64, +muts: Vec<String>, +db: St
     }
 }
 
-fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, killed: u64) -> u64 needs { Fs, Process, Sqlite } {
+fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, killed: u64) -> u64 needs { Fs, Process, Sqlite, Arena } {
     if rem == 0 || idx >= muts.len() {
         killed
     } else {
         let +ms = muts.get_str(idx);
-        let +cr = Emit.Build.compile_dirt_source(ms);
+        let +mark = Arena.mark();
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(ms);
+        let +cr = if im.err == "" { Ir.EmitSmt.mod(im, syms) } else {
+            CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
+        };
         let +is_killed = if cr.err != "" {
             1
         } else if cr.law_names.len() == 0 {
@@ -328,6 +332,7 @@ fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, killed: u64
             let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "");
             if vrc == 6 { 1 } else { 0 }
         };
+        let _release = Arena.reset(mark);
         Db.Mut.run_mutations_loop(rem.sat_sub(1), idx.wrap_add(1), muts, killed.wrap_add(is_killed))
     }
 }

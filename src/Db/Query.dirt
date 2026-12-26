@@ -30,8 +30,9 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
             (3, "", false)
         } else {
             let +ch = Core.Hash.content_hash(manifest);
-            let +slot = if reuse && db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
-            let +trusted = Db.Receipt.load(db, slot);
+            let +slot = if db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
+            // WHY: Forced checks derive every proof independently but can publish the verified result for later checks.
+            let +trusted = if reuse { Db.Receipt.load(db, slot) } else { Core.Util.empty_u64_map() };
             let +checked = trusted.contains(Core.Hash.content_hash("checked:".concat(ch)));
             let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
             let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
@@ -327,7 +328,7 @@ fn Db.Query.db_guide_pkg(+db: String, +pkg_name: String) -> u64 needs { Sqlite, 
     Db.Pkg.guide_pkg(db, pkg_name)
 }
 
-fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
