@@ -17,13 +17,26 @@ fn Cli.Result.help(+filter: String, schema: bool) -> Cli.Contract.Result {
     };
     let opts = Core.Commands.options();
     let globals = Cli.Registry.join(Cli.Registry.descriptors(opts), ",");
-    let meta = f"{\"globals\":[${globals}],\"default_limit\":40,\"default_max_tokens\":${Cli.Out.max_tokens()},\"cursor\":\"query and snapshot bound\",\"version\":1}";
+    let cases = Cli.Discovery.cases();
+    let (examples, contracts) = for (text, items) = ("", Core.Str.empty_strs()); row in cases {
+        let v = row.split("|");
+        let cmd = v.get_str(2);
+        let id = v.get_str(0);
+        let limit = v.get_str(1);
+        let example = "dirt ".concat(cmd.replace("~", "\n  dirt "));
+        if (filter == "" && schema) || cmd.starts_with(filter.concat(" ")) {
+            let item = f"{\"task\":\"${id}\",\"max_invocations\":${limit},\"example\":\"${example.json_escape()}\",\"skill\":\"${v.get_str(4).json_escape()}\"}";
+            (text.concat(f"\n  ${example}  # ${id}, budget ${limit}"), items.push(item))
+        } else { (text, items) }
+    };
+    let catalog = Cli.Registry.join(contracts, ",");
+    let meta = f"{\"workflows\":[${catalog}],\"globals\":[${globals}],\"default_limit\":40,\"default_max_tokens\":${Cli.Out.max_tokens()},\"cursor\":\"query and snapshot bound\",\"version\":1}";
     if lines.len() == 0 { Cli.Result.failure("UnknownCommand", f"UnknownCommand (${filter})") }
     else if schema { Cli.Result.rows(lines, records, meta) }
     else if filter == "" { Cli.Result.text(0, "OK", Core.Commands.overview()) }
     else {
         let note = Cli.Result.help_note(filter);
-        Cli.Result.text(0, "OK", Cli.Registry.join(lines, "\n").concat(f"\nGlobal: ${Cli.Registry.join_help(opts)}${note}"))
+        Cli.Result.text(0, "OK", Cli.Registry.join(lines, "\n").concat(f"\nGlobal: ${Cli.Registry.join_help(opts)}${note}${examples}"))
     }
 }
 

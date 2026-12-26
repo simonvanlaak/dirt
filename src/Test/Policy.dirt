@@ -293,11 +293,15 @@ host_test Test.Policy.selftest_sqlite_batch_consumer() {
             let +good = Db.Store.db_tee_src_core(db, "probe", "Rt.Sample.memory", r#"host_test Rt.Sample.memory() {
     provide { MemSqlite } {
         let +ddl = "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL) STRICT;";
+        let +alter = "CREATE TABLE t(id INTEGER PRIMARY KEY) STRICT; ALTER TABLE t ADD COLUMN x TEXT;";
+        let +added = match SqlTest.batch(alter.concat("INSERT INTO t(x) VALUES ('ok'); SELECT x FROM t;"), Vec::new()) { Ok(s) => s == "ok", Err(_) => false };
+        let +direct = match SqlTest.batch(alter.concat("PRAGMA quick_check(t);"), Vec::new()) { Ok(_) => false, Err(_) => true };
+        let +via = match SqlTest.batch(alter.concat("SELECT * FROM pragma_quick_check('t');"), Vec::new()) { Ok(_) => false, Err(_) => true };
         let +ins = "INSERT INTO items VALUES (?1,?2) ON CONFLICT(id) DO NOTHING;";
         let +sql = ddl.concat(ins).concat(ins).concat(ins).concat("SELECT id,label FROM items WHERE id >= ? ORDER BY id;");
         let +args = Vec::new().push("2").push("a';b").push("1").push("one").push("1").push("replaced").push("1");
         match SqlTest.batch(sql, args) {
-            Ok(s) => assert_eq(s, "1\tone\n2\ta';b", "strict ordered"),
+            Ok(s) => assert(added && direct && via, "STRICT ALTER and isolated quick_check").wrap_add(assert_eq(s, "1\tone\n2\ta';b", "strict ordered")),
             Err(e) => assert(false, e.msg),
         }
     }

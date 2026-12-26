@@ -154,6 +154,18 @@ host_test Test.CliContract.compiler_failure() {
     }
 }
 
+host_test Test.CliContract.discovery() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let av = "dirt check --discoverability".split(" ");
+        let (rc, out) = Cli.Main.run_cli(av);
+        let (bad, _) = Cli.Main.run_cli(av.push("--fix"));
+        let (ok, refusal) = Cli.Discovery.verify("", "cat.batch|0|cat Foo.a|fn|dirt cat");
+        let (drift, _) = Cli.Discovery.verify("", "unknown|1|cat Bad|fn|unlisted example");
+        assert(ok == false && refusal.contains("over budget") && drift == false, "refuse excess invocations and missing guidance")
+            .wrap_add(assert(rc == 0 && out.contains("9/9 passed") && bad == 1, out))
+    }
+}
+
 host_test Test.CliContract.future_specs() {
     provide { RealIo } {
         let header = "struct Cli.Contract.Call { x: u64 }\nstruct Cli.Contract.Result { x: u64 }\nfn main() -> u64 { Cli.Main.run_compiler() }\nfn Cli.Main.run_compiler() -> u64 { 0 }\n";
@@ -170,6 +182,20 @@ host_test Test.CliContract.future_specs() {
             .wrap_add(assert(unsealed.err.contains("CliRegistrationClosed"), f"new adapter denied ${unsealed.err}"))
             .wrap_add(assert(opt.err.contains("CliInvalidSpec"), "global flag cannot be shadowed"))
             .wrap_add(assert(bad.err.contains("CliInvalidSpec"), f"invalid policy denied ${bad.err}"))
+    }
+}
+
+host_test Test.CliContract.interactions() {
+    provide { RealProcess, RealFs } {
+        let mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-events-XXXXXX", "", "", "");
+        let dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir.starts_with("/tmp/apparent-dev-dirt-events-") == false { assert(false, "fixture unavailable") } else {
+            let path = dir.concat("/events");
+            let ok = Cli.Discovery.observe(path, "dirt cat Private.a Private.b:1..8 --json".split(" "), 0, 100);
+            let log = Core.Fs.read_or(path, "");
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(ok && log.contains("\"range\":1") && log.contains("\"single\":0") && log.contains("Private") == false, "record flags without arguments")
+        }
     }
 }
 
