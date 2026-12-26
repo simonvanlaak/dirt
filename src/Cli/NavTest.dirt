@@ -88,9 +88,15 @@ fn Cli.NavTest.text(+r: Cli.Nav.Result) -> String {
 
 host_test Cli.NavTest.methods() {
     let +src = "Boxed|struct|1|struct Boxed { n: u64 }\nBoxed__Demo.Ops|impl|2|impl Demo.Ops for Boxed { fn push(self, n: u64) -> Boxed { Boxed { n: n } } }\nDemo.make|fn|3|fn Demo.make() -> Boxed { Boxed { n: 0 } }\nDemo.use|fn|4|fn Demo.use() -> Boxed { Demo.make().push(1).push(2) }\nDemo.vec|fn|5|fn Demo.vec(v: Vec<u64>) -> Vec<u64> { v.push(1) }\nDemo.prop|law|6|law Demo.prop(b: Boxed) -> { b.push(1).n == 1 }\nCustom|effect|8|effect Custom { @infallible fn read() -> u64; }\nCustomLayer|extern|9|extern layer CustomLayer : Custom { }\nDemo.test|host_test|7|host_test Demo.test() { provide { RealIo, RealSys, CustomLayer } { let _pid = Sys.getpid(); let _n = Custom.read(); let _x = Io.println(\"test\"); Demo.make().push(1).n } }";
-    let +g = Cli.NavIndex.build(Cli.NavIndex.decode(src, false));
+    let +d = Cli.NavIndex.decode(src, false);
+    let +g = Cli.NavIndex.build(d);
+    let +deps = Cli.NavIndex.scoped(d, "Demo.use", false);
+    let +ordinary = Cli.NavIndex.scoped(d, "Demo.make", true);
+    let +callers = Cli.NavIndex.scoped(d, "Boxed__Demo.Ops", true);
     let +back = g.incoming.get_str("Boxed__Demo.Ops");
     assert(g.outgoing.get_str("Demo.use").contains("Boxed__Demo.Ops|calls|"), "chained method dependency")
+        .wrap_add(assert(ordinary.incoming.get_str("Demo.make") == g.incoming.get_str("Demo.make"), "ordinary callers match full graph"))
+        .wrap_add(assert(deps.outgoing.get_str("Demo.use") == g.outgoing.get_str("Demo.use") && callers.incoming.get_str("Boxed__Demo.Ops") == back, "direct queries match full graph"))
         .wrap_add(assert(back.contains("Demo.use|calls|") && back.contains("Demo.prop|law|") && back.contains("Demo.test|tests|"), f"reverse method edges ${back}"))
         .wrap_add(assert(back.contains("Demo.vec") == false && back.split("Demo.use").len() == 2, "receiver type and deduplication"))
 }

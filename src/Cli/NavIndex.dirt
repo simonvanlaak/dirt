@@ -4,26 +4,13 @@ fn Cli.NavIndex.add(+raw: String, +name: String, +kind: String, +why: String) ->
 }
 
 fn Cli.NavIndex.build(+d: Cli.Nav.Defs) -> Cli.Nav.Graph {
-    let +methods = Cli.NavIndex.method_names(d);
-    let (syms, standard) = Cli.NavIndex.method_symbols(d, methods.len() > 0);
-    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
-        let (es, ns) = state;
-        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
-    };
-    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in d.names {
-        let (out, rev) = state;
-        let +ts = Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs);
-        let +links = Cli.NavIndex.method_links(d, name, ts, syms, methods, Cli.NavIndex.scan(d, name, ts));
-        let +by_to = for m = rev; row in links.split("\n") {
-            if row == "" { m } else {
-                let +to = row.split("|").get_str(0);
-                let +back = m.get_str(to).concat(name).concat(row.slice(to.len(), row.len())).concat("\n");
-                m.insert(to, back)
-            }
-        };
-        (out.insert(name, links), by_to)
-    };
-    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
+    Cli.NavIndex.scoped(d, "", false)
+}
+
+fn Cli.NavIndex.candidate(+ts: TokStream, +methods: Map<String, u64>) -> bool {
+    for found = false; i in 0..ts.kinds.len() {
+        if ts.kinds.get_u64(i) == 14 && ts.kinds.get_u64(i +| 2) == 4 && methods.contains(ts.texts.get_str(i +| 1)) { break true } else { found }
+    }
 }
 
 fn Cli.NavIndex.classify(+source: String, +kind: String, +next: String) -> String {
@@ -36,6 +23,15 @@ fn Cli.NavIndex.classify(+source: String, +kind: String, +next: String) -> Strin
     } else if (kind == "fn" || kind == "law") && (next == "(" || next == "<") {
         if source == "law" { "law" } else if source == "host_test" { "tests" } else { "calls" }
     } else { "" }
+}
+
+fn Cli.NavIndex.declaration(+kind: String, +src: String, +ts: TokStream) -> String {
+    if kind != "fn" && kind != "host_test" && kind != "law" { src } else {
+        let +start = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
+        let +body = Core.Scan.find_body_brace_loop(ts.kinds.len() +| 1, ts, start, 0, false);
+        if body >= ts.kinds.len() || ts.err != "" || src.contains("register") || ts.kinds.get_u64(start +| 2) == 8 { src }
+        else { src.slice(0, ts.offsets.get_u64(body)).concat("{}") }
+    }
 }
 
 fn Cli.NavIndex.decode(+raw: String, historical: bool) -> Cli.Nav.Defs {
@@ -67,6 +63,8 @@ fn Cli.NavIndex.decode(+raw: String, historical: bool) -> Cli.Nav.Defs {
     Cli.Nav.Defs { names: names, kinds: kinds, hashes: hashes, sources: sources, layers: layers, groups: groups, error: err }
 }
 
+fn Cli.NavIndex.empty_streams() -> Map<String, TokStream> { Map::new() }
+
 fn Cli.NavIndex.evidence(+db: String, +branch: String, +q: Cli.Nav.Request, +d: Cli.Nav.Defs) -> String needs { Sqlite } {
     let +both = q.cmd == "related" || q.cmd == "context";
     let +tests = if both || q.cmd == "impact" { Cli.NavIndex.observed(db, branch, q.root, d) } else { "" };
@@ -85,6 +83,12 @@ fn Cli.NavIndex.expand(+raw: String, +d: Cli.Nav.Defs, +mode: String, +name: Str
         let +next = if d.layers.contains(name) { Cli.NavIndex.add(raw, name, "uses_layer", "") } else { raw };
         Cli.NavIndex.add(next, effect, "provides", name)
     }
+}
+
+fn Cli.NavIndex.for_query(+d: Cli.Nav.Defs, +q: Cli.Nav.Request) -> Cli.Nav.Graph {
+    if q.depth == 1 && (q.cmd == "deps" || q.cmd == "callers") {
+        Cli.NavIndex.scoped(d, q.root, q.reverse)
+    } else { Cli.NavIndex.build(d) }
 }
 
 fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bool) -> String needs { Sqlite } {
@@ -114,20 +118,15 @@ fn Cli.NavIndex.layer(+ts: TokStream) -> String {
     }
 }
 
-fn Cli.NavIndex.method_links(+d: Cli.Nav.Defs, +name: String, +ts: TokStream, +syms: SymTables, +methods: Map<String, u64>, +raw: String) -> String {
-    let +candidate = for found = false; i in 0..ts.kinds.len() {
-        if ts.kinds.get_u64(i) == 14 && ts.kinds.get_u64(i +| 2) == 4 && methods.contains(ts.texts.get_str(i +| 1)) { break true } else { found }
-    };
-    if candidate == false { raw } else {
-        let +ar = Ir.LowMod.mod(ts, syms).arena;
-        let +rel = Cli.NavIndex.classify(d.kinds.get_str(name), "fn", "(");
-        for links = raw; i in 0..ar.op.len() {
-            if ar.op.get_u64(i) == 33 {
-                let +symbol = ar.s1.get_str(i);
-                let +owner = symbol.slice(0, symbol.len() -| ar.s3.get_str(i).len() -| 2);
-                if d.kinds.get_str(owner) == "impl" { Cli.NavIndex.add(links, owner, rel, "") } else { links }
-            } else { links }
-        }
+fn Cli.NavIndex.method_links(+d: Cli.Nav.Defs, +name: String, +ts: TokStream, +syms: SymTables, +raw: String) -> String {
+    let +ar = Ir.LowMod.mod(ts, syms).arena;
+    let +rel = Cli.NavIndex.classify(d.kinds.get_str(name), "fn", "(");
+    for links = raw; i in 0..ar.op.len() {
+        if ar.op.get_u64(i) == 33 {
+            let +symbol = ar.s1.get_str(i);
+            let +owner = symbol.slice(0, symbol.len() -| ar.s3.get_str(i).len() -| 2);
+            if d.kinds.get_str(owner) == "impl" { Cli.NavIndex.add(links, owner, rel, "") } else { links }
+        } else { links }
     }
 }
 
@@ -142,18 +141,19 @@ fn Cli.NavIndex.method_names(+d: Cli.Nav.Defs) -> Map<String, u64> {
     }
 }
 
-fn Cli.NavIndex.method_symbols(+d: Cli.Nav.Defs, has_impl: bool) -> (SymTables, Map<String, u64>) {
+fn Cli.NavIndex.method_symbols(+d: Cli.Nav.Defs, +prelude: String, +headers: Map<String, String>, +needed: Map<String, u64>) -> SymTables {
     let +empty = Emit.Build.lower_tokens("", Lex.lex_source(""), false, false).syms;
-    if has_impl == false { (empty, Core.Util.empty_u64_map()) } else {
+    if needed.len() == 0 { empty } else {
         let +buf = for b = StrBuf::new(); name in d.names {
-            b.push(d.sources.get_str(name)).push("\n")
+            let +kind = d.kinds.get_str(name);
+            let +src = d.sources.get_str(name);
+            if needed.contains(name) || (kind != "fn" && kind != "host_test" && kind != "law") || src.contains("register") && src.contains("@") {
+                let +decl = if headers.contains(name) { headers.get_str(name) } else { Cli.NavIndex.declaration(kind, src, Lex.lex_source(src)) };
+                b.push(decl).push("\n")
+            } else { b }
         };
-        let +src = buf.finish();
-        let +prelude = Emit.Core.std_prelude_for(src);
-        let +pt = Lex.lex_source(prelude);
-        let +effects = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
-        let +ts = Lex.lex_source(src.concat(prelude));
-        (Parse.Decls.collect_decls_loop(ts.kinds.len() +| 2, ts, 0, empty, 0), effects)
+        let +ts = Lex.lex_source(buf.push(prelude).finish());
+        Parse.Decls.collect_decls_loop(ts.kinds.len() +| 2, ts, 0, empty, 0)
     }
 }
 
@@ -171,6 +171,29 @@ fn Cli.NavIndex.observed(+db: String, +branch: String, +root: String, +d: Cli.Na
             Cli.NavIndex.add(acc, name, "covered_by", "recorded_test_and_target_hashes")
         } else { acc }
     }
+}
+
+fn Cli.NavIndex.prelude(+d: Cli.Nav.Defs) -> String {
+    let +buf = for b = StrBuf::new(); name in d.names {
+        let +kind = d.kinds.get_str(name);
+        let +src = d.sources.get_str(name);
+        if kind == "struct" || kind == "enum" || kind == "error" {
+            b.push(kind).push(" ").push(name).push(" {}\n")
+        } else if kind == "effect" || kind == "extern" || kind == "layer" || src.contains("Bounded") || src.contains("::from_json(") {
+            b.push(src).push("\n")
+        } else if src.contains("provide") {
+            let +parts = src.split("provide");
+            for acc = b; i in 1..parts.len() {
+                let +part = parts.get_str(i);
+                let +q = Emit.Core.skip_ws_pos(part.len() +| 1, part, 0);
+                if q < part.len() && part.byte_at(q) == 123 {
+                    let +end = Emit.Core.scan_provide_end(part.len() +| 1, part, q +| 1, 0, false, false);
+                    if end < part.len() { acc.push("provide ").push(part.slice(q, end +| 1)).push("\n") } else { acc.push(src).push("\n") }
+                } else { acc }
+            }
+        } else { b }
+    };
+    Emit.Core.std_prelude_for(buf.finish())
 }
 
 fn Cli.NavIndex.read(+db: String, +branch: String, +since: String) -> String needs { Sqlite } {
@@ -203,36 +226,98 @@ fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String 
     let +initial = Cli.NavIndex.add("", d.layers.get_str(name), "implements", "");
     let (result, _mode, _level) = for state = (initial, "", 0); i in 0..ts.kinds.len() {
         let (raw, mode, level) = state;
-        let +t = ts.texts.get_str(i);
-        let +prev = if i > 0 { ts.texts.get_str(i -| 1) } else { "" };
-        let +next = ts.texts.get_str(i +| 1);
-        let +k = ts.kinds.get_u64(i);
-        if (t == "needs" || t == "provide") && next == "{" {
-            (raw, t, 0)
-        } else if mode != "" && t == "}" {
-            (raw, "", 0)
-        } else if mode != "" && (t == "(" || t == ")") {
-            (raw, mode, if t == "(" { level +| 1 } else { level -| 1 })
-        } else if k != 1 || prev == "." || prev == "fn" || prev == "law" || prev == "host_test" || prev == "struct" || prev == "enum" || prev == "type" || prev == "error" || prev == "effect" || prev == "layer" {
-            (raw, mode, level)
-        } else if prev == "dispatch" || (mode != "" && level == 0 && (prev == "{" || prev == ",")) {
-            (Cli.NavIndex.expand(raw, d, if prev == "dispatch" { prev } else { mode }, t), mode, level)
-        } else {
-            let +rel = Cli.NavIndex.classify(kind, d.kinds.get_str(t), next);
-            if rel == "" || (name == t && rel != "calls") {
+        if mode == "" && ts.kinds.get_u64(i) != 1 { state } else {
+            let +t = ts.texts.get_str(i);
+            let +prev = if i > 0 { ts.texts.get_str(i -| 1) } else { "" };
+            let +next = ts.texts.get_str(i +| 1);
+            let +k = ts.kinds.get_u64(i);
+            if (t == "needs" || t == "provide") && next == "{" {
+                (raw, t, 0)
+            } else if mode != "" && t == "}" {
+                (raw, "", 0)
+            } else if mode != "" && (t == "(" || t == ")") {
+                (raw, mode, if t == "(" { level +| 1 } else { level -| 1 })
+            } else if k != 1 || prev == "." || prev == "fn" || prev == "law" || prev == "host_test" || prev == "struct" || prev == "enum" || prev == "type" || prev == "error" || prev == "effect" || prev == "layer" {
                 (raw, mode, level)
+            } else if prev == "dispatch" || (mode != "" && level == 0 && (prev == "{" || prev == ",")) {
+                (Cli.NavIndex.expand(raw, d, if prev == "dispatch" { prev } else { mode }, t), mode, level)
             } else {
-                (Cli.NavIndex.add(raw, t, rel, ""), mode, level)
+                let +rel = Cli.NavIndex.classify(kind, d.kinds.get_str(t), next);
+                if rel == "" || (name == t && rel != "calls") {
+                    (raw, mode, level)
+                } else {
+                    (Cli.NavIndex.add(raw, t, rel, ""), mode, level)
+                }
             }
         }
     };
     result
 }
 
-fn Cli.NavIndex.tokens(+src: String, +effects: Map<String, u64>, +defs: Map<String, u64>) -> TokStream {
+fn Cli.NavIndex.scoped(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Cli.Nav.Graph {
+    let +methods = Cli.NavIndex.method_names(d);
+    let +sources = Cli.NavIndex.sources(d, root, reverse);
+    let +impl_only = reverse && d.kinds.get_str(root) == "impl";
+    let +resolve = methods.len() > 0 && (reverse == false || impl_only);
+    let +prelude = if methods.len() == 0 { "" } else { Cli.NavIndex.prelude(d) };
+    let +pt = Lex.lex_source(prelude);
+    let +standard = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
+    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
+        let (es, ns) = state;
+        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
+    };
+    let +empty = Core.Str.empty_str_map();
+    let +none = Core.Util.empty_u64_map();
+    let (ordinary, headers, candidates, needed) = for state = (empty, empty, Cli.NavIndex.empty_streams(), none); name in sources {
+        let (edges, hs, cs, ns) = state;
+        let +src = d.sources.get_str(name);
+        let +ts = Cli.NavIndex.tokens(src, effects, defs, impl_only, methods);
+        let +raw = if impl_only { "" } else { Cli.NavIndex.scan(d, name, ts) };
+        let +h = if resolve == false { hs } else { hs.insert(name, Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts)) };
+        if resolve && Cli.NavIndex.candidate(ts, methods) {
+            let +refs = for m = ns; t in ts.texts {
+                if defs.contains(t) { m.insert(t, 1) } else { m }
+            };
+            (edges.insert(name, raw), h, cs.insert(name, ts), refs.insert(name, 1))
+        } else { (edges.insert(name, raw), h, cs, ns) }
+    };
+    let +syms = Cli.NavIndex.method_symbols(d, prelude, headers, needed);
+    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in sources {
+        let (out, rev) = state;
+        let +raw = ordinary.get_str(name);
+        let +links = match candidates.get(name) {
+            Some(ts) => Cli.NavIndex.method_links(d, name, ts, syms, raw),
+            None => raw,
+        };
+        let +by_to = for m = rev; row in links.split("\n") {
+            if row == "" { m } else {
+                let +to = row.split("|").get_str(0);
+                let +back = m.get_str(to).concat(name).concat(row.slice(to.len(), row.len())).concat("\n");
+                m.insert(to, back)
+            }
+        };
+        (out.insert(name, links), by_to)
+    };
+    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
+}
+
+fn Cli.NavIndex.sources(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Vec<String> {
+    if root == "" { d.names }
+    else if reverse == false { Core.Str.empty_strs().push(root) }
+    else if d.kinds.get_str(root) == "fn" {
+        let +parts = root.split(".");
+        let +leaf = parts.get_str(parts.len() -| 1);
+        for names = Core.Str.empty_strs(); name in d.names {
+            let +src = d.sources.get_str(name);
+            if src.contains(leaf) || src.contains("dispatch") { names.push(name) } else { names }
+        }
+    } else { d.names }
+}
+
+fn Cli.NavIndex.tokens(+src: String, +effects: Map<String, u64>, +defs: Map<String, u64>, impl_only: bool, +methods: Map<String, u64>) -> TokStream {
     let +v = Core.Util.empty_u64s();
     let +ts = Lex.lex_loop_exp(src.len() +| 4, src, 0, 1, 1, v, Core.Str.empty_strs(), v, v, v);
-    if ts.err != "" { ts } else {
+    if ts.err != "" || (impl_only && Cli.NavIndex.candidate(ts, methods) == false) { ts } else {
         Lex.Ns.merge_ns_loop(ts.kinds.len() +| 1, ts, 0, effects, defs, v, Core.Str.empty_strs(), v, v, v)
     }
 }
