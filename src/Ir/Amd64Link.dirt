@@ -188,7 +188,25 @@ fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: u64, +syms: SymTables) -> DirectCtx
         let +sb1 = if mask.bit_and(2) != 0 { sb0.push("\n").push(s_core2) } else { sb0 };
         let +sb2 = if mask.bit_and(4) != 0 { sb1.push("\n").push(s_sys) } else { sb1 };
         let +sb3 = if mask.bit_and(8) != 0 { sb2.push("\n").push(s_ext) } else { sb2 };
-        let +rsrc = sb3.finish();
+        let +full = sb3.finish();
+        let +index = if use_emb {
+            let +i2 = if mask.bit_and(2) != 0 { Ir.RtBundle.tier_src(34) } else { "" };
+            let +i3 = if mask.bit_and(4) != 0 { Ir.RtBundle.tier_src(36) } else { "" };
+            let +i4 = if mask.bit_and(8) != 0 { Ir.RtBundle.tier_src(40) } else { "" };
+            Ir.RtBundle.tier_src(33).concat(i2).concat(i3).concat(i4)
+        } else { "" };
+        if index == "" { Ir.Amd64Link.lower(ctx, fn_ord, full) } else {
+            // WHY: Implicit calls can introduce new fixups. Retry with all declarations on a missed dependency.
+            let +slice = Ir.Amd64Link.slice(ctx, full, index);
+            let +trial = Ir.Amd64Link.lower(ctx, fn_ord, slice);
+            if trial.err != "" || Ir.Amd64Link.has_unresolved(trial.fix_sym.len() +| 1, trial, 0) {
+                Ir.Amd64Link.lower(ctx, fn_ord, full)
+            } else { trial }
+        }
+    }
+}
+
+fn Ir.Amd64Link.lower(ctx: DirectCtx, fn_ord: u64, +rsrc: String) -> DirectCtx {
         let +ts = Lex.lex_source(rsrc);
         if ts.err != "" {
             Ir.Bin.set_err(ctx, Ir.Amd64Link.fmt_rt_err(rsrc, "DirectRtLexError", ts.err))
@@ -225,6 +243,40 @@ fn Ir.Amd64Link.link(ctx: DirectCtx, fn_ord: u64, +syms: SymTables) -> DirectCtx
                 }
             }
         }
-    }
+}
+
+fn Ir.Amd64Link.slice(+ctx: DirectCtx, +src: String, +index: String) -> String {
+    let rows = index.split("\n");
+    let (keys, sizes, edges) = for (names, lens, links) = (Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Str.empty_str_map()); row in rows {
+        if row == "" { (names, lens, links) } else {
+            let +parts = row.split(" ");
+            let +name = parts.get_str(0);
+            let +size = Core.Str.str_to_u64(parts.get_str(1));
+            (names.push(name), lens.push(size), links.insert(name, row))
+        }
+    };
+    let (queue, seen) = for (work, set) = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); sym in ctx.fix_sym {
+        if ctx.fn_off.contains(sym) || set.contains(sym) || edges.contains(sym) == false { (work, set) }
+        else { (work.push(sym), set.insert(sym, 1)) }
+    };
+    let (_done, needed) = for (work, set) = (queue, seen); i in 0..keys.len() {
+        if i >= work.len() { break (work, set) } else {
+            let +name = work.get_str(i);
+            let +stub = Ir.Thunk.addr_stub_target(name);
+            let +row = edges.get_str(name);
+            let +parts = if stub == "" { row.split(" ") } else { row.split(" ").push(stub) };
+            for (w, m) = (work, set); k in 2..parts.len() {
+                let +dep = parts.get_str(k);
+                if m.contains(dep) || edges.contains(dep) == false { (w, m) }
+                else { (w.push(dep), m.insert(dep, 1)) }
+            }
+        }
+    };
+    let (out, len) = for (sb, offset) = (StrBuf::new(), 0.to_u64()); i in 0..keys.len() {
+        let end = offset +| sizes.get_u64(i);
+        let next = if needed.contains(keys.get_str(i)) { sb.push(src.slice(offset, end)).push("\n") } else { sb };
+        (next, end +| 1)
+    };
+    if len == src.len() +| 1 && needed.len() > 0 { out.finish() } else { src }
 }
 

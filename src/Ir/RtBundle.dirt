@@ -53,7 +53,8 @@ fn Ir.RtBundle.collect_one_tier(+src: String, +ts: TokStream, +sf: Map<String, S
     } else {
         let +arr = raw.split(",");
         let +txt = Ir.RtBundle.slice_spans_loop(arr.len().wrap_add(1), src, ts, arr, 0, StrBuf::new());
-        sf.insert("$rt_bundle:".concat(tier), txt).insert("$rt_bundle:has", "1")
+        let +index = if tier == "wasm" { "" } else { Ir.RtBundle.index_text(src, ts, arr) };
+        sf.insert("$rt_index:".concat(tier), index).insert("$rt_bundle:".concat(tier), txt).insert("$rt_bundle:has", "1")
     }
 }
 
@@ -64,7 +65,11 @@ fn Ir.RtBundle.emit_bundle_fn(ctx: DirectCtx, +syms: SymTables) -> DirectCtx {
     let +c3 = Ir.RtBundle.emit_tier_arm(c2, 4, syms.struct_fields.get_str("$rt_bundle:sys"));
     let +c4 = Ir.RtBundle.emit_tier_arm(c3, 8, syms.struct_fields.get_str("$rt_bundle:ext"));
     let +c5 = Ir.RtBundle.emit_tier_arm(c4, 16, syms.struct_fields.get_str("$rt_bundle:wasm"));
-    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(c5, "");
+    let +i1 = Ir.RtBundle.emit_tier_arm(c5, 33, syms.struct_fields.get_str("$rt_index:core"));
+    let +i2 = Ir.RtBundle.emit_tier_arm(i1, 34, syms.struct_fields.get_str("$rt_index:core2"));
+    let +i3 = Ir.RtBundle.emit_tier_arm(i2, 36, syms.struct_fields.get_str("$rt_index:sys"));
+    let +i4 = Ir.RtBundle.emit_tier_arm(i3, 40, syms.struct_fields.get_str("$rt_index:ext"));
+    let (c6, off_empty) = Ir.RtBundle.add_rodata_raw(i4, "");
     let +fpos = c6.buf.len().wrap_add(3);
     let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(c6.buf, 72, 141, 5), 0), 195);
     Ir.Bin.add_fix(Ir.Bin.with_buf(c6, b1), fpos, off_empty.to_string(), 2)
@@ -76,6 +81,26 @@ fn Ir.RtBundle.emit_tier_arm(ctx: DirectCtx, tier: u64, +raw: String) -> DirectC
     let +fpos = b0.len().wrap_add(3);
     let +b1 = Ir.Bin.p1(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 141, 5), 0), 195);
     Ir.Bin.add_fix(Ir.Bin.with_buf(c1, b1), fpos, off.to_string(), 2)
+}
+
+fn Ir.RtBundle.index_text(+src: String, +ts: TokStream, +spans: Vec<String>) -> String {
+    let rows = for sb = StrBuf::new(); span in spans {
+        let +pair = span.split(":");
+        let +start = Core.Str.str_to_u64(pair.get_str(0));
+        let +stop = Core.Str.str_to_u64(pair.get_str(1));
+        let +offset = ts.offsets.get_u64(start);
+        let +end = ts.offsets.get_u64(stop);
+        let +size = Lex.Util.trim_ws_end(end -| offset +| 1, src, end) -| offset;
+        let (name, deps) = for (nm, calls) = ("", StrBuf::new()); i in start..stop {
+            let +t = ts.texts.get_str(i);
+            if t == "fn" { (Ir.RtBundle.rt_cname(ts.texts.get_str(i +| 1)), calls) }
+            else if t.starts_with("Rt.") && ts.texts.get_str(i +| 1) == "(" && ts.texts.get_str(i -| 1) != "fn" {
+                (nm, calls.push(" ").push(Ir.RtBundle.rt_cname(t)))
+            } else { (nm, calls) }
+        };
+        sb.push(name).push(" ").push(size.to_string()).push(deps.finish()).push("\n")
+    };
+    rows.finish()
 }
 
 fn Ir.RtBundle.intrinsic_ptys(+name: String) -> String {

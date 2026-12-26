@@ -3,6 +3,25 @@ fn Test.CliContract.array(+s: String) -> String needs { Sqlite } {
     if v.starts_with("[") { v.slice(1, v.len().sat_sub(1)) } else { "" }
 }
 
+fn Test.CliContract.cat_ranges(+db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Http, Arena } {
+    let av = Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev");
+    let batch = av.push("Demo.b").push("Demo.a:2..3");
+    let (rc, text) = Cli.Main.run_cli(batch);
+    let (bad, err) = Cli.Main.run_cli(av.push("Demo.b").push("Demo.a:3..2"));
+    let (conflict, _) = Cli.Main.run_cli(av.push("Demo.a:1").push("--why"));
+    let limited = batch.push("--limit").push("2");
+    let (plain, part) = Cli.Main.run_cli(limited);
+    let (first, page) = Cli.Main.run_cli(limited.push("--json"));
+    let cursor = Cli.TelemetryReport.json_str(page, "next_cursor");
+    let (second, tail) = Cli.Main.run_cli(limited.push("--json").push("--cursor").push(cursor));
+    let (help_rc, help) = Cli.Main.run_cli(Core.Str.empty_strs().push("dirt").push("cat").push("--help"));
+    assert(rc == 0 && text.contains("Demo.b") && text.contains("\n\n2:     0\n3: }"), f"mixed source ranges ${text}")
+        .wrap_add(assert(bad == 1 && err.contains("InvalidRange") && conflict == 1, "reject malformed and conflicting ranges"))
+        .wrap_add(assert(plain == 0 && part.contains("next: Demo.a") && first == 0 && page.contains("\"count\":1") && cursor != "", f"stop before partial definition ${part}"))
+        .wrap_add(assert(second == 0 && tail.contains("\"count\":2") && tail.contains("\"line\":2") && tail.contains("\"line\":3"), f"resume with original line numbers ${tail}"))
+        .wrap_add(assert(help_rc == 0 && help.contains("Foo.b:2..5"), "batch examples in cat help"))
+}
+
 fn Test.CliContract.each(+row: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Http, Arena } {
     let spec = Cli.Registry.decode(row);
     let path = spec.path;
@@ -172,7 +191,10 @@ host_test Test.CliContract.large_results() {
         let av = Core.Str.empty_strs().push("dirt");
         let search = Test.CliContract.walk(av.push("search").push(db).push("dev").push("Demo.f"), 66);
         let ls = Test.CliContract.walk(av.push("ls").push(db).push("dev"), 66);
-        let cat = Test.CliContract.walk(av.push("cat").push(db).push("dev").push("Demo.f0").push("--lines").push("1.."), 65);
+        let source = av.push("cat").push(db).push("dev").push("Demo.f0");
+        let (read, whole) = Cli.Main.run_cli(source);
+        let cat = Test.CliContract.walk(source.push("--lines").push("1.."), 65)
+            .wrap_add(assert(read == 0 && whole.ends_with("\n}") && whole.contains("_v61"), "return all 65 lines within the token budget"));
         let deps = Test.CliContract.walk(av.push("deps").push(db).push("dev").push("Demo.f65"), 65);
         let (err, miss) = Cli.Main.run_cli(av.push("context").push(db).push("dev").push("No.SuchDef").push("--json"));
         let (rc, status) = Cli.Main.run_cli(av.push("status").push(db).push("dev").push("--json"));
@@ -192,7 +214,7 @@ host_test Test.CliContract.pages() {
         let _a = Db.Store.db_tee_src_core(db, "dev", "Demo.a", "fn Demo.a() -> u64 {\n    0\n}", "first");
         let _b = Db.Store.db_tee_src_core(db, "dev", "Demo.b", "fn Demo.b() -> u64 { Demo.a() }", "second");
         let av = Core.Str.empty_strs().push("dirt").push("ls").push(db).push("dev");
-        let checks = Test.CliContract.exact(db);
+        let checks = Test.CliContract.exact(db).wrap_add(Test.CliContract.cat_ranges(db));
         let (rc, first) = Cli.Main.run_cli(av.push("--limit").push("1").push("--json"));
         let cursor = Cli.TelemetryReport.json_str(first, "next_cursor");
         let (rc2, second) = Cli.Main.run_cli(av.push("--cursor").push(cursor).push("--json"));

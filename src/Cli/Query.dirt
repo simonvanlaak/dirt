@@ -3,8 +3,11 @@ fn Cli.Query.absent(+s: String) -> bool { s == "" || s == "OK" || s.starts_with(
 @register(CliCommand, "cat")
 fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
     let names = Cli.Query.cat_names(call);
-    let rng = call.options.get_str("--lines");
-    let (ls, rs, error) = for (l, r, e) = (Core.Str.empty_strs(), Core.Str.empty_strs(), ""); name in names {
+    let fallback = call.options.get_str("--lines");
+    let (ls, rs, error) = for (l, r, e) = (Core.Str.empty_strs(), Core.Str.empty_strs(), ""); arg in names {
+        let parts = arg.split(":");
+        let name = parts.get_str(0);
+        let rng = if parts.len() == 2 { parts.get_str(1) } else { fallback };
         let src = Db.Schema.get_def_src(call.db, call.branch, name);
         if Cli.Query.absent(src) {
             break (l, r, name)
@@ -151,8 +154,8 @@ fn Cli.Query.source(+name: String, +src: String, +rng: String, +ls: Vec<String>,
     for (l, r) = (ls, rs); i in a..b {
         let n = i.wrap_add(1);
         let text = rows.get_str(i);
-        let prefix = if i == 0 && l.len() > 0 { "\n" } else { "" };
-        let line = if rng == "" { prefix.concat(text) } else { f"${n}: ${text}" };
+        let prefix = if i == a && l.len() > 0 { "\n" } else { "" };
+        let line = prefix.concat(if rng == "" { text } else { f"${n}: ${text}" });
         let item = f"{\"name\":\"${name.json_escape()}\",\"line\":${n},\"text\":\"${text.json_escape()}\"}";
         (l.push(line), r.push(item))
     }

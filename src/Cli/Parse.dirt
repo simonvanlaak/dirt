@@ -176,10 +176,12 @@ fn Cli.Parse.read_option(+av: Vec<String>, i: u64, +key: String, +kind: String, 
 fn Cli.Parse.request(+s: Cli.Contract.Spec, +call: Cli.Contract.Call, +av: Vec<String>, +g: Vec<String>, +db: String, +br: String) -> Cli.Contract.Request {
     let n = Core.Str.str_to_u64(Core.Args.flag_value(g, "--limit"));
     let t = Core.Str.str_to_u64(Core.Args.flag_value(g, "--max-tokens"));
+    let cat = s.path == "cat";
+    let budget = if t != 0 { t } else if cat && call.operands.len() > 1 { 4096 } else { Cli.Out.max_tokens() };
     let full = Core.Args.has_flag(av, "--raw") || Core.Args.has_flag(g, "--full") || (Cli.Registry.pageable(s) == false && Cli.Registry.listing(s, av) == false);
     Cli.Contract.Request { spec: s, call: call, av: av, db: db, branch: br, json: Core.Args.has_flag(g, "--json"), full: full,
-        limit: if full { 0 } else if n == 0 { 40 } else { n },
-        budget: if full { 0 } else if t == 0 { Cli.Out.max_tokens() } else { t },
+        limit: if full { 0 } else if n == 0 && cat { budget } else if n == 0 { 40 } else { n },
+        budget: if full { 0 } else { budget },
         cursor: Core.Args.flag_value(g, "--cursor") }
 }
 
@@ -215,6 +217,16 @@ fn Cli.Parse.shape(+c: Cli.Contract.Call, +error: String) -> String {
     let n = a.len();
     let first = a.get_str(0);
     if error != "" { error }
+    else if c.path == "cat" {
+        for err = ""; arg in a {
+            let parts = arg.split(":");
+            let name = parts.get_str(0);
+            if arg.contains(":") == false { err }
+            else if f.contains("--lines") || f.contains("--why") { break "ConflictingFlags (inline range with --lines or --why)" }
+            else if name == "" || name.ends_with("*") || parts.len() != 2 || Cli.Parse.range(parts.get_str(1)) == false { break f"InvalidRange (${arg})" }
+            else { err }
+        }
+    }
     else if c.path == "patch" {
         let fill = f.contains("--fill");
         let named = fill || f.contains("--old");
