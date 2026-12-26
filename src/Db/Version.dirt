@@ -26,11 +26,11 @@ fn Db.Version.collect_ns_loop(rem: u64, +sr: SplitRes, idx: u64, +acc: Map<Strin
     }
 }
 
-fn Db.Version.db_release(+db: String, +msg: String, dry_run: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Version.db_release(+db: String, +msg: String, dry_run: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     Db.Version.db_release_with(db, msg, dry_run, "")
 }
 
-fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: bool, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: bool, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +ver = Db.Pkg.db_version_derive(db);
     let +r0 = Core.Sql.run(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
     let +grem = if r0 == "" || r0 == "OK" || r0.starts_with("ERROR") { "origin" } else { r0 };
@@ -47,7 +47,10 @@ fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: bool, +gh_over
         let _p = Io.println(f"release_dry_run: workflow=ci.yml ref=${gbr} version=v${ver} reason=${reason} inputs=${Core.Hash.content_hash(inputs)}");
         0
     } else {
-        Db.Version.dispatch_checked(db, ver, dir, grem, gbr, reason, inputs, manifest, gh_override)
+        let +checked = Db.Query.check_mode(db, "main", false, false);
+        if checked != 0 { checked }
+        else if inputs != Db.Identity.inputs(db, "main", "ci.yml", ver, "release-dispatch") { 9 }
+        else { Db.Version.dispatch_checked(db, ver, dir, grem, gbr, reason, inputs, manifest, gh_override) }
     }
 }
 

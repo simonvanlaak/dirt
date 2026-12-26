@@ -1,0 +1,88 @@
+struct Syntax.Topology.Parsed {
+    ns: String,
+    role: String,
+}
+
+fn Syntax.Topology.end_position(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    let +eq = Syntax.Topology.equals_position(rem, ts, pos.wrap_add(1));
+    if eq == 0 || eq == pos.wrap_add(1) {
+        0
+    } else {
+        let +rp = eq.wrap_add(1);
+        if rp >= ts.kinds.len() || ts.kinds.get_u64(rp) != 1 {
+            0
+        } else {
+            let +after = rp.wrap_add(1);
+            if after < ts.kinds.len() && ts.kinds.get_u64(after) == 13 {
+                after.wrap_add(1)
+            } else {
+                after
+            }
+        }
+    }
+}
+
+fn Syntax.Topology.equals_position(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 {
+        0
+    } else if ts.texts.get_str(pos) == "=" {
+        pos
+    } else if ts.kinds.get_u64(pos) == 1 || ts.texts.get_str(pos) == "." {
+        Syntax.Topology.equals_position(rem.sat_sub(1), ts, pos.wrap_add(1))
+    } else {
+        0
+    }
+}
+
+fn Syntax.Topology.has_role_token(eq: u64, count: u64) -> bool {
+    eq > 0 && eq.wrap_add(1) < count
+}
+
+fn Syntax.Topology.namespace(rem: u64, +ts: TokStream, pos: u64, +acc: String) -> String {
+    if rem == 0 || pos >= ts.kinds.len() {
+        acc
+    } else {
+        let +t = ts.texts.get_str(pos);
+        if t == "=" || t == "" || ts.kinds.get_u64(pos) == 0 {
+            acc
+        } else {
+            Syntax.Topology.namespace(rem.sat_sub(1), ts, pos.wrap_add(1), acc.concat(t))
+        }
+    }
+}
+
+fn Syntax.Topology.parse_tokens(+ts: TokStream) -> Syntax.Topology.Parsed {
+    let count = ts.kinds.len();
+    let rem = Syntax.Topology.scan_limit(count, ts.texts.get_str(0));
+    let ns = Syntax.Topology.namespace(rem, ts, 1, "");
+    let eq = Syntax.Topology.equals_position(rem, ts, 1);
+    let role = ts.texts.get_str(Syntax.Topology.role_position(eq, count));
+    Syntax.Topology.Parsed { ns: ns, role: role }
+}
+
+fn Syntax.Topology.role_position(eq: u64, count: u64) -> u64 {
+    if Syntax.Topology.has_role_token(eq, count) { eq.wrap_add(1) } else { count }
+}
+
+fn Syntax.Topology.scan_limit(count: u64, +keyword: String) -> u64 {
+    if count >= 4 && keyword == "topology" { count } else { 0 }
+}
+
+law Syntax.Topology.parse_valid(count: u64) -> {
+    Syntax.Topology.scan_limit(count, "topology") == (if count >= 4 { count } else { 0 })
+        && Syntax.Topology.scan_limit(count, "other") == 0
+}
+
+law Syntax.Topology.role_position_spec(count: u64) -> {
+    Syntax.Topology.role_position(0, count) == count
+        && Syntax.Topology.role_position(2, 3) == 3
+        && Syntax.Topology.role_position(2, 5) == 3
+}
+
+law Syntax.Topology.role_token_bounds(eq: u64, count: u64) -> {
+    Syntax.Topology.has_role_token(0, count) == false
+        && Syntax.Topology.has_role_token(2, 3) == false
+        && Syntax.Topology.has_role_token(2, 4)
+        && (Syntax.Topology.has_role_token(eq, count) == false || eq > 0)
+}
+

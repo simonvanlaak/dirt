@@ -1,0 +1,75 @@
+fn Db.Receipt.key(+name: String, +script: String, +steps: String) -> String {
+    // WHY: Exclude just the generated source snapshot field. Keep the entire lowered dependency slice and manual proof.
+    let +rows = script.split("\n");
+    let +i = if script.starts_with("Z3H:") { 2 } else { 1 };
+    let +line = rows.get_str(i);
+    let +prefix = rows.get_str(0).len() +| 1 +| (if i == 2 { rows.get_str(1).len() +| 1 } else { 0 });
+    let +end = prefix +| line.len();
+    let +body = if line.starts_with(";DIRT:") && line.len() > 65 && line.byte_at(line.len() -| 65) == 124 {
+        script.slice(0, end -| 64).concat(script.slice(end, script.len()))
+    } else { script };
+    Core.Hash.content_hash(f"law-v1\n${Core.Hash.content_hash(name)}\n${Core.Hash.content_hash(body)}\n${Core.Hash.content_hash(steps)}")
+}
+
+fn Db.Receipt.load(+db: String, +slot: String) -> Map<String, u64> needs { Process } {
+    let +raw = if slot == "" { "" } else { Db.Receipt.local(db, slot, "read") };
+    let +data = raw.slice(65, raw.len());
+    let +empty = Core.Util.empty_u64_map();
+    if raw.len() < 65 || raw.slice(0, 64) != Core.Hash.content_hash(slot.concat(data)) { empty } else {
+        for m = empty; row in data.split("\n") {
+            if row.len() == 64 { m.insert(row, 1) } else { m }
+        }
+    }
+}
+
+fn Db.Receipt.local(+db: String, +slot: String, +payload: String) -> String needs { Process } {
+    // WHY: Trust only the private OS session directory and this database inode.
+    let +cmd = "set -eu; umask 077; u=$(/usr/bin/id -u); d=/run/user/$u; [ ! -L \"$d\" ] && [ \"$(/usr/bin/stat -c %u:%a \"$d\")\" = \"$u:700\" ] || exit 1; fs=$(/usr/bin/stat -Lc %d:%i -- \"$0\"); f=$d/dirt-check-$1; if [ \"$2\" = read ]; then [ -f \"$f\" ] && [ ! -L \"$f\" ] && [ \"$(/usr/bin/stat -c %u:%a \"$f\")\" = \"$u:600\" ] || exit 1; { read -r h; [ \"$h\" = \"$fs\" ] && /usr/bin/cat; } <\"$f\"; else t=$(/usr/bin/mktemp \"$f.XXXXXX\"); printf '%s\\n%s' \"$fs\" \"$2\" >\"$t\" && /usr/bin/mv -fT -- \"$t\" \"$f\" || { /usr/bin/rm -f -- \"$t\"; exit 1; }; fi";
+    let +r = Core.Proc.run_out("/bin/sh", "-c", cmd, db, slot.slice(0, 2), payload);
+    if r.starts_with("0\n") { r.slice(2, r.len()) } else { "" }
+}
+
+fn Db.Receipt.publish(+slot: String, +db: String, +br: String, +ch: String, +cr: CompileRes, +trusted: Map<String, u64>) -> u64 needs { Process, Sqlite, Arena } {
+    if slot == "" || trusted.contains(Core.Hash.content_hash("checked:".concat(ch))) { 0 } else {
+        let (output, hits) = for (sb, n) = (StrBuf::new(), 0.to_u64()); i in 0..cr.law_names.len() {
+            let +name = cr.law_names.get_str(i);
+            let +script = cr.law_smts.get_str(i);
+            let +steps = Smt.Cert.lookup(db, br, name, script);
+            let +id = Db.Receipt.key(name, script, steps);
+            let +known = trusted.contains(id);
+            // WHY: A database read after verification may return different steps. Check those exact bytes before trusting them.
+            let mark = Arena.mark();
+            let valid = steps != "" && (known || (Smt.Derive.manual_valid(script) && Smt.Replay.check(script, steps)));
+            let _reset = Arena.reset(mark);
+            if valid { (sb.push(id).push("\n"), if known { n +| 1 } else { n }) } else { (sb, n) }
+        };
+        let +tag = if cr.law_names.len() == 0 { "empty:" } else { "checked:" };
+        let +data = output.push(Core.Hash.content_hash(tag.concat(ch))).finish();
+        let +payload = Core.Hash.content_hash(slot.concat(data)).concat("\n").concat(data);
+        let _saved = if payload.len() <= 120000 { Db.Receipt.local(db, slot, payload) } else { "" };
+        hits
+    }
+}
+
+fn Db.Receipt.slot(+db: String, +br: String, +tools: String) -> String {
+    Core.Hash.content_hash(f"dirt-receipts-v1\n${Core.Hash.content_hash(db)}\n${Core.Hash.content_hash(br)}\n${tools}")
+}
+
+fn Db.Receipt.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool, +trusted: Map<String, u64>) -> u64 needs { Sqlite } {
+    if reuse == false || trusted.len() == 0 { Smt.Cert.verify(db, br, name, script, key, goal, reuse) } else {
+        let +current = Smt.Cert.lookup(db, br, name, script);
+        let +code = if current != "" { current } else {
+            Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", goal).limit(1))
+        };
+        if code == "" || trusted.contains(Db.Receipt.key(name, script, code)) == false {
+            Smt.Cert.verify(db, br, name, script, key, goal, reuse)
+        } else if current != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass" {
+            4.to_u64()
+        } else {
+            // WHY: An unchanged proof slice may have a new source snapshot. Bind that exact subject before reporting a hit.
+            let +rc = Smt.Cert.persist(db, br, name, script, key, goal, code, true);
+            if rc == 1 { 4.to_u64() } else { rc }
+        }
+    }
+}
+

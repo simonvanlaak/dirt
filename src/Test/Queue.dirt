@@ -1,4 +1,4 @@
-fn Rt.TestQueue.check_legacy_pass(+db: String) -> u64 needs { Sqlite, Io } {
+fn Test.Queue.check_legacy_pass(+db: String) -> u64 needs { Sqlite, Io } {
     let _drop = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.QueryCompile.drop_view("test_cov_b")).push(Core.QueryCompile.drop_view("test_cov")).push(Core.Sql.drop_table("cov_edges")));
     let _mk = Core.Sql.run(db, Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"));
     let _cov = Db.Schema.ensure_test_cov(db);
@@ -10,7 +10,7 @@ fn Rt.TestQueue.check_legacy_pass(+db: String) -> u64 needs { Sqlite, Io } {
     assert(Db.Compact.has_cov_edges(db) == false && sel == "ta" && other == "tb" && n == "2", f"legacy toolchains: ${sel} / ${other} shared=${n}")
 }
 
-fn Rt.TestQueue.check_metrics(+db: String, +src: String) -> u64 needs { Sqlite, Process, Io } {
+fn Test.Queue.check_metrics(+db: String, +src: String) -> u64 needs { Sqlite, Process, Io } {
     let +compiler = Core.Hash.compiler_id();
     let +saved = Core.Sql.run(db, Core.Sql.from("meta").select("value").where_eq("key", "budget_lex:leaf"));
     let (tokens, arms, hit) = Db.Budget.lex_metrics(src, compiler, saved);
@@ -32,7 +32,7 @@ fn Rt.TestQueue.check_metrics(+db: String, +src: String) -> u64 needs { Sqlite, 
         .wrap_add(assert(warm == 7 && cold == warm && delta == "leaf" && rb == 0 && after == 0, f"edge-only drift: ${warm} / ${cold} / ${delta} / ${rb} / ${after}"))
 }
 
-fn Rt.TestQueue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
+fn Test.Queue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
     let _ensure = Db.Queue.ensure_tables(db);
     let _ins = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "retry").set("status", "verifying"));
     let +job = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("MAX(id)"));
@@ -52,7 +52,7 @@ fn Rt.TestQueue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, 
         .wrap_add(assert(silent == "" && first.contains("stage=mut") && throttle == "" && beat != "" && change.contains("stage=commit"), "grace, interval and stage changes"))
 }
 
-fn Rt.TestQueue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
+fn Test.Queue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
     let +tail = for batch = Core.Sql.tx(); i in 0..17 {
         Smt.push_verdict_sql(db, "_m_chunk", f"chunk${i.to_string()}", "hash", batch)
     };
@@ -65,7 +65,7 @@ fn Rt.TestQueue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
     assert(early == "16" && all == "17" && shared == "hash", f"proof batch: ${early} then ${all}, shared=${shared}")
 }
 
-fn Rt.TestQueue.check_rebase_dependency(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+fn Test.Queue.check_rebase_dependency(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _change = Core.Sql.run(db, Core.Sql.update("defs").set("hash", "second").set("src", "fn leaf() -> u64 { 2 }").where_eq("branch", "main").where_eq("name", "leaf"));
     let +rb = Db.Mirror.db_rebase(db, "left");
     let +warm = Db.Query.check_mode(db, "left", false, true);
@@ -78,7 +78,7 @@ fn Rt.TestQueue.check_rebase_dependency(+db: String) -> u64 needs { Fs, Process,
         .wrap_add(assert(conflict == 9 && kept.contains("3"), "main deletion conflicts with local edit"))
 }
 
-fn Rt.TestQueue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
+fn Test.Queue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
     let _b = Db.Vcs.db_branch_create(db, "retry");
     let _law = Db.Store.db_tee_src_core(db, "retry", "same", "law same(x: u64) -> { x == x }", "first law");
     let _law2 = Db.Store.db_tee_src_core(db, "retry", "same2", "law same2(x: u32) -> { x == x }", "second law");
@@ -99,7 +99,7 @@ fn Rt.TestQueue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io,
         .wrap_add(assert(old.contains("ta") && old.contains("tb"), "changed host invalidates coverage"))
 }
 
-host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
+host_test Test.Queue.selftest_dag_partitioner_unit() {
     let +b1 = Db.Queue.footprint_is_barrier("Db.a\nEmit.b", true);
     let +b2 = Db.Queue.footprint_is_barrier("Db.a\nCli.b", true) == false;
     let +b3 = Db.Queue.footprint_is_barrier("Emit.b", false) == false;
@@ -147,7 +147,7 @@ host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
         .wrap_add(assert(cmd.contains("--queue-worker '7'") && cmd.len() >= 4 && cmd.slice(cmd.len().sat_sub(4), cmd.len()) == "wait" && emp == "wait", f"build_wave_cmd_loop formats parallel worker command: ${cmd}"))
 }
 
-host_test Rt.TestQueue.selftest_dag_queue_parallel_hotspot_and_isolation() {
+host_test Test.Queue.selftest_dag_queue_parallel_hotspot_and_isolation() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_dag_q_conc.db";
         let +qlk = db.concat(".queue.lock");
@@ -194,7 +194,7 @@ host_test Rt.TestQueue.selftest_dag_queue_parallel_hotspot_and_isolation() {
     } } } }
 }
 
-host_test Rt.TestQueue.selftest_directed_footprint_and_commutativity() {
+host_test Test.Queue.selftest_directed_footprint_and_commutativity() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_dag_q_dir.db";
         let _rm0 = Core.Proc.run_out("rm", "-f", db, db.concat(".queue.lock"), db.concat(".merge.lock"), "");
@@ -234,7 +234,7 @@ host_test Rt.TestQueue.selftest_directed_footprint_and_commutativity() {
     } } } }
 }
 
-host_test Rt.TestQueue.selftest_incremental_rebase() {
+host_test Test.Queue.selftest_incremental_rebase() {
     provide { RealFs, RealArena, RealEnv, RealProcess, RealSqlite, RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-rebase-XXXXXX", "", "", "");
         if mk.starts_with("0\n/tmp/apparent-dev-dirt-rebase-") == false { 1 } else {
@@ -254,8 +254,8 @@ host_test Rt.TestQueue.selftest_incremental_rebase() {
             let +again = Core.Sql.run(db, Core.Sql.from_sub(Db.Mirror.rebase_delta(db, "left")).select("COUNT(*)"));
             let +warm = Db.Merge.preflight_mode(db, "left", false, true);
             let +cold = Db.Merge.preflight_mode(db, "left", false, false);
-            let +metrics = Rt.TestQueue.check_metrics(db, src);
-            let +dep = Rt.TestQueue.check_rebase_dependency(db);
+            let +metrics = Test.Queue.check_metrics(db, src);
+            let +dep = Test.Queue.check_rebase_dependency(db);
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(before == 0 && landed == 0 && incoming == "other" && rb == 0 && again == "0", f"only incoming row transferred: ${before} ${landed} ${incoming} ${rb} ${again}")
                 .wrap_add(assert(warm == 0 && warm == cold, f"incremental and fresh agree: ${warm} / ${cold}"))
@@ -264,24 +264,24 @@ host_test Rt.TestQueue.selftest_incremental_rebase() {
     }
 }
 
-host_test Rt.TestQueue.selftest_merge_retry_cache() {
+host_test Test.Queue.selftest_merge_retry_cache() {
     provide { RealFs, RealArena, RealEnv, RealProcess, RealSqlite, RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-retry-XXXXXX", "", "", "");
         if mk.starts_with("0\n/tmp/apparent-dev-dirt-retry-") == false { 1 } else {
             let +dir = mk.slice(2, mk.len()).trim();
             let +db = dir.concat("/fixture.db");
             let _init = Db.Store.db_init(db);
-            let +merge = Rt.TestQueue.check_retry(db);
-            let +progress = Rt.TestQueue.check_progress(db);
-            let +proof = Rt.TestQueue.check_proof_batch(db);
-            let +legacy = Rt.TestQueue.check_legacy_pass(db);
+            let +merge = Test.Queue.check_retry(db);
+            let +progress = Test.Queue.check_progress(db);
+            let +proof = Test.Queue.check_proof_batch(db);
+            let +legacy = Test.Queue.check_legacy_pass(db);
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             merge.wrap_add(progress).wrap_add(proof).wrap_add(legacy)
         }
     }
 }
 
-host_test Rt.TestQueue.selftest_queue_register_conflict_barrier_and_coalesced_mirror() {
+host_test Test.Queue.selftest_queue_register_conflict_barrier_and_coalesced_mirror() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_dag_q_reg.db";
         let +bare = "/tmp/dt_dag_q_bare.git";
@@ -329,7 +329,7 @@ host_test Rt.TestQueue.selftest_queue_register_conflict_barrier_and_coalesced_mi
     } } } }
 }
 
-host_test Rt.TestQueue.selftest_rw_footprint_commutativity() {
+host_test Test.Queue.selftest_rw_footprint_commutativity() {
     provide { RealIo } {
         let +rr = Db.Queue.footprints_overlap("W:LeafA.f\nR:Core.assert_eq", "W:LeafB.g\nR:Core.assert_eq") == false;
         let +wr = Db.Queue.footprints_overlap("W:Core.assert_eq", "W:LeafB.g\nR:Core.assert_eq");

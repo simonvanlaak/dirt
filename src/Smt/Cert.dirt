@@ -21,6 +21,18 @@ fn Smt.Cert.pack(+name: String, +script: String, +code: String) -> String {
     f"DirtProof/1\n${name}\n${Smt.Cert.subject(name, script)}\n${code}\n${script}"
 }
 
+fn Smt.Cert.persist(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +code: String, replayed: bool) -> u64 needs { Sqlite } {
+    let cert = Core.Sql.insert_or_replace("proof_certificates")
+        .set("branch", br).set("law_name", name)
+        .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
+    let hint = Core.Sql.insert_or_replace("proof_hints")
+        .set("branch", br).set("law_name", name)
+        .set("goal", goal).set("steps", code);
+    let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()).push(hint);
+    let tx = Smt.push_verdict_sql(db, br, name, key, batch);
+    if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }
+}
+
 fn Smt.Cert.portable(+subject: String, +file: String) -> bool {
     let ls = file.split("\n");
     let name = ls.get_str(1);
@@ -66,15 +78,7 @@ fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +ke
     let (code, hit, replayed) = Smt.Cert.resolve(db, br, name, script, key, goal, reuse);
     if code == "" { 0.to_u64() } else if hit { 1.to_u64() }
     else if db == "" { 2.to_u64() } else {
-        let cert = Core.Sql.insert_or_replace("proof_certificates")
-            .set("branch", br).set("law_name", name)
-            .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
-        let hint = Core.Sql.insert_or_replace("proof_hints")
-            .set("branch", br).set("law_name", name)
-            .set("goal", goal).set("steps", code);
-        let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()).push(hint);
-        let tx = Smt.push_verdict_sql(db, br, name, key, batch);
-        if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }
+        Smt.Cert.persist(db, br, name, script, key, goal, code, replayed)
     }
 }
 

@@ -41,7 +41,7 @@ host_test Test.Upgrade.selftest_check_upgrade() {
             let +fresh = Test.Upgrade.invoke(job, "old", "check", "--no-cache");
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
             assert(cold.starts_with("0\n") && warm.starts_with("0\n") && warm.contains("1 cached") && changed.starts_with("0\n") && changed.contains("1 cached") == false && again.starts_with("0\n") && again.contains("1 cached"), f"cold, warm and replaced compiler: ${cold} ${warm} ${changed} ${again}")
-                .wrap_add(assert(seed == "" && prior.starts_with("0\n") && normal.starts_with("5\n") && normal.contains("TypeMismatch") && fresh.starts_with("5\n") && fresh.contains("TypeMismatch"), f"stale Vec.get pass invalidated: ${prior} ${normal} ${fresh}"))
+                .wrap_add(assert(seed == "" && prior.starts_with("5\n") && prior.contains("TypeMismatch") && normal.starts_with("5\n") && normal.contains("TypeMismatch") && fresh.starts_with("5\n") && fresh.contains("TypeMismatch"), f"stale Vec.get pass invalidated: ${prior} ${normal} ${fresh}"))
         }
     }
 }
@@ -97,6 +97,37 @@ host_test Test.Upgrade.selftest_coverage_upgrade() {
                 .wrap_add(assert(saved && forced.starts_with("0\n") && forced.contains("host_test_pass: Rt.b"), f"fresh test must run despite a saved pass: ${forced}"))
                 .wrap_add(assert(recheck.starts_with("0\n") && recheck.contains("host_test_pass: Rt.b") && again.starts_with("0\n") && again.contains("0 to run"), f"another branch cannot refresh stale coverage: ${recheck} ${again}"))
                 .wrap_add(assert(fresh.starts_with("0\n") && fresh.contains("host_test_pass: Rt.b") && direct.starts_with("0\n") && direct.contains("host_test_pass: Rt.b"), f"fresh host tests through the lock: ${fresh} ${direct}"))
+        }
+    }
+}
+
+host_test Test.Upgrade.selftest_local_receipts() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _fn = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { x.sat_add(1) }", "first");
+            let _one = Db.Store.db_tee_src_core(db, "dev", "monotone", "law monotone(x: u64) -> { inc(x) >= x }", "dependent");
+            let _two = Db.Store.db_tee_src_core(db, "dev", "other", "law other(x: u64) -> { x.sat_add(2) >= x }", "independent");
+            let +cold = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +warm = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +full = Test.Upgrade.invoke(job, "dev", "check", "--full");
+            let _edit = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { x.sat_add(2) }", "edited");
+            let +partial = Test.Upgrade.invoke(job, "dev", "check", "");
+            let _damage = Core.Sql.run(db, Core.Sql.update("proof_certificates").set("steps", "X").where_eq("branch", "dev").where_eq("law_name", "monotone"));
+            let +fixed = Test.Upgrade.invoke(job, "dev", "check", "");
+            let _bad = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { 0 }", "negative");
+            let +incremental = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +fresh = Test.Upgrade.invoke(job, "dev", "check", "--full");
+            let +merge_gate = Db.Ops.branch_check_or_cached(db, "dev", "dev");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            let +available = warm.contains("local receipts:");
+            assert(cold.starts_with("0\n") && warm.starts_with("0\n") && cold.contains("local receipts:") == false && (available == false || warm.contains("2/2 reused")), "warm check with private receipts or uncached fallback")
+                .wrap_add(assert(full.starts_with("0\n") && full.contains("cached") == false && full.contains("reused") == false, "full verification bypasses all proof caches"))
+                .wrap_add(assert(partial.starts_with("0\n") && (available == false || partial.contains("1/2 reused")), "dependency edit invalidates only the affected proof"))
+                .wrap_add(assert(fixed.starts_with("0\n") && fixed.contains("2/2 reused") == false, "modified certificate cannot reuse receipt"))
+                .wrap_add(assert(incremental.starts_with("6\n") && fresh.starts_with("6\n") && merge_gate == 6, "invalid dependency rejected in both modes and merge"))
         }
     }
 }

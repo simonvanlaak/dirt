@@ -14,38 +14,34 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
     } else {
         let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
         let +inputs = Db.Identity.check_inputs(db, branch);
-        if Db.Ops.branch_check_is_cached(db, ck_h) && Db.Identity.passed(db, inputs) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0" {
-            let _pc = Io.println(f"check_cached: ${label} (pass)");
-            0
+        // WHY: Staged merge inputs must always pass a fresh verification, including branches with no laws.
+        let +exe = Db.Runner.self_exe_path();
+        let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
+            Db.Query.check_mode(db, branch, false, false)
         } else {
-            let +exe = Db.Runner.self_exe_path();
-            let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
-                Db.Query.db_check(db, branch)
-            } else {
-                let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
-                let +ck_key = f"${db}|${branch}|${ck_h}";
-                let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
-                let _rm0 = Core.Fs.rm_quiet(out_f);
-                match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-                    Result::Ok(code) => {
-                        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-                        let _rm1 = Core.Fs.rm_quiet(out_f);
-                        let _p = if body != "" { Io.println(body) } else { true };
-                        if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-                    },
-                    Result::Err(_e) => {
-                        let _rm1 = Core.Fs.rm_quiet(out_f);
-                        Db.Query.db_check(db, branch)
-                    },
-                }
-            };
-            if r != 0 { r } else if inputs == "" || Db.Identity.check_inputs(db, branch) != inputs {
-                let _e = Io.println("error: MergeInputsChanged");
-                9
-            } else {
-                let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
-                0
+            let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates").push("--no-cache");
+            let +ck_key = f"${db}|${branch}|${ck_h}";
+            let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
+            let _rm0 = Core.Fs.rm_quiet(out_f);
+            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+                Result::Ok(code) => {
+                    let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                    let _rm1 = Core.Fs.rm_quiet(out_f);
+                    let _p = if body != "" { Io.println(body) } else { true };
+                    if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+                },
+                Result::Err(_e) => {
+                    let _rm1 = Core.Fs.rm_quiet(out_f);
+                    Db.Query.check_mode(db, branch, false, false)
+                },
             }
+        };
+        if r != 0 { r } else if inputs == "" || Db.Identity.check_inputs(db, branch) != inputs {
+            let _e = Io.println("error: MergeInputsChanged");
+            9
+        } else {
+            let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
+            0
         }
     }
 }

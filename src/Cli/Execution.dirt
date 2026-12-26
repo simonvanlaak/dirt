@@ -37,12 +37,12 @@ fn Cli.Execution.bag_layout(+sub: String) -> u64 {
     if sub == "audit" { 0 } else if sub == "list" || sub == "ls" || sub == "check-libs" { 1 } else { 2 }
 }
 
-fn Cli.Execution.bind(+db: String, +br: String, +dbo: String, +bro: String, +scope: String, +peer: String, +peer_snapshot: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+fn Cli.Execution.bind(+db: String, +br: String, +dbo: String, +bro: String, +scope: String, +peer: String, +peer_snapshot: String, lazy: bool) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
     let +exists = db != "" && scope != "bootstrap" && (db.starts_with("postgres") || Fs.exists(db));
     let (session, origin) = Db.Session.identity();
     let +actor = if exists { Db.Repo.meta_or(db, "actor", "") } else { "" };
-    let +base = if exists && br != "" { Db.Identity.base(db, br) } else { "" };
-    let +snapshot = if exists && br != "" { Db.Identity.source(db, br) } else { "" };
+    let +base = if lazy == false && exists && br != "" { Db.Identity.base(db, br) } else { "" };
+    let +snapshot = if lazy == false && exists && br != "" { Db.Identity.source(db, br) } else { "" };
     let +ver = if exists { Db.Pkg.db_version_get(db) } else { "" };
     Cli.Execution.Context { db: db, branch: br, database_origin: dbo, branch_origin: bro,
         secondary: peer, secondary_snapshot: peer_snapshot, base: base, snapshot: snapshot, workspace_version: ver, compiler: Core.Hash.compiler_id(),
@@ -70,7 +70,7 @@ fn Cli.Execution.conforms(+s: Cli.Contract.Spec, +av: Vec<String>) -> bool needs
     let args = Core.Str.empty_strs();
     let db = if s.layout == 0 { "" } else { "/dev/null/fixture.db" };
     let q = Cli.Parse.request(s, Cli.Parse.call(s, db, "fixture", args, args), av, args, db, "fixture");
-    let ctx = Cli.Execution.selected(q, av, "fixture");
+    let ctx = Cli.Execution.selected(q, av, "fixture", false);
     let bound = Cli.Execution.attach(q, ctx);
     let scope = ctx.scope;
     let operational = Core.Args.has_flag("bootstrap multi-workspace stream".split(" "), scope);
@@ -80,6 +80,10 @@ fn Cli.Execution.conforms(+s: Cli.Contract.Spec, +av: Vec<String>) -> bool needs
 
 fn Cli.Execution.database_origin(+db: String, explicit: bool) -> String needs { Env } {
     if db == "" { "none" } else if explicit { "argument" } else if Env.get("DIRT_DB") != "" { "DIRT_DB" } else { "discovery" }
+}
+
+fn Cli.Execution.defer_identity(+q: Cli.Contract.Request) -> bool needs { Env } {
+    q.json == false && q.cursor == "" && Env.get("DIRT_EXPECT_SNAPSHOT") == "" && Env.get("DIRT_EXPECT_BASE") == "" && Env.get("DIRT_EXPECT_SECONDARY_SNAPSHOT") == ""
 }
 
 fn Cli.Execution.describe(+ctx: Cli.Execution.Context) -> String {
@@ -100,12 +104,12 @@ fn Cli.Execution.file_input(layout: u64, +a: String) -> bool {
     layout == 4 && (a == "-" || a.ends_with("/") || a == "--mut" || a.starts_with("--full:") || (a.contains(".dirt") && Cli.Main.cli_looks_like_db(a) == false))
 }
 
-fn Cli.Execution.from_selection(+db: String, +br: String, +dbo: String, +flag: String, +scope: String, positional: bool, +peer: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+fn Cli.Execution.from_selection(+db: String, +br: String, +dbo: String, +flag: String, +scope: String, positional: bool, +peer: String, lazy: bool) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
     let (fallback, origin) = if db == "" || scope == "bootstrap" || flag != "" || (br != "" && positional) { ("", "none") } else { Cli.Execution.selection(db) };
     let +selected = if flag != "" { flag } else if br != "" { br } else { fallback };
     let +bro = if flag != "" { "flag" } else if br != "" && (positional || br != fallback) { "argument" } else { origin };
     let source = if peer != "" && peer != db && (peer.starts_with("postgres") || Fs.exists(peer)) && Db.Store.branch_exists(peer, selected) { Db.Identity.source(peer, selected) } else { "" };
-    Cli.Execution.bind(db, selected, dbo, bro, scope, peer, source)
+    Cli.Execution.bind(db, selected, dbo, bro, scope, peer, source, lazy)
 }
 
 fn Cli.Execution.guard(+ctx: Cli.Execution.Context) -> String needs { Env } {
@@ -172,8 +176,23 @@ fn Cli.Execution.normalize(+av0: Vec<String>, +flag_br: String, +cmd: String, cl
 }
 
 fn Cli.Execution.offline(+q: Cli.Contract.Request) -> Cli.Contract.Request needs { Fs, Process, Sqlite, Env } {
-    let identity = Cli.Execution.bind("", q.branch, "none", if q.branch == "" { "none" } else { "flag" }, "independent", "", "");
+    let identity = Cli.Execution.bind("", q.branch, "none", if q.branch == "" { "none" } else { "flag" }, "independent", "", "", false);
     Cli.Execution.attach(q, identity)
+}
+
+fn Cli.Execution.page_identity(+q: Cli.Contract.Request, +r: Cli.Contract.Result, lazy: bool) -> String needs { Sqlite } {
+    if lazy == false { Cli.Page.snapshot(q) } else {
+        // WHY: text exposes identity only through a continuation. Hash the pinned source before releasing it.
+        let (count, _) = Cli.Page.size(q, r, 0);
+        if count < r.lines.len() { Db.Identity.source(q.db, q.branch) } else { "" }
+    }
+}
+
+fn Cli.Execution.pin_read(+q: Cli.Contract.Request) -> bool needs { Fs, Sqlite } {
+    // WHY: only handlers using the read connection for every definition lookup can share this snapshot.
+    let path = q.spec.path;
+    let lookup = path == "cat" || path == "find" || path == "grep" || path == "ls" || path == "search";
+    lookup && q.db != "" && q.db != ":memory:" && q.db.starts_with("postgres") == false && Fs.exists(q.db) && Core.Sql.read_boundary(q.db, true)
 }
 
 fn Cli.Execution.scope(+s: Cli.Contract.Spec, +db: String, +av: Vec<String>) -> String {
@@ -192,7 +211,7 @@ fn Cli.Execution.secondary(+q: Cli.Contract.Request, +scope: String) -> String n
     if scope == "multi-workspace" { Cli.Execution.canonical(q.call.operands.get_str(index)) } else { "" }
 }
 
-fn Cli.Execution.selected(+q: Cli.Contract.Request, +raw: Vec<String>, +flag: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+fn Cli.Execution.selected(+q: Cli.Contract.Request, +raw: Vec<String>, +flag: String, lazy: bool) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
     let path = q.spec.path;
     let pkg = path == "guide" && q.call.operands.get_str(0).starts_with("@");
     let promote = path == "build" && q.call.options.contains("--promote");
@@ -205,7 +224,7 @@ fn Cli.Execution.selected(+q: Cli.Contract.Request, +raw: Vec<String>, +flag: St
     let local = if main_only { "main" } else if named != "" { named } else { q.branch };
     let pos = named != "" || q.av.len() == raw.len() || (explicit == false && q.av.len() == raw.len().wrap_add(1));
     let override = if main_only || named != "" { "" } else { flag };
-    Cli.Execution.from_selection(db, local, Cli.Execution.database_origin(db, explicit), override, scope, pos, Cli.Execution.secondary(q, scope))
+    Cli.Execution.from_selection(db, local, Cli.Execution.database_origin(db, explicit), override, scope, pos, Cli.Execution.secondary(q, scope), lazy)
 }
 
 fn Cli.Execution.selection(+db: String) -> (String, String) needs { Fs, Sqlite, Env, Process } {

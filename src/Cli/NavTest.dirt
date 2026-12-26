@@ -1,3 +1,17 @@
+fn Cli.NavTest.cached(+db: String) -> u64 needs { Sqlite } {
+    let +d = Cli.NavIndex.decode(Cli.NavIndex.read(db, "dev", ""), false);
+    let +ids = Cli.NavCache.snapshot(d).ids;
+    let +key = Cli.NavCache.resolver(d, ids);
+    let +m = Cli.NavCache.load(db, "dev", key, ids);
+    let +bad = Core.Sql.run(db, Core.Sql.update("nav_cache").set("payload", "broken").where_starts_with("branch", "dev".blake3().concat(":")));
+    let +again = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.mid", 0));
+    let +repaired = Cli.NavCache.load(db, "dev", key, ids);
+    let +changes = Cli.NavTest.edit_cache(db);
+    changes +| assert(m.get_str("Demo.root").contains("Demo.mid|calls|"), "persisted typed adjacency")
+        .wrap_add(assert(Cli.NavCache.load(db, "dev", "wrong", ids).len() == 0, "different resolver"))
+        .wrap_add(assert(bad.starts_with("ERROR") == false && again.contains("Demo.root") && repaired.len() == d.names.len(), "repair damaged index"))
+}
+
 fn Cli.NavTest.context(+db: String, +sid: String) -> u64 needs { Sqlite } {
     let +names = Core.Str.empty_strs().push("Demo.root");
     let +tiny = Cli.Nav.query(db, "dev", "context", names, "edit", "", 1, false, false, false, 1);
@@ -36,6 +50,28 @@ fn Cli.NavTest.details(+db: String) -> u64 needs { Sqlite } {
         .wrap_add(assert(reverse.lines.get_str(0).contains("Demo.run"), "registration to dispatch"))
         .wrap_add(assert(delta.lines.get_str(0).contains("unchanged Demo.big #") && delta.lines.get_str(0).contains("normal long") == false, "unchanged hash reference"))
         .wrap_add(assert(bad.code == "SnapshotNotFound", "unknown snapshot fails"))
+}
+
+fn Cli.NavTest.edit_cache(+db: String) -> u64 needs { Sqlite } {
+    let _edit = Db.Store.db_tee_src_core(db, "dev", "Demo.mid", "fn Demo.mid() -> u64 { Demo.unused() }", "redirect");
+    let +d = Cli.NavIndex.decode(Cli.NavIndex.read(db, "dev", ""), false);
+    let +ids = Cli.NavCache.snapshot(d).ids;
+    let +key = Cli.NavCache.resolver(d, ids);
+    let +reuse = Cli.NavCache.load(db, "dev", key, ids);
+    let +gone = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.end", 0));
+    let +added = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.unused", 0));
+    let +fresh = Cli.NavCache.load(db, "dev", key, ids);
+    let _add = Db.Store.db_tee_src_core(db, "dev", "Demo.new", "fn Demo.new() -> u64 { 2 }", "add");
+    let +after = Cli.NavIndex.decode(Cli.NavIndex.read(db, "dev", ""), false);
+    let +before = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.route", 0));
+    let _remove = Db.Store.db_tee_src_core(db, "dev", "Demo.route", "fn Demo.route() -> u64 { 1 }", "unregister");
+    let +removed = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.route", 0));
+    assert(reuse.len() +| 1 == d.names.len() && reuse.contains("Demo.mid") == false, "reuse all but changed function")
+        .wrap_add(assert(before.contains("Demo.run") && removed.contains("Demo.run") == false, "refresh unchanged dispatch site"))
+        .wrap_add(assert(gone.contains("Demo.mid") == false && added.contains("Demo.mid"), "replace reverse dependencies"))
+        .wrap_add(assert(fresh.len() == d.names.len() && fresh.get_str("Demo.mid").contains("Demo.unused|calls|"), "persist updated page"))
+        .wrap_add(assert(Cli.NavCache.resolver(after, Cli.NavCache.snapshot(after).ids) != key, "new name resets resolution"))
+        .wrap_add(assert(Cli.NavCache.load(db, "main", key, ids).len() == 0, "branch isolation"))
 }
 
 fn Cli.NavTest.graph(+db: String) -> u64 needs { Sqlite } {
@@ -119,9 +155,10 @@ host_test Cli.NavTest.navigation() {
             let +a = Cli.NavTest.graph(db);
             let +b = Cli.NavTest.context(db, sid);
             let +c = Cli.NavTest.details(db);
+            let +cached = Cli.NavTest.cached(db);
             let _clean = Core.Proc.run_out("rm", "-f", db, "", "", "");
             let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
-            a +| b +| c +| assert(Cli.Nav.guide().contains("--since"), "snapshot discovery")
+            a +| b +| c +| cached +| assert(Cli.Nav.guide().contains("--since"), "snapshot discovery")
         }
     }
 }

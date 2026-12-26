@@ -1,0 +1,96 @@
+struct Cli.NavCache.Snapshot {
+    stamp: String,
+    ids: Map<String, String>,
+}
+
+fn Cli.NavCache.graph(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String) -> Cli.Nav.Graph needs { Sqlite } {
+    let +direct = Cli.NavIndex.direct(q.cmd, q.depth);
+    if direct || Cli.NavIndex.forward(q.cmd, q.reverse) { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else {
+        let +snap = Cli.NavCache.snapshot(d);
+        let +meta = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
+        let +prior = if meta.len() == 128 { meta.slice(64, meta.len()) } else { "" };
+        let +key = if meta.len() == 128 && snap.stamp.concat(prior).blake3() == meta.slice(0, 64) { prior } else { Cli.NavCache.resolver(d, snap.ids) };
+        let +saved = Cli.NavCache.load(db, branch, key, snap.ids);
+        let +next = if saved.len() == d.names.len() { saved } else { Cli.NavIndex.indexed(Cli.NavIndex.bindings(d), saved) };
+        let _write = if next.len() > saved.len() { Cli.NavCache.save(db, branch, key, d, next, saved, snap) } else { "" };
+        Cli.NavCache.walk(d, q, extra, next)
+    }
+}
+
+fn Cli.NavCache.load(+db: String, +branch: String, +key: String, +ids: Map<String, String>) -> Map<String, String> needs { Sqlite } {
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_starts_with("branch", branch.blake3().concat(":")));
+    let +pages = for buf = StrBuf::new(); page in raw.split("\n") {
+        if page.len() < 65 { buf } else {
+            let +body = page.slice(64, page.len());
+            if key.concat(body).blake3() == page.slice(0, 64) { buf.push(body) } else { buf }
+        }
+    };
+    for m = Core.Str.empty_str_map(); line in pages.finish().split("~") {
+        let +parts = line.split("\t");
+        let +name = parts.get_str(0);
+        if parts.len() != 4 || ids.contains(name) == false || parts.get_str(1) != ids.get_str(name) { m } else {
+            m.insert(name, parts.get_str(2).concat("\t").concat(parts.get_str(3).replace(";", "\n")))
+        }
+    }
+}
+
+fn Cli.NavCache.resolver(+d: Cli.Nav.Defs, +ids: Map<String, String>) -> String {
+    // WHY: Ordinary links see names, kinds, layers, registrations, methods and prelude inputs. Receivers resolve afresh.
+    let +buf = for b = StrBuf::new().push("nav5").push(Core.Identity.build()); name in d.names {
+        let +kind = d.kinds.get_str(name);
+        let +src = d.sources.get_str(name);
+        let +item = b.push("\n").push(name).push("|").push(kind).push("|");
+        if kind != "fn" && kind != "law" && kind != "host_test" || src.contains("register") || src.contains("Bounded") || src.contains("::from_json(") || src.contains("provide") {
+            item.push(ids.get_str(name))
+        } else { item }
+    };
+    buf.finish().blake3()
+}
+
+fn Cli.NavCache.save(+db: String, +branch: String, +key: String, +d: Cli.Nav.Defs, +next: Map<String, String>, +saved: Map<String, String>, +snap: Cli.NavCache.Snapshot) -> String needs { Sqlite } {
+    let +table = Core.Sql.create_table("nav_cache").col("branch", "TEXT", "PRIMARY KEY").col("payload", "TEXT", "NOT NULL");
+    let +prefix = branch.blake3().concat(":");
+    let +start = Core.Sql.tx().push(table);
+    let +init = if saved.len() == 0 { start.push(Core.Sql.delete_from("nav_cache").where_starts_with("branch", prefix)) } else { start };
+    // WHY: Bound SQL overhead by packing consecutive entries. Only pages containing changed definitions are replaced.
+    let +tx = for t = init; page in 0..(d.names.len() +| 127).wrap_div(128) {
+        let +lo = page.wrap_mul(128);
+        let +hi = if lo +| 128 < d.names.len() { lo +| 128 } else { d.names.len() };
+        let +dirty = for missing = false; i in lo..hi {
+            if saved.contains(d.names.get_str(i)) { missing } else { break true }
+        };
+        if dirty == false { t } else {
+            let +buf = for b = StrBuf::new(); i in lo..hi {
+                let +name = d.names.get_str(i);
+                b.push("~").push(name).push("\t").push(snap.ids.get_str(name)).push("\t").push(next.get_str(name).replace("\n", ";"))
+            };
+            let +body = buf.finish();
+            let +payload = key.concat(body).blake3().concat(body);
+            t.push(Core.Sql.insert_or_replace("nav_cache").set("branch", prefix.concat(page.to_string())).set("payload", payload))
+        }
+    };
+    let +index = Core.Sql.insert_or_replace("nav_cache").set("branch", branch.blake3().concat("#")).set("payload", snap.stamp.concat(key).blake3().concat(key));
+    Core.Sql.run_tx(db, tx.push(index))
+}
+
+fn Cli.NavCache.snapshot(+d: Cli.Nav.Defs) -> Cli.NavCache.Snapshot {
+    let (buf, ids) = for state = (StrBuf::new().push("nav5").push(Core.Identity.build()), Core.Str.empty_str_map()); name in d.names {
+        let (b, m) = state;
+        let +id = d.sources.get_str(name).blake3();
+        (b.push("\n").push(name).push("|").push(d.kinds.get_str(name)).push("|").push(id), m.insert(name, id))
+    };
+    Cli.NavCache.Snapshot { stamp: buf.finish().blake3(), ids: ids }
+}
+
+fn Cli.NavCache.walk(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String, +entries: Map<String, String>) -> Cli.Nav.Graph {
+    let (ordinary, sites) = for state = (Core.Str.empty_str_map(), Core.Util.empty_u64_map()); name in d.names {
+        let (edges, cs) = state;
+        let +item = entries.get_str(name);
+        (edges.insert(name, item.split("\t").get_str(1)), if item.starts_with("M") { cs.insert(name, 1) } else { cs })
+    };
+    let +empty = Cli.NavIndex.method_symbols(d, "", Core.Str.empty_str_map(), Core.Util.empty_u64_map());
+    let +base = Cli.NavIndex.materialize(d, d.names, ordinary, Cli.NavIndex.empty_streams(), empty);
+    // WHY: Resolve receiver edges only when the walk could cross a method site.
+    if sites.len() > 0 && Cli.NavIndex.crosses_method(base, q, extra, sites) { Cli.NavIndex.index_query(d, "", false, false, entries) } else { base }
+}
+

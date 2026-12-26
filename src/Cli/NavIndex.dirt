@@ -3,6 +3,19 @@ fn Cli.NavIndex.add(+raw: String, +name: String, +kind: String, +why: String) ->
     if name == "" || raw.contains(edge) { raw } else { raw.concat(edge) }
 }
 
+fn Cli.NavIndex.bindings(+d: Cli.Nav.Defs) -> Cli.Nav.Defs {
+    let +empty = Core.Str.empty_str_map();
+    let (layers, groups) = for state = (empty, empty); name in d.names {
+        let (ls, gs) = state;
+        let +kind = d.kinds.get_str(name);
+        let +src = d.sources.get_str(name);
+        let +l = if kind == "layer" || kind == "extern" { ls.insert(name, Cli.NavIndex.layer(Lex.lex_source_unexpanded(src))) } else { ls };
+        let +g = if src.contains("register") { Cli.NavIndex.registrations(gs, name, Lex.lex_source_unexpanded(src)) } else { gs };
+        (l, g)
+    };
+    Cli.Nav.Defs { names: d.names, kinds: d.kinds, hashes: d.hashes, sources: d.sources, layers: layers, groups: groups, error: d.error }
+}
+
 fn Cli.NavIndex.build(+d: Cli.Nav.Defs) -> Cli.Nav.Graph {
     Cli.NavIndex.scoped(d, "", false)
 }
@@ -25,7 +38,7 @@ fn Cli.NavIndex.classify(+source: String, +kind: String, +next: String) -> Strin
     } else { "" }
 }
 
-fn Cli.NavIndex.crosses_method(+g: Cli.Nav.Graph, +q: Cli.Nav.Request, +extra: String, +candidates: Map<String, TokStream>) -> bool {
+fn Cli.NavIndex.crosses_method(+g: Cli.Nav.Graph, +q: Cli.Nav.Request, +extra: String, +candidates: Map<String, u64>) -> bool {
     // WHY: The first method edge must leave a reachable call site or enter a reachable impl in a reverse walk.
     let +w = Cli.NavWalk.walk(g, q, extra);
     let both = q.cmd == "context" || q.cmd == "related";
@@ -49,35 +62,25 @@ fn Cli.NavIndex.declaration(+kind: String, +src: String, +ts: TokStream) -> Stri
 }
 
 fn Cli.NavIndex.decode(+raw: String, historical: bool) -> Cli.Nav.Defs {
-    let +err = if raw.starts_with("ERROR") { "DbReadFailed" } else if historical && (raw.is_empty() || raw == "OK") { "SnapshotNotFound" } else { "" };
-    let +empty = Core.Str.empty_str_map();
-    let +rows = raw.split("\n");
-    let (names, kinds, hashes, sources) = for state = (Core.Str.empty_strs(), empty, empty, empty); row in rows {
-        let (ns, ks, hs, ss) = state;
-        let +fields = row.split("|");
-        if fields.len() < 4 {
-            (ns, ks, hs, ss)
-        } else {
-            let +name = fields.get_str(0);
-            let +kind = fields.get_str(1);
-            let +hash = fields.get_str(2);
-            let +off = name.len() +| kind.len() +| hash.len() +| 3;
-            let +src = row.slice(off, row.len()).replace("%0A", "\n").replace("%25", "%");
-            (ns.push(name), ks.insert(name, kind), hs.insert(name, hash), ss.insert(name, src))
-        }
-    };
-    let (layers, groups) = for state = (empty, empty); name in names {
-        let (ls, gs) = state;
-        let +kind = kinds.get_str(name);
-        let +src = sources.get_str(name);
-        let +l = if kind == "layer" || kind == "extern" { ls.insert(name, Cli.NavIndex.layer(Lex.lex_source_unexpanded(src))) } else { ls };
-        let +g = if src.contains("register") { Cli.NavIndex.registrations(gs, name, Lex.lex_source_unexpanded(src)) } else { gs };
-        (l, g)
-    };
-    Cli.Nav.Defs { names: names, kinds: kinds, hashes: hashes, sources: sources, layers: layers, groups: groups, error: err }
+    Cli.NavIndex.bindings(Cli.NavIndex.rows(raw, historical))
+}
+
+fn Cli.NavIndex.direct(cmd: String, depth: u64) -> bool {
+    depth == 1 && (cmd == "deps" || cmd == "callers")
 }
 
 fn Cli.NavIndex.empty_streams() -> Map<String, TokStream> { Map::new() }
+
+fn Cli.NavIndex.environment(+d: Cli.Nav.Defs, +methods: Map<String, u64>) -> (String, Map<String, u64>, Map<String, u64>) {
+    let +prelude = if methods.len() == 0 { "" } else { Cli.NavIndex.prelude(d) };
+    let +pt = Lex.lex_source(prelude);
+    let +standard = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
+    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
+        let (es, ns) = state;
+        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
+    };
+    (prelude, effects, defs)
+}
 
 fn Cli.NavIndex.evidence(+db: String, +branch: String, +q: Cli.Nav.Request, +d: Cli.Nav.Defs) -> String needs { Sqlite } {
     let +both = q.cmd == "related" || q.cmd == "context";
@@ -100,11 +103,15 @@ fn Cli.NavIndex.expand(+raw: String, +d: Cli.Nav.Defs, +mode: String, +name: Str
 }
 
 fn Cli.NavIndex.for_query(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String) -> Cli.Nav.Graph {
-    if q.depth == 1 && (q.cmd == "deps" || q.cmd == "callers") {
+    if Cli.NavIndex.direct(q.cmd, q.depth) {
         Cli.NavIndex.scoped(d, q.root, q.reverse)
-    } else if q.reverse == false && (q.cmd == "deps" || q.cmd == "path" || q.cmd == "effects") {
-        Cli.NavIndex.index_query(d, q.root, false, true, None, "")
-    } else { Cli.NavIndex.index_query(d, "", false, false, Some(q), extra) }
+    } else if Cli.NavIndex.forward(q.cmd, q.reverse) {
+        Cli.NavIndex.index_query(d, q.root, false, true, Core.Str.empty_str_map())
+    } else { Cli.NavCache.walk(d, q, extra, Cli.NavIndex.indexed(d, Core.Str.empty_str_map())) }
+}
+
+fn Cli.NavIndex.forward(cmd: String, reverse: bool) -> bool {
+    reverse == false && (cmd == "deps" || cmd == "path" || cmd == "effects")
 }
 
 fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bool) -> String needs { Sqlite } {
@@ -124,17 +131,11 @@ fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bo
     }
 }
 
-fn Cli.NavIndex.index_query(+d: Cli.Nav.Defs, +root: String, reverse: bool, traverse: bool, +query: Option<Cli.Nav.Request>, +extra: String) -> Cli.Nav.Graph {
+fn Cli.NavIndex.index_query(+d: Cli.Nav.Defs, +root: String, reverse: bool, traverse: bool, +reuse: Map<String, String>) -> Cli.Nav.Graph {
     let +methods = Cli.NavIndex.method_names(d);
     let +impl_only = reverse && d.kinds.get_str(root) == "impl";
     let +resolve = methods.len() > 0 && (reverse == false || impl_only);
-    let +prelude = if methods.len() == 0 { "" } else { Cli.NavIndex.prelude(d) };
-    let +pt = Lex.lex_source(prelude);
-    let +standard = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
-    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
-        let (es, ns) = state;
-        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
-    };
+    let (prelude, effects, defs) = Cli.NavIndex.environment(d, methods);
     let +sources = if traverse { Cli.NavIndex.reachable(d, root, effects, defs, methods) }
         else { Cli.NavIndex.sources(d, root, reverse) };
     let +empty = Core.Str.empty_str_map();
@@ -142,25 +143,41 @@ fn Cli.NavIndex.index_query(+d: Cli.Nav.Defs, +root: String, reverse: bool, trav
     let (ordinary, headers, candidates, needed) = for state = (empty, empty, Cli.NavIndex.empty_streams(), none); name in sources {
         let (edges, hs, cs, ns) = state;
         let +src = d.sources.get_str(name);
-        let +ts = Cli.NavIndex.tokens(src, effects, defs, impl_only, methods);
-        let +raw = if impl_only { "" } else { Cli.NavIndex.scan(d, name, ts) };
-        let +h = if resolve == false { hs } else { hs.insert(name, Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts)) };
-        if resolve && Cli.NavIndex.candidate(ts, methods) {
-            let +refs = for m = ns; t in ts.texts {
-                if defs.contains(t) { m.insert(t, 1) } else { m }
-            };
-            (edges.insert(name, raw), h, cs.insert(name, ts), refs.insert(name, 1))
-        } else { (edges.insert(name, raw), h, cs, ns) }
+        let +entry = reuse.get_str(name);
+        if entry != "" && entry.starts_with("M") == false {
+            let +parts = entry.split("\t");
+            let +cut = Core.Str.str_to_u64(parts.get_str(0));
+            let +decl = if cut == 0 { src } else { src.slice(0, cut -| 1).concat("{}") };
+            (edges.insert(name, parts.get_str(1)), hs.insert(name, decl), cs, ns)
+        } else {
+            let +ts = Cli.NavIndex.tokens(src, effects, defs, impl_only, methods);
+            let +raw = if impl_only { "" } else if entry != "" { entry.split("\t").get_str(1) } else { Cli.NavIndex.scan(d, name, ts) };
+            let +h = if resolve == false { hs } else { hs.insert(name, Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts)) };
+            if resolve && Cli.NavIndex.candidate(ts, methods) {
+                let +refs = for m = ns; t in ts.texts {
+                    if defs.contains(t) { m.insert(t, 1) } else { m }
+                };
+                (edges.insert(name, raw), h, cs.insert(name, ts), refs.insert(name, 1))
+            } else { (edges.insert(name, raw), h, cs, ns) }
+        }
     };
-    match query {
-        None => Cli.NavIndex.materialize(d, sources, ordinary, candidates, Cli.NavIndex.method_symbols(d, prelude, headers, needed)),
-        Some(q) => {
-            let +empty_syms = Cli.NavIndex.method_symbols(d, prelude, headers, none);
-            let +base = Cli.NavIndex.materialize(d, sources, ordinary, Cli.NavIndex.empty_streams(), empty_syms);
-            if candidates.len() > 0 && Cli.NavIndex.crosses_method(base, q, extra, candidates) {
-                Cli.NavIndex.materialize(d, sources, ordinary, candidates, Cli.NavIndex.method_symbols(d, prelude, headers, needed))
-            } else { base }
-        },
+    Cli.NavIndex.materialize(d, sources, ordinary, candidates, Cli.NavIndex.method_symbols(d, prelude, headers, needed))
+}
+
+fn Cli.NavIndex.indexed(+d: Cli.Nav.Defs, +saved: Map<String, String>) -> Map<String, String> {
+    let +methods = Cli.NavIndex.method_names(d);
+    let (_prelude, effects, defs) = Cli.NavIndex.environment(d, methods);
+    for cache = saved; name in d.names {
+        if cache.contains(name) { cache } else {
+            let +ts = Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs, false, methods);
+            // WHY: M marks a method site. Otherwise store the body offset plus one, or zero for full source.
+            let +tag = if Cli.NavIndex.candidate(ts, methods) { "M" } else {
+                let +src = d.sources.get_str(name);
+                let +decl = Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts);
+                if decl == src { "0" } else { (decl.len() -| 1).to_string() }
+            };
+            cache.insert(name, tag.concat("\t").concat(Cli.NavIndex.scan(d, name, ts)))
+        }
     }
 }
 
@@ -328,6 +345,27 @@ fn Cli.NavIndex.registrations(+groups: Map<String, String>, +name: String, +ts: 
     }
 }
 
+fn Cli.NavIndex.rows(+raw: String, historical: bool) -> Cli.Nav.Defs {
+    let +err = if raw.starts_with("ERROR") { "DbReadFailed" } else if historical && (raw.is_empty() || raw == "OK") { "SnapshotNotFound" } else { "" };
+    let +empty = Core.Str.empty_str_map();
+    let +rows = raw.split("\n");
+    let (names, kinds, hashes, sources) = for state = (Core.Str.empty_strs(), empty, empty, empty); row in rows {
+        let (ns, ks, hs, ss) = state;
+        let +fields = row.split("|");
+        if fields.len() < 4 {
+            (ns, ks, hs, ss)
+        } else {
+            let +name = fields.get_str(0);
+            let +kind = fields.get_str(1);
+            let +hash = fields.get_str(2);
+            let +off = name.len() +| kind.len() +| hash.len() +| 3;
+            let +src = row.slice(off, row.len()).replace("%0A", "\n").replace("%25", "%");
+            (ns.push(name), ks.insert(name, kind), hs.insert(name, hash), ss.insert(name, src))
+        }
+    };
+    Cli.Nav.Defs { names: names, kinds: kinds, hashes: hashes, sources: sources, layers: empty, groups: empty, error: err }
+}
+
 fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String {
     let +kind = d.kinds.get_str(name);
     let +initial = Cli.NavIndex.add("", d.layers.get_str(name), "implements", "");
@@ -362,7 +400,7 @@ fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String 
 }
 
 fn Cli.NavIndex.scoped(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Cli.Nav.Graph {
-    Cli.NavIndex.index_query(d, root, reverse, false, None, "")
+    Cli.NavIndex.index_query(d, root, reverse, false, Core.Str.empty_str_map())
 }
 
 fn Cli.NavIndex.sources(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Vec<String> {
@@ -400,5 +438,13 @@ law Cli.NavIndex.classify_mentions(x: u64) -> {
     && Cli.NavIndex.classify("fn", "error", at) == "uses_type"
     && Cli.NavIndex.classify("fn", "effect", at) == "uses_effect"
     && Cli.NavIndex.classify("fn", "const", at) == "uses_const"
+}
+
+law Cli.NavIndex.direct_scope(cmd: String, depth: u64) -> {
+    Cli.NavIndex.direct(cmd, depth) == (if cmd == "deps" || cmd == "callers" { depth == 1 } else { false })
+}
+
+law Cli.NavIndex.forward_scope(cmd: String, reverse: bool) -> {
+    Cli.NavIndex.forward(cmd, reverse) == (if reverse { false } else { cmd == "deps" || cmd == "path" || cmd == "effects" })
 }
 

@@ -227,9 +227,11 @@ fn Db.Build.db_check_finish_ir(
     has_ir: bool,
     only_changed: bool,
     reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
-    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), tools.split("\t").get_str(4), Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
+    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), tools.split("\t").get_str(4), trusted, 0, 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
     if vrc != 0 {
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
         vrc
@@ -253,6 +255,7 @@ fn Db.Build.db_check_finish_ir(
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
             // WHY: record_check just revalidated the complete input manifest, including the toolchain.
+            let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, trusted);
             let _sn = Db.Inspect.save_verified_snap(db, branch, Core.Hash.content_hash(f"dirt-toolchain-v6\n${tools}"));
             let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
             0
@@ -310,7 +313,7 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, +tools: String, as_json: bool, reuse: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
@@ -335,7 +338,7 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, +tools: St
                 (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
             }
         } else {
-            (Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse), "", false)
+            (Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted), "", false)
         }
     }
 }
@@ -363,7 +366,7 @@ fn Db.Build.verify_laws_arena(
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Core.Hash.compiler_id() } else { "" };
-        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, false, true)
+        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Util.empty_u64_map(), 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true)
     }
 }
 
@@ -377,7 +380,8 @@ fn Db.Build.verify_laws_arena_inner(
     +branch: String,
     +z3_ver: String,
     +compiler_hash: String,
-    +batch: DbQuery,
+    +trusted: Map<String, u64>,
+    hits: u64,
     passed: u64,
     cached: u64,
     +extra: String,
@@ -388,6 +392,7 @@ fn Db.Build.verify_laws_arena_inner(
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= law_names.len() {
 
+        let _report = if quiet == false && hits > 0 { Io.println(f"local receipts: ${hits}/${law_names.len()} reused") } else { true };
         if quiet { err_rc } else { Smt.print_law_summary(passed, cached, extra, fail_lines, err_rc) }
     } else if idx == 0 && Smt.Cert.prepare(db_path) == false {
         let _e = Io.println("error: ProofStoreUnavailable");
@@ -398,8 +403,8 @@ fn Db.Build.verify_laws_arena_inner(
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
         let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash);
         let mk = Arena.mark();
-        let verdict = Smt.Cert.verify(db_path, branch, lname, smt, sh, goal, reuse);
-        let is_cached = verdict == 1;
+        let verdict = Db.Receipt.verify(db_path, branch, lname, smt, sh, goal, reuse, trusted);
+        let is_cached = verdict == 1 || verdict == 4;
         let _ar = Arena.reset(mk);
         if verdict == 3 { let _e = Io.println(f"error: ProofWriteFailed (${lname})"); 3 } else if verdict != 0 {
             let +albl = law_labels.get_str(idx);
@@ -412,7 +417,7 @@ fn Db.Build.verify_laws_arena_inner(
             };
 
             let +nc = if is_cached { cached.wrap_add(1) } else { cached };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse)
         } else {
             let +native_ce = Smt.Eval.find_counterexample(smt);
             let _u = if db_path != "" {
@@ -429,7 +434,7 @@ fn Db.Build.verify_laws_arena_inner(
             };
             let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
             let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse)
         }
     }
 }

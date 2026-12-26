@@ -43,7 +43,7 @@ fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs {
 fn Cli.Execute.invoke(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
     let path = q.spec.path;
     if path == "check" {
-        Cli.Execute.verify(av)
+        Cli.Execute.verify(if q.call.options.contains("--full") { av.push("--no-cache") } else { av })
     } else if q.call.options.contains("--coverage") {
         (Db.Policy.check_gates_post_cov(q.db, q.branch), "", "")
     } else if path == "<file.dirt>" {
@@ -117,18 +117,22 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
     if err != "" {
         Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
     } else {
-        let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"));
+        let pinned = Cli.Execution.pin_read(parsed);
+        let lazy = pinned && Cli.Execution.defer_identity(parsed);
+        let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"), lazy);
         let guard = Cli.Execution.guard(ctx);
         let q = Cli.Execution.attach(parsed, ctx);
-        if guard != "" {
+        let result = if guard != "" {
             Cli.Render.whole(q, Cli.Result.text(9, guard.split(" ").get_str(0), f"error: ${guard}"))
         } else {
-            let snapshot = Cli.Page.snapshot(q);
             let r = if s.path == "check" && q.call.options.contains("--discoverability") {
                 Cli.Discovery.run()
             } else { Cli.Execute.dispatch(q) };
-            Cli.Render.checked(q, r, snapshot)
-        }
+            Cli.Render.checked(q, r, Cli.Execution.page_identity(q, r, lazy))
+        };
+        if pinned && Core.Sql.read_boundary(q.db, false) == false {
+            Cli.Render.whole(q, Cli.Result.failure("DbReadFailed", "Cannot close read snapshot"))
+        } else { result }
     }
 }
 

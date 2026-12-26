@@ -8,7 +8,7 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
         let parts = arg.split(":");
         let name = parts.get_str(0);
         let rng = if parts.len() == 2 { parts.get_str(1) } else { fallback };
-        let src = Db.Schema.get_def_src(call.db, call.branch, name);
+        let src = Cli.Query.read_src(call, name);
         if Cli.Query.absent(src) {
             break (l, r, name)
         } else {
@@ -73,7 +73,7 @@ fn Cli.Query.grep(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlit
     let direct = names_only && regex == false && pat.contains("\n") == false && names.len() > 0;
     if direct { Cli.Query.table(0, raw, "name") } else {
         let (ls, rs) = for (l, r) = (Core.Str.empty_strs(), Core.Str.empty_strs()); name in names {
-            let lines = Db.Schema.get_def_src(call.db, call.branch, name).split("\n");
+            let lines = Cli.Query.read_src(call, name).split("\n");
             let hits = Cli.Query.matches(lines, pat, regex);
             if names_only {
                 if hits.len() == 0 { (l, r) } else { (l.push(name), r.push(f"{\"name\":\"${name.json_escape()}\"}")) }
@@ -147,6 +147,10 @@ fn Cli.Query.range(+rng: String, n: u64) -> (u64, u64) {
     let b = Core.Str.str_to_u64(v.get_str(1));
     let stop = if rng != "" && rng.contains("..") == false { a } else if b == 0 { n } else { b };
     (a.sat_sub(1), if stop > n { n } else { stop })
+}
+
+fn Cli.Query.read_src(+call: Cli.Contract.Call, +name: String) -> String needs { Sqlite } {
+    Core.Sql.run_ro(call.db, Core.Sql.from("defs").select("src").where_eq("branch", call.branch).where_eq("name", name))
 }
 
 fn Cli.Query.related_missing(+call: Cli.Contract.Call, +name: String) -> Cli.Contract.Result needs { Sqlite } {
