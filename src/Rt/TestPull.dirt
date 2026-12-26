@@ -1,0 +1,133 @@
+host_test Rt.TestPull.selftest_pull_http() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,sys,subprocess as sp,tempfile,ctypes
+from pathlib import Path
+with tempfile.TemporaryDirectory(prefix='apparent-dev-dirt-pull-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ for name,src in (('mem',r'''fn main() -> u64 {
+    provide { MemHttp, MemTestCtl } {
+        let _stub = TestCtl.stub_http("http://mock/test", "abc");
+        let old = match HttpClient.get("http://mock/test") { Ok(s) => s == "abc", Err(_) => false };
+        let missing = match HttpClient.stream_open("GET", "http://mock/absent", "", "", 10) { Err(_) => true, Ok(_) => false };
+        let count = for acc = 0; i in 0..80 {
+            match HttpClient.stream_open("GET", "http://mock/test", "", "", 0) {
+                Err(_) => break 999,
+                Ok(id) => {
+                    let head = match HttpClient.stream_head(id) { Ok(h) => h.starts_with("HTTP/1.1 200"), Err(_) => false };
+                    let zero = match HttpClient.stream_read(id, 0) { Err(_) => true, Ok(_) => false };
+                    let first = match HttpClient.stream_read(id, 2) { Ok(b) => b.len() == 2 && b.byte_at(0) == 97, Err(_) => false };
+                    let last = match HttpClient.stream_read(id, 2) { Ok(b) => b.len() == 1 && b.byte_at(0) == 99, Err(_) => false };
+                    let eof = match HttpClient.stream_read(id, 1) { Ok(b) => b.len() == 0, Err(_) => false };
+                    let closed = match HttpClient.stream_close(id) { Ok(v) => v, Err(_) => false };
+                    let stale = match HttpClient.stream_close(id) { Err(_) => true, Ok(_) => false };
+                    if head && zero && first && last && eof && closed && stale { acc.wrap_add(1) } else { break 998 }
+                },
+            }
+        };
+        if old && missing && count == 80 { 0 } else { 1 }
+    }
+}
+'''),('client',r'''fn Demo.read(id: u64, limit: u64) -> u64 needs { HttpClient, Io, Arena } {
+    let count = for acc = 0; i in 0..10000 {
+        let mark = Arena.mark();
+        match HttpClient.stream_read(id, limit) {
+            Err(e) => { let _log = Io.println(e.msg); let _reset = Arena.reset(mark); break 999999 },
+            Ok(b) => if b.len() == 0 { let _reset = Arena.reset(mark); break acc } else if b.len() > limit { let _reset = Arena.reset(mark); break 888888 } else {
+                let good = for ok = true; k in 0..b.len() { ok && b.byte_at(k) == acc.wrap_add(k).bit_and(255).to_u8() };
+                if good { let next = acc.wrap_add(b.len()); let _reset = Arena.reset(mark); next } else { let _reset = Arena.reset(mark); break 777777 }
+            },
+        }
+    };
+    count
+}
+fn main() -> u64 {
+    provide { RealHttpClient, RealIo, RealEnv, RealArena } {
+        let url = Env.get("TEST_URL");
+        let mode = Env.get("MODE");
+        match HttpClient.stream_open("POST", url, "X-Test: ok", "test", 1500) {
+            Err(e) => { let _log = Io.println(e.msg); 2 },
+            Ok(id) => {
+                let head = match HttpClient.stream_head(id) { Ok(h) => h, Err(e) => e.msg };
+                let _log = Io.println(head);
+                let result = if mode == "binary" { Demo.read(id, 113) } else {
+                    for acc = 0; i in 0..20 {
+                        match HttpClient.stream_read(id, 3) {
+                            Err(e) => { let _log = Io.println(e.msg); break 999999 },
+                            Ok(b) => if b.len() == 0 { break acc } else {
+                                let _v = for v = 0; j in 0..b.len() { let _x = Io.println(b.byte_at(j).to_string()); v };
+                                let n = acc.wrap_add(b.len());
+                                if n >= 9 { break n } else { n }
+                            },
+                        }
+                    }
+                };
+                let _n = Io.println(result.to_string());
+                let closed = match HttpClient.stream_close(id) { Ok(v) => v, Err(_) => false };
+                let stale = match HttpClient.stream_read(id, 1) { Err(_) => true, Ok(_) => false };
+                if closed && stale { 0 } else { 3 }
+            },
+        }
+    }
+}
+''')):
+  Path(name+'.dirt').write_text(src)
+  sp.run([sys.argv[1],name+'.dirt',name+'bin'],check=True)
+ Path('libcurl.so.4').write_bytes(b'')
+ env=dict(os.environ,LD_LIBRARY_PATH=tmp,TEST_URL='http://127.0.0.1:1')
+ sp.run(['./membin'],env=env,check=True)
+ p=sp.run(['./clientbin'],env=env,capture_output=True)
+ assert p.returncode==2 and b'requires libcurl.so.4' in p.stdout,p
+ Path('libcurl.so.4').unlink()
+ p=sp.run(['./clientbin'],env=dict(os.environ,TEST_URL='file:///'),capture_output=True)
+ assert p.returncode==2 and b'Invalid HTTP stream request' in p.stdout,p
+ try:ctypes.CDLL('libcurl.so.4').curl_multi_poll
+ except (AttributeError,OSError):sys.exit(0)
+ import os,subprocess as sp, socket,threading,time
+ def test(mode):
+  server=socket.socket()
+  server.bind(('127.0.0.1',0));server.listen();server.settimeout(4)
+  url='http://127.0.0.1:'+str(server.getsockname()[1])
+  events=[]
+  def serve():
+   try:
+    c,_=server.accept()
+    with c:
+     c.settimeout(3)
+     data=b''
+     while not data.endswith(b'\r\n\r\ntest'):
+      b=c.recv(4096)
+      if not b: return
+      data+=b
+     assert b'X-Test: ok' in data
+     h=b'HTTP/1.1 200 OK\r\nX-Reply: yes\r\n'
+     if mode=='binary': c.sendall(h+b'Content-Length: 262144\r\n\r\n'+bytes(range(256))*1024)
+     elif mode=='short': c.sendall(h+b'Content-Length: 20\r\n\r\nabc');return
+     elif mode=='timeout': c.sendall(h+b'Content-Length: 20\r\n\r\n')
+     elif mode=='redirect': c.sendall(b'HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n')
+     else:
+      c.sendall(h+b'Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ndat\r\n')
+      time.sleep(.08);c.sendall(b'6\r\na: A\n\n\r\n')
+     events.append(c.recv(1))
+   except Exception as e:events.append(str(e))
+   finally:server.close()
+  t=threading.Thread(target=serve);t.start()
+  env=dict(os.environ,TEST_URL=url,MODE=mode,http_proxy='http://127.0.0.1:1',no_proxy='',NO_PROXY='')
+  p=sp.run(['./clientbin'],env=env,capture_output=True,timeout=6);t.join()
+  if mode=='short':
+   assert p.returncode in (2,3) and b'transfer failed' in p.stdout,p
+  elif mode=='timeout':
+   assert p.returncode==3 and b'stream timeout' in p.stdout and events==[b''],(p,events)
+  else:
+   assert p.returncode==0 and events==[b''],(p,events)
+   if mode=='sse':
+    assert b'X-Reply: yes' in p.stdout and p.stdout.endswith(b'100\n97\n116\n97\n58\n32\n65\n10\n10\n9\n'),p
+   if mode=='binary':assert p.stdout.endswith(b'262144\n'),p
+   if mode=='redirect':assert b'302 Found' in p.stdout,p
+ for m in ['sse','binary','short','timeout','redirect']:test(m)
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

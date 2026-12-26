@@ -1,0 +1,236 @@
+@runtime(ext) fn Rt.Pull.body(ptr: u64, size: u64, count: u64, s: u64) -> u64 {
+    let +n = size.wrap_mul(count);
+    if n > 16384 { 0 } else if __dirt_ld64(s, 72) != 0 {
+        let _pause = __dirt_st64(s, 80, 1);
+        268435457
+    } else {
+        let _copy = Rt.Core.rt_memcpy(__dirt_ld64(s, 104), ptr, n);
+        let _len = __dirt_st64(s, 72, n);
+        n
+    }
+}
+
+@runtime(ext) fn Rt.Pull.close(s: u64) -> u64 {
+    if s == 0 { Rt.Pull.error(__dirt_str_ptr("Invalid HTTP stream")) } else {
+        let _drop = Rt.Pull.drop(s);
+        Rt.Test.rt__res_ok(1)
+    }
+}
+
+@runtime(ext) fn Rt.Pull.create(mem: u64, extra: u64) -> u64 {
+    // WHY: The handle and its callbacks must survive a caller resetting a scratch arena between reads.
+    let +slot = Rt.Pull.slot(64, 0);
+    let +size = extra.wrap_add(82040);
+    let +s = if slot == 0 || size < extra { 0 } else { __dirt_sys6(9, 0, size, 3, 34, 18446744073709551615, 0) };
+    if s == 0 || s >= 18446744073709547520 { 0 } else {
+        // WHY: id, slot, mem, easy, multi, slist, head len, ready, offset, left, pause, done, scratch, ptr, head, body.
+        let _size = __dirt_st64(s, 65648, size);
+        let +id = __dirt_gget(683).wrap_add(1);
+        let _next = __dirt_gset(683, id);
+        let _id = __dirt_st64(s, 0, id);
+        let _slot = __dirt_st64(s, 8, slot);
+        let _mem = __dirt_st64(s, 16, mem);
+        let _buf = __dirt_st64(s, 104, s.wrap_add(65656));
+        let _put = __dirt_gset(slot, s);
+        s
+    }
+}
+
+@runtime(ext) fn Rt.Pull.drop(s: u64) -> u64 {
+    let +easy = __dirt_ld64(s, 24);
+    let +multi = __dirt_ld64(s, 32);
+    let +list = __dirt_ld64(s, 40);
+    let _remove = if easy != 0 && multi != 0 { __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_remove_handle")), multi, easy, 0, 0, 0, 0) } else { 0 };
+    let _easy = if easy != 0 { __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_easy_cleanup")), easy, 0, 0, 0, 0, 0) } else { 0 };
+    let _multi = if multi != 0 { __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_cleanup")), multi, 0, 0, 0, 0, 0) } else { 0 };
+    let _list = if list != 0 { __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_slist_free_all")), list, 0, 0, 0, 0, 0) } else { 0 };
+    let _clear = __dirt_gset(__dirt_ld64(s, 8), 0);
+    __dirt_sys6(11, s, __dirt_ld64(s, 65648), 0, 0, 0, 0)
+}
+
+@runtime(ext) fn Rt.Pull.error(msg: u64) -> u64 {
+    Rt.Test.rt__res_err1(msg, __dirt_str_ptr("HttpClient.stream"))
+}
+
+@runtime(ext) fn Rt.Pull.ext__MemHttp__stream_close(id: u64) -> u64 {
+    Rt.Pull.close(Rt.Pull.lookup(id, 1))
+}
+
+@runtime(ext) fn Rt.Pull.ext__MemHttp__stream_head(id: u64) -> u64 {
+    Rt.Pull.head(Rt.Pull.lookup(id, 1))
+}
+
+@runtime(ext) fn Rt.Pull.ext__MemHttp__stream_open(_method: u64, url: u64, _headers: u64, _body: u64, _timeout_ms: u64) -> u64 {
+    let +raw = Rt.Http.rt_memhttp_get_raw(url);
+    if Rt.Core.rt__str_starts_with(raw, __dirt_str_ptr("ERROR:")) == 1 { Rt.Pull.error(raw) } else {
+        let +s = Rt.Pull.create(1, Rt.Core.rt__str_len(raw));
+        if s == 0 { Rt.Pull.error(__dirt_str_ptr("HTTP stream limit")) } else {
+            let +n = Rt.Core.rt__str_len(raw);
+            let _copy = Rt.Core.rt_memcpy(__dirt_ld64(s, 104), raw, n);
+            let _len = __dirt_st64(s, 72, n);
+            let _done = __dirt_st64(s, 88, 1);
+            Rt.Test.rt__res_ok(__dirt_ld64(s, 0))
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.ext__MemHttp__stream_read(id: u64, max_bytes: u64) -> u64 {
+    Rt.Pull.read(Rt.Pull.lookup(id, 1), max_bytes)
+}
+
+@runtime(ext) fn Rt.Pull.ext__RealHttpClient__stream_close(id: u64) -> u64 {
+    Rt.Pull.close(Rt.Pull.lookup(id, 0))
+}
+
+@runtime(ext) fn Rt.Pull.ext__RealHttpClient__stream_head(id: u64) -> u64 {
+    Rt.Pull.head(Rt.Pull.lookup(id, 0))
+}
+
+@runtime(ext) fn Rt.Pull.ext__RealHttpClient__stream_open(method: u64, url: u64, headers: u64, body: u64, timeout_ms: u64) -> u64 {
+    if (Rt.Core.rt__str_starts_with(url, __dirt_str_ptr("http://")) == 0 && Rt.Core.rt__str_starts_with(url, __dirt_str_ptr("https://")) == 0) || Rt.Strings.has_nul(url) || Rt.Strings.has_nul(method) || Rt.Strings.has_nul(headers) || Rt.Core.rt__str_contains(method, __dirt_str_ptr("\r")) == 1 || Rt.Core.rt__str_contains(method, __dirt_str_ptr("\n")) == 1 || timeout_ms > 2147483647 {
+        Rt.Pull.error(__dirt_str_ptr("Invalid HTTP stream request"))
+    } else if Rt.Pull.lib() == 0 || Rt.Pull.sym(__dirt_str_ptr("curl_multi_poll")) == 0 {
+        Rt.Pull.error(__dirt_str_ptr("HTTP streaming requires libcurl.so.4 with curl_multi_poll"))
+    } else {
+        let +s = Rt.Pull.create(0, 0);
+        if s == 0 { Rt.Pull.error(__dirt_str_ptr("HTTP stream limit")) } else {
+            let +timeout = if timeout_ms == 0 { 30000 } else { timeout_ms };
+            let +rc = if Rt.Pull.setup(s, method, url, headers, body, timeout) == 1 { Rt.Pull.pump(1048576, s, 1) } else { 1 };
+            if rc != 0 || __dirt_ld64(s, 56) == 0 { Rt.Pull.fail(s, rc) } else { Rt.Test.rt__res_ok(__dirt_ld64(s, 0)) }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.ext__RealHttpClient__stream_read(id: u64, max_bytes: u64) -> u64 {
+    Rt.Pull.read(Rt.Pull.lookup(id, 0), max_bytes)
+}
+
+@runtime(ext) fn Rt.Pull.fail(s: u64, rc: u64) -> u64 {
+    let _drop = Rt.Pull.drop(s);
+    Rt.Pull.error(if rc == 28 { __dirt_str_ptr("HTTP stream timeout") } else { __dirt_str_ptr("HTTP stream transfer failed") })
+}
+
+@runtime(ext) fn Rt.Pull.head(s: u64) -> u64 {
+    if s == 0 { Rt.Pull.error(__dirt_str_ptr("Invalid HTTP stream")) } else if __dirt_ld64(s, 16) == 1 {
+        Rt.Test.rt__res_ok(__dirt_str_ptr("HTTP/1.1 200 OK\r\n\r\n"))
+    } else {
+        let +n = __dirt_ld64(s, 48);
+        let +out = Rt.Core.rt_str_alloc(n.wrap_add(1));
+        let _copy = Rt.Core.rt_memcpy(out, s.wrap_add(112), n);
+        Rt.Test.rt__res_ok(Rt.Strings.rt_str_finish(out, n))
+    }
+}
+
+@runtime(ext) fn Rt.Pull.header(ptr: u64, size: u64, count: u64, s: u64) -> u64 {
+    let +n = size.wrap_mul(count);
+    let +off = __dirt_ld64(s, 48);
+    let +buf = s.wrap_add(112);
+    if __dirt_ld64(s, 56) == 1 { n } else if n > 65536 || off.wrap_add(n) > 65536 { 0 } else {
+        let _copy = Rt.Core.rt_memcpy(buf.wrap_add(off), ptr, n);
+        let +end = off.wrap_add(n);
+        let +blank = n == 2 && __dirt_ld8(ptr, 0) == 13 && __dirt_ld8(ptr, 1) == 10;
+        let +interim = blank && end >= 12 && __dirt_ld8(buf, 9) == 49;
+        let _len = __dirt_st64(s, 48, if interim { 0 } else { end });
+        let _ready = if blank && interim == false { __dirt_st64(s, 56, 1) } else { 0 };
+        n
+    }
+}
+
+@runtime(ext) fn Rt.Pull.lib() -> u64 {
+    let +prev = __dirt_gget(681);
+    if prev != 0 { prev } else {
+        let +lib = __dirt_dlopen(__dirt_str_ptr("libcurl.so.4"), 1);
+        let _save = __dirt_gset(681, lib);
+        lib
+    }
+}
+
+@runtime(ext) fn Rt.Pull.lines(rem: u64, s: u64, lines: u64, i: u64) -> u64 {
+    if i == Rt.Core.rt__array_len(lines) { 1 } else if rem == 0 { 0 } else {
+        let +line = Rt.Core.rt__str_trim(Rt.Coll.rt__array_get_str(lines, i));
+        if Rt.Core.rt__str_contains(line, __dirt_str_ptr("\r")) == 1 { 0 } else if Rt.Core.rt__str_len(line) == 0 { Rt.Pull.lines(rem.sat_sub(1), s, lines, i.wrap_add(1)) } else {
+            let +list = __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_slist_append")), __dirt_ld64(s, 40), line, 0, 0, 0, 0);
+            if list == 0 { 0 } else {
+                let _save = __dirt_st64(s, 40, list);
+                Rt.Pull.lines(rem.sat_sub(1), s, lines, i.wrap_add(1))
+            }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.lookup(id: u64, mem: u64) -> u64 {
+    let +slot = if id == 0 { 0 } else { Rt.Pull.slot(64, id) };
+    let +s = if slot == 0 { 0 } else { __dirt_gget(slot) };
+    if s != 0 && __dirt_ld64(s, 16) == mem { s } else { 0 }
+}
+
+@runtime(ext) fn Rt.Pull.opt(set: u64, easy: u64, key: u64, value: u64) -> u64 {
+    __dirt_ccall(set, easy, key, value, 0, 0, 0).bit_and(4294967295)
+}
+
+@runtime(ext) fn Rt.Pull.pump(rem: u64, s: u64, opening: u64) -> u64 {
+    let +multi = __dirt_ld64(s, 32);
+    let +scratch = s.wrap_add(96);
+    if __dirt_ld64(s, 72) != 0 || __dirt_ld64(s, 88) == 1 || (opening == 1 && __dirt_ld64(s, 56) == 1) { 0 } else if rem == 0 { 28 } else {
+        let +paused = __dirt_ld64(s, 80);
+        let _resume = __dirt_st64(s, 80, 0);
+        let +bad = paused == 1 && __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_easy_pause")), __dirt_ld64(s, 24), 0, 0, 0, 0, 0).bit_and(4294967295) != 0;
+        if bad || __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_perform")), multi, scratch, 0, 0, 0, 0).bit_and(4294967295) != 0 { 1 } else if __dirt_ld64(s, 96).bit_and(4294967295) == 0 {
+            let +msg = __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_info_read")), multi, scratch, 0, 0, 0, 0);
+            let _done = __dirt_st64(s, 88, 1);
+            if msg == 0 { 1 } else { __dirt_ld64(msg, 16).bit_and(4294967295) }
+        } else if __dirt_ld64(s, 72) != 0 || (opening == 1 && __dirt_ld64(s, 56) == 1) { 0 } else if __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_poll")), multi, 0, 0, 1000, scratch, 0).bit_and(4294967295) != 0 { 1 } else {
+            Rt.Pull.pump(rem.sat_sub(1), s, opening)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.read(s: u64, max_bytes: u64) -> u64 {
+    if s == 0 || max_bytes == 0 { Rt.Pull.error(__dirt_str_ptr("Invalid HTTP stream or read size")) } else {
+        let +rc = Rt.Pull.pump(1048576, s, 0);
+        if rc != 0 { Rt.Pull.fail(s, rc) } else {
+            let +off = __dirt_ld64(s, 64);
+            let +left = __dirt_ld64(s, 72);
+            let +cap = if max_bytes > 16384 { 16384 } else { max_bytes };
+            let +n = if left > cap { cap } else { left };
+            let +data = __dirt_alloc(n.wrap_add(1));
+            let _copy = Rt.Core.rt_memcpy(data, __dirt_ld64(s, 104).wrap_add(off), n);
+            let +out = __dirt_alloc(16);
+            let _size = __dirt_st64(out, 0, n);
+            let _ptr = __dirt_st64(out, 8, data);
+            let _off = __dirt_st64(s, 64, if left == n { 0 } else { off.wrap_add(n) });
+            let _left = __dirt_st64(s, 72, left.sat_sub(n));
+            Rt.Test.rt__res_ok(out)
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.setup(s: u64, method: u64, url: u64, headers: u64, body: u64, timeout: u64) -> u64 {
+    let +easy = __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_easy_init")), 0, 0, 0, 0, 0, 0);
+    let +multi = __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_init")), 0, 0, 0, 0, 0, 0);
+    let _easy = __dirt_st64(s, 24, easy);
+    let _multi = __dirt_st64(s, 32, multi);
+    let +set = Rt.Pull.sym(__dirt_str_ptr("curl_easy_setopt"));
+    let +n = Rt.Core.rt__str_len(body);
+    if easy == 0 || multi == 0 || Rt.Pull.lines(256, s, Rt.Text.rt__str_lines(headers), 0) == 0 { 0 } else {
+        // WHY: libcurl HTTP(S) only, explicit empty proxy, no redirects, HTTP/1.1, no signals and total timeout.
+        let +policy = Rt.Pull.opt(set, easy, 181, 3) == 0 && Rt.Pull.opt(set, easy, 10004, __dirt_str_ptr("")) == 0 && Rt.Pull.opt(set, easy, 52, 0) == 0 && Rt.Pull.opt(set, easy, 84, 2) == 0 && Rt.Pull.opt(set, easy, 99, 1) == 0 && Rt.Pull.opt(set, easy, 155, timeout) == 0;
+        let +request = Rt.Pull.opt(set, easy, 10002, url) == 0 && Rt.Pull.opt(set, easy, 10036, method) == 0 && Rt.Pull.opt(set, easy, 10023, __dirt_ld64(s, 40)) == 0;
+        let +payload = if Rt.Core.rt__str_eq(method, __dirt_str_ptr("HEAD")) == 1 { Rt.Pull.opt(set, easy, 44, 1) == 0 } else { n == 0 || (Rt.Pull.opt(set, easy, 60, n) == 0 && Rt.Pull.opt(set, easy, 10165, body) == 0) };
+        let +callbacks = Rt.Pull.opt(set, easy, 10001, s) == 0 && Rt.Pull.opt(set, easy, 20011, __dirt_fn_addr("Rt.Pull.body")) == 0 && Rt.Pull.opt(set, easy, 10029, s) == 0 && Rt.Pull.opt(set, easy, 20079, __dirt_fn_addr("Rt.Pull.header")) == 0;
+        if policy && request && payload && callbacks && __dirt_ccall(Rt.Pull.sym(__dirt_str_ptr("curl_multi_add_handle")), multi, easy, 0, 0, 0, 0).bit_and(4294967295) == 0 { 1 } else { 0 }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.slot(rem: u64, id: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +p = rem.wrap_add(899);
+        let +s = __dirt_gget(p);
+        if (s == 0 && id == 0) || (s != 0 && __dirt_ld64(s, 0) == id) { p } else { Rt.Pull.slot(rem.sat_sub(1), id) }
+    }
+}
+
+@runtime(ext) fn Rt.Pull.sym(name: u64) -> u64 {
+    __dirt_dlsym(__dirt_gget(681), name)
+}
+

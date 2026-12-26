@@ -146,15 +146,18 @@ host_test Rt.TestRt2.selftest_http_client_and_rs256_hmac() {
     provide { RealFs } { provide { RealProcess } {
         let +srv_py = r#"import socket
 s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',18981));s.listen(16)
-for _ in range(3):
- c,_=s.accept();d=b''
+for _ in range(6):
+ c,peer=s.accept();d=b''
  while b'\r\n\r\n' not in d: d+=c.recv(4096)
  h,r=d.split(b'\r\n\r\n',1);hs=h.decode();m=hs.split()[0];cl=0
  for l in hs.splitlines():
   if l.lower().startswith('content-length:'): cl=int(l.split(':',1)[1])
  while len(r)<cl: r+=c.recv(65536)
  body=r[:cl]
- if m=='POST':
+ if '/marker' in hs:
+  assert 'If-None-Match: *' in hs and m=='PUT'
+  c.sendall([b'broken',b'BAD 200 OK',b'HTTP/1.1 412 Precondition Failed'][_-3]+b'\r\nContent-Length: 0\r\n\r\n')
+ elif m=='POST':
   a=int('Authorization: Bearer ghp_test123' in hs);v=int('X-GitHub-Api-Version: 2022-11-28' in hs)
   rb=(body.decode()+'|auth=%d|ver=%d'%(a,v)).encode()
   c.sendall(('HTTP/1.1 201 Created\r\nX-Echo-Method: POST\r\nX-Custom-Resp: demo-ok\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%len(rb)).encode()+rb)
@@ -180,6 +183,14 @@ fn main() -> String {
         let +r1 = retry_post(200);
         let +r2 = match Http.request("PATCH", "http://127.0.0.1:18981/v1/issues/7", "Accept: application/json", "state=closed") { Result::Ok(v) => v, Result::Err(e) => e.msg };
         let +st3 = match Http.request_stream("PUT", "http://127.0.0.1:18981/v1/stream", "Content-Type: application/octet-stream", "/tmp/dt_hc_in.dat", "/tmp/dt_hc_out.dat") { Result::Ok(c) => c, Result::Err(_e) => 0 };
+        let +marker = "http://127.0.0.1:18981/marker";
+        let +cond = "If-None-Match: *";
+        let +statuses = provide { RealHttpClient } {
+            let +missing = match HttpClient.request_ex("PUT", marker, cond, "a", 2000, 0) { Err(_) => true, Ok(_) => false };
+            let +invalid = match HttpClient.request_ex("PUT", marker, cond, "b", 2000, 0) { Err(_) => true, Ok(_) => false };
+            let +exists = match HttpClient.request_ex("PUT", marker, cond, "c", 2000, 0) { Ok(s) => s.starts_with("412\n"), Err(_) => false };
+            missing && invalid && exists
+        };
         let +ok_rerr = match Http.request("GET", "http://127.0.0.1:1/nope", "", "") { Result::Ok(_v) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request") };
         let +ok_serr = match Http.request_stream("GET", "http://127.0.0.1:1/nope", "", "", "/tmp/dt_hc_err.dat") { Result::Ok(_c) => false, Result::Err(e) => e.msg.starts_with("ERROR:") && e.trace().contains("Http.request_stream") };
         let _srv = Async.scope_await(sc, t);
@@ -202,7 +213,7 @@ fn main() -> String {
         let +ok_r2 = r2.starts_with("200\n") && r2.contains("X-Echo-Method: PATCH") && r2.contains("\n\nstate=closed|patch");
         let +ok_hm = hm == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" && hv1 && hv2 && hv3 == false;
         let +ok_jwt = tok.starts_with("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") && vok == payload && vbad_sig == "" && vbad_pay == "";
-        let +ok_err = ok_rerr && ok_serr;
+        let +ok_err = ok_rerr && ok_serr && statuses;
         f"r1=${ok_r1.to_string()}|r2=${ok_r2.to_string()}|st3=${st3.to_string()}|seq=${stream_eq.to_string()}|err=${ok_err.to_string()}|hm=${ok_hm.to_string()}|jwt=${ok_jwt.to_string()}"
     } } } } }
 }
