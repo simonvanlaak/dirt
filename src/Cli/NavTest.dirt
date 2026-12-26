@@ -96,6 +96,16 @@ fn Cli.NavTest.graph(+db: String) -> u64 needs { Sqlite } {
         .wrap_add(assert(reg.contains("dispatch") && reg.contains("Demo.route") && reg.contains("provides"), f"dispatch and providers ${reg}"))
 }
 
+fn Cli.NavTest.neighborhood(+db: String) -> u64 needs { Sqlite } {
+    let +roots = "Demo.root Demo.mid Demo.route Demo.run Demo.end Demo.big".split(" ");
+    for failures = 0.to_u64(); root in roots {
+        let +q = Cli.Nav.Request { cmd: "context", root: root, target: "", task: "edit", depth: 1, reverse: false, tree: false, contracts: false, budget: 1200 };
+        let +local = Cli.NavLocal.context(db, "dev", q);
+        let +full = Cli.Nav.complete(db, "dev", "", q);
+        failures +| assert(local.status == 0 && Cli.NavTest.text(local) == Cli.NavTest.text(full) && Core.Str.join_strs_loop(local.records.len(), local.records, 0, "\n", "") == Core.Str.join_strs_loop(full.records.len(), full.records, 0, "\n", ""), f"direct context parity for ${root}")
+    }
+}
+
 fn Cli.NavTest.query(+db: String, +cmd: String, +name: String, depth: u64) -> Cli.Nav.Result needs { Sqlite } {
     Cli.Nav.query(db, "dev", cmd, Core.Str.empty_strs().push(name).push("Demo.end"), "edit", "", depth, false, false, false, 1200)
 }
@@ -155,7 +165,7 @@ host_test Cli.NavTest.navigation() {
             let +a = Cli.NavTest.graph(db);
             let +b = Cli.NavTest.context(db, sid);
             let +c = Cli.NavTest.details(db);
-            let +cached = Cli.NavTest.cached(db);
+            let +cached = Cli.NavTest.neighborhood(db) +| Cli.NavTest.cached(db);
             let _clean = Core.Proc.run_out("rm", "-f", db, "", "", "");
             let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
             a +| b +| c +| cached +| assert(Cli.Nav.guide().contains("--since"), "snapshot discovery")

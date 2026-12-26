@@ -1,0 +1,56 @@
+fn Cli.NavLocal.context(+db: String, +branch: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
+    let +parts = q.root.split(".");
+    let +leaf = parts.get_str(parts.len() -| 1);
+    let +d = Cli.NavLocal.read(db, branch, leaf);
+    if d.error != "" || leaf == "" || d.kinds.get_str(q.root) != "fn" || d.sources.get_str(q.root) == "" {
+        Cli.Nav.complete(db, branch, "", q)
+    } else {
+        let +methods = Cli.NavIndex.method_names(d);
+        let (_prelude, effects, defs) = Cli.NavIndex.environment(d, methods);
+        let +root = Cli.NavIndex.tokens(d.sources.get_str(q.root), effects, defs, false, methods);
+        // WHY: Receiver edges point to impl owners. Only a method on the root can add one to a direct function walk.
+        if methods.len() > 0 && Cli.NavIndex.candidate(root, methods) {
+            Cli.Nav.complete(db, branch, "", q)
+        } else {
+            // WHY: Dispatch can reach a function without naming it only when that function registers a handler.
+            let +registered = d.sources.get_str(q.root).contains("register");
+            let +sources = for names = Core.Str.empty_strs(); n in d.names {
+                let +src = d.sources.get_str(n);
+                if n == q.root || src.contains(leaf) || (registered && src.contains("dispatch")) { names.push(n) } else { names }
+            };
+            let +links = for m = Core.Str.empty_str_map(); name in sources {
+                let +ts = if name == q.root { root } else { Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs, false, methods) };
+                m.insert(name, Cli.NavIndex.scan(d, name, ts))
+            };
+            let +empty = Cli.NavIndex.method_symbols(d, "", Core.Str.empty_str_map(), Core.Util.empty_u64_map());
+            let +g = Cli.NavIndex.materialize(d, sources, links, Cli.NavIndex.empty_streams(), empty);
+            let +w = Cli.NavWalk.walk(g, q, Cli.NavIndex.evidence(db, branch, q, d));
+            if w.names.len() > 512 { Cli.Nav.complete(db, branch, "", q) } else { Cli.NavLocal.render(db, branch, q, d, w) }
+        }
+    }
+}
+
+fn Cli.NavLocal.read(+db: String, +branch: String, +leaf: String) -> Cli.Nav.Defs needs { Sqlite } {
+    // WHY: All names participate in namespace resolution. Only possible callers and binding inputs need source text.
+    let +valid = Syntax.Scan.Util.scan_ident(leaf.len() +| 1, leaf, 0) == leaf.len();
+    let +token = if valid { Core.Query.sql_quote(leaf) } else { "''" };
+    let +wanted = f"kind NOT IN ('fn','law','host_test') OR instr(src,${token}) OR instr(src,'dispatch') OR instr(src,'register') OR instr(src,'provide') OR instr(src,'Bounded') OR instr(src,'::from_json(')";
+    let +cols = f"name || '|' || kind || '|' || hash || '|' || CASE WHEN ${wanted} THEN replace(replace(src, '%', '%25'), char(10), '%0A') ELSE '' END";
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select(cols).where_eq("branch", branch).order_by("name", ""));
+    Cli.NavIndex.decode(raw, false)
+}
+
+fn Cli.NavLocal.render(+db: String, +branch: String, +q: Cli.Nav.Request, +d: Cli.Nav.Defs, +walk: Cli.Nav.Walk) -> Cli.Nav.Result needs { Sqlite } {
+    let +cols = "name || '|' || kind || '|' || hash || '|' || replace(replace(src, '%', '%25'), char(10), '%0A')";
+    let +query = Core.Sql.from("defs").select(cols).where_eq("branch", branch).where_in("name", walk.names).order_by("name", "");
+    let +selected = Cli.NavIndex.rows(Core.Sql.run_ro(db, query), false);
+    let +stable = for ok = true; n in walk.names {
+        if d.kinds.get_str(n) != selected.kinds.get_str(n) || d.hashes.get_str(n) != selected.hashes.get_str(n) { break false } else { ok }
+    };
+    if stable == false || selected.error != "" {
+        Cli.Nav.complete(db, branch, "", q)
+    } else {
+        Cli.NavSelect.context(q, selected, walk, selected, walk, false)
+    }
+}
+

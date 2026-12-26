@@ -70,6 +70,25 @@ struct Cli.Nav.Relation {
     observed: bool,
 }
 
+fn Cli.Nav.complete(+db: String, +branch: String, +since: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
+    let +d = Cli.NavIndex.rows(Cli.NavIndex.read(db, branch, ""), false);
+    let +delta = since != "";
+    let +old = if delta { Cli.NavIndex.decode(Cli.NavIndex.read(db, branch, since), true) } else { d };
+    if d.error != "" { Cli.Nav.fail(d.error) }
+    else if old.error != "" { Cli.Nav.fail(old.error) }
+    else if d.kinds.contains(q.root) == false && old.kinds.contains(q.root) == false { Cli.Nav.fail("DefNotFound") }
+    else if q.cmd == "path" && d.kinds.contains(q.target) == false { Cli.Nav.fail("DefNotFound") }
+    else {
+        let +extra = if delta { "" } else { Cli.NavIndex.evidence(db, branch, q, d) };
+        let +g = Cli.NavCache.graph(db, branch, d, q, extra);
+        let +w = Cli.NavWalk.walk(g, q, extra);
+        if q.cmd == "context" {
+            let +before = if delta { Cli.NavWalk.walk(Cli.NavIndex.build(old), q, "") } else { w };
+            Cli.NavSelect.context(q, d, w, old, before, delta)
+        } else { Cli.NavSelect.graph(q, g, w) }
+    }
+}
+
 fn Cli.Nav.fail(+code: String) -> Cli.Nav.Result {
     Cli.Nav.Result { status: 3, code: code, lines: Core.Str.empty_strs(), records: Core.Str.empty_strs() }
 }
@@ -88,21 +107,8 @@ fn Cli.Nav.query(+db: String, +branch: String, +cmd: String, +names: Vec<String>
 }
 
 fn Cli.Nav.run(+db: String, +branch: String, +since: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
-    let +d = Cli.NavIndex.rows(Cli.NavIndex.read(db, branch, ""), false);
-    let +delta = since != "";
-    let +old = if delta { Cli.NavIndex.decode(Cli.NavIndex.read(db, branch, since), true) } else { d };
-    if d.error != "" { Cli.Nav.fail(d.error) }
-    else if old.error != "" { Cli.Nav.fail(old.error) }
-    else if d.kinds.contains(q.root) == false && old.kinds.contains(q.root) == false { Cli.Nav.fail("DefNotFound") }
-    else if q.cmd == "path" && d.kinds.contains(q.target) == false { Cli.Nav.fail("DefNotFound") }
-    else {
-        let +extra = if delta { "" } else { Cli.NavIndex.evidence(db, branch, q, d) };
-        let +g = Cli.NavCache.graph(db, branch, d, q, extra);
-        let +w = Cli.NavWalk.walk(g, q, extra);
-        if q.cmd == "context" {
-            let +before = if delta { Cli.NavWalk.walk(Cli.NavIndex.build(old), q, "") } else { w };
-            Cli.NavSelect.context(q, d, w, old, before, delta)
-        } else { Cli.NavSelect.graph(q, g, w) }
-    }
+    if q.cmd == "context" && q.depth == 1 && since == "" && db.starts_with("postgres") == false {
+        Cli.NavLocal.context(db, branch, q)
+    } else { Cli.Nav.complete(db, branch, since, q) }
 }
 
