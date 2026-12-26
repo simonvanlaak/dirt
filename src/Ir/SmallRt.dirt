@@ -66,7 +66,21 @@ fn Ir.SmallRt.module(ctx: DirectCtx, +ds: IrDecls, +ar: IrArena, +syms: SymTable
     // WHY: Emit likely runtime dependencies early to avoid copying the code buffer after declarations.
     let +early = ht_csv != "" || effects || syms.struct_fields.get_str("$rt_bundle:core") != "" || Ir.SmallRt.uses_library(ar);
     let +start = if early { Ir.Amd64Mod.emit_rt_helpers(ctx) } else { ctx };
-    let +c_fns0 = Ir.Amd64Mod.emit_decls(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, Ir.Alias.attach_p0(ar, ds, syms, start), 0);
+    let +emitted = Ir.Amd64Mod.emit_decls(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, Ir.Alias.attach_p0(ar, ds, syms, start), 0);
+    let (c_fns0, _end) = for (cur, first) = (emitted, 0.to_u64()); pass in 0..syms.struct_fields.len().wrap_add(1) {
+        let +end = cur.fix_sym.len();
+        if first >= end || cur.err != "" { break (cur, end) } else {
+            let +next = for c = cur; i in first..end {
+                let +sym = c.fix_sym.get_str(i);
+                if sym.starts_with("to_json__") && c.fn_off.contains(sym) == false {
+                    let +name = sym.slice(9, sym.len());
+                    let +fields = syms.struct_fields.get_str("$fields:".concat(name));
+                    if fields == "" { c } else { Ir.Amd64Meth.emit_struct_to_json(c, name, fields.split(",")) }
+                } else { c }
+            };
+            (next, end)
+        }
+    };
     let +decls = if ht_csv != "" { Ir.Amd64Mod.emit_ht_runner(c_fns0, ht_csv) } else { c_fns0 };
     // WHY: Once local calls are resolved, self-contained programs need no allocator, printing or syscall stubs.
     if early == false && Ir.Amd64Link.has_unresolved(decls.fix_sym.len().wrap_add(1), decls, 0) { Ir.Amd64Mod.emit_rt_helpers(decls) } else { decls }
