@@ -232,10 +232,20 @@ struct Yaml.Directive.Handles { tags: Map<String, String>, err: String }
 
 struct Yaml.Parse.Step { doc: YamlDoc, after: u64 }
 
+struct Infra.Model.File { key: String, content: String, origin: String, deps: Vec<String>, protect: bool, retire: bool }
+
+struct Infra.Model.Stack { stage: String, files: Vec<Infra.Model.File> }
+
+struct Infra.Model.Step { key: String, action: String, before: String, previous: String, desired: String, origin: String, deps: Vec<String>, protect: bool, prior_origin: String, prior_deps: Vec<String>, was_protected: bool, rewired: bool, drift: bool }
+
+struct Infra.Model.Plan { stage: String, base: String, revision: u64, steps: Vec<Infra.Model.Step>, token: String }
+
 error UiValidationErr {
     field: String,
     message: String,
 }
+
+error Infra.Model.Error : Root { code: String, key: String }
 
 layer UiMemDom : UiDom {
     fn mount_json(+tree_json: String) -> bool {
@@ -5641,6 +5651,298 @@ fn Yaml.Grammar.continuation(s: String, start: u64, j: u64, floor: u64) -> bool 
     else { j.sat_sub(start) >= floor }
 }
 
+fn Infra.fail(code: String, key: String) -> Infra.Model.Error { Infra.Model.Error { code: code, key: key } }
+
+fn Infra.stack(stage: String) -> Infra.Model.Stack { Infra.Model.Stack { stage: stage, files: Vec::new() } }
+
+fn Infra.file(key: String, content: String, origin: String) -> Infra.Model.File {
+    Infra.Model.File { key: key, content: content, origin: origin, deps: Vec::new(), protect: false, retire: false }
+}
+
+fn Infra.retire(key: String) -> Infra.Model.File {
+    Infra.Model.File { key: key, content: "", origin: "", deps: Vec::new(), protect: false, retire: true }
+}
+
+fn Infra.after(item: Infra.Model.File, key: String) -> Infra.Model.File {
+    Infra.Model.File { key: item.key, content: item.content, origin: item.origin, deps: item.deps.push(key), protect: item.protect, retire: item.retire }
+}
+
+fn Infra.protected(item: Infra.Model.File) -> Infra.Model.File {
+    Infra.Model.File { key: item.key, content: item.content, origin: item.origin, deps: item.deps, protect: true, retire: item.retire }
+}
+
+fn Infra.add(stack: Infra.Model.Stack, item: Infra.Model.File) -> Infra.Model.Stack {
+    Infra.Model.Stack { stage: stack.stage, files: stack.files.push(item) }
+}
+
+fn Infra.path(stage: String, key: String) -> String { f"${stage}.${key}" }
+
+fn Infra.valid(s: String) -> bool {
+    let ok = for good = true; i in 0..s.len() {
+        let c = s.byte_at(i);
+        good && ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95)
+    };
+    ok && s.len() > 0 && s.len() <= 64
+}
+
+fn Infra.allowed(remove: bool, protected: bool, drift: bool) -> bool {
+    remove == false || (protected == false && drift == false)
+}
+
+fn Infra.lookup(files: Vec<Infra.Model.File>, key: String) -> Option<Infra.Model.File> {
+    for found = None; f in files { if f.key == key { break Some(f) } else { found } }
+}
+
+fn Infra.old(rows: Vec<Infra.Model.Step>, key: String) -> Option<Infra.Model.Step> {
+    for found = None; r in rows { if r.key == key { break Some(r) } else { found } }
+}
+
+fn Infra.ready(deps: Vec<String>, done: Vec<Infra.Model.File>) -> bool {
+    for ok = true; dep in deps { match Infra.lookup(done, dep) { Some(_) => ok, None => false } }
+}
+
+fn Infra.validate(stack: Infra.Model.Stack) -> Result<bool, Infra.Model.Error> {
+    if Infra.valid(stack.stage) == false { Err(Infra.fail("InvalidStage", stack.stage)) }
+    else if stack.files.len() > 128 { Err(Infra.fail("StackLimit", stack.stage)) }
+    else {
+        for result = Ok(true); f in stack.files {
+            let count = for n = 0; g in stack.files { if g.key == f.key { n +| 1 } else { n } };
+            let missing = for bad = ""; dep in f.deps {
+                if Infra.valid(dep) == false { break "invalid" } else { match Infra.lookup(stack.files, dep) { Some(other) => if other.retire { break dep } else { bad }, None => break dep } }
+            };
+            if Infra.valid(f.key) == false { break Err(Infra.fail("InvalidKey", f.key)) }
+            else if count > 1 { break Err(Infra.fail("DuplicateKey", f.key)) }
+            else if f.retire && (f.protect || f.deps.len() > 0 || f.content != "") { break Err(Infra.fail("InvalidRetirement", f.key)) }
+            else if f.retire == false && f.origin == "" { break Err(Infra.fail("MissingOrigin", f.key)) }
+            else if missing != "" { break Err(Infra.fail("MissingDependency", missing)) }
+            else { result }
+        }
+    }
+}
+
+fn Infra.order(stack: Infra.Model.Stack, prior: Vec<Infra.Model.Step>) -> Result<Vec<Infra.Model.File>, Infra.Model.Error> {
+    let _valid = Infra.validate(stack)?;
+    let active = for done = Vec::new(); i in 0..stack.files.len() {
+        let count = done.len();
+        let next = for acc = done; f in stack.files {
+            let seen = match Infra.lookup(acc, f.key) { Some(_) => true, None => false };
+            if f.retire || seen || Infra.ready(f.deps, acc) == false { acc } else { acc.push(f) }
+        };
+        if next.len() == count { break next } else { next }
+    };
+    let removals = for rows = active; i in 0..prior.len() {
+        match prior.get(prior.len() -| 1 -| i) {
+            Some(row) => match Infra.lookup(stack.files, row.key) {
+                Some(f) => if f.retire { rows.push(f) } else { rows },
+                None => rows,
+            },
+            None => rows,
+        }
+    };
+    let omitted = for key = ""; row in prior {
+        match Infra.lookup(stack.files, row.key) { Some(_) => key, None => if row.desired != "" { break row.key } else { key } }
+    };
+    let ordered = for rows = removals; f in stack.files {
+        match Infra.old(prior, f.key) { Some(_) => rows, None => if f.retire { rows.push(f) } else { rows } }
+    };
+    if omitted != "" { Err(Infra.fail("ExplicitRetirementRequired", omitted)) }
+    else if ordered.len() != stack.files.len() { Err(Infra.fail("DependencyCycle", stack.stage)) }
+    else { Ok(ordered) }
+}
+
+fn Infra.action(before: String, desired: String, metadata: bool) -> String {
+    if before == desired { if metadata { "record" } else { "keep" } }
+    else if desired == "" { "delete" }
+    else if before == "" { "create" }
+    else { "update" }
+}
+
+fn Infra.step(f: Infra.Model.File, prior: Vec<Infra.Model.Step>, before: String) -> Result<Infra.Model.Step, Infra.Model.Error> {
+    let desired = if f.retire { "" } else { f.content.blake3() };
+    let (previous, protected, old_origin, old_deps) = match Infra.old(prior, f.key) {
+        None => ("", false, "", Vec::new()),
+        Some(row) => (row.desired, row.protect, row.origin, row.deps),
+    };
+    let rewired = previous != "" && f.retire == false && (old_origin != f.origin || Infra.same_deps(old_deps, f.deps) == false);
+    let drift = before != previous;
+    let metadata = rewired || protected != f.protect || previous != desired;
+    if previous == "" && before != "" { Err(Infra.fail("UnmanagedFile", f.key)) }
+    else if Infra.allowed(f.retire, protected, drift && before != "") == false {
+        Err(Infra.fail(if protected { "Protected" } else { "RetireDrift" }, f.key))
+    } else {
+        Ok(Infra.Model.Step { key: f.key, action: Infra.action(before, desired, metadata), before: before,
+            previous: previous, desired: desired, origin: f.origin, deps: f.deps, protect: f.protect, prior_origin: old_origin, prior_deps: old_deps, was_protected: protected, rewired: rewired, drift: drift })
+    }
+}
+
+fn Infra.seal(stage: String, base: String, revision: u64, steps: Vec<Infra.Model.Step>) -> Infra.Model.Plan {
+    let data = Infra.Model.Plan { stage: stage, base: base, revision: revision, steps: steps, token: "" };
+    let digest = "dirt.infra.local.v1:".concat(data.to_json()).blake3();
+    Infra.Model.Plan { stage: stage, base: base, revision: revision, steps: steps, token: digest }
+}
+
+fn Infra.changed(plan: Infra.Model.Plan) -> bool {
+    for changed = false; step in plan.steps { changed || step.action != "keep" }
+}
+
+fn Infra.diff(stack: Infra.Model.Stack, prior: Infra.Model.Plan, observed: Map<String,String>) -> Result<Infra.Model.Plan, Infra.Model.Error> {
+    let ordered = Infra.order(stack, prior.steps)?;
+    let (rows, failure) = for (steps, error_code) = (Vec::new(), Infra.fail("", "")); f in ordered {
+        if observed.contains(f.key) == false { break (steps, Infra.fail("Unobserved", f.key)) }
+        else {
+            match Infra.step(f, prior.steps, observed.get_str(f.key)) {
+                Err(e) => break (steps, e),
+                Ok(step) => (steps.push(step), error_code),
+            }
+        }
+    };
+    if failure.code != "" { Err(failure) }
+    else if prior.stage != stack.stage || prior.revision == 18446744073709551615 { Err(Infra.fail("InvalidBase", stack.stage)) }
+    else { Ok(Infra.seal(stack.stage, prior.token, prior.revision +| 1, rows)) }
+}
+
+fn Infra.same_deps(a: Vec<String>, b: Vec<String>) -> bool {
+    if a.len() != b.len() { false }
+    else { for same = true; i in 0..a.len() { same && a.get_str(i) == b.get_str(i) } }
+}
+
+fn Infra.state_path(stage: String) -> String { f".infra-${stage}.state" }
+
+fn Infra.pending_path(stage: String) -> String { f".infra-${stage}.pending" }
+
+fn Infra.observe(path: String) -> Result<String, Infra.Model.Error> needs { Fs } {
+    if Fs.exists(path) {
+        match Fs.read_file(path) { Ok(text) => Ok(text.blake3()), Err(_) => Err(Infra.fail("ReadFailed", path)) }
+    } else { Ok("") }
+}
+
+fn Infra.load(stage: String, path: String) -> Result<Infra.Model.Plan, Infra.Model.Error> needs { Fs } {
+    if Fs.exists(path) == false { Ok(Infra.seal(stage, "", 0, Vec::new())) }
+    else {
+        match Fs.read_file(path) {
+            Err(_) => Err(Infra.fail("ReadFailed", path)),
+            Ok(text) => match Infra.Model.Plan::from_json(text) {
+                Err(_) => Err(Infra.fail("CorruptState", path)),
+                Ok(plan) => {
+                    let sealed = Infra.seal(stage, plan.base, plan.revision, plan.steps);
+                    if plan.stage != stage || plan.token != sealed.token || plan.revision == 0 {
+                        Err(Infra.fail("CorruptState", path))
+                    } else { Ok(plan) }
+                },
+            },
+        }
+    }
+}
+
+fn Infra.snapshot(stack: Infra.Model.Stack, pending: Infra.Model.Plan, resume: bool) -> Result<Map<String,String>, Infra.Model.Error> needs { Fs } {
+    let (observed, failure) = for (live, fault) = (Map::new(), Infra.fail("", "")); f in stack.files {
+        match Infra.observe(Infra.path(stack.stage, f.key)) {
+            Err(e) => break (live, e),
+            Ok(value) => if resume {
+                match Infra.old(pending.steps, f.key) {
+                    None => break (live, Infra.fail("PendingPlan", f.key)),
+                    Some(step) => if value == step.before || value == step.desired { (live.insert(f.key, step.before), fault) }
+                        else { break (live, Infra.fail("ConcurrentChange", f.key)) },
+                }
+            } else { (live.insert(f.key, value), fault) },
+        }
+    };
+    if failure.code != "" { Err(failure) } else { Ok(observed) }
+}
+
+fn Infra.plan(stack: Infra.Model.Stack) -> Result<Infra.Model.Plan, Infra.Model.Error> needs { Fs } {
+    let _valid = Infra.validate(stack)?;
+    let base = Infra.load(stack.stage, Infra.state_path(stack.stage))?;
+    let journal = Infra.load(stack.stage, Infra.pending_path(stack.stage))?;
+    let resume = journal.revision != 0 && journal.token != base.token;
+    let observed = Infra.snapshot(stack, journal, resume)?;
+    let next = Infra.diff(stack, base, observed)?;
+    if resume && journal.token != next.token { Err(Infra.fail("PendingPlan", stack.stage)) } else { Ok(next) }
+}
+
+fn Infra.rename(src: String, dst: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    match Fs.rename(src, dst) {
+        Ok(true) => Ok(true),
+        _ => Err(Infra.fail("RenameFailed", dst)),
+    }
+}
+
+fn Infra.write(path: String, text: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    let tmp = f".write-${path}";
+    match Fs.write_file(tmp, text) {
+        Ok(true) => Infra.rename(tmp, path),
+        _ => Err(Infra.fail("WriteFailed", path)),
+    }
+}
+
+fn Infra.execute(stage: String, f: Infra.Model.File, step: Infra.Model.Step) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    let path = Infra.path(stage, f.key);
+    let live = Infra.observe(path)?;
+    if live == step.desired { Ok(true) }
+    else if live != step.before { Err(Infra.fail("ConcurrentChange", f.key)) }
+    else if f.retire {
+        match Fs.remove_file(path) { Ok(true) => Ok(true), _ => Err(Infra.fail("DeleteFailed", f.key)) }
+    } else { Infra.write(path, f.content) }
+}
+
+fn Infra.commit(stack: Infra.Model.Stack, plan: Infra.Model.Plan) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    let (failure, failed) = for (fault, bad) = (Infra.fail("", ""), false); step in plan.steps {
+        match Infra.lookup(stack.files, step.key) {
+            None => break (Infra.fail("MissingDeclaration", step.key), true),
+            Some(f) => match Infra.execute(stack.stage, f, step) {
+                Err(e) => break (e, true),
+                Ok(_) => (fault, bad),
+            },
+        }
+    };
+    if failed { Err(failure) } else {
+        let issue = for err = Infra.fail("", ""); row in plan.steps {
+            match Infra.observe(Infra.path(stack.stage, row.key)) {
+                Err(e) => break e,
+                Ok(v) => if v != row.desired { break Infra.fail("VerificationFailed", row.key) } else { err },
+            }
+        };
+        if issue.code != "" { Err(issue) }
+        else { Infra.rename(Infra.pending_path(stack.stage), Infra.state_path(stack.stage)) }
+    }
+}
+
+fn Infra.apply(stack: Infra.Model.Stack, approved: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    let next = Infra.plan(stack)?;
+    if approved != next.token { Err(Infra.fail("StalePlan", stack.stage)) }
+    else if Infra.changed(next) == false { Ok(true) }
+    else {
+        let _saved = Infra.write(Infra.pending_path(stack.stage), next.to_json())?;
+        Infra.commit(stack, next)
+    }
+}
+
+fn Infra.report(err: Infra.Model.Error) -> u64 needs { Io } {
+    let _logged = Io.println(f"infra error ${err.code}: ${err.key}");
+    1
+}
+
+fn Infra.command(stack: Infra.Model.Stack, command: String, token: String) -> u64 needs { Fs, Io } {
+    if command == "plan" {
+        match Infra.plan(stack) {
+            Err(e) => Infra.report(e),
+            Ok(p) => if Io.println(p.to_json()) { 0 } else { 1 },
+        }
+    } else if command == "apply" && token != "" {
+        match Infra.apply(stack, token) {
+            Err(e) => Infra.report(e),
+            Ok(_) => if Io.println("converged") { 0 } else { 1 },
+        }
+    } else { let _usage = Io.println("usage: plan | apply <plan-token>"); 2 }
+}
+
+/// Use an existing private directory per target with one writer. Plan first, then apply the reviewed token.
+@export fn Infra.local(stack: Infra.Model.Stack, dir: String) -> u64 {
+    provide { ScopedFs(dir), RealArgs, RealIo } {
+        Infra.command(stack, Args.arg(1), Args.arg(2))
+    }
+}
+
 law Ui.Dom.diff_same_tag_and_key_reuses(same_tag: bool, same_key: bool) -> {
     (same_tag && same_key) == (Ui.Dom.diff_should_replace(same_tag, same_key) == false)
 }
@@ -6484,6 +6786,15 @@ law Yaml.Proof.continuation_end(floor: u64) -> {
     !Yaml.Grammar.continuation("", 0, 0, floor)
 }
 
+law Infra.removal_guard(p: bool, d: bool) -> {
+    Infra.allowed(true, p, d) == ((p || d) == false) && Infra.allowed(false, p, d)
+}
+
+law Infra.no_unrequested_delete(same: bool, metadata: bool) -> {
+    Infra.action(if same { "a" } else { "" }, "a", metadata) != "delete"
+        && Infra.action("a", "", metadata) == "delete"
+}
+
 host_test Test.Bags.selftest_ui_and_uidev() {
     let +btn = Ui.button("Save", UiTone::Primary, UiSize::Md, false, "save");
     let +html = Ui.Dom.render_html(btn);
@@ -6759,6 +7070,93 @@ host_test Test.Bags.selftest_json_zero_byte() {
         let +raw = match Json.get_raw(doc, "k\0x") { Some(v) => v == r#""a\u0000b""#, None => false };
         assert(decoded && exact && raw, "escaped zero in keys and values")
             .wrap_add(assert(Json.valid("123\0") == false && Json.valid("\"a\0b\"") == false, "raw zero is never JSON whitespace or string text"))
+    }
+}
+
+host_test Test.Bags.selftest_infra_graph() {
+    provide { RealIo } {
+        let a = Infra.file("a", "a", "App.a");
+        let b = Infra.after(Infra.file("b", "b", "App.b"), "a");
+        let c = Infra.after(Infra.file("c", "c", "App.c"), "b");
+        let s = Infra.stack("test");
+        let graph = Infra.add(Infra.add(Infra.add(s,c),b),a);
+        let ordered = match Infra.order(graph, Vec::new()) {
+            Ok(rows) => match rows.get(0) { Some(first) => match rows.get(2) { Some(last) => first.key == "a" && last.key == "c", _ => false }, _ => false },
+            Err(_) => false,
+        };
+        let cycle = Infra.add(Infra.add(s,b),Infra.after(a,"b"));
+        let loops = match Infra.order(cycle, Vec::new()) { Err(e) => e.code == "DependencyCycle", _ => false };
+        let dup = match Infra.validate(Infra.add(graph,a)) { Err(e) => e.code == "DuplicateKey", _ => false };
+        let missing = match Infra.validate(Infra.add(s,c)) { Err(e) => e.code == "MissingDependency", _ => false };
+        let invalid = match Infra.validate(Infra.stack("../dev")) { Err(e) => e.code == "InvalidStage", _ => false };
+        if ordered && loops && dup && missing && invalid && Infra.valid("a/b") == false && Infra.valid("") == false { 0 } else { 1 }
+    }
+}
+
+host_test Test.Bags.selftest_infra_plan() {
+    provide { RealIo, MemFs } {
+        let a = Infra.protected(Infra.file("config", "original", "App.config"));
+        let s = Infra.stack("safe");
+        let stack = Infra.add(s,a);
+        match Infra.plan(stack) {
+            Err(_) => 1,
+            Ok(p) => {
+                let stale = match Infra.apply(stack, "wrong") { Err(e) => e.code == "StalePlan", _ => false };
+                let clean = Fs.exists("safe.config") == false;
+                let done = match Infra.apply(stack, p.token) { Ok(b) => b, _ => false };
+                let steady = match Infra.plan(stack) { Ok(q) => Infra.changed(q) == false && q.base == p.token, _ => false };
+                let protected = match Infra.plan(Infra.add(s,Infra.retire("config"))) { Err(e) => e.code == "Protected", _ => false };
+                let omitted = match Infra.plan(s) { Err(e) => e.code == "ExplicitRetirementRequired", _ => false };
+                let old = match Infra.apply(stack,p.token) { Err(e) => e.code == "StalePlan", _ => false };
+                if stale && clean && done && steady && protected && omitted && old { 0 } else { 1 }
+            },
+        }
+    }
+}
+
+host_test Test.Bags.selftest_infra_retry() {
+    provide { RealIo, MemFs } {
+        let s = Infra.add(Infra.stack("retry"), Infra.file("one", "value", "App.one"));
+        let stack = Infra.add(s, Infra.after(Infra.file("two","value","App.two"),"one"));
+        match Infra.plan(stack) {
+            Err(_) => 1,
+            Ok(p) => {
+                let j = match Infra.write(Infra.pending_path("retry"),p.to_json()) { Ok(v) => v, Err(_) => false };
+                let first = match Infra.write("retry.one","value") { Ok(v) => v, Err(_) => false };
+                let conflict = match Infra.plan(s) { Err(e) => e.code == "PendingPlan", _ => false };
+                let done = match Infra.apply(stack, p.token) { Ok(b) => b, _ => false };
+                let second = match Fs.read_file("retry.two") { Ok(text) => text == "value", _ => false };
+                let edit = match Infra.write("retry.two","outside") { Ok(v) => v, Err(_) => false };
+                let drift = match Infra.plan(stack) {
+                    Ok(q) => match Infra.old(q.steps,"two") { Some(row) => row.drift && row.action == "update", _ => false },
+                    _ => false,
+                };
+                let refused = match Infra.plan(Infra.add(s, Infra.retire("two"))) { Err(e) => e.code == "RetireDrift", _ => false };
+                if j && first && edit && conflict && done && second && drift && refused { 0 } else { 1 }
+            },
+        }
+    }
+}
+
+host_test Test.Bags.selftest_infra_review() {
+    provide { RealIo, MemFs } {
+        let s = Infra.stack("review");
+        let a = Infra.add(s, Infra.file("item", "same", "App.old"));
+        let b = Infra.add(s, Infra.file("item", "same", "App.new"));
+        let stored = match Infra.plan(a) { Ok(p) => match Infra.apply(a, p.token) { Ok(v) => v, _ => false }, _ => false };
+        let same = match Infra.plan(b) {
+            Ok(q) => match Infra.old(q.steps, "item") {
+                Some(r) => r.rewired && r.action == "record" && r.prior_origin == "App.old" && r.origin == "App.new",
+                _ => false,
+            },
+            _ => false,
+        };
+        let foreign = match Infra.write("review.unowned", "foreign") { Ok(v) => v, Err(_) => false };
+        let blocked = match Infra.plan(Infra.add(a, Infra.file("unowned","new","App.other"))) { Err(e) => e.code == "UnmanagedFile", _ => false };
+        let corrupt = match Infra.write(Infra.state_path("review"),"not json") { Ok(v) => v, Err(_) => false };
+        let bad = match Infra.plan(b) { Err(e) => e.code == "CorruptState", _ => false };
+        let usage = Infra.local(Infra.stack("usage"),"") == 2;
+        if corrupt && foreign && stored && same && blocked && bad && usage { 0 } else { 1 }
     }
 }
 
