@@ -24,3 +24,221 @@ host_test Test.Proof.selftest_checked_derivations() {
     }
 }
 
+host_test Test.Proof.selftest_enum_field_scope() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let good = Emit.Build.compile_dirt_source("enum Timing { Missing, Measured { ms: u64 } }\nfn timing_eq(a: Timing, b: Timing) -> bool {\n    match a {\n        Timing::Missing => match b {\n            Timing::Missing => true,\n            Timing::Measured { ms } => { let _ = ms; false },\n        },\n        Timing::Measured { ms } => {\n            let left = ms;\n            match b {\n                Timing::Missing => false,\n                Timing::Measured { ms } => left == ms,\n            }\n        },\n    }\n}\nlaw measured_eq(a: u64, b: u64) -> {\n    timing_eq(Timing::Measured { ms: a }, Timing::Measured { ms: b }) == (a == b)\n}\nfn main() -> u64 { if timing_eq(Timing::Measured { ms: 0 }, Timing::Measured { ms: 7 }) { 1 } else { 0 } }\n");
+        let bad = Emit.Build.compile_dirt_source("enum Timing { Missing, Measured { ms: u64 } }\nfn timing_eq(a: Timing, b: Timing) -> bool {\n    match a {\n        Timing::Missing => match b {\n            Timing::Missing => true,\n            Timing::Measured { ms } => { let _ = ms; false },\n        },\n        Timing::Measured { ms } => {\n            let left = ms;\n            match b {\n                Timing::Missing => false,\n                Timing::Measured { ms } => left == ms,\n            }\n        },\n    }\n}\nlaw measured_eq(a: u64, b: u64) -> {\n    timing_eq(Timing::Measured { ms: a }, Timing::Measured { ms: b }) == (a != b)\n}\nfn main() -> u64 { if timing_eq(Timing::Measured { ms: 0 }, Timing::Measured { ms: 7 }) { 1 } else { 0 } }\n");
+        let rc = Smt.verify_laws_loop(2, 0, good.law_names, good.law_smts, good.law_labels, "", "");
+        let g = good.law_smts.get_str(0);
+        let b = bad.law_smts.get_str(0);
+        assert(good.err == "" && bad.err == "" && g != "" && b != "" && rc == 0 && Smt.Eval.find_counterexample(g) == "" && Smt.Derive.issue(b) == "", "nested enum matches must preserve the outer binding and reject disequality")
+    }
+}
+
+host_test Test.Proof.selftest_guarded_bounds() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let good = Emit.Build.compile_dirt_source("fn pick(x: u64) -> String { if x == 0 { \"\" } else { \"x\" } }\nfn outer(x: u64) -> String { pick(x) }\nfn inner(x: u64, y: u64) -> u64 { x.sat_sub(y) }\nfn wrapper(x: u64) -> u64 { inner(x, 1) }\nlaw minimum(x: u64) -> { x == 0 || x.sat_add(1).wrap_div(2) >= 1 }\nlaw rounded(x: u64) -> { x.sat_add(1).wrap_div(2) <= x }\nlaw offset(x: u64) -> { (if x <= 1 { 12 } else if x <= 3 { 14 } else { 16 }) <= x.sat_add(12) }\nlaw positive(x: u64) -> { x.sat_add(1) != 0 }\nlaw guarded(x: u64) -> { x >= 4 || (if 4 > x { 9 } else { 8 }) == 9 }\nlaw strict(x: u64) -> { x >= 128 || (if x < 128 { x } else { 0 }) == x }\nlaw wrapped(x: u64) -> { wrapper(x) == inner(x, 1) }\nlaw length(x: u64) -> { outer(x).len() == pick(x).len() }\nfn main() -> u64 { 0 }\n");
+        let bad = Emit.Build.compile_dirt_source("fn pick(x: u64) -> String { if x == 0 { \"\" } else { \"x\" } }\nfn outer(x: u64) -> String { pick(x) }\nfn inner(x: u64, y: u64) -> u64 { x.sat_sub(y) }\nfn wrapper(x: u64) -> u64 { inner(x, 1) }\nlaw minimum(x: u64) -> { x == 0 || x.sat_add(1).wrap_div(2) >= 2 }\nlaw rounded(x: u64) -> { x.sat_add(2).wrap_div(2) <= x }\nlaw offset(x: u64) -> { (if x <= 1 { 12 } else if x <= 3 { 15 } else { 16 }) <= x.sat_add(12) }\nlaw positive(x: u64) -> { x.wrap_add(1) != 0 }\nlaw guarded(x: u64) -> { x >= 4 || (if 4 < x { 9 } else { 8 }) == 9 }\nlaw strict(x: u64) -> { x > 128 || (if x < 128 { x } else { 0 }) == x }\nlaw wrapped(x: u64) -> { wrapper(x) == inner(1, x) }\nlaw length(x: u64) -> { outer(x).len() == pick(0).len() }\nfn main() -> u64 { 0 }\n");
+        let lowered = good.err == "" && bad.err == "" && good.law_names.len() == 8 && bad.law_names.len() == 8;
+        let errors = assert(lowered, f"failed to lower proof controls ${good.err} ${bad.err}");
+        for n = errors; i in 0..good.law_names.len() {
+            let name = good.law_names.get_str(i);
+            let goal = good.law_smts.get_str(i);
+            let other = bad.law_smts.get_str(i);
+            let code = Smt.Derive.issue(goal);
+            let valid = code != "" && Smt.Replay.check(goal, code);
+            let reject = Smt.Derive.issue(other) == "" && !Smt.Replay.check(other, code);
+            n +% assert(valid, name) +% assert(reject && bad.law_names.get_str(i) == name, f"negative control ${name}")
+        }
+    }
+}
+
+host_test Test.Proof.selftest_instruction_corruption() {
+    provide { RealIo } {
+        let forms = "amd64 arm64 wasm amd64.imm amd64.local".split(" ");
+        let count = for acc = 0.to_u64(); ty in "u8 u32 u64 i64".split(" ") {
+            for n = acc; op in "sat_add sat_sub".split(" ") {
+                for k = n; form in forms {
+                    let shortcut = form.starts_with("amd64.");
+                    let legal = shortcut == false || (op == "sat_sub" && ty != "i64");
+                    let ctx = Ir.Sat.emit(Ir.Bin.ctx_new(), op, ty, form, 16383);
+                    let pat = Ir.Sat.pattern(Ir.Sat.rule(op, ty), form);
+                    let buf = ctx.buf;
+                    let valid = Ir.Sat.matches(buf, 0, pat, 16383);
+                    let rejected = for ok = true; i in 0..buf.len() {
+                        let flipped = for bytes = Core.Util.empty_u64s(); j in 0..buf.len() {
+                            let b = buf.get_u64(j);
+                            bytes.push(if i == j { b.bit_xor(1) } else { b })
+                        };
+                        ok && Ir.Sat.matches(flipped, 0, pat, 16383) == false
+                    };
+                    if legal == valid && (ctx.err == "") == legal && rejected { k.wrap_add(1) } else {
+                        let _e = Io.println(f"bad saturation block: ${ty} ${op} ${form}");
+                        k
+                    }
+                }
+            }
+        };
+        assert_eq(count, 40, "all legal blocks, single-byte corruptions and illegal forms")
+    }
+}
+
+host_test Test.Proof.selftest_predecessor_bounds() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let cases = Emit.Build.compile_dirt_source("fn clamp(i: u64, n: u64) -> u64 { if n == 0 { 0 } else if i >= n { n.sat_sub(1) } else { i } }\nfn prev(i: u64, n: u64) -> u64 { let c = clamp(i, n); c.sat_sub(1) }\nlaw nested(i: u64, n: u64) -> { n == 0 || prev(i, n) < n }\nlaw guarded(i: u64, n: u64) -> { n == 0 || i > n || i.sat_sub(1) < n }\nlaw zero(i: u64, n: u64) -> { prev(i, n) < n }\nlaw off_by_one(i: u64, n: u64) -> { n == 0 || i > n || i.sat_sub(0) < n }\nfn main() -> u64 { 0 }\n");
+        let errors = assert(cases.err == "" && cases.law_names.len() == 4, "lower predecessor controls");
+        for n = errors; i in 0..2 {
+            let good = cases.law_smts.get_str(i);
+            let bad = cases.law_smts.get_str(i +% 2);
+            let code = Smt.Derive.issue(good);
+            n +% assert(code != "" && Smt.Replay.check(good, code), cases.law_names.get_str(i))
+              +% assert(Smt.Derive.issue(bad) == "" && !Smt.Replay.check(bad, code), cases.law_names.get_str(i +% 2))
+        }
+    }
+}
+
+host_test Test.Proof.selftest_signed_saturation() {
+    provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite } {
+        let root = Env.get("TMPDIR");
+        let path = if root == "" { "/tmp/dirt_signed_saturation" } else { root.concat("/dirt_signed_saturation") };
+        let src = "fn plus(a: i64, b: i64) -> i64 { a +| b }\nfn minus(a: i64, b: i64) -> i64 { a -| b }\nlaw neg(x: i64) -> { if x == 18446744073709551615.to_i64() { plus(x, 2) == 1 } else { true } }\nlaw under(x: i64) -> { if x == 1 { minus(x, 2) == 18446744073709551615.to_i64() } else { true } }\nlaw sat(x: i64) -> { if x == 9223372036854775807 { plus(x, 1) == x } else { true } }\nlaw sat_min(x: i64) -> { if x == 9223372036854775808.to_i64() { minus(x, 1) == x } else { true } }\nfn main() -> u64 {\n    let lo = 9223372036854775808.to_i64();\n    let hi = 9223372036854775807.to_i64();\n    let neg = 18446744073709551615.to_i64();\n    if plus(neg, 2) != 1 { 1 }\n    else if minus(1, 2) != neg { 2 }\n    else if plus(hi, 1) != hi { 3 }\n    else if plus(lo, neg) != lo { 4 }\n    else if minus(lo, 1) != lo { 5 }\n    else if minus(hi, neg) != hi { 6 }\n    else { 0 }\n}\n";
+        let cr = Emit.Build.compile_dirt_source(src);
+        let rc = Smt.verify_laws_loop(5, 0, cr.law_names, cr.law_smts, cr.law_labels, "", "");
+        let built = Emit.Build.compile_direct_bin(src, path) == 0;
+        let run = if built { Core.Proc.run_out(path, "", "", "", "", "") } else { "" };
+        let wasm = path.concat(".wasm");
+        let compiled = Db.Build.build_direct_wasm(src, wasm) == 0;
+        let script = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1])); process.exit(Number(new WebAssembly.Instance(m).exports.main()))";
+        let result = if compiled { Core.Proc.run_out("node", "-e", script, wasm, "", "") } else { "" };
+        let _w = Core.Fs.rm_quiet(wasm);
+        let _rm = Core.Fs.rm_quiet(path);
+        assert(cr.err == "" && cr.law_names.len() == 4 && rc == 0 && built && compiled && result.starts_with("0\n") && run.starts_with("0\n"), "signed saturating add and subtract must clamp both endpoints and preserve mixed signs")
+    }
+}
+
+host_test Test.Proof.selftest_smt_forward_callee_law() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +src = "fn Aa.pad(+s: String, w: u64) -> String { if s.len() >= w { s } else { Zz.rep(w.sat_sub(s.len()), \" \", \"\").concat(s) } }\nlaw Aa.pad_spec(s: String) -> { Aa.pad(s, 0) == s && Aa.pad(\"ab\", 4) == \"  ab\" }\nfn Zz.rep(rem: u64, +ch: String, +acc: String) -> String { if rem == 0 { acc } else { Zz.rep(rem.sat_sub(1), ch, acc.concat(ch)) } }\nfn main() -> u64 { 0 }\n";
+        let +out = "/tmp/dt_fwd_callee_law_test";
+        let _rm = Core.Fs.rm_quiet(out);
+        let +rc = Db.Build.compile_file(src, out);
+        let _rm2 = Core.Fs.rm_quiet(out);
+        assert_eq(rc, 0, "law before recursive callee proves cleanly in whole-program SMT slice")
+    }
+}
+
+host_test Test.Proof.selftest_translation_rules() {
+    provide { RealCrypto, RealIo } {
+        // WHY: Pin all 30 reviewed patterns in order. Any rule change requires a fresh equivalence check.
+        let cases = "u8 u32 u64 i64".split(" ");
+        let ops = "sat_add sat_sub".split(" ");
+        let rules = for rows = ""; ty in cases {
+            for ts = rows; op in ops {
+                let r = Ir.Sat.rule(op, ty);
+                let targets = if r.sub && r.signed == false { "amd64 arm64 wasm amd64.imm amd64.local" } else { "amd64 arm64 wasm" };
+                for out = ts; target in targets.split(" ") {
+                    let p = Ir.Sat.pattern(r, target);
+                    f"${out}${ty} ${op} ${target} ${p}\n"
+                }
+            }
+        };
+        let ok = Crypto.sha256(rules) == "e628efae779814feef81555a418c88312d75096b37484379ad5890b461d3a204";
+        let buf = Core.Util.empty_u64s().push(3).push(32).push(128).push(1);
+        let malformed = Core.Util.empty_u64s().push(32).push(128).push(0);
+        let at = Ir.Sat.matches(buf, 1, "20@a", 128);
+        let bad = Ir.Sat.matches(buf, 1, "21@a", 128) || Ir.Sat.matches(buf, 1, "20@a", 129) || Ir.Sat.matches(buf, 1, "20", 0)
+            || Ir.Sat.matches(buf, 1, "20@a00", 128) || Ir.Sat.matches(malformed, 0, "20@a", 0) || Ir.Sat.matches(buf, 0, "", 0);
+        let fast = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_sub", "u8", "amd64.imm", 17);
+        let wasm = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "i64", "wasm", 16383);
+        let unknown = Ir.Sat.emit(Ir.Bin.ctx_new(), "sat_add", "u64", "unknown", 0);
+        let stale = Ir.Sat.matches(fast.buf, 0, Ir.Sat.pattern(Ir.Sat.rule("sat_sub", "u8"), "amd64.imm"), 18);
+        let narrow = Ir.Sat.value(Ir.Sat.rule("sat_add", "u8"), 250, 10);
+        let neg = Ir.Sat.value(Ir.Sat.rule("sat_sub", "i64"), 0, 1);
+        let _p = if ok { true } else { Io.println(rules) };
+        assert(ok && at && bad == false && fast.err == "" && wasm.err == "" && stale == false && unknown.err.starts_with("UncheckedTranslation") && narrow == 255 && neg == 18446744073709551615, "reviewed rules and strict instruction decoder")
+    }
+}
+
+host_test Test.Proof.selftest_trusted_budgets() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-trust-XXXXXX", "", "", ""));
+        let db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _a = Db.Store.db_tee_src_core(db, "dev", "Leaf.f", "fn Leaf.f() -> u64 { 1 }", "helper");
+        let _b = Db.Store.db_tee_src_core(db, "dev", "Root.f", "fn Root.f() -> u64 { Leaf.f() }", "entry");
+        let roots = Core.Str.empty_strs().push("Root.f");
+        let ok = Db.Trust.measure(db, "dev", roots, 2, 128);
+        let too_many = Db.Trust.measure(db, "dev", roots, 1, 128);
+        let too_large = Db.Trust.measure(db, "dev", roots, 2, 32);
+        let missing = Db.Trust.measure(db, "dev", roots.push("Absent.f"), 3, 128);
+        let bound = Db.Trust.bound(db, "dev", "Root.f", "Leaf.f");
+        let unbound = Db.Trust.bound(db, "dev", "Leaf.f", "Root.f");
+        let rejected = Db.Trust.check(db, "dev");
+        let _rm = if job.starts_with("/tmp/apparent-dev-dirt-trust-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(ok == "" && too_many != "" && too_large != "" && missing != "" && bound && unbound == false && rejected == 7, "transitive definition and byte limits, missing dependencies and missing roots")
+    }
+}
+
+host_test Test.Proof.suite_proof_kernel_and_collections() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-law-proof-XXXXXX", "", "", ""));
+    if job.starts_with("/tmp/apparent-dev-dirt-law-proof-") == false { 1 } else {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +str_ok = "law str_concat_prefix(a: String, b: String) -> { a.concat(b).starts_with(a) }\nlaw str_concat_contains(a: String, b: String) -> { a.concat(b).contains(b) }\nlaw str_concat_assoc(a: String, b: String, c: String) -> { a.concat(b).concat(c) == a.concat(b.concat(c)) }\nlaw str_concat_id(a: String) -> { a.concat(\"\") == a }\nlaw str_len_add(a: String, b: String) -> { a.concat(b).len() >= a.len() }\nlaw arr_push_len(xs: Vec<u64>) -> { xs.len() < 100 == false || xs.push(1).len() > xs.len() }\nlaw map_new_empty(x: u64) -> { Map::new().len() == 0 && x >= 0 }\nfn main() -> u64 { 0 }\n";
+    let +f1 = Db.Runner.run_negative_case(dirt, "prover_str_arr_map_ok", f"${job}/dt_pk_str_ok.dirt", str_ok, "0\n", "laws: 7/7 passed");
+    let +str_bad = "law str_comm_bad(a: String, b: String) -> { a.concat(b) == b.concat(a) }\nfn main() -> u64 { 0 }\n";
+    let +f2 = Db.Runner.run_negative_case(dirt, "prover_str_false_ce", f"${job}/dt_pk_str_bad.dirt", str_bad, "6\n", "LawFalsified (str_comm_bad) | counterexample: sat:");
+    let +man_ok = "enum Color { Red, Green, Blue }\nfn is_warm(c: Color) -> bool { match c { Color::Red => true, Color::Green => false, Color::Blue => false } }\nlaw color_match_proof(c: Color) -> { is_warm(c) == true || is_warm(c) == false }\nproof color_match_proof(c: Color) { match c { Color::Red => {==}, Color::Green => {==}, Color::Blue => {==} } }\nlaw bool_split_proof(b: bool) -> { b || (b == false) }\nproof bool_split_proof(b: bool) { match b { true => {==}, false => {==} } }\nlaw opt_split_proof(o: Option<u64>) -> { match o { Option::None => 0, Option::Some(v) => v } >= 0 }\nproof opt_split_proof(o: Option<u64>) { match o { Option::None => {==}, Option::Some(v) => {==} } }\nlaw base_comm(x: u64, y: u64) -> { x.wrap_add(y) == y.wrap_add(x) }\nlaw use_rewrite(a: u64, b: u64) -> { a.wrap_add(b) == b.wrap_add(a) }\nproof use_rewrite(a: u64, b: u64) { rewrite base_comm(a, b); {==} }\nfn main() -> u64 { 0 }\n";
+    let +f3 = Db.Runner.run_negative_case(dirt, "prover_bend_manual_ok", f"${job}/dt_pk_man_ok.dirt", man_ok, "0\n", "laws: 5/5 passed");
+    let +man_bad_arm = "enum Color { Red, Green, Blue }\nlaw incomplete_match(c: Color) -> { c == Color::Red || c == Color::Green || c == Color::Blue }\nproof incomplete_match(c: Color) { match c { Color::Red => {==}, Color::Green => {==} } }\nfn main() -> u64 { 0 }\n";
+    let +f4 = Db.Runner.run_negative_case(dirt, "prover_incomplete_match_rejected", f"${job}/dt_pk_man_arm.dirt", man_bad_arm, "5\n", "ProofUnverified (incomplete_match)");
+    let +man_bad_rw = "law bad_rw(x: u64) -> { x == x }\nproof bad_rw(x: u64) { rewrite nonexistent_lemma(x); {==} }\nfn main() -> u64 { 0 }\n";
+    let +f5 = Db.Runner.run_negative_case(dirt, "prover_unknown_rewrite_rejected", f"${job}/dt_pk_man_rw.dirt", man_bad_rw, "5\n", "ProofUnverified (bad_rw)");
+    let +pht_db = f"${job}/dt_pht.dirt.db";
+    let _in = Core.Proc.run_out(dirt, "init", pht_db, "", "", "");
+    let _wp = Core.Fs.write_ok(f"${job}/dt_pht_pure.dirt", "fn zero() -> u64 { 0 }\nhost_test pure_ht() { zero() }\n");
+    let _tb = Core.Proc.run_out(dirt, "tee", pht_db, "pht_br", f"${job}/dt_pht_pure.dirt", "");
+    let +f6 = Check.Types.check_out("merge_gate_blocks_pure_host_test", Core.Proc.run_out(dirt, "merge", pht_db, "pht_br", "", ""), "6\n", "PureHostTest (pure_ht)");
+    let _ws = Core.Fs.write_ok(f"${job}/dt_pht_str.dirt", "fn greet(s: String) -> String { \"hi \".concat(s) }\nhost_test greet_ht() { if greet(\"a\") == \"hi a\" { 0 } else { 1 } }\n");
+    let _ts = Core.Proc.run_out(dirt, "tee", pht_db, "str_lr_br", f"${job}/dt_pht_str.dirt", "");
+    let +f7 = Check.Types.check_out("merge_gate_requires_law_for_string_fn", Core.Proc.run_out(dirt, "merge", pht_db, "str_lr_br", "", ""), "6\n", "LawRequired (greet)");
+    let +str_ite = "fn Demo.model_display_name(model: String) -> String { if model == \"gemini-4-neon\" { \"Gemini 4 Neon\" } else if model == \"gpt-6.3-astra\" { \"GPT-6.3 Astra\" } else { model } }\nlaw Demo.model_display_name_known(model: String) -> { if model == \"gemini-4-neon\" { Demo.model_display_name(model) == \"Gemini 4 Neon\" } else if model == \"gpt-6.3-astra\" { Demo.model_display_name(model) == \"GPT-6.3 Astra\" } else { Demo.model_display_name(model) == model } }\nlaw Demo.model_display_name_single(model: String) -> { if model == \"gemini-4-neon\" { Demo.model_display_name(model) == \"Gemini 4 Neon\" } else { true } }\nlaw Demo.model_display_name_other(model: String) -> { if model != \"gemini-4-neon\" && model != \"gpt-6.3-astra\" { Demo.model_display_name(model) == model } else { true } }\nlaw Demo.model_display_name_concrete(x: u64) -> { Demo.model_display_name(\"gemini-4-neon\") == \"Gemini 4 Neon\" && x == x }\nproof Demo.model_display_name_concrete(x: u64) { {==} }\nfn main() -> u64 { 0 }\n";
+    let +f8 = Db.Runner.run_negative_case(dirt, "prover_str_ite_spaces_and_refl", f"${job}/dt_pk_str_ite.dirt", str_ite, "0\n", "laws: 4/4 passed");
+    let _w9 = Core.Fs.write_ok(f"${job}/dt_lp_inline.dirt", "enum Kind { A, B }\nfn to_str(k: Kind) -> String { match k { Kind::A => \"a\", Kind::B => \"b\" } }\nlaw to_str_nonempty(k: Kind) -> { to_str(k) != \"\" && (k != Kind::A || to_str(k) == \"a\") } proof { match k { Kind::A => {==}, Kind::B => {==}, } }\n");
+    let +f9 = Check.Types.check_out("inline_law_proof_tee", Core.Proc.run_out(dirt, "tee", pht_db, "lp_in", f"${job}/dt_lp_inline.dirt", ""), "0\n", "stored_batch: lp_in (3 defs)")
+        .wrap_add(Check.Types.check_out("inline_law_proof_cat", Core.Proc.run_out(dirt, "cat", pht_db, "lp_in", "to_str_nonempty", ""), "0\n", "proof {"))
+        .wrap_add(Check.Types.check_out("inline_law_proof_check", Core.Proc.run_out(dirt, "check", pht_db, "lp_in", "", ""), "0\n", "proved(manual)"))
+        .wrap_add(Check.Types.check_out("inline_law_proof_merge", Core.Proc.run_out(dirt, "merge", pht_db, "lp_in", "", ""), "0\n", "merged: lp_in -> main"));
+    let _w10a = Core.Fs.write_ok(f"${job}/dt_lp_sep_a.dirt", "enum Tag { X, Y }\nfn tag_str(t: Tag) -> String { match t { Tag::X => \"x\", Tag::Y => \"y\" } }\nlaw tag_str_nonempty(t: Tag) -> { tag_str(t) != \"\" && (t != Tag::X || tag_str(t) == \"x\") }\n");
+    let _w10b = Core.Fs.write_ok(f"${job}/dt_lp_sep_b.dirt", "proof tag_str_nonempty(t: Tag) -> { match t { Tag::X => {==}, Tag::Y => {==}, } }\n");
+    let _b10 = Core.Proc.run_out(dirt, "branch", "create", pht_db, "lp_sep", "");
+    let _t10a = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", f"${job}/dt_lp_sep_a.dirt", "");
+    let _t10b = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", f"${job}/dt_lp_sep_b.dirt", "");
+    let +f10 = Check.Types.check_out("sep_law_proof_cat", Core.Proc.run_out(dirt, "cat", pht_db, "lp_sep", "tag_str_nonempty", ""), "0\n", "law tag_str_nonempty")
+        .wrap_add(Check.Types.check_out("sep_law_proof_check", Core.Proc.run_out(dirt, "check", pht_db, "lp_sep", "", ""), "0\n", "proved(manual)"))
+        .wrap_add(Check.Types.check_out("sep_law_proof_merge", Core.Proc.run_out(dirt, "merge", pht_db, "lp_sep", "", ""), "0\n", "merged: lp_sep -> main"));
+    let _cleanup = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+    f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9).wrap_add(f10)
+    }
+} } } } }
+}
+
+host_test Test.Proof.suite_prover_step_budget_and_mem_guard() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +eb = Smt.Eval.eval_expr_b(32, 2, "(+ (+ 1 2) (+ 3 4))", Map::new());
+    let +f0 = assert(eb.0 == "" && eb.1 == 0, "eval_expr_b halts immediately when step budget hits 0");
+    let +pb = Smt.Prove.goal_b(32, 1, "(ite (= v__a 0) (= v__a 0) (= v__b v__b))", Map::new());
+    let +f1 = assert(pb.0 == false && pb.1 == 0, "Smt.Prove.goal_b halts immediately when step budget hits 0");
+    let +deep_src = "fn p4(x: u64) -> u64 { x.wrap_add(1).wrap_add(1).wrap_add(1).wrap_add(1) }\nfn deep(x: u64) -> u64 { p4(p4(p4(p4(p4(x))))) }\nlaw deep_bad(x: u64) -> { deep(x) == x }\nfn main() -> u64 { 0 }\n";
+    let +f2 = Db.Runner.run_negative_case(dirt, "deep_mod64_chain_bounded_ce", "/tmp/dt_deep_mod64.dirt", deep_src, "6\n", "deep_bad");
+    let +mrec_db = "/tmp/dt_mrec_guard.dirt.db";
+    let _cl = Core.Proc.run_out("rm", "-rf", mrec_db, "", "", "");
+    let _in = Core.Proc.run_out(dirt, "init", mrec_db, "", "", "");
+    let _wm = Core.Fs.write_ok("/tmp/dt_mrec_guard.dirt", "fn even_f(n: u64) -> bool { if n == 0 { true } else { odd_f(n.sat_sub(1)) } }\nfn odd_f(n: u64) -> bool { if n == 0 { false } else { even_f(n.sat_sub(1)) } }\nhost_test mrec_ht() { provide { RealIo } { if even_f(4) && odd_f(3) { 0 } else { 1 } } }\n");
+    let _tb = Core.Proc.run_out(dirt, "tee", mrec_db, "mrec_br", "/tmp/dt_mrec_guard.dirt", "");
+    let +f3 = Check.Types.check_out("mutual_recursion_lawreq_bounded_merge", Core.Proc.run_out(dirt, "merge", mrec_db, "mrec_br", "", ""), "0\n", "merged: mrec_br -> main");
+    f0.wrap_add(f1).wrap_add(f2).wrap_add(f3)
+} } } } }
+}
+
