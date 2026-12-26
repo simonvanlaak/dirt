@@ -92,12 +92,14 @@ def run_cmd(
     *,
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
+    stdin: str | None = None,
 ) -> tuple[float, str, str]:
     t0 = time.perf_counter()
     proc = subprocess.run(
         cmd,
         cwd=str(cwd or ROOT),
         env=env,
+        input=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -304,58 +306,54 @@ def run_toolchain_benchmarks(
             }
         )
 
-        laws_src = tmp_dir / "laws_bench.dirt"
-        laws_src.write_text(
-            "fn can_transfer(from_bal: U64, amount: U64) -> Bool { amount > 0 && from_bal >= amount }\n"
-            "fn apply_debit(from_bal: U64, amount: U64) -> U64 { if can_transfer(from_bal, amount) { from_bal.sat_sub(amount) } else { from_bal } }\n"
-            "fn apply_credit(from_bal: U64, to_bal: U64, amount: U64) -> U64 { if can_transfer(from_bal, amount) { to_bal.wrap_add(amount) } else { to_bal } }\n"
-            "fn apply_idempotent(from_bal: U64, amount: U64, seen: Bool) -> U64 { if seen { from_bal } else { apply_debit(from_bal, amount) } }\n"
-            "law conservation(a: U32, b: U32, amt: U32) -> { apply_debit(a.to_u64(), amt.to_u64()).wrap_add(apply_credit(a.to_u64(), b.to_u64(), amt.to_u64())) == a.to_u64().wrap_add(b.to_u64()) }\n"
-            "law non_neg_debit(a: U64, amt: U64) -> { apply_debit(a, amt) <= a }\n"
-            "law idempotent(a: U64, amt: U64) -> { apply_idempotent(a, amt, true) == a }\n"
-            "law zero_noop(a: U64, b: U64) -> { apply_debit(a, 0) == a && apply_credit(a, b, 0) == b }\n"
-            "fn main() -> U64 { apply_debit(100, 30) }\n",
-            encoding="utf-8",
+        laws_src = (
+            "fn can_transfer(from_bal: u64, amount: u64) -> bool { amount > 0 && from_bal >= amount }\n"
+            "fn apply_debit(from_bal: u64, amount: u64) -> u64 { if can_transfer(from_bal, amount) { from_bal.sat_sub(amount) } else { from_bal } }\n"
+            "fn apply_credit(from_bal: u64, to_bal: u64, amount: u64) -> u64 { if can_transfer(from_bal, amount) { to_bal.wrap_add(amount) } else { to_bal } }\n"
+            "fn apply_idempotent(from_bal: u64, amount: u64, seen: bool) -> u64 { if seen { from_bal } else { apply_debit(from_bal, amount) } }\n"
+            "law conservation(a: u32, b: u32, amt: u32) -> { apply_debit(a.to_u64(), amt.to_u64()).wrap_add(apply_credit(a.to_u64(), b.to_u64(), amt.to_u64())) == a.to_u64().wrap_add(b.to_u64()) }\n"
+            "law non_neg_debit(a: u64, amt: u64) -> { apply_debit(a, amt) <= a }\n"
+            "law idempotent(a: u64, amt: u64) -> { apply_idempotent(a, amt, true) == a }\n"
+            "law zero_noop(a: u64, b: u64) -> { apply_debit(a, 0) == a && apply_credit(a, b, 0) == b }\n"
+            "fn main() -> u64 { apply_debit(100, 30) }\n"
         )
-        if laws_src.is_file():
-            cold_samples: list[float] = []
-            cached_samples: list[float] = []
-            for i in range(tc_runs):
-                db_path = tmp_dir / f"z3_{i}.db"
-                env = os.environ.copy()
-                env["DIRT_DB"] = str(db_path)
-                run_cmd([dirt_bin, "init", str(db_path)], env=env)
-                run_cmd([dirt_bin, "branch", "create", "bench"], env=env)
-                env["DIRT_BRANCH"] = "bench"
-                run_cmd(
-                    [dirt_bin, "import", str(laws_src), "--msg", "bench"],
-                    env=env,
-                )
-                cold_ms, cold_out, _ = run_cmd([dirt_bin, "check"], env=env)
-                if "check: ok" not in cold_out or "law_pass:" not in cold_out:
-                    raise RuntimeError(f"Unexpected cold check output:\n{cold_out}")
-                cold_samples.append(cold_ms)
-
-                cached_ms, cached_out, _ = run_cmd([dirt_bin, "check"], env=env)
-                if "check: ok" not in cached_out or "law_cached:" not in cached_out:
-                    raise RuntimeError(f"Unexpected cached check output:\n{cached_out}")
-                cached_samples.append(cached_ms)
-
-            results.append(
-                {
-                    "id": "z3_check_cold",
-                    "workload": "cold dirt check (4 Z3 laws, isolated temp DB)",
-                    **summarize_ms(cold_samples),
-                }
+        cold_samples: list[float] = []
+        cached_samples: list[float] = []
+        for i in range(tc_runs):
+            db_path = tmp_dir / f"z3_{i}.db"
+            env = os.environ.copy()
+            env["DIRT_DB"] = str(db_path)
+            run_cmd([dirt_bin, "init", str(db_path)], env=env, cwd=tmp_dir)
+            run_cmd([dirt_bin, "branch", "create", "bench"], env=env, cwd=tmp_dir)
+            env["DIRT_BRANCH"] = "bench"
+            run_cmd(
+                [dirt_bin, "tee", "--msg", "bench"],
+                env=env, cwd=tmp_dir, stdin=laws_src,
             )
-            results.append(
-                {
-                    "id": "z3_check_cached",
-                    "workload": "cached dirt check (4 BLAKE3 verdict hits)",
-                    **summarize_ms(cached_samples),
-                }
-            )
+            cold_ms, cold_out, _ = run_cmd([dirt_bin, "check"], env=env, cwd=tmp_dir)
+            if "check: ok" not in cold_out or "laws: 4/4 passed" not in cold_out.splitlines():
+                raise RuntimeError(f"Unexpected cold check output:\n{cold_out}")
+            cold_samples.append(cold_ms)
 
+            cached_ms, cached_out, _ = run_cmd([dirt_bin, "check"], env=env, cwd=tmp_dir)
+            if "check: ok" not in cached_out or "laws: 4/4 passed (4 cached)" not in cached_out.splitlines():
+                raise RuntimeError(f"Unexpected cached check output:\n{cached_out}")
+            cached_samples.append(cached_ms)
+
+        results.append(
+            {
+                "id": "z3_check_cold",
+                "workload": "cold dirt check (4 Z3 laws, isolated temp DB)",
+                **summarize_ms(cold_samples),
+            }
+        )
+        results.append(
+            {
+                "id": "z3_check_cached",
+                "workload": "cached dirt check (4 BLAKE3 verdict hits)",
+                **summarize_ms(cached_samples),
+            }
+        )
     return results
 
 
