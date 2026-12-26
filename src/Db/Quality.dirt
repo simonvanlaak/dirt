@@ -1,0 +1,14 @@
+fn Db.Quality.coverage(+db: String, +branch: String) -> String needs { Sqlite } {
+    let seed = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "law");
+    let q = Core.Sql.from_as("defs", "d").with_recursive("properties", "name", seed, Db.Schema.cov_rec(branch, "properties"))
+        .select("COUNT(p.name), COUNT(*)").left_join("properties", "p", "p.name = d.name")
+        .where_eq("d.branch", branch).where_eq("d.kind", "fn").where_ne("d.name", "main")
+        .where("d.name", "NOT LIKE", "Test.%");
+    let +fields = Core.Sql.run_ro(db, q).split("\t");
+    if fields.len() != 2 { "property_coverage: unavailable" } else {
+        let +covered = fields.get_str(0);
+        let +total = fields.get_str(1);
+        f"property_coverage: ${covered}/${total} functions reachable from laws (excluding main and Test.*)"
+    }
+}
+

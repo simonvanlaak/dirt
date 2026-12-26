@@ -329,19 +329,26 @@ fn Db.Query.db_guide_pkg(+db: String, +pkg_name: String) -> u64 needs { Sqlite, 
 }
 
 fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
+    let +src = Db.Mut.fn_mut_slice_src(db, branch, fn_name);
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println(f"error: no mutation slice for ${fn_name}");
         3
+    } else if Db.Mut.check_mut_src_inproc(src) != 0 {
+        let _e = Io.println("error: mutation baseline failed, run dirt check first");
+        6
     } else {
+        let _cov = Io.println(Db.Quality.coverage(db, branch));
         let +ts = Syntax.Lex.lex_source(src);
         let +muts = Db.Mut.find_fn_mutations(ts.kinds.len().wrap_add(1), src, ts, 0, fn_name);
         let +total = muts.len();
         if total == 0 {
-            let _p = Io.println(f"mutation_gate: skipped (no mutatable ops in ${fn_name})");
+            let _p = Io.println(f"mutation_gate: skipped survival_rate=n/a (no mutatable ops in ${fn_name})");
             0
         } else {
             let +killed = Db.Mut.run_mutations_loop(total.wrap_add(1), 0, muts, 0);
+            let +survived = total.sat_sub(killed);
+            let +rate = survived.wrap_mul(10000).wrap_div(total);
+            let _stats = Io.println(f"mutation_survival: ${survived}/${total} survival_rate_bps=${rate}");
             if killed == total {
                 let _p = Io.println(f"mutation_gate: killed=${killed.to_string()}/${total.to_string()} (${fn_name}, native)");
                 0

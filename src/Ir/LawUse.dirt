@@ -1,0 +1,103 @@
+fn Ir.LawUse.list(rem: u64, +ar: IrArena, i: u64, +v: String) -> bool {
+    if rem == 0 || i == 0 { false } else {
+        Ir.LawUse.used(rem.sat_sub(1), ar, ar.list_val.get_u64(i), v)
+            || Ir.LawUse.list(rem.sat_sub(1), ar, ar.list_nxt.get_u64(i), v)
+    }
+}
+
+fn Ir.LawUse.lower(+ts: TokStream, pos: u64, +syms: SymTables, ar: IrArena, ds: IrDecls, +pr: ParamsRes, p_brace: u64, next_pos: u64, final_next: u64, has_manual: bool) -> IrLowRes {
+    let +lname = ts.texts.get_str(pos.wrap_add(1));
+    let +psrc = syms.struct_fields.get_str("$proof_src:".concat(lname));
+    let +simple_refl_proof = Ir.LawUse.simple_proof(psrc);
+    let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+    let +lvt = pr.vtypes.insert("$in_law", "1");
+    let +lr = Ir.Low.expr(fuel, 0, ts, p_brace, syms, lvt, ar, ds, 1, 0, "", 1);
+    let +unused = if lr.err == "" && lr.ty == "bool" && lr.arena.op.get_u64(lr.node) != 3 { Ir.LawUse.unused(lr.arena, lr.node, pr.smt_decls) } else { "" };
+    if lr.err != "" {
+        lr
+    } else if ts.kinds.get_u64(lr.pos) != 7 {
+        Ir.Arena.low_err(lr.arena, lr.decls, lr.pos, 0, Core.Fmt.fmt_diag("SyntaxError", ts, lr.pos, f"law '${lname}' body must be a single bool expression ending with '}}'", "remove trailing tokens or statements"))
+    } else if lr.ty != "bool" {
+        Ir.Arena.low_err(lr.arena, lr.decls, pos, 0, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"law '${lname}' must have type bool, got '${lr.ty}'", ""))
+    } else if unused != "" {
+        Ir.Arena.low_err(lr.arena, lr.decls, pos, 0, Core.Fmt.fmt_diag("WeakLaw", ts, pos, f"law '${lname}' has no nontrivial use of '${unused}'", "constrain the result for this input, remove the parameter, or move concrete cases to a host_test"))
+    } else {
+        let +base_lbl = Smt.find_law_layer(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos);
+        let +lbl = if has_manual && base_lbl == "proved(native)" { "proved(manual+native)" } else { base_lbl };
+        let +is_refl = has_manual && simple_refl_proof && Syntax.Token.is_reflexive_law_body(ts, p_brace, next_pos);
+        let +lfl = Ir.Arena.bit_or(if has_manual { 4 } else { 0 }, if is_refl { 8 } else { 0 });
+        let +ds1 = Ir.Arena.decls_push(lr.decls, "law", lname, "bool", "", pr.smt_params, pr.smt_decls, lbl, "", lr.node, lfl);
+        Ir.Arena.low_ok(lr.arena, ds1, lr.node, final_next, "", 0)
+    }
+}
+
+fn Ir.LawUse.simple_proof(+psrc: String) -> bool {
+    psrc == "" || psrc == "{ == }" || psrc == "{==}"
+}
+
+fn Ir.LawUse.trivial(+ar: IrArena, n: u64) -> bool {
+    let a = ar.a.get_u64(n);
+    let b = ar.b.get_u64(n);
+    let cmp = ar.c.get_u64(n);
+    if cmp == 23 {
+        let +z = Ir.LawUse.zero_test(ar, a, 18);
+        let +r = Ir.LawUse.zero_test(ar, b, 18);
+        (z != "" && z == Ir.LawUse.zero_test(ar, b, 9)) || (r != "" && r == Ir.LawUse.zero_test(ar, a, 9))
+            || (ar.op.get_u64(a) == 3 && ar.a.get_u64(a) == 1) || (ar.op.get_u64(b) == 3 && ar.a.get_u64(b) == 1)
+    } else {
+        (cmp == 21 && Ir.LawUse.zero_test(ar, n, 21) != "")
+            || ((cmp == 18 || cmp == 20 || cmp == 21) && ar.op.get_u64(a) == 6 && ar.op.get_u64(b) == 6
+                && ar.s2.get_str(a) == ar.s2.get_str(b))
+    }
+}
+
+fn Ir.LawUse.unused(+ar: IrArena, root: u64, +params: String) -> String {
+    for missing = ""; p in params.split(";") {
+        let +v = p.split(":").get_str(0);
+        if v != "" && Ir.LawUse.used(1024, ar, root, v) == false { break v } else { missing }
+    }
+}
+
+fn Ir.LawUse.used(rem: u64, +ar: IrArena, n: u64, +v: String) -> bool {
+    if rem == 0 || n == 0 { false } else {
+        let op = ar.op.get_u64(n);
+        let a = ar.a.get_u64(n);
+        let b = ar.b.get_u64(n);
+        let c = ar.c.get_u64(n);
+        if op == 6 { ar.s2.get_str(n) == v }
+        else if op == 10 {
+            let +local = ar.s2.get_str(n);
+            (local != v && Ir.LawUse.used(rem.sat_sub(1), ar, b, v))
+                || (Ir.LawUse.used(rem.sat_sub(1), ar, a, v) && Ir.LawUse.used(rem.sat_sub(1), ar, b, local))
+        } else if op == 21 && Ir.LawUse.trivial(ar, n) { false }
+        else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 { Ir.LawUse.list(rem.sat_sub(1), ar, a, v) }
+        else if op == 15 || op == 32 || op == 33 { Ir.LawUse.used(rem.sat_sub(1), ar, a, v) || Ir.LawUse.list(rem.sat_sub(1), ar, b, v) }
+        else if op < 10 || op == 47 { false }
+        else {
+            Ir.LawUse.used(rem.sat_sub(1), ar, a, v)
+                || ((op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56)
+                    && Ir.LawUse.used(rem.sat_sub(1), ar, b, v))
+                || ((op == 12 || op == 14 || op == 19 || op == 20 || op == 35 || op == 36 || op == 55)
+                    && (Ir.LawUse.used(rem.sat_sub(1), ar, b, v) || Ir.LawUse.used(rem.sat_sub(1), ar, c, v)))
+                || ((op == 18 || op == 19) && Ir.LawUse.used(rem.sat_sub(1), ar, ar.d.get_u64(n), v))
+        }
+    }
+}
+
+fn Ir.LawUse.zero_test(+ar: IrArena, n: u64, cmp: u64) -> String {
+    let a = ar.a.get_u64(n);
+    let b = ar.b.get_u64(n);
+    if ar.op.get_u64(n) == 21 && ar.c.get_u64(n) == cmp && ar.op.get_u64(a) == 6
+        && ar.ty.get_str(a).starts_with("u") && ar.op.get_u64(b) == 1 && ar.s1.get_str(b) == "0" {
+        ar.s2.get_str(a)
+    } else { "" }
+}
+
+law Ir.LawUse.no_evidence_without_fuel(+ar: IrArena, n: u64, +v: String) -> {
+    Ir.LawUse.used(0, ar, n, v) == false && Ir.LawUse.list(0, ar, n, v) == false
+}
+
+law Ir.LawUse.simple_forms(+s: String) -> {
+    Ir.LawUse.simple_proof(s) == (s == "" || s == "{ == }" || s == "{==}")
+}
+

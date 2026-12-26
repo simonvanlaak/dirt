@@ -298,8 +298,6 @@ fn Ir.LowMod.mod_loop_p3(rem: u64,
             let +final_next = if has_inline { Core.Ast.skip_braced(rem, ts, pp_brace, 1) } else { next_pos };
             let +perr = if has_inline { Smt.validate_manual_proof(final_next.sat_sub(pp_brace).wrap_add(1), ts, pp_brace, final_next, lname, syms, false) } else { "" };
             let +has_manual = syms.struct_fields.contains("$proof_pos:".concat(lname));
-            let +psrc = syms.struct_fields.get_str("$proof_src:".concat(lname));
-            let +simple_refl_proof = psrc == "" || psrc == "{ == }" || psrc == "{==}";
             if perr != "" {
                 Ir.Arena.low_err(ar, ds, next_pos, 0, perr)
             } else if pr.smt_decls == "SKIP" {
@@ -309,23 +307,7 @@ fn Ir.LowMod.mod_loop_p3(rem: u64,
                     Ir.Arena.low_err(ar, ds, pos, 0, Core.Fmt.fmt_diag("SmtUnsupported", ts, pos, f"law '${lname}' uses a parameter type not yet supported by SMT lowering", "quantify over ints/bool/String/simple enums or add a manual proof"))
                 }
             } else {
-                let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
-                let +lvt = pr.vtypes.insert("$in_law", "1");
-                let +lr = Ir.Low.expr(fuel, 0, ts, p_brace, syms, lvt, ar, ds, 1, 0, "", 1);
-                if lr.err != "" {
-                    lr
-                } else if ts.kinds.get_u64(lr.pos) != 7 {
-                    Ir.Arena.low_err(lr.arena, lr.decls, lr.pos, 0, Core.Fmt.fmt_diag("SyntaxError", ts, lr.pos, f"law '${lname}' body must be a single bool expression ending with '}}'", "remove trailing tokens or statements"))
-                } else if lr.ty != "bool" {
-                    Ir.Arena.low_err(lr.arena, lr.decls, pos, 0, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"law '${lname}' must have type bool, got '${lr.ty}'", ""))
-                } else {
-                    let +base_lbl = Smt.find_law_layer(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos);
-                    let +lbl = if has_manual && base_lbl == "proved(native)" { "proved(manual+native)" } else { base_lbl };
-                    let +is_refl = has_manual && simple_refl_proof && Syntax.Token.is_reflexive_law_body(ts, p_brace, next_pos);
-                    let +lfl = Ir.Arena.bit_or(if has_manual { 4 } else { 0 }, if is_refl { 8 } else { 0 });
-                    let +ds1 = Ir.Arena.decls_push(lr.decls, "law", lname, "bool", "", pr.smt_params, pr.smt_decls, lbl, "", lr.node, lfl);
-                    Ir.Arena.low_ok(lr.arena, ds1, lr.node, final_next, "", 0)
-                }
+                Ir.LawUse.lower(ts, pos, syms, ar, ds, pr, p_brace, next_pos, final_next, has_manual)
             }
         } else {
             Ir.LowMod.mod_loop_p4(rem, ts, pos, syms, ar, ds)
