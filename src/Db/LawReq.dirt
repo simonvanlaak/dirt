@@ -349,19 +349,16 @@ fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +sy
             let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
             let +top = nm.slice(0, dot);
             let +ext_or = Core.Sql.pred().where_eq("name", top).where("name", "LIKE", f"${top}.%");
-    let +has_ext = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("kind", "extern").where_or(ext_or).limit(1));
+            let +has_ext = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("kind", "extern").where_or(ext_or).limit(1));
             if has_ext == "1" {
                 false
             } else {
                 let +deps_s = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("cov", "name", Core.Sql.select_val(nm), Db.Schema.cov_rec(st, "cov")).select("s.name").join("cov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn"));
                 if deps_s != "OK" && deps_s != "" && deps_s.starts_with("ERROR") == false {
-                    let +dnames = deps_s.split("\n");
-                    let +all_pure = Db.LawReq.new_pure_fns_loop(dnames.len().wrap_add(1), syms, dnames, 0, "");
-                    if all_pure == "" {
-                        true
-                    } else {
-                        let +pnames = all_pure.split(", ");
-                        Db.LawReq.all_provable_loop(pnames.len().wrap_add(1), m, syms, pnames, 0)
+                    // WHY: Streaming the closure avoids repeatedly copying a growing list of pure names for each test.
+                    for ok = true; dep in deps_s.split("\n") {
+                        let +pure = dep != "" && dep != "OK" && syms.struct_fields.get_str("$fn_ptys:".concat(dep)) != "" && syms.fn_needs.get_str(dep) == "";
+                        if pure && Db.LawReq.fn_is_provable(m, syms, dep) == false { break false } else { ok }
                     }
                 } else {
                     true
