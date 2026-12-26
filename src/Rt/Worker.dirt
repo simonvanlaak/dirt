@@ -49,6 +49,29 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
  cli('-b','consumer','build','--target','cf-worker','edge')
  assert b'unreachable-marker' not in open('edge/app.wasm','rb').read()
  assert 'WebAssembly.Suspending' in open('edge/worker.js').read()
+ host=open('edge/worker.js').read()
+ sp.run(['node','-e',host[host.index('async function bucketRequest'):host.index('async function invoke')]+''' 
+ const assert=require("assert");
+ (async()=>{
+   let stored;
+   const bucket={
+     put:async(k,b,opt)=>{assert.equal(k,"file");if(stored&&opt.onlyIf.has("if-none-match"))return null;stored=b;return {httpEtag:"tag"}},
+     get:async()=>stored?{body:stored,size:2097152,range:{offset:0,length:2097152},uploaded:new Date(),httpEtag:"tag",writeHttpMetadata(){}}:null,
+     delete:async()=>{stored=null}
+   };
+   const run=(m,h={},b=new Uint8Array(),u)=>bucketRequest(bucket,"file",m,new Headers(h),b,u);
+   const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array(2097152));c.close()}});
+   const req={body:stream,headers:new Headers({"content-length":"2097152"})};
+   assert.equal((await run("PUT",{"x-dirt-body":"request"},undefined,req)).status,200);
+   assert.strictEqual(stored,stream);
+   assert.equal((await run("PUT",{"if-none-match":"*"})).status,412);
+   assert.equal((await run("DELETE",{"if-match":"tag"})).status,400);
+   const r=await run("GET");
+   assert.equal(r.status,200);assert.equal(r.headers.get("content-length"),"2097152");
+   assert.strictEqual(r.body,stream);
+   assert.equal((await run("DELETE")).status,204);
+   assert.equal((await run("GET")).status,404);
+ })().catch(e=>{console.error(e);process.exit(1)})'''],check=True)
  sp.run(['node','-e','''const fs=require("fs"),assert=require("assert");
  const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("edge/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
  assert(!ex.main);

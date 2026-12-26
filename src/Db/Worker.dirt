@@ -64,7 +64,44 @@ async function limited(body,limit){
     }
   }finally{await reader.cancel()}
 }
-async function invoke(name,event,env){
+async function bucketRequest(bucket,key,method,h,body,upload){
+  const empty=status=>new Response(null,{status});
+  if(!key)return empty(400);
+  const conditions=["if-match","if-none-match","if-modified-since","if-unmodified-since"].filter(k=>h.has(k));
+  if(conditions.length>1||h.has("if-range"))return empty(400);
+  if(method==="DELETE"){
+    if(conditions.length||h.has("range"))return empty(400);
+    await bucket.delete(key);
+    return empty(204);
+  }
+  if(method==="PUT"){
+    if(h.has("range"))return empty(400);
+    let length=body.byteLength;
+    if(h.has("x-dirt-body")){
+      if(h.get("x-dirt-body")!=="request"||length||!upload||upload.bodyUsed)return empty(400);
+      length=Number(upload.headers.get("content-length"));
+      body=upload.body??new Uint8Array();
+    }
+    if(h.has("content-length")&&h.get("content-length")!==String(length))return empty(400);
+    const saved=await bucket.put(key,body,{onlyIf:h,httpMetadata:h});
+    return saved?new Response(null,{headers:{etag:saved.httpEtag}}):empty(412);
+  }
+  if(method!=="GET")return empty(405);
+  if(h.has("range")&&!/^bytes=(?:\d+-\d*|-\d+)$/.test(h.get("range")))return empty(416);
+  let obj;
+  try{obj=await bucket.get(key,{onlyIf:h,range:h.has("range")?h:undefined})}
+  catch(err){if(h.has("range")&&/10039|unsatisfiable|range not satisfiable/i.test(String(err)))return empty(416);throw err}
+  if(!obj)return empty(404);
+  const headers=new Headers({etag:obj.httpEtag,"accept-ranges":"bytes","last-modified":obj.uploaded.toUTCString()});
+  if(!obj.body)return new Response(null,{status:h.has("if-none-match")||h.has("if-modified-since")?304:412,headers});
+  obj.writeHttpMetadata(headers);
+  const range=h.has("range")?obj.range:null;
+  const length=range?.length??obj.size;
+  headers.set("content-length",String(length));
+  if(range)headers.set("content-range","bytes "+range.offset+"-"+(range.offset+length-1)+"/"+obj.size);
+  return new Response(obj.body,{status:range?206:200,headers});
+}
+async function invoke(name,event,env,upload){
   let ex,tx=null,next=1;
   const hashes=new Map(),streams=new Map(),marks=[];
   const view=()=>new DataView(ex.memory.buffer);
@@ -182,10 +219,12 @@ async function invoke(name,event,env){
       if(op==="HttpClient.stream_head")return ok(put(streams.get(a).head));
       if(op==="HttpClient.stream_close"){
         const stream=streams.get(a);if(!stream)return fail(op);
-        streams.delete(a);await stream.reader?.cancel();return ok(1n);
+        streams.delete(a);await (stream.reader??stream.response?.body)?.cancel();return ok(1n);
       }
       if(op==="HttpClient.stream_read"){
         const stream=streams.get(a);if(!stream||b<=0n)return fail(op);
+        if(stream.response&&!stream.touched)stream.reader=stream.response.body?.getReader();
+        stream.touched=true;
         const limit=Math.min(Number(b),65536);
         while(!stream.chunk.length&&stream.reader){
           const {value,done}=await stream.reader.read();
@@ -203,16 +242,17 @@ async function invoke(name,event,env){
         const body=method==="GET"||method==="HEAD"?undefined:op.endsWith("bytes")?vector(d,true):bytes(d).slice();
         const url=str(b);
         let res;
-        if(url.startsWith("r2://BUCKET/")&&op==="HttpClient.stream_open"&&method==="GET"){
-          const object=await env.BUCKET.get(url.slice(12));
-          res=object?new Response(object.body):new Response(null,{status:404});
+        const r2=url.startsWith("r2://BUCKET/");
+        if(r2){
+          if(!env.BUCKET||!((op==="HttpClient.stream_open"&&method==="GET")||((op==="HttpClient.request_ex"||op==="HttpClient.request_bytes")&&(method==="PUT"||method==="DELETE"))))return fail(op);
+          res=await bucketRequest(env.BUCKET,url.slice(12),method,headers,body,upload);
         }else{
           res=await fetch(url,{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
         }
         if(op==="HttpClient.stream_open"){
           const id=BigInt(next++);
           const head="HTTP/1.1 "+res.status+" "+res.statusText+"\r\n"+Array.from(res.headers,([k,v])=>k+": "+v+"\r\n").join("")+"\r\n";
-          streams.set(id,{head,reader:res.body?.getReader(),chunk:new Uint8Array()});
+          streams.set(id,{head,response:r2?res:null,reader:r2?null:res.body?.getReader(),chunk:new Uint8Array()});
           return ok(id);
         }
         const hdrs=Array.from(res.headers,([k,v])=>k+": "+v).join("\n");
@@ -222,17 +262,32 @@ async function invoke(name,event,env){
     }catch{return fail(op)}
   }
   ex=new WebAssembly.Instance(module,{env:{call:new WebAssembly.Suspending(call)}}).exports;
-  try{return str(await WebAssembly.promising(ex[name])(put(JSON.stringify(event))))}
-  finally{await Promise.allSettled(Array.from(streams.values(),s=>s.reader?.cancel()));await Promise.allSettled(Array.from(hashes.values(),x=>x.writer.close()))}
+  try{
+    const text=str(await WebAssembly.promising(ex[name])(put(JSON.stringify(event))));
+    if(name!=="edge_fetch")return text;
+    const {status,headers,body,r2Stream}=JSON.parse(text);
+    if(r2Stream===undefined)return new Response(body??null,{status,headers});
+    const id=Number.isSafeInteger(r2Stream)?BigInt(r2Stream):0n;
+    const stream=streams.get(id),res=stream?.response;
+    if(!res||stream.touched||status!==res.status||body)return new Response(null,{status:500});
+    const out=new Headers(headers);
+    for(const k of ["content-length","content-range","etag","transfer-encoding"])out.delete(k);
+    for(const [k,v] of res.headers)if(!out.has(k))out.set(k,v);
+    const answer=new Response(res.body,{status,headers:out});
+    streams.delete(id);
+    return answer;
+  }
+  finally{await Promise.allSettled(Array.from(streams.values(),s=>(s.reader??s.response?.body)?.cancel()));await Promise.allSettled(Array.from(hashes.values(),x=>x.writer.close()))}
 }
 export default {
   async fetch(req,env,ctx){
-    if(Number(req.headers.get("content-length"))>524288)return new Response(null,{status:413});
+    const upload=req.method==="PUT"&&req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()==="application/octet-stream";
+    if(upload&&!req.headers.has("content-length"))return new Response(null,{status:411});
+    if(!upload&&Number(req.headers.get("content-length"))>524288)return new Response(null,{status:413});
     let content;
-    try{content=await limited(req.body,524288)}catch{return new Response(null,{status:413})}
+    try{content=upload?"":await limited(req.body,524288)}catch{return new Response(null,{status:413})}
     const event={method:req.method,url:req.url,headers:Object.fromEntries(req.headers),body:content};
-    const {status,headers,body}=JSON.parse(await invoke("edge_fetch",event,env));
-    return new Response(body??null,{status,headers});
+    return invoke("edge_fetch",event,env,upload?req:null);
   },
   async scheduled(ev,env,ctx){
     await invoke("edge_scheduled",{cron:ev.cron,scheduledTime:ev.scheduledTime},env);
