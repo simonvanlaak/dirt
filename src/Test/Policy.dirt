@@ -1,4 +1,4 @@
-fn Rt.TestPolicy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: String, expect_shift: bool, +expect_sub: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Arena } {
+fn Test.Policy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: String, expect_shift: bool, +expect_sub: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Arena } {
     let _b = Db.Vcs.db_branch_create(db, br);
     let _t = Db.Store.db_tee_src_core(db, br, nm, src, "tcb test edit");
     let +sh = Db.Mirror.branch_has_contract_shift(db, br);
@@ -15,7 +15,7 @@ fn Rt.TestPolicy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: S
         .wrap_add(assert((pr == "open") == expect_shift, f"${br}: proposal status=${pr}"))
 }
 
-host_test Rt.TestPolicy.selftest_dag_visibility() {
+host_test Test.Policy.selftest_dag_visibility() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_vis_test.db";
         let +sf = "/tmp/dt_vis_test.dirt";
@@ -23,13 +23,13 @@ host_test Rt.TestPolicy.selftest_dag_visibility() {
         let _i = Db.Store.db_init(db);
         let _w = Core.Fs.write_ok(sf, "fn Auth.Internal.secret(x: u64) -> u64 { x }\nfn Auth.Internal.ok(x: u64) -> u64 { Auth.Internal.secret(x) }\nfn Billing.bad(x: u64) -> u64 { Auth.Internal.secret(x) }\n");
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "vis test");
-        let _s1 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
+        let _s1 = Governance.Visibility.configure(db, "set", "Auth.Internal.", "allowlist", "Billing.");
         let +r_allow = Db.Policy.db_check_visibility(db, "dev");
-        let _s2 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Admin.");
+        let _s2 = Governance.Visibility.configure(db, "set", "Auth.Internal.", "allowlist", "Admin.");
         let +r_deny = Db.Policy.db_check_visibility(db, "dev");
-        let _s3 = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "private", "");
+        let _s3 = Governance.Visibility.configure(db, "set", "Auth.Internal.", "private", "");
         let +r_priv = Db.Policy.db_check_visibility(db, "dev");
-        let +r_weak = Db.Policy.db_vis_cli(db, "set", "Auth.Internal.", "allowlist", "Billing.");
+        let +r_weak = Governance.Visibility.configure(db, "set", "Auth.Internal.", "allowlist", "Billing.");
         assert_eq(r_allow, 0, "allowlist permits Billing.")
             .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
             .wrap_add(assert_eq(r_priv, 7, "private blocks cross-namespace caller"))
@@ -37,7 +37,7 @@ host_test Rt.TestPolicy.selftest_dag_visibility() {
     } } } }
 }
 
-host_test Rt.TestPolicy.selftest_dbquery_and_raw_sql_policy() {
+host_test Test.Policy.selftest_dbquery_and_raw_sql_policy() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
     let +q_sel = Core.Sql.from_as("defs", "d")
         .distinct()
@@ -99,7 +99,7 @@ host_test Rt.TestPolicy.selftest_dbquery_and_raw_sql_policy() {
 }
 }
 
-host_test Rt.TestPolicy.selftest_dbquery_gaps_closed() {
+host_test Test.Policy.selftest_dbquery_gaps_closed() {
     provide { RealFs, RealSqlite, RealDbPool, RealPg, RealIo } {
         let +db = "/tmp/dt_dbq_gaps_test.db";
         let +pdb = "/tmp/dt_dbq_pool_test.db";
@@ -163,7 +163,7 @@ host_test Rt.TestPolicy.selftest_dbquery_gaps_closed() {
     }
 }
 
-host_test Rt.TestPolicy.selftest_dispatch_hub_budget_enforced() {
+host_test Test.Policy.selftest_dispatch_hub_budget_enforced() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +db = "/tmp/dt_hub_budget.db";
         let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
@@ -182,7 +182,7 @@ host_test Rt.TestPolicy.selftest_dispatch_hub_budget_enforced() {
         let +db_bad = Db.Policy.db_check_budgets(db, "bad_hub", true);
         let _t2 = Db.Store.db_tee_src_core(db, "ok_reg", "App.route", "fn App.route(+k: String) -> u64 { dispatch AppRoute(k) else 0 }", "reg");
         let +db_ok = Db.Policy.db_check_budgets(db, "ok_reg", true);
-        let +cli_rc = Db.Policy.db_budget_cli(db, "list", "", "", "");
+        let +cli_rc = Governance.Budget.configure(db, "list", "", "", "");
         let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert_eq(arms_hub, 4, "4-arm string hub reports 4 arms")
             .wrap_add(assert_eq(arms_ht, 0, "host_test is never flagged as a dispatch hub"))
@@ -196,7 +196,7 @@ host_test Rt.TestPolicy.selftest_dispatch_hub_budget_enforced() {
     }
 }
 
-host_test Rt.TestPolicy.selftest_policy_gates_locked_down() {
+host_test Test.Policy.selftest_policy_gates_locked_down() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
         let +db = "/tmp/dt_lockdown_test.db";
         let _rm = Core.Fs.rm_quiet(db);
@@ -208,9 +208,9 @@ host_test Rt.TestPolicy.selftest_policy_gates_locked_down() {
         let +c_act = Db.Store.db_config(db, "actor", "agent-1");
         let +c_dn = Db.Store.db_config(db, "actor", "human");
         let +is_auto = Db.Policy.is_automated_actor(db);
-        let +v_set = Db.Policy.db_vis_cli(db, "set", "Sec.", "private", "");
-        let +v_weak = Db.Policy.db_vis_cli(db, "set", "Sec.", "public", "");
-        let +v_rm = Db.Policy.db_vis_cli(db, "rm", "Sec.", "", "");
+        let +v_set = Governance.Visibility.configure(db, "set", "Sec.", "private", "");
+        let +v_weak = Governance.Visibility.configure(db, "set", "Sec.", "public", "");
+        let +v_rm = Governance.Visibility.configure(db, "rm", "Sec.", "", "");
         let _b1 = Db.Vcs.db_branch_create(db, "b1");
         let +t_set = Db.Topology.db_topology_cli(db, "set", "b1", "App", "stream");
         let +t_rm = Db.Topology.db_topology_cli(db, "rm", "b1", "App", "");
@@ -244,7 +244,7 @@ host_test Rt.TestPolicy.selftest_policy_gates_locked_down() {
     }
 }
 
-host_test Rt.TestPolicy.selftest_raw_sql_hardening() {
+host_test Test.Policy.selftest_raw_sql_hardening() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
     let +db = "/tmp/dt_raw_sql_hard.db";
     let _rm0 = Core.Fs.rm_quiet(db);
@@ -270,8 +270,8 @@ host_test Rt.TestPolicy.selftest_raw_sql_hardening() {
     let _br_add = Db.Vcs.db_branch_create(db, "add_sql");
     let _pa = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "add_sql").set("name", "Core.Sql.extra").set("kind", "fn").set("hash", "ha1").set_int("ord", "1").set("src", "fn Core.Sql.extra() -> u64 { 1 }"));
     let +sh_add = Db.Mirror.branch_has_contract_shift(db, "add_sql");
-    let +vis1 = Db.Policy.db_vis_cli(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.");
-    let +vis2 = Db.Policy.db_vis_cli(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.,App.");
+    let +vis1 = Governance.Visibility.configure(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.");
+    let +vis2 = Governance.Visibility.configure(db, "set", "Core.Sql.exec", "allowlist", "Core.Sql.,App.");
     assert(w_exec.contains("RawSqlForbidden") && w_ro.contains("RawSqlForbidden") && w_ddl.contains("RawSqlForbidden") && w_sq.contains("RawSqlForbidden") && w_mig.contains("RawSqlForbidden"), "write-time blocks all raw sql forms")
         .wrap_add(assert(w_patch.contains("RawSqlForbidden"), "patch-time blocks raw sql"))
         .wrap_add(assert_eq(rc_batch, 7, "tee-batch rejects raw sql with exit 7"))
@@ -281,7 +281,7 @@ host_test Rt.TestPolicy.selftest_raw_sql_hardening() {
 }
 }
 
-host_test Rt.TestPolicy.selftest_sqlite_batch_consumer() {
+host_test Test.Policy.selftest_sqlite_batch_consumer() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-sql-XXXXXX", "", "", "");
@@ -334,7 +334,7 @@ host_test Rt.TestPolicy.selftest_sqlite_batch_consumer() {
     }
 }
 
-host_test Rt.TestPolicy.selftest_tcb_contract_gate() {
+host_test Test.Policy.selftest_tcb_contract_gate() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealArena } {
         let +db1 = "/tmp/dt_tcb_gate_user.db";
         let _rm1 = Core.Fs.rm_quiet(db1);
@@ -349,9 +349,9 @@ host_test Rt.TestPolicy.selftest_tcb_contract_gate() {
         let _m1a = Core.Sql.run(db1, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
         let _m1b = Core.Sql.run(db1, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
         let +ffi_same_ih = Db.Store.iface_hash_of(old_ffi) == Db.Store.iface_hash_of(new_ffi);
-        let +f_ffi = Rt.TestPolicy.tcb_check_branch(db1, "ffi_br", "LibM", new_ffi, true, "contract_shifted\tLibM\ttcb_modified");
+        let +f_ffi = Test.Policy.tcb_check_branch(db1, "ffi_br", "LibM", new_ffi, true, "contract_shifted\tLibM\ttcb_modified");
         let +main_ffi = Db.Schema.get_def_src(db1, "main", "LibM");
-        let +f_norm = Rt.TestPolicy.tcb_check_branch(db1, "norm_br", "App.norm", "fn App.norm(x: u64) -> u64 { if x == 0 { 1 } else { x.sat_add(1) } }", false, "early_cutoff\tApp.norm");
+        let +f_norm = Test.Policy.tcb_check_branch(db1, "norm_br", "App.norm", "fn App.norm(x: u64) -> u64 { if x == 0 { 1 } else { x.sat_add(1) } }", false, "early_cutoff\tApp.norm");
         let +main_norm = Db.Schema.get_def_src(db1, "main", "App.norm");
         let +db2 = "/tmp/dt_tcb_gate_sh.db";
         let _rm2 = Core.Fs.rm_quiet(db2);
@@ -364,8 +364,8 @@ host_test Rt.TestPolicy.selftest_tcb_contract_gate() {
         let _s2f = Db.Store.db_tee_src_core(db2, "seed", "main", "fn main() -> u64 { 0 }", "seed main");
         let _m2a = Core.Sql.run(db2, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
         let _m2b = Core.Sql.run(db2, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
-        let +f_pol = Rt.TestPolicy.tcb_check_branch(db2, "pol_br", "Db.Policy.sample", "fn Db.Policy.sample(x: u64) -> u64 { if x == 0 { 1 } else { x.sat_add(1) } }", true, "contract_shifted\tDb.Policy.sample\ttcb_modified");
-        let +f_smt = Rt.TestPolicy.tcb_check_branch(db2, "smt_br", "Smt.sample", "fn Smt.sample(x: u64) -> u64 { if x == 0 { 2 } else { x.sat_add(2) } }", true, "contract_shifted\tSmt.sample\ttcb_modified");
+        let +f_pol = Test.Policy.tcb_check_branch(db2, "pol_br", "Db.Policy.sample", "fn Db.Policy.sample(x: u64) -> u64 { if x == 0 { 1 } else { x.sat_add(1) } }", true, "contract_shifted\tDb.Policy.sample\ttcb_modified");
+        let +f_smt = Test.Policy.tcb_check_branch(db2, "smt_br", "Smt.sample", "fn Smt.sample(x: u64) -> u64 { if x == 0 { 2 } else { x.sat_add(2) } }", true, "contract_shifted\tSmt.sample\ttcb_modified");
         let _cl1 = Core.Fs.rm_quiet(db1);
         let _cl2 = Core.Fs.rm_quiet(db2);
         assert(ffi_same_ih, "ffi body-only edit keeps iface_hash unchanged")

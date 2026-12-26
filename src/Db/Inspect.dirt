@@ -439,14 +439,7 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> u64 needs { Fs, Process, S
 }
 
 fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    let +key = f"check-snap:${branch}";
-    let +tx = Core.Sql.tx()
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", Db.Identity.fingerprint(db)))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
-        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
-    Core.Sql.run(db, tx)
+    Db.Inspect.save_verified_snap(db, branch, Db.Identity.fingerprint(db))
 }
 
 fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
@@ -558,5 +551,16 @@ fn Db.Inspect.print_cached_laws_loop(rem: u64, +laws: Vec<String>, i: u64) -> u6
 
 fn Db.Inspect.print_errs_loop(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool) -> u64 needs { Sqlite, Io } {
     Db.Diag.print_errs_budgeted(rem, db, branch, errs, i, prefix, explain, 0, 0)
+}
+
+fn Db.Inspect.save_verified_snap(+db: String, +branch: String, +fingerprint: String) -> String needs { Sqlite } {
+    let +key = f"check-snap:${branch}";
+    let +tx = Core.Sql.tx()
+        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", fingerprint))
+        .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
+        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
+    Core.Sql.run(db, tx)
 }
 

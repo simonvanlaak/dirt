@@ -1,33 +1,29 @@
 fn Cli.TelemetryReport.add_list_key(+s: Map<String, String>, +lk: String, +item: String) -> Map<String, String> {
-    if item == "" {
-        s
-    } else {
-        let +cur = s.get_str(lk);
-        let +needle = f"\n${item}\n";
-        if cur == "" {
-            s.insert(lk, needle)
-        } else if cur.contains(needle) {
-            s
-        } else {
-            s.insert(lk, cur.concat(item).concat("\n"))
-        }
+    let seen = f"${lk}:seen:${item}";
+    if item == "" || s.contains(seen) { s } else {
+        let size = lk.concat(":size");
+        let index = Core.Str.str_to_u64(s.get_str(size));
+        let slot = if index == 0 { lk } else { f"${lk}:${index}" };
+        s.insert(seen, "1").insert(slot, item).insert(size, index.wrap_add(1).to_string())
     }
 }
 
 fn Cli.TelemetryReport.analyze(+content: String) -> (Map<String, u64>, Map<String, String>) {
     let +st0 = (Core.Util.empty_u64_map(), Core.Str.empty_str_map());
     let +lines = if content.trim() == "" { Core.Str.empty_strs() } else { content.split("\n") };
-    let +st1 = for st = st0; i in 0..lines.len() {
+    let (counts, strings) = for (c, s) = st0; i in 0..lines.len() {
         let +ln = lines.get_str(i).trim();
-        if ln.starts_with("{") && ln.contains("\"cmd\"") { Cli.TelemetryReport.step_event(st, ln) } else { st }
+        if ln.starts_with("{") && ln.contains("\"cmd\"") { Cli.TelemetryReport.step_event((c, s), ln) } else { (c, s) }
     };
-    let +acts = Cli.TelemetryReport.list_keys(st1.1, "$acts");
-    for st = st1; i in 0..acts.len() {
+    let +acts = Cli.TelemetryReport.list_keys(strings, "$acts");
+    for (c, s) = (counts, strings); i in 0..acts.len() {
         let +k = acts.get_str(i);
-        if st.0.get_u64("ao:".concat(k)) == 1 {
-            Cli.TelemetryReport.record_episode(st, st.1.get_str("ag:".concat(k)), st.0.get_u64("af:".concat(k)), false)
+        if c.get_u64("ao:".concat(k)) == 1 {
+            let group = s.get_str("ag:".concat(k));
+            let failures = c.get_u64("af:".concat(k));
+            Cli.TelemetryReport.record_episode((c, s), group, failures, false)
         } else {
-            st
+            (c, s)
         }
     }
 }
@@ -56,7 +52,8 @@ fn Cli.TelemetryReport.fmt_pct1(ok: u64, tot: u64) -> String {
 }
 
 fn Cli.TelemetryReport.inc(+m: Map<String, u64>, +k: String, delta: u64) -> Map<String, u64> {
-    m.insert(k, m.get_u64(k).wrap_add(delta))
+    let next = m.get_u64(k).wrap_add(delta);
+    m.insert(k, next)
 }
 
 fn Cli.TelemetryReport.json_bool(+line: String, +key: String) -> bool {
@@ -102,14 +99,11 @@ fn Cli.TelemetryReport.key_before(+a: String, +b: String, +counts: Map<String, u
 }
 
 fn Cli.TelemetryReport.list_keys(+s: Map<String, String>, +lk: String) -> Vec<String> {
-    let +raw = s.get_str(lk);
-    if raw == "" {
-        Core.Str.empty_strs()
-    } else {
-        let +parts = raw.split("\n");
-        for acc = Core.Str.empty_strs(); i in 0..parts.len() {
-            let +it = parts.get_str(i);
-            if it != "" { acc.push(it) } else { acc }
+    let first = s.get_str(lk);
+    if first == "" { Core.Str.empty_strs() } else {
+        let n = Core.Str.str_to_u64(s.get_str(lk.concat(":size")));
+        for out = Core.Str.empty_strs().push(first); i in 1..n {
+            out.push(s.get_str(f"${lk}:${i}"))
         }
     }
 }
@@ -137,8 +131,9 @@ fn Cli.TelemetryReport.parse_top_arg(+av: Vec<String>) -> u64 {
 }
 
 fn Cli.TelemetryReport.record_episode(+st: (Map<String, u64>, Map<String, String>), +gk: String, fails: u64, resolved: bool) -> (Map<String, u64>, Map<String, String>) {
-    let +s1 = Cli.TelemetryReport.add_list_key(st.1, "$eps", gk);
-    let +c1 = Cli.TelemetryReport.inc(st.0, "ee:".concat(gk), 1);
+    let (counts, strings) = st;
+    let +s1 = Cli.TelemetryReport.add_list_key(strings, "$eps", gk);
+    let +c1 = Cli.TelemetryReport.inc(counts, "ee:".concat(gk), 1);
     let +c2 = Cli.TelemetryReport.inc(c1, "ef:".concat(gk), fails);
     let +prev_m = c2.get_u64("em:".concat(gk));
     let +c3 = c2.insert("em:".concat(gk), if fails > prev_m { fails } else { prev_m });
@@ -260,43 +255,43 @@ fn Cli.TelemetryReport.scan_arr_loop(rem: u64, +line: String, pos: u64, +acc: Ve
 }
 
 fn Cli.TelemetryReport.sort_keys_desc(+keys: Vec<String>, +counts: Map<String, u64>, +p1: String, +p2: String) -> Vec<String> {
-    let +n = keys.len();
-    let +used0 = Core.Util.empty_u64_map();
-    let +res = for acc = (Core.Str.empty_strs(), used0); _step in 0..n {
-        let +best = for cur = ""; i in 0..n {
-            let +cand = keys.get_str(i);
-            if acc.1.get_u64(cand) == 1 {
-                cur
-            } else if cur == "" || Cli.TelemetryReport.key_before(cand, cur, counts, p1, p2) {
-                cand
-            } else {
-                cur
+    let n = keys.len();
+    if n < 2 { keys } else {
+        let result = for pass = (keys, 1); _pass in 0..64 {
+            let src = pass.0;
+            let width = pass.1;
+            if width >= n { (src, width) } else {
+                let dst = for run = (Core.Str.empty_strs(), 0); _run in 0..n {
+                    let buf = run.0;
+                    let start = run.1;
+                    if start >= n { (buf, start) } else {
+                        let mid = start.sat_add(width);
+                        let end = mid.sat_add(width);
+                        let stop = if end > n { n } else { end };
+                        let merged = for m = (buf, start, mid); _k in start..stop {
+                            let out = m.0;
+                            let i = m.1;
+                            let j = m.2;
+                            if j >= stop || (i < mid && Cli.TelemetryReport.key_before(src.get_str(i), src.get_str(j), counts, p1, p2)) {
+                                (out.push(src.get_str(i)), i.wrap_add(1), j)
+                            } else { (out.push(src.get_str(j)), i, j.wrap_add(1)) }
+                        };
+                        (merged.0, stop)
+                    }
+                };
+                (dst.0, width.sat_add(width))
             }
         };
-        if best == "" { acc } else { (acc.0.push(best), acc.1.insert(best, 1)) }
-    };
-    res.0
+        result.0
+    }
 }
 
 fn Cli.TelemetryReport.sort_strs_asc(+xs: Vec<String>) -> Vec<String> {
-    let +n = xs.len();
-    let +res = for acc = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); _step in 0..n {
-        let +best = for cur = ""; i in 0..n {
-            let +cand = xs.get_str(i);
-            if acc.1.get_u64(cand) == 1 {
-                cur
-            } else if cur == "" || Core.Str.str_lt(cand, cur) {
-                cand
-            } else {
-                cur
-            }
-        };
-        if best == "" { acc } else { (acc.0.push(best), acc.1.insert(best, 1)) }
-    };
-    res.0
+    Cli.TelemetryReport.sort_keys_desc(xs, Core.Util.empty_u64_map(), "", "")
 }
 
 fn Cli.TelemetryReport.step_event(+st: (Map<String, u64>, Map<String, String>), +line: String) -> (Map<String, u64>, Map<String, String>) {
+    let (counts, strings) = st;
     let +cmd = Cli.TelemetryReport.json_str(line, "cmd");
     let +br = Cli.TelemetryReport.json_str(line, "branch");
     let +dn = Cli.TelemetryReport.json_str(line, "def");
@@ -308,8 +303,8 @@ fn Cli.TelemetryReport.step_event(+st: (Map<String, u64>, Map<String, String>), 
     let +cd = if Cli.TelemetryReport.json_bool(line, "comment_dropped") { 1 } else { 0 };
     let +is_fail = rc != 0 || err != "";
     let +ek = if err != "" { err } else { f"exit_${rc.to_string()}" };
-    let +c0 = Cli.TelemetryReport.inc(Cli.TelemetryReport.inc(st.0, "$total", 1), "$a2", cd);
-    let +s0 = Cli.TelemetryReport.add_list_key(st.1, "$cmds", cmd);
+    let +c0 = Cli.TelemetryReport.inc(Cli.TelemetryReport.inc(counts, "$total", 1), "$a2", cd);
+    let +s0 = Cli.TelemetryReport.add_list_key(strings, "$cmds", cmd);
     let +c1 = Cli.TelemetryReport.inc(c0, "ct:".concat(cmd), 1);
     let +c2 = if is_fail { Cli.TelemetryReport.inc(c1, "cf:".concat(cmd), 1) } else { Cli.TelemetryReport.inc(c1, "co:".concat(cmd), 1) };
     let +s1 = if is_fail { Cli.TelemetryReport.add_list_key(s0, "$errs", ek) } else { s0 };
@@ -328,8 +323,9 @@ fn Cli.TelemetryReport.step_event(+st: (Map<String, u64>, Map<String, String>), 
             (Cli.TelemetryReport.inc(c4, af_k, 1), s2)
         }
     } else if c4.get_u64(ao_k) == 1 {
-        let +st2 = Cli.TelemetryReport.record_episode((c4.insert(ao_k, 0), s2), s2.get_str(ag_k), c4.get_u64(af_k), true);
-        st2
+        let group = s2.get_str(ag_k);
+        let failures = c4.get_u64(af_k);
+        Cli.TelemetryReport.record_episode((c4.insert(ao_k, 0), s2), group, failures, true)
     } else {
         (Cli.TelemetryReport.inc(Cli.TelemetryReport.inc(c4, "$zs_ok", 1), "$zs_tot", 1), s2)
     }

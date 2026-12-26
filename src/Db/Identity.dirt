@@ -14,8 +14,33 @@ fn Db.Identity.cached(+path: String) -> bool needs { Process, Fs } {
     expected.len() == 64 && Core.Proc.run_out("test", "-x", path, "", "", "").starts_with("0\n") && Core.Hash.probe_file_hash(path) == expected
 }
 
+fn Db.Identity.capture_check(+db: String, +branch: String) -> (String, String) needs { Sqlite, Process } {
+    Db.Identity.capture_inputs(db, branch, "ir", "check", "type+capabilities+laws+certificates+sql-v2")
+}
+
+fn Db.Identity.capture_inputs(+db: String, +branch: String, +target: String, +config: String, +policy: String) -> (String, String) needs { Sqlite, Process } {
+    let +src = Db.Identity.source(db, branch);
+    let +deps = Db.Identity.closure(db, branch);
+    let +raw = Db.Identity.local(db);
+    let +p = raw.split("\t");
+    let +host = Core.Hash.content_hash(f"dirt-toolchain-v6\n${raw}");
+    let +ver = Db.Pkg.db_version_get(db);
+    let +build = Core.Identity.build();
+    let +sh = if Db.Policy.is_self_hosting(db) { "selfhost" } else { "application" };
+    let +compiler = p.get_str(4);
+    if src == "" || deps == "" || compiler.len() != 64 || raw.contains("unreadable") {
+        ("", "")
+    } else {
+        let +tools = f"\"compiler_sha256\":\"${compiler}\",\"compiler_build\":\"${build.json_escape()}\",\"prover\":\"${p.get_str(0)}\",\"limit\":500000,\"backend\":\"${p.get_str(3)}\",\"host\":\"${p.get_str(2)}\",\"toolchain\":\"${host}\"";
+        let +native = f"\"sqlite_sha256\":\"${p.get_str(5)}\",\"pq_sha256\":\"${p.get_str(6)}\",\"declared\":\"${p.get_str(7).json_escape()}\",\"resolved\":\"${p.get_str(8).json_escape()}\"";
+        let manifest = f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src}\",\"closure_blake3\":\"${deps}\",\"workspace_version\":\"${ver.json_escape()}\",\"mode\":\"${sh}\",${tools},\"native\":{${native}},\"target\":\"${target.json_escape()}\",\"config\":\"${config.json_escape()}\",\"policy\":\"${policy.json_escape()}\"}";
+        (manifest, raw)
+    }
+}
+
 fn Db.Identity.check_inputs(+db: String, +branch: String) -> String needs { Sqlite, Process } {
-    Db.Identity.inputs(db, branch, "ir", "check", "type+capabilities+laws+certificates+sql-v2")
+    let (manifest, _tools) = Db.Identity.capture_check(db, branch);
+    manifest
 }
 
 fn Db.Identity.closure(+db: String, +branch: String) -> String needs { Sqlite } {
@@ -42,12 +67,17 @@ fn Db.Identity.compiler_source(+db: String, +branch: String) -> String needs { S
 }
 
 fn Db.Identity.components(+db: String, +tri: String, +backend: String) -> String needs { Process, Sqlite } {
-    let +compiler = Core.Hash.compiler_id();
+    let (compiler, sq, pq) = Db.Identity.tool_hashes();
     let +prover = Core.Hash.probe_z3_version();
-    let +sq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
-    let +pq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
     let (decl, actual) = Db.Identity.native(db);
     f"${prover}\t500000\t${tri}\t${backend}\t${compiler}\t${sq}\t${pq}\t${decl}\t${actual}"
+}
+
+fn Db.Identity.digest_line(+lines: Vec<String>, +path: String) -> String {
+    let +suffix = "  ".concat(path);
+    for value = "absent"; line in lines {
+        if line.len() == suffix.len() +| 64 && line.ends_with(suffix) { break line.slice(0, 64) } else { value }
+    }
 }
 
 fn Db.Identity.dispatch_gate(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
@@ -96,22 +126,8 @@ fn Db.Identity.has_commands(+db: String, +branch: String) -> bool needs { Sqlite
 }
 
 fn Db.Identity.inputs(+db: String, +branch: String, +target: String, +config: String, +policy: String) -> String needs { Sqlite, Process } {
-    let +src = Db.Identity.source(db, branch);
-    let +deps = Db.Identity.closure(db, branch);
-    let +raw = Db.Identity.local(db);
-    let +p = raw.split("\t");
-    let +host = Core.Hash.content_hash(f"dirt-toolchain-v6\n${raw}");
-    let +ver = Db.Pkg.db_version_get(db);
-    let +build = Core.Identity.build();
-    let +sh = if Db.Policy.is_self_hosting(db) { "selfhost" } else { "application" };
-    let +compiler = p.get_str(4);
-    if src == "" || deps == "" || compiler.len() != 64 || raw.contains("unreadable") {
-        ""
-    } else {
-        let +tools = f"\"compiler_sha256\":\"${compiler}\",\"compiler_build\":\"${build.json_escape()}\",\"prover\":\"${p.get_str(0)}\",\"limit\":500000,\"backend\":\"${p.get_str(3)}\",\"host\":\"${p.get_str(2)}\",\"toolchain\":\"${host}\"";
-        let +native = f"\"sqlite_sha256\":\"${p.get_str(5)}\",\"pq_sha256\":\"${p.get_str(6)}\",\"declared\":\"${p.get_str(7).json_escape()}\",\"resolved\":\"${p.get_str(8).json_escape()}\"";
-        f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src}\",\"closure_blake3\":\"${deps}\",\"workspace_version\":\"${ver.json_escape()}\",\"mode\":\"${sh}\",${tools},\"native\":{${native}},\"target\":\"${target.json_escape()}\",\"config\":\"${config.json_escape()}\",\"policy\":\"${policy.json_escape()}\"}"
-    }
+    let (manifest, _tools) = Db.Identity.capture_inputs(db, branch, target, config, policy);
+    manifest
 }
 
 fn Db.Identity.local(+db: String) -> String needs { Process, Sqlite } {
@@ -181,6 +197,21 @@ fn Db.Identity.stamp(+src: String, +ver: String) -> String {
     } else {
         src
     }
+}
+
+fn Db.Identity.tool_hashes() -> (String, String, String) needs { Process } {
+    let +exe = Core.Hash.running_executable();
+    let +sq = "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0";
+    let +pq = "/usr/lib/x86_64-linux-gnu/libpq.so.5";
+    // WHY: One read per input in a single process. A missing optional library still permits the other digests.
+    let +raw = if exe == "" { "" } else { Core.Proc.run_out("/usr/bin/sha256sum", "--", exe, sq, pq, "") };
+    let +lines = raw.split("\n");
+    if (raw.starts_with("0\n") || raw.starts_with("1\n")) && lines.len() > 1 {
+        let +compiler = Db.Identity.digest_line(lines, exe);
+        if compiler.len() == 64 {
+            (compiler, Db.Identity.digest_line(lines, sq), Db.Identity.digest_line(lines, pq))
+        } else { (Core.Hash.compiler_id(), Db.Ops.probe_lib_hash(sq), Db.Ops.probe_lib_hash(pq)) }
+    } else { (Core.Hash.compiler_id(), Db.Ops.probe_lib_hash(sq), Db.Ops.probe_lib_hash(pq)) }
 }
 
 fn Db.Identity.toolchain_status(+db: String) -> u64 needs { Process, Sqlite, Io } {

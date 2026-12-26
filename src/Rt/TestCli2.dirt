@@ -87,13 +87,16 @@ host_test Rt.TestCli2.selftest_dirt_skill_install() {
         let +r_fm = Core.Proc.run_out(dirt, "guide", "skill", "--frontmatter", "", "");
         let +r_f = Core.Proc.run_out(dirt, "guide", "skill", "--install", p_file, "");
         let +r_d = Core.Proc.run_out(dirt, "guide", "skill", "--install", p_dir, "");
+        let +guide = Core.Docs.dirt_skill_text();
         let +exp = Core.Docs.dirt_skill_md().concat("\n");
         let +got_f = Core.Fs.read_or(p_file, "");
         let +got_d = Core.Fs.read_or(f"${p_dir}/SKILL.md", "");
         let +mir_p = Db.Vcs.db_write_skill_mirror(f"${root}/mirror/dirt.db");
         let +got_m = Core.Fs.read_or(mir_p, "");
         let _cl = Core.Proc.run_out("rm", "-rf", root, "", "", "");
-        assert(r_fm.starts_with("0\n") || r_fm.contains("OutputBudgetExceeded"), "dirt skill --frontmatter handled cleanly")
+        assert(r_fm.trim() == "0\n".concat(exp.trim()), "frontmatter matches installed skill")
+            .wrap_add(assert(exp.len() < 600 && exp.contains("`dirt guide skill`") && exp.contains("# Dirt EBNF") == false, "entry point loads live guidance"))
+            .wrap_add(assert(guide.starts_with("# Efficient reads") && guide.contains("dirt cat Foo.a Foo.b:1..12 Bar.c:1..8") && guide.contains("# Dirt EBNF"), "live guide leads with batch reads and retains grammar"))
             .wrap_add(assert(r_f.starts_with("0\n"), "dirt skill --install <file.md> exits 0"))
             .wrap_add(assert(r_d.starts_with("0\n"), "dirt skill --install <dir> exits 0"))
             .wrap_add(assert(got_f == exp, "installed file.md matches dirt_skill_md"))
@@ -154,6 +157,26 @@ host_test Rt.TestCli2.selftest_shovel_register_and_skill_docs() {
             .wrap_add(assert(r_j.starts_with("0\n"), f"shovel jobs succeeds: ${r_j}"))
             .wrap_add(assert(sk.contains("@register(HttpRoute"), "skill documents @register"))
             .wrap_add(assert(sk.contains("dispatch HttpRoute"), "skill documents dispatch"))
+    }
+}
+
+host_test Rt.TestCli2.telemetry_memory() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let dir = Env.get("TMPDIR");
+        let file = (if dir == "" { "/tmp" } else { dir }).concat("/dt_telemetry_many_branches.jsonl");
+        let rows = for buf = StrBuf::new(); i in 0..12000 {
+            buf.push(f"{\"cmd\":\"check\",\"branch\":\"b${i}\",\"exit_code\":1,\"error_code\":\"First\"}\n")
+        };
+        let retry = "{\"cmd\":\"check\",\"branch\":\"b0\",\"exit_code\":1,\"error_code\":\"Second\"}\n";
+        let green = "{\"cmd\":\"check\",\"branch\":\"b0\",\"exit_code\":0}\n";
+        let written = Core.Fs.write_ok(file, rows.push(retry).push(green).push(green).finish());
+        let branch = Env.get("DIRT_BRANCH_BIN");
+        let installed = Env.get("DIRT_SELF_BIN");
+        let bin = if branch != "" { branch } else if installed != "" { installed } else { "dirt" };
+        let result = Core.Proc.run_out(bin, "db", "telemetry", file, "--json", "");
+        let _clean = Core.Fs.rm_quiet(file);
+        assert(written && result.starts_with("0\n") && result.contains("\"total_events\":12003,") && result.contains("\"zero_shot_green\":1,\"zero_shot_total\":12001,"), f"large telemetry report ${result}")
+            .wrap_add(assert(result.contains("\"episodes\":12000,\"resolved\":1,\"unresolved\":11999,\"total_failures\":12001,") && result.contains("\"max_retries\":2"), "first failure owns retries, open episodes retained"))
     }
 }
 

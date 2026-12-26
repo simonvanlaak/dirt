@@ -28,38 +28,6 @@ fn Db.Control.allows_llm_review(+reviewers: String) -> bool {
     Db.Control.allows_llm_loop(parts.len().wrap_add(1), parts, 0)
 }
 
-fn Db.Control.apply_control_update(+db: String, new_lvl: u64, +new_rev: String) -> u64 needs { Fs, Sqlite, Io } {
-    let _em = Db.Schema.ensure_meta(db);
-    let +cur_lvl = Db.Control.read_level(db);
-    let +cur_rev = Db.Control.read_reviewers(db);
-    let +nr = Db.Control.normalize_reviewers(new_rev);
-    if Db.Policy.is_automated_actor(db) && Db.Control.can_auto_change(cur_lvl, new_lvl, cur_rev, nr) == false {
-        let _e = Io.println("error: ControlPolicyLocked (automated actors cannot weaken control level or enable LLM reviewers via CLI)");
-        7
-    } else {
-        let +r1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", new_lvl.to_string()));
-        let +r2 = if new_lvl == 2 {
-            Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "control_reviewers"))
-        } else {
-            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_reviewers").set("value", nr))
-        };
-        if r1.starts_with("ERROR") || r2.starts_with("ERROR") {
-            let _e = Io.println("error: DbWriteFailed");
-            3
-        } else {
-            let +root = Db.Repo.repo_root_of(db);
-            let _wt = if db != "" && db.starts_with("postgres://") == false && db.starts_with("postgresql://") == false && Fs.exists(f"${root}dirt.toml") {
-                Db.Repo.write_dirt_toml(db, root)
-            } else {
-                0
-            };
-            let +rev_s = if new_lvl == 2 { "" } else { f" reviewers=${nr}" };
-            let _p = Io.println(f"control: level=${new_lvl}(${Db.Control.level_name(new_lvl)})${rev_s}");
-            0
-        }
-    }
-}
-
 fn Db.Control.ascii_lower(+s: String) -> String {
     Db.Control.ascii_lower_loop(s.len().wrap_add(1), s, 0, "")
 }

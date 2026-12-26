@@ -1,0 +1,40 @@
+@public fn Governance.Visibility.configure(+db: String, +sub: String, +target: String, +policy: String, +allowlist: String) -> u64 needs { Sqlite, Io } {
+    let _t = Db.Policy.vis_ensure_table(db);
+    if sub == "list" {
+        Governance.Visibility.list(db)
+    } else if sub == "rm" {
+        let _e = Io.println("error: VisibilityImmutable (visibility rules cannot be removed via CLI)");
+        7
+    } else if sub == "set" {
+        if target == "" || (policy != "public" && policy != "private" && policy != "allowlist") {
+            let _e = Io.println("usage: dirt vis set [db] <def|Ns.> <public|private|allowlist> [allow1,allow2]");
+            1
+        } else {
+            Governance.Visibility.update(db, target, policy, allowlist)
+        }
+    } else {
+        let _e = Io.println("usage: dirt vis list | dirt vis set <def|Ns.> <public|private|allowlist> [allowlist]");
+        1
+    }
+}
+
+fn Governance.Visibility.list(+db: String) -> u64 needs { Sqlite, Io } {
+    let +rows = Core.Sql.run(db, Core.Sql.from("visibility").select("target || '\t' || policy || '\t' || allowlist").order_by("target", ""));
+    let _p = Io.println(if rows == "" || rows == "OK" { "visibility: (all public)" } else { rows });
+    0
+}
+
+fn Governance.Visibility.update(+db: String, +target: String, +policy: String, +allowlist: String) -> u64 needs { Sqlite, Io } {
+    let +cur = Core.Sql.run(db, Core.Sql.from("visibility").select("policy").where_eq("target", target));
+    let +prot_locked = cur != "" && cur != "OK" && Db.SqlPolicy.is_sql_protected_def(target);
+    let +weaken = prot_locked || (cur == "private" && policy != "private") || (cur == "allowlist" && policy == "public");
+    if weaken {
+        let _e = Io.println(f"error: VisibilityRelaxation (cannot weaken visibility of '${target}' from '${cur}' to '${policy}')");
+        7
+    } else {
+        let _i = Core.Sql.run(db, Core.Sql.insert_or_replace("visibility").set("target", target).set("policy", policy).set("allowlist", allowlist));
+        let _p = Io.println(f"vis_set: ${target} = ${policy}");
+        0
+    }
+}
+

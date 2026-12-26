@@ -332,6 +332,7 @@ fn Db.Build.db_check_finish_ir(
     +db: String,
     +branch: String,
     +ch: String,
+    +tools: String,
     as_json: bool,
     +cr: CompileRes,
     +im: IrMod,
@@ -341,7 +342,7 @@ fn Db.Build.db_check_finish_ir(
     reuse: bool,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
-    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), Core.Hash.compiler_id(), Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
+    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), tools.split("\t").get_str(4), Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
     if vrc != 0 {
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
         vrc
@@ -364,7 +365,8 @@ fn Db.Build.db_check_finish_ir(
                 let _e = Io.println(f"error: ${problem}");
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
-            let _sn = Db.Inspect.db_save_check_snap(db, branch);
+            // WHY: record_check just revalidated the complete input manifest, including the toolchain.
+            let _sn = Db.Inspect.save_verified_snap(db, branch, Core.Hash.content_hash(f"dirt-toolchain-v6\n${tools}"));
             let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
             0
             }
@@ -465,7 +467,7 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: bool, reuse: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, +tools: String, as_json: bool, reuse: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
@@ -490,7 +492,7 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: b
                 (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
             }
         } else {
-            (Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false, reuse), "", false)
+            (Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse), "", false)
         }
     }
 }

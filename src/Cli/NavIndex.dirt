@@ -25,6 +25,20 @@ fn Cli.NavIndex.classify(+source: String, +kind: String, +next: String) -> Strin
     } else { "" }
 }
 
+fn Cli.NavIndex.crosses_method(+g: Cli.Nav.Graph, +q: Cli.Nav.Request, +extra: String, +candidates: Map<String, TokStream>) -> bool {
+    // WHY: The first method edge must leave a reachable call site or enter a reachable impl in a reverse walk.
+    let +w = Cli.NavWalk.walk(g, q, extra);
+    let both = q.cmd == "context" || q.cmd == "related";
+    let back = q.reverse || q.cmd == "laws";
+    for found = false; name in w.names {
+        let +node = Cli.NavWalk.edge(w.paths.get_str(name));
+        if node.role.observed || (q.depth > 0 && node.depth >= q.depth) { found }
+        else if (both || back) && g.defs.kinds.get_str(name) == "impl" { break true }
+        else if (both || back == false) && candidates.contains(name) { break true }
+        else { found }
+    }
+}
+
 fn Cli.NavIndex.declaration(+kind: String, +src: String, +ts: TokStream) -> String {
     if kind != "fn" && kind != "host_test" && kind != "law" { src } else {
         let +start = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
@@ -85,10 +99,12 @@ fn Cli.NavIndex.expand(+raw: String, +d: Cli.Nav.Defs, +mode: String, +name: Str
     }
 }
 
-fn Cli.NavIndex.for_query(+d: Cli.Nav.Defs, +q: Cli.Nav.Request) -> Cli.Nav.Graph {
+fn Cli.NavIndex.for_query(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String) -> Cli.Nav.Graph {
     if q.depth == 1 && (q.cmd == "deps" || q.cmd == "callers") {
         Cli.NavIndex.scoped(d, q.root, q.reverse)
-    } else { Cli.NavIndex.build(d) }
+    } else if q.reverse == false && (q.cmd == "deps" || q.cmd == "path" || q.cmd == "effects") {
+        Cli.NavIndex.index_query(d, q.root, false, true, None, "")
+    } else { Cli.NavIndex.index_query(d, "", false, false, Some(q), extra) }
 }
 
 fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bool) -> String needs { Sqlite } {
@@ -108,6 +124,46 @@ fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bo
     }
 }
 
+fn Cli.NavIndex.index_query(+d: Cli.Nav.Defs, +root: String, reverse: bool, traverse: bool, +query: Option<Cli.Nav.Request>, +extra: String) -> Cli.Nav.Graph {
+    let +methods = Cli.NavIndex.method_names(d);
+    let +impl_only = reverse && d.kinds.get_str(root) == "impl";
+    let +resolve = methods.len() > 0 && (reverse == false || impl_only);
+    let +prelude = if methods.len() == 0 { "" } else { Cli.NavIndex.prelude(d) };
+    let +pt = Lex.lex_source(prelude);
+    let +standard = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
+    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
+        let (es, ns) = state;
+        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
+    };
+    let +sources = if traverse { Cli.NavIndex.reachable(d, root, effects, defs, methods) }
+        else { Cli.NavIndex.sources(d, root, reverse) };
+    let +empty = Core.Str.empty_str_map();
+    let +none = Core.Util.empty_u64_map();
+    let (ordinary, headers, candidates, needed) = for state = (empty, empty, Cli.NavIndex.empty_streams(), none); name in sources {
+        let (edges, hs, cs, ns) = state;
+        let +src = d.sources.get_str(name);
+        let +ts = Cli.NavIndex.tokens(src, effects, defs, impl_only, methods);
+        let +raw = if impl_only { "" } else { Cli.NavIndex.scan(d, name, ts) };
+        let +h = if resolve == false { hs } else { hs.insert(name, Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts)) };
+        if resolve && Cli.NavIndex.candidate(ts, methods) {
+            let +refs = for m = ns; t in ts.texts {
+                if defs.contains(t) { m.insert(t, 1) } else { m }
+            };
+            (edges.insert(name, raw), h, cs.insert(name, ts), refs.insert(name, 1))
+        } else { (edges.insert(name, raw), h, cs, ns) }
+    };
+    match query {
+        None => Cli.NavIndex.materialize(d, sources, ordinary, candidates, Cli.NavIndex.method_symbols(d, prelude, headers, needed)),
+        Some(q) => {
+            let +empty_syms = Cli.NavIndex.method_symbols(d, prelude, headers, none);
+            let +base = Cli.NavIndex.materialize(d, sources, ordinary, Cli.NavIndex.empty_streams(), empty_syms);
+            if candidates.len() > 0 && Cli.NavIndex.crosses_method(base, q, extra, candidates) {
+                Cli.NavIndex.materialize(d, sources, ordinary, candidates, Cli.NavIndex.method_symbols(d, prelude, headers, needed))
+            } else { base }
+        },
+    }
+}
+
 fn Cli.NavIndex.layer(+ts: TokStream) -> String {
     for res = ""; i in 0..ts.kinds.len() {
         if ts.texts.get_str(i) == "{" {
@@ -116,6 +172,27 @@ fn Cli.NavIndex.layer(+ts: TokStream) -> String {
             ts.texts.get_str(i +| 1)
         } else { res }
     }
+}
+
+fn Cli.NavIndex.materialize(+d: Cli.Nav.Defs, +sources: Vec<String>, +ordinary: Map<String, String>, +candidates: Map<String, TokStream>, +syms: SymTables) -> Cli.Nav.Graph {
+    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in sources {
+        let (out, rev) = state;
+        let +raw = ordinary.get_str(name);
+        let +links = match candidates.get(name) {
+            Some(ts) => Cli.NavIndex.method_links(d, name, ts, syms, raw),
+            None => raw,
+        };
+        let +by_to = for m = rev; row in links.split("\n") {
+            if row == "" { m } else {
+                let +to = row.split("|").get_str(0);
+                let +suffix = row.slice(to.len(), row.len());
+                let +back = m.get_str(to).concat(f"${name}${suffix}\n");
+                m.insert(to, back)
+            }
+        };
+        (out.insert(name, links), by_to)
+    };
+    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
 }
 
 fn Cli.NavIndex.method_links(+d: Cli.Nav.Defs, +name: String, +ts: TokStream, +syms: SymTables, +raw: String) -> String {
@@ -196,6 +273,36 @@ fn Cli.NavIndex.prelude(+d: Cli.Nav.Defs) -> String {
     Emit.Core.std_prelude_for(buf.finish())
 }
 
+fn Cli.NavIndex.reachable(+d: Cli.Nav.Defs, +root: String, +effects: Map<String, u64>, +defs: Map<String, u64>, +methods: Map<String, u64>) -> Vec<String> {
+    let +owners = for names = Core.Str.empty_strs(); name in d.names {
+        if d.kinds.get_str(name) == "impl" { names.push(name) } else { names }
+    };
+    let (result, _seen, _impl) = for state = (Core.Str.empty_strs().push(root), Core.Util.empty_u64_map().insert(root, 1), false); i in 0..d.names.len() {
+        let (names, seen, expanded) = state;
+        if i >= names.len() { break state } else {
+            let +name = names.get_str(i);
+            let +ts = Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs, false, methods);
+            let +links = Cli.NavIndex.scan(d, name, ts);
+            let (more, visited) = for next = (names, seen); row in links.split("\n") {
+                let (ns, vs) = next;
+                let +to = row.split("|").get_str(0);
+                if vs.contains(to) || d.kinds.contains(to) == false { next } else { (ns.push(to), vs.insert(to, 1)) }
+            };
+            // WHY: Method resolution only adds edges to impl owners. Include their dependencies before resolving receivers.
+            if expanded || methods.len() == 0 || Cli.NavIndex.candidate(ts, methods) == false {
+                (more, visited, expanded)
+            } else {
+                let (all, full) = for next = (more, visited); owner in owners {
+                    let (ns, vs) = next;
+                    if vs.contains(owner) { next } else { (ns.push(owner), vs.insert(owner, 1)) }
+                };
+                (all, full, true)
+            }
+        }
+    };
+    result
+}
+
 fn Cli.NavIndex.read(+db: String, +branch: String, +since: String) -> String needs { Sqlite } {
     let +sid = if since == "" {
         ""
@@ -255,50 +362,7 @@ fn Cli.NavIndex.scan(+d: Cli.Nav.Defs, +name: String, +ts: TokStream) -> String 
 }
 
 fn Cli.NavIndex.scoped(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Cli.Nav.Graph {
-    let +methods = Cli.NavIndex.method_names(d);
-    let +sources = Cli.NavIndex.sources(d, root, reverse);
-    let +impl_only = reverse && d.kinds.get_str(root) == "impl";
-    let +resolve = methods.len() > 0 && (reverse == false || impl_only);
-    let +prelude = if methods.len() == 0 { "" } else { Cli.NavIndex.prelude(d) };
-    let +pt = Lex.lex_source(prelude);
-    let +standard = Lex.Ns.collect_effects(pt.kinds.len() +| 1, pt, 0, Core.Util.empty_u64_map());
-    let (effects, defs) = for state = (standard, Core.Util.empty_u64_map()); name in d.names {
-        let (es, ns) = state;
-        if d.kinds.get_str(name) == "effect" { (es.insert(name, 1), ns) } else { (es, ns.insert(name, 1)) }
-    };
-    let +empty = Core.Str.empty_str_map();
-    let +none = Core.Util.empty_u64_map();
-    let (ordinary, headers, candidates, needed) = for state = (empty, empty, Cli.NavIndex.empty_streams(), none); name in sources {
-        let (edges, hs, cs, ns) = state;
-        let +src = d.sources.get_str(name);
-        let +ts = Cli.NavIndex.tokens(src, effects, defs, impl_only, methods);
-        let +raw = if impl_only { "" } else { Cli.NavIndex.scan(d, name, ts) };
-        let +h = if resolve == false { hs } else { hs.insert(name, Cli.NavIndex.declaration(d.kinds.get_str(name), src, ts)) };
-        if resolve && Cli.NavIndex.candidate(ts, methods) {
-            let +refs = for m = ns; t in ts.texts {
-                if defs.contains(t) { m.insert(t, 1) } else { m }
-            };
-            (edges.insert(name, raw), h, cs.insert(name, ts), refs.insert(name, 1))
-        } else { (edges.insert(name, raw), h, cs, ns) }
-    };
-    let +syms = Cli.NavIndex.method_symbols(d, prelude, headers, needed);
-    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in sources {
-        let (out, rev) = state;
-        let +raw = ordinary.get_str(name);
-        let +links = match candidates.get(name) {
-            Some(ts) => Cli.NavIndex.method_links(d, name, ts, syms, raw),
-            None => raw,
-        };
-        let +by_to = for m = rev; row in links.split("\n") {
-            if row == "" { m } else {
-                let +to = row.split("|").get_str(0);
-                let +back = m.get_str(to).concat(name).concat(row.slice(to.len(), row.len())).concat("\n");
-                m.insert(to, back)
-            }
-        };
-        (out.insert(name, links), by_to)
-    };
-    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
+    Cli.NavIndex.index_query(d, root, reverse, false, None, "")
 }
 
 fn Cli.NavIndex.sources(+d: Cli.Nav.Defs, +root: String, reverse: bool) -> Vec<String> {
