@@ -1,4 +1,4 @@
-fn Parse.Cli.candidate(+ts: TokStream, start: u64) -> Vec<String> {
+fn Check.Cli.candidate(+ts: TokStream, start: u64) -> Vec<String> {
     let stop = Core.Ast.skip_braced(ts.kinds.len(), ts, start, 1);
     let joined = for b = StrBuf::new(); i in start..stop {
         let v = ts.texts.get_str(i);
@@ -9,7 +9,29 @@ fn Parse.Cli.candidate(+ts: TokStream, start: u64) -> Vec<String> {
     joined.finish().strip_suffix("\n").split("\n")
 }
 
-fn Parse.Cli.finish(+ts: TokStream, +syms: SymTables) -> SymTables {
+fn Check.Cli.cli_verb_err(+ts: TokStream, pos: u64, +syms: SymTables, +code: String, +msg: String, +hint: String) -> SymTables {
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: syms.struct_fields.insert("$pending_reg_group", "").insert("$pending_reg_key", ""),
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: Core.Fmt.fmt_diag(code, ts, pos, msg, hint),
+    }
+}
+
+fn Check.Cli.finish(+ts: TokStream, +syms: SymTables) -> SymTables {
     let sf = syms.struct_fields;
     let pos = Core.Str.str_to_u64(sf.get_str("$fn_bpos:Core.Commands.rows"));
     let registered = sf.get_str("$reg_keys:CliCommand");
@@ -21,23 +43,23 @@ fn Parse.Cli.finish(+ts: TokStream, +syms: SymTables) -> SymTables {
                 let path = k.slice(1, k.len().sat_sub(1));
                 if Core.Commands.registered(path) { e } else { break "CliMissingSpec" }
             }
-        } else { Parse.Cli.validate(Parse.Cli.candidate(ts, pos), sf, keys, complete) };
+        } else { Check.Cli.validate(Check.Cli.candidate(ts, pos), sf, keys, complete) };
         if err == "" { syms } else {
-            Parse.Collect.cli_verb_err(ts, pos, syms, err, "command declarations and Core.Commands.rows disagree", "declare one unique command spec and typed @register(CliCommand, key) handler")
+            Check.Cli.cli_verb_err(ts, pos, syms, err, "command declarations and Core.Commands.rows disagree", "declare one unique command spec and typed @register(CliCommand, key) handler")
         }
     }
 }
 
-fn Parse.Cli.guard(+group: String, +key: String, +name: String, +ret: String, +params: String, +effects: String, +ts: TokStream, start: u64, end: u64) -> String {
+fn Check.Cli.guard(+group: String, +key: String, +name: String, +ret: String, +params: String, +effects: String, +ts: TokStream, start: u64, end: u64) -> String {
     if group == "" { "" } else if Core.Args.has_flag("CliCommand CliVerb CliOps CliCmdClass CliServe CliPolicy".split(" "), group) == false { "" }
     else if group != "CliCommand" {
-        if Parse.Cli.legacy(group, key, name) { "" } else { "CliRegistrationClosed" }
+        if Check.Cli.legacy(group, key, name) { "" } else { "CliRegistrationClosed" }
     } else if ret != "Cli.Contract.Result" { "CliCommandReturnType" }
     else if params != "Cli.Contract.Call" { "CliCommandParameter" }
     else {
         let forbidden = "Io IoCap Args Env".split(" ");
         let bad = for hit = false; eff in forbidden {
-            if Parse.Collect.needs_has_eff(effects, eff) { break true } else { hit }
+            if Check.Cli.needs_has_eff(effects, eff) { break true } else { hit }
         };
         let blocked = "provide dispatch Io IoCap Args Cli.Out Cli.Page Cli.Render Cli.Parse Cli.Main Cli.Execute".split(" ");
         let bypass = for hit = false; i in start..end {
@@ -50,12 +72,21 @@ fn Parse.Cli.guard(+group: String, +key: String, +name: String, +ret: String, +p
     }
 }
 
-fn Parse.Cli.legacy(+group: String, +key: String, +name: String) -> bool {
+fn Check.Cli.legacy(+group: String, +key: String, +name: String) -> bool {
     let frozen = "CliOps:db:Cli.Ops.cmd_db CliOps:build:Boot.cmd_build CliOps:pr:Cli.Ops.cmd_pr CliOps:remote:Cli.Ops.cmd_remote CliOps:serve:Cli.Ops.cmd_serve CliOps:policy:Cli.Ops.cmd_policy CliOps:trace:Cli.Ops.cmd_trace CliServe:shovel:Shovel.cmd_shovel CliServe:lsp:Lsp.cmd_lsp CliPolicy:vis:Cli.Ops.cmd_vis CliPolicy:budget:Cli.Ops.cmd_budget CliPolicy:control:Cli.Ops.cmd_policy_control CliPolicy:config:Cli.Ops.cmd_policy_config CliPolicy:topology:Cli.Ops.cmd_topology CliPolicy:toolchain:Cli.Ops.cmd_toolchain CliCmdClass:branch:Cli.Ops.class_branch CliCmdClass:proof:Cli.Proof.class_proof CliVerb:proof:Cli.Proof.run CliCmdClass:search:Cli.Script.class_search CliCmdClass:script:Cli.Script.class_script CliCmdClass:ui:Cli.Ops.class_ui CliOps:script:Cli.Script.cmd_script CliOps:run:Cli.Script.cmd_run";
     Core.Args.has_flag(frozen.split(" "), f"${group}:${key}:${name}")
 }
 
-fn Parse.Cli.options(+s: String) -> bool {
+fn Check.Cli.needs_has_eff(+csv: String, +eff: String) -> bool {
+    let +suf = ",".concat(eff);
+    let +slen = suf.len();
+    csv == eff
+        || csv.starts_with(eff.concat(","))
+        || (csv.len() >= slen && csv.slice(csv.len().sat_sub(slen), csv.len()) == suf)
+        || csv.contains(suf.concat(","))
+}
+
+fn Check.Cli.options(+s: String) -> bool {
     let kinds = "s n positive dir task pair range ? listing".split(" ");
     let globals = Core.Commands.options().split(" ");
     let seen = for names = Core.Str.empty_str_map(); flag in globals {
@@ -74,14 +105,14 @@ fn Parse.Cli.options(+s: String) -> bool {
     valid
 }
 
-fn Parse.Cli.validate(+rows: Vec<String>, +sf: Map<String, String>, +keys: Vec<String>, complete: bool) -> String {
+fn Check.Cli.validate(+rows: Vec<String>, +sf: Map<String, String>, +keys: Vec<String>, complete: bool) -> String {
     let known = for m = Core.Str.empty_str_map(); row in Core.Commands.rows() {
         let p = row.split("|");
         m.insert(p.get_str(0), p.get_str(5))
     };
     let (specs, error) = for (m, e) = (Core.Str.empty_str_map(), ""); row in rows {
         let p = row.split("|");
-        let err = Parse.Cli.validate_row(p, known, m, sf, complete);
+        let err = Check.Cli.validate_row(p, known, m, sf, complete);
         if err != "" { break (m, err) } else { (m.insert(p.get_str(0), p.get_str(5)), e) }
     };
     if error != "" { error } else {
@@ -92,7 +123,7 @@ fn Parse.Cli.validate(+rows: Vec<String>, +sf: Map<String, String>, +keys: Vec<S
     }
 }
 
-fn Parse.Cli.validate_row(+parts: Vec<String>, +known: Map<String, String>, +seen: Map<String, String>, +sf: Map<String, String>, complete: bool) -> String {
+fn Check.Cli.validate_row(+parts: Vec<String>, +known: Map<String, String>, +seen: Map<String, String>, +sf: Map<String, String>, complete: bool) -> String {
     let path = parts.get_str(0);
     let registration = f"$reg_fn:CliCommand:\"${path}\"";
     let binding = parts.get_str(5);
@@ -100,7 +131,7 @@ fn Parse.Cli.validate_row(+parts: Vec<String>, +known: Map<String, String>, +see
     let layout = Core.Args.has_flag("0 1 2 4".split(" "), parts.get_str(1));
     let mode = Core.Args.has_flag("exact semantic read once payload protocol".split(" "), parts.get_str(2));
     let fmt = parts.len() == 6 && path != "" && binding != "" && path.split(" ").len() <= 3 && layout && mode;
-    if (command && parts.get_str(4).contains(":listing")) || fmt == false || seen.contains(path) || Parse.Cli.options(parts.get_str(4)) == false { "CliInvalidSpec" }
+    if (command && parts.get_str(4).contains(":listing")) || fmt == false || seen.contains(path) || Check.Cli.options(parts.get_str(4)) == false { "CliInvalidSpec" }
     else if command == false && known.get_str(path) != binding { "CliRegistrationClosed" }
     else if command && complete && sf.contains(registration) == false { "CliMissingHandler" }
     else { "" }

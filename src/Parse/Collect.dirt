@@ -48,28 +48,6 @@ fn Parse.Collect.apply_reg_attr(+sf: Map<String, String>, +reg_g: String, +reg_k
     }
 }
 
-fn Parse.Collect.cli_verb_err(+ts: TokStream, pos: u64, +syms: SymTables, +code: String, +msg: String, +hint: String) -> SymTables {
-    SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: syms.struct_fields.insert("$pending_reg_group", "").insert("$pending_reg_key", ""),
-        enum_set: syms.enum_set,
-        c_types: syms.c_types,
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd,
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
-        err: Core.Fmt.fmt_diag(code, ts, pos, msg, hint),
-    }
-}
-
 fn Parse.Collect.collect_gen_struct(
     +ts: TokStream,
     pos: u64,
@@ -467,21 +445,21 @@ fn Parse.Collect.decl_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, p
             let +pbud = if pbud_s == "" { 0 } else { Core.Str.str_to_u64(pbud_s) };
             let +btoks = next_pos.sat_sub(b_start).sat_sub(1);
             if pbud > 0 && btoks > pbud {
-                Parse.Collect.cli_verb_err(ts, pos, syms, "BudgetExceeded", f"fn '${fname}' uses ${btoks.to_string()} AST tokens, exceeding @budget(${pbud_s})", "simplify or split into smaller helpers")
+                Check.Cli.cli_verb_err(ts, pos, syms, "BudgetExceeded", f"fn '${fname}' uses ${btoks.to_string()} AST tokens, exceeding @budget(${pbud_s})", "simplify or split into smaller helpers")
             } else {
                 let +vis = if pending_exp == 1 { "DIRT_EXPORT " } else { "static " };
                 let +cname = if pending_exp == 1 { Core.Fmt.c_ident(fname) } else { "fn_u__".concat(Core.Fmt.c_ident(fname)) };
                 let +reg_g = syms.struct_fields.get_str("$pending_reg_group");
                 let +reg_k = syms.struct_fields.get_str("$pending_reg_key");
-                let cli_error = Parse.Cli.guard(reg_g, reg_k.slice(1, reg_k.len().sat_sub(1)), fname, tr.bty, pr.vtypes.get_str("$ptys"), nr.expr, ts, b_start, next_pos);
+                let cli_error = Check.Cli.guard(reg_g, reg_k.slice(1, reg_k.len().sat_sub(1)), fname, tr.bty, pr.vtypes.get_str("$ptys"), nr.expr, ts, b_start, next_pos);
                 if reg_g != "" && syms.struct_fields.contains(f"$reg_fn:${reg_g}:${reg_k}") {
                     Parse.Collect.reg_dup_err(ts, pos, syms, reg_g, reg_k, fname)
-                } else if reg_g == "CliVerb" && Parse.Collect.needs_has_eff(nr.expr, "Io") {
-                    Parse.Collect.cli_verb_err(ts, pos, syms, "CliVerbIoForbidden", f"@register(CliVerb, ${reg_k}) fn '${fname}' cannot declare 'needs { Io }'", "remove Io from needs and return (u64, String) via Cli.Out")
+                } else if reg_g == "CliVerb" && Check.Cli.needs_has_eff(nr.expr, "Io") {
+                    Check.Cli.cli_verb_err(ts, pos, syms, "CliVerbIoForbidden", f"@register(CliVerb, ${reg_k}) fn '${fname}' cannot declare 'needs { Io }'", "remove Io from needs and return (u64, String) via Cli.Out")
                 } else if reg_g == "CliVerb" && tr.bty != "Tuple<u64,String>" {
-                    Parse.Collect.cli_verb_err(ts, pos, syms, "CliVerbReturnType", f"@register(CliVerb, ${reg_k}) fn '${fname}' must return (u64, String), got '${tr.bty}'", "change return type to (u64, String)")
+                    Check.Cli.cli_verb_err(ts, pos, syms, "CliVerbReturnType", f"@register(CliVerb, ${reg_k}) fn '${fname}' must return (u64, String), got '${tr.bty}'", "change return type to (u64, String)")
                 } else if cli_error != "" {
-                    Parse.Collect.cli_verb_err(ts, pos, syms, cli_error, f"invalid command registration ${reg_g}/${reg_k}", "declare a Core.Commands spec and register a CliCommand returning Cli.Contract.Result without output effects")
+                    Check.Cli.cli_verb_err(ts, pos, syms, cli_error, f"invalid command registration ${reg_g}/${reg_k}", "declare a Core.Commands spec and register a CliCommand returning Cli.Contract.Result without output effects")
                 } else {
                     let +fwd = f"${vis}${tr.cty} ${cname}(${pr.c_params});\n";
                     let +wfwd = if kw == "fn" && (nr.expr == "" || nr.expr == "Dom" || nr.expr == "Web" || nr.expr == "Dom,Web" || nr.expr == "Web,Dom") { syms.wasm_fwd.push(fwd) } else { syms.wasm_fwd };
@@ -755,15 +733,6 @@ fn Parse.Collect.layer_needs(+ts: TokStream, pos: u64) -> ExprRes {
     } else {
         ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "" }
     }
-}
-
-fn Parse.Collect.needs_has_eff(+csv: String, +eff: String) -> bool {
-    let +suf = ",".concat(eff);
-    let +slen = suf.len();
-    csv == eff
-        || csv.starts_with(eff.concat(","))
-        || (csv.len() >= slen && csv.slice(csv.len().sat_sub(slen), csv.len()) == suf)
-        || csv.contains(suf.concat(","))
 }
 
 fn Parse.Collect.reg_dup_err(+ts: TokStream, pos: u64, +syms: SymTables, +reg_g: String, +reg_k: String, +fname: String) -> SymTables {
