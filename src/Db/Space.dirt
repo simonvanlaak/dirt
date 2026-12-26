@@ -1,0 +1,153 @@
+fn Db.Space.bench(+args: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +rss = Db.Space.limit(args, "--max-rss-kb", 18446744073709551615);
+    let +allocs = Db.Space.limit(args, "--max-allocs", 18446744073709551615);
+    let +drops = Db.Space.limit(args, "--min-releases", 0);
+    if rss == "" || allocs == "" || drops == "" {
+        let _e = Io.println("error: InvalidMemoryBudget (expected unsigned decimal limits)");
+        1
+    } else {
+        Db.Space.measure(args.get_str(2), args.get_str(3), args.get_str(4), Core.Args.flag_value(args, "--iters"), Core.Str.str_to_u64(rss), Core.Str.str_to_u64(allocs), Core.Str.str_to_u64(drops))
+    }
+}
+
+fn Db.Space.execute(+db: String, +branch: String, +fn_name: String, +it_s: String, +wrap: String, max_rss: u64, max_allocs: u64, min_drops: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +cr = Emit.Build.compile_dirt_source(wrap);
+    if cr.err != "" {
+        let _e = Io.println(Db.Query.db_explain_err(db, branch, cr.err));
+        5
+    } else {
+        let +out_bin = "/tmp/dirt_bench_".concat(Core.Hash.content_hash(wrap));
+        if Emit.Build.compile_direct_bin(wrap, out_bin) != 0 {
+            let _e = Io.println("error: BenchCompileFailed");
+            4
+        } else {
+            let +res = Core.Proc.run_out(out_bin, "", "", "", "", "");
+            if res.starts_with("0\n") == false {
+                let _e = Io.println(f"error: BenchRunFailed (${res})");
+                4
+            } else {
+                let +line = res.slice(2, res.len()).trim();
+                if Db.Space.valid_sample(line) == false {
+                    let _e = Io.println("error: InvalidMemorySample");
+                    4
+                } else {
+                Db.Space.save(db, branch, fn_name, it_s, wrap, max_rss, max_allocs, min_drops, line)
+                }
+            }
+        }
+    }
+}
+
+fn Db.Space.limit(+args: Vec<String>, +key: String, fallback: u64) -> String {
+    if Core.Args.has_flag(args, key) == false { fallback.to_string() } else {
+        let +raw = Core.Args.flag_value(args, key);
+        if raw == Core.Str.str_to_u64(raw).to_string() { raw } else { "" }
+    }
+}
+
+fn Db.Space.measure(+db: String, +branch: String, +target: String, +iters_s: String, max_rss: u64, max_allocs: u64, min_drops: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +raw_iters = if iters_s == "" { 1000 } else { Core.Str.str_to_u64(iters_s) };
+    let +iters = if raw_iters == 0 { 1 } else { raw_iters };
+    let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
+    let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
+    let +fn_src = Db.Schema.get_def_src(db, branch, fn_name);
+    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+        let _e = Io.println(f"error: DefNotFound (${fn_name})");
+        1
+    } else {
+        let +slice_src = Db.Runner.eval_slice_src(db, branch, target);
+        if slice_src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let +call_expr = Db.Inspect.bench_build_call(fn_src, target);
+            let +it_s = iters.to_string();
+            let +wrap = Db.Stats.bench_wrap(slice_src, call_expr, it_s);
+            Db.Space.execute(db, branch, fn_name, it_s, wrap, max_rss, max_allocs, min_drops)
+        }
+    }
+}
+
+fn Db.Space.rc(+wrap: String, +name: String) -> (bool, Vec<u64>) {
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(wrap);
+    if im.err != "" { (false, Ir.DumpRc.counts_zero()) } else {
+        let +ds = im.decls;
+        let +n = ds.names.len();
+        let +idx = for found = n; i in 0..n { if ds.names.get_str(i) == name { i } else { found } };
+        if idx >= n { (false, Ir.DumpRc.counts_zero()) } else {
+            let (_text, cnt) = Ir.DumpRc.walk_node(im.arena.op.len().wrap_add(64), im.arena, ds.roots.get_u64(idx), syms.struct_fields, StrBuf::new(), Ir.DumpRc.counts_zero());
+            (true, cnt)
+        }
+    }
+}
+
+fn Db.Space.record(+db: String, +br: String, +name: String, +iters: String, +wrap: String, +line: String, max_rss: u64, max_allocs: u64, min_drops: u64) -> u64 needs { Sqlite, Io } {
+    let +peak = Db.Stats.tab_u64(line, 2);
+    let +allocs = Db.Stats.tab_u64(line, 4);
+    let (found, rc) = Db.Space.rc(wrap, name);
+    let +drops = rc.get_u64(4);
+    let +ok = Db.Space.within(peak, allocs, drops, max_rss, max_allocs, min_drops)
+        && (peak != 0 || max_rss == 18446744073709551615);
+    let +schema = Core.Sql.run(db, Db.Space.schema());
+    let +row = Core.Sql.insert_into("memory_history").set("branch", br).set("fn_name", name)
+        .set("input_hash", Core.Hash.content_hash(wrap)).set_int("iters", iters)
+        .set_int("peak_rss_kb", peak.to_string()).set_int("rss_kb", Db.Stats.tab_u64(line, 3).to_string())
+        .set_int("allocs", allocs.to_string()).set_int("frees", Db.Stats.tab_u64(line, 5).to_string())
+        .set_int("reuses", Db.Stats.tab_u64(line, 6).to_string()).set_int("strs", Db.Stats.tab_u64(line, 7).to_string())
+        .set_int("mmaps", Db.Stats.tab_u64(line, 8).to_string()).set_int("munmaps", Db.Stats.tab_u64(line, 9).to_string())
+        .set_int("rc_found", if found { "1" } else { "0" }).set_int("lets_retained", rc.get_u64(2).to_string())
+        .set_int("lets_released", drops.to_string()).set_int("field_gets_retained", rc.get_u64(5).to_string())
+        .set("max_rss_kb", max_rss.to_string()).set("max_allocs", max_allocs.to_string()).set("min_releases", min_drops.to_string())
+        .set_int("passed", if ok { "1" } else { "0" });
+    if schema.starts_with("ERROR") || Core.Sql.run(db, row).starts_with("ERROR") {
+        let _e = Io.println("error: MemoryHistoryWriteFailed");
+        3
+    } else if ok { 0 } else {
+        let _e = Io.println(f"error: MemoryBudgetExceeded (${name} peak_rss_kb=${peak.to_string()} allocs=${allocs.to_string()} lets_released=${drops.to_string()})");
+        7
+    }
+}
+
+fn Db.Space.save(+db: String, +branch: String, +fn_name: String, +it_s: String, +wrap: String, max_rss: u64, max_allocs: u64, min_drops: u64, +line: String) -> u64 needs { Sqlite, Io } {
+    let +p50 = Db.Stats.tab_u64(line, 0);
+    let _ct = Core.Sql.run(db, Core.Sql.create_table("bench_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("fn_name", "TEXT", "NOT NULL").col("iters", "INTEGER", "NOT NULL").col("p50_ns", "INTEGER", "NOT NULL").col("p95_ns", "INTEGER", "NOT NULL").col("p99_ns", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+    let +prev_s = Core.Sql.run(db, Core.Sql.from("bench_history").select("p50_ns").where_eq("branch", branch).where_eq("fn_name", fn_name).order_by("id", "DESC").limit(1)).trim();
+    let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { Core.Str.str_to_u64(prev_s) };
+    let _ins = Core.Sql.run(db, Core.Sql.insert_into("bench_history").set("branch", branch).set("fn_name", fn_name).set_int("iters", it_s).set_int("p50_ns", p50.to_string()).set_int("p95_ns", p50.to_string()).set_int("p99_ns", p50.to_string()));
+    let _p = Io.println(Db.Stats.bench_format_json(fn_name, branch, it_s, line, prev_p50));
+    Db.Space.record(db, branch, fn_name, it_s, wrap, line, max_rss, max_allocs, min_drops)
+}
+
+fn Db.Space.schema() -> DbQuery {
+    Core.Sql.create_table("memory_history")
+        .col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL")
+        .col("fn_name", "TEXT", "NOT NULL").col("input_hash", "TEXT", "NOT NULL").col("iters", "INTEGER", "NOT NULL")
+        .col("peak_rss_kb", "INTEGER", "NOT NULL").col("rss_kb", "INTEGER", "NOT NULL")
+        .col("allocs", "INTEGER", "NOT NULL").col("frees", "INTEGER", "NOT NULL").col("reuses", "INTEGER", "NOT NULL")
+        .col("strs", "INTEGER", "NOT NULL").col("mmaps", "INTEGER", "NOT NULL").col("munmaps", "INTEGER", "NOT NULL")
+        .col("rc_found", "INTEGER", "NOT NULL").col("lets_retained", "INTEGER", "NOT NULL")
+        .col("lets_released", "INTEGER", "NOT NULL").col("field_gets_retained", "INTEGER", "NOT NULL")
+        .col("max_rss_kb", "TEXT", "NOT NULL").col("max_allocs", "TEXT", "NOT NULL").col("min_releases", "TEXT", "NOT NULL")
+        .col("passed", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+}
+
+fn Db.Space.valid_sample(+line: String) -> bool {
+    let +fields = line.split("\t");
+    fields.len() == 10 && (for ok = true; i in 0..fields.len() {
+        let +s = fields.get_str(i);
+        ok && Core.Str.str_to_u64(s).to_string() == s
+    })
+}
+
+fn Db.Space.within(peak: u64, allocs: u64, drops: u64, max_rss: u64, ceiling: u64, floor: u64) -> bool {
+    peak <= max_rss && allocs <= ceiling && drops >= floor
+}
+
+law Db.Space.thresholds(x: u64, y: u64, z: u64) -> {
+    Db.Space.within(x, y, z, x, y, z)
+    && Db.Space.within(1, y, z, 0, y, z) == false
+    && Db.Space.within(x, 1, z, x, 0, z) == false
+    && Db.Space.within(x, y, 0, x, y, 1) == false
+    && Db.Space.within(0, 0, z, x, y, 0)
+}
+

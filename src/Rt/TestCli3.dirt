@@ -274,6 +274,12 @@ host_test Rt.TestCli3.selftest_rust_tooling_bench_fuzz_lsp() {
         let _s6 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("verdicts").set("branch", "main").set("law_name", "law_double_ok").set("hash", "h2").set("status", "proved(z3)"));
         let +bench_rc = Db.Inspect.db_bench(tdb, "main", "double_u64", "20");
         let +bh_cnt = Core.Sql.run(tdb, Core.Sql.from("bench_history").select("count(*)").where_eq("branch", "main").where_eq("fn_name", "double_u64").where_int_eq("iters", "20")).trim();
+        let +limits = Core.Str.empty_strs().push("dirt").push("test").push(tdb).push("main").push("double_u64").push("--iters").push("20");
+        let +low = Db.Space.bench(limits.push("--max-rss-kb").push("1"));
+        let +under = Db.Space.bench(limits.push("--max-rss-kb").push("32768").push("--max-allocs").push("0"));
+        let +few = Db.Space.bench(limits.push("--min-releases").push("1"));
+        let +bad = Db.Space.bench(limits.push("--max-allocs").push("18446744073709551616"));
+        let +stats = Core.Sql.run(tdb, Core.Sql.from("memory_history").select("count(*)").where_eq("branch", "main").where_eq("fn_name", "double_u64").where_int_eq("iters", "20").where_int_eq("rc_found", "1").where_int_eq("passed", "0")).trim();
         let +fuzz_fn_rc = Db.Inspect.db_fuzz(tdb, "main", "double_u64", "25", "42");
         let +fuzz_ok_rc = Db.Inspect.db_fuzz(tdb, "main", "law_double_ok", "25", "42");
         let +fuzz_bad_rc = Db.Inspect.db_fuzz(tdb, "main", "law_double_bad", "25", "42");
@@ -292,6 +298,7 @@ host_test Rt.TestCli3.selftest_rust_tooling_bench_fuzz_lsp() {
         let _rm2 = Core.Proc.run_out("rm", "-f", tdb, lreq, "", "");
         assert_eq(init_rc, 0, "db_init")
             .wrap_add(assert_eq(bench_rc, 0, "db_bench"))
+            .wrap_add(assert(low == 7 && few == 7 && bad == 1 && under == 0 && stats == "2", f"bench limits and memory_history ${low.to_string()} ${few.to_string()} ${bad.to_string()} ${under.to_string()} ${stats}"))
             .wrap_add(assert_eq(bh_cnt, "1", "bench_history row"))
             .wrap_add(assert_eq(fuzz_fn_rc, 0, "db_fuzz fn"))
             .wrap_add(assert_eq(fuzz_ok_rc, 0, "db_fuzz ok law"))

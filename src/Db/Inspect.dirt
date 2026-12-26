@@ -44,51 +44,7 @@ fn Db.Inspect.bench_default_val(+ty: String) -> String {
 }
 
 fn Db.Inspect.db_bench(+db: String, +branch: String, +target: String, +iters_s: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +raw_iters = if iters_s == "" { 1000 } else { Core.Str.str_to_u64(iters_s) };
-    let +iters = if raw_iters == 0 { 1 } else { raw_iters };
-    let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
-    let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
-    let +fn_src = Db.Schema.get_def_src(db, branch, fn_name);
-    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
-        let _e = Io.println(f"error: DefNotFound (${fn_name})");
-        1
-    } else {
-        let +slice_src = Db.Runner.eval_slice_src(db, branch, target);
-        if slice_src.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else {
-            let +call_expr = Db.Inspect.bench_build_call(fn_src, target);
-            let +it_s = iters.to_string();
-            let +wrap = Db.Stats.bench_wrap(slice_src, call_expr, it_s);
-            let +cr = Emit.Build.compile_dirt_source(wrap);
-            if cr.err != "" {
-                let _e = Io.println(Db.Query.db_explain_err(db, branch, cr.err));
-                5
-            } else {
-                let +out_bin = "/tmp/dirt_bench_".concat(Core.Hash.content_hash(wrap));
-                if Emit.Build.compile_direct_bin(wrap, out_bin) != 0 {
-                    let _e = Io.println("error: BenchCompileFailed");
-                    4
-                } else {
-                    let +res = Core.Proc.run_out(out_bin, "", "", "", "", "");
-                    if res.starts_with("0\n") == false {
-                        let _e = Io.println(f"error: BenchRunFailed (${res})");
-                        4
-                    } else {
-                        let +line = res.slice(2, res.len()).trim();
-                        let +p50 = Db.Stats.tab_u64(line, 0);
-                        let _ct = Core.Sql.run(db, Core.Sql.create_table("bench_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("fn_name", "TEXT", "NOT NULL").col("iters", "INTEGER", "NOT NULL").col("p50_ns", "INTEGER", "NOT NULL").col("p95_ns", "INTEGER", "NOT NULL").col("p99_ns", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
-                        let +prev_s = Core.Sql.run(db, Core.Sql.from("bench_history").select("p50_ns").where_eq("branch", branch).where_eq("fn_name", fn_name).order_by("id", "DESC").limit(1)).trim();
-                        let +prev_p50 = if prev_s == "" || prev_s == "OK" || prev_s.starts_with("ERROR") { 0 } else { Core.Str.str_to_u64(prev_s) };
-                        let _ins = Core.Sql.run(db, Core.Sql.insert_into("bench_history").set("branch", branch).set("fn_name", fn_name).set_int("iters", it_s).set_int("p50_ns", p50.to_string()).set_int("p95_ns", p50.to_string()).set_int("p99_ns", p50.to_string()));
-                        let _p = Io.println(Db.Stats.bench_format_json(fn_name, branch, it_s, line, prev_p50));
-                        0
-                    }
-                }
-            }
-        }
-    }
+    Db.Space.measure(db, branch, target, iters_s, 18446744073709551615, 18446744073709551615, 0)
 }
 
 fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io } {
