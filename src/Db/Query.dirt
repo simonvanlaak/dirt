@@ -1,3 +1,18 @@
+fn Db.Query.build_profile(+db: String, +branch: String, +out_path: String, +prof: String, cache: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +cfg = Emit.Build.config_of_name(prof);
+    let +ck = Emit.Build.config_key(cfg).slice(0, 12);
+    let _info = Io.println(f"config_transition: ${cfg.name} (target=${cfg.target}, opt=${cfg.opt}, san=${cfg.sanitizer}, key=${ck})");
+    if cfg.name == "bootstrap" {
+        Db.Ops.cmd_promote(db)
+    } else if cfg.name == "direct-elf" {
+        Db.Build.build_direct_elf(Db.Identity.compiler_source(db, branch), out_path)
+    } else if cfg.name == "wasm32" {
+        Db.Query.db_build_wasm(db, branch, out_path)
+    } else {
+        Db.Native.profile(db, branch, out_path, cfg, cache)
+    }
+}
+
 fn Db.Query.check_mode(+db: String, +branch: String, as_json: bool, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let (rc, _diags, _cached) = Db.Query.check_result(db, branch, as_json, reuse);
     rc
@@ -46,18 +61,7 @@ fn Db.Query.db_build(+db: String, +branch: String, +out_path: String) -> u64 nee
 }
 
 fn Db.Query.db_build_config(+db: String, +branch: String, +out_path: String, +prof: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let +cfg = Emit.Build.config_of_name(prof);
-    let +ck = Emit.Build.config_key(cfg).slice(0, 12);
-    let _info = Io.println(f"config_transition: ${cfg.name} (target=${cfg.target}, opt=${cfg.opt}, san=${cfg.sanitizer}, key=${ck})");
-    if cfg.name == "bootstrap" {
-        Db.Ops.cmd_promote(db)
-    } else if cfg.name == "direct-elf" {
-        Db.Build.build_direct_elf(Db.Identity.compiler_source(db, branch), out_path)
-    } else if cfg.name == "wasm32" {
-        Db.Query.db_build_wasm(db, branch, out_path)
-    } else {
-        Db.Query.db_build(db, branch, out_path)
-    }
+    Db.Query.build_profile(db, branch, out_path, prof, true)
 }
 
 fn Db.Query.db_build_wasm(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io } {

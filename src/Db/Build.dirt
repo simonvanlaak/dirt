@@ -169,50 +169,7 @@ fn Db.Build.count_fixable_missing_caps(+db: String, +branch: String, +errs: Vec<
 }
 
 fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verify_laws: bool, cache: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +src = Db.Identity.compiler_source(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else {
-        let +brc = Db.Build.validate_input(src);
-        if brc != 0 {
-            brc
-        } else {
-            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
-            if im.err != "" {
-                let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
-                5
-            } else {
-                let +vrc = if verify_laws {
-                    let +sr = Ir.EmitSmt.mod(im, syms);
-                    if sr.err != "" {
-                        let _e = Io.println(Db.Query.db_explain_err(db, branch, sr.err));
-                        5
-                    } else {
-                        Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, if cache { db } else { "" }, branch)
-                    }
-                } else {
-                    let _s = Io.println("laws: skipped (--no-laws)");
-                    0
-                };
-                if vrc != 0 {
-                    vrc
-                } else {
-                    let (hex, err) = Ir.Amd64Mod.compile(im, syms);
-                    if err != "" {
-                        let _e = Io.println(f"error: CompileError (${err})");
-                        4
-                    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
-                        let _ok = Io.println("compiled_by_dirtc: ok");
-                        0
-                    } else {
-                        let _e = Io.println("error: IoFailed");
-                        3
-                    }
-                }
-            }
-        }
-    }
+    Db.Build.native_opts(db, branch, out_path, verify_laws, cache, false)
 }
 
 fn Db.Build.db_check_finish_ir(
@@ -296,6 +253,53 @@ fn Db.Build.locate_err_def(+rows: Vec<String>, +err: String) -> String {
         let +loc = Core.Text.locate_line_loop(rows.len().wrap_add(1), rows, 0, 1, line);
         let +colon = Core.Str.find_sub_loop(loc.len().wrap_add(1), loc, ":", 0);
         if colon < loc.len() { loc.slice(0, colon) } else { "" }
+    }
+}
+
+fn Db.Build.native_opts(+db: String, +branch: String, +out_path: String, verify_laws: bool, cache: bool, incremental: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +src = Db.Identity.compiler_source(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        // WHY: Only exact source and compiler hits have already passed the same deterministic structural checks.
+        let (slot, source, prior) = Db.Native.open(db, branch, cache && incremental, src);
+        let +mode = if verify_laws { "verified" } else { "unchecked" };
+        let +stamp = mode.concat(source);
+        if slot != "" && prior.starts_with(stamp.concat("\n")) {
+            let _s = if verify_laws { true } else { Io.println("laws: skipped (--no-laws)") };
+            Db.Native.write(prior.split("\n").get_str(1), "", out_path)
+        } else {
+            let +brc = Db.Build.validate_input(src);
+            if brc != 0 {
+                brc
+            } else {
+                let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+                if im.err != "" {
+                    let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
+                    5
+                } else {
+                    let (vrc, reusable) = if verify_laws {
+                        let +sr = Ir.EmitSmt.mod(im, syms);
+                        if sr.err != "" {
+                            let _e = Io.println(Db.Query.db_explain_err(db, branch, sr.err));
+                            (5, false)
+                        } else {
+                            (Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, if cache { db } else { "" }, branch), sr.law_names.len() == 0)
+                        }
+                    } else {
+                        let _s = Io.println("laws: skipped (--no-laws)");
+                        (0, true)
+                    };
+                    if vrc != 0 {
+                        vrc
+                    } else {
+                        let (hex, err) = Db.Native.compile(db, branch, slot, if reusable { stamp } else { "proofs".concat(source) }, prior, im, syms);
+                        Db.Native.write(hex, err, out_path)
+                    }
+                }
+            }
+        }
     }
 }
 

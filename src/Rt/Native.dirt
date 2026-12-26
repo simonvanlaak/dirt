@@ -1,0 +1,24 @@
+host_test Rt.Native.incremental() {
+    provide { RealProcess, RealFs } {
+        let +src = "fn inc(x: u64) -> u64 { x +% 1 } fn twice(x: u64) -> u64 { inc(inc(x)) } fn main() -> u64 { twice(5) }";
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let (objects, data, _cold) = Ir.Native.plan(im, syms, Core.Str.empty_str_map());
+        let +payload = "slot".concat(data).blake3().concat("\n").concat(data);
+        let +prior = Ir.Native.unpack(payload, "slot");
+        let (fresh, fs) = Emit.Build.lower_dirt_ir_with_syms(src.replace("x +% 1", "(x +% 2) *% 3"));
+        let (next, _payload, hits) = Ir.Native.plan(fresh, fs, prior);
+        let (expected, e1) = Ir.Amd64Mod.compile(fresh, fs);
+        let (actual, e2) = Ir.Amd64Mod.compile_objects(fresh, fs, next);
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-native-XXXXXX", "", "", ""));
+        let +job = if dir.starts_with("/tmp/apparent-dev-native-") { dir } else { "" };
+        let +path = job.concat("/linked");
+        let +wrote = job != "" && e2 == "" && Emit.Build.write_hex_bin(actual, path, true);
+        let +exit = if wrote { Core.Proc.run_out(path, "", "", "", "", "") } else { "" };
+        let _clean = if job != "" { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(exit.starts_with("69\n"), f"execute relinked caller after displacement changes: ${exit}")
+            .wrap_add(assert(im.err == "" && fresh.err == "" && objects.len() == 3 && hits == 2, f"only changed body rebuilt ${objects.len()} ${hits} ${fresh.err}"))
+            .wrap_add(assert(e1 == "" && e2 == "" && actual == expected, "relinked bytes match clean output"))
+            .wrap_add(assert(Ir.Native.unpack(payload.concat("x"), "slot").len() == 0 && Ir.Native.unpack(payload, "other").len() == 0, "discard stale or corrupt objects"))
+    }
+}
+

@@ -20,6 +20,26 @@ fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: Stri
     }
 }
 
+host_test Test.Upgrade.native_cache() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +src = "fn main() -> u64 { 7 }".concat(Core.Str.repeat_char(16500, " ", ""));
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            let (slot, source, _prior) = Db.Native.open(db, "dev", true, src);
+            let (hex, err) = Db.Native.compile(db, "dev", slot, "unchecked".concat(source), "", im, syms);
+            let (_again, _source, prior) = Db.Native.open(db, "dev", true, src);
+            let (_bypass, _skip, cold) = Db.Native.open(db, "dev", false, src);
+            let _bad = Core.Sql.run(db, Core.Sql.update("native_cache").set("payload", "wrong").where_eq("branch", "dev"));
+            let (_last, _hash, damaged) = Db.Native.open(db, "dev", true, src);
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(err == "" && hex != "" && (prior == "" || prior.split("\n").get_str(1) == hex), "private cache or clean fallback")
+                .wrap_add(assert(cold == "" && damaged == "", "no-cache and corrupted workspace bytes are rejected"))
+        }
+    }
+}
+
 host_test Test.Upgrade.selftest_check_upgrade() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();

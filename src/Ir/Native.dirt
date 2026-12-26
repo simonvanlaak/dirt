@@ -1,0 +1,96 @@
+fn Ir.Native.append(ctx: DirectCtx, +cn: String, +record: String) -> DirectCtx {
+    let +parts = record.split(" ");
+    let +code = parts.get_str(0);
+    let +base = ctx.buf.len();
+    let +start = Ir.Bin.def_sym(ctx, cn, base);
+    let +buf = for b = start.buf; i in 0..code.len().wrap_div(2) { b.push(Core.Text.hex_byte_at(code, i.wrap_mul(2))) };
+    for cur = Ir.Bin.with_buf(start, buf); k in 0..parts.len().wrap_div(2) {
+        let +p = k.wrap_mul(2) +| 1;
+        Ir.Bin.add_fix(cur, base +| Core.Str.str_to_u64(parts.get_str(p)), parts.get_str(p +| 1), 1)
+    }
+}
+
+fn Ir.Native.key(+ar: IrArena, +ds: IrDecls, idx: u64, +ids: Map<String, u64>) -> String {
+    let +cn = Ir.Bin.decl_cname(ds, idx);
+    let +params = ds.c_params.get_str(idx);
+    let +copy = for ok = true; part in params.split(",") {
+        let +kind = part.trim().split(" ").get_str(0);
+        if kind == "" || Core.Args.has_flag("void uint64_t int64_t uint32_t uint8_t bool".split(" "), kind) { ok } else { break false }
+    };
+    if copy == false || ds.kinds.get_str(idx) != "fn" || ds.extra.get_str(idx) != "" || ds.flags.get_u64(idx).bit_and(16) != 0 || cn.starts_with("fn_u____dirt_") || Ir.Thunk.addr_stub_target(cn) != "" {
+        ""
+    } else {
+        // WHY: Encode the optimized tree in breadth-first order, independent of arena offsets. Unmodeled nodes stay uncached.
+        let +scalars = "u64 u32 u8 i64 bool IntLit".split(" ");
+        let +start = StrBuf::new().push(cn).push("|").push(params).push("|").push(ds.ret_tys.get_str(idx));
+        let (buf, todo, valid) = for state = (start, Core.Util.empty_u64s().push(ds.roots.get_u64(idx)), true); i in 0..ar.op.len() {
+            let (b, q, good) = state;
+            if i >= q.len() { break state } else {
+                let +n = q.get_u64(i);
+                let +op = ar.op.get_u64(n);
+                let +ty = ar.ty.get_str(n);
+                let +a = ar.a.get_u64(n);
+                let +v = ar.b.get_u64(n);
+                let +c = ar.c.get_u64(n);
+                let +target = ar.s2.get_str(n);
+                let +scalar = Core.Args.has_flag(scalars, ty);
+                let +next = if op == 1 || op == 3 || op == 6 { q }
+                    else if op == 22 || op == 24 { q.push(a) }
+                    else if op == 21 || op == 23 || (op == 10 && ar.d.get_u64(n) == 0) { q.push(a).push(v) }
+                    else if op == 14 { q.push(a).push(v).push(c) }
+                    else if op == 30 && ids.contains(target) && target.starts_with("fn_u____dirt_") == false {
+                        let (args, _end) = for pair = (q, a); k in 0..ar.list_val.len() {
+                            let (ns, head) = pair;
+                            if head == 0 { break pair } else { (ns.push(ar.list_val.get_u64(head)), ar.list_nxt.get_u64(head)) }
+                        };
+                        args
+                    } else { Core.Util.empty_u64s() };
+                if scalar == false || (op == 21 && ar.d.get_u64(n) != 0) || next.len() == 0 || next.len() > ar.op.len() { break (b, q, false) } else {
+                    let +imm = if op == 3 { a } else if op == 21 { c } else { 0 };
+                    let +s = ar.s1.get_str(n);
+                    let +t = ar.s3.get_str(n);
+                    let +row = f"\n${op}|${ty}|${s.len()}:${s}${target.len()}:${target}${t.len()}:${t}|${imm}|${ar.d.get_u64(n)}|${next.len()}";
+                    (b.push(row), next, good)
+                }
+            }
+        };
+        if valid && todo.len() > 0 { buf.finish().blake3() } else { "" }
+    }
+}
+
+fn Ir.Native.plan(+im: IrMod, +syms: SymTables, +old: Map<String, String>) -> (Map<String, String>, String, u64) {
+    let +ds = im.decls;
+    let (indexed, _nf) = Ir.Bin.index_decls(ds.kinds.len() +| 1, ds, 0, Ir.Bin.ctx_new(), 0);
+    let +ids = indexed.fn_idx;
+    let (result, lines, count) = for state = (Core.Str.empty_str_map(), StrBuf::new(), 0.to_u64()); i in 0..ds.kinds.len() {
+        let (objects, buf, hits) = state;
+        let +key = if ds.kinds.get_str(i) == "fn" && ds.names.get_str(i) != "Ir.RtBundle.tier_src" { Ir.Native.key(im.arena, ds, i, ids) } else { "" };
+        if key == "" { state } else {
+            let +hit = old.contains(key);
+            let +record = if hit { old.get_str(key) } else {
+                let +obj = Ir.Amd64Mod.function(im.arena, ds, i, syms, Ir.Object.fresh(ids), 0);
+                if obj.err != "" || obj.rodata.len() > 0 { "" } else {
+                    let (hex, fixes) = Ir.Object.encode(obj, Ir.Bin.decl_cname(ds, i));
+                    hex.concat(fixes)
+                }
+            };
+            if record == "" { state } else {
+                (objects.insert(i.to_string(), record), buf.push(key).push(" ").push(record).push("\n"), if hit { hits +| 1 } else { hits })
+            }
+        }
+    };
+    (result, lines.finish(), count)
+}
+
+fn Ir.Native.unpack(+payload: String, +slot: String) -> Map<String, String> {
+    let +empty = Core.Str.empty_str_map();
+    if payload.len() <= 65 { empty } else {
+        let +data = payload.slice(65, payload.len());
+        if slot.concat(data).blake3() != payload.slice(0, 64) { empty } else {
+            for m = empty; row in data.split("\n") {
+                if row.len() <= 65 { m } else { m.insert(row.slice(0, 64), row.slice(65, row.len())) }
+            }
+        }
+    }
+}
+

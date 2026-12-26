@@ -1,0 +1,54 @@
+fn Db.Native.compile(+db: String, +branch: String, +slot: String, +stamp: String, +prior: String, +im: IrMod, +syms: SymTables) -> (String, String) needs { Sqlite, Process } {
+    if slot == "" { Ir.Amd64Mod.compile(im, syms) }
+    else if prior.starts_with(stamp.concat("\n")) { (prior.split("\n").get_str(1), "") }
+    else {
+        let +head = prior.split("\n");
+        let +off = head.get_str(0).len() +| head.get_str(1).len() +| 2;
+        let +old = if prior.len() <= off { Core.Str.empty_str_map() } else { Ir.Native.unpack(prior.slice(off, prior.len()), slot) };
+        let (objects, data, _hits) = Ir.Native.plan(im, syms, old);
+        let (hex, err) = Ir.Amd64Mod.compile_objects(im, syms, objects);
+        let _save = if err == "" && hex.len() +| data.len() < 8388608 {
+            let +body = stamp.concat("\n").concat(hex).concat("\n").concat(slot.concat(data).blake3()).concat("\n").concat(data);
+            let +table = Core.Sql.create_table("native_cache").col("branch", "TEXT", "PRIMARY KEY").col("payload", "TEXT", "NOT NULL");
+            let +put = Core.Sql.insert_or_replace("native_cache").set("branch", branch).set("payload", body);
+            let +rc = Core.Sql.run_tx(db, Core.Sql.tx().push(table).push(put));
+            if rc.starts_with("ERROR") { "" } else { Db.Receipt.local(db, slot, slot.concat(body).blake3()) }
+        } else { "" };
+        (hex, err)
+    }
+}
+
+fn Db.Native.open(+db: String, +branch: String, cache: bool, +src: String) -> (String, String, String) needs { Sqlite, Process } {
+    // WHY: For small inputs reading and authenticating the object file costs more than clean emission.
+    if cache == false || src.len() < 16384 || db == "" || db.starts_with("postgres") || Db.Policy.is_self_hosting(db) {
+        ("", "", "")
+    } else {
+        let +compiler = Core.Hash.compiler_id();
+        if compiler.len() != 64 { ("", "", "") } else {
+            let +slot = "n".concat(f"objects-v2|${compiler}|${db.blake3()}|${branch.blake3()}".blake3());
+            let +seal = Db.Receipt.local(db, slot, "read");
+            let +raw = if seal.len() == 64 { Core.Sql.run_ro(db, Core.Sql.from("native_cache").select("payload").where_eq("branch", branch)) } else { "" };
+            // WHY: Reject workspace bytes unless the private OS session recorded this exact compiler, database and payload.
+            let +prior = if raw != "" && slot.concat(raw).blake3() == seal { raw } else { "" };
+            (slot, src.blake3(), prior)
+        }
+    }
+}
+
+fn Db.Native.profile(+db: String, +branch: String, +out_path: String, +cfg: BuildConfig, cache: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Build.native_opts(db, branch, out_path, true, cache, cfg.name == "dev")
+}
+
+fn Db.Native.write(+hex: String, +err: String, +out_path: String) -> u64 needs { Fs, Process, Io } {
+    if err != "" {
+        let _e = Io.println(f"error: CompileError (${err})");
+        4
+    } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+        let _ok = Io.println("compiled_by_dirtc: ok");
+        0
+    } else {
+        let _e = Io.println("error: IoFailed");
+        3
+    }
+}
+
