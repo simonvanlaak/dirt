@@ -179,12 +179,14 @@ fn Db.Agent.print_branch_overlaps(+db: String, +branch: String) -> u64 needs { S
         0
     } else {
         let +bq = Core.Query.sql_quote(branch);
-        let +q = Core.Sql.from_as("defs", "s")
+        let +dtbl = if Db.Compact.has_defs_blobs(db) { "defs_rows" } else { "defs" };
+        let +q = Core.Sql.from_as(dtbl, "s")
             .select("DISTINCT s.name, o.branch")
-            .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
-            .join("defs", "o", f"o.name = s.name AND o.branch != 'main' AND o.branch != ${bq} AND substr(o.branch, 1, 1) != '_'")
+            .left_join(dtbl, "m", "m.branch = 'main' AND m.name = s.name")
+            .join(dtbl, "o", f"o.name = s.name AND o.branch != 'main' AND o.branch != ${bq} AND substr(o.branch, 1, 1) != '_'")
             .left_join("base_defs", "ob", "ob.branch = o.branch AND ob.name = o.name")
             .where_eq("s.branch", branch)
+            .where_in_sub("o.branch", Core.Sql.from(dtbl).distinct().select("branch"))
             .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
             .where_col("o.hash", "!=", "COALESCE(ob.hash, '')")
             .where_col("o.hash", "!=", "COALESCE(m.hash, '')")
