@@ -14,8 +14,8 @@ host_test Rt.TestProof.selftest_bend_proof_kernel() {
 
 host_test Rt.TestProof.selftest_checked_derivations() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
-        let bad = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x >= 9223372036854775808 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 0 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => true, None => false } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw bad_manual(x: u64) -> { x >= 9223372036854775808 } proof { { == } }\nlaw trunc(x: u64) -> { x +% 1 >= x }\nlaw prefix(x: bool, xx: bool) -> { if x { xx } else { true } }\nfn main() -> u64 { 0 }\n");
-        let good = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x <= 18446744073709551615 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 18446744073709551615 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => false, None => true } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw manual(x: u64) -> { x <= 18446744073709551615 } proof { { == } }\nlaw wrap(x: u64) -> { if x == 18446744073709551615 { x +% 1 == 0 } else { true } }\nlaw narrow(x: u8) -> { if x == 255 { x +| 1 == 255 && x +% 1 == 0 } else { true } }\nfn main() -> u64 { 0 }\n");
+        let bad = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x >= 9223372036854775808 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 0 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => true, None => false } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw bad_manual(x: u64) -> { x >= 9223372036854775808 } proof { { == } }\nlaw trunc(x: u64) -> { x +% 1 >= x }\nlaw prefix(x: bool, xx: bool) -> { if x { xx } else { true } }\nlaw diff(x: u32, y: u32) -> { if x < y { x.to_u64().wrap_sub(y.to_u64()) <= x.to_u64() } else { true } }\nfn main() -> u64 { 0 }\n");
+        let good = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x <= 18446744073709551615 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 18446744073709551615 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => false, None => true } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw manual(x: u64) -> { x <= 18446744073709551615 } proof { { == } }\nlaw wrap(x: u64) -> { if x == 18446744073709551615 { x +% 1 == 0 } else { true } }\nlaw narrow(x: u8) -> { if x == 255 { x +| 1 == 255 && x +% 1 == 0 } else { true } }\nlaw diff(x: u32, y: u32) -> { if y <= x { x.to_u64().wrap_sub(y.to_u64()) <= x.to_u64() } else { true } }\nfn main() -> u64 { 0 }\n");
         let failures = for n = 0.to_u64(); i in 0..bad.law_names.len() {
             let name = bad.law_names.get_str(i);
             let goal = bad.law_smts.get_str(i);
@@ -31,10 +31,10 @@ host_test Rt.TestProof.selftest_checked_derivations() {
                 && Smt.Cert.unpack(name, bad.law_smts.get_str(i), file) == "" && Smt.Cert.unpack(name, goal, file.concat("!")) == "";
             n +% assert(ok && reject, name)
         };
-        let rc = Smt.verify_laws_loop(9, 0, good.law_names, good.law_smts, good.law_labels, "", "");
+        let rc = Smt.verify_laws_loop(10, 0, good.law_names, good.law_smts, good.law_labels, "", "");
         let split = Smt.Native.split_bools(2, Core.Str.empty_strs().push("v__x"), 0, "(ite v__x (= (= v__s \"v__x\") (= v__s \"true\")) true)", Core.Str.empty_str_map());
         let manual = Smt.Kernel.prove_manual_smt(good.law_smts.get_str(5)) && Smt.Kernel.prove_manual_smt(bad.law_smts.get_str(5)) == false;
-        errors +% assert(manual && split == false, "direct manual and split paths") +% assert(bad.err == "" && good.err == "" && good.law_names.len() == 8 && bad.law_names.len() == 8 && rc == 0, "all controls must lower and replay")
+        errors +% assert(manual && split == false, "direct manual and split paths") +% assert(bad.err == "" && good.err == "" && good.law_names.len() == 9 && bad.law_names.len() == 9 && rc == 0, "all controls must lower and replay")
     }
 }
 
@@ -46,6 +46,24 @@ host_test Rt.TestProof.selftest_enum_field_scope() {
         let g = good.law_smts.get_str(0);
         let b = bad.law_smts.get_str(0);
         assert(good.err == "" && bad.err == "" && g != "" && b != "" && rc == 0 && Smt.Eval.find_counterexample(g) == "" && Smt.Derive.issue(b) == "", "nested enum matches must preserve the outer binding and reject disequality")
+    }
+}
+
+host_test Rt.TestProof.selftest_guarded_bounds() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let good = Emit.Build.compile_dirt_source("fn pick(x: u64) -> String { if x == 0 { \"\" } else { \"x\" } }\nfn outer(x: u64) -> String { pick(x) }\nfn inner(x: u64, y: u64) -> u64 { x.sat_sub(y) }\nfn wrapper(x: u64) -> u64 { inner(x, 1) }\nlaw minimum(x: u64) -> { x == 0 || x.sat_add(1).wrap_div(2) >= 1 }\nlaw rounded(x: u64) -> { x.sat_add(1).wrap_div(2) <= x }\nlaw offset(x: u64) -> { (if x <= 1 { 12 } else if x <= 3 { 14 } else { 16 }) <= x.sat_add(12) }\nlaw positive(x: u64) -> { x.sat_add(1) != 0 }\nlaw guarded(x: u64) -> { x >= 4 || (if 4 > x { 9 } else { 8 }) == 9 }\nlaw strict(x: u64) -> { x >= 128 || (if x < 128 { x } else { 0 }) == x }\nlaw wrapped(x: u64) -> { wrapper(x) == inner(x, 1) }\nlaw length(x: u64) -> { outer(x).len() == pick(x).len() }\nfn main() -> u64 { 0 }\n");
+        let bad = Emit.Build.compile_dirt_source("fn pick(x: u64) -> String { if x == 0 { \"\" } else { \"x\" } }\nfn outer(x: u64) -> String { pick(x) }\nfn inner(x: u64, y: u64) -> u64 { x.sat_sub(y) }\nfn wrapper(x: u64) -> u64 { inner(x, 1) }\nlaw minimum(x: u64) -> { x == 0 || x.sat_add(1).wrap_div(2) >= 2 }\nlaw rounded(x: u64) -> { x.sat_add(2).wrap_div(2) <= x }\nlaw offset(x: u64) -> { (if x <= 1 { 12 } else if x <= 3 { 15 } else { 16 }) <= x.sat_add(12) }\nlaw positive(x: u64) -> { x.wrap_add(1) != 0 }\nlaw guarded(x: u64) -> { x >= 4 || (if 4 < x { 9 } else { 8 }) == 9 }\nlaw strict(x: u64) -> { x > 128 || (if x < 128 { x } else { 0 }) == x }\nlaw wrapped(x: u64) -> { wrapper(x) == inner(1, x) }\nlaw length(x: u64) -> { outer(x).len() == pick(0).len() }\nfn main() -> u64 { 0 }\n");
+        let lowered = good.err == "" && bad.err == "" && good.law_names.len() == 8 && bad.law_names.len() == 8;
+        let errors = assert(lowered, f"failed to lower proof controls ${good.err} ${bad.err}");
+        for n = errors; i in 0..good.law_names.len() {
+            let name = good.law_names.get_str(i);
+            let goal = good.law_smts.get_str(i);
+            let other = bad.law_smts.get_str(i);
+            let code = Smt.Derive.issue(goal);
+            let valid = code != "" && Smt.Replay.check(goal, code);
+            let reject = Smt.Derive.issue(other) == "" && !Smt.Replay.check(other, code);
+            n +% assert(valid, name) +% assert(reject && bad.law_names.get_str(i) == name, f"negative control ${name}")
+        }
     }
 }
 

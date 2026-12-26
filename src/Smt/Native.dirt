@@ -546,14 +546,17 @@ fn Smt.Native.strip_safe_mod(fuel: u64, +e: String, +bounds: Map<String, String>
                 } else { tr }
             } else { tr }
         } else if ps.len() == 3 && ps.get_str(0) == "mod" {
-            let +inner = Smt.Native.strip_safe_mod(fuel.sat_sub(1), ps.get_str(1), bounds);
+            let +raw = Smt.Native.strip_safe_mod(fuel.sat_sub(1), ps.get_str(1), bounds);
             let +m = ps.get_str(2).trim();
+            // WHY: Unsigned subtraction adds one modulus. Drop that offset only inside the same positive modulus.
+            let parts = if raw.starts_with("(+ ") { Core.Util.sexp_args(raw) } else { Core.Str.empty_strs() };
+            let +inner = if parts.len() == 3 && parts.get_str(2) == m && m == "18446744073709551616" { parts.get_str(1) } else { raw };
             let +ub = Smt.Native.expr_ub(8, inner, bounds);
             let +nn = Smt.Native.fast_is_nonneg(8, inner, bounds);
             if nn && ub != "" && (Lex.is_uint_str(m) && Smt.Exact.lt(ub, m)) {
                 inner
             } else {
-                f"(mod ${inner} ${m})"
+                f"(mod ${raw} ${m})"
             }
         } else if ps.len() == 4 && ps.get_str(0) == "ite" {
             let +c = Smt.Native.strip_safe_mod(fuel.sat_sub(1), ps.get_str(1), bounds);

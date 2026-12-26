@@ -27,10 +27,12 @@ host_test Cli.Test.selftest_certificate_store() {
             let _corrupt = Core.Sql.run(db, Core.Sql.update("proof_certificates").set("steps", "X").where_eq("branch", "test"));
             let rejected = Cli.Proof.cmd_verify(all).status == 6;
             let fixed = Db.Query.db_check(db, "test") == 0 && Cli.Proof.cmd_verify(all).status == 0;
+            let _other = Db.Store.db_tee_src_core(db, "test", "unrelated", "fn unrelated() -> u64 { 7 }", "edit outside the proof slice");
+            let rebound = Db.Query.db_check(db, "test") == 0 && Cli.Proof.cmd_replay(replay).status == 6 && Cli.Proof.cmd_verify(all).status == 0;
             let _edit = Db.Store.db_tee_src_core(db, "test", "upper", "law upper(x: u64) -> { x >= 9223372036854775808 }", "invalid");
             let stale = Cli.Proof.cmd_replay(replay).status == 6 && Cli.Proof.cmd_verify(all).status == 6 && Db.Query.db_check(db, "test") == 6;
             let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
-            assert(ok && rejected && fixed && stale, "stored certificates must replay and cached passes must never bypass replay")
+            assert(ok && rejected && fixed && rebound && stale, "stored certificates must replay and cached passes must never bypass replay")
         }
     }
 }

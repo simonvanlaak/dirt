@@ -1,3 +1,17 @@
+fn Smt.Cert.hint_key(+script: String) -> String {
+    // WHY: Only proof search can reuse steps across source snapshots. Replay and certificate binding use the full script.
+    let rows = script.split("\n");
+    let line = rows.get_str(if script.starts_with("Z3H:") { 2 } else { 1 });
+    let ctx = line.slice(line.len() -| 64, line.len());
+    if line.starts_with(";DIRT:") && line.ends_with("|".concat(ctx)) && ctx.len() == 64 {
+        Core.Hash.content_hash(script.replace(line, line.slice(0, line.len() -| 64)))
+    } else { Core.Hash.content_hash(script) }
+}
+
+fn Smt.Cert.hint_schema() -> DbQuery {
+    Core.Sql.create_table("proof_hints").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL").col("steps", "TEXT", "NOT NULL").primary_key("branch, law_name")
+}
+
 fn Smt.Cert.lookup(+db: String, +br: String, +name: String, +script: String) -> String needs { Sqlite } {
     let code = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("subject", Smt.Cert.subject(name, script)).limit(1));
     if code.starts_with("ERROR") || code == "OK" { "" } else { code }
@@ -25,11 +39,18 @@ fn Smt.Cert.prepare(db: String) -> bool needs { Sqlite } {
         && Core.Sql.run(db, Smt.Cert.schema()).starts_with("ERROR") == false)
 }
 
-fn Smt.Cert.resolve(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> (String, bool) needs { Sqlite } {
+fn Smt.Cert.resolve(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> (String, bool, bool) needs { Sqlite } {
     let hit = reuse && db != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass";
     let code = if hit { Smt.Cert.lookup(db, br, name, script) } else { "" };
-    if code != "" && Smt.Replay.check(script, code) { (code, true) }
-    else { (Smt.Derive.issue(script), false) }
+    if code != "" && Smt.Replay.check(script, code) { (code, true, true) }
+    else {
+        let steps = if reuse && db != "" && hit == false {
+            Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", Smt.Cert.hint_key(script)).limit(1))
+        } else { "" };
+        if steps != "" && steps != "OK" && steps.starts_with("ERROR") == false && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, steps) {
+            (steps, false, true)
+        } else { (Smt.Derive.issue(script), false, false) }
+    }
 }
 
 fn Smt.Cert.schema() -> DbQuery {
@@ -46,15 +67,18 @@ fn Smt.Cert.unpack(+name: String, +script: String, +file: String) -> String {
 }
 
 fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> u64 needs { Sqlite } {
-    let (code, hit) = Smt.Cert.resolve(db, br, name, script, key, reuse);
+    let (code, hit, replayed) = Smt.Cert.resolve(db, br, name, script, key, reuse);
     if code == "" { 0.to_u64() } else if hit { 1.to_u64() }
     else if db == "" { 2.to_u64() } else {
         let cert = Core.Sql.insert_or_replace("proof_certificates")
             .set("branch", br).set("law_name", name)
             .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
-        let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert);
+        let hint = Core.Sql.insert_or_replace("proof_hints")
+            .set("branch", br).set("law_name", name)
+            .set("goal", Smt.Cert.hint_key(script)).set("steps", code);
+        let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()).push(hint);
         let tx = Smt.push_verdict_sql(db, br, name, key, batch);
-        if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else { 2.to_u64() }
+        if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }
     }
 }
 

@@ -167,3 +167,38 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
     } } } } }
 }
 
+host_test Test.SelfCompact.selftest_wal_writer_progress() {
+    provide { RealFs, RealSqlite, RealDbPool, RealSys } {
+        let +db = "/tmp/dt_wal_writer_progress.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _wal = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+        let _busy = Core.Sql.run(db, Core.Sql.pragma("busy_timeout", "2000"));
+        let _create = Core.Sql.run(db, Core.Sql.create_table("edits").col("name", "TEXT", "PRIMARY KEY"));
+        let +names = Core.Sql.from("edits").select("name").order_by("name", "");
+        let +beta = Core.Sql.insert_into("edits").set("name", "beta");
+        let +rc = match DbPool.open("sqlite:".concat(db), 1) {
+            Err(_) => 1,
+            Ok(pid) => {
+                let +began = match DbPool.tx_begin(pid) { Ok(b) => b, Err(_) => false };
+                let +before = Core.Sql.run_pool(pid, names);
+                let _a = Core.Sql.run(db, Core.Sql.insert_into("edits").set("name", "alpha"));
+                let +start = Sys.monotonic_ms();
+                let +ok = Db.Compact.reclaim_space(db, false);
+                let +elapsed = Sys.monotonic_ms().sat_sub(start);
+                let +held = Core.Sql.run_pool(pid, names);
+                let _attempt = Core.Sql.run_pool(pid, beta);
+                let +stale = Core.Sql.run_pool(pid, names);
+                let _rollback = match DbPool.tx_rollback(pid) { Ok(b) => b, Err(_) => false };
+                let _retry = Core.Sql.run_pool(pid, beta);
+                let _close = match DbPool.close(pid) { Ok(b) => b, Err(_) => false };
+                assert(began && ok && elapsed < 1000, f"cleanup waited for reader: ${elapsed}ms")
+                    .wrap_add(assert(before == "[]" && held == before && stale == before, "stale writer cannot upgrade snapshot"))
+                    .wrap_add(assert_eq(Core.Sql.run(db, names), "alpha\nbeta", "both writers committed after retry"))
+                    .wrap_add(assert_eq(Core.Sql.run(db, Core.Sql.pragma("integrity_check", "")), "ok", "WAL integrity"))
+            },
+        };
+        let _end = Core.Fs.rm_quiet(db);
+        rc
+    }
+}
+

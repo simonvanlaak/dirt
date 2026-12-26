@@ -1,3 +1,7 @@
+fn Smt.Bounds.at_least(term: String, threshold: u64, h: Map<String, String>) -> bool {
+    match Smt.Bounds.lower(12, term, h) { Some(n) => n >= threshold, None => false }
+}
+
 fn Smt.Bounds.constrain(op: String, a: String, b: String, b0: Map<String, String>) -> Map<String, String> {
         if op == ">=" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
             Smt.Native.tighten_lb(a, Core.Str.str_to_u64(b), b0)
@@ -6,6 +10,51 @@ fn Smt.Bounds.constrain(op: String, a: String, b: String, b0: Map<String, String
         } else if op == "<=" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
             Smt.Native.tighten_ub(a, Core.Str.str_to_u64(b), b0)
         } else { Smt.Bounds.upper_or_equal(op, a, b, b0) }
+}
+
+fn Smt.Bounds.lower(fuel: u64, term: String, h: Map<String, String>) -> Option<u64> {
+    if fuel == 0 { None }
+    else if Smt.Exact.word(term) { Some(Core.Str.str_to_u64(term)) }
+    else if h.contains(f"lb:${term}") && Smt.Exact.word(h.get_str(f"lb:${term}")) {
+        Some(Core.Str.str_to_u64(h.get_str(f"lb:${term}")))
+    } else if h.contains(term) { Some(0) }
+    else if term.starts_with("(ite ") {
+        let x = Smt.Replay.unclamp(term);
+        if x == "" { None } else { Smt.Bounds.lower(fuel -| 1, x, h) }
+    } else {
+        let p = Core.Util.sexp_args(term);
+        let op = p.get_str(0);
+        if p.len() == 3 && op == "+" {
+            let a = Smt.Bounds.lower(fuel -| 1, p.get_str(1), h)?;
+            let b = Smt.Bounds.lower(fuel -| 1, p.get_str(2), h)?;
+            // WHY: Saturating the lower bound is conservative even for an unbounded integer sum.
+            Some(a +| b)
+        } else if p.len() == 3 && op == "div" && Smt.Exact.word(p.get_str(2)) && Core.Str.str_to_u64(p.get_str(2)) > 0 {
+            let a = Smt.Bounds.lower(fuel -| 1, p.get_str(1), h)?;
+            Some(a.wrap_div(Core.Str.str_to_u64(p.get_str(2))))
+        } else { None }
+    }
+}
+
+fn Smt.Bounds.positive_vs_zero(expr: String, h: Map<String, String>) -> bool {
+    let p = Core.Util.sexp_args(expr);
+    p.len() == 3 && p.get_str(0) == "=" && p.get_str(2) == "0" && Smt.Bounds.at_least(p.get_str(1), 1, h)
+}
+
+fn Smt.Bounds.rounded_div_le(x: String, p: Vec<String>, h: Map<String, String>) -> bool {
+    let d = p.get_str(2);
+    if p.len() != 3 || p.get_str(0) != "div" || !Smt.Exact.word(d) || !Smt.Native.fast_is_nonneg(12, x, h) {
+        false
+    } else {
+        let inner = p.get_str(1);
+        let raw = Smt.Replay.unclamp(inner);
+        let sum = Core.Util.sexp_args(if raw == "" { inner } else { raw });
+        let a = sum.get_str(1);
+        let b = sum.get_str(2);
+        let c = if a == x { b } else if b == x { a } else { "" };
+        // WHY: For x >= 0 and 0 <= c < d, x+c < (x+1)*d. Clamping x+c can only reduce it.
+        sum.len() == 3 && sum.get_str(0) == "+" && Smt.Exact.word(c) && Core.Str.str_to_u64(c) < Core.Str.str_to_u64(d)
+    }
 }
 
 fn Smt.Bounds.upper_or_equal(op: String, a: String, b: String, b0: Map<String, String>) -> Map<String, String> {

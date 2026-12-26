@@ -54,7 +54,7 @@ fn Smt.Replay.conditional(tag: String, p: Vec<String>, g: String, h: Map<String,
         (true, f"(=> ${a} ${b})", f"(=> ${Smt.Native.neg_cond(a)} ${p.get_str(3)})", h)
     } else if tag == "N" && op == "not" && p.len() == 2 {
         let n = Smt.Native.neg_cond(a);
-        if n != g { (true, n, "", h) } else { (Smt.fast_add_hyp(a, h).contains("$contra"), "", "", h) }
+        if n != g { (true, n, "", h) } else { (Smt.Bounds.positive_vs_zero(a, h) || Smt.fast_add_hyp(a, h).contains("$contra"), "", "", h) }
     } else { bad }
 }
 
@@ -89,12 +89,13 @@ fn Smt.Replay.ge(+a: String, +b: String, +h: Map<String, String>) -> bool {
     if Smt.Native.lin_ge(a, b, h) || Smt.Replay.sum_ge(a, b, h) { true }
     else if b == "0" && Smt.Native.fast_is_nonneg(12, a, h) { true }
     else if Lex.is_uint_str(a) && h.contains(f"ub:${b}") { Smt.Exact.lt(a, h.get_str(f"ub:${b}")) == false }
-    else if Lex.is_uint_str(b) && h.contains(f"lb:${a}") { Smt.Exact.lt(h.get_str(f"lb:${a}"), b) == false }
+    else if Smt.Exact.word(b) && Smt.Bounds.at_least(a, Core.Str.str_to_u64(b), h) { true }
     else {
         let ub = Smt.Native.expr_ub(10, b, h);
         let p = Core.Util.sexp_args(b);
         (p.len() == 3 && p.get_str(0) == "+" && ((p.get_str(1) == "1" && h.contains(f"lt:${p.get_str(2)}|${a}")) || (p.get_str(2) == "1" && h.contains(f"lt:${p.get_str(1)}|${a}"))))
             || (Lex.is_uint_str(a) && ub != "" && Smt.Exact.lt(a, ub) == false)
+            || Smt.Bounds.rounded_div_le(a, p, h)
             || (p.len() == 3 && p.get_str(0) == "div" && p.get_str(1) == a && Smt.Native.fast_is_nonneg(12, a, h) && Smt.Exact.word(p.get_str(2)) && Core.Str.str_to_u64(p.get_str(2)) > 0)
     }
 }
@@ -112,7 +113,7 @@ fn Smt.Replay.imp(+a: String, +b: String, +h: Map<String, String>) -> (bool, Str
             Smt.Term.replace(b, l, r)
         } else if p.len() == 2 && p.get_str(0) == "not" {
             Core.Sexp.subst_ite_cond(16, b, l, false)
-        } else { Core.Sexp.subst_ite_cond(16, b, a, true) };
+        } else { Smt.Replay.use_order_guard(b, a) };
         let next = if sub.contains("(mod ") { Smt.Native.strip_safe_mod(16, sub, nh) } else { sub };
         (next != "", next, "", nh)
     }
@@ -254,5 +255,18 @@ fn Smt.Replay.unclamp(t: String) -> String {
     let p = Core.Util.sexp_args(t);
     let x = Core.Util.sexp_args(p.get_str(3)).get_str(3);
     if x != "" && t == f"(ite (> ${x} 18446744073709551615) 18446744073709551615 (ite (< ${x} 0) 0 ${x}))" { x } else { "" }
+}
+
+fn Smt.Replay.use_order_guard(goal: String, guard: String) -> String {
+    let reduced = Core.Sexp.subst_ite_cond(16, goal, guard, true);
+    let p = Core.Util.sexp_args(guard);
+    let op = p.get_str(0);
+    let reverse = if op == "<" { ">" } else if op == ">" { "<" }
+        else if op == "<=" { ">=" } else if op == ">=" { "<=" } else { "" };
+    if reverse == "" || p.len() != 3 || !reduced.contains("(ite ") { reduced }
+    else {
+        let flipped = f"(${reverse} ${p.get_str(2)} ${p.get_str(1)})";
+        if reduced.contains(flipped) { Core.Sexp.subst_ite_cond(16, reduced, flipped, true) } else { reduced }
+    }
 }
 
