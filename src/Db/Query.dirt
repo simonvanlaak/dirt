@@ -1,21 +1,21 @@
-fn Db.Query.check_result(+db: String, +branch: String, as_json: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.check_mode(+db: String, +branch: String, as_json: bool, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let (rc, _diags, _cached) = Db.Query.check_result(db, branch, as_json, reuse);
+    rc
+}
+
+fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     if db == "--mut" {
         (Db.Mut.check_mut_file(branch), "", false)
     } else if db.starts_with("--full:") {
         (Db.Mut.check_full_uncached(db.slice(7, db.len()), branch), "", false)
     } else {
-        let +selfhost = Db.Policy.is_self_hosting(db);
-        let +sh_s = if selfhost { "1" } else { "0" };
-        let +z3_ver = Core.Hash.probe_z3_version();
-        let +comp_h = Core.Hash.probe_file_hash("/proc/self/exe");
-        let +manifest = Core.Sql.run_ro(db, Core.Sql.from_sub(Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "")).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
-        if manifest.starts_with("ERROR") {
+        let +manifest = Db.Identity.check_inputs(db, branch);
+        if manifest == "" {
             let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
             (3, "", false)
         } else {
-            let +ch = Core.Hash.content_hash(f"dirt-check-v2|sh=${sh_s}|z3=${z3_ver}|compiler=${comp_h}\n${manifest}");
-            let +cached = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", ch).where_eq("status", "pass").limit(1));
-            if cached == "pass" {
+            let +ch = Core.Hash.content_hash(manifest);
+            if reuse && Db.Identity.passed(db, manifest) {
                 if as_json {
                     let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
                     (0, "", true)
@@ -31,7 +31,7 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool) -> (u64, S
                     (0, "", true)
                 }
             } else {
-                Db.Build.run_check_body(db, branch, ch, as_json)
+                Db.Build.run_check_body(db, branch, ch, as_json, reuse)
             }
         }
     }
@@ -48,7 +48,7 @@ fn Db.Query.db_build_config(+db: String, +branch: String, +out_path: String, +pr
     if cfg.name == "bootstrap" {
         Db.Ops.cmd_promote(db)
     } else if cfg.name == "direct-elf" {
-        Db.Build.build_direct_elf(Db.Store.db_load_branch_src(db, branch), out_path)
+        Db.Build.build_direct_elf(Db.Identity.compiler_source(db, branch), out_path)
     } else if cfg.name == "wasm32" {
         Db.Query.db_build_wasm(db, branch, out_path)
     } else {
@@ -176,7 +176,7 @@ fn Db.Query.db_cat_why(+db: String, +branch: String, +def_name: String) -> u64 n
     }
 }
 
-fn Db.Query.db_check(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.db_check(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     Db.Query.db_check_opts(db, branch, false)
 }
 
@@ -222,9 +222,8 @@ fn Db.Query.db_check_no_laws(+db: String, +branch: String, as_json: bool) -> u64
     }
 }
 
-fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let (rc, _diags, _cached) = Db.Query.check_result(db, branch, as_json);
-    rc
+fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Query.check_mode(db, branch, as_json, true)
 }
 
 fn Db.Query.db_covers(+db: String, +def_name: String) -> u64 needs { Sqlite, Io } {
@@ -449,6 +448,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Proc
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
         let +sel = Db.QueryCli.select_affected_tests(db, branch, hfp);
         if sel == "" || sel == "OK" {
+            let _gc = Db.Runner.prune_passes(db, db);
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
             0
         } else {
@@ -456,14 +456,7 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Proc
             if lrc != 999 {
                 lrc
             } else {
-                let +cov_k = f"${db}|${branch}|${hfp}|${sel}";
-                let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash(cov_k));
-                let _rm0 = Core.Fs.rm_quiet(covout);
-                let +rc = Db.Runner.run_test_dispatch(db, branch, sel, ht_total, covout);
-                let +cov = Core.Fs.read_or(covout, "");
-                let _rm1 = Core.Fs.rm_quiet(covout);
-                let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, true, hfp) } else { 0 };
-                rc
+                Db.Query.resume_tests(db, branch, hfp, sel, ht_total)
             }
         }
     }
@@ -477,7 +470,7 @@ fn Db.Query.db_test_only(+db: String, +branch: String, +only: String) -> u64 nee
     if s_rc != 999 {
         s_rc
     } else {
-        let +full = Db.Store.db_load_branch_src(db, branch);
+        let +full = Db.Identity.compiler_source(db, branch);
         if full.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -499,6 +492,20 @@ fn Db.Query.extract_reg_key(+src: String, +group: String) -> String {
         let +q = Core.Str.find_sub_loop(src.len().sat_sub(s0).wrap_add(1), src, "\"", s0);
         if q < src.len() { src.slice(s0, q) } else { "" }
     }
+}
+
+fn Db.Query.import_passes(+db: String, +branch: String, +path: String, +sel: String, +hfp: String) -> u64 needs { Fs, Sqlite } {
+    let +cov = Core.Fs.read_or(path, "");
+    let +lines = cov.split("\n");
+    let +allowed = f",${sel},";
+    // WHY: The last fragment may be a torn write, even if it spells another selected name.
+    let +valid = for acc = Core.Str.empty_strs(); i in 0..lines.len().sat_sub(1) {
+        let +name = lines.get_str(i);
+        if name != "" && !name.contains(",") && allowed.contains(f",${name},") { acc.push(name) } else { acc }
+    };
+    let +n = if valid.len() > 0 { Db.Query.record_cov_loop_ex(valid.len().wrap_add(1), db, branch, valid, 0, 0, true, hfp) } else { 0 };
+    let _rm = Core.Fs.rm_quiet(path);
+    n
 }
 
 fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_shared: bool) -> u64 needs { Sqlite } {
@@ -540,6 +547,25 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
             };
             let +res = Core.Sql.run_tx(db, tx);
             if res.starts_with("ERROR") { count } else { 1 }
+        }
+    }
+}
+
+fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: String, +ht_total: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") || src == "" { 3 } else {
+        let +key = Core.Hash.content_hash(f"host-passes-v1|${hfp}\n${src}");
+        let +path = f"${db}.passes.${key}";
+        let _gc = Db.Runner.prune_passes(db, path);
+        let +saved = Db.Query.import_passes(db, branch, path, sel, hfp);
+        let +todo = if saved > 0 { Db.QueryCli.select_affected_tests(db, branch, hfp) } else { sel };
+        if todo.starts_with("ERROR") { 3 } else if todo == "" || todo == "OK" {
+            let _p = Io.println(f"host_tests: recovered ${saved} passes");
+            0
+        } else {
+            let +rc = Db.Runner.run_test_dispatch(db, branch, todo, ht_total, path);
+            let _rec = Db.Query.import_passes(db, branch, path, todo, hfp);
+            rc
         }
     }
 }

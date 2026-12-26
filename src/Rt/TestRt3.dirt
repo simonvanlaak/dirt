@@ -93,6 +93,22 @@ host_test Rt.TestRt3.selftest_native_test_cov_cache() {
                     let _t2 = Db.Store.db_tee_src_core(db, "dev", "h2", "fn h2() -> u64 { 1 }", "init");
                     let _t3 = Db.Store.db_tee_src_core(db, "dev", "ht_a", "host_test ht_a() { h1() }", "init");
                     let _t4 = Db.Store.db_tee_src_core(db, "dev", "ht_b", "host_test ht_b() { h2() }", "init");
+                    let +fp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+                    let +path = db.concat(".interrupted");
+                    let _schema = Db.Schema.ensure_test_cov(db);
+                    let _journal = Core.Fs.write_ok(path, "ht_a\nunknown\nht_b");
+                    let +saved = Db.Query.import_passes(db, "dev", path, "ht_a,ht_b", fp);
+                    let +remaining = Db.QueryCli.select_affected_tests(db, "dev", fp);
+                    let +old = db.concat(".passes.").concat(Core.Hash.content_hash("old"));
+                    let +fresh = db.concat(".passes.").concat(Core.Hash.content_hash("fresh"));
+                    let _old = Core.Fs.write_ok(old, "old");
+                    let _fresh = Core.Fs.write_ok(fresh, "fresh");
+                    let _age = Core.Proc.run_out("touch", "-d", "2 days ago", old, "", "");
+                    let _keep = Db.Runner.prune_passes(db, old);
+                    let +kept = Fs.exists(old);
+                    let _gc = Db.Runner.prune_passes(db, db);
+                    let +clean = kept && !Fs.exists(old) && Fs.exists(fresh);
+                    let _rmf = Core.Fs.rm_quiet(fresh);
                     let +rc1 = Db.Query.db_test_cached(db, "dev");
                     let +c_a = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "dev").where_eq("test", "ht_a").where_eq("def", "h1"));
                     let +c_b = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "dev").where_eq("test", "ht_b"));
@@ -103,7 +119,7 @@ host_test Rt.TestRt3.selftest_native_test_cov_cache() {
                     let +rc3 = Db.Query.db_test_cached(db, "dev");
                     let +n_rec = Db.Query.record_cov_loop(2, db, "dev", Vec::new().push("ht_a"), 0, 0);
                     let _rm2 = Core.Fs.rm_quiet(db);
-                    if rc1 != 0 && c_a == "1" && c_b == "0" && rc2 == 0 && c_b2 == "1" && c_sh == "1" && rc3 == 0 && n_rec == 1 {
+                    if clean && saved == 1 && remaining == "ht_b" && rc1 != 0 && c_a == "1" && c_b == "0" && rc2 == 0 && c_b2 == "1" && c_sh == "1" && rc3 == 0 && n_rec == 1 {
                         0
                     } else {
                         1

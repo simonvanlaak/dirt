@@ -1,0 +1,41 @@
+host_test Rt.Provenance.selftest_dispatch_guard() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dispatch-XXXXXX", "", "", ""));
+        let +db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let +empty = Db.Identity.has_commands(db, "main");
+        let +missing = Db.Identity.dispatch_gate(db, "main");
+        let +root = "fn Cli.Execute.run() -> u64 { let x = Cli.Execution.selected(); let y = Cli.Execution.guard(x); Cli.Execute.dispatch(Cli.Execution.attach(x)) }";
+        let _entry = Db.Store.db_tee_src_core(db, "dev", "Cli.Execute.run", root, "entry");
+        let +bound = Db.Identity.dispatch_gate(db, "dev");
+        let _future = Db.Store.db_tee_src_core(db, "dev", "Cli.Main.future_handler", "@register(CliCommand, \"future\") fn Cli.Main.future_handler() -> String needs { Env } { Env.get(\"DIRT_BRANCH\") }", "reject a bypass");
+        let +active = Db.Identity.has_commands(db, "dev");
+        let +leak = Db.Identity.dispatch_gate(db, "dev");
+        let _cleanup = if job.starts_with("/tmp/apparent-dev-dirt-dispatch-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(empty == false && active && missing == 7 && bound == 0 && leak == 7, "dispatch guard rejects an unbound entry and a future handler that resolves a second workspace")
+    }
+}
+
+host_test Rt.Provenance.selftest_distinct_compilers() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Env.get("DIRT_BRANCH_BIN");
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-binaries-XXXXXX", "", "", ""));
+        let +db = job.concat("/dirt.db");
+        let +other = job.concat("/other");
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "dev");
+        let _write = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { 7 }", "seed");
+        let +bin = if exe == "" { Env.get("DIRT_SELF_BIN") } else { exe };
+        let _cp = Core.Proc.run_out("/bin/sh", "-c", "cp -- \"$1\" \"$2\" && printf different >> \"$2\"", "_", bin, other);
+        let +a = Core.Proc.run_out(bin, "check", db, "dev", "--no-tests", "--json");
+        let +b = Core.Proc.run_out(bin, "check", db, "dev", "--no-tests", "--json");
+        let +c = Core.Proc.run_out(other, "check", db, "dev", "--no-tests", "--json");
+        let _pin = Core.Proc.run_out(bin, "policy", "toolchain", "pin", db, "");
+        let +strict = Core.Proc.run_out(other, "check", db, "dev", "--strict", "--no-tests");
+        let _cleanup = if job.starts_with("/tmp/apparent-dev-dirt-binaries-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(a.starts_with("0\n") && a.contains("\"cached\":false") && b.contains("\"cached\":true"), f"same compiler cache: ${a} ${b}")
+            .wrap_add(assert(c.starts_with("0\n") && c.contains("\"cached\":false"), f"another executable must miss: ${c}"))
+            .wrap_add(assert(strict.starts_with("7\n") && strict.contains("compiler expected="), f"strict toolchain drift: ${strict}"))
+    }
+}
+

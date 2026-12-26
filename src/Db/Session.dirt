@@ -1,0 +1,25 @@
+fn Db.Session.identity() -> (String, String) needs { Env, Process } {
+    let +explicit = Env.get("DIRT_SESSION").trim();
+    let +handles = Db.Agent.detect_handles();
+    if explicit != "" {
+        (Core.Hash.content_hash(f"session:${explicit}"), "DIRT_SESSION")
+    } else if handles != "" {
+        (Core.Hash.content_hash(f"agent:${handles}"), "agent")
+    } else {
+        let +sid = Core.Text.first_out_line(Core.Proc.run_out("/bin/sh", "-c", "ps -o sid= -p $PPID", "", "", "")).trim();
+        if sid == "" { ("", "unavailable") } else { (Core.Hash.content_hash(f"terminal:${sid}"), "terminal") }
+    }
+}
+
+fn Db.Session.key(+db: String) -> String needs { Env, Process, Fs } {
+    let (session, _origin) = Db.Session.identity();
+    let +gd = if Env.get("DIRT_DB") != "" { "" } else { Db.Vcs.worktree_git_dir() };
+    let +scope = if gd != "" && db.starts_with("/tmp/") == gd.starts_with("/tmp/") { gd } else { "" };
+    if session == "" { "" } else { "selection:".concat(Core.Hash.content_hash(f"${scope}\n${session}")) }
+}
+
+fn Db.Session.legacy(+dir: String) -> String needs { Process, Env, Fs } {
+    let (_id, origin) = Db.Session.identity();
+    if origin == "terminal" { Core.Fs.read_or(dir.concat("/dirt_branch"), "").trim() } else { "" }
+}
+

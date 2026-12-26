@@ -1,0 +1,61 @@
+host_test Test.Provenance.selftest_execution_selection() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-session-XXXXXX", "", "", ""));
+        let +db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "session_work");
+        let +head = Db.Repo.meta_or(db, "head", "main");
+        let +key = Db.Session.key(db);
+        let +saved = Db.Repo.meta_or(db, key, "");
+        let +ctx = Cli.Execution.bind(db, "session_work", "argument", "flag", "workspace", "", "");
+        let +raw = Cli.Execution.describe(ctx);
+        let version = Cli.Execute.workspace_version(Cli.Contract.Call { context: ctx, db: db, branch: ctx.branch, path: "release version", operands: Core.Str.empty_strs(), options: Core.Str.empty_str_map() });
+        let missing = Cli.Execute.workspace_version(Cli.Parse.call(Cli.Registry.lookup("release version"), "", "", Core.Str.empty_strs(), Core.Str.empty_strs()));
+        let history = Core.Str.empty_strs().push("dirt").push("log").push(db);
+        let all_entries = Cli.Execution.arguments(ctx, history);
+        let definition = Cli.Execution.arguments(ctx, history.push("demo"));
+        let +initial = Db.Identity.check_inputs(db, "session_work");
+        let _edit = Db.Store.db_tee_src_core(db, "session_work", "main", "fn main() -> u64 { 12 }", "edit");
+        let +stale = Db.Identity.record_check(db, "session_work", Core.Hash.content_hash(initial));
+        let +next = Db.Identity.source(db, "session_work");
+        let +branch_base = Db.Identity.base(db, "session_work");
+        let _cleanup = if job.starts_with("/tmp/apparent-dev-dirt-session-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(all_entries.len() == 3 && definition.get_str(3) == "session_work", "unfiltered log spans the workspace and definition history follows the selected branch")
+            .wrap_add(assert(version.status == 0 && version.lines.get_str(0) == ctx.workspace_version && missing.status == 3, "release version reports only the bound workspace version"))
+            .wrap_add(assert(saved == "session_work" && head == "main", "session selection leaves shared head alone"))
+            .wrap_add(assert(ctx.base == branch_base && ctx.snapshot != next && stale.starts_with("CheckInputsChanged"), "a changed snapshot cannot record a pass"))
+            .wrap_add(assert(raw.contains(ctx.session) && raw.contains("flag") && initial.contains(ctx.session) == false, "selection identity is separate from build inputs"))
+    }
+}
+
+host_test Test.Provenance.selftest_identity_and_artifacts() {
+    provide { RealArena, RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealSys } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-identity-XXXXXX", "", "", ""));
+        let +db = job.concat("/dirt.db");
+        let +out = job.concat("/app");
+        let +path = job.concat("/build.json");
+        let +self = f"/proc/${Sys.getpid()}/exe";
+        let +actual = Core.Hash.probe_file_hash(self);
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "work");
+        let _write = Db.Store.db_tee_src_core(db, "work", "main", "fn main() -> u64 { 7 }", "first");
+        let +av = Core.Str.empty_strs().push("dirt").push("build").push(db).push("work").push(out).push("--manifest").push(path);
+        let +build = Boot.build_cli(av, av.len());
+        let +mixed = av.push("--out").push(path);
+        let +alias = Boot.same_file(out, job.concat("/./app"));
+        let +unsafe = Boot.build_cli(mixed, mixed.len());
+        let +before = Core.Fs.read_or(path, "");
+        let +check = Boot.provenance(av, out, Boot.inputs(av), path, true);
+        let +record = Db.Identity.seal(out);
+        let +cached = Db.Identity.cached(out);
+        let _change = Core.Fs.write_ok(out, "replaced");
+        let +stale = Db.Identity.cached(out);
+        let +reject = Boot.provenance(av, out, Boot.inputs(av), path, true);
+        let _clean = if job.starts_with("/tmp/apparent-dev-dirt-identity-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(alias && unsafe == 1, "reject ambiguous artifacts and aliased paths before writing")
+            .wrap_add(assert(actual.len() == 64 && actual == Db.Runner.compiler_id(), "compiler ID hashes the live process executable"))
+            .wrap_add(assert(build == 0 && check == 0 && before.contains(actual) && before.contains("dirt.provenance.v1"), "artifact manifest binds the compiler"))
+            .wrap_add(assert(record && cached && stale == false && reject == 7, "an altered artifact is never reused"))
+    }
+}
+

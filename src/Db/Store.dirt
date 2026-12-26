@@ -340,12 +340,13 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
         let _e = Io.println(f"error: FileNotFound (${file_path})");
         1
     } else {
+        let +before = Db.Identity.source(db, branch);
         let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
-        let +res = Db.Store.db_tee_src_core(db, branch, name, src, msg);
+        let +res = if Db.Identity.source(db, branch) == before { Db.Store.db_tee_src_core(db, branch, name, src, msg) } else { "error: SnapshotChanged" };
         let _p = Io.println(res);
         let _hn = if res.starts_with("stored:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
         let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-        if res.starts_with("stored:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+        if res.starts_with("stored:") { 0 } else if res.contains("SnapshotChanged") { 9 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
     }
 }
 
@@ -361,10 +362,14 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
         let _e = Io.println(f"error: FileNotFound (${file_path})");
         1
     } else {
+        let +before = Db.Identity.source(db, branch);
         let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
         let +cs = Core.Ingest.normalize_source(src, msg);
         let +ts = Lex.lex_source(cs.src);
-        if ts.err != "" {
+        if before != Db.Identity.source(db, branch) {
+            let _e = Io.println("error: SnapshotChanged (input changed while reading source)");
+            9
+        } else if ts.err != "" {
             let _e = Io.println("error: ".concat(ts.err));
             if ts.err.starts_with("CommentsForbidden") { 2 } else { 5 }
         } else {

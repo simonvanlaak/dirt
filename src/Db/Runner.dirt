@@ -39,14 +39,12 @@ fn Db.Runner.clamp_test_slots(raw: u64, is_selfhost: bool) -> u64 {
 }
 
 fn Db.Runner.compiler_id() -> String needs { Process } {
-    let +exe = Db.Runner.self_exe_path();
-    let +target = if exe != "" { exe } else { "/proc/self/exe" };
-    let +r = Core.Proc.run_out("sha256sum", target, "", "", "", "");
-    if r.starts_with("0\n") && r.len() >= 18 {
-        r.slice(2, 18)
-    } else {
-        "v0"
-    }
+    Core.Hash.compiler_id()
+}
+
+fn Db.Runner.compiler_input(+src: String) -> String needs { Process } {
+    let +compiler = Core.Hash.compiler_id();
+    Core.Hash.content_hash(f"dirt-stage-v2|${compiler}\n${src}")
 }
 
 fn Db.Runner.copy_tail_args(rem: u64, +av: Vec<String>, idx: u64, acc: Vec<String>) -> Vec<String> {
@@ -161,6 +159,12 @@ fn Db.Runner.pick_test_slot_loop(rem: u64, +db: String, idx: u64, slots: u64, fa
             Db.Runner.pick_test_slot_loop(rem.sat_sub(1), db, idx.wrap_add(1), slots, fallback)
         }
     }
+}
+
+fn Db.Runner.prune_passes(+db: String, +keep: String) -> bool needs { Process } {
+    // WHY: Recheck the locked inode and age before deleting a different run's checkpoint.
+    let +cmd = "for p in \"$1\".passes.*; do [ \"$p\" != \"$2\" ] && [ -f \"$p\" ] && [ ! -L \"$p\" ] || continue; k=${p##*.}; [ ${#k} = 64 ] || continue; case $k in *[!0123456789abcdef]*) continue;; esac; case $p in /*) ;; *) p=./$p;; esac; (flock -n 9 && [ \"$p\" -ef /proc/self/fd/9 ] && find \"$p\" -maxdepth 0 -type f -mtime +0 -delete) 9<\"$p\"; done; exit 0";
+    Core.Proc.run_out("sh", "-c", cmd, "prune-passes", db, keep).starts_with("0\n")
 }
 
 fn Db.Runner.prune_tmp_artifacts(+dir: String, min_age_m: u64, keep_sh: u64) -> u64 needs { Process } {
@@ -307,8 +311,8 @@ fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> u64 needs { 
 }
 
 fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +out_bin = "/tmp/dirt_bin_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
-    let +crc = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, out_bin, db, branch, "-O0") };
+    let +out_bin = "/tmp/dirt_bin_".concat(Db.Identity.artifact_key(db, src));
+    let +crc = Db.Identity.compile_cached(src, out_bin, db, branch);
     if crc != 0 {
         crc
     } else {
@@ -351,7 +355,7 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
     if s_rc != 999 && (sl_ok == false || (s_rc != 4 && s_rc != 5)) {
         s_rc
     } else {
-        let +full = Db.Store.db_load_branch_src(db, branch);
+        let +full = Db.Identity.compiler_source(db, branch);
         if full.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -366,10 +370,10 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
 }
 
 fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +h = Core.Hash.content_hash(full);
+    let +h = Db.Runner.compiler_input(full);
     let +sp = f"/tmp/dirt_sh_${h}.dirt";
     let +s2 = f"/tmp/dirt_sht1_${h}";
-    let +have_s2 = Core.Proc.run_out("test", "-x", s2, "", "", "").starts_with("0\n");
+    let +have_s2 = Db.Identity.cached(s2);
     let +build_rc = if have_s2 {
         0
     } else {
@@ -386,8 +390,7 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
             let _rm = Core.Fs.rm_quiet(s2_tmp);
             c1
         } else {
-            let _mv = Core.Fs.rename_ok(s2_tmp, s2);
-            0
+            if Core.Fs.rename_ok(s2_tmp, s2) && Db.Identity.seal(s2) { 0 } else { 3 }
         }
     };
     if build_rc != 0 {
@@ -440,11 +443,11 @@ fn Db.Runner.run_test_locked(+db: String, +branch: String) -> u64 needs { Fs, Pr
 }
 
 fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +h = Core.Hash.content_hash(full);
+    let +h = Db.Runner.compiler_input(full);
     let +sp = f"/tmp/dirt_sh_${h}.dirt";
     let +s1 = f"/tmp/dirt_sh1_${h}";
     let +s2 = f"/tmp/dirt_sh2_${h}";
-    let +have_s2 = Core.Proc.run_out("test", "-x", s2, "", "", "").starts_with("0\n");
+    let +have_s2 = Db.Identity.cached(s2);
     let +build_rc = if have_s2 {
         0
     } else {
@@ -460,8 +463,7 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, 
                 let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
                 4
             } else {
-                let _mv = Core.Fs.rename_ok(s2_tmp, s2);
-                0
+                if Core.Fs.rename_ok(s2_tmp, s2) && Db.Identity.seal(s2) { 0 } else { 3 }
             }
         }
     };
@@ -480,10 +482,10 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, 
 
 fn Db.Runner.run_test_slice(+slice: String, +only: String) -> u64 needs { Fs, Process, Io } {
     let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(slice)));
-    let +ready = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+    let +ready = if Db.Identity.cached(out_bin) {
         true
     } else {
-        Emit.Build.compile_direct_bin(slice, out_bin) == 0
+        Emit.Build.compile_direct_bin(slice, out_bin) == 0 && Db.Identity.seal(out_bin)
     };
     if ready == false {
         999
@@ -505,13 +507,12 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String) -> u64 needs { Fs, Pr
 
 fn Db.Runner.run_test_slice_cov(+slice: String, +spec: String, use_self_bin: bool) -> u64 needs { Fs, Process, Io } {
     let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(slice)));
-    let +ready = if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+    let +ready = if Db.Identity.cached(out_bin) {
         true
     } else {
         let +tmp_bin = f"${out_bin}.${Core.Hash.content_hash(spec).slice(0, 12)}.tmp";
         if Emit.Build.compile_direct_bin(slice, tmp_bin) == 0 {
-            let _mv = Core.Fs.rename_ok(tmp_bin, out_bin);
-            true
+            Core.Fs.rename_ok(tmp_bin, out_bin) && Db.Identity.seal(out_bin)
         } else {
             let _rm = Core.Fs.rm_quiet(tmp_bin);
             false
@@ -592,9 +593,11 @@ fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> u64 nee
 }
 
 fn Db.Runner.self_exe_path() -> String needs { Process } {
-    let +r = Core.Proc.run_out("sh", "-c", "readlink -f /proc/$PPID/exe", "", "", "");
+    let +exe = Core.Hash.running_executable();
+    let +r = Core.Proc.run_out("readlink", exe, "", "", "", "");
     if r.starts_with("0\n") {
-        r.slice(2, r.len()).trim().strip_suffix(" (deleted)")
+        let +link = r.slice(2, r.len()).trim();
+        if Db.Runner.is_test_bin(link) { link.strip_suffix(" (deleted)") } else { exe }
     } else {
         ""
     }

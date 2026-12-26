@@ -16,26 +16,27 @@ fn Test.CliContract.each(+row: String) -> u64 needs { Fs, Process, Sqlite, Env, 
     let valid = bind == "adapter" || bind == "discovery" || bind == "command" || bind == "navigation" || bind == "proof";
     let p = Cli.Parse.page_error(spec, Core.Str.empty_strs().push("--cursor").push("invalid"), args);
     let signature = f"\"path\":\"${path}\"";
-    let help_ok = rc == 0 && Test.CliContract.valid(help) && help.contains("usage: dirt ".concat(path));
+    let help_ok = rc == 0 && help.contains("\"scope\":\"independent\"") && Test.CliContract.valid(help) && help.contains("usage: dirt ".concat(path));
     let err_ok = bad != 0 && Test.CliContract.valid(err) && err.contains("\"ok\":false") && err.contains("\"diagnostics\":[{");
     let schema_ok = schema_rc == 0 && Test.CliContract.valid(schema) && schema.contains(signature);
     let policy = Core.Args.has_flag("read semantic exact protocol payload once".split(" "), spec.policy);
     let options = Test.CliContract.policy(spec);
-    let ok = options && valid && policy && Cli.Registry.resolve(args).path == path && (p == "") == read && schema_ok && help_ok && err_ok;
+    let contract = Cli.Execution.conforms(spec, args);
+    let ok = contract && options && valid && policy && Cli.Registry.resolve(args).path == path && (p == "") == read && schema_ok && help_ok && err_ok;
     if ok { 0 } else { let _e = Io.println(f"contract failure ${path}: ${help} ${err} ${schema}"); 1 }
 }
 
 fn Test.CliContract.exact(+db: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let a = Core.Str.empty_strs().push("Demo.a");
     let empty = Core.Str.empty_str_map();
-    let q = Cli.Contract.Call { db: db, branch: "dev", path: "cat", operands: a, options: empty.insert("--lines", "1..") };
+    let q = Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "dev", path: "cat", operands: a, options: empty.insert("--lines", "1..") };
     let search = Cli.Query.search(Cli.Parse.call(Cli.Registry.lookup("search"), db, "dev", a, Core.Str.empty_strs()));
     let v = Cli.Execute.version(q);
     let alias = Cli.Execute.short_version(q);
     let cat = Cli.Query.cat(q);
-    let list = Cli.Query.list(Cli.Contract.Call { db: db, branch: "dev", path: "ls", operands: a, options: empty });
-    let find = Cli.Query.find(Cli.Contract.Call { db: db, branch: "dev", path: "find", operands: Core.Str.empty_strs(), options: empty.insert("--kind", "fn") });
-    let grep = Cli.Query.grep(Cli.Contract.Call { db: db, branch: "dev", path: "grep", operands: a, options: empty });
+    let list = Cli.Query.list(Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "dev", path: "ls", operands: a, options: empty });
+    let find = Cli.Query.find(Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "dev", path: "find", operands: Core.Str.empty_strs(), options: empty.insert("--kind", "fn") });
+    let grep = Cli.Query.grep(Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "dev", path: "grep", operands: a, options: empty });
     assert(v.status == 0 && v.lines.get_str(0) == alias.lines.get_str(0), "version aliases")
         .wrap_add(assert(search.status == 0 && search.lines.len() == 1 && search.lines.get_str(0).contains("Demo.a"), "search rows"))
         .wrap_add(assert(cat.status == 0 && cat.records.len() >= 3 && cat.records.get_str(1).contains("\"line\":2"), "source records"))

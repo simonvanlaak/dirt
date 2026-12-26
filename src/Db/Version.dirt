@@ -38,33 +38,51 @@ fn Db.Version.db_release_with(+db: String, +msg: String, dry_run: bool, +gh_over
     let +gbr = if b0 == "" || b0 == "OK" || b0.starts_with("ERROR") { "main" } else { b0 };
     let +dir = Core.Util.resolve_rel_to_db(db, ".");
     let +reason = if msg != "" { f"release v${ver}: ${msg}" } else { f"release v${ver}" };
-    if dry_run {
-        let _p = Io.println(f"release_dry_run: workflow=ci.yml ref=${gbr} version=v${ver} reason=${reason}");
+    let +inputs = Db.Identity.inputs(db, "main", "ci.yml", ver, "release-dispatch");
+    let +manifest = Db.Identity.manifest(inputs, "dispatched", "");
+    if inputs == "" {
+        let _e = Io.println("error: ReleaseInputsUnavailable");
+        3
+    } else if dry_run {
+        let _p = Io.println(f"release_dry_run: workflow=ci.yml ref=${gbr} version=v${ver} reason=${reason} inputs=${Core.Hash.content_hash(inputs)}");
         0
     } else {
-        let +has_defs = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main")) != "0";
-        let +pm = if has_defs { Db.Vcs.db_push_mirror(db, f"dirt: release v${ver}") } else { 0 };
-        if pm != 0 {
-            pm
+        Db.Version.dispatch_checked(db, ver, dir, grem, gbr, reason, inputs, manifest, gh_override)
+    }
+}
+
+fn Db.Version.dispatch_checked(+db: String, +ver: String, +dir: String, +grem: String, +gbr: String, +reason: String, +inputs: String, +manifest: String, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +has_defs = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main")) != "0";
+    let +pm = if has_defs { Db.Vcs.db_push_mirror(db, f"dirt: release v${ver}") } else { 0 };
+    if pm != 0 {
+        pm
+    } else {
+        let +gh_bin = Db.Version.gh_bin_for_remote(dir, grem, gh_override);
+        if gh_bin == "" {
+            let _e = Io.println(f"error: GitReleaseFailed (remote '${grem}' is not GitHub and DIRT_GH_BIN is unset)");
+            8
         } else {
-            let +gh_bin = Db.Version.gh_bin_for_remote(dir, grem, gh_override);
-            if gh_bin == "" {
-                let _e = Io.println(f"error: GitReleaseFailed (remote '${grem}' is not GitHub and DIRT_GH_BIN is unset)");
-                8
+            let +drc = Db.Version.dispatch_unchanged(db, ver, inputs, gh_bin, dir, gbr, reason);
+            if drc == 0 {
+                let +now_s = Db.Version.gh_now_secs();
+                let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_string()));
+                let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "release").set("detail", f"v${ver} -> ci.yml@${gbr} | ${reason} | ${manifest}"));
+                let _p = Io.println(f"released: v${ver} -> ci.yml@${gbr} (GitHub CI dispatched)");
+                0
             } else {
-                let +drc = Db.Version.gh_dispatch_workflow(gh_bin, dir, gbr, reason);
-                if drc == 0 {
-                    let +now_s = Db.Version.gh_now_secs();
-                    let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "gh_ci_last_dispatch_s").set("value", now_s.to_string()));
-                    let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "release").set("detail", f"v${ver} -> ci.yml@${gbr} | ${reason}"));
-                    let _p = Io.println(f"released: v${ver} -> ci.yml@${gbr} (GitHub CI dispatched)");
-                    0
-                } else {
-                    let _e = Io.println(f"error: GitReleaseFailed (gh workflow run ci.yml --ref ${gbr} failed)");
-                    8
-                }
+                let _e = Io.println(f"error: GitReleaseFailed (gh workflow run ci.yml --ref ${gbr} failed)");
+                8
             }
         }
+    }
+}
+
+fn Db.Version.dispatch_unchanged(+db: String, +ver: String, +inputs: String, +gh_bin: String, +dir: String, +gbr: String, +reason: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    if inputs == Db.Identity.inputs(db, "main", "ci.yml", ver, "release-dispatch") {
+        Db.Version.gh_dispatch_workflow(gh_bin, dir, gbr, reason)
+    } else {
+        let _e = Io.println("error: ReleaseInputsChanged");
+        9
     }
 }
 

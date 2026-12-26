@@ -39,53 +39,8 @@ fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +
     Core.Sql.run_tx(db, tx)
 }
 
-fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +crc = Db.Query.db_check_opts(db, br, as_json);
-    if crc != 0 {
-        crc
-    } else {
-        let _ea = Db.Store.ensure_def_attrs(db, br);
-        let +ks = Core.Str.empty_strs().push("law").push("host_test");
-        let +base = Core.Sql.from("defs").select("name").where_eq("branch", br).where_in("kind", ks);
-        let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", br).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
-        let +rt_skip = Core.Sql.pred().where("s.name", "LIKE", "Rt.%").where_exists(rt_attr);
-        let +uncov = Core.Sql.run(
-            db,
-            Core.Query.where_not(
-                Core.Sql.from_as("defs", "s")
-                    .with_recursive("cov", "name", base, Db.Schema.cov_rec(br, "cov"))
-                    .select("s.name")
-                    .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
-                    .left_join("cov", "c", "c.name = s.name")
-                    .where_eq("s.branch", br).where_eq("s.kind", "fn").where_ne("s.name", "main"),
-                "AND",
-                rt_skip,
-            )
-                .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
-                .where_null("c.name").order_by("s.name", "")
-        );
-        let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
-        let +orph = Db.Mut.check_orphan_proofs(db, br);
-        let +law_req = Db.LawReq.check(db, br);
-        let +pure_ht = Db.LawReq.check_host_tests(db, br);
-        let _e0 = if orph != "" { Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'") } else { true };
-        let _e1 = if has_uncov { Io.println(f"error: UncoveredDef (${Core.Text.summarize_csv(uncov.split("\n"), 12)}) | hint: cover every changed fn with a law or host_test") } else { true };
-        let _e2 = if law_req != "" { Io.println(f"error: LawRequired (${Core.Text.summarize_csv(law_req.split(", "), 12)}) | hint: pure/provable-effect functions require a 'law' (not just a host_test)") } else { true };
-        let _e3 = if pure_ht != "" { Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test is restricted to external-boundary glue") } else { true };
-        let +brc = Db.Policy.db_check_budgets(db, br, as_json);
-        let +vrc = Db.Policy.db_check_visibility(db, br);
-        let +trc = Db.Topology.db_check_topology(db, br);
-        if orph != "" || has_uncov || law_req != "" || pure_ht != "" {
-            6
-        } else if brc != 0 {
-            brc
-        } else if vrc != 0 || trc != 0 {
-            7
-        } else {
-            let _ok = Io.println("gates: ok");
-            0
-        }
-    }
+fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Merge.preflight_mode(db, br, as_json, true)
 }
 
 fn Db.Merge.clamp_verify_slots(raw: u64, is_selfhost: bool) -> u64 {
@@ -326,6 +281,24 @@ fn Db.Merge.merge_with_retries(rem: u64, +db: String, +src_branch: String, do_pu
         } else {
             rc
         }
+    }
+}
+
+fn Db.Merge.preflight_mode(+db: String, +br: String, as_json: bool, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +crc = Db.Query.check_mode(db, br, as_json, reuse);
+    if crc != 0 { crc } else {
+        let +grc = Db.Policy.check_gates_post_cov(db, br);
+        let +brc = Db.Policy.db_check_budgets(db, br, as_json);
+        let +vrc = Db.Policy.db_check_visibility(db, br);
+        let +trc = Db.Topology.db_check_topology(db, br);
+        Db.Merge.preflight_result(grc, brc, vrc, trc)
+    }
+}
+
+fn Db.Merge.preflight_result(grc: u64, brc: u64, vrc: u64, trc: u64) -> u64 needs { Io } {
+    if grc != 0 { grc } else if brc != 0 { brc } else if vrc != 0 || trc != 0 { 7 } else {
+        let _ok = Io.println("gates: ok");
+        0
     }
 }
 

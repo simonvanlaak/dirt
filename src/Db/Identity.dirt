@@ -1,0 +1,196 @@
+fn Db.Identity.artifact_key(+db: String, +src: String) -> String needs { Process, Sqlite } {
+    let +fp = Db.Identity.fingerprint(db);
+    Core.Hash.content_hash(f"dirt-artifact-v2|${fp}\n${src}")
+}
+
+fn Db.Identity.base(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +rows = if branch == "main" { Core.Sql.from("defs") } else { Core.Sql.from("base_defs") };
+    let +raw = Core.Sql.run_ro(db, rows.select("name, hash").where_eq("branch", branch).order_by("name", ""));
+    if raw.starts_with("ERROR") { "" } else { Core.Hash.content_hash(raw) }
+}
+
+fn Db.Identity.cached(+path: String) -> bool needs { Process, Fs } {
+    let +expected = Core.Fs.read_or(path.concat(".sha256"), "").trim();
+    expected.len() == 64 && Core.Proc.run_out("test", "-x", path, "", "", "").starts_with("0\n") && Core.Hash.probe_file_hash(path) == expected
+}
+
+fn Db.Identity.check_inputs(+db: String, +branch: String) -> String needs { Sqlite, Process } {
+    Db.Identity.inputs(db, branch, "ir", "check", "type+capabilities+laws+sql-v1")
+}
+
+fn Db.Identity.closure(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +edges = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).order_by("def_name", "").order_by("dep_name", ""));
+    let +defs = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("name", ""));
+    let +packages = if Db.Compact.has_table(db, "packages") {
+        Core.Sql.run_ro(db, Core.Sql.from("packages").select("pkg_name, version, namespace, needs_csv, root_hash, ffi_libs").order_by("pkg_name", "").order_by("version", "").order_by("namespace", "").order_by("root_hash", ""))
+    } else { "" };
+    if edges.starts_with("ERROR") || defs.starts_with("ERROR") || packages.starts_with("ERROR") { "" } else { Core.Hash.content_hash(f"dirt-closure-v1\n${defs}\n${edges}\n${packages}") }
+}
+
+fn Db.Identity.compile_cached(+src: String, +bin: String, +db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    if Db.Identity.cached(bin) {
+        0
+    } else {
+        let +rc = Emit.Build.compile_file_db(src, bin, db, branch, "-O0");
+        if rc != 0 { rc } else if Db.Identity.seal(bin) { 0 } else { 3 }
+    }
+}
+
+fn Db.Identity.compiler_source(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if Db.Policy.is_self_hosting(db) { Db.Identity.stamp(src, Db.Pkg.db_version_get(db)) } else { src }
+}
+
+fn Db.Identity.components(+db: String, +tri: String, +backend: String) -> String needs { Process, Sqlite } {
+    let +compiler = Core.Hash.compiler_id();
+    let +prover = Core.Hash.probe_z3_version();
+    let +sq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
+    let +pq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
+    let (decl, actual) = Db.Identity.native(db);
+    f"${prover}\t500000\t${tri}\t${backend}\t${compiler}\t${sq}\t${pq}\t${decl}\t${actual}"
+}
+
+fn Db.Identity.dispatch_gate(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
+    let +cli = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "fn");
+    let +adapters = Core.Sql.pred().where("name", "LIKE", "Cli.%").where("src", "LIKE", "@register(Cli%");
+    let +bypass = Core.Sql.pred().where_contains("src", "Cli.Main.cli_default_db(").where_contains("src", "Cli.Main.cli_current_branch(").where_contains("src", "Cli.Main.cli_find_db(")
+        .where_contains("src", "Env.get(\"DIRT_BRANCH\")").where_contains("src", "Env.get(\"DIRT_DB\")")
+        .where_contains("src", "read_or(\"VERSION\"").where_contains("src", "read_file(\"VERSION\"").where_contains("src", "/proc/self/exe")
+        .where_contains("src", "Core.Hash.compiler_id(").where_contains("src", "Db.Runner.compiler_id(").where_contains("src", "Db.Pkg.db_version_get(")
+        .where_contains("src", "Core.Identity.describe(").where_contains("src", "Env.get(\"DIRT_SESSION\")");
+    let +q = cli.where_or(adapters).where_ne("name", "Cli.Execution.bind").where_ne("name", "Cli.Verb.version_long").where_ne("name", "Cli.Main.cli_default_db").where_ne("name", "Cli.Main.cli_current_branch").where_ne("name", "Cli.Main.cli_find_db")
+        .where_ne("name", "Cli.Execution.normalize").where_ne("name", "Cli.Main.normalize_cli_args")
+        .where_ne("name", "Cli.Execution.selected").where_ne("name", "Cli.Execution.selection").where_ne("name", "Cli.Execution.database_origin").where_or(bypass);
+    let +bad = Core.Sql.run_ro(db, q.order_by("name", "").limit(5));
+    let +root = Core.Sql.run_ro(db, cli.where_eq("name", "Cli.Execute.run").where_contains("src", "Cli.Execution.selected(").where_contains("src", "Cli.Execution.guard(").where_contains("src", "Cli.Execution.attach(").where_contains("src", "Cli.Execute.dispatch("));
+    if bad == "" || bad == "OK" {
+        if root == "Cli.Execute.run" { 0 } else {
+            let _e = Io.println("error: UnboundInvocation (resolve, guard and dispatch one execution context)");
+            7
+        }
+    } else {
+        let _e = Io.println(f"error: WorkspaceRediscovery (${bad}) | use the invocation's resolved inputs");
+        7
+    }
+}
+
+fn Db.Identity.drift(+pinned: String, +current: String) -> String {
+    let +names = "prover limit target backend compiler sqlite pq declared_inputs native_libraries fingerprint".split(" ");
+    let +saved = pinned.split("\t");
+    let +now = current.split("\t");
+    for out = ""; i in 0..names.len() {
+        let +expected = if i < saved.len() { saved.get_str(i) } else { "unrecorded" };
+        let +actual = now.get_str(i);
+        if expected == actual { out } else { f"${out} ${names.get_str(i)} expected=${expected} actual=${actual}" }
+    }
+}
+
+fn Db.Identity.fingerprint(+db: String) -> String needs { Process, Sqlite } {
+    Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version())
+}
+
+fn Db.Identity.has_commands(+db: String, +branch: String) -> bool needs { Sqlite } {
+    let +branches = Core.Str.empty_strs().push("main").push(branch);
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", branches).where_eq("kind", "fn").where_or(Core.Sql.pred().where("name", "LIKE", "Cli.%").where("src", "LIKE", "@register(Cli%")).limit(1));
+    rows != "" && rows != "OK"
+}
+
+fn Db.Identity.inputs(+db: String, +branch: String, +target: String, +config: String, +policy: String) -> String needs { Sqlite, Process } {
+    let +src = Db.Identity.source(db, branch);
+    let +deps = Db.Identity.closure(db, branch);
+    let +raw = Db.Identity.local(db);
+    let +p = raw.split("\t");
+    let +host = Core.Hash.content_hash(f"dirt-toolchain-v6\n${raw}");
+    let +ver = Db.Pkg.db_version_get(db);
+    let +build = Core.Identity.build();
+    let +sh = if Db.Policy.is_self_hosting(db) { "selfhost" } else { "application" };
+    let +compiler = p.get_str(4);
+    if src == "" || deps == "" || compiler.len() != 64 || raw.contains("unreadable") {
+        ""
+    } else {
+        let +tools = f"\"compiler_sha256\":\"${compiler}\",\"compiler_build\":\"${build.json_escape()}\",\"prover\":\"${p.get_str(0)}\",\"limit\":500000,\"backend\":\"${p.get_str(3)}\",\"host\":\"${p.get_str(2)}\",\"toolchain\":\"${host}\"";
+        let +native = f"\"sqlite_sha256\":\"${p.get_str(5)}\",\"pq_sha256\":\"${p.get_str(6)}\",\"declared\":\"${p.get_str(7).json_escape()}\",\"resolved\":\"${p.get_str(8).json_escape()}\"";
+        f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src}\",\"closure_blake3\":\"${deps}\",\"workspace_version\":\"${ver.json_escape()}\",\"mode\":\"${sh}\",${tools},\"native\":{${native}},\"target\":\"${target.json_escape()}\",\"config\":\"${config.json_escape()}\",\"policy\":\"${policy.json_escape()}\"}"
+    }
+}
+
+fn Db.Identity.local(+db: String) -> String needs { Process, Sqlite } {
+    Db.Identity.components(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version())
+}
+
+fn Db.Identity.manifest(+inputs: String, +verdict: String, +output: String) -> String {
+    let +key = Core.Hash.content_hash(inputs);
+    f"{\"schema\":\"dirt.provenance.v1\",\"inputs\":${inputs},\"inputs_blake3\":\"${key}\",\"verdict\":\"${verdict.json_escape()}\",\"output_sha256\":\"${output.json_escape()}\"}"
+}
+
+fn Db.Identity.native(+db: String) -> (String, String) needs { Sqlite, Process } {
+    let +rows = if Db.Compact.has_table(db, "native_libs") { Core.Sql.run_ro(db, Core.Sql.from("native_libs").select("soname || char(9) || lib_hash || char(9) || resolved_path").order_by("soname", "")) } else { "" };
+    if rows == "" || rows == "OK" {
+        ("none", "none")
+    } else if rows.starts_with("ERROR") {
+        ("unreadable", "unreadable")
+    } else {
+        for (decl, actual) = ("", ""); row in rows.split("\n") {
+            let +fields = row.split("\t");
+            let +name = fields.get_str(0);
+            let +expected = fields.get_str(1);
+            let +resolved = Core.Text.resolve_native_lib_path(name);
+            let +digest = Core.Hash.probe_file_hash(if resolved == "" { fields.get_str(2) } else { resolved });
+            (f"${decl}${name}=${expected};", f"${actual}${name}=${digest};")
+        }
+    }
+}
+
+fn Db.Identity.passed(+db: String, +inputs: String) -> bool needs { Sqlite } {
+    let +key = Core.Hash.content_hash(inputs);
+    inputs != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass"
+}
+
+fn Db.Identity.record_check(+db: String, +branch: String, +key: String) -> String needs { Process, Sqlite } {
+    let +inputs = Db.Identity.check_inputs(db, branch);
+    let +now = Core.Hash.content_hash(inputs);
+    if inputs == "" {
+        "CheckInputsUnavailable"
+    } else if now != key {
+        f"CheckInputsChanged expected=${key} actual=${now} inputs=${inputs}"
+    } else {
+        let +manifest = Db.Identity.manifest(inputs, "pass", "");
+        let +v = Smt.verdict_tx(Core.Sql.tx(), branch, "$branch_check_m", key, "pass");
+        let +m = Core.Sql.insert_or_replace("meta").set("key", f"verification:${branch}").set("value", manifest);
+        let +stored = Core.Sql.run_tx(db, v.push(m));
+        if stored.starts_with("ERROR") { f"CheckRecordFailed (${stored})" } else { "" }
+    }
+}
+
+fn Db.Identity.seal(+path: String) -> bool needs { Process, Fs } {
+    let +digest = Core.Hash.probe_file_hash(path);
+    digest.len() == 64 && Core.Fs.write_ok(path.concat(".sha256"), digest)
+}
+
+fn Db.Identity.source(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") { "" } else { Core.Hash.content_hash(src) }
+}
+
+fn Db.Identity.stamp(+src: String, +ver: String) -> String {
+    let +marker = "\"@DIRT_COMPILER_".concat("BUILD@\"");
+    if src.contains("fn Core.Identity.build()") && src.contains(marker) {
+        let +safe = if Db.Pkg.semver_is_valid(ver) { ver } else { "source-build" };
+        let +hash = Core.Hash.content_hash(src);
+        src.replace(marker, f"\"${safe}|${hash}\"")
+    } else {
+        src
+    }
+}
+
+fn Db.Identity.toolchain_status(+db: String) -> u64 needs { Process, Sqlite, Io } {
+    let +row = Core.Sql.run(db, Core.Sql.from("toolchain").select("'prover=' || z3_version || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12)").where_int_eq("id", "1"));
+    if row == "OK" || row == "" {
+        let _p = Io.println("toolchain: unpinned (run dirt policy toolchain pin)");
+        0
+    } else {
+        let _p = Io.println(f"toolchain: ${row}");
+        Db.Ops.db_toolchain_check(db, true)
+    }
+}
+

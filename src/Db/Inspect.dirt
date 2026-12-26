@@ -75,7 +75,7 @@ fn Db.Inspect.db_build_target(+db: String, +branch: String, +out_path: String, +
     } else if mode == "wasm" {
         Db.Query.db_build_wasm(db, branch, out_path)
     } else {
-        let +src = Db.Store.db_load_branch_src(db, branch);
+        let +src = Db.Identity.compiler_source(db, branch);
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
@@ -151,13 +151,13 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> u
     }
 }
 
-fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Sqlite } {
+fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Process, Sqlite } {
     let _t1 = Db.Schema.ensure_check_snap(db);
     let _t2 = Db.Schema.ensure_def_iface(db);
     let +has_br = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", branch));
     let +has_m = if has_br == "0" && branch != "main" { Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "main")) } else { "0" };
     let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
-    if snap_br == "" {
+    if snap_br == "" || Db.Schema.get_meta(db, f"check-snap:${snap_br}") != Db.Identity.fingerprint(db) {
         ""
     } else {
         let +bq = Core.Query.sql_quote(branch);
@@ -280,15 +280,15 @@ fn Db.Inspect.db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_
         let +b3 = if allow_env { f"provide { RealEnv } { ${b2} }" } else { b2 };
         let +b4 = if src.contains("layer RealIo") { f"provide { RealIo } { ${b3} }" } else { b3 };
         let +wrap = f"${src}\nfn main() -> String { ${b4} }\n";
-        let +out_bin = "/tmp/dirt_eval_".concat(Core.Hash.content_hash(wrap));
-        if Core.Proc.run_out("test", "-x", out_bin, "", "", "").starts_with("0\n") {
+        let +out_bin = "/tmp/dirt_eval_".concat(Db.Identity.artifact_key(db, wrap));
+        if Db.Identity.cached(out_bin) {
             Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
         } else {
             let +cr = Emit.Build.compile_dirt_source(wrap);
             if cr.err != "" {
                 let _e = Io.println(Db.Query.db_explain_err(db, branch, cr.err));
                 5
-            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 {
+            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 && Db.Identity.seal(out_bin) {
                 Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
             } else {
                 let _e = Io.println("error: CompileError");
@@ -422,9 +422,9 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> u64 needs { Fs, Process, S
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +h = Core.Hash.content_hash(src);
+        let +h = Db.Identity.artifact_key(db, src);
         let +bin = f"/tmp/dirt_bin_${h}";
-        let +brc = if Core.Proc.run_out("test", "-x", bin, "", "", "").starts_with("0\n") { 0 } else { Emit.Build.compile_file_db(src, bin, db, branch, "-O0") };
+        let +brc = Db.Identity.compile_cached(src, bin, db, branch);
         if brc != 0 {
             brc
         } else {
@@ -438,10 +438,12 @@ fn Db.Inspect.db_run(+db: String, +branch: String) -> u64 needs { Fs, Process, S
     }
 }
 
-fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Sqlite } {
+fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+    let +key = f"check-snap:${branch}";
     let +tx = Core.Sql.tx()
         .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", Db.Identity.fingerprint(db)))
         .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
         .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
     Core.Sql.run(db, tx)

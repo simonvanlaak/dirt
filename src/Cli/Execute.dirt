@@ -82,6 +82,7 @@ fn Cli.Execute.operation(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, St
     if q.spec.path == "ui" { (Db.Ui.cmd_ui(av, q.db, q.branch), "", "") } else if q.spec.path == "status" {
         let (rc, detail) = Db.Vcs.status_result(q.db, q.branch);
         let _hs = if q.call.options.contains("--hotspots") { Db.History.print_hotspots(q.db) } else { 0 };
+        let _exec = if rc == 0 { Io.println("execution: ".concat(Cli.Execution.describe(q.call.context))) } else { true };
         (rc, "", detail)
     } else { Cli.Execute.invoke(q, av) }
 }
@@ -97,7 +98,7 @@ fn Cli.Execute.payload(+q: Cli.Contract.Request, rc: u64, +raw: String, +fields:
     Cli.Contract.Result { status: rc, code: code, lines: r.lines, records: r.records, diagnostics: diags, details: details }
 }
 
-fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let checked = Cli.Cmd.dispatch_verify(av, "check-only", av.len());
     if checked != 0 { checked } else {
         let cov = Cli.Execute.coverage(db, br);
@@ -112,19 +113,26 @@ fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 need
 }
 
 fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    let (q, err) = Cli.Parse.prepare(s, av, g);
+    let (parsed, err) = Cli.Parse.prepare(s, av, g);
     if err != "" {
-        Cli.Render.whole(q, Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
+        Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
     } else {
-        let snapshot = Cli.Page.snapshot(q);
-        let r = Cli.Execute.dispatch(q);
-        Cli.Render.checked(q, r, snapshot)
+        let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"));
+        let guard = Cli.Execution.guard(ctx);
+        let q = Cli.Execution.attach(parsed, ctx);
+        if guard != "" {
+            Cli.Render.whole(q, Cli.Result.text(9, guard.split(" ").get_str(0), f"error: ${guard}"))
+        } else {
+            let snapshot = Cli.Page.snapshot(q);
+            let r = Cli.Execute.dispatch(q);
+            Cli.Render.checked(q, r, snapshot)
+        }
     }
 }
 
 @register(CliCommand, "-V")
 fn Cli.Execute.short_version(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
-    let (rc, text) = Cli.Verb.version_short(call.operands); Cli.Result.text(rc, Cli.Result.code(rc), text)
+    Cli.Result.text(0, Cli.Result.code(0), Core.Identity.format(call.context.build, call.context.compiler))
 }
 
 fn Cli.Execute.telemetry(+av: Vec<String>, +cmd: String, rc: u64, +raw: String) -> bool needs { Fs, Process, Sqlite, Env } {
@@ -150,11 +158,11 @@ fn Cli.Execute.test_slot(+av: Vec<String>) -> u64 needs { Fs, Process, Env, Sqli
     } else { 999 }
 }
 
-fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Io } {
+fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let db = av.get_str(2);
     let br = av.get_str(3);
     let special = Core.Args.has_flag(av, "--no-laws") || Core.Args.has_flag(av, "--no-gates") || Core.Args.has_flag(av, "--budgets") || Core.Args.has_flag(av, "--gates");
-    if Core.Args.has_flag(av, "--gates") && Cli.Main.cli_looks_like_db(db) {
+    if Core.Args.has_flag(av, "--strict") && Cli.Main.cli_looks_like_db(db) && Db.Ops.db_toolchain_check(db, true) != 0 { (7, "", "") } else if Core.Args.has_flag(av, "--gates") && Cli.Main.cli_looks_like_db(db) {
         (Cli.Execute.preflight(av, db, br), "", "\"host_tests\":\"skipped\"")
     } else if special || db.starts_with("--") {
         (Cli.Cmd.dispatch_verify(av, "check", av.len()), "", "\"host_tests\":\"skipped\"")
@@ -167,7 +175,13 @@ fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Pro
 
 @register(CliCommand, "--version")
 fn Cli.Execute.version(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
-    let (rc, text) = Cli.Verb.version_long(call.operands);
-    Cli.Result.text(rc, Cli.Result.code(rc), text)
+    Cli.Result.text(0, Cli.Result.code(0), Core.Identity.format(call.context.build, call.context.compiler))
+}
+
+@register(CliCommand, "release version")
+fn Cli.Execute.workspace_version(+call: Cli.Contract.Call) -> Cli.Contract.Result {
+    let version = call.context.workspace_version;
+    if version == "" { Cli.Result.text(3, "WorkspaceVersionUnavailable", "error: WorkspaceVersionUnavailable") }
+    else { Cli.Result.text(0, Cli.Result.code(0), version) }
 }
 

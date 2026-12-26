@@ -13,6 +13,7 @@
         let +bin0 = Rt.Coll.rt__array_get_str(argv_arr, 0);
         let +rbin = if bin0 != 0 && Rt.Core.rt__str_len(bin0) > 0 { Rt.Sys.rt_resolve_bin(bin0) } else { 0 };
         if rbin == 0 || __dirt_sys6(21, rbin, 1, 0, 0, 0, 0) != 0 {
+            let _path = if rbin != bin0 { Rt.Coll.rt__rc_release_str(rbin) } else { 0 };
             Rt.Test.rt__res_err1(Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: ProcSpawnFailed: "), if bin0 != 0 { bin0 } else { Rt.Coll.rt_empty_str() }), __dirt_str_ptr("Sys.exec_metrics"))
         } else {
             let +argv = __dirt_alloc(an.wrap_add(2).wrap_mul(8));
@@ -28,6 +29,7 @@
             let _ez = __dirt_st64(envp, e2.wrap_mul(8), 0);
             let +t0 = Rt.SysMetrics.ext__RealSys__monotonic_ms();
             let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+            let _args = Rt.SysMetrics.rt_parent_release(pid, argv, envp, rbin, bin0);
             if pid == 0 {
                 let _rd = Rt.SysMetrics.rt_redir_child(cwd, stdin_path, out_err_paths);
                 let _ex = __dirt_sys6(59, rbin, argv, envp, 0, 0, 0);
@@ -49,7 +51,10 @@
                 let +wall_ms = Rt.SysMetrics.ext__RealSys__monotonic_ms().sat_sub(t0);
                 let +w = __dirt_ld64(st, 0);
                 let +code = if timed_out != 0 { 124 } else if w.bit_and(127) == 0 { w.shr(8).bit_and(255) } else { w.bit_and(127).wrap_add(128) };
-                Rt.Test.rt__res_ok(Rt.SysMetrics.rt_fmt_metrics(code, wall_ms, ru, timed_out, pid))
+                let +out = Rt.SysMetrics.rt_fmt_metrics(code, wall_ms, ru, timed_out, pid);
+                let _st = __dirt_rc_release(st);
+                let _ru = __dirt_rc_release(ru);
+                Rt.Test.rt__res_ok(out)
             }
         }
     }
@@ -64,6 +69,7 @@
     let _r = __dirt_sys6(228, 1, ts, 0, 0, 0, 0);
     let +sec = __dirt_ld64(ts, 0);
     let +nsec = __dirt_ld64(ts, 8);
+    let _free = __dirt_rc_release(ts);
     sec.wrap_mul(1000).wrap_add(nsec.wrap_div(1000000))
 }
 
@@ -127,6 +133,13 @@
     }
 }
 
+@runtime(ext) fn Rt.SysMetrics.rt_append_number(sb: u64, n: u64) -> u64 {
+    let +s = __dirt_u64_to_str(n);
+    let +b = Rt.Coll.rt__strbuf_push(sb, s);
+    let _r = Rt.Coll.rt__rc_release_str(s);
+    b
+}
+
 @runtime(ext) fn Rt.SysMetrics.rt_copy_env_from(rem: u64, src_envp: u64, si: u64, dst_envp: u64, di: u64) -> u64 {
     if rem == 0 {
         di
@@ -160,14 +173,22 @@
     let +majflt = __dirt_ld64(ru, 72);
     let +tab = __dirt_str_ptr("\t");
     let +sb0 = Rt.Coll.rt__strbuf_new();
-    let +sb1 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb0, __dirt_u64_to_str(code)), tab);
-    let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, __dirt_u64_to_str(wall_ms)), tab);
-    let +sb3 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb2, __dirt_u64_to_str(cpu_ms)), tab);
-    let +sb4 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb3, __dirt_u64_to_str(rss_kb)), tab);
-    let +sb5 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb4, __dirt_u64_to_str(minflt)), tab);
-    let +sb6 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb5, __dirt_u64_to_str(majflt)), tab);
-    let +sb7 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb6, __dirt_u64_to_str(timed_out)), tab);
-    Rt.Coll.rt__strbuf_finish(Rt.Coll.rt__strbuf_push(sb7, __dirt_u64_to_str(pid)))
+    let +sb1 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb0, code), tab);
+    let +sb2 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb1, wall_ms), tab);
+    let +sb3 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb2, cpu_ms), tab);
+    let +sb4 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb3, rss_kb), tab);
+    let +sb5 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb4, minflt), tab);
+    let +sb6 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb5, majflt), tab);
+    let +sb7 = Rt.Coll.rt__strbuf_push(Rt.SysMetrics.rt_append_number(sb6, timed_out), tab);
+    Rt.Coll.rt__strbuf_finish_consume(Rt.SysMetrics.rt_append_number(sb7, pid))
+}
+
+@runtime(sys) fn Rt.SysMetrics.rt_parent_release(pid: u64, argv: u64, envp: u64, path: u64, bin: u64) -> u64 {
+    if pid == 0 { 0 } else {
+        let _a = __dirt_rc_release(argv);
+        let _e = if envp == 0 { 0 } else { __dirt_rc_release(envp) };
+        if path != bin { Rt.Coll.rt__rc_release_str(path) } else { 0 }
+    }
 }
 
 @runtime(ext) fn Rt.SysMetrics.rt_redir_child(cwd: u64, stdin_path: u64, out_err_paths: u64) -> u64 {

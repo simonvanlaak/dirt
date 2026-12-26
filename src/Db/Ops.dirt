@@ -6,14 +6,15 @@ fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> bool needs { 
     Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check").where_eq("hash", ck_hash).where_eq("status", "pass").limit(1)) == "pass"
 }
 
-fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
         let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
-        if Db.Ops.branch_check_is_cached(db, ck_h) {
+        let +inputs = Db.Identity.check_inputs(db, branch);
+        if Db.Ops.branch_check_is_cached(db, ck_h) && Db.Identity.passed(db, inputs) {
             let _pc = Io.println(f"check_cached: ${label} (pass)");
             0
         } else {
@@ -38,8 +39,13 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
                     },
                 }
             };
-            let _rc = if r == 0 { Db.Ops.branch_check_record(db, branch, ck_h) } else { "OK" };
-            r
+            if r != 0 { r } else if inputs == "" || Db.Identity.check_inputs(db, branch) != inputs {
+                let _e = Io.println("error: MergeInputsChanged");
+                9
+            } else {
+                let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
+                0
+            }
         }
     }
 }
@@ -50,10 +56,10 @@ fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) ->
 
 fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
     let +z3v = Core.Hash.probe_z3_version();
-    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
-    let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    let +ch = Core.Hash.compiler_id();
+    let +hfp = Db.Identity.fingerprint(db);
     let +clean = Core.Doc.strip_structured_comments(src);
-    Core.Hash.content_hash(f"dirt-check-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${clean}")
+    Core.Hash.content_hash(f"dirt-check-v3|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${clean}")
 }
 
 fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
@@ -62,11 +68,6 @@ fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
 
 fn Db.Ops.cmd_promote(+db_arg: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     let +from_db = db_arg != "";
-    let +env_br = Env.get("DIRT_BRANCH");
-    let +env_exists = if from_db && env_br != "" && env_br != "main" {
-        Core.Sql.run(db_arg, Core.Sql.from("branches").select("1").where_eq("name", env_br).limit(1)) == "1"
-    } else { false };
-    let _w = if env_exists { Io.println(f"warn: promoting 'main' (ignoring DIRT_BRANCH='${env_br}'; merge your branch to main first)") } else { true };
     let +src = if from_db {
         Db.Store.db_load_branch_src(db_arg, "main")
     } else {
@@ -77,18 +78,19 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> u64 needs { Fs, Process, Sqlite, Env, 
         let _e = Io.println("error: FileNotFound (".concat(if from_db { db_arg } else { "src/dirt.dirt" }).concat(")"));
         1
     } else {
-        let +h = Core.Hash.content_hash(src);
+        let +ver = if from_db { Db.Pkg.db_version_get(db_arg) } else { "" };
+        let +h = Db.Runner.compiler_input(Db.Identity.stamp(src, ver));
         let +d1 = f"/tmp/dirt_dp_${h}_s1";
         let +d2 = f"/tmp/dirt_dp_${h}_s2";
         let +d3 = f"/tmp/dirt_dp_${h}_s3";
         let _mk = Core.Proc.run_out("mkdir", "-p", d1, d2, d3, "");
         let +cs2 = f"/tmp/dirt_sh2_${h}";
         let +csp = f"/tmp/dirt_sh_${h}.dirt";
-        let +rc = if from_db && Core.Proc.run_out("test", "-x", cs2, "", "", "").starts_with("0\n") && Core.Fs.read_or(csp, "") != "" {
+        let +rc = if from_db && Db.Identity.cached(cs2) && Core.Fs.read_or(csp, "") == Db.Identity.stamp(src, ver) {
             Db.Ops.promote_finish(db_arg, from_db, src, cs2, csp, "", true)
         } else {
-            let +cl_src = if from_db { Db.CovCompact.load_compiler_closure_src(db_arg) } else { "" };
-            let +psrc = if cl_src != "" { cl_src } else { src };
+            
+            let +psrc = Db.Identity.stamp(src, ver);
             let +src_path = f"${d1}/src_main.dirt";
             let _ws = Core.Fs.write_ok(src_path, psrc);
             let +c1_sub = if from_db {
@@ -124,7 +126,7 @@ fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> u64 needs { Fs
         let _p = Io.println(f"cache_stats: action_cache=${cnt} verdicts_pass=${vcnt}");
         0
     } else if sub == "sync" {
-        if a1 == "" { let _e = Io.println("usage: dirt cache sync [db] <remote.db>"); 1 } else { Db.Ops.db_cache_sync(db, a1, Db.Ops.probe_host_fp(Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version())) }
+        if a1 == "" { let _e = Io.println("usage: dirt cache sync [db] <remote.db>"); 1 } else { Db.Ops.db_cache_sync(db, a1, Db.Identity.fingerprint(db)) }
     } else if sub == "export" {
         if a1 == "" { let _e = Io.println("usage: dirt cache export [db] <out.tsv.gz>"); 1 } else { Db.Repo.cache_export_file(db, a1) }
     } else if sub == "import" {
@@ -416,31 +418,27 @@ fn Db.Ops.db_sync_push(+local_db: String, +branch: String, +hub_db: String) -> u
 }
 
 fn Db.Ops.db_toolchain_check(+db: String, strict: bool) -> u64 needs { Process, Sqlite, Io } {
-    let +row = Core.Sql.run(db, Core.Sql.from("toolchain").select("z3_version || char(9) || host_fp").where_int_eq("id", "1"));
-    let +z3v = Core.Hash.probe_z3_version();
-    let +clv = Db.Ops.probe_clang_version();
-    let +tri = Db.Ops.probe_target_triple();
-    let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-    if row == "" || row == "OK" || row.starts_with("ERROR") {
-        let _t = Db.Ops.toolchain_ensure_table(db);
-        let _w = Core.Sql.run(db, Core.Sql.insert_or_replace("toolchain").set_int("id", "1").set("z3_version", z3v).set("z3_rlimit", "500000").set("clang_version", clv).set("target_triple", tri).set("host_fp", hfp));
-        0
+    let _t = Db.Ops.toolchain_ensure_table(db);
+    let +row = Core.Sql.run_ro(db, Core.Sql.from("toolchain").select("z3_version || char(9) || z3_rlimit || char(9) || target_triple || char(9) || clang_version || char(9) || host_fp").where_int_eq("id", "1"));
+    if row.starts_with("ERROR") {
+        let _e = Io.println("error: ToolchainReadFailed");
+        3
+    } else if row == "" || row == "OK" {
+        if strict { let _e = Io.println("error: ToolchainUnpinned | hint: dirt policy toolchain pin"); 7 } else { 0 }
     } else {
-        let +parts = row.trim().split("\t");
-        let +pin_z3 = if parts.len() > 0 { parts.get_str(0) } else { "" };
-        let +pin_fp = if parts.len() > 1 { parts.get_str(1) } else { "" };
-        let +z3_diff = z3v != "unknown" && pin_z3 != "unknown" && pin_z3 != z3v;
-        let +fp_diff = pin_fp != "" && pin_fp != "OK" && pin_fp != hfp;
-        if z3_diff || fp_diff {
-            if strict == false && pin_z3.starts_with("Z3 version ") && z3v.starts_with("dirt-native-") {
-                let _w = Core.Sql.run(db, Core.Sql.insert_or_replace("toolchain").set_int("id", "1").set("z3_version", z3v).set("z3_rlimit", "500000").set("clang_version", clv).set("target_triple", tri).set("host_fp", hfp));
-                let _m = Io.println(f"toolchain_migrated: legacy '${pin_z3}' -> '${z3v}' (fp=${hfp.slice(0, 12)})");
-                0
-            } else {
-                let +msg = f"toolchain_mismatch: pinned(prover='${pin_z3}', fp=${pin_fp.slice(0, 12)}) != local(prover='${z3v}', fp=${hfp.slice(0, 12)})";
-                if strict { let _e = Io.println(f"error: ToolchainMismatch (${msg}) | hint: run 'dirt toolchain pin'"); 7 } else { let _w = Io.println(f"warn: ${msg} (cache isolated)"); 0 }
-            }
-        } else { 0 }
+        let +r = row.split("\t");
+        let +tail = Db.Repo.meta_or(db, "toolchain_v6", "unrecorded\tunrecorded\tunrecorded\tunrecorded\tunrecorded");
+        let +pin = f"${r.get_str(0)}\t${r.get_str(1)}\t${r.get_str(2)}\t${r.get_str(3)}\t${tail}\t${r.get_str(4)}";
+        let +raw = Db.Identity.local(db);
+        let +fp = Core.Hash.content_hash(f"dirt-toolchain-v6\n${raw}");
+        let +diff = Db.Identity.drift(pin, f"${raw}\t${fp}");
+        if diff == "" { 0 } else if strict {
+            let _e = Io.println(f"error: ToolchainMismatch${diff} | hint: dirt policy toolchain status");
+            7
+        } else {
+            let _w = Io.println(f"warn: toolchain_mismatch:${diff} (cache isolated)");
+            0
+        }
     }
 }
 
@@ -449,11 +447,9 @@ fn Db.Ops.db_toolchain_cli(+db: String, +sub: String) -> u64 needs { Process, Sq
     if sub == "pin" {
         Db.Ops.db_toolchain_pin(db)
     } else if sub == "status" || sub == "" {
-        let +row = Core.Sql.run(db, Core.Sql.from("toolchain").select("'prover=' || z3_version || '  target=' || target_triple || '  host_fp=' || substr(host_fp, 1, 12)").where_int_eq("id", "1"));
-        let _p = if row == "OK" || row == "" { Io.println("toolchain: (not pinned; run `dirt toolchain pin`)") } else { Io.println(f"toolchain: ${row}") };
-        Db.Ops.db_toolchain_check(db, true)
+        Db.Identity.toolchain_status(db)
     } else {
-        let _e = Io.println("usage: dirt toolchain status [db] | dirt toolchain pin [db]");
+        let _e = Io.println("usage: dirt policy toolchain status [db] | dirt policy toolchain pin [db]");
         1
     }
 }
@@ -465,25 +461,33 @@ fn Db.Ops.db_toolchain_pin(+db: String) -> u64 needs { Process, Sqlite, Io } {
         let _e = Io.println("error: ToolchainPinForbidden (automated actors cannot re-pin an existing toolchain)");
         7
     } else {
-        let +z3v = Core.Hash.probe_z3_version();
-        let +clv = Db.Ops.probe_clang_version();
-        let +tri = Db.Ops.probe_target_triple();
-        let +hfp = Db.Ops.probe_host_fp_db(db, tri, clv);
-        let _w = Core.Sql.run(db, Core.Sql.insert_or_replace("toolchain").set_int("id", "1").set("z3_version", z3v).set("z3_rlimit", "500000").set("clang_version", clv).set("target_triple", tri).set("host_fp", hfp));
-        let _p = Io.println(f"toolchain_pinned: prover='${z3v}' target='${tri}' host_fp=${hfp.slice(0, 12)}");
-        0
+        let +raw = Db.Identity.local(db);
+        let +p = raw.split("\t");
+        let +hfp = Core.Hash.content_hash(f"dirt-toolchain-v6\n${raw}");
+        let +q = Core.Sql.insert_or_replace("toolchain").set_int("id", "1").set("z3_version", p.get_str(0)).set("z3_rlimit", p.get_str(1)).set("clang_version", p.get_str(3)).set("target_triple", p.get_str(2)).set("host_fp", hfp);
+        let +tail = f"${p.get_str(4)}\t${p.get_str(5)}\t${p.get_str(6)}\t${p.get_str(7)}\t${p.get_str(8)}";
+        if p.get_str(4).len() != 64 || raw.contains("unreadable") || raw.contains("=absent;") {
+            let _e = Io.println("error: ToolchainIdentityUnavailable");
+            7
+        } else if Core.Sql.run(db, Core.Sql.tx().push(q).push(Core.Sql.insert_or_replace("meta").set("key", "toolchain_v6").set("value", tail))).starts_with("ERROR") {
+            let _e = Io.println("error: ToolchainPinFailed");
+            3
+        } else {
+            let _p = Io.println(f"toolchain_pinned: host_fp=${hfp} components=${raw}");
+            0
+        }
     }
 }
 
 fn Db.Ops.host_fp_of(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String) -> String {
-    Core.Hash.content_hash(f"host-fp-v3\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}")
+    Core.Hash.content_hash(f"dirt-toolchain-v6\n${Core.Hash.probe_z3_version()}\t500000\t${triple}\t${clang_v}\t${compiler_hash}\t${lib_sqlite}\t${lib_pq}\tnone\tnone")
 }
 
 fn Db.Ops.host_fp_of_ext(+triple: String, +clang_v: String, +lib_sqlite: String, +lib_pq: String, +compiler_hash: String, +native_digest: String) -> String {
     if native_digest == "" {
         Db.Ops.host_fp_of(triple, clang_v, lib_sqlite, lib_pq, compiler_hash)
     } else {
-        Core.Hash.content_hash(f"host-fp-v4\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}\n${native_digest}")
+        Core.Hash.content_hash(f"host-fp-v5-ext\n${triple}\n${clang_v}\n${lib_sqlite}\n${lib_pq}\n${compiler_hash}\n${native_digest}")
     }
 }
 
@@ -509,18 +513,13 @@ fn Db.Ops.probe_clang_version() -> String needs { Process } {
 fn Db.Ops.probe_host_fp(+triple: String, +clang_v: String) -> String needs { Process } {
     let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
     let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
-    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
-    Db.Ops.host_fp_of(triple, clang_v, lsq, lpq, ch)
+    let +ch = Core.Hash.compiler_id();
+    Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, ch, "")
 }
 
 fn Db.Ops.probe_host_fp_db(+db: String, +triple: String, +clang_v: String) -> String needs { Process, Sqlite } {
-    let _nt = Db.Pkg.native_libs_ensure_table(db);
-    let +lsq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0");
-    let +lpq = Db.Ops.probe_lib_hash("/usr/lib/x86_64-linux-gnu/libpq.so.5");
-    let +ch = Core.Hash.probe_file_hash("/proc/self/exe");
-    let +raw = Core.Sql.run(db, Core.Sql.from_sub(Core.Sql.from("native_libs").select("soname, lib_hash").order_by("soname", "")).select("COALESCE(GROUP_CONCAT(soname || '=' || lib_hash, ';'), '')"));
-    let +nd = if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw.trim() };
-    Db.Ops.host_fp_of_ext(triple, clang_v, lsq, lpq, ch, nd)
+    let +parts = Db.Identity.components(db, triple, clang_v);
+    Core.Hash.content_hash(f"dirt-toolchain-v6\n${parts}")
 }
 
 fn Db.Ops.probe_lib_hash(+so_path: String) -> String needs { Process } {
@@ -534,7 +533,8 @@ fn Db.Ops.probe_target_triple() -> String needs { Process } {
 }
 
 fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: String, +src_path: String, +c2_path: String, reused: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +h = Core.Hash.content_hash(src);
+    let +ver = if from_db { Db.Pkg.db_version_get(db_arg) } else { "" };
+    let +h = Db.Runner.compiler_input(Db.Identity.stamp(src, ver));
     let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
     let +r3 = Core.Proc.run_out(s2, src_path, s3, "--no-laws", "--no-budgets", "");
     if r3.starts_with("0\n") == false {
@@ -548,6 +548,9 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
             4
         } else if from_db && Db.Mut.selfcheck_candidate_bin(s3, db_arg, "main") != 0 {
             5
+        } else if from_db && (Db.Pkg.db_version_get(db_arg) != ver || Db.Identity.source(db_arg, "main") != Core.Hash.content_hash(src) || Core.Fs.read_or(src_path, "") != Db.Identity.stamp(src, ver)) {
+            let _e = Io.println("error: BuildInputsChanged");
+            9
         } else {
             let +sh_v = if from_db { Core.Hash.content_hash(src) } else { "" };
             let +mh_v = if from_db { Db.CovCompact.compiler_closure_manifest(db_arg) } else { "" };

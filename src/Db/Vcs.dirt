@@ -20,12 +20,11 @@ fn Db.Vcs.db_branch_create(+db: String, +b: String) -> u64 needs { Fs, Process, 
         } else {
             let _ag = Db.Agent.touch_branch_from_env(db, b);
             if Db.Vcs.save_worktree_branch(db, b) {
-                let _p = Io.println(f"branch_created: ${b} (checkout-local)");
+                let _p = Io.println(f"branch_created: ${b} (session-local)");
                 0
             } else {
-                let _hd = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "head").set("value", b));
-                let _p = Io.println(f"branch_created: ${b} (now current)");
-                0
+                let _e = Io.println(f"error: SelectionWriteFailed (branch created, use --branch ${b})");
+                3
             }
         }
     }
@@ -495,16 +494,14 @@ fn Db.Vcs.db_status(+db: String, +b: String) -> u64 needs { Fs, Sqlite, Io } {
 }
 
 fn Db.Vcs.db_switch(+db: String, +b: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
-    let +rc = if Db.Store.branch_exists(db, b) { 0 } else { Db.Vcs.db_branch_create(db, b) };
-    if rc != 0 {
-        rc
+    if Db.Store.branch_exists(db, b) == false {
+        Db.Vcs.db_branch_create(db, b)
     } else if Db.Vcs.save_worktree_branch(db, b) {
-        let _p = Io.println(f"switched: ${b} (checkout-local)");
+        let _p = Io.println(f"switched: ${b} (session-local)");
         0
     } else {
-        let _m = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "head").set("value", b));
-        let _p = Io.println(f"switched: ${b} | hint: parallel agents sharing one checkout should pass `dirt -b <branch>` or DIRT_BRANCH=<branch>");
-        0
+        let _e = Io.println("error: SelectionWriteFailed | hint: set DIRT_SESSION or use --branch");
+        3
     }
 }
 
@@ -578,13 +575,9 @@ fn Db.Vcs.ns_of(+name: String) -> String {
     if ps.len() <= 1 { "" } else { name.slice(0, name.len().sat_sub(ps.get_str(ps.len().sat_sub(1)).len()).sat_sub(1)) }
 }
 
-fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> bool needs { Process, Fs, Env } {
-    let +gd = Db.Vcs.worktree_git_dir();
-    if gd == "" || (db.starts_with("/tmp/") && gd.starts_with("/tmp/") == false) {
-        false
-    } else {
-        Core.Fs.write_ok(gd.concat("/dirt_branch"), b.concat("\n"))
-    }
+fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> bool needs { Process, Fs, Env, Sqlite } {
+    let +key = Db.Session.key(db);
+    key != "" && Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", key).set("value", b)).starts_with("ERROR") == false
 }
 
 fn Db.Vcs.seed_is_stale(+db: String) -> bool needs { Sqlite } {

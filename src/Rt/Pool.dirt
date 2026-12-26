@@ -57,7 +57,9 @@
     let _pp = __dirt_sys6(22, pfd, 0, 0, 0, 0, 0);
     let +rfd = __dirt_ld64(pfd, 0).bit_and(4294967295);
     let +wfd = __dirt_ld64(pfd, 0).shr(32).bit_and(4294967295);
+    let _pf = __dirt_rc_release(pfd);
     let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+    let _args = Rt.SysMetrics.rt_parent_release(pid, argv, 0, rbin, bin);
     if pid == 0 {
         let _c1 = __dirt_sys6(3, rfd, 0, 0, 0, 0, 0);
         let _d1 = __dirt_sys6(33, wfd, 1, 0, 0, 0, 0);
@@ -73,10 +75,13 @@
         let +canc = __dirt_alloc(8);
         let _cz = __dirt_st64(canc, 0, 0);
         let +out = Rt.Pool.rt_pipe_read_all_loop(1048576, rfd, tmp, Rt.Coll.rt__strbuf_new(), canc);
+        let _tmp = __dirt_rc_release(tmp);
         let _cr = __dirt_sys6(3, rfd, 0, 0, 0, 0, 0);
         let _kl = if __dirt_ld64(canc, 0) != 0 { __dirt_sys6(62, pid, 9, 0, 0, 0, 0) } else { 0 };
         let +st = __dirt_alloc(8);
         let _w = __dirt_sys6(61, pid, st, 0, 0, 0, 0);
+        let _st = __dirt_rc_release(st);
+        let _cancel = __dirt_rc_release(canc);
         out
     }
 }
@@ -288,22 +293,24 @@
 
 @runtime(ext) fn Rt.Pool.rt_pipe_read_all_loop(rem: u64, fd: u64, tmp: u64, sb: u64, out_canc: u64) -> u64 {
     if rem == 0 {
-        Rt.Coll.rt__strbuf_finish(sb)
+        Rt.Coll.rt__strbuf_finish_consume(sb)
     } else {
         let +n = __dirt_sys6(0, fd, tmp, 4096, 0, 0, 0);
         if Rt.Fiber.rt_is_eagain(n) == 1 {
             let +w = Rt.Sched.rt__sched_wait_fd_hook(fd, 1, 60000);
             if w == 2 {
                 let _c = __dirt_st64(out_canc, 0, 1);
+                let _discard = Rt.Coll.rt__rc_release_coll(sb);
                 __dirt_str_ptr("CANCELLED")
             } else if w == 0 {
                 let _c = __dirt_st64(out_canc, 0, 1);
+                let _discard = Rt.Coll.rt__rc_release_coll(sb);
                 __dirt_str_ptr("TIMEOUT")
             } else {
                 Rt.Pool.rt_pipe_read_all_loop(rem.sat_sub(1), fd, tmp, sb, out_canc)
             }
         } else if n == 0 || Rt.Fiber.rt_is_err(n) == 1 {
-            Rt.Coll.rt__strbuf_finish(sb)
+            Rt.Coll.rt__strbuf_finish_consume(sb)
         } else {
             let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, tmp, n);
             Rt.Pool.rt_pipe_read_all_loop(rem.sat_sub(1), fd, tmp, sb2, out_canc)

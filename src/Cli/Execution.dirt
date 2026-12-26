@@ -1,0 +1,234 @@
+struct Cli.Execution.Context {
+    db: String, branch: String, database_origin: String, branch_origin: String,
+    secondary: String, secondary_snapshot: String,
+    base: String, snapshot: String, workspace_version: String, compiler: String,
+    build: String, session: String, session_origin: String, actor: String, scope: String
+}
+
+fn Cli.Execution.arguments(+ctx: Cli.Execution.Context, +av: Vec<String>) -> Vec<String> needs { Sqlite } {
+    let +cmd = av.get_str(1);
+    let +sub = av.get_str(2);
+    if cmd == "log" && av.len() > 3 && ctx.branch != "" && Db.Store.branch_exists(ctx.db, av.get_str(3)) == false {
+        Cli.Main.cli_insert(av, 3, ctx.branch)
+    } else if cmd == "remote" && sub == "pull" && av.len() == 5 {
+        Cli.Main.cli_insert(av, 4, ctx.branch)
+    } else if cmd == "serve" && sub == "shovel" {
+        Cli.Execution.shovel_args(ctx, av)
+    } else if cmd == "guide" && sub.starts_with("@") {
+        av.push(ctx.db)
+    } else { av }
+}
+
+fn Cli.Execution.attach(+q: Cli.Contract.Request, +ctx: Cli.Execution.Context) -> Cli.Contract.Request needs { Sqlite } {
+    let c = q.call;
+    let index = if c.path.starts_with("remote sync ") { 1 } else { 0 };
+    let operands = Cli.Execution.canonical_args(c.operands, index, ctx.secondary);
+    let call = Cli.Contract.Call { context: ctx, db: ctx.db, branch: ctx.branch, path: c.path, operands: operands, options: c.options };
+    let start = c.path.split(" ").len().wrap_add(2);
+    let av = if c.path == "build" && c.options.contains("--promote") && ctx.db != "" {
+        Cli.Execution.canonical_args(q.av, 2, ctx.db)
+    } else {
+        Cli.Execution.arguments(ctx, Cli.Execution.canonical_args(q.av, start.wrap_add(index), ctx.secondary))
+    };
+    Cli.Contract.Request { spec: q.spec, call: call, av: av, db: ctx.db, branch: ctx.branch, json: q.json, full: q.full, limit: q.limit, budget: q.budget, cursor: q.cursor }
+}
+
+fn Cli.Execution.bag_layout(+sub: String) -> u64 {
+    if sub == "audit" { 0 } else if sub == "list" || sub == "ls" || sub == "check-libs" { 1 } else { 2 }
+}
+
+fn Cli.Execution.bind(+db: String, +br: String, +dbo: String, +bro: String, +scope: String, +peer: String, +peer_snapshot: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+    let +exists = db != "" && scope != "bootstrap" && (db.starts_with("postgres") || Fs.exists(db));
+    let (session, origin) = Db.Session.identity();
+    let +actor = if exists { Db.Repo.meta_or(db, "actor", "") } else { "" };
+    let +base = if exists && br != "" { Db.Identity.base(db, br) } else { "" };
+    let +snapshot = if exists && br != "" { Db.Identity.source(db, br) } else { "" };
+    let +ver = if exists { Db.Pkg.db_version_get(db) } else { "" };
+    Cli.Execution.Context { db: db, branch: br, database_origin: dbo, branch_origin: bro,
+        secondary: peer, secondary_snapshot: peer_snapshot, base: base, snapshot: snapshot, workspace_version: ver, compiler: Core.Hash.compiler_id(),
+        build: Core.Identity.build(), session: session, session_origin: origin, actor: actor, scope: scope }
+}
+
+fn Cli.Execution.canonical(+db: String) -> String needs { Process } {
+    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") || db == ":memory:" {
+        db
+    } else {
+        let +rp = Core.Proc.run_out("realpath", "-m", "--", db, "", "");
+        if rp.starts_with("0\n/") { Core.Text.first_out_line(rp) } else { db }
+    }
+}
+
+fn Cli.Execution.canonical_args(+av: Vec<String>, idx: u64, +path: String) -> Vec<String> {
+    if path == "" || av.get_str(idx) == path { av } else {
+        for acc = Core.Str.empty_strs(); i in 0..av.len() {
+            acc.push(if i == idx { path } else { av.get_str(i) })
+        }
+    }
+}
+
+fn Cli.Execution.conforms(+s: Cli.Contract.Spec, +av: Vec<String>) -> bool needs { Fs, Process, Sqlite, Env } {
+    let args = Core.Str.empty_strs();
+    let db = if s.layout == 0 { "" } else { "/dev/null/fixture.db" };
+    let q = Cli.Parse.request(s, Cli.Parse.call(s, db, "fixture", args, args), av, args, db, "fixture");
+    let ctx = Cli.Execution.selected(q, av, "fixture");
+    let bound = Cli.Execution.attach(q, ctx);
+    let scope = ctx.scope;
+    let operational = Core.Args.has_flag("bootstrap multi-workspace stream".split(" "), scope);
+    let resolved = operational || (scope == "independent" && db == "") || (scope == "workspace" && db != "");
+    resolved && ctx.compiler.len() == 64 && ctx.build != "" && bound.db == db && bound.call.context.scope == scope && bound.call.context.branch == bound.branch && bound.call.db == bound.db
+}
+
+fn Cli.Execution.database_origin(+db: String, explicit: bool) -> String needs { Env } {
+    if db == "" { "none" } else if explicit { "argument" } else if Env.get("DIRT_DB") != "" { "DIRT_DB" } else { "discovery" }
+}
+
+fn Cli.Execution.describe(+ctx: Cli.Execution.Context) -> String {
+    let +db = if ctx.db.starts_with("postgres") { "postgres" } else { ctx.db };
+    let +peer = if ctx.secondary.starts_with("postgres") { "postgres" } else { ctx.secondary };
+    let +origins = f"\"database\":\"${db.json_escape()}\",\"database_origin\":\"${ctx.database_origin}\",\"branch\":\"${ctx.branch.json_escape()}\",\"branch_origin\":\"${ctx.branch_origin}\"";
+    let +source = f"\"secondary_database\":\"${peer.json_escape()}\",\"secondary_snapshot\":\"${ctx.secondary_snapshot}\",\"base\":\"${ctx.base}\",\"snapshot\":\"${ctx.snapshot}\",\"workspace_version\":\"${ctx.workspace_version.json_escape()}\"";
+    let +agent = f"\"session\":\"${ctx.session}\",\"session_origin\":\"${ctx.session_origin}\",\"actor\":\"${ctx.actor.json_escape()}\"";
+    f"{\"scope\":\"${ctx.scope}\",${origins},${source},${agent},\"compiler_sha256\":\"${ctx.compiler}\",\"compiler_build\":\"${ctx.build.json_escape()}\"}"
+}
+
+fn Cli.Execution.empty() -> Cli.Execution.Context {
+    Cli.Execution.Context { db: "", branch: "", database_origin: "none", branch_origin: "none",
+        secondary: "", secondary_snapshot: "", base: "", snapshot: "", workspace_version: "", compiler: "", build: "", session: "", session_origin: "", actor: "", scope: "unbound" }
+}
+
+fn Cli.Execution.file_input(layout: u64, +a: String) -> bool {
+    layout == 4 && (a == "-" || a.ends_with("/") || a == "--mut" || a.starts_with("--full:") || (a.contains(".dirt") && Cli.Main.cli_looks_like_db(a) == false))
+}
+
+fn Cli.Execution.from_selection(+db: String, +br: String, +dbo: String, +flag: String, +scope: String, positional: bool, +peer: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+    let (fallback, origin) = if db == "" || scope == "bootstrap" || flag != "" || (br != "" && positional) { ("", "none") } else { Cli.Execution.selection(db) };
+    let +selected = if flag != "" { flag } else if br != "" { br } else { fallback };
+    let +bro = if flag != "" { "flag" } else if br != "" && (positional || br != fallback) { "argument" } else { origin };
+    let source = if peer != "" && peer != db && (peer.starts_with("postgres") || Fs.exists(peer)) && Db.Store.branch_exists(peer, selected) { Db.Identity.source(peer, selected) } else { "" };
+    Cli.Execution.bind(db, selected, dbo, bro, scope, peer, source)
+}
+
+fn Cli.Execution.guard(+ctx: Cli.Execution.Context) -> String needs { Env } {
+    let +expected = Env.get("DIRT_EXPECT_SNAPSHOT");
+    let +base = Env.get("DIRT_EXPECT_BASE");
+    let secondary = Env.get("DIRT_EXPECT_SECONDARY_SNAPSHOT");
+    if ctx.compiler.len() != 64 {
+        "CompilerIdentityUnavailable"
+    } else if ctx.db == "" || ctx.scope == "bootstrap" {
+        ""
+    } else if ctx.secondary != "" && ctx.db == ctx.secondary {
+        "DuplicateWorkspace"
+    } else if secondary != "" && ctx.scope == "multi-workspace" && ctx.secondary_snapshot != secondary {
+        f"SecondarySnapshotChanged expected=${secondary} actual=${ctx.secondary_snapshot}"
+    } else if expected != "" && expected != ctx.snapshot {
+        f"SnapshotChanged expected=${expected} actual=${ctx.snapshot}"
+    } else if base != "" && base != ctx.base {
+        f"BaseChanged expected=${base} actual=${ctx.base}"
+    } else { "" }
+}
+
+fn Cli.Execution.named_branch(+q: Cli.Contract.Request) -> String needs { Sqlite } {
+    let path = q.spec.path;
+    let a = q.call.operands.get_str(0);
+    let named = path.starts_with("policy topology ") || path == "remote sync push" || path == "remote sync pull" || path == "serve shovel routes" || path == "serve shovel jobs";
+    if a != "" && (named || (path == "remote pull" && q.call.operands.len() > 1) || (path == "log" && q.branch == "" && Db.Store.branch_exists(q.db, a))) { a } else { "" }
+}
+
+fn Cli.Execution.normalize(+av0: Vec<String>, +flag_br: String, +cmd: String, cls: u64, operand_only: bool) -> Vec<String> needs { Sqlite, Env, Process, Fs } {
+    let +a2 = if av0.len() >= 3 { av0.get_str(2) } else { "" };
+    let +file_mode = Cli.Execution.file_input(cls, a2);
+    if cls == 0 || file_mode {
+        av0
+    } else if cls == 3 {
+        let +a3 = if av0.len() >= 4 { av0.get_str(3) } else { "" };
+        if av0.len() >= 3 && Cli.Main.cli_looks_like_db(a3) == false {
+            let +d = Cli.Execution.canonical(Cli.Main.cli_default_db());
+            let _sy = Db.Repo.ensure_repo_db_synced(d);
+            Cli.Main.cli_insert(av0, 3, d)
+        } else {
+            av0
+        }
+    } else {
+        let +db_given = Cli.Main.cli_looks_like_db(a2);
+        let +av1 = if db_given {
+            Cli.Args.drop_prefix_loop(av0.len(), av0, 3, Core.Str.empty_strs().push(av0.get_str(0)).push(av0.get_str(1)).push(Cli.Execution.canonical(a2)))
+        } else {
+            let +d = Cli.Execution.canonical(Cli.Main.cli_default_db());
+            let _sy = if cmd != "init" { Db.Repo.ensure_repo_db_synced(d) } else { 0 };
+            Cli.Main.cli_insert(av0, 2, d)
+        };
+        if cls == 1 {
+            av1
+        } else if flag_br != "" {
+            Cli.Main.cli_insert(av1, 3, flag_br)
+        } else {
+            let +db = av1.get_str(2);
+            let +a3 = if av1.len() >= 4 { av1.get_str(3) } else { "" };
+            let +env_br = Env.get("DIRT_BRANCH");
+            let +explicit = operand_only == false && a3 != "" && a3.starts_with("--") == false && (db_given || (env_br == "" && Db.Store.branch_exists(db, a3)) || (cmd == "merge" && a3.starts_with("p")));
+            if explicit { av1 } else { Cli.Main.cli_insert(av1, 3, Cli.Main.cli_current_branch(db)) }
+        }
+    }
+}
+
+fn Cli.Execution.offline(+q: Cli.Contract.Request) -> Cli.Contract.Request needs { Fs, Process, Sqlite, Env } {
+    let identity = Cli.Execution.bind("", q.branch, "none", if q.branch == "" { "none" } else { "flag" }, "independent", "", "");
+    Cli.Execution.attach(q, identity)
+}
+
+fn Cli.Execution.scope(+s: Cli.Contract.Spec, +db: String, +av: Vec<String>) -> String {
+    let path = s.path;
+    if path == "init" || path == "remote clone" {
+        "bootstrap"
+    } else if path == "db cache sync" || path == "remote sync push" || path == "remote sync pull" || path == "serve shovel migrate" || path == "serve shovel work" {
+        "multi-workspace"
+    } else if Cli.Registry.stream(s, av) || s.policy == "payload" {
+        "stream"
+    } else if db == "" { "independent" } else { "workspace" }
+}
+
+fn Cli.Execution.secondary(+q: Cli.Contract.Request, +scope: String) -> String needs { Process } {
+    let index = if q.spec.path.starts_with("remote sync ") { 1 } else { 0 };
+    if scope == "multi-workspace" { Cli.Execution.canonical(q.call.operands.get_str(index)) } else { "" }
+}
+
+fn Cli.Execution.selected(+q: Cli.Contract.Request, +raw: Vec<String>, +flag: String) -> Cli.Execution.Context needs { Fs, Process, Sqlite, Env } {
+    let path = q.spec.path;
+    let pkg = path == "guide" && q.call.operands.get_str(0).starts_with("@");
+    let promote = path == "build" && q.call.options.contains("--promote");
+    let db = if pkg { Cli.Execution.canonical(Cli.Main.cli_default_db()) } else if promote { Cli.Execution.canonical(q.call.operands.get_str(0)) } else { q.db };
+    let i = path.split(" ").len().wrap_add(1);
+    let explicit = Cli.Main.cli_looks_like_db(raw.get_str(i)) || (promote && Cli.Main.cli_looks_like_db(raw.get_str(i.wrap_add(1))));
+    let scope = Cli.Execution.scope(q.spec, db, q.av);
+    let named = Cli.Execution.named_branch(q);
+    let main_only = promote || path == "release cut";
+    let local = if main_only { "main" } else if named != "" { named } else { q.branch };
+    let pos = named != "" || q.av.len() == raw.len() || (explicit == false && q.av.len() == raw.len().wrap_add(1));
+    let override = if main_only || named != "" { "" } else { flag };
+    Cli.Execution.from_selection(db, local, Cli.Execution.database_origin(db, explicit), override, scope, pos, Cli.Execution.secondary(q, scope))
+}
+
+fn Cli.Execution.selection(+db: String) -> (String, String) needs { Fs, Sqlite, Env, Process } {
+    let +e = Env.get("DIRT_BRANCH");
+    if e != "" {
+        (e, "DIRT_BRANCH")
+    } else {
+        let +key = Db.Session.key(db);
+        let +saved = if key == "" { "" } else { Db.Repo.meta_or(db, key, "") };
+        if saved != "" && Db.Store.branch_exists(db, saved) {
+            (saved, "session")
+        } else {
+            let +gd = if Env.get("DIRT_DB") != "" { "" } else { Db.Vcs.worktree_git_dir() };
+            let +wb = if gd != "" && db.starts_with("/tmp/") == gd.starts_with("/tmp/") { Cli.Main.cli_worktree_branch() } else { "" };
+            if wb != "" && Db.Store.branch_exists(db, wb) { (wb, "worktree") } else { ("main", "default") }
+        }
+    }
+}
+
+fn Cli.Execution.shovel_args(+ctx: Cli.Execution.Context, +av: Vec<String>) -> Vec<String> {
+    let +sub = av.get_str(3);
+    if sub == "eval" || ((sub == "routes" || sub == "jobs") && av.get_str(5) == "") {
+        Cli.Main.cli_insert(av, 5, ctx.branch)
+    } else { av }
+}
+

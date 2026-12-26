@@ -282,7 +282,7 @@ fn Db.Build.count_fixable_missing_caps(+db: String, +branch: String, +errs: Vec<
 }
 
 fn Db.Build.db_build_opts(+db: String, +branch: String, +out_path: String, verify_laws: bool, cache: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
+    let +src = Db.Identity.compiler_source(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -338,13 +338,10 @@ fn Db.Build.db_check_finish_ir(
     +syms: SymTables,
     has_ir: bool,
     only_changed: bool,
-) -> u64 needs { Fs, Process, Sqlite, Io } {
+    reuse: bool,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
-    let +vrc = if as_json {
-        Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, db, db, branch, Core.Hash.probe_file_hash("/proc/self/exe"))
-    } else {
-        Smt.verify_laws_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch)
-    };
+    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), Core.Hash.compiler_id(), Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
     if vrc != 0 {
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
         vrc
@@ -362,10 +359,15 @@ fn Db.Build.db_check_finish_ir(
         } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
             7
         } else {
-            let _v = Db.QueryCli.record_check_pass(db, branch, ch);
+            let +problem = Db.Identity.record_check(db, branch, ch);
+            if problem != "" {
+                let _e = Io.println(f"error: ${problem}");
+                if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
+            } else {
             let _sn = Db.Inspect.db_save_check_snap(db, branch);
             let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
             0
+            }
         }
     }
 }
@@ -463,14 +465,14 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io } {
-    let +sl = Db.Inspect.db_check_incr_slice(db, branch);
+fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: bool, reuse: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    let +sl = if reuse { Db.Inspect.db_check_incr_slice(db, branch) } else { "" };
     let +empty_ir = IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: "fallback" };
     let +empty_sym = SymTables { eff_ret: Core.Str.empty_str_map(), eff_methods: Core.Str.empty_str_map(), layer_eff: Core.Str.empty_str_map(), layer_extern: Core.Util.empty_u64_map(), fn_ret: Core.Str.empty_str_map(), fn_needs: Core.Str.empty_str_map(), fn_export: Core.Util.empty_u64_map(), struct_fields: Core.Str.empty_str_map(), enum_set: Core.Util.empty_u64_map(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
     let (im_i, syms_i) = if sl != "" { Emit.Build.lower_dirt_ir_opts(sl, false, true) } else { (empty_ir, empty_sym) };
     let +sr_i = if sl != "" && im_i.err == "" { Ir.EmitSmt.mod(im_i, syms_i) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im_i.err } };
     if sl != "" && im_i.err == "" && sr_i.err == "" {
-        (Db.Build.db_check_finish_ir(db, branch, ch, as_json, sr_i, im_i, syms_i, false, branch != "main"), "", false)
+        (Db.Build.db_check_finish_ir(db, branch, ch, as_json, sr_i, im_i, syms_i, false, branch != "main", reuse), "", false)
     } else {
         let +src = Db.Store.db_load_branch_src(db, branch);
         if src.starts_with("ERROR") {
@@ -496,7 +498,7 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +ch: String, as_json: b
                     (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
                 }
             } else {
-                (Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false), "", false)
+                (Db.Build.db_check_finish_ir(db, branch, ch, as_json, cr, im, syms, true, false, reuse), "", false)
             }
         }
     }
@@ -515,8 +517,8 @@ fn Db.Build.verify_laws_arena(
         0
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
-        let +comp_h = if db_path != "" { Core.Hash.probe_file_hash("/proc/self/exe") } else { "" };
-        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0)
+        let +comp_h = if db_path != "" { Core.Hash.compiler_id() } else { "" };
+        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0, false, true)
     }
 }
 
@@ -536,16 +538,18 @@ fn Db.Build.verify_laws_arena_inner(
     +extra: String,
     +fail_lines: Vec<String>,
     err_rc: u64,
+    quiet: bool,
+    reuse: bool,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= law_names.len() {
         let _fl = Smt.flush_verdicts(db_path, batch);
-        Smt.print_law_summary(passed, cached, extra, fail_lines, err_rc)
+        if quiet { err_rc } else { Smt.print_law_summary(passed, cached, extra, fail_lines, err_rc) }
     } else {
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
         let +lbl = law_labels.get_str(idx);
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
-        let +is_cached = if db_path != "" {
+        let +is_cached = if reuse && db_path != "" {
             Core.Sql.run_ro(db_path, Core.Sql.from("verdicts").select("status").where_eq("law_name", lname).where_eq("hash", sh).where_eq("status", "pass").limit(1)) == "pass"
         } else {
             false
@@ -566,7 +570,7 @@ fn Db.Build.verify_laws_arena_inner(
             };
             let +nb = if is_cached { batch } else { Smt.push_verdict_sql(db_path, branch, lname, sh, batch) };
             let +nc = if is_cached { cached.wrap_add(1) } else { cached };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb, passed.wrap_add(1), nc, ex, fail_lines, err_rc)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, nb, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse)
         } else {
             let +native_ce = Smt.Eval.find_counterexample(smt);
             let _u = if db_path != "" {
@@ -583,7 +587,7 @@ fn Db.Build.verify_laws_arena_inner(
             };
             let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
             let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed, cached, extra, fail_lines.push(msg), nrc)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, batch, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse)
         }
     }
 }
