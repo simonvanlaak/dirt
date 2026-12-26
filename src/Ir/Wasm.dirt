@@ -196,6 +196,8 @@ fn Ir.Wasm.expr_call(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
     let +a = ar.a.get_u64(nid);
     let +b = ar.b.get_u64(nid);
     let +d = ar.d.get_u64(nid);
+    let +discover = ctx.providers.contains("$discover");
+    let +target = Ir.WorkerScope.specialize(s2,ctx.providers);
     if op == 30 {
         if d == 1 {
             let (c1, tmps) = Ir.Wasm.tail_eval(fuel.sat_sub(1), ar, a, syms, ctx, depth, Core.Util.empty_u64s());
@@ -207,26 +209,15 @@ fn Ir.Wasm.expr_call(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
         } else if s2.starts_with("__dirt_") || s2.starts_with("fn_u____dirt_") {
             let +iname = if s2.starts_with("fn_u__") { s2.slice(6, s2.len()) } else { s2 };
             Ir.WasmExt.emit_intrinsic(fuel, ar, iname, a, syms, ctx, depth)
-        } else if ctx.fn_idx.contains(s2) {
-            let +fidx = ctx.fn_idx.get_u64(s2).sat_sub(1);
+        } else if ctx.fn_idx.contains(target) || (discover && ctx.fn_idx.contains(s2)) {
+            let +fidx = ctx.fn_idx.get_u64(target).sat_sub(1);
             let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-            Ir.Worker.call(c1, s2, fidx)
+            Ir.Worker.call(Ir.WorkerScope.args(c1,target,syms),target,fidx)
         } else {
             Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: call '${s2}'")
         }
     } else if op == 31 {
-        let +ln = ctx.providers.get_str(s1);
-        let +cn = f"layer__${ln}__${s2}";
-        if ctx.providers.contains("$worker") && (ln == "" || ln == "Real".concat(s1)) {
-            Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,s1.concat(".").concat(s2))
-        } else if ln != "" && ctx.fn_idx.contains(cn) {
-            let +fidx = ctx.fn_idx.get_u64(cn).sat_sub(1);
-            let +captured = Ir.WasmMod.load_captures(ctx,ln,syms);
-            let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, captured, depth);
-            Ir.Worker.call(c1, cn, fidx)
-        } else {
-            Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: effect '${s1}.${s2}'")
-        }
+        Ir.WorkerScope.effect(fuel.sat_sub(1),ar,nid,syms,ctx,depth)
     } else if op == 32 {
         let +saved_p = ctx.providers;
         let +saved = ctx.locals;

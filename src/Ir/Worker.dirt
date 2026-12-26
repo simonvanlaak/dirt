@@ -18,7 +18,7 @@ fn Ir.Worker.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
     let +ar = im.arena;
     let (raw, total) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1), ds, 0, Ir.Bin.ctx_new(), 1);
     let +n_fns = total.sat_sub(1);
-    let +ctx0 = Ir.Bin.with_providers(raw,raw.providers.insert("$worker","1"));
+    let +ctx0 = Ir.WorkerScope.context(ds,syms,raw);
     if n_fns == 0 {
         ("", "DirectWasmUnsupported: no functions found")
     } else {
@@ -76,16 +76,20 @@ fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
     let +ds = im.decls;
     let +n = ds.kinds.len();
     let (base,_count) = Ir.Bin.index_decls(n.wrap_add(1),ds,0,Ir.Bin.ctx_new(),0);
-    let +ctx = Ir.Bin.with_providers(base,base.providers.insert("$discover","1").insert("$worker","1"));
+    let +ctx = Ir.WorkerScope.context(ds,syms,Ir.Bin.with_providers(base,base.providers.insert("$discover","1")));
     let +index = for m = Core.Util.empty_u64_map(); i in 0..n {
         if "|fn|mono_fn|layer_method|impl_method|".contains(f"|${ds.kinds.get_str(i)}|") { m.insert(Ir.Bin.decl_cname(ds,i),i) } else { m }
     };
     let +roots = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
-    let (live,queue,err) = for (seen,todo,msg) = (Core.Util.empty_u64_map(),roots,""); j in 0..n.wrap_add(4) {
+    let +initial = for m = Core.Util.empty_u64_map(); root in roots { m.insert(root,1) };
+    let (live,queue,err) = for (seen,todo,msg) = (initial,roots,""); j in 0..n.wrap_mul(64).wrap_add(4) {
         if j >= todo.len() { break (seen,todo,msg) } else {
             let +name = todo.get_str(j);
-            if index.contains(name) == false { break (seen,todo,"missing Worker symbol ".concat(name)) } else {
-                let +c = Ir.Worker.trace(im,syms,ctx,index.get_u64(name));
+            let +base_name = name.split("@").get_str(0);
+            if index.contains(base_name) == false { break (seen,todo,"missing Worker symbol ".concat(name)) } else {
+                let +one = Ir.WorkerScope.copy(ds,index.get_u64(base_name),name,syms,Ir.Arena.decls_new());
+                let +view = IrMod { arena:im.arena, decls:one, used_rt:im.used_rt, err:"" };
+                let +c = Ir.Worker.trace(view,syms,Ir.WorkerScope.enter(ctx,name,syms),0);
                 if c.err != "" { break (seen,todo,name.concat(": ").concat(c.err)) } else {
                     let (next,work) = for (s,w) = (seen.insert(name,1),todo); dep in c.fix_sym {
                         if s.contains(dep) { (s,w) } else { (s.insert(dep,1),w.push(dep)) }
@@ -95,10 +99,12 @@ fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
             }
         }
     };
-    let +out = for acc = Ir.Arena.decls_new(); i in 0..n {
-        if ds.kinds.get_str(i) == "const" || (index.contains(Ir.Bin.decl_cname(ds,i)) && live.contains(Ir.Bin.decl_cname(ds,i)) && index.get_u64(Ir.Bin.decl_cname(ds,i)) == i) {
-            Ir.Arena.decls_push(acc,ds.kinds.get_str(i),ds.names.get_str(i),ds.ret_tys.get_str(i),ds.c_params.get_str(i),ds.smt_params.get_str(i),ds.smt_decls.get_str(i),ds.extra.get_str(i),ds.extra2.get_str(i),ds.roots.get_u64(i),ds.flags.get_u64(i))
-        } else { acc }
+    let +constants = for acc = Ir.Arena.decls_new(); i in 0..n {
+        if ds.kinds.get_str(i) == "const" { Ir.WorkerScope.copy(ds,i,"",syms,acc) } else { acc }
+    };
+    let +out = for acc = constants; sym in queue {
+        let +key = sym.split("@").get_str(0);
+        if index.contains(key) { Ir.WorkerScope.copy(ds,index.get_u64(key),sym,syms,acc) } else { acc }
     };
     IrMod { arena:im.arena, decls:out, used_rt:im.used_rt, err:err }
 }

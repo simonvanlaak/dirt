@@ -1,0 +1,100 @@
+fn Ir.WorkerScope.args(ctx:DirectCtx,+name:String,+syms:SymTables)->DirectCtx {
+    let +parts = name.split("@");
+    for out = ctx; i in 1..parts.len() {
+        Ir.WasmMod.load_captures(out,parts.get_str(i),syms)
+    }
+}
+
+fn Ir.WorkerScope.context(+ds:IrDecls,+syms:SymTables,ctx:DirectCtx)->DirectCtx {
+    let +p = for out = ctx.providers; i in 0..ds.kinds.len() {
+        let +kind = ds.kinds.get_str(i);
+        let +name = ds.names.get_str(i);
+        let +cn = Ir.Bin.decl_cname(ds,i).split("@").get_str(0);
+        let +need = if kind == "layer_method" || cn.starts_with("layer__") { syms.struct_fields.get_str("$layer_needs:".concat(ds.extra.get_str(i))) } else { syms.fn_needs.get_str(name) };
+        let +known = if kind == "layer_method" || cn.starts_with("layer__") {
+            out.insert("$requires:".concat(ds.extra.get_str(i)),need)
+        } else { out };
+        if need == "" { known } else { known.insert("$needs:".concat(cn),need) }
+    };
+    Ir.Bin.with_providers(ctx,p.insert("$worker","1"))
+}
+
+fn Ir.WorkerScope.copy(+ds:IrDecls,i:u64,+name:String,+syms:SymTables,out:IrDecls)->IrDecls {
+    let +parts = name.split("@");
+    if parts.len() == 1 {
+        Ir.Arena.decls_push(out,ds.kinds.get_str(i),ds.names.get_str(i),ds.ret_tys.get_str(i),ds.c_params.get_str(i),ds.smt_params.get_str(i),ds.smt_decls.get_str(i),ds.extra.get_str(i),ds.extra2.get_str(i),ds.roots.get_u64(i),ds.flags.get_u64(i))
+    } else {
+        let +params = for buf = StrBuf::new(); arg in Ir.WasmMod.params(ds,i) { buf.push(arg).push(",") };
+        let +all = for b = params; j in 1..parts.len() {
+            let +layer = parts.get_str(j);
+            let +csv = syms.struct_fields.get_str("$lparams:".concat(layer));
+            if csv == "" { b } else {
+                for acc = b; k in 0..csv.split(",").len() { acc.push(f"$capture:${layer}:${k.to_string()},") }
+            }
+        };
+        Ir.Arena.decls_push(out,"mono_fn",ds.names.get_str(i),ds.ret_tys.get_str(i),all.finish(),"","",ds.extra.get_str(i),name,ds.roots.get_u64(i),0)
+    }
+}
+
+fn Ir.WorkerScope.effect(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +s3 = ar.s3.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+    let +b = ar.b.get_u64(nid);
+    let +d = ar.d.get_u64(nid);
+    let +discover = ctx.providers.contains("$discover");
+    
+        let +ln = ctx.providers.get_str(s1);
+        let +base = f"layer__${ln}__${s2}";
+        let +cn = Ir.WorkerScope.specialize(base,ctx.providers);
+        if ctx.providers.contains("$worker") && ln == "Real".concat(s1) && syms.layer_extern.get_u64(ln) == 1 {
+            Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,s1.concat(".").concat(s2))
+        } else if ln != "" && (ctx.fn_idx.contains(cn) || (discover && ctx.fn_idx.contains(base))) {
+            let +fidx = ctx.fn_idx.get_u64(cn).sat_sub(1);
+            let +captured = Ir.WasmMod.load_captures(ctx,ln,syms);
+            let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, captured, depth);
+            Ir.Worker.call(Ir.WorkerScope.args(c1,cn,syms),cn,fidx)
+        } else {
+            Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: effect '${s1}.${s2}'")
+        }
+    }
+}
+
+fn Ir.WorkerScope.enter(ctx:DirectCtx,+name:String,+syms:SymTables)->DirectCtx {
+    let +parts = name.split("@");
+    let +p = for out = ctx.providers; i in 1..parts.len() {
+        let +layer = parts.get_str(i);
+        out.insert(syms.layer_eff.get_str(layer),layer)
+    };
+    Ir.Bin.with_providers(ctx,p)
+}
+
+fn Ir.WorkerScope.resolve(rem:u64,+providers:Map<String,String>,todo:Vec<String>,i:u64,used:Map<String,u64>,+out:String)->String {
+    if rem == 0 || i >= todo.len() { out } else {
+        let +provider = providers.get_str(todo.get_str(i));
+        if provider == "" || used.contains(provider) {
+            Ir.WorkerScope.resolve(rem.sat_sub(1),providers,todo,i.wrap_add(1),used,out)
+        } else {
+            let +deps = providers.get_str("$requires:".concat(provider));
+            let (next,visited) = for (w,v) = (todo,used.insert(provider,1)); dep in deps.split(",") {
+                let +key = "$seen:".concat(dep);
+                if dep == "" || v.contains(key) { (w,v) } else { (w.push(dep),v.insert(key,1)) }
+            };
+            Ir.WorkerScope.resolve(rem.sat_sub(1),providers,next,i.wrap_add(1),visited,out.concat("@").concat(provider))
+        }
+    }
+}
+
+fn Ir.WorkerScope.specialize(+name:String,+providers:Map<String,String>)->String {
+    let +needs = providers.get_str("$needs:".concat(name));
+    if needs == "" { name } else {
+        Ir.WorkerScope.resolve(providers.len().wrap_mul(2).wrap_add(1),providers,needs.split(","),0,Core.Util.empty_u64_map(),name)
+    }
+}
+
+law Ir.WorkerScope.pure_name(+name:String)->{
+    Ir.WorkerScope.specialize(name,Core.Str.empty_str_map()) == name
+}
+
