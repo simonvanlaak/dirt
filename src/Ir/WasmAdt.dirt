@@ -1,0 +1,117 @@
+fn Ir.WasmAdt.bind_fields(rem: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +owner: String, +syms: SymTables, ctx: DirectCtx) -> DirectCtx {
+    if rem == 0 || lhead == 0 {
+        ctx
+    } else {
+        let +pf = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +fnm = ar.s1.get_str(pf);
+        let +bnm = ar.s2.get_str(pf);
+        let +fidx = Ir.Layout.field_idx(syms, owner, fnm);
+        let (c1, bs) = Ir.Bin.alloc_slot(ctx);
+        let +b1 = Ir.Bin.uleb(10,Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(c1.buf,scr_slot,fidx.wrap_add(1).wrap_mul(8)),33),bs);
+        Ir.WasmAdt.bind_fields(rem.sat_sub(1), ar, nxt, scr_slot, owner, syms, Ir.Bin.bind_local(Ir.Bin.with_buf(c1, b1), bnm, bs))
+    }
+}
+
+fn Ir.WasmAdt.construct(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +name = ar.s1.get_str(nid);
+        let +variant = ar.s3.get_str(nid);
+        let +owner = f"${name}::${variant}";
+        let +tag = Ir.Bin.enum_tag(syms,name,variant);
+        let +size = Ir.Layout.field_count(syms,owner).wrap_add(1);
+        let (c,p) = Ir.Bin.alloc_slot(Ir.WasmExt.alloc_words(ctx,size));
+        let +ptr = Ir.Bin.uleb(10,Ir.Bin.p1(c.buf,34),p);
+        let +buf = Ir.Bin.p3(Ir.Bin.sleb64(10,Ir.Bin.p2(ptr,167,66),tag),55,3,0);
+        let +out = Ir.WasmExt.emit_fields(fuel.sat_sub(1),ar,ar.a.get_u64(nid),owner,p,syms,Ir.Bin.with_buf(c,buf),depth);
+        Ir.Bin.with_buf(out,Ir.Bin.uleb(10,Ir.Bin.p1(out.buf,32),p))
+    }
+}
+
+fn Ir.WasmAdt.iterate(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +plain = ar.op.get_u64(nid) == 20;
+        let +op = ar.s1.get_str(nid);
+        let +arr = if plain { ar.b.get_u64(nid) } else { ar.a.get_u64(nid) };
+        let +init = if plain { ar.a.get_u64(nid) } else if op == "fold" { ar.b.get_u64(nid) } else { 0 };
+        let (c0,src) = Ir.Bin.alloc_slot(ctx);
+        let (c1,idx) = Ir.Bin.alloc_slot(c0);
+        let (c2,end) = Ir.Bin.alloc_slot(c1);
+        let (c3,acc) = Ir.Bin.alloc_slot(c2);
+        let (c4,val) = Ir.Bin.alloc_slot(c3);
+        let +first = Ir.Wasm.expr(fuel.sat_sub(1),ar,if plain { init } else { arr },syms,c4,depth);
+        let +set = Ir.WasmAdt.write_slot(first.buf,if plain { acc } else { src });
+        let +second = Ir.Wasm.expr(fuel.sat_sub(1),ar,if plain { arr } else { init },syms,Ir.Bin.with_buf(first,set),depth);
+        let +b = Ir.WasmAdt.write_slot(second.buf,if plain { src } else { acc });
+        let +len = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(second,Ir.WasmAdt.read_slot(b,src)),"rt__coll_len");
+        let +start = Ir.WasmAdt.write_slot(Ir.Bin.p2(Ir.WasmAdt.write_slot(len.buf,end),66,0),idx);
+        let +top = Ir.Bin.p4(start,2,64,3,64);
+        let +test = Ir.Bin.p3(Ir.WasmAdt.read_slot(Ir.WasmAdt.read_slot(top,idx),end),90,13,1);
+        let +args = Ir.Bin.p2(Ir.WasmAdt.read_slot(Ir.WasmAdt.read_slot(test,src),idx),66,0);
+        let +item = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(len,args),"rt__coll_get");
+        let +ready = Ir.Bin.with_buf(item,Ir.WasmAdt.write_slot(item.buf,val));
+        let +out = Ir.WasmAdt.visit(fuel.sat_sub(1),ar,nid,syms,Ir.WasmAdt.loop_scope(ready,depth,acc.wrap_add(1)),depth.wrap_add(2),acc,val);
+        let +inc = Ir.WasmAdt.write_slot(Ir.Bin.p3(Ir.WasmAdt.read_slot(out.buf,idx),66,1,124),idx);
+        let +done = Ir.Bin.p4(inc,12,0,11,11);
+        let +result = if plain && op == "" { Ir.Bin.p2(done,66,0) } else { Ir.WasmAdt.read_slot(done,acc) };
+        Ir.Bin.with_locals(Ir.Bin.with_buf(out,result),ctx.locals,out.n_locals,out.tco_off)
+    }
+}
+
+fn Ir.WasmAdt.loop_scope(ctx:DirectCtx,depth:u64,slot:u64)->DirectCtx {
+    Ir.Bin.bind_local(Ir.Bin.bind_local(ctx,"$break_depth",depth.wrap_add(1)),"$break_slot",slot)
+}
+
+fn Ir.WasmAdt.payload_arm(fuel:u64,+ar:IrArena,aid:u64,nxt:u64,scr_slot:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +p2 = ar.s2.get_str(aid);
+        let +bid = ar.b.get_u64(aid);
+            let +owner = ar.s3.get_str(aid);
+            let +tag = Ir.Bin.enum_tag(syms,owner,p2);
+            let +test = Ir.Bin.p3(Ir.Bin.sleb64(10,Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(ctx.buf,scr_slot,0),66),tag),81,4,126);
+            let +bound = Ir.WasmAdt.bind_fields(ar.list_val.len().wrap_add(1),ar,ar.c.get_u64(aid),scr_slot,f"${owner}::${p2}",syms,Ir.Bin.with_buf(ctx,test));
+            let +yes = Ir.Wasm.expr(fuel.sat_sub(1),ar,bid,syms,bound,depth.wrap_add(1));
+            let +alt = Ir.Bin.with_locals(Ir.Bin.with_buf(yes,Ir.Bin.p1(yes.buf,5)),ctx.locals,yes.n_locals,yes.tco_off);
+            let +no = Ir.Wasm.arms(fuel.sat_sub(1),ar,nxt,scr_slot,syms,alt,depth.wrap_add(1));
+            Ir.Bin.with_buf(no,Ir.Bin.p1(no.buf,11))
+    }
+}
+
+fn Ir.WasmAdt.read_slot(+buf:Vec<u64>,idx:u64)->Vec<u64> { Ir.Bin.uleb(10,Ir.Bin.p1(buf,32),idx) }
+
+fn Ir.WasmAdt.visit(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,acc:u64,val:u64)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +plain = ar.op.get_u64(nid) == 20;
+        let +op = ar.s1.get_str(nid);
+        let +name = ar.s2.get_str(nid);
+        let +fold = op == "fold" && plain == false;
+        let +body = if plain == false && ar.d.get_u64(nid) == 1 {
+            let +args = if fold { Ir.WasmAdt.read_slot(ctx.buf,acc) } else { ctx.buf };
+            Ir.WasmExt.call_by_name(Ir.Bin.with_buf(ctx,Ir.WasmAdt.read_slot(args,val)),name)
+        } else {
+            let +names = name.split(",");
+            let +base = if plain && op != "" { Ir.Bin.bind_local(ctx,op,acc) } else if fold { Ir.Bin.bind_local(ctx,names.get_str(0),acc) } else { ctx };
+            let +bound = Ir.Bin.bind_local(base,if fold { names.get_str(1) } else { name },val);
+            Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.c.get_u64(nid),syms,bound,depth)
+        };
+        if plain || fold {
+            Ir.Bin.with_buf(body,Ir.WasmAdt.write_slot(body.buf,acc))
+        } else {
+            let +filter = op == "filter";
+            let +buf = if filter { Ir.Bin.p2(Ir.Wasm.emit_bool_i32(body.buf),4,64) } else { Ir.WasmAdt.write_slot(body.buf,val) };
+            let +args = Ir.Bin.p2(Ir.WasmAdt.read_slot(Ir.Bin.p2(Ir.WasmAdt.read_slot(buf,acc),66,0),val),66,2);
+            let +put = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(body,args),"rt__coll_put");
+            let +saved = Ir.WasmAdt.write_slot(put.buf,acc);
+            Ir.Bin.with_buf(put,if filter { Ir.Bin.p1(saved,11) } else { saved })
+        }
+    }
+}
+
+fn Ir.WasmAdt.write_slot(+buf:Vec<u64>,idx:u64)->Vec<u64> { Ir.Bin.uleb(10,Ir.Bin.p1(buf,33),idx) }
+
+law Ir.WasmAdt.loop_scope_spec(depth:u64,slot:u64)->{
+    let +scope = Ir.WasmAdt.loop_scope(Ir.Bin.ctx_new(),depth,slot);
+    scope.locals.get_u64("$break_depth") == depth.wrap_add(1)
+        && scope.locals.get_u64("$break_slot") == slot
+}
+

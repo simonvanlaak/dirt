@@ -66,7 +66,7 @@ async function limited(body,limit){
 }
 async function invoke(name,event,env){
   let ex,tx=null,next=1;
-  const hashes=new Map(),streams=new Map();
+  const hashes=new Map(),streams=new Map(),marks=[];
   const view=()=>new DataView(ex.memory.buffer);
   const load=(p,i)=>view().getBigUint64(Number(p)+i,true);
   const bytes=p=>{
@@ -99,6 +99,19 @@ async function invoke(name,event,env){
   }
   async function call(code,a,b,c,d,e,f){
     const op=str(code);
+    if(op==="Arena.mark"){
+      const id=BigInt(next++);
+      marks.push({id,hp:load(0n,0),free:load(0n,8)});
+      view().setBigUint64(8,0n,true);
+      return id;
+    }
+    if(op==="Arena.reset"){
+      if(!marks.length||marks.at(-1).id!==a)return 0n;
+      const mark=marks.pop();
+      view().setBigUint64(0,mark.hp,true);
+      view().setBigUint64(8,mark.free,true);
+      return 1n;
+    }
     if(op==="Env.get")return put(typeof env[str(a)]==="string"?env[str(a)]:"");
     if(op==="Clock.now")return BigInt(Date.now());
     if(op==="Crypto.random_u64")return crypto.getRandomValues(new BigUint64Array(1))[0];
@@ -162,7 +175,14 @@ async function invoke(name,event,env){
           const i=line.indexOf(":");if(i<1)return fail(op);headers.append(line.slice(0,i),line.slice(i+1).trim());
         }
         const body=method==="GET"||method==="HEAD"?undefined:op.endsWith("bytes")?vector(d,true):bytes(d).slice();
-        const res=await fetch(str(b),{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
+        const url=str(b);
+        let res;
+        if(url.startsWith("r2://BUCKET/")&&op==="HttpClient.stream_open"&&method==="GET"){
+          const object=await env.BUCKET.get(url.slice(12));
+          res=object?new Response(object.body):new Response(null,{status:404});
+        }else{
+          res=await fetch(url,{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
+        }
         if(op==="HttpClient.stream_open"){
           const id=BigInt(next++);
           const head="HTTP/1.1 "+res.status+" "+res.statusText+"\r\n"+Array.from(res.headers,([k,v])=>k+": "+v+"\r\n").join("")+"\r\n";

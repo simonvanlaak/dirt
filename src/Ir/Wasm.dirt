@@ -17,7 +17,9 @@ fn Ir.Wasm.arms(fuel: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +syms: SymTa
             let +c1 = Ir.Bin.bind_local(ctx, p2, scr_slot);
             let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, bid, syms, c1, depth);
             Ir.Bin.with_locals(c2, saved, c2.n_locals, c2.tco_off)
-        } else if pk == "opt_some" || pk == "opt_none" || pk == "res_ok" || pk == "res_err" {
+        } else if pk == "enum_pay" {
+            Ir.WasmAdt.payload_arm(fuel.sat_sub(1),ar,aid,nxt,scr_slot,syms,ctx,depth)
+        } else if "|opt_some|opt_none|res_ok|res_err|".contains(f"|${pk}|") {
             let +saved = ctx.locals;
             let +tag_b = Ir.WasmExt.emit_ld64_off(ctx.buf, scr_slot, 0);
             let +is_pos = pk == "opt_some" || pk == "res_ok";
@@ -231,6 +233,13 @@ fn Ir.Wasm.expr_call(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
         let +captured = Ir.WasmMod.capture(fuel,ar,b,syms,ctx,depth,f"$capture:${s2}:",0);
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_providers(captured, saved_p.insert(s1, s2)), depth);
         Ir.Bin.with_locals(Ir.Bin.with_providers(c1, saved_p),saved,c1.n_locals,c1.tco_off)
+    } else if op == 57 {
+        let +value = Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth);
+        let +slot = ctx.locals.get_u64("$break_slot");
+        let +buf = if slot == 0 { Ir.Bin.p1(value.buf,26) } else { Ir.WasmAdt.write_slot(value.buf,slot.sat_sub(1)) };
+        Ir.Bin.with_buf(value,Ir.Bin.uleb(10,Ir.Bin.p1(buf,12),depth.sat_sub(ctx.locals.get_u64("$break_depth"))))
+    } else if op == 20 || op == 35 {
+        Ir.WasmAdt.iterate(fuel.sat_sub(1),ar,nid,syms,ctx,depth)
     } else if op == 33 {
         if ctx.fn_idx.contains(s1) {
             let +fidx = ctx.fn_idx.get_u64(s1).sat_sub(1);
@@ -240,7 +249,7 @@ fn Ir.Wasm.expr_call(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
         } else {
             Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: method '${s1}'")
         }
-    } else if op == 43 && d == 0 {
+    } else if op == 43 && d == 0 && Ir.Layout.enum_has_payload(syms,s1) == false {
         let +tag = Ir.Bin.enum_tag(syms, s1, s3);
         Ir.Bin.with_buf(ctx, Ir.Bin.sleb64(10, Ir.Bin.p1(ctx.buf, 66), tag))
     } else if op == 52 {
@@ -283,9 +292,9 @@ fn Ir.Wasm.expr_ctrl(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
             let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, cb, depth.wrap_add(2));
             if c1.err != "" { c1 } else {
                 let +b1 = Ir.Bin.p3(c1.buf, 80, 13, 1);
-                let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(2));
+                let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.WasmAdt.loop_scope(Ir.Bin.with_buf(c1,b1),depth,acc_s.wrap_add(1)), depth.wrap_add(2));
                 let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p2(Ir.Bin.p2(Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), acc_s), 12, 0), 11, 11), 32), acc_s);
-                Ir.Bin.with_buf(c2, b2)
+                Ir.Bin.with_locals(Ir.Bin.with_buf(c2,b2),ctx.locals,c2.n_locals,c2.tco_off)
             }
         }
     } else if op == 18 {
@@ -293,8 +302,8 @@ fn Ir.Wasm.expr_ctrl(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_buf(ctx, b0), depth.wrap_add(2));
         if c1.err != "" { c1 } else {
             let +b1 = Ir.Bin.p3(c1.buf, 80, 13, 1);
-            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_buf(c1, b1), depth.wrap_add(2));
-            Ir.Bin.with_buf(c2, Ir.Bin.p4(Ir.Bin.p3(c2.buf, 26, 12, 0), 11, 11, 66, 0))
+            let +c2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, Ir.WasmAdt.loop_scope(Ir.Bin.with_buf(c1,b1),depth,0), depth.wrap_add(2));
+            Ir.Bin.with_locals(Ir.Bin.with_buf(c2, Ir.Bin.p4(Ir.Bin.p3(c2.buf, 26, 12, 0), 11, 11, 66, 0)),ctx.locals,c2.n_locals,c2.tco_off)
         }
     } else {
         Ir.Wasm.expr_ctrl_p1(fuel, ar, nid, syms, ctx, depth)
@@ -328,7 +337,7 @@ fn Ir.Wasm.expr_ctrl_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx
             let +saved = c5.locals;
             let +cb0 = Ir.Bin.bind_local(Ir.Bin.with_buf(c5, b1), s2, it_s);
             let +cb1 = if has_acc { Ir.Bin.bind_local(cb0, s1, acc_s) } else { cb0 };
-            let +cb2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, d, syms, cb1, depth.wrap_add(2));
+            let +cb2 = Ir.Wasm.expr(fuel.sat_sub(1), ar, d, syms, Ir.WasmAdt.loop_scope(cb1,depth,acc_s.wrap_add(1)), depth.wrap_add(2));
             let +b2 = if has_acc { Ir.Bin.uleb(10, Ir.Bin.p1(cb2.buf, 33), acc_s) } else { Ir.Bin.p1(cb2.buf, 26) };
             let +b3 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p3(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), it_s), 66, 1, 124), 33), it_s);
             let +b4 = Ir.Bin.p4(b3, 12, 0, 11, 11);
@@ -401,7 +410,9 @@ fn Ir.Wasm.or_cond(rem: u64, +parts: Vec<String>, idx: u64, scr_slot: u64, is_en
         } else {
             Core.Str.str_to_u64(item)
         };
-        let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), scr_slot);
+        let +b1 = if is_enum && Ir.Layout.enum_has_payload(syms,item.split("::").get_str(0)) {
+            Ir.WasmExt.emit_ld64_off(buf,scr_slot,0)
+        } else { Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), scr_slot) };
         let +b2 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), val), 81);
         let +b3 = Ir.Bin.p1(b2, 173);
         let +b4 = if idx == 0 { b3 } else { Ir.Bin.p1(b3, 132) };
