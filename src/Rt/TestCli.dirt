@@ -119,6 +119,32 @@ host_test Rt.TestCli.selftest_commit_only_merge_lock_and_slots() {
     } } } }
 }
 
+host_test Rt.TestCli.selftest_consumer_check_gates_exit() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-gates-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"private consumer fixture: ${mk}")
+        } else {
+            let +env = "set -eu; unset DIRT_HOST_TESTS DIRT_BRANCH; cd \"$1\"; export DIRT_DB=\"$PWD/dirt.db\"; ";
+            let +init = env.concat("\"$0\" init; \"$0\" -b main branch create simple; printf '%s\\n' 'fn inc(n: u64) -> u64 { n.sat_add(1) }' 'law inc_monotone(n: u64) -> { inc(n) >= n }' | \"$0\" -b simple tee --msg seed; \"$0\" -b simple check --no-cache");
+            let +check = env.concat("\"$0\" -b simple check --gates");
+            let +fail = env.concat("echo 'fn uncovered(n: u64) -> u64 { n }' | \"$0\" -b simple tee --msg uncovered; \"$0\" -b simple check --gates");
+            let +seed = Core.Proc.run_out("sh", "-c", init, bin, dir, "");
+            let +first = Core.Proc.run_out("sh", "-c", check, bin, dir, "");
+            let +second = Core.Proc.run_out("sh", "-c", check, bin, dir, "");
+            let +bad = Core.Proc.run_out("sh", "-c", fail, bin, dir, "");
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            let +ok = "laws: 1/1 passed (1 cached)\ncheck: ok\ngates: ok";
+            assert(seed.starts_with("0\n") && seed.contains("laws: 1/1 passed\ncheck: ok"), f"uncached consumer check: ${seed}")
+                .wrap_add(assert(first.starts_with("0\n") && first.contains(ok), f"first gates exit and results: ${first}"))
+                .wrap_add(assert(second.starts_with("0\n") && second.contains(ok), f"repeat gates exit and results: ${second}"))
+                .wrap_add(assert(bad.starts_with("6\n") && bad.contains("LawRequired") && bad.contains("gates: ok") == false, f"normal coverage diagnostic: ${bad}"))
+        }
+    }
+}
+
 host_test Rt.TestCli.selftest_merge_stage_guard_and_same_branch_lock() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_stage_guard_XXXXXX", "", "", "");

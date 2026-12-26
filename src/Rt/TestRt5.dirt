@@ -79,6 +79,36 @@ host_test Rt.TestRt5.selftest_sqlite_conn_cache_and_persist_wal() {
     } }
 }
 
+host_test Rt.TestRt5.selftest_sqlite_nested_arena_reset() {
+    provide { RealProcess, RealSqlite, RealArena, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-arena-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"private SQLite fixture: ${mk}")
+        } else {
+            let +db = dir.concat("/keep.db");
+            let +other = dir.concat("/other.db");
+            let +mode = Core.Sql.pragma("synchronous", "");
+            let _set = Core.Sql.run(db, Core.Sql.pragma("synchronous", "FULL"));
+            let +outer = Arena.mark();
+            let _other = Core.Sql.run(other, Core.Sql.pragma("synchronous", "FULL"));
+            let +opened = Core.Sql.run(other, mode) == "2";
+            let +inner = Arena.mark();
+            let +reader = Core.Sql.run_ro(other, Core.Sql.pragma("query_only", "")) == "1";
+            let _ri = Arena.reset(inner);
+            let +live = Core.Sql.run(other, mode) == "2";
+            let _ro = Arena.reset(outer);
+            let +kept = Core.Sql.run(db, mode);
+            let +again = Core.Sql.run(other, mode);
+            let _close = Core.Sql.close_all();
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(opened && reader && live, "nested SQLite connections work across inner reset")
+                .wrap_add(assert_eq(kept, "2", "pre-mark connection retains its synchronous setting"))
+                .wrap_add(assert_eq(again, "1", "post-mark database reopens after outer reset"))
+        }
+    }
+}
+
 host_test Rt.TestRt5.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"fn main() -> String {
