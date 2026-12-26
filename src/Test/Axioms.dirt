@@ -1,4 +1,4 @@
-host_test Rt.TestAx1.selftest_ax_rebase_worktree_rt_diag() {
+host_test Test.Axioms.selftest_ax_rebase_worktree_rt_diag() {
     provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +db = "/tmp/dt_ax_b2.db";
         let _rm = Core.Fs.rm_quiet(db);
@@ -33,7 +33,7 @@ host_test Rt.TestAx1.selftest_ax_rebase_worktree_rt_diag() {
     } } } } }
 }
 
-host_test Rt.TestAx1.selftest_commutative_merge_and_hermetic_tmp() {
+host_test Test.Axioms.selftest_commutative_merge_and_hermetic_tmp() {
     provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } { provide { RealEnv } {
         let _wh = Core.Fs.write_ok("/tmp/dt_hermetic_probe.txt", "isolated42");
         let +got_h = Core.Fs.read_or("/tmp/dt_hermetic_probe.txt", "");
@@ -83,7 +83,7 @@ host_test Rt.TestAx1.selftest_commutative_merge_and_hermetic_tmp() {
     } } } } }
 }
 
-host_test Rt.TestAx1.selftest_declarative_register() {
+host_test Test.Axioms.selftest_declarative_register() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +ok_src = "@register(Ops, \"mul\")\nfn op_mul(x: u64) -> u64 { x.wrap_mul(3) }\n@register(Ops, \"add\")\nfn op_add(x: u64) -> u64 { x.wrap_add(10) }\nfn run_op(k: String, x: u64) -> u64 { dispatch Ops(k, x) else x.wrap_add(1) }\nlaw disp_add(x: u64) -> { run_op(\"add\", x) == x.wrap_add(10) }\nlaw disp_mul(x: u64) -> { run_op(\"mul\", x) == x.wrap_mul(3) }\nlaw disp_fb(x: u64) -> { run_op(\"other\", x) == x.wrap_add(1) }\nfn empty_disp(k: String) -> u64 { dispatch EmptyGrp(k, 7) else 99 }\nfn main() -> u64 {\n    let +a = run_op(\"add\", 5);\n    let +b = run_op(\"mul\", 4);\n    let +c = run_op(\"nope\", 6);\n    let +d = empty_disp(\"z\");\n    provide { RealIo } { let _p = Io.println(f\"${a.to_string()},${b.to_string()},${c.to_string()},${d.to_string()}\"); 0 }\n}\n";
         let +bin = "/tmp/dt_reg_test_bin";
@@ -111,7 +111,7 @@ host_test Rt.TestAx1.selftest_declarative_register() {
     } } } } }
 }
 
-host_test Rt.TestAx1.selftest_fallible_effect_contract() {
+host_test Test.Axioms.selftest_fallible_effect_contract() {
     let +bad_eff = "effect CustomApi { fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn main() -> u64 { 0 }\n";
     let +r_bad = Emit.Build.compile_dirt_source(bad_eff);
     let +inf_eff = "effect CustomApi { @infallible fn fetch(u: String) -> String; }\nextern layer RealCustomApi for CustomApi {}\nfn use_it() -> String needs { CustomApi } { CustomApi.fetch(\"x\") }\nfn main() -> u64 { 0 }\n";
@@ -134,7 +134,7 @@ host_test Rt.TestAx1.selftest_fallible_effect_contract() {
         .wrap_add(assert(c3.contains("rt__res_ok") && c3.contains("rt__res_err1") && c3.contains("rt__res_err2"), "rt__res helpers present in core2 bundle"))
 }
 
-host_test Rt.TestAx1.selftest_from_json_result_trace() {
+host_test Test.Axioms.selftest_from_json_result_trace() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"struct Inner { count: u64 }
 struct Req { name: String, inner: Inner }
@@ -178,5 +178,122 @@ fn main() -> String {
             .wrap_add(assert(out.contains("FLD:name|expected String|") && out.contains("@parse_req:") && out.contains("@outer_fn:"), f"missing field error + trace: ${out}"))
             .wrap_add(assert(out.contains("SUB:count|expected u64|") && out.contains("(inner)") && out.contains("@outer_fn:"), f"nested struct field error + trace: ${out}"))
     } }
+}
+
+host_test Test.Axioms.selftest_history_analysis_signals() {
+    provide { RealFs } {
+        provide { RealSqlite } {
+            provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
+                let +db = "/tmp/dt_hist_signals.db";
+                let _rm = Core.Fs.rm_quiet(db);
+                let _init = Db.Store.db_init(db);
+                let _b1 = Db.Vcs.db_branch_create(db, "b1");
+                let _t1a = Db.Store.db_tee_src_core(db, "b1", "Pair.a", "fn Pair.a(x: u64) -> u64 { x.wrap_add(1) }", "add Pair.a");
+                let _t1b = Db.Store.db_tee_src_core(db, "b1", "Pair.b", "fn Pair.b(x: u64) -> u64 { x.wrap_add(1) }", "add Pair.b");
+                let +co_early = Db.History.top_co_change(db, "b1", "Pair.a");
+                let _b2 = Db.Vcs.db_branch_create(db, "b2");
+                let _t2a = Db.Store.db_tee_src_core(db, "b2", "Pair.a", "fn Pair.a(x: u64) -> u64 { x.wrap_add(2) }", "fix Pair.a overflow");
+                let _t2b = Db.Store.db_tee_src_core(db, "b2", "Pair.b", "fn Pair.b(x: u64) -> u64 { x.wrap_add(2) }", "sync Pair.b");
+                let _b3 = Db.Vcs.db_branch_create(db, "b3");
+                let _t3a = Db.Store.db_tee_src_core(db, "b3", "Pair.a", "fn Pair.a(x: u64) -> u64 { x.wrap_add(3) }", "fix Pair.a edge");
+                let _t3b = Db.Store.db_tee_src_core(db, "b3", "Pair.b", "fn Pair.b(x: u64) -> u64 { x.wrap_add(3) }", "sync Pair.b");
+                let _b4 = Db.Vcs.db_branch_create(db, "b4");
+                let _t4a = Db.Store.db_tee_src_core(db, "b4", "Pair.a", "fn Pair.a(x: u64) -> u64 { x.wrap_add(4) }", "fix Pair.a bug");
+                let _t4b = Db.Store.db_tee_src_core(db, "b4", "Pair.b", "fn Pair.b(x: u64) -> u64 { x.wrap_add(4) }", "sync Pair.b");
+                let +co_now = Db.History.top_co_change(db, "b4", "Pair.a");
+                let _c1 = Db.History.record_conflicts(db, "b2", "Hub.route", "merge");
+                let +p_c2 = Db.History.record_conflicts(db, "b3", "Hub.route", "rebase");
+                let +conf_cnt = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("conflict_events").select("COUNT(*)").where_eq("def_name", "Hub.route")));
+                let +p_edit = Db.History.print_edit_notes(db, "b4", ",Pair.a,", Core.Str.empty_strs().push("Pair.a"));
+                let +rc_ctx = Db.Inspect.db_context_contracts(db, "b4", "Pair.a", false);
+                let +rc_hs = Db.History.print_hotspots(db);
+                let _rm2 = Core.Fs.rm_quiet(db);
+                let +ok = co_early == ""
+                    && co_now == "Pair.b|4|4"
+                    && conf_cnt == 2
+                    && p_c2 == 1
+                    && rc_ctx == 0
+                    && rc_hs == 0
+                    && p_edit <= 2;
+                if ok { 0 } else { 1 }
+            } } }
+        }
+    }
+}
+
+host_test Test.Axioms.selftest_lead_time_multi_error_diag() {
+    provide { RealArena, RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +bad_src = "fn Err.one(x: u64) -> String { x }\nfn Err.two(x: String) -> u64 { x }\nfn Err.three(x: bool) -> u64 { x }\n";
+        let +cr = Emit.Build.check_dirt_source(bad_src);
+        let +errs = cr.err.split("\n@@ERR@@\n");
+        let +db = "/tmp/dt_lt_multi.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let +b_res = Db.Store.db_batch_core(db, "dev", "@@tee\n".concat(bad_src), "add 3 broken defs", false, true);
+        let +cr_db = Emit.Build.check_dirt_source(Db.Store.db_load_branch_src(db, "dev"));
+        let +db_errs = cr_db.err.split("\n@@ERR@@\n");
+        let +j1 = Db.Inspect.fmt_diag_json(db, "dev", db_errs.get_str(0));
+        let +j2 = Db.Inspect.fmt_diag_json(db, "dev", db_errs.get_str(1));
+        let +rc = Db.Query.db_check_opts(db, "dev", true);
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert_eq(cr.c_code, "", "check_dirt_source skips Ir.Dump.mod")
+            .wrap_add(assert_eq(errs.len(), 3, "check_dirt_source collects all 3 independent errors"))
+            .wrap_add(assert(b_res.contains("check_warn:") && b_res.contains("Err.one") && b_res.contains("Err.two") && b_res.contains("Err.three"), "batch fast precheck reports all 3 errors"))
+            .wrap_add(assert(j1.contains("\"def\":\"Err.one\"") && j1.contains("\"code\":\"TypeMismatch\"") && j1.contains("\"line\":1"), "json diag 1 has def/code/line"))
+            .wrap_add(assert(j2.contains("\"def\":\"Err.two\"") && j2.contains("\"code\":\"TypeMismatch\""), "json diag 2 has def/code"))
+            .wrap_add(assert_eq(rc, 5, "db_check_opts returns 5 on type errors"))
+    } } } }
+}
+
+host_test Test.Axioms.selftest_merge_verdict_dedup() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_merge_dedup.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { x.wrap_add(1) }", "add inc");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "inc_law", "law inc_law(x: u32) -> { inc(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +src1 = Db.Store.db_load_branch_src(db, "dev");
+        let +ck1 = Db.Ops.branch_check_verdict_hash(db, src1);
+        let +before_cached = Db.Ops.branch_check_is_cached(db, ck1);
+        let +rc_ck = Db.Ops.branch_check_or_cached(db, "dev", "dev");
+        let +after_cached = Db.Ops.branch_check_is_cached(db, ck1);
+        let +rc_m = Db.Merge.merge_once(db, "dev", false, false);
+        let +main_has_v = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "$branch_check").where_eq("hash", ck1).limit(1));
+        let +ck2 = Db.Ops.branch_check_verdict_hash(db, src1.concat("\nfn extra(x: u64) -> u64 { x }"));
+        let +stale_hit = Db.Ops.branch_check_is_cached(db, ck2);
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(before_cached == false, "branch_check initially uncached")
+            .wrap_add(assert_eq(rc_ck, 0, "branch_check_or_cached succeeds"))
+            .wrap_add(assert(after_cached, "branch_check cached after pass"))
+            .wrap_add(assert_eq(rc_m, 0, "merge_once succeeds with cached check"))
+            .wrap_add(assert_eq(main_has_v, "pass", "main inherits $branch_check verdict"))
+            .wrap_add(assert(ck1 != ck2 && stale_hit == false, "changed source misses $branch_check cache"))
+    } } } } }
+}
+
+host_test Test.Axioms.selftest_native_toolchain_migration() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_native_tc_mig.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _tb = Db.Ops.toolchain_ensure_table(db);
+        let _leg = Core.Sql.run(db, Core.Sql.insert_or_replace("toolchain").set_int("id", "1").set("z3_version", "Z3 version 4.8.12 - 64 bit").set("z3_rlimit", "500000").set("clang_version", "clang 14").set("target_triple", "x86_64-pc-linux-gnu").set("host_fp", "de32b4b807920000"));
+        let +rc_strict_before = Db.Ops.db_toolchain_check(db, true);
+        let +rc_mig = Db.Ops.db_toolchain_check(db, false);
+        let +pin_after = Core.Sql.run(db, Core.Sql.from("toolchain").select("z3_version").where_int_eq("id", "1"));
+        let +rc_strict_after = Db.Ops.db_toolchain_check(db, true);
+        let +ts = Lex.lex_source("law pure_l(x: u8) -> { x == x }");
+        let +lbl = Smt.find_law_layer(ts.texts.len().wrap_add(1), ts, 0, ts.texts.len());
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert_eq(Core.Hash.probe_z3_version(), "dirt-native-1", "native prover version")
+            .wrap_add(assert_eq(Db.Ops.probe_clang_version(), "dirt-native-x86_64", "native codegen version"))
+            .wrap_add(assert_eq(rc_strict_before, 7, "strict check rejects legacy Z3 pin"))
+            .wrap_add(assert_eq(rc_mig, 0, "non-strict check warns about legacy Z3 pin"))
+            .wrap_add(assert_eq(pin_after, "Z3 version 4.8.12 - 64 bit", "a check cannot repin the toolchain"))
+            .wrap_add(assert_eq(rc_strict_after, 7, "strict check continues rejecting the original pin"))
+            .wrap_add(assert_eq(lbl, "proved(native)", "pure law label is proved(native)"))
+    } } } }
 }
 

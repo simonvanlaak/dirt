@@ -1,0 +1,265 @@
+host_test Test.CliExecution.selftest_alloc_oom_and_merge_lock() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +oom_src = "fn main() -> u64 {\n    let +s = for acc = \"0123456789abcdef\"; i in 0..24 { acc.concat(acc) };\n    s.len()\n}\n";
+        let +oom_bin = "/tmp/dt_oom_guard_bin";
+        let _rm0 = Core.Fs.rm_quiet(oom_bin);
+        let +crc = Db.Build.compile_file(oom_src, oom_bin);
+        let +oom_out = Core.Proc.run_out("sh", "-c", f"ulimit -d 16384 && '${oom_bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(oom_bin);
+        let +db = "/tmp/dt_merge_lock_test.db";
+        let +lk = db.concat(".merge.lock");
+        let _rm2 = Core.Proc.run_out("rm", "-f", db, lk, "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Lock.inc", "fn Lock.inc(x: u64) -> u64 { x.wrap_add(1) }", "inc");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Lock.inc_law", "law Lock.inc_law(x: u32) -> { Lock.inc(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +mout = Core.Proc.run_out(dirt, "merge", db, "dev", "", "");
+        let +has_lk = Fs.exists(lk);
+        let _rm3 = Core.Proc.run_out("rm", "-f", db, lk, "", "");
+        assert_eq(crc, 0, "oom test binary compiles")
+            .wrap_add(assert(oom_out.starts_with("137\n") && oom_out.contains("error: OutOfMemory"), f"OOM exits cleanly with 137 + error: OutOfMemory (not segfault 139): ${oom_out}"))
+            .wrap_add(assert(mout.starts_with("0\n") && mout.contains("merged: dev -> main") && has_lk, f"locked merge succeeds and creates lock file: ${mout}"))
+    } } } }
+}
+
+host_test Test.CliExecution.selftest_arm64_alloc_parity_and_test_lock() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +prog = "fn main() -> u64 { 42 }\n";
+        let +arm_p = "/tmp/dt_arm64_alloc_parity.elf";
+        let _rm0 = Core.Fs.rm_quiet(arm_p);
+        let +rc_a = Db.Build.build_direct_arm64(prog, arm_p);
+        let +hdr = Core.Proc.run_out("readelf", "-h", arm_p, "", "", "");
+        let +sz = match Fs.file_size(arm_p) { Result::Ok(n) => n, Result::Err(_e) => 0 };
+        let +has_oom = Core.Proc.run_out("grep", "-a", "-q", "error: OutOfMemory", arm_p, "").starts_with("0\n");
+        let _rm1 = Core.Fs.rm_quiet(arm_p);
+
+        let +a_len = Ir.Arm64Alloc.emit_alloc_bytes(Vec::new()).len();
+        let +r_len = Ir.Arm64Alloc.emit_release_bytes(Vec::new()).len();
+
+        let +s_def_sh = Db.Runner.clamp_test_slots(0, true);
+        let +s_def_no = Db.Runner.clamp_test_slots(0, false);
+        let +s_cap = Db.Runner.clamp_test_slots(99, true);
+        let +tdb = "/tmp/dt_test_slot_lock.db";
+        let _rm2 = Core.Fs.rm_quiet(f"${tdb}.test.0.lock");
+        let +av_t = Core.Str.empty_strs().push("dirt").push("-c").push("echo slot_ok");
+        let +sl_rc = Db.Runner.run_test_slotted("/bin/sh", tdb, av_t, 1);
+        let _rm3 = Core.Fs.rm_quiet(f"${tdb}.test.0.lock");
+
+        assert(rc_a == 0 && hdr.contains("AArch64") && sz >= 900 && has_oom, f"ARM64 ELF emits allocator with OOM message (rc=${rc_a.to_string()}, sz=${sz.to_string()})")
+            .wrap_add(assert(a_len == 484 && r_len == 220, f"ARM64 alloc/release exact byte sizes (alloc=${a_len.to_string()}, rel=${r_len.to_string()})"))
+            .wrap_add(assert(s_def_sh == 2 && s_def_no == 0 && s_cap == 16 && sl_rc == 0, f"test slot throttling bounds and flock execution (sh=${s_def_sh.to_string()}, no=${s_def_no.to_string()}, cap=${s_cap.to_string()}, rc=${sl_rc.to_string()})"))
+    } } } }
+}
+
+host_test Test.CliExecution.selftest_commit_only_merge_lock_and_slots() {
+    provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_commit_lock_slots.db";
+        let +mlk = db.concat(".merge.lock");
+        let +qlk = db.concat(".queue.lock");
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, mlk, qlk, "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Conc.a", "fn Conc.a(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "Conc.b", "fn Conc.b(x: u32) -> u64 { x.to_u64().wrap_add(2) }", "b");
+        let _l1 = Db.Store.db_tee_src_core(db, "seed", "Conc.a_law", "law Conc.a_law(x: u32) -> { Conc.a(x) >= x.to_u64().wrap_add(1) && Conc.a(x) <= x.to_u64().wrap_add(50) }", "la");
+        let _l2 = Db.Store.db_tee_src_core(db, "seed", "Conc.b_law", "law Conc.b_law(x: u32) -> { Conc.b(x) >= x.to_u64().wrap_add(1) && Conc.b(x) <= x.to_u64().wrap_add(50) }", "lb");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let _b1 = Db.Vcs.db_branch_create(db, "br1");
+        let _b2 = Db.Vcs.db_branch_create(db, "br2");
+        let _p1 = Db.Store.db_patch(db, "br1", "Conc.a", "wrap_add(1)", "wrap_add(10)", "a10", false);
+        let _p2 = Db.Store.db_patch(db, "br2", "Conc.b", "wrap_add(2)", "wrap_add(20)", "b20", false);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +cmd = f"DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' br1 > /tmp/dt_cm1.out 2>&1 & p1=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' br2 > /tmp/dt_cm2.out 2>&1 & p2=$!; wait $p1; r1=$?; wait $p2; r2=$?; echo \"$r1:$r2\"";
+        let +cout = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
+        let +sa = Db.Schema.get_def_src(db, "main", "Conc.a");
+        let +sb = Db.Schema.get_def_src(db, "main", "Conc.b");
+        let +has_mlk = Fs.exists(mlk);
+        let +has_q = Fs.exists(qlk);
+        let _cl = Core.Proc.run_out("rm", "-f", db, mlk, qlk, "");
+        assert(cout.contains("0:0"), f"concurrent disjoint merges both succeed: ${cout}")
+            .wrap_add(assert(sa.contains("wrap_add(10)") && sb.contains("wrap_add(20)"), f"both concurrent disjoint edits landed on main: a=${sa} b=${sb}"))
+            .wrap_add(assert(has_mlk && has_q, "both commit-only .merge.lock and DAG .queue.lock were created"))
+    } } } }
+}
+
+host_test Test.CliExecution.selftest_lead_time_batch_and_sliced_tests() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_lt_batch.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let +seed = "@@tee\nfn ModX.a(x: u64) -> u64 { x.wrap_add(1) }\nfn ModY.b(x: u64) -> u64 { x.wrap_add(2) }\nhost_test ModX.t() { if ModX.a(1) == 2 { 0 } else { 1 } }\nhost_test ModY.t() { if ModY.b(1) == 3 { 0 } else { 1 } }\n";
+        let +r0 = Db.Store.db_batch_core(db, "dev", seed, "seed", false, true);
+        let +sl = Db.Runner.test_slice_src(db, "dev", "ModX.t");
+        let +bad_batch = "@@patch ModX.a\n<<<OLD\nwrap_add(1)\n===NEW\nwrap_add(99)\n>>>END\n@@patch Missing.fn\n<<<OLD\nx\n===NEW\ny\n>>>END\n";
+        let +rb = Db.Store.db_batch_core(db, "dev", bad_batch, "should rollback", false, true);
+        let +xa_after_rb = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModX.a"));
+        let +mix_batch = "@@patch ModX.a\n<<<OLD\nwrap_add(1)\n===NEW\nwrap_add(10)\n>>>END\n@@tee\nfn ModZ.c(x: u64) -> u64 { x }\n";
+        let +mix_res = Db.Store.db_batch_core(db, "dev", mix_batch, "mix", false, true);
+        let +xa_after_mix = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModX.a"));
+        let +zc_after_mix = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "dev").where_eq("name", "ModZ.c"));
+        let +prot_rc = Db.Store.db_batch(db, "main", "prot", true, false);
+        let _rm2 = Core.Fs.rm_quiet(db);
+        assert(r0.contains("batch: applied"), "initial batch applied")
+            .wrap_add(assert(sl.contains("host_test ModX.t") && sl.contains("fn ModX.a") && sl.contains("fn ModY.b") == false && sl.contains("host_test ModY.t") == false, "test_slice_src includes only transitive def_deps of selected host_test"))
+            .wrap_add(assert(rb.contains("batch: nothing applied"), "failed batch rolls back atomically"))
+            .wrap_add(assert(xa_after_rb.contains("wrap_add(1)"), "ModX.a untouched after rollback"))
+            .wrap_add(assert(mix_res.contains("batch: applied"), f"db_batch_core applied mixed patch+tee: ${mix_res}"))
+            .wrap_add(assert(xa_after_mix.contains("wrap_add(10)"), "db_batch_core patched ModX.a"))
+            .wrap_add(assert(zc_after_mix.contains("fn ModZ.c"), "db_batch_core created ModZ.c"))
+            .wrap_add(assert_eq(prot_rc, 7, "db_batch rejects main"))
+    }
+}
+
+host_test Test.CliExecution.selftest_merge_stage_guard_and_same_branch_lock() {
+    provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_stage_guard_XXXXXX", "", "", "");
+        let +dir = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { "/tmp/dt_stage_guard_fallback" };
+        let +db = f"${dir}/dirt.db";
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Guard.a", "fn Guard.a(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "a");
+        let _l1 = Db.Store.db_tee_src_core(db, "seed", "Guard.a_law", "law Guard.a_law(x: u32) -> { Guard.a(x) >= x.to_u64().wrap_add(1) && Guard.a(x) <= x.to_u64().wrap_add(10) }", "la");
+        let _m0 = Db.Vcs.db_merge(db, "seed", false, false);
+        let +b1 = Db.Vcs.db_branch_create(db, "bad_st");
+        let _p1 = Db.Store.db_patch(db, "bad_st", "Guard.a", "wrap_add(1)", "wrap_add(5)", "a5", false);
+        let +h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let _sr = Core.Sql.run_tx(db, Db.Merge.stage_tx("_m_bad_st", "bad_st", "_m0_bad_st"));
+        let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "_m_bad_st"));
+        let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx("_m_bad_st", "_m0_bad_st"));
+        let +rc_empty = Db.Merge.commit_staged_direct(db, "bad_st", "_m_bad_st", "_m0_bad_st", f"${h0}|${st_h0}", false, false);
+        let +cnt_after_empty = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let _sr2 = Core.Sql.run_tx(db, Db.Merge.stage_tx("_m_bad_st", "bad_st", "_m0_bad_st"));
+        let +rc_stale = Db.Merge.commit_staged_direct(db, "bad_st", "_m_bad_st", "_m0_bad_st", f"${h0}|deadbeef", false, false);
+        let +cnt_after_stale = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let +src_still = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let _pr = Db.Ops.db_propose(db, "bad_st", "main", false, "pr merge test");
+        let +ap = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
+        let +pm = Db.Ops.db_pr_cli(db, "merge", "1", "", "");
+        let +src_merged = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let +b2 = Db.Vcs.db_branch_create(db, "same_br");
+        let _p2 = Db.Store.db_patch(db, "same_br", "Guard.a", "wrap_add(5)", "wrap_add(9)", "a9", false);
+        let +b0bin = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0bin != "" { b0bin } else { Db.Runner.self_exe_path() };
+        let +cmd = f"DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' same_br > '${dir}/m1.out' 2>&1 & p1=$!; DIRT_HOST_TESTS= DIRT_MERGE_CONCURRENCY=2 '${dirt}' merge '${db}' same_br > '${dir}/m2.out' 2>&1 & p2=$!; wait $p1; r1=$?; wait $p2; r2=$?; echo \"$r1:$r2\"";
+        let +cout = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
+        let +cnt_final = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main"));
+        let +src_final = Db.Schema.get_def_src(db, "main", "Guard.a");
+        let +rc_gone = Db.Vcs.db_merge(db, "same_br", false, false);
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert_eq(rc_empty, 19, "empty stage refused before promote_tx")
+            .wrap_add(assert_eq(cnt_after_empty, "2", "main untouched after empty stage"))
+            .wrap_add(assert_eq(rc_stale, 19, "mismatched stage hash refused"))
+            .wrap_add(assert_eq(cnt_after_stale, "2", "main untouched after stale stage"))
+            .wrap_add(assert(src_still.contains("wrap_add(1)"), "main still has original def"))
+            .wrap_add(assert_eq(b1, 0, "b1 created"))
+            .wrap_add(assert_eq(ap, 0, "pr approve ok"))
+            .wrap_add(assert_eq(pm, 0, "pr merge via merge_cli ok"))
+            .wrap_add(assert(src_merged.contains("wrap_add(5)"), "pr merge landed on main"))
+            .wrap_add(assert_eq(b2, 0, "b2 created"))
+            .wrap_add(assert(cout.contains("0:1") || cout.contains("1:0"), f"same-branch concurrent merges serialize cleanly: ${cout}"))
+            .wrap_add(assert_eq(cnt_final, "2", "main never wiped under same-branch concurrent merge"))
+            .wrap_add(assert(src_final.contains("wrap_add(9)"), "same_br edit landed cleanly"))
+            .wrap_add(assert_eq(rc_gone, 1, "merging already-dropped branch fails with BranchNotFound"))
+    } } } }
+}
+
+host_test Test.CliExecution.selftest_proc_pgid_timeout_and_tmp_prune() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +pid_f = "/tmp/dt_pgid_child.pid";
+        let _rm0 = Core.Fs.rm_quiet(pid_f);
+        let +av = Core.Str.empty_strs().push("sh").push("-c").push(f"sleep 30 & echo $! > '${pid_f}'; wait");
+        let +rc_t = match Process.exec(av, Core.Str.empty_strs(), false, "", 250, "", "") {
+            Result::Ok(c) => c,
+            Result::Err(_e) => 999,
+        };
+        let +gpid = Core.Fs.read_or(pid_f, "").trim();
+        let +g_alive = if gpid != "" { Core.Proc.run_out("kill", "-0", gpid, "", "", "").starts_with("0\n") } else { true };
+        let _rm1 = Core.Fs.rm_quiet(pid_f);
+
+        let +pdir = "/tmp/dt_prune_unit_dir";
+        let _rm2 = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+        let _mk = Core.Proc.run_out("sh", "-c", f"mkdir -p '${pdir}' && touch -t 202601010001 '${pdir}/dirt_sh1_a' && touch -t 202601010002 '${pdir}/dirt_sh1_b' && touch -t 202601010003 '${pdir}/dirt_sh1_c' && touch '${pdir}/dirt_dp_old' && touch '${pdir}/keep_unrelated'", "", "", "");
+        let _pr = Db.Runner.prune_tmp_artifacts(pdir, 0, 2);
+        let +kept_c = Fs.exists(f"${pdir}/dirt_sh1_c");
+        let +kept_b = Fs.exists(f"${pdir}/dirt_sh1_b");
+        let +gone_a = Fs.exists(f"${pdir}/dirt_sh1_a") == false;
+        let +gone_dp = Fs.exists(f"${pdir}/dirt_dp_old") == false;
+        let +kept_other = Fs.exists(f"${pdir}/keep_unrelated");
+        let _rm3 = Core.Proc.run_out("rm", "-rf", pdir, "", "", "");
+
+        let +ht_src = "host_test Hang.slow() {\n    provide { RealProcess } {\n        let +av = Vec::new().push(\"sh\").push(\"-c\").push(\"sleep 20\");\n        let +ev = Vec::new().push(\"X=1\");\n        match Process.exec(av, ev, false, \"\", 0, \"\", \"\") { Result::Ok(_) => 0, Result::Err(_) => 0 }\n    }\n}\n";
+        let +ht_p = "/tmp/dt_ht_timeout_src.dirt";
+        let +ht_b = "/tmp/dt_ht_timeout_bin";
+        let _rm4 = Core.Fs.rm_quiet(ht_b);
+        let _ws = Core.Fs.write_ok(ht_p, ht_src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, ht_p, ht_b, "", "", "");
+        let +ht_out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=1", "DIRT_TEST_TIMEOUT_S=1", ht_b, "", "");
+        let _rm5 = Core.Fs.rm_quiet(ht_p);
+        let _rm6 = Core.Fs.rm_quiet(ht_b);
+
+        assert(rc_t == 124, f"Process.exec times out with 124: ${rc_t.to_string()}")
+            .wrap_add(assert(g_alive == false, f"Process.exec timeout kills grandchild process group (gpid=${gpid})"))
+            .wrap_add(assert(kept_c && kept_b && gone_a && gone_dp && kept_other, "prune_tmp_artifacts keeps newest N dirt_sh* and prunes old artifacts without touching unrelated files"))
+            .wrap_add(assert(comp.starts_with("0\n"), f"ht timeout test binary compiles: ${comp}"))
+            .wrap_add(assert(ht_out.starts_with("1\n") && ht_out.contains("host_test_timeout: Hang.slow"), f"DIRT_TEST_TIMEOUT_S=1 kills hung host_test and reports timeout: ${ht_out}"))
+    } } }
+}
+
+host_test Test.CliExecution.selftest_slice_fork_bomb_and_depth_guards() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "host_test ok_one() { 0 }\n";
+        let +bin = "/tmp/dt_slice_guard_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let +crc = Emit.Build.compile_direct_bin(src, bin);
+        let +r_cli = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED '${bin}'", "", "", "");
+        let +r_args = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED '${bin}' find db dev", "", "", "");
+        let +r_clr = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH _DIRT_HT_CLEARED=1 '${bin}'", "", "", "");
+        let +r_dep = Core.Proc.run_out("sh", "-c", f"env DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=3 '${bin}'", "", "", "");
+        let +r_ok = Core.Proc.run_out("sh", "-c", f"env DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=0 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(bin);
+        assert_eq(crc, 0, "slice binary compiles")
+            .wrap_add(assert(r_cli.starts_with("0\n") && r_cli.contains("host_tests: 1/1 passed"), f"plain no-arg invocation still runs: ${r_cli}"))
+            .wrap_add(assert(r_args.starts_with("2\n") && r_args.contains("SliceBinaryNotCli"), f"CLI args rejected on slice binary: ${r_args}"))
+            .wrap_add(assert(r_clr.starts_with("2\n") && r_clr.contains("SliceBinaryNotCli"), f"cleared DIRT_HOST_TESTS rejected on slice binary: ${r_clr}"))
+            .wrap_add(assert(r_dep.starts_with("2\n") && r_dep.contains("HostTestRecursionLimit"), f"DIRT_HT_DEPTH >= 3 rejected: ${r_dep}"))
+            .wrap_add(assert(r_ok.starts_with("0\n") && r_ok.contains("host_tests: 1/1 passed"), f"normal DIRT_HOST_TESTS=1 DIRT_HT_DEPTH=0 passes: ${r_ok}"))
+    } } }
+}
+
+host_test Test.CliExecution.selftest_sliced_mut_gate_and_fn_cache() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_sliced_mut_cache.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "strong_br");
+        let _t1 = Db.Store.db_tee_src_core(db, "strong_br", "strong_inc", "fn strong_inc(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "si");
+        let _t2 = Db.Store.db_tee_src_core(db, "strong_br", "strong_law", "law strong_law(x: u32) -> { strong_inc(x) == x.to_u64().wrap_add(1) }", "sl");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +ok_out = Core.Proc.run_out(dirt, "merge", db, "strong_br", "", "");
+        let +fn_mut_c = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "$shared").where_eq("law_name", "$fn_mut:strong_inc").limit(1));
+        let +mf_kill = "/tmp/dt_check_mut_kill.dirt";
+        let +mf_ok = "/tmp/dt_check_mut_ok.dirt";
+        let _w1 = Core.Fs.write_ok(mf_kill, "fn f(x: u32) -> u64 { x.to_u64().wrap_sub(1) }\nlaw l(x: u32) -> { f(x) == x.to_u64().wrap_add(1) }\n");
+        let _w2 = Core.Fs.write_ok(mf_ok, "fn f(x: u32) -> u64 { x.to_u64().wrap_add(1) }\nlaw l(x: u32) -> { f(x) == x.to_u64().wrap_add(1) }\n");
+        let +cm_kill = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "check", "--mut", mf_kill);
+        let +cm_ok = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "check", "--mut", mf_ok);
+        let _r1 = Core.Fs.rm_quiet(mf_kill);
+        let _r2 = Core.Fs.rm_quiet(mf_ok);
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(ok_out.starts_with("0\n") && fn_mut_c == "pass", f"sliced mutation merge passes and caches $fn_mut: out=${ok_out} cache=${fn_mut_c}")
+            .wrap_add(assert(cm_kill.starts_with("6\n"), f"check --mut kills falsified mutant with exit 6: ${cm_kill}"))
+            .wrap_add(assert(cm_ok.starts_with("0\n"), f"check --mut returns 0 on passing slice: ${cm_ok}"))
+    } } } }
+}
+

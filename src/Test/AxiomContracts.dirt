@@ -1,0 +1,440 @@
+host_test Test.AxiomContracts.selftest_ax1_silent_exit_and_args() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } { provide { RealProcess } {
+        let +db = "/tmp/dt_ax1_silent_exit.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "Demo.a", "fn Demo.a() -> u64 { 1 }", "add a");
+        let +r2 = Db.Store.db_tee_src_core(db, "dev", "Demo.b", "fn Demo.b() -> u64 { Demo.a() }", "add b");
+        let +rc_cat_miss = Db.QueryCli.db_cat_many(4, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("Demo.nope"), 4, 0);
+        let +rc_cat_multi = Db.QueryCli.db_cat_many(5, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("Demo.a").push("Demo.b"), 4, 0);
+        let +rc_cat_flag = Db.QueryCli.db_cat_many(4, db, "dev", Core.Str.empty_strs().push("dirt").push("cat").push(db).push("dev").push("--bogus"), 4, 0);
+        let +rc_why_miss = Repository.Query.explain(db, "dev", "Demo.nope");
+        let +rc_cal_miss = Repository.Query.callers(db, "dev", "Demo.nope");
+        let +rc_cal_ok = Repository.Query.callers(db, "dev", "Demo.b");
+        let +rc_dep_miss = Repository.Query.dependencies(db, "dev", "Demo.nope");
+        let +rc_dep_ok = Repository.Query.dependencies(db, "dev", "Demo.a");
+        let +rc_log_n = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("-n").push("2"));
+        let +rc_log_lim = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("--limit=2"));
+        let +rc_log_bad = Db.QueryCli.db_log_cli(Core.Str.empty_strs().push("dirt").push("log").push(db).push("--bogus"));
+        let +g_no_sep = Core.Ast.grep_ctx_loop(10, "Demo.x", Core.Str.empty_strs().push("hit1").push("mid").push("hit2"), 0, "hit", 0, 0, 0, 0, StrBuf::new());
+        let +g_with_sep = Core.Ast.grep_ctx_loop(10, "Demo.x", Core.Str.empty_strs().push("hit1").push("a").push("b").push("c").push("hit2"), 0, "hit", 1, 0, 0, 0, StrBuf::new());
+        let +rc_grep_rx = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Demo\\.a"));
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert(r1.starts_with("error:") == false, "tee a"))
+            .wrap_add(assert(r2.starts_with("error:") == false, "tee b"))
+            .wrap_add(assert_eq(rc_cat_miss, 3, "cat missing returns 3"))
+            .wrap_add(assert_eq(rc_cat_multi, 0, "cat multi returns 0"))
+            .wrap_add(assert_eq(rc_cat_flag, 1, "cat unknown flag returns 1"))
+            .wrap_add(assert_eq(rc_why_miss, 3, "cat --why missing returns 3"))
+            .wrap_add(assert_eq(rc_cal_miss, 3, "callers missing returns 3"))
+            .wrap_add(assert_eq(rc_cal_ok, 0, "callers existing 0-caller returns 0"))
+            .wrap_add(assert_eq(rc_dep_miss, 3, "deps missing returns 3"))
+            .wrap_add(assert_eq(rc_dep_ok, 0, "deps existing 0-dep returns 0"))
+            .wrap_add(assert_eq(rc_log_n, 0, "log -n 2 returns 0"))
+            .wrap_add(assert_eq(rc_log_lim, 0, "log --limit=2 returns 0"))
+            .wrap_add(assert_eq(rc_log_bad, 1, "log unknown flag returns 1"))
+            .wrap_add(assert(g_no_sep.contains("--") == false, "grep 0-ctx has no --"))
+            .wrap_add(assert(g_with_sep.contains("--"), "grep 1-ctx keeps --"))
+            .wrap_add(assert_eq(rc_grep_rx, 1, "grep regex literal miss returns 1"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_ax2_query_and_multi_ergonomics() {
+    provide { RealFs } { provide { RealSqlite } { provide { RealIo } { provide { RealProcess } {
+        let +db = "/tmp/dt_ax2_query_multi.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let +rc_init = Db.Store.db_init(db);
+        let +r1 = Db.Store.db_tee_src_core(db, "dev", "Alpha.one", "fn Alpha.one() -> u64 needs { Io } { let _p = Io.println(\"hi\"); 1 }", "a1");
+        let +r2 = Db.Store.db_tee_src_core(db, "dev", "Alpha.two", "fn Alpha.two() -> u64 { Alpha.one() }", "a2");
+        let +r3 = Db.Store.db_tee_src_core(db, "dev", "Test.t1", "fn Test.t1() -> u64 needs { Io } { 0 }", "t1");
+        let +rc_find_cnt = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--needs").push("Io").push("--no-tests").push("--count"));
+        let +rc_find_grp = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--group-by-ns"));
+        let +rc_find_lim = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--exclude-ns").push("Test").push("--limit").push("1"));
+        let +rc_find_bad = Db.QueryCli.db_find_cli(Core.Str.empty_strs().push("dirt").push("find").push(db).push("dev").push("--bogus"));
+        let +rc_grep_rx = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Alpha\\.one|Alpha\\.two").push("-E").push("--no-tests").push("--limit").push("2"));
+        let +rc_grep_lit = Db.Query.db_grep_cli(Core.Str.empty_strs().push("dirt").push("grep").push(db).push("dev").push("Io").push("--no-tests").push("--limit").push("1"));
+        let +only_arr = Db.QueryCli.collect_only_flags(8, Core.Str.empty_strs().push("dirt").push("test").push(db).push("dev").push("--only").push("T.a,T.b").push("--only").push("T.c"), 4, Core.Str.empty_strs());
+        let +rc_only_empty = Db.QueryCli.db_test_only_list(2, db, "dev", Core.Str.empty_strs().push(""), 0);
+        let +rc_rm = Db.QueryCli.db_rm_many(8, db, "dev", Core.Str.empty_strs().push("dirt").push("rm").push(db).push("dev").push("Alpha.two").push("Test.t1").push("--msg").push("cleanup"), 4);
+        let +rem_cnt = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "dev"));
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert_eq(rc_init, 0, "init")
+            .wrap_add(assert(r1.starts_with("error:") == false, "r1"))
+            .wrap_add(assert(r2.starts_with("error:") == false, "r2"))
+            .wrap_add(assert(r3.starts_with("error:") == false, "r3"))
+            .wrap_add(assert_eq(rc_find_cnt, 0, "find --needs --no-tests --count"))
+            .wrap_add(assert_eq(rc_find_grp, 0, "find --group-by-ns"))
+            .wrap_add(assert_eq(rc_find_lim, 0, "find --exclude-ns --limit"))
+            .wrap_add(assert_eq(rc_find_bad, 1, "find unknown flag"))
+            .wrap_add(assert_eq(rc_grep_rx, 0, "grep -E regex"))
+            .wrap_add(assert_eq(rc_grep_lit, 0, "grep literal --no-tests --limit"))
+            .wrap_add(assert_eq(only_arr.len(), 3, "collect_only_flags splits commas and repeats"))
+            .wrap_add(assert_eq(rc_only_empty, 0, "db_test_only_list empty"))
+            .wrap_add(assert_eq(rc_rm, 0, "multi-def rm"))
+            .wrap_add(assert(rem_cnt == "1", f"1 def left after rm: ${rem_cnt}"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_ax3_clear_failure_diagnostics() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +r1 = Emit.Build.check_dirt_source("fn main() -> u64 { Foo.missing() }");
+        let +r2 = Emit.Build.check_dirt_source("fn main() -> u64 { assert_foo(1, 2) }");
+        assert(r1.err.contains("UnknownFn"), "r1 UnknownFn")
+            .wrap_add(assert(r1.err.contains("dirt find --ns"), f"r1 has find hint: ${r1.err}"))
+            .wrap_add(assert(r1.err.contains("assert_eq") == false, f"r1 does not have assert_eq hint: ${r1.err}"))
+            .wrap_add(assert(r2.err.contains("assert_eq"), f"r2 keeps assert_eq hint: ${r2.err}"))
+    } } }
+}
+
+host_test Test.AxiomContracts.selftest_ax4_language_and_gate_traps() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } { provide { RealSqlite } {
+        let +prog = "effect A { @infallible fn a() -> u64; }\nlayer LA for A { fn a() -> u64 { 20 } }\neffect B { @infallible fn b() -> u64; }\nlayer LB for B { fn b() -> u64 { 22 } }\nlaw ab_42(x: u8) -> { provide { LA, LB } { A.a().wrap_add(B.b()) } == 42 }\nfn main() -> u64 { provide { LA, LB } { let +s = \"hi\\nworld\"; let +f = f\"v=${s.replace(\"\\n\", \"|\")}\"; if f == \"v=hi|world\" { A.a().wrap_add(B.b()) } else { 1 } } }\n";
+        let +cr = Emit.Build.check_dirt_source(prog);
+        let +ts = Lex.lex_source("provide { LA, LB } { 42 }");
+        let (_m, sy0) = Emit.Build.lower_dirt_ir_opts(prog, false, false);
+        let +sr_smt = Smt.Expr.primary_ctrl(64, ts, 0, sy0, Core.Str.empty_str_map(), 0, "", "", "provide");
+        let +bin = "/tmp/dt_ax4_lang_traps.bin";
+        let +brc = if cr.err == "" { Emit.Build.compile_direct_bin(prog, bin) } else { 1 };
+        let +run = if brc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "BUILD_FAIL" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let +db = "/tmp/dt_ax4_budget.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _ri = Db.Store.db_init(db);
+        let +rc_bw = Db.QueryCli.warn_ns_budget_loop(3, db, "main", Core.Str.empty_strs().push("Demo.x"), 0, Core.Util.empty_u64_map());
+        let _rm1 = Core.Fs.rm_quiet(db);
+        assert(cr.err == "", f"multi-provide and f-string with quotes check cleanly: ${cr.err}")
+            .wrap_add(assert(sr_smt.err == "" && sr_smt.expr == "42", f"smt multi-provide returns 42: ${sr_smt.err}|${sr_smt.expr}"))
+            .wrap_add(assert_eq(brc, 0, "compile_direct_bin succeeds"))
+            .wrap_add(assert(run.starts_with("42\n"), f"multi-provide + f-string quote returns 42: ${run}"))
+            .wrap_add(assert_eq(rc_bw, 0, "warn_ns_budget_loop returns 0"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_ax6_shift_detection_and_warn_gate() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_ax6_shift_warn.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "inc").set("kind", "fn").set("hash", "h_inc").set_int("ord", "1").set("src", "fn inc(x: u64) -> u64 { x.wrap_add(1) }"));
+        let _m2 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "_priv").set("kind", "fn").set("hash", "h_priv").set_int("ord", "2").set("src", "fn _priv(x: u64) -> u64 { x }"));
+        let _m3 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "t_inc").set("kind", "host_test").set("hash", "h_t").set_int("ord", "3").set("src", "host_test t_inc() { 0 }"));
+        let _b_del_pub = Db.Vcs.db_branch_create(db, "del_pub");
+        let _d1 = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "del_pub").where_eq("name", "inc"));
+        let +sh_del_pub = Db.Mirror.branch_has_contract_shift(db, "del_pub");
+        let +rc_del = Db.Mirror.db_diff_contracts(db, "del_pub", "main");
+        let _b_del_priv = Db.Vcs.db_branch_create(db, "del_priv");
+        let _d2 = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "del_priv").where_in("name", Core.Str.empty_strs().push("_priv").push("t_inc")));
+        let +sh_del_priv = Db.Mirror.branch_has_contract_shift(db, "del_priv");
+        let _b_pure = Db.Vcs.db_branch_create(db, "add_pure");
+        let _t_pure = Db.Store.db_tee_src_core(db, "add_pure", "helper", "fn helper(x: u64) -> u64 { x.wrap_add(2) }", "pure helper");
+        let +sh_pure = Db.Mirror.branch_has_contract_shift(db, "add_pure");
+        let _b_needs = Db.Vcs.db_branch_create(db, "add_needs");
+        let _t_needs = Db.Store.db_tee_src_core(db, "add_needs", "read_x", "fn read_x() -> bool needs { Io } { Io.println(\"x\") }", "needs Io");
+        let +sh_needs = Db.Mirror.branch_has_contract_shift(db, "add_needs");
+        let _b_exp = Db.Vcs.db_branch_create(db, "add_exp");
+        let _t_exp = Db.Store.db_tee_src_core(db, "add_exp", "api_add", "@export fn api_add(x: u64) -> u64 { x.wrap_add(2) }", "export fn");
+        let +sh_exp = Db.Mirror.branch_has_contract_shift(db, "add_exp");
+        let _b_eff = Db.Vcs.db_branch_create(db, "add_eff");
+        let _t_eff = Db.Store.db_tee_src_core(db, "add_eff", "Clock2", "effect Clock2 { fn now() -> u64; }", "effect");
+        let +sh_eff = Db.Mirror.branch_has_contract_shift(db, "add_eff");
+        let _b_ffi = Db.Vcs.db_branch_create(db, "add_ffi");
+        let _t_ffi = Db.Store.db_tee_src_core(db, "add_ffi", "LibM2", "@ffi(\"libm.so.6\") extern layer LibM2 : Math { fn cos(x: f64) -> f64; }", "ffi layer");
+        let +sh_ffi = Db.Mirror.branch_has_contract_shift(db, "add_ffi");
+        let _cl1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let +db2 = "/tmp/dt_ax6_gate.db";
+        let _rm2 = Core.Proc.run_out("rm", "-f", db2, "", "", "");
+        let _i2 = Db.Store.db_init(db2);
+        let _bg1 = Db.Vcs.db_branch_create(db2, "warn_br");
+        let _tg1 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add", "@export fn api_add(x: u64) -> u64 { x.wrap_add(2) }", "export fn");
+        let _tg2 = Db.Store.db_tee_src_core(db2, "warn_br", "api_add_law", "law api_add_law(x: u32) -> { api_add(x.to_u64()) == x.to_u64().wrap_add(2) }", "law");
+        let _gw = Core.Sql.run(db2, Core.Sql.insert_or_replace("meta").set("key", "contract_gate").set("value", "warn"));
+        let +rc_warn = Db.Merge.merge_once(db2, "warn_br", false, false);
+        let +warn_merged = Core.Sql.run(db2, Core.Sql.from("defs").select("1").where_eq("branch", "main").where_eq("name", "api_add"));
+        let _bg2 = Db.Vcs.db_branch_create(db2, "on_br");
+        let _tg3 = Db.Store.db_tee_src_core(db2, "on_br", "api_sub", "@export fn api_sub(x: u64) -> u64 { x.sat_sub(1) }", "export fn 2");
+        let _tg4 = Db.Store.db_tee_src_core(db2, "on_br", "api_sub_law", "law api_sub_law(x: u32) -> { api_sub(x.to_u64()) <= x.to_u64() && api_sub(2) == 1 }", "law 2");
+        let _gon = Core.Sql.run(db2, Core.Sql.insert_or_replace("meta").set("key", "contract_gate").set("value", "on"));
+        let +rc_on = Db.Merge.merge_once(db2, "on_br", false, false);
+        let +on_pr = Core.Sql.run(db2, Core.Sql.from("proposals").select("status").where_eq("src_branch", "on_br").limit(1));
+        let _cl2 = Core.Proc.run_out("rm", "-f", db2, "", "", "");
+        assert(sh_del_pub, "deleted public fn is a contract shift")
+            .wrap_add(assert_eq(rc_del, 0, "db_diff_contracts succeeds"))
+            .wrap_add(assert(sh_del_priv == false, "deleted _priv and host_test are not contract shifts"))
+            .wrap_add(assert(sh_pure == false, "newly added pure helper fn is not a contract shift"))
+            .wrap_add(assert(sh_needs, "newly added fn with needs is a contract shift"))
+            .wrap_add(assert(sh_exp, "newly added @export fn is a contract shift"))
+            .wrap_add(assert(sh_eff, "newly added effect is a contract shift"))
+            .wrap_add(assert(sh_ffi, "newly added @ffi extern layer is a contract shift"))
+            .wrap_add(assert_eq(rc_warn, 7, "contract_gate=warn ignored; shift still blocked"))
+            .wrap_add(assert(warn_merged != "1", "contract_gate=warn does not merge api_add"))
+            .wrap_add(assert_eq(rc_on, 7, "contract_gate=on blocks shift merge"))
+            .wrap_add(assert_eq(on_pr, "open", "contract_gate=on opens auto-pr"))
+    } } } } }
+}
+
+host_test Test.AxiomContracts.selftest_cat_auto_chunk_and_sql_err() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_cat_sql_ax.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let +body = for acc = "fn big(x: u64) -> u64 {\n"; i in 0..180 {
+            acc.concat("    let +v").concat(i.to_string()).concat(" = x.wrap_add(").concat(i.to_string()).concat(");\n")
+        };
+        let +big_fn = body.concat("    x\n}");
+        let _t = Db.Store.db_tee_src_core(db, "dev", "big", big_fn, "big fn");
+        let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+        let +cat_out = Core.Proc.run_out(dirt, "cat", db, "dev", "big", "");
+        let +cat_lines_out = Core.Proc.run_out(dirt, "cat", db, "dev", "big", "--lines");
+        let +sql_bad_col = Core.Proc.run_out(dirt, "db", "sql", db, "SELECT body FROM defs", "");
+        let +sql_mut = Core.Proc.run_out(dirt, "db", "sql", db, "DELETE FROM defs", "");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(cat_out.starts_with("0\n") && cat_out.contains("--cursor "), f"oversized dirt cat auto-chunks: ${cat_out}")
+            .wrap_add(assert(cat_lines_out.starts_with("0\n") && cat_lines_out.contains("--cursor "), f"oversized dirt cat --lines auto-chunks: ${cat_lines_out}"))
+            .wrap_add(assert(sql_bad_col.starts_with("3\n") && sql_bad_col.contains("SqlError"), f"bad column reports SqlError not ReadOnlySql: ${sql_bad_col}"))
+            .wrap_add(assert(sql_mut.starts_with("7\n") && sql_mut.contains("ReadOnlySql"), f"mutation still reports ReadOnlySql: ${sql_mut}"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_dotted_const_and_smt_diag() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +ok_src = "const Foo.Bar.LIMIT: u64 = 42;\nfn Foo.Bar.get_limit() -> u64 { Foo.Bar.LIMIT }\nlaw Foo.Bar.limit_is_42(x: u64) -> { Foo.Bar.get_limit().wrap_add(x) == x.wrap_add(42) }\nfn main() -> u64 { Foo.Bar.get_limit() }\n";
+        let +cr_ok = Emit.Build.compile_dirt_source(ok_src);
+        let +bin_p = "/tmp/dt_dotted_const.bin";
+        let _rm0 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +brc = if cr_ok.err == "" { Emit.Build.compile_direct_bin(ok_src, bin_p) } else { 1 };
+        let +run_out = if brc == 0 { Core.Proc.run_out(bin_p, "", "", "", "", "") } else { "" };
+        let _rm1 = Core.Proc.run_out("rm", "-f", bin_p, "", "", "");
+        let +bad_const = Emit.Build.compile_dirt_source("const Foo.Bar.badLimit: u64 = 1;\nfn main() -> u64 { 0 }\n");
+        let +bad_law = Emit.Build.compile_dirt_source("law Foo.bad_f64_law(x: f64) -> { x == x }\nfn main() -> u64 { 0 }\n");
+        assert(cr_ok.err == "" && brc == 0 && run_out.starts_with("42\n"), f"dotted const compiles and runs: err=${cr_ok.err} out=${run_out}")
+            .wrap_add(assert(bad_const.err.contains("NamingViolation"), f"dotted lowercase const rejected: ${bad_const.err}"))
+            .wrap_add(assert(bad_law.err.contains("SmtUnsupported") && bad_law.err.contains("Foo.bad_f64_law"), f"SmtUnsupported names offending law: ${bad_law.err}"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_json_optional_object_diagnostic() {
+    provide { RealFs, RealProcess, RealIo } {
+        let +prefix = "struct Args { x:Option<String> } struct Params { arguments:Option<Args> } struct Rpc { params:Option<Params> } ";
+        let +body = "fn parse(raw:String)->bool { match Rpc::from_json(raw) { Result::Err(_) => false, Result::Ok(req) => true } }";
+        let +bad = Emit.Build.check_dirt_source(prefix.concat(body));
+        let +good = Emit.Build.check_dirt_source("struct Args { x:Option<String> } struct Params { arguments:Args } struct Rpc { params:Params } ".concat(body));
+        assert(bad.err.contains("TypeMismatch") && bad.err.contains("Rpc::from_json") && bad.err.contains("Option<Struct>"), bad.err)
+            .wrap_add(assert(good.err == "", good.err))
+    }
+}
+
+host_test Test.AxiomContracts.selftest_mv_multi_def_namespace() {
+    provide { RealArena, RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_mv_multi.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev", "Orig.a", "fn Orig.a(x: u64) -> u64 { x.wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev", "Orig.b", "fn Orig.b(x: u64) -> u64 { Orig.a(x).wrap_add(2) }", "b");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev", "Orig.a_law", "law Orig.a_law(x: u64) -> { if x < 100 { Orig.stay(x) == x.wrap_add(3) } else { true } }", "law");
+        let _t4 = Db.Store.db_tee_src_core(db, "dev", "Orig.stay", "fn Orig.stay(x: u64) -> u64 { Orig.b(x) }", "stay");
+        let +av1 = Core.Str.empty_strs().push("dirt").push("mv").push(db).push("dev").push("Orig.a").push("Orig.b").push("Orig.a_law").push("Split.").push("--msg").push("split budget");
+        let +rc1 = Db.History.mv_cli(av1);
+        let +stay_src = Db.Schema.get_def_src(db, "dev", "Orig.stay");
+        let +b_src = Db.Schema.get_def_src(db, "dev", "Split.b");
+        let +rat = Core.Sql.run(db, Core.Sql.from("rationale").select("msg").where_eq("branch", "dev").where_eq("def_name", "Split.a"));
+        let +chk1 = Db.Query.db_check(db, "dev");
+        let +av2 = Core.Str.empty_strs().push("dirt").push("mv").push(db).push("dev").push("Split.a").push("Split.a_law").push("--to").push("Split2").push("--msg").push("to flag");
+        let +rc2 = Db.History.mv_cli(av2);
+        let +b_src2 = Db.Schema.get_def_src(db, "dev", "Split.b");
+        let +chk2 = Db.Query.db_check(db, "dev");
+        let +rc_miss = Db.Vcs.db_mv(db, "dev", "NoSuch.def", "Split.def");
+        let +sk = Core.Docs.dirt_skill_text();
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(rc1 == 0 && chk1 == 0, f"multi-def mv to Target. succeeds and checks: rc=${rc1} chk=${chk1}")
+            .wrap_add(assert(stay_src.contains("Split.b") && b_src.contains("Split.a"), f"cross-references rewritten: stay=${stay_src} b=${b_src}"))
+            .wrap_add(assert(rat.contains("split budget"), f"rationale updated with --msg: ${rat}"))
+            .wrap_add(assert(rc2 == 0 && chk2 == 0 && b_src2.contains("Split2.a"), f"--to flag works and rewrites callers: rc=${rc2} chk=${chk2} b=${b_src2}"))
+            .wrap_add(assert(rc_miss == 3, f"missing def returns DefNotFound (3): ${rc_miss}"))
+            .wrap_add(assert(sk.contains("patch | mv | rm"), "dirt skill documents mv"))
+    } } } }
+}
+
+host_test Test.AxiomContracts.selftest_read_line_eof() {
+    provide { RealFs } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn main() -> u64 { provide { RealIo } { let +a = Io.read_line(); let +b = Io.read_line(); let +c = Io.read_line(); let +d = Io.read_line(); let _p = Io.println(f\"${a}|${b}|${c}|${d}\"); 0 } }\n";
+        let +bin = "/tmp/dt_readline_eof.bin";
+        let +brc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "first\n\nlast") } else { "BUILD_FAIL" };
+        let +out_empty = if brc == 0 { Core.Proc.run_stdin(bin, "", "", "") } else { "BUILD_FAIL" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert_eq(brc, 0, "compile_direct_bin succeeds")
+            .wrap_add(assert(out.contains("first||last|__EOF__"), f"blank line preserved and EOF sentinel returned: ${out}"))
+            .wrap_add(assert(out_empty.contains("__EOF__|__EOF__|__EOF__|__EOF__"), f"empty stdin returns __EOF__: ${out_empty}"))
+    } } }
+}
+
+host_test Test.AxiomContracts.selftest_set_receiver() {
+    provide { RealFs, RealProcess, RealIo } {
+        let +bad = Emit.Build.check_dirt_source(r#"fn change(b:Bytes)->String {let x=b.set(0,Bytes::from_str("z").byte_at(0));match Bytes::from_utf8(x.slice(0,1)){Some(s)=>s,None=>""}}"#);
+        let +good = Emit.Build.check_dirt_source("fn change(v:Vec<u64>)->Vec<u64> { v.set(0,122) }");
+        assert(bad.err.contains("TypeMismatch") && bad.err.contains("set requires a Vec receiver, got Bytes"), bad.err)
+            .wrap_add(assert(good.err == "", good.err))
+    }
+}
+
+host_test Test.AxiomContracts.selftest_strict_fs_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = Fs.read_file(p)?;
+    Result::Ok(s)
+}
+fn outer_read(+p: String) -> Result<String, FsErr> needs { Fs } {
+    let +s = inner_read(p)?;
+    Result::Ok(s)
+}
+fn main() -> String {
+    provide { RealFs } {
+        match outer_read("/nonexistent/dirt_strict_fs_missing_99999.txt") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"MSG=${e.msg}|TRACE=${e.trace()}",
+        }
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> u64 needs { Fs } { let _ = Fs.write_file(\"/tmp/dt_drop.txt\", \"x\"); 0 }\nfn main() -> u64 { provide { RealFs } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_fs_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_fs_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +mk_ok = Core.Fs.mkdir_ok("/tmp/dt_strict_fs_dir");
+        let +ents = Core.Fs.dir_or_empty("/tmp/dt_strict_fs_dir");
+        assert_eq(rc_bin, 0, "strict_fs trace binary compiles")
+            .wrap_add(assert(mk_ok && ents.len() >= 0, "Core.Fs.mkdir_ok and dir_or_empty work"))
+            .wrap_add(assert(out.contains("MSG=ERROR: FsReadFailed:"), f"FsErr msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("TRACE=") && out.contains("Fs.read_file") && out.contains("inner_read") && out.contains("outer_read"), f"FsErr Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Fs.write_file rejected with DroppedResult: ${r_drop.err}"))
+    } }
+}
+
+host_test Test.AxiomContracts.selftest_strict_process_result_trace() {
+    provide { RealFs } { provide { RealProcess } {
+        let +src = r#"fn inner_exec() -> Result<i64, ProcErr> needs { Process } {
+    let +rc = Process.exec(Vec::new(), Vec::new(), false, "", 0, "", "")?;
+    Result::Ok(rc)
+}
+fn outer_exec() -> Result<i64, ProcErr> needs { Process } {
+    let +rc = inner_exec()?;
+    Result::Ok(rc)
+}
+fn inner_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = Process.run_bin_out(bin, "", "", "", "", "")?;
+    Result::Ok(out)
+}
+fn outer_run(+bin: String) -> Result<String, ProcErr> needs { Process } {
+    let +out = inner_run(bin)?;
+    Result::Ok(out)
+}
+fn main() -> String {
+    provide { RealProcess } {
+        let +s1 = match outer_exec() {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v.to_string()}",
+            Result::Err(e) => f"EMSG=${e.msg}|ETRACE=${e.trace()}",
+        };
+        let +s2 = match outer_run("") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"RMSG=${e.msg}|RTRACE=${e.trace()}",
+        };
+        f"${s1}||${s2}"
+    }
+}
+"#;
+        let +drop_src = "fn bad() -> u64 needs { Process } { let _ = Process.run_bin_out(\"echo\", \"hi\", \"\", \"\", \"\", \"\"); 0 }\nfn main() -> u64 { provide { RealProcess } { bad() } }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_proc_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_proc_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let +out_env = Core.Proc.run_env("sh", "DIRT_PROC_TEST_K", "ok99", "-c", "printf '%s' \"$DIRT_PROC_TEST_K\"");
+        let +out_stdin = Core.Proc.run_stdin("cat", "", "", "stdin_ok_7");
+        let +erb_rc = provide { RealIo } { Db.Runner.eval_run_bin("/bin/true") };
+        assert_eq(rc_bin, 0, "strict_process trace binary compiles")
+            .wrap_add(assert_eq(erb_rc, 0, "Core.Runner.eval_run_bin works"))
+            .wrap_add(assert(out.contains("EMSG=ERROR: ProcEmptyArgv"), f"ProcErr exec msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("ETRACE=") && out.contains("Process.exec") && out.contains("inner_exec") && out.contains("outer_exec"), f"ProcErr exec Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(out.contains("RMSG=ERROR: ProcEmptyBin"), f"ProcErr run_bin_out msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("RTRACE=") && out.contains("Process.run_bin_out") && out.contains("inner_run") && out.contains("outer_run"), f"ProcErr run_bin_out Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Process.run_bin_out rejected with DroppedResult: ${r_drop.err}"))
+            .wrap_add(assert(out_env.starts_with("0\nok99"), f"Core.Proc.run_env works: ${out_env}"))
+            .wrap_add(assert(out_stdin.starts_with("0\nstdin_ok_7"), f"Core.Proc.run_stdin works: ${out_stdin}"))
+    } }
+}
+
+host_test Test.AxiomContracts.selftest_strict_sqlite_and_unconditional_contract() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } {
+        let +src = r#"effect Sqlite {
+    fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>;
+}
+extern layer RealSqlite : Sqlite {
+    fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>;
+}
+fn inner_sql(+sql: String) -> Result<String, DbErr> needs { Sqlite } {
+    let +s = Sqlite.exec(":memory:", sql, "", "", "")?;
+    Result::Ok(s)
+}
+fn outer_sql(+sql: String) -> Result<String, DbErr> needs { Sqlite } {
+    let +s = inner_sql(sql)?;
+    Result::Ok(s)
+}
+fn main() -> String {
+    provide { RealSqlite } {
+        match outer_sql("SELECT * FROM nonexistent_dirt_strict_tbl_999") {
+            Result::Ok(v) => f"UNEXPECTED_OK:${v}",
+            Result::Err(e) => f"MSG=${e.msg}|TRACE=${e.trace()}",
+        }
+    }
+}
+"#;
+        let +drop_src = "effect Sqlite { fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nextern layer RealSqlite : Sqlite { fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }\nfn bad() -> u64 needs { Sqlite } { let _ = Sqlite.exec(\":memory:\", \"SELECT 1\", \"\", \"\", \"\"); 0 }\nfn main() -> u64 { provide { RealSqlite } { bad() } }\n";
+        let +bad_fs = "effect Fs { fn bad() -> String; }\nextern layer RealFs for Fs {}\nfn main() -> u64 { 0 }\n";
+        let +bad_sq = "effect Sqlite { fn bad() -> String; }\nextern layer RealSqlite for Sqlite {}\nfn main() -> u64 { 0 }\n";
+        let +r_drop = Emit.Build.compile_dirt_source(drop_src);
+        let +r_bad_fs = Emit.Build.compile_dirt_source(bad_fs);
+        let +r_bad_sq = Emit.Build.compile_dirt_source(bad_sq);
+        let +rc_bin = Emit.Build.compile_direct_bin(src, "/tmp/dt_strict_sqlite_trace.bin");
+        let +out = if rc_bin == 0 { Core.Proc.run_out("/tmp/dt_strict_sqlite_trace.bin", "", "", "", "", "") } else { "BIN_FAIL" };
+        let _bt = Db.Policy.budget_ensure_table(":memory:");
+        let +ok_val = Core.Sql.run(":memory:", Core.Sql.select_val("42"));
+        let +err_val = Core.Sql.run(":memory:", Core.Sql.from("nonexistent_dirt_strict_tbl_999").select("*"));
+        assert_eq(rc_bin, 0, "strict_sqlite trace binary compiles")
+            .wrap_add(assert(out.contains("MSG=ERROR"), f"DbErr msg non-empty: ${out}"))
+            .wrap_add(assert(out.contains("TRACE=") && out.contains("Sqlite.exec") && out.contains("inner_sql") && out.contains("outer_sql"), f"DbErr Zig-style trace across ?: ${out}"))
+            .wrap_add(assert(r_drop.err.contains("DroppedResult"), f"let _ = Sqlite.exec rejected with DroppedResult: ${r_drop.err}"))
+            .wrap_add(assert_eq(ok_val, "42", "Core.Sql.exec returns Ok value"))
+            .wrap_add(assert(err_val.starts_with("ERROR"), f"Core.Sql.exec returns Err msg: ${err_val}"))
+            .wrap_add(assert(r_bad_fs.err.contains("FallibleEffectMustReturnResult"), f"RealFs legacy exemption gone: ${r_bad_fs.err}"))
+            .wrap_add(assert(r_bad_sq.err.contains("FallibleEffectMustReturnResult"), f"RealSqlite legacy exemption gone: ${r_bad_sq.err}"))
+    } } }
+}
+
+host_test Test.AxiomContracts.selftest_subprocess_suite_selection_and_incr_check() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +db = "/tmp/dt_subproc_incr.db";
+        let _rm = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _sh = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn Emit.Build.compile_dirt_source() -> u64 { 0 }"));
+        let _sh2 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Test.SuiteVcs.fake_cli").set("kind", "host_test").set("hash", "ht1").set_int("ord", "2").set("src", "host_test Test.SuiteVcs.fake_cli() { 0 }"));
+        let _sh3 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Db.Ops.helper").set("kind", "fn").set("hash", "h2").set_int("ord", "3").set("src", "fn Db.Ops.helper(x: u64) -> u64 { x }"));
+        let _di0 = Db.Schema.ensure_def_iface(db);
+        let _di1 = Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("iface_hash", "if1").set("impl_hash", "h1"));
+        let _di2 = Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", "main").set("name", "Db.Ops.helper").set("iface_hash", "if2").set("impl_hash", "h2"));
+        let _cv = Db.Schema.ensure_test_cov(db);
+        let _cv2 = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov_b").set("branch", "$shared").set("test", "Test.SuiteVcs.fake_cli").set("def", "Test.SuiteVcs.fake_cli").set("hash", "ht1:fixture"));
+        let _sn = Db.Inspect.db_save_check_snap(db, "main");
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let _ch = Core.Sql.run(db, Core.Sql.update("defs").set("src", "fn Db.Ops.helper(x: u64) -> u64 { x.wrap_add(1) }").set("hash", "h2_new").where_eq("branch", "dev").where_eq("name", "Db.Ops.helper"));
+        let _di3 = Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", "dev").set("name", "Emit.Build.compile_dirt_source").set("iface_hash", "if1").set("impl_hash", "h1"));
+        let _di4 = Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", "dev").set("name", "Db.Ops.helper").set("iface_hash", "if2").set("impl_hash", "h2_new"));
+        let +sel = Db.QueryCli.select_affected_tests(db, "dev", "fixture");
+        let _add = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.brand_new", "fn Db.Ops.brand_new(x: u64) -> u64 { x }", "add fn");
+        let +sl = Db.Inspect.db_check_incr_slice(db, "dev");
+        let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sel.contains("Test.SuiteVcs.fake_cli"), f"Db.* change selects Test.SuiteVcs.* even without static cov edge: ${sel}")
+            .wrap_add(assert(sl.contains("Db.Ops.brand_new"), f"adding a brand-new fn keeps dirt check incremental: ${sl}"))
+    } } } }
+}
+

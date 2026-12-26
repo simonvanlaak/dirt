@@ -1,3 +1,14 @@
+fn Db.Receipt.batch(+manifest_hash: String, +certs: String) -> String {
+    Core.Hash.content_hash(f"checked-certificates-v1\n${manifest_hash}\n${certs}")
+}
+
+fn Db.Receipt.certificates(+db: String, +branch: String) -> String needs { Sqlite } {
+    // WHY: One ordered read binds the exact subjects and steps. Reject embedded record delimiters and NULs.
+    let +cols = "CASE WHEN instr(law_name || subject || steps, char(10)) OR instr(law_name || subject || steps, char(0)) OR instr(law_name || subject || steps, char(124)) THEN '!' ELSE law_name || '|' || subject || '|' || steps END";
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select(cols).where_eq("branch", branch).order_by("law_name", ""));
+    if raw.starts_with("ERROR") || raw == "OK" { "" } else { raw }
+}
+
 fn Db.Receipt.key(+name: String, +script: String, +steps: String) -> String {
     // WHY: Exclude just the generated source snapshot field. Keep the entire lowered dependency slice and manual proof.
     let +rows = script.split("\n");
@@ -30,21 +41,30 @@ fn Db.Receipt.local(+db: String, +slot: String, +payload: String) -> String need
 }
 
 fn Db.Receipt.publish(+slot: String, +db: String, +br: String, +ch: String, +cr: CompileRes, +trusted: Map<String, u64>) -> u64 needs { Process, Sqlite, Arena } {
-    if slot == "" || trusted.contains(Core.Hash.content_hash("checked:".concat(ch))) { 0 } else {
-        let (output, hits) = for (sb, n) = (StrBuf::new(), 0.to_u64()); i in 0..cr.law_names.len() {
+    if slot == "" { 0 } else {
+        let +raw = Db.Receipt.certificates(db, br);
+        let +rows = raw.split("\n");
+        let +certs = for m = Core.Str.empty_str_map(); row in rows {
+            let +fields = row.split("|");
+            if fields.len() != 3 { m } else { m.insert(fields.get_str(0).concat("|").concat(fields.get_str(1)), fields.get_str(2)) }
+        };
+        let (output, hits, count) = for (sb, n, valid_count) = (StrBuf::new(), 0.to_u64(), 0.to_u64()); i in 0..cr.law_names.len() {
             let +name = cr.law_names.get_str(i);
             let +script = cr.law_smts.get_str(i);
-            let +steps = Smt.Cert.lookup(db, br, name, script);
+            let +steps = certs.get_str(name.concat("|").concat(Smt.Cert.subject(name, script)));
             let +id = Db.Receipt.key(name, script, steps);
             let +known = trusted.contains(id);
             // WHY: A database read after verification may return different steps. Check those exact bytes before trusting them.
             let mark = Arena.mark();
             let valid = steps != "" && (known || (Smt.Derive.manual_valid(script) && Smt.Replay.check(script, steps)));
             let _reset = Arena.reset(mark);
-            if valid { (sb.push(id).push("\n"), if known { n +| 1 } else { n }) } else { (sb, n) }
+            if valid { (sb.push(id).push("\n"), if known { n +| 1 } else { n }, valid_count +| 1) } else { (sb, n, valid_count) }
         };
         let +tag = if cr.law_names.len() == 0 { "empty:" } else { "checked:" };
-        let +data = output.push(Core.Hash.content_hash(tag.concat(ch))).finish();
+        let +complete = if count > 0 && count == cr.law_names.len() && count == certs.len() && count == rows.len() {
+            output.push(Db.Receipt.batch(ch, raw)).push("\n")
+        } else { output };
+        let +data = complete.push(Core.Hash.content_hash(tag.concat(ch))).finish();
         let +payload = Core.Hash.content_hash(slot.concat(data)).concat("\n").concat(data);
         let _saved = if payload.len() <= 120000 { Db.Receipt.local(db, slot, payload) } else { "" };
         hits
