@@ -94,7 +94,12 @@ async function invoke(name,event,env){
   function vector(p,binary){
     const n=p?Number(load(p,0)):0;
     const out=binary?new Uint8Array(n):new Array(n);
-    for(let i=n-1;i>=0;i--,p=load(p,8))out[i]=binary?Number(load(p,24)):str(load(p,24));
+    const seen=new Set();
+    while(p&&seen.size<n){
+      const i=Number(load(p,16));
+      if(!seen.has(i)){out[i]=binary?Number(load(p,24)):str(load(p,24));seen.add(i)}
+      p=load(p,8);
+    }
     return out;
   }
   async function call(code,a,b,c,d,e,f){
@@ -117,7 +122,13 @@ async function invoke(name,event,env){
     if(op==="Crypto.random_u64")return crypto.getRandomValues(new BigUint64Array(1))[0];
     if(op==="Crypto.sha256")return put(hex(await subtle.digest("SHA-256",bytes(a))));
     if(op.startsWith("Crypto.hmac_sha256")){
-      const key=await subtle.importKey("raw",bytes(a),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+      let secret=bytes(a);
+      if(op==="Crypto.hmac_sha256_hex_key"){
+        const encoded=str(a);
+        if(!/^(?:[0-9a-fA-F]{2})*$/.test(encoded))throw TypeError("invalid hexadecimal key");
+        secret=Uint8Array.from(encoded.match(/../g)??[],x=>parseInt(x,16));
+      }
+      const key=await subtle.importKey("raw",secret.length?secret:new Uint8Array(64),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
       return put(hex(await subtle.sign("HMAC",key,bytes(b))));
     }
     if(op.startsWith("Crypto.jwt_")){
@@ -169,7 +180,7 @@ async function invoke(name,event,env){
         stream.chunk=stream.chunk.subarray(data.length);
         return ok(pack(data));
       }
-      if(op==="HttpClient.request_ex"||op==="HttpClient.request_bytes"||op==="HttpClient.stream_open"){
+      if(op==="Http.request"||op==="HttpClient.request_ex"||op==="HttpClient.request_bytes"||op==="HttpClient.stream_open"){
         const headers=new Headers(),method=str(a);
         for(const line of str(c).split(/\r?\n/).filter(Boolean)){
           const i=line.indexOf(":");if(i<1)return fail(op);headers.append(line.slice(0,i),line.slice(i+1).trim());
@@ -189,7 +200,8 @@ async function invoke(name,event,env){
           streams.set(id,{head,reader:res.body?.getReader(),chunk:new Uint8Array()});
           return ok(id);
         }
-        return ok(put(await limited(res.body,1048575)));
+        const hdrs=Array.from(res.headers,([k,v])=>k+": "+v).join("\n");
+        return ok(put(res.status+"\n"+hdrs+"\n\n"+await limited(res.body,1048575)));
       }
       throw Error("unsupported operation");
     }catch{return fail(op)}
@@ -215,7 +227,7 @@ export default {
 }
 
 fn Db.Worker.portable_hashes()->String {
-    let +names = "|Rt.Data.rt__blake3_hex|Rt.Data.rt_b3_chunk_s|Rt.Data.rt_b3_chunks_s|Rt.Data.rt_b3_compress_s|Rt.Data.rt_b3_final_s|Rt.Data.rt_b3_g|Rt.Data.rt_b3_load_blk_s|Rt.Data.rt_b3_merge_s|Rt.Data.rt_b3_perm|Rt.Data.rt_b3_round|Rt.Data.rt_rotr32|Rt.Core.rt_hex_dig|Rt.Core.rt_memcpy|Rt.Core.rt_memcpy_loop|";
+    let +names = "|Rt.Core.rt__str_trim|Rt.Core.rt_trim_l|Rt.Core.rt_trim_r|Rt.Core.rt_is_ws|Rt.Text.rt__str_is_valid_utf8|Rt.Text.rt_utf8_loop|Rt.Text.rt__str_parse_u64|Rt.Text.rt__str_is_uint|Rt.Text.rt_is_uint_loop|Rt.Text.rt_parse_u64_loop|Rt.Data.rt__blake3_hex|Rt.Data.rt_b3_chunk_s|Rt.Data.rt_b3_chunks_s|Rt.Data.rt_b3_compress_s|Rt.Data.rt_b3_final_s|Rt.Data.rt_b3_g|Rt.Data.rt_b3_load_blk_s|Rt.Data.rt_b3_merge_s|Rt.Data.rt_b3_perm|Rt.Data.rt_b3_round|Rt.Data.rt_rotr32|Rt.Core.rt_hex_dig|Rt.Core.rt_memcpy|Rt.Core.rt_memcpy_loop|";
     let +src = Ir.RtBundle.tier_src(1).concat("\n").concat(Ir.RtBundle.tier_src(2));
     let +ts = Syntax.Lex.lex_source(src);
     let +n = ts.kinds.len();
@@ -226,7 +238,7 @@ fn Db.Worker.portable_hashes()->String {
             out.push("\n@runtime(wasm) ").push(src.slice(ts.offsets.get_u64(i),ts.offsets.get_u64(end.sat_sub(1)).wrap_add(1)))
         } else { out }
     };
-    buf.finish().replace("Rt.Core.rt__str_len(","Rt.Wasm.rt__str_len(").replace("Rt.Core.rt_str_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_rc_release(scratch)","Rt.Wasm.dirt_wasm_free_ptr(scratch)")
+    buf.finish().replace("Rt.Core.rt__str_slice(","Rt.WasmColl.rt__str_slice(").replace("Rt.Core.rt__str_len(","Rt.Wasm.rt__str_len(").replace("Rt.Core.rt_str_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_rc_release(scratch)","Rt.Wasm.dirt_wasm_free_ptr(scratch)")
 }
 
 fn Db.Worker.target(+db:String,+branch:String,+out:String,+target:String)->u64 needs {Fs,Process,Sqlite,Io} {

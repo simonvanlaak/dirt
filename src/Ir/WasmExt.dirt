@@ -22,7 +22,7 @@ fn Ir.WasmExt.collection(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:Direct
     let +ty = ar.s2.get_str(nid);
     let +m = ar.s1.get_str(nid);
     let +push = m == "push";
-    let +insert = m == "insert";
+    let +insert = "|insert|set|".contains(f"|${m}|");
     let +mode = Ir.WasmExt.key_mode(ty,ar.ty.get_str(ar.b.get_u64(nid)));
     if "|len|is_empty|".contains(f"|${m}|") {
         let +c = Ir.WasmExt.call_by_name(ctx,"rt__coll_len");
@@ -32,7 +32,7 @@ fn Ir.WasmExt.collection(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:Direct
         let +a = Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.b.get_u64(nid),syms,pre,depth);
         let +b = if insert { Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.c.get_u64(nid),syms,a,depth) } else { a };
         let +c = Ir.Bin.with_buf(b,Ir.Bin.p2(b.buf,66,if push { 2 } else { mode }));
-        if push || insert { Ir.WasmExt.call_by_name(c,"rt__coll_put") }
+        if push || insert { Ir.WasmExt.call_by_name(c,if m == "set" { "rt__coll_set" } else { "rt__coll_put" }) }
         else { Ir.WasmExt.lookup(c,m,ty) }
     }
 }
@@ -183,6 +183,9 @@ fn Ir.WasmExt.emit_method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, c
     let +c0 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
     if c0.err != "" { c0 } else if "|Vec|Map|".contains(f"|${lhs_ty}|") || lhs_ty.starts_with("Vec<") || lhs_ty.starts_with("Map<") {
         Ir.WasmExt.collection(fuel.sat_sub(1),ar,nid,syms,c0,depth)
+    } else if "|is_some|is_none|".contains(f"|${mname}|") {
+        let +tag = c0.buf.push(167).push(41).push(3).push(0);
+        Ir.Bin.with_buf(c0,if mname.ends_with("_none") {Ir.Bin.p2(tag,80,173)}else{tag})
     } else if mname == "blake3" { Ir.WasmExt.call_by_name(c0,"rt__blake3_hex") } else if mname == "to_json" {
         let (c1, os) = Ir.Bin.alloc_slot(c0);
         let +c2 = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 33), os)), "rt__strbuf_new");
@@ -205,6 +208,8 @@ fn Ir.WasmExt.emit_method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, c
     } else if mname == "is_empty" {
         let +c1 = Ir.WasmExt.call_by_name(c0, "rt__str_len");
         if c1.err != "" { c1 } else { Ir.Bin.with_buf(c1, Ir.Bin.p2(c1.buf, 80, 173)) }
+    } else if "|trim|is_valid_utf8|is_uint|parse_u64|".contains(f"|${mname}|") {
+        Ir.WasmExt.call_by_name(c0,"rt__str_".concat(mname))
     } else if mname == "json_escape" {
         Ir.WasmExt.call_by_name(c0, "rt__str_json_escape")
     } else if mname == "finish" {
