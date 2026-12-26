@@ -22,7 +22,7 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
             } else { (lines, records, e) }
         }
     };
-    if error != "" { Cli.Query.missing(error) } else { Cli.Result.rows(ls, rs, "{}") }
+    if error != "" { Cli.Query.related_missing(call, error) } else { Cli.Result.rows(ls, rs, "{}") }
 }
 
 fn Cli.Query.cat_names(+call: Cli.Contract.Call) -> Vec<String> needs { Sqlite } {
@@ -69,16 +69,22 @@ fn Cli.Query.grep(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlit
     let pat = call.operands.get_str(0).replace("\\|", "|");
     let raw = Cli.Query.grep_names(call, pat, regex);
     let names = if raw == "OK" || raw == "" || raw.starts_with("ERROR") { Core.Str.empty_strs() } else { raw.split("\n") };
-    let (ls, rs) = for (l, r) = (Core.Str.empty_strs(), Core.Str.empty_strs()); name in names {
-        let lines = Db.Schema.get_def_src(call.db, call.branch, name).split("\n");
-        let hits = Cli.Query.matches(lines, pat, regex);
-        Cli.Query.grep_lines(name, lines, hits, b, a, l, r)
-    };
-    if raw.starts_with("ERROR") { Cli.Result.text(3, "DbReadFailed", raw) }
-    else if ls.len() == 0 {
-        let rx = regex == false && (pat.contains("|") || pat.contains(".*") || pat.contains("\\.") || pat.starts_with("^"));
-        Cli.Result.text(1, "NoMatches", if rx { "hint: dirt grep is literal by default; pass -E for regex" } else { "" })
-    } else { Cli.Result.rows(ls, rs, "{}") }
+    let names_only = call.options.contains("-l") || call.options.contains("--names-only");
+    let direct = names_only && regex == false && pat.contains("\n") == false && names.len() > 0;
+    if direct { Cli.Query.table(0, raw, "name") } else {
+        let (ls, rs) = for (l, r) = (Core.Str.empty_strs(), Core.Str.empty_strs()); name in names {
+            let lines = Db.Schema.get_def_src(call.db, call.branch, name).split("\n");
+            let hits = Cli.Query.matches(lines, pat, regex);
+            if names_only {
+                if hits.len() == 0 { (l, r) } else { (l.push(name), r.push(f"{\"name\":\"${name.json_escape()}\"}")) }
+            } else { Cli.Query.grep_lines(name, lines, hits, b, a, l, r) }
+        };
+        if raw.starts_with("ERROR") { Cli.Result.text(3, "DbReadFailed", raw) }
+        else if ls.len() == 0 {
+            let rx = regex == false && (pat.contains("|") || pat.contains(".*") || pat.contains("\\.") || pat.starts_with("^"));
+            Cli.Result.text(1, "NoMatches", if rx { "No matches. Pass -E for regex." } else { "No matches." })
+        } else { Cli.Result.rows(ls, rs, "{}") }
+    }
 }
 
 fn Cli.Query.grep_lines(+name: String, +lines: Vec<String>, +hits: Vec<u64>, before: u64, after: u64, +ls: Vec<String>, +rs: Vec<String>) -> (Vec<String>, Vec<String>) {
@@ -106,7 +112,9 @@ fn Cli.Query.grep_lines(+name: String, +lines: Vec<String>, +hits: Vec<u64>, bef
 
 fn Cli.Query.grep_names(+call: Cli.Contract.Call, +pat: String, regex: bool) -> String needs { Sqlite } {
     let only = call.options.get_str("--def");
-    let base = Core.Sql.from("defs").select("name").where_eq("branch", call.branch);
+    let all = Core.Sql.from("defs").select("name").where_eq("branch", call.branch);
+    let ns = call.options.get_str("--ns").strip_suffix(".");
+    let base = if ns == "" { all } else { all.where_or(Core.Sql.pred().where_eq("name", ns).where_starts_with("name", Db.QueryCli.ns_prefix(ns))) };
     let q = if regex { base } else { Core.Query.with_where(base, "AND", "src", "", "CINSTR", pat) };
     let q1 = if only == "" { q } else { q.where_eq("name", only) };
     let exc = call.options.get_str("--exclude-ns");
@@ -139,6 +147,27 @@ fn Cli.Query.range(+rng: String, n: u64) -> (u64, u64) {
     let b = Core.Str.str_to_u64(v.get_str(1));
     let stop = if rng != "" && rng.contains("..") == false { a } else if b == 0 { n } else { b };
     (a.sat_sub(1), if stop > n { n } else { stop })
+}
+
+fn Cli.Query.related_missing(+call: Cli.Contract.Call, +name: String) -> Cli.Contract.Result needs { Sqlite } {
+    let parts = name.strip_suffix("*").split(".");
+    let leaf = parts.get_str(parts.len().sat_sub(1));
+    let base = Core.Sql.from("defs").select("name").where_eq("branch", call.branch);
+    let q = Core.Query.with_where(base, "AND", "name", "", "CINSTR", leaf);
+    let raw = if leaf == "" { "" } else { Core.Sql.run_ro(call.db, q.order_by("name", "").limit(64)) };
+    let rows = if Cli.Query.absent(raw) { Core.Str.empty_strs() } else { raw.split("\n") };
+    let (exact, near) = for (a, b) = (Core.Str.empty_strs(), Core.Str.empty_strs()); n in rows {
+        if n == leaf || n.ends_with(".".concat(leaf)) { if a.len() >= 4 { break (a, b) } else { (a.push(n), b) } }
+        else if b.len() < 4 && leaf.len() >= 3 { (a, b.push(n)) } else { (a, b) }
+    };
+    let found = if exact.len() > 0 { exact } else { near };
+    let builtins = if name == leaf { Emit.Core.std_prelude_for(f"provide { Real${name} } { }") } else { "" };
+    if builtins.contains(f"effect ${name} {") {
+        Cli.Result.text(3, "DefNotFound", f"error: DefNotFound (${name})\nBuilt-in effect supplied by Real${name}. Try dirt grep 'effect ${name} {' -l")
+    } else if found.len() == 0 { Cli.Query.missing(name) } else {
+        let extra = "\nRelated definitions: ".concat(Cli.Registry.join(found, ", "));
+        Cli.Result.text(3, "DefNotFound", f"error: DefNotFound (${name})${extra}")
+    }
 }
 
 @register(CliCommand, "search")
