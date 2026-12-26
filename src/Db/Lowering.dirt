@@ -1,0 +1,69 @@
+fn Db.Lowering.index(+src: String, +ts: TokStream, end: u64) -> (String, Map<String, String>) {
+    // WHY: Ordered headers and the prelude determine the shared declaration environment.
+    let +empty = Core.Str.empty_str_map();
+    let +limit = ts.kinds.len();
+    let (pos, headers, keys) = for state = (0.to_u64(), StrBuf::new(), empty); i in 0..limit {
+        let (p, h, m) = state;
+        if ts.offsets.get_u64(p) >= end { break state } else {
+            let +kind = ts.texts.get_str(p);
+            let +name = ts.texts.get_str(p +| 1);
+            let +open = Syntax.Token.find_tok_kind(limit, ts, p, limit, 6);
+            let +next = Core.Ast.skip_braced(limit, ts, open +| 1, 1);
+            let +stop = ts.offsets.get_u64(next -| 1) +| 1;
+            let +begin = ts.offsets.get_u64(p);
+            let +head = src.slice(begin, ts.offsets.get_u64(open));
+            if (kind != "fn" && kind != "law") || name == "" || m.contains(name) || ts.kinds.get_u64(p +| 2) != 4 || open <= p || next <= open || ts.kinds.get_u64(next -| 1) != 7 || stop > end || head.contains("needs") || head.contains("<") {
+                break (limit, h, empty)
+            } else {
+                let +key = src.slice(begin, stop).blake3();
+                (next, h.push(head.blake3()), m.insert(name, key))
+            }
+        }
+    };
+    if keys.len() < 2 || pos >= limit || ts.offsets.get_u64(pos) < end { ("", empty) } else {
+        (headers.push(src.slice(end, src.len())).finish().blake3(), keys)
+    }
+}
+
+fn Db.Lowering.publish(+db: String, +branch: String, +headers: String, +keys: Map<String, String>, +im: IrMod, +syms: SymTables) -> String needs { Sqlite } {
+    let +ds = im.decls;
+    let +out = for buf = StrBuf::new(); i in 0..ds.names.len() {
+        buf.push(Db.Lowering.row(keys, im, syms, i))
+    };
+    let +body = out.finish().strip_suffix("\n");
+    if body == "" || body.len() > 4194304 { "" } else {
+        let +put = Core.Sql.insert_or_replace("meta").set("key", "lowering:".concat(branch)).set("value", body);
+        let +rc = Core.Sql.run_tx(db, Core.Sql.tx().push(put));
+        if rc.starts_with("ERROR") { "" } else { "lower-v2".concat(headers).concat(body).blake3() }
+    }
+}
+
+fn Db.Lowering.read(+db: String, +branch: String, +headers: String, +keys: Map<String, String>, +trusted: Map<String, u64>) -> Map<String, String> needs { Sqlite } {
+    let +empty = Core.Str.empty_str_map();
+    if headers == "" || trusted.len() == 0 { empty } else {
+        // WHY: Only a private receipt for these exact bytes, compiler and ordered headers permits reuse.
+        let +body = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", "lowering:".concat(branch)).where("length(value)", "<=", "4194304"));
+        if body == "" || trusted.contains("lower-v2".concat(headers).concat(body).blake3()) == false { empty } else {
+            for m = empty; row in body.split("\n") {
+                let +parts = row.split("\t");
+                let +name = parts.get_str(1);
+                if parts.len() != 8 || keys.get_str(name) != parts.get_str(0) { m } else { m.insert("$lower:".concat(name), row) }
+            }
+        }
+    }
+}
+
+fn Db.Lowering.row(+keys: Map<String, String>, +im: IrMod, +syms: SymTables, i: u64) -> String {
+    let +ds = im.decls;
+    let +name = ds.names.get_str(i);
+    let +kind = ds.kinds.get_str(i);
+    let +key = keys.get_str(name);
+    let +k = kind.strip_prefix("cached_");
+    let +plain = k == "fn" || k == "law";
+    if key == "" || plain == false || ds.flags.get_u64(i).bit_and(16) != 0 { "" } else {
+        let +sr = Ir.EmitSmtSlice.checked_expr(im, i, syms);
+        let +row = f"${key}\t${name}\t${k}\t${ds.ret_tys.get_str(i)}\t${ds.smt_params.get_str(i)}\t${ds.smt_decls.get_str(i)}\t${ds.extra.get_str(i)}\t${sr.expr}";
+        if sr.err != "" || sr.expr == "" || row.contains("\n") || row.split("\t").len() != 8 { "" } else { row.concat("\n") }
+    }
+}
+

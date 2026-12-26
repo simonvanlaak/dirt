@@ -186,6 +186,8 @@ fn Db.Build.db_check_finish_ir(
     reuse: bool,
     +slot: String,
     +trusted: Map<String, u64>,
+    +headers: String,
+    +keys: Map<String, String>,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
     let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, Core.Hash.probe_z3_version(), tools.split("\t").get_str(4), trusted, 0, 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse);
@@ -212,7 +214,8 @@ fn Db.Build.db_check_finish_ir(
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
             // WHY: record_check just revalidated the complete input manifest, including the toolchain.
-            let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, trusted);
+            let +seal = if headers == "" { "" } else { Db.Lowering.publish(db, branch, headers, keys, im, syms) };
+            let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, trusted, seal);
             let _sn = Db.Inspect.save_verified_snap(db, branch, Core.Hash.content_hash(f"dirt-toolchain-v6\n${tools}"));
             let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
             0
@@ -327,7 +330,15 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
         let _e = Io.println("error: CheckInputsChanged");
         (9, "", false)
     } else {
-        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
+        let +expanded = Ir.Coro.expand_source(src);
+        let +input = expanded.concat(Emit.Core.std_prelude_for(expanded));
+        let +ts = Syntax.Lex.lex_source(input);
+        let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
+        let (headers, keys) = if eligible { Db.Lowering.index(input, ts, src.len()) } else { ("", Core.Str.empty_str_map()) };
+        let +prior = Db.Lowering.read(db, branch, headers, keys, trusted);
+        let +memo = if prior.len() == 0 { prior } else { prior.insert("$partial_lower", "1") };
+        let +out = Emit.Build.lower_selected(input, ts, false, true, memo);
+        let (im, syms) = (out.im, out.syms);
         let +cr = if im.err != "" {
             CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
         } else {
@@ -346,7 +357,9 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
                 (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
             }
         } else {
-            (Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted), "", false)
+            let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted, headers, keys);
+            let _report = if rc == 0 && prior.len() > 0 && as_json == false { Io.println(f"local lowering: ${prior.len()}/${keys.len()} reused") } else { true };
+            (rc, "", false)
         }
     }
 }

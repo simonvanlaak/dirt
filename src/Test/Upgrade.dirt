@@ -20,6 +20,37 @@ fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: Stri
     }
 }
 
+host_test Test.Upgrade.lowering_closure() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _leaf = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf(x: u64) -> u64 { x.sat_add(1) }", "first");
+            let _wrap = Db.Store.db_tee_src_core(db, "dev", "wrap", "fn wrap(x: u64) -> u64 { leaf(x) }", "caller");
+            let _law = Db.Store.db_tee_src_core(db, "dev", "ok", "law ok(x: u64) -> { wrap(x) >= x }", "transitive");
+            let +cold = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +warm = Test.Upgrade.invoke(job, "dev", "check", "");
+            let _edit = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf(x: u64) -> u64 { x.sat_add(42) }", "change length");
+            let +hit = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +cert = Db.Receipt.certificates(db, "dev");
+            let +full = Test.Upgrade.invoke(job, "dev", "check", "--full");
+            let +same = cert != "" && cert == Db.Receipt.certificates(db, "dev");
+            let _damage = Core.Sql.run(db, Core.Sql.update("meta").set("value", "damaged").where_eq("key", "lowering:dev"));
+            let _again = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf(x: u64) -> u64 { x.sat_add(3) }", "recover");
+            let +fallback = Test.Upgrade.invoke(job, "dev", "check", "");
+            let _sig = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf(x: u64) -> bool { true }", "break caller");
+            let +bad = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +ref = Test.Upgrade.invoke(job, "dev", "check", "--full");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold.starts_with("0\n") && hit.starts_with("0\n") && full.starts_with("0\n") && same, "transitive subjects and certificates match full verification")
+                .wrap_add(assert(warm.contains("local receipts:") == false || hit.contains("local lowering: 2/3 reused"), "unchanged caller and law skip lowering"))
+                .wrap_add(assert(fallback.starts_with("0\n") && fallback.contains("local lowering:") == false, "discard modified cache"))
+                .wrap_add(assert(bad.starts_with("5\n") && ref.starts_with("5\n"), "signature change rechecks the caller"))
+        }
+    }
+}
+
 host_test Test.Upgrade.native_cache() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
@@ -147,7 +178,7 @@ host_test Test.Upgrade.selftest_local_receipts() {
             assert(cold.starts_with("0\n") && warm.starts_with("0\n") && cold.contains("local receipts:") == false && (available == false || warm.contains("2/2 reused")), "warm check with private receipts or uncached fallback")
                 .wrap_add(assert(available == false || json.contains("\"cached\":true"), "complete certificate batch skips lowering"))
                 .wrap_add(assert(full.starts_with("0\n") && full.contains("cached") == false && full.contains("reused") == false, "full verification bypasses all proof caches"))
-                .wrap_add(assert(partial.starts_with("0\n") && (available == false || partial.contains("1/2 reused")), "dependency edit invalidates only the affected proof"))
+                .wrap_add(assert(partial.starts_with("0\n") && (available == false || (partial.contains("1/2 reused") && partial.contains("local lowering: 2/3 reused"))), "dependency edit invalidates only the affected proof"))
                 .wrap_add(assert(fixed.starts_with("0\n") && fixed.contains("2/2 reused") == false, "modified certificate cannot reuse receipt"))
                 .wrap_add(assert(incremental.starts_with("6\n") && fresh.starts_with("6\n") && merge_gate == 6, "invalid dependency rejected in both modes and merge"))
         }

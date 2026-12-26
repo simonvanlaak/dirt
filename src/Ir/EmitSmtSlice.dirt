@@ -1,5 +1,15 @@
 struct Ir.EmitSmtSlice.WhileObligations { entry: String, step: String, post: String, err: String }
 
+fn Ir.EmitSmtSlice.checked_expr(+m: IrMod, idx: u64, +syms: SymTables) -> ExprRes {
+    let +ds = m.decls;
+    let +kind = ds.kinds.get_str(idx);
+    if kind == "cached_fn" || kind == "cached_law" {
+        ExprRes { pos: 0, stmts: "", expr: ds.extra2.get_str(idx), ty: ds.ret_tys.get_str(idx), counter: 0, err: "" }
+    } else {
+        Ir.EmitSmt.expr(m.arena.op.len().wrap_mul(4).wrap_add(64), m, ds.roots.get_u64(idx), syms, Core.Str.empty_str_map())
+    }
+}
+
 fn Ir.EmitSmtSlice.close_refs_loop(
     rem: u64,
     qi: u64,
@@ -29,7 +39,7 @@ fn Ir.EmitSmtSlice.collect_defs_loop(
     } else {
         let +ds = m.decls;
         let +ar = m.arena;
-        let +kd = ds.kinds.get_str(idx);
+        let +kd = Ir.EmitSmtSlice.source_kind(ds.kinds.get_str(idx));
         let +nm = ds.names.get_str(idx);
         let +sp = ds.smt_params.get_str(idx);
         let +ex = ds.extra.get_str(idx);
@@ -42,7 +52,7 @@ fn Ir.EmitSmtSlice.collect_defs_loop(
         if is_while == false && is_fn && ex == "" && nm.starts_with("rt_") == false && nm.starts_with("ext__") == false && nm.starts_with("__dirt_") == false {
             let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
             if rsort != "" && sp != "SKIP" {
-                let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
+                let +sf = Ir.EmitSmtSlice.checked_expr(m, idx, syms);
                 if sf.err == "" {
                     let +sym = "fn__".concat(nm);
                     let +def_kw = if sf.expr.contains(f"(${sym} ") { "(define-fun-rec " } else { "(define-fun " };
@@ -104,11 +114,9 @@ fn Ir.EmitSmtSlice.emit_law(
     let +nm = m.decls.names.get_str(idx);
     let +sd = m.decls.smt_decls.get_str(idx);
     let +ex = m.decls.extra.get_str(idx);
-    let +root = m.decls.roots.get_u64(idx);
     let +fl = m.decls.flags.get_u64(idx);
-    let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
     let +has_manual = fl.bit_and(4) != 0;
-    let +sr = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+    let +sr = Ir.EmitSmtSlice.checked_expr(m, idx, syms);
     if sr.err != "" {
         let +is_skip = sr.err.starts_with("SkipSmt");
         let +why = if sr.err.starts_with("SkipSmt:") { f" (${sr.err.slice(8, sr.err.len())})" } else { "" };
@@ -249,7 +257,7 @@ fn Ir.EmitSmtSlice.mod_loop(
             if ob.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ob.err } } else {
                 Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
             }
-        } else if kd == "law" {
+        } else if kd == "cached_law" || kd == "law" {
             // WHY: a single self-tail call keeps stack use independent of the number of laws.
             let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, graph, lnames, llines);
             if err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: err } } else {
@@ -339,5 +347,9 @@ fn Ir.EmitSmtSlice.slice_for_law(
     let +needed = Ir.EmitSmtSlice.close_refs_loop(order.len().wrap_add(4), 0, def_map, s2, q2);
     let +sb = Ir.EmitSmtSlice.emit_order_loop(order.len().wrap_add(1), 0, order, def_map, needed, StrBuf::new());
     if lem_txt != "" { sb.push(lem_txt).finish() } else { sb.finish() }
+}
+
+fn Ir.EmitSmtSlice.source_kind(+kind: String) -> String {
+    if kind == "cached_fn" { "fn" } else { kind }
 }
 
