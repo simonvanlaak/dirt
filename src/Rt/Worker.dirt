@@ -1,0 +1,44 @@
+host_test Rt.Worker.selftest_exports() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-worker-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','consumer')
+ src='''effect Prefix { fn get()->String; }
+layer Text(x:String): Prefix {fn get()->String {x}}
+fn helper(s:String)->String {
+ let m=Map::new().insert("k",s);
+ let v=Vec::new().push(13).push(29);
+ let (a,b)=(v.get_u64(0),v.get_u64(1));
+ if a.wrap_add(b)==42 && m.contains("k") {m.get_str("k")} else {"bad"}
+}
+@export fn edge_fetch(input:String)->String {provide {Text(input)} {helper(Prefix.get())}}
+@export fn edge_scheduled(input:String)->String {provide {RealCrypto}{Crypto.blake3(input)}}
+fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}else{"no"}}}'''
+ cli('-b','consumer','tee','--msg','worker',src=src)
+ cli('-b','consumer','build','--target','cf-worker','edge')
+ assert b'unreachable-marker' not in open('edge/app.wasm','rb').read()
+ assert 'WebAssembly.Suspending' in open('edge/worker.js').read()
+ sp.run(['node','-e','''const fs=require("fs"),assert=require("assert");
+ const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("edge/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
+ assert(!ex.main);
+ const p=ex.dirt_wasm_alloc(4n);
+ new Uint8Array(ex.memory.buffer,Number(p),3).set([97,98,99]);
+ const read=q=>Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString();
+ assert.equal(read(ex.edge_fetch(p)),"abc");
+ assert.equal(read(ex.edge_scheduled(p)),"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");'''],check=True)
+ cli('-b','consumer','tee','--no-check','--msg','unsupported',src='@export fn edge_fetch(input:String)->String {provide {RealFs}{if Fs.exists(input) {"yes"}else{"no"}}}')
+ err=cli('-b','consumer','build','bad','--target','cf-worker',fail=True)
+ assert 'UnsupportedWorkerEffect: Fs.exists' in err,err
+"#;
+        let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
+        assert(out.starts_with("0\n"),out)
+    }
+}
+

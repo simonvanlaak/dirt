@@ -1,0 +1,93 @@
+@runtime(wasm) fn Rt.WasmColl.parts(rem:u64,s:u64,sep:u64,n:u64,size:u64,i:u64,start:u64,acc:u64)->u64 {
+    if rem == 0 || i >= n || size == 0 { Rt.WasmColl.rt__coll_put(acc,0,Rt.WasmColl.rt__str_slice(s,start,n),2) }
+    else if size <= n.sat_sub(i) && Rt.Wasm.w_sub_at(size,s,i,sep,0,size) == 1 {
+        let +v = Rt.WasmColl.rt__coll_put(acc,0,Rt.WasmColl.rt__str_slice(s,start,i),2);
+        Rt.WasmColl.parts(rem.sat_sub(1),s,sep,n,size,i.wrap_add(size),i.wrap_add(size),v)
+    } else { Rt.WasmColl.parts(rem.sat_sub(1),s,sep,n,size,i.wrap_add(1),start,acc) }
+}
+
+@runtime(wasm) fn Rt.WasmColl.replace_loop(rem:u64,s:u64,from:u64,to:u64,n:u64,size:u64,i:u64,start:u64,acc:u64)->u64 {
+    if rem == 0 || i >= n || size == 0 { Rt.Wasm.rt__strbuf_finish(Rt.Wasm.rt__strbuf_push(acc,Rt.WasmColl.rt__str_slice(s,start,n))) }
+    else if size <= n.sat_sub(i) && Rt.Wasm.w_sub_at(size,s,i,from,0,size) == 1 {
+        let +v = Rt.Wasm.rt__strbuf_push(Rt.Wasm.rt__strbuf_push(acc,Rt.WasmColl.rt__str_slice(s,start,i)),to);
+        Rt.WasmColl.replace_loop(rem.sat_sub(1),s,from,to,n,size,i.wrap_add(size),i.wrap_add(size),v)
+    } else { Rt.WasmColl.replace_loop(rem.sat_sub(1),s,from,to,n,size,i.wrap_add(1),start,acc) }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_contains(p:u64,key:u64,mode:u64)->u64 {
+    if Rt.WasmColl.rt__coll_find(p,p,key,mode) == 0 { 0 } else { 1 }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_find(rem:u64,p:u64,key:u64,mode:u64)->u64 {
+    if rem == 0 || p == 0 { 0 } else {
+        let +k = __dirt_ld64(p,16);
+        let +hit = if mode == 1 { Rt.Wasm.rt__str_eq(k,key) == 1 } else { k == key };
+        if hit { p } else { Rt.WasmColl.rt__coll_find(rem.sat_sub(1),__dirt_ld64(p,8),key,mode) }
+    }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_get(p:u64,key:u64,mode:u64)->u64 {
+    let +hit = Rt.WasmColl.rt__coll_find(p,p,key,mode);
+    if hit == 0 { 0 } else { __dirt_ld64(hit,24) }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_len(p:u64)->u64 { if p == 0 { 0 } else { __dirt_ld64(p,0) } }
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_option(p:u64,key:u64,mode:u64)->u64 {
+    let +hit = Rt.WasmColl.rt__coll_find(p,p,key,mode);
+    let +opt = Rt.Wasm.dirt_wasm_alloc(16);
+    if hit == 0 { opt } else {
+        let _tag = __dirt_st64(opt,0,1);
+        let _val = __dirt_st64(opt,8,__dirt_ld64(hit,24));
+        opt
+    }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__coll_put(p:u64,key:u64,value:u64,mode:u64)->u64 {
+    let +n = Rt.WasmColl.rt__coll_len(p);
+    let +k = if mode == 2 { n } else { key };
+    let +old = if mode == 2 { 0 } else { Rt.WasmColl.rt__coll_find(p,p,k,mode) };
+    let +ptr = Rt.Wasm.dirt_wasm_alloc(32);
+    let _a = __dirt_st64(ptr,0,if old == 0 { n.wrap_add(1) } else { n });
+    let _b = __dirt_st64(ptr,8,p);
+    let _c = __dirt_st64(ptr,16,k);
+    let _d = __dirt_st64(ptr,24,value);
+    ptr
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_byte_at(s:u64,i:u64)->u64 {
+    if i < Rt.Wasm.rt__str_len(s) { __dirt_ld8(s,i) } else { 0 }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_ends_with(hay:u64,ned:u64)->u64 {
+    let +n = Rt.Wasm.rt__str_len(ned);
+    let +h = Rt.Wasm.rt__str_len(hay);
+    if n > h { 0 } else { Rt.Wasm.w_sub_at(n,hay,h.sat_sub(n),ned,0,n) }
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_replace(s:u64,from:u64,to:u64)->u64 {
+    let +n = Rt.Wasm.rt__str_len(s);
+    let +size = Rt.Wasm.rt__str_len(from);
+    Rt.WasmColl.replace_loop(n.wrap_add(1),s,from,to,n,size,0,0,Rt.Wasm.rt__strbuf_new())
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_slice(s:u64,a:u64,b:u64)->u64 {
+    let +len = Rt.Wasm.rt__str_len(s);
+    let +n = (if b > len { len } else { b }).sat_sub(a);
+    let +p = Rt.Wasm.dirt_wasm_alloc(n.wrap_add(1));
+    let _c = Rt.Wasm.w_memcpy(n,p,0,s,a,n,0);
+    let _tag = __dirt_st64(p.sat_sub(8),0,n.bit_or(15084615963271757824));
+    p
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_split(s:u64,sep:u64)->u64 {
+    let +n = Rt.Wasm.rt__str_len(s);
+    let +size = Rt.Wasm.rt__str_len(sep);
+    Rt.WasmColl.parts(n.wrap_add(1),s,sep,n,size,0,0,0)
+}
+
+@runtime(wasm) fn Rt.WasmColl.rt__str_starts_with(hay:u64,ned:u64)->u64 {
+    let +n = Rt.Wasm.rt__str_len(ned);
+    if n > Rt.Wasm.rt__str_len(hay) { 0 } else { Rt.Wasm.w_sub_at(n,hay,0,ned,0,n) }
+}
+

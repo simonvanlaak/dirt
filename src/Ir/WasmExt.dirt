@@ -8,12 +8,55 @@ fn Ir.WasmExt.call_by_name(ctx: DirectCtx, +name: String) -> DirectCtx {
     let +un = "fn_u__".concat(name);
     if ctx.fn_idx.contains(name) {
         let +fidx = ctx.fn_idx.get_u64(name).sat_sub(1);
-        Ir.Bin.with_buf(ctx, Ir.Bin.uleb(10, Ir.Bin.p1(ctx.buf, 16), fidx))
+        Ir.Worker.call(ctx, name, fidx)
     } else if ctx.fn_idx.contains(un) {
         let +fidx = ctx.fn_idx.get_u64(un).sat_sub(1);
-        Ir.Bin.with_buf(ctx, Ir.Bin.uleb(10, Ir.Bin.p1(ctx.buf, 16), fidx))
+        Ir.Worker.call(ctx, un, fidx)
     } else {
         Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: missing rt fn '${name}'")
+    }
+}
+
+fn Ir.WasmExt.collection(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+    let +ty = ar.s2.get_str(nid);
+    let +m = ar.s1.get_str(nid);
+    let +push = m == "push";
+    let +insert = m == "insert";
+    let +mode = Ir.WasmExt.key_mode(ty,ar.ty.get_str(ar.b.get_u64(nid)));
+    if "|len|is_empty|".contains(f"|${m}|") {
+        let +c = Ir.WasmExt.call_by_name(ctx,"rt__coll_len");
+        if m == "len" { c } else { Ir.Bin.with_buf(c,Ir.Bin.p2(c.buf,80,173)) }
+    } else {
+        let +pre = if push { Ir.Bin.with_buf(ctx,Ir.Bin.p2(ctx.buf,66,0)) } else { ctx };
+        let +a = Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.b.get_u64(nid),syms,pre,depth);
+        let +b = if insert { Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.c.get_u64(nid),syms,a,depth) } else { a };
+        let +c = Ir.Bin.with_buf(b,Ir.Bin.p2(b.buf,66,if push { 2 } else { mode }));
+        if push || insert { Ir.WasmExt.call_by_name(c,"rt__coll_put") }
+        else { Ir.WasmExt.lookup(c,m,ty) }
+    }
+}
+}
+
+fn Ir.WasmExt.destructure(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx, "FuelExhausted") } else {
+    let +op = ar.op.get_u64(nid);
+    let +s1 = ar.s1.get_str(nid);
+    let +s2 = ar.s2.get_str(nid);
+    let +a = ar.a.get_u64(nid);
+
+        let +c = Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth);
+        let (next,slot) = Ir.Bin.alloc_slot(c);
+        let +saved = Ir.Bin.with_buf(next,Ir.Bin.uleb(10,Ir.Bin.p1(next.buf,33),slot));
+        let +extra = ar.s3.get_str(nid).split(",");
+        let +bound = for curr = saved; i in 0..ar.c.get_u64(nid) {
+            let +name = if i == 0 { s1 } else if i == 1 { s2 } else { extra.get_str(i.sat_sub(2)) };
+            let (n,v) = Ir.Bin.alloc_slot(curr);
+            let +buf = Ir.Bin.uleb(10,Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(n.buf,slot,i.wrap_mul(8)),33),v);
+            Ir.Bin.bind_local(Ir.Bin.with_buf(n,buf),name,v)
+        };
+        let +out = Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.b.get_u64(nid),syms,bound,depth);
+        Ir.Bin.with_locals(out,c.locals,out.n_locals,out.tco_off)
     }
 }
 
@@ -22,7 +65,12 @@ fn Ir.WasmExt.emit_builtin(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, 
     let +ns = ar.s1.get_str(nid);
     let +opn = ar.s2.get_str(nid);
     let +a = ar.a.get_u64(nid);
-    if ns == "StrBuf" {
+    let +key = f"|${ns}::${opn}|";
+    if key == "|Bytes::from_str|" {
+        Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth)
+    } else if "|Vec::new|Map::new|".contains(key) {
+        Ir.Bin.with_buf(ctx,Ir.Bin.p2(ctx.buf,66,0))
+    } else if ns == "StrBuf" {
         Ir.WasmExt.call_by_name(ctx, "rt__strbuf_new")
     } else if syms.struct_fields.contains("$fields:".concat(opn)) {
         let +c0 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
@@ -133,7 +181,9 @@ fn Ir.WasmExt.emit_method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, c
     let +a = ar.a.get_u64(nid);
     let +b = ar.b.get_u64(nid);
     let +c0 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-    if c0.err != "" { c0 } else if mname == "to_json" {
+    if c0.err != "" { c0 } else if "|Vec|Map|".contains(f"|${lhs_ty}|") || lhs_ty.starts_with("Vec<") || lhs_ty.starts_with("Map<") {
+        Ir.WasmExt.collection(fuel.sat_sub(1),ar,nid,syms,c0,depth)
+    } else if mname == "blake3" { Ir.WasmExt.call_by_name(c0,"rt__blake3_hex") } else if mname == "to_json" {
         let (c1, os) = Ir.Bin.alloc_slot(c0);
         let +c2 = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 33), os)), "rt__strbuf_new");
         let (c3, sbs) = Ir.Bin.alloc_slot(c2);
@@ -146,9 +196,10 @@ fn Ir.WasmExt.emit_method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, c
     } else if mname == "concat" || mname == "push" || mname == "contains" {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, c0, depth);
         if c1.err != "" { c1 } else { Ir.WasmExt.call_by_name(c1, if mname == "concat" { "rt__str_concat" } else if mname == "contains" { "rt__str_contains" } else { "rt__strbuf_push" }) }
-    } else if mname == "ends_with" {
+    } else if "|starts_with|ends_with|byte_at|split|slice|replace|".contains(f"|${mname}|") {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, c0, depth);
-        if c1.err != "" { c1 } else { Ir.WasmExt.call_by_name(c1, "rt__str_ends_with") }
+        if c1.err != "" { c1 } else { let +c2 = if ar.c.get_u64(nid) == 0 { c1 } else { Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.c.get_u64(nid),syms,c1,depth) };
+        Ir.WasmExt.call_by_name(c2, "rt__str_".concat(mname)) }
     } else if mname == "len" {
         Ir.WasmExt.call_by_name(c0, "rt__str_len")
     } else if mname == "is_empty" {
@@ -214,32 +265,45 @@ fn Ir.WasmExt.expr_ext(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
     let +s1 = ar.s1.get_str(nid);
     let +s2 = ar.s2.get_str(nid);
     let +a = ar.a.get_u64(nid);
-    if op == 40 {
+    if op == 11 { Ir.WasmExt.destructure(fuel.sat_sub(1),ar,nid,syms,ctx,depth)
+    } else if op == 40 {
         let +nf = Ir.Layout.field_count(syms, s1);
         let +c1 = Ir.WasmExt.alloc_words(ctx, nf);
         let (c2, ps) = Ir.Bin.alloc_slot(c1);
         let +c3 = Ir.WasmExt.emit_fields(fuel.sat_sub(1), ar, a, s1, ps, syms, Ir.Bin.with_buf(c2, Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), ps)), depth);
         if c3.err != "" { c3 } else { Ir.Bin.with_buf(c3, Ir.Bin.uleb(10, Ir.Bin.p1(c3.buf, 32), ps)) }
-    } else if op == 42 {
+    } else if op == 44 {
+        let +c1 = Ir.WasmExt.alloc_words(ctx,ar.c.get_u64(nid));
+        let (c2,ps) = Ir.Bin.alloc_slot(c1);
+        let +c3 = Ir.WasmExt.tuple_values(fuel.sat_sub(1),ar,a,0,ps,syms,Ir.Bin.with_buf(c2,Ir.Bin.uleb(10,Ir.Bin.p1(c2.buf,33),ps)),depth);
+        Ir.Bin.with_buf(c3,Ir.Bin.uleb(10,Ir.Bin.p1(c3.buf,32),ps))
+    } else if op == 42 || op == 45 {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
         if c1.err != "" { c1 } else {
-            let +fidx = Ir.Layout.field_idx(syms, s2, s1);
+            let +fidx = if op == 45 { ar.c.get_u64(nid) } else { Ir.Layout.field_idx(syms, s2, s1) };
             let +b1 = Ir.Bin.p2(Ir.Bin.sleb64(10, Ir.Bin.p1(c1.buf, 66), fidx.wrap_mul(8)), 124, 167);
             Ir.Bin.with_buf(c1, Ir.Bin.p3(b1, 41, 3, 0))
         }
-    } else if op == 46 {
+    } else if op == 46 || op == 48 || op == 49 {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
         if c1.err != "" { c1 } else {
             let (c2, vs) = Ir.Bin.alloc_slot(c1);
-            let +c3 = Ir.WasmExt.alloc_words(Ir.Bin.with_buf(c2, Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), vs)), 2);
+            let +c3 = Ir.WasmExt.alloc_words(Ir.Bin.with_buf(c2, Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), vs)), if op == 46 { 2 } else { 3 });
             let (c4, ps) = Ir.Bin.alloc_slot(c3);
             let (c5, one_s) = Ir.Bin.alloc_slot(c4);
-            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p2(Ir.Bin.uleb(10, Ir.Bin.p1(c5.buf, 33), ps), 66, 1), 33), one_s);
+            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p2(Ir.Bin.uleb(10, Ir.Bin.p1(c5.buf, 33), ps), 66, if op == 49 { 0 } else { 1 }), 33), one_s);
             let +b1 = Ir.WasmExt.emit_st64_off(Ir.WasmExt.emit_st64_off(b0, ps, 0, one_s), ps, 8, vs);
             Ir.Bin.with_buf(c5, Ir.Bin.uleb(10, Ir.Bin.p1(b1, 32), ps))
         }
     } else if op == 47 {
         Ir.WasmExt.alloc_words(ctx, 2)
+    } else if op == 50 {
+        let +c = Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth);
+        let (next,slot) = Ir.Bin.alloc_slot(c);
+        let +saved = Ir.Bin.uleb(10,Ir.Bin.p1(next.buf,33),slot);
+        let +check = Ir.Bin.p4(Ir.WasmExt.emit_ld64_off(saved,slot,0),80,4,64,32);
+        let +ret = Ir.Bin.p2(Ir.Bin.uleb(10,check,slot),15,11);
+        Ir.Bin.with_buf(next,Ir.WasmExt.emit_ld64_off(ret,slot,8))
     } else if op == 55 {
         Ir.WasmExt.emit_method(fuel.sat_sub(1), ar, nid, syms, ctx, depth)
     } else if op == 56 {
@@ -247,6 +311,36 @@ fn Ir.WasmExt.expr_ext(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
     } else {
         Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: ir op ${op.to_string()}")
     }
+    }
+}
+
+fn Ir.WasmExt.key_mode(+ty:String,+key:String)->u64 {
+    if ty.starts_with("Map<String") || (ty == "Map" && key == "String") { 1 } else { 0 }
+}
+
+fn Ir.WasmExt.lookup(ctx:DirectCtx,+m:String,+ty:String)->DirectCtx {
+    if "|get_str|get_u64|".contains(f"|${m}|") { Ir.WasmExt.call_by_name(ctx,"rt__coll_get") }
+    else if m == "get" { Ir.WasmExt.call_by_name(ctx,"rt__coll_option") }
+    else if m == "contains" && ty.starts_with("Map") { Ir.WasmExt.call_by_name(ctx,"rt__coll_contains") }
+    else { Ir.Bin.set_err(ctx,f"DirectWasmUnsupported: ${ty}.${m}") }
+}
+
+fn Ir.WasmExt.tuple_values(fuel: u64, +ar: IrArena, lhead: u64, index: u64, ptr_slot: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    if fuel == 0 || lhead == 0 || ctx.err != "" {
+        ctx
+    } else {
+        let +fid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        
+        let +val_n = fid;
+        let +fidx = index;
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, val_n, syms, ctx, depth);
+        if c1.err != "" { c1 } else {
+            let (c2, vs) = Ir.Bin.alloc_slot(c1);
+            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), vs);
+            let +b1 = Ir.WasmExt.emit_st64_off(b0, ptr_slot, fidx.wrap_mul(8), vs);
+            Ir.WasmExt.tuple_values(fuel.sat_sub(1), ar, nxt, index.wrap_add(1), ptr_slot, syms, Ir.Bin.with_buf(c2, b1), depth)
+        }
     }
 }
 

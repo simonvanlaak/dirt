@@ -1,0 +1,215 @@
+fn Db.Worker.build(+db:String,+branch:String,+out:String)->u64 needs {Fs,Process,Sqlite,Io} {
+    let +src = Db.Store.db_load_branch_src(db,branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +full = Ir.RtBundle.tier_src(16).concat(Db.Worker.portable_hashes()).concat("\n").concat(src);
+        let (im,syms) = Emit.Build.lower_dirt_ir_with_syms(full);
+        if im.err != "" {
+            let _e = Io.println(Db.Query.db_explain_err(db,branch,im.err));
+            5
+        } else {
+            let +sr = Ir.EmitSmt.mod(im,syms);
+            if sr.err != "" {
+                let _e = Io.println(sr.err);
+                5
+            } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1),0,sr.law_names,sr.law_smts,sr.law_labels,db,branch) != 0 { 6 } else {
+                let +worker = Ir.Worker.slice(im,syms);
+                let (hex,err) = if worker.err != "" { ("",worker.err) } else { Ir.Worker.compile(worker,syms) };
+                if err != "" {
+                    let _e = Io.println(f"error: WorkerCompileFailed (${err})");
+                    4
+                } else if Db.Worker.entry(syms,"edge_fetch") == false || Db.Worker.entry(syms,"edge_scheduled") == false {
+                    let _e = Io.println("error: WorkerEntrypoint | expected @export edge_fetch and edge_scheduled, each (String) -> String");
+                    5
+                } else if Core.Fs.mkdir_ok(out) && Emit.Build.write_hex_bin(hex,out.concat("/app.wasm"),false) && Core.Fs.write_ok(out.concat("/worker.js"),Db.Worker.host()) { 0 } else { 3 }
+            }
+        }
+    }
+}
+
+fn Db.Worker.entry(+syms:SymTables,+name:String)->bool {
+    syms.fn_export.get_u64(name) == 1 && syms.fn_ret.get_str(name) == "String" && syms.struct_fields.get_str("$fn_ptys:".concat(name)) == "String" && syms.fn_needs.get_str(name) == ""
+}
+
+fn Db.Worker.host()->String {
+    r#"import module from "./app.wasm";
+const enc=new TextEncoder(), dec=new TextDecoder("utf-8",{fatal:true}), subtle=crypto.subtle;
+const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+const raw=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),x=>x.charCodeAt(0));
+async function jwt(sign,pem,input){
+  const algo={name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
+  const key=await subtle.importKey(sign?"pkcs8":"spki",raw(pem.replace(/-----[^-]+-----|\s/g,"")),algo,false,[sign?"sign":"verify"]);
+  if(sign){
+    const data=b64(enc.encode('{"alg":"RS256","typ":"JWT"}'))+"."+b64(enc.encode(input));
+    return data+"."+b64(await subtle.sign(algo,key,enc.encode(data)));
+  }
+  const [h,p,s,...extra]=input.split(".");
+  if(extra.length||!s||JSON.parse(dec.decode(raw(h))).alg!=="RS256")return "";
+  return await subtle.verify(algo,key,raw(s),enc.encode(h+"."+p))?dec.decode(raw(p)):"";
+}
+async function limited(body,limit){
+  if(!body)return "";
+  const reader=body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+  let text="",n=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)return text+decoder.decode();
+      n+=value.length;
+      if(n>limit)throw RangeError("payload too large");
+      text+=decoder.decode(value,{stream:true});
+    }
+  }finally{await reader.cancel()}
+}
+async function invoke(name,event,env){
+  let ex,tx=null,next=1;
+  const hashes=new Map(),streams=new Map();
+  const view=()=>new DataView(ex.memory.buffer);
+  const load=(p,i)=>view().getBigUint64(Number(p)+i,true);
+  const bytes=p=>{
+    const tag=p>=8n?load(p-8n,0):0n;
+    return new Uint8Array(ex.memory.buffer,Number(p),Number(tag>>32n===3512160844n?tag&4294967295n:ex.dirt_wasm_str_len(p)));
+  };
+  const str=p=>dec.decode(bytes(p));
+  function put(s){
+    return pack(enc.encode(s));
+  }
+  function pack(data){
+    if(data.length>=1048576)throw RangeError("Worker string limit");
+    const p=ex.dirt_wasm_alloc(BigInt(data.length+1));
+    new Uint8Array(ex.memory.buffer,Number(p),data.length).set(data);
+    view().setBigUint64(Number(p)-8,15084615963271757824n+BigInt(data.length),true);
+    return p;
+  }
+  function box(...fields){
+    const p=ex.dirt_wasm_alloc(BigInt(fields.length*8));
+    fields.forEach((v,i)=>view().setBigUint64(Number(p)+8*i,v,true));
+    return p;
+  }
+  const ok=v=>box(1n,v,0n);
+  const fail=op=>box(0n,box(put("ERROR: "+op),put(op)),0n);
+  function vector(p,binary){
+    const n=p?Number(load(p,0)):0;
+    const out=binary?new Uint8Array(n):new Array(n);
+    for(let i=n-1;i>=0;i--,p=load(p,8))out[i]=binary?Number(load(p,24)):str(load(p,24));
+    return out;
+  }
+  async function call(code,a,b,c,d,e,f){
+    const op=str(code);
+    if(op==="Env.get")return put(typeof env[str(a)]==="string"?env[str(a)]:"");
+    if(op==="Clock.now")return BigInt(Date.now());
+    if(op==="Crypto.random_u64")return crypto.getRandomValues(new BigUint64Array(1))[0];
+    if(op==="Crypto.sha256")return put(hex(await subtle.digest("SHA-256",bytes(a))));
+    if(op.startsWith("Crypto.hmac_sha256")){
+      const key=await subtle.importKey("raw",bytes(a),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+      return put(hex(await subtle.sign("HMAC",key,bytes(b))));
+    }
+    if(op.startsWith("Crypto.jwt_")){
+      try{return put(await jwt(op==="Crypto.jwt_sign_rs256",str(a),str(b)))}catch{return put("")}
+    }
+    try{
+      if(op==="Crypto.sha256_init"){
+        if(hashes.size>=32)return fail(op);
+        const stream=new crypto.DigestStream("SHA-256"),id=BigInt(next++);
+        hashes.set(id,{stream,writer:stream.getWriter()});return ok(id);
+      }
+      if(op.startsWith("Crypto.sha256_")){
+        const {writer,stream}=hashes.get(a);
+        if(op==="Crypto.sha256_update"){await writer.write(bytes(b).slice());return ok(1n)}
+        hashes.delete(a);await writer.close();
+        return ok(op==="Crypto.sha256_finish"?put(hex(await stream.digest)):1n);
+      }
+      if(op==="DbPool.open")return env.DB?ok(1n):fail(op);
+      if(op==="DbPool.close"){tx=null;return ok(1n)}
+      if(op==="DbPool.tx_begin"){if(tx)return fail(op);tx=[];return ok(1n)}
+      if(op==="DbPool.tx_rollback"){tx=null;return ok(1n)}
+      if(op==="DbPool.tx_commit"){const q=tx;tx=null;if(q.length)await env.DB.batch(q);return ok(1n)}
+      if(op==="DbPool.query_params"){
+        const params=vector(c,false),stmt=env.DB.prepare(str(b));
+        const bound=params.length?stmt.bind(...params):stmt;
+        if(tx){tx.push(bound);return ok(put("[]"))}
+        return ok(put(JSON.stringify((await bound.all()).results)));
+      }
+      if(op==="DbPool.migrate"){
+        const db=env.DB,v=str(b);
+        await db.prepare("CREATE TABLE IF NOT EXISTS _dirt_migrations(version TEXT PRIMARY KEY)").run();
+        if(!await db.prepare("SELECT version FROM _dirt_migrations WHERE version=?").bind(v).first())
+          await db.batch([db.prepare(str(c)),db.prepare("INSERT INTO _dirt_migrations VALUES (?)").bind(v)]);
+        return ok(1n);
+      }
+      if(op==="HttpClient.stream_head")return ok(put(streams.get(a).head));
+      if(op==="HttpClient.stream_close"){
+        const stream=streams.get(a);if(!stream)return fail(op);
+        streams.delete(a);await stream.reader?.cancel();return ok(1n);
+      }
+      if(op==="HttpClient.stream_read"){
+        const stream=streams.get(a);if(!stream||b<=0n)return fail(op);
+        const limit=Math.min(Number(b),65536);
+        while(!stream.chunk.length&&stream.reader){
+          const {value,done}=await stream.reader.read();
+          if(done)stream.reader=null;else stream.chunk=value;
+        }
+        const data=stream.chunk.subarray(0,limit);
+        stream.chunk=stream.chunk.subarray(data.length);
+        return ok(pack(data));
+      }
+      if(op==="HttpClient.request_ex"||op==="HttpClient.request_bytes"||op==="HttpClient.stream_open"){
+        const headers=new Headers(),method=str(a);
+        for(const line of str(c).split(/\r?\n/).filter(Boolean)){
+          const i=line.indexOf(":");if(i<1)return fail(op);headers.append(line.slice(0,i),line.slice(i+1).trim());
+        }
+        const body=method==="GET"||method==="HEAD"?undefined:op.endsWith("bytes")?vector(d,true):bytes(d).slice();
+        const res=await fetch(str(b),{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
+        if(op==="HttpClient.stream_open"){
+          const id=BigInt(next++);
+          const head="HTTP/1.1 "+res.status+" "+res.statusText+"\r\n"+Array.from(res.headers,([k,v])=>k+": "+v+"\r\n").join("")+"\r\n";
+          streams.set(id,{head,reader:res.body?.getReader(),chunk:new Uint8Array()});
+          return ok(id);
+        }
+        return ok(put(await limited(res.body,1048575)));
+      }
+      throw Error("unsupported operation");
+    }catch{return fail(op)}
+  }
+  ex=new WebAssembly.Instance(module,{env:{call:new WebAssembly.Suspending(call)}}).exports;
+  try{return str(await WebAssembly.promising(ex[name])(put(JSON.stringify(event))))}
+  finally{await Promise.allSettled(Array.from(streams.values(),s=>s.reader?.cancel()));await Promise.allSettled(Array.from(hashes.values(),x=>x.writer.close()))}
+}
+export default {
+  async fetch(req,env,ctx){
+    if(Number(req.headers.get("content-length"))>524288)return new Response(null,{status:413});
+    let content;
+    try{content=await limited(req.body,524288)}catch{return new Response(null,{status:413})}
+    const event={method:req.method,url:req.url,headers:Object.fromEntries(req.headers),body:content};
+    const {status,headers,body}=JSON.parse(await invoke("edge_fetch",event,env));
+    return new Response(body??null,{status,headers});
+  },
+  async scheduled(ev,env,ctx){
+    await invoke("edge_scheduled",{cron:ev.cron,scheduledTime:ev.scheduledTime},env);
+  }
+};
+"#
+}
+
+fn Db.Worker.portable_hashes()->String {
+    let +names = "|Rt.Data.rt__blake3_hex|Rt.Data.rt_b3_chunk_s|Rt.Data.rt_b3_chunks_s|Rt.Data.rt_b3_compress_s|Rt.Data.rt_b3_final_s|Rt.Data.rt_b3_g|Rt.Data.rt_b3_load_blk_s|Rt.Data.rt_b3_merge_s|Rt.Data.rt_b3_perm|Rt.Data.rt_b3_round|Rt.Data.rt_rotr32|Rt.Core.rt_hex_dig|Rt.Core.rt_memcpy|Rt.Core.rt_memcpy_loop|";
+    let +src = Ir.RtBundle.tier_src(1).concat("\n").concat(Ir.RtBundle.tier_src(2));
+    let +ts = Syntax.Lex.lex_source(src);
+    let +n = ts.kinds.len();
+    let +buf = for out = StrBuf::new(); i in 0..n {
+        if ts.texts.get_str(i) == "fn" && names.contains(f"|${ts.texts.get_str(i.wrap_add(1))}|") {
+            let +brace = Core.Scan.find_body_brace_loop(n,ts,i,0,false);
+            let +end = Core.Ast.skip_braced(n,ts,brace.wrap_add(1),1);
+            out.push("\n@runtime(wasm) ").push(src.slice(ts.offsets.get_u64(i),ts.offsets.get_u64(end.sat_sub(1)).wrap_add(1)))
+        } else { out }
+    };
+    buf.finish().replace("Rt.Core.rt__str_len(","Rt.Wasm.rt__str_len(").replace("Rt.Core.rt_str_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_rc_release(scratch)","Rt.Wasm.dirt_wasm_free_ptr(scratch)")
+}
+
+fn Db.Worker.target(+db:String,+branch:String,+out:String,+target:String)->u64 needs {Fs,Process,Sqlite,Io} {
+    if target == "cf-worker" { Db.Worker.build(db,branch,out) } else { Db.Inspect.db_build_target(db,branch,out,target) }
+}
+

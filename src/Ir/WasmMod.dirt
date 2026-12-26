@@ -47,13 +47,22 @@ fn Ir.WasmMod.build_tf(
     } else {
         let +kd = ds.kinds.get_str(idx);
         if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
-            let +arity = Ir.Bin.param_names(ds.c_params.get_str(idx)).len();
+            let +arity = Ir.WasmMod.params(ds, idx).len();
             let +t1 = Ir.Bin.p2(Ir.WasmMod.push_i64_params(arity.wrap_add(1), Ir.Bin.uleb(10, Ir.Bin.p1(type_sec, 96), arity), arity), 1, 126);
             let +f1 = Ir.Bin.uleb(10, func_sec, fn_ord);
             Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord.wrap_add(1), t1, f1)
         } else {
             Ir.WasmMod.build_tf(rem.sat_sub(1), ds, idx.wrap_add(1), fn_ord, type_sec, func_sec)
         }
+    }
+}
+
+fn Ir.WasmMod.capture(fuel:u64,+ar:IrArena,head:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,+key:String,i:u64)->DirectCtx {
+    if head == 0 || ctx.err != "" { ctx } else if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +c = Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.list_val.get_u64(head),syms,ctx,depth);
+        let (next,slot) = Ir.Bin.alloc_slot(c);
+        let +bound = Ir.Bin.bind_local(Ir.Bin.with_buf(next,Ir.Bin.uleb(10,Ir.Bin.p1(next.buf,33),slot)),key.concat(i.to_string()),slot);
+        Ir.WasmMod.capture(fuel.sat_sub(1),ar,ar.list_nxt.get_u64(head),syms,bound,depth,key,i.wrap_add(1))
     }
 }
 
@@ -108,17 +117,17 @@ fn Ir.WasmMod.emit_code(
     } else {
         let +kd = ds.kinds.get_str(idx);
         if kd == "fn" || kd == "mono_fn" || kd == "layer_method" || kd == "impl_method" {
-            let +pns = Ir.Bin.param_names(ds.c_params.get_str(idx));
+            let +pns = Ir.WasmMod.params(ds, idx);
             let +arity = pns.len();
             let +root = ds.roots.get_u64(idx);
             let +fuel = ar.op.len().wrap_mul(8).wrap_add(64);
-            let +has_tco = Ir.Bin.has_tco(fuel, ar, root);
+            let +has_tco = ctx.providers.contains("$worker") || Ir.Bin.has_tco(fuel, ar, root);
             let +locs = Ir.WasmMod.bind_params(arity.wrap_add(1), pns, 0, Core.Util.empty_u64_map());
             let +init_b = if has_tco { Ir.Bin.p2(Core.Util.empty_u64s(), 3, 126) } else { Core.Util.empty_u64s() };
             let +c0 = Ir.Bin.with_locals(Ir.Bin.with_buf(ctx, init_b), locs, arity, 0);
             let +c1 = Ir.Wasm.expr(fuel, ar, root, syms, c0, 0);
             if c1.err != "" {
-                (c1, code_sec)
+                (Ir.Bin.set_err(c1, ds.names.get_str(idx).concat(": ").concat(c1.err)), code_sec)
             } else {
                 let +extra_locs = c1.n_locals.sat_sub(arity);
                 let +hdr = if extra_locs > 0 {
@@ -136,6 +145,20 @@ fn Ir.WasmMod.emit_code(
             Ir.WasmMod.emit_code(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, ctx, code_sec)
         }
     }
+}
+
+fn Ir.WasmMod.load_captures(ctx:DirectCtx,+name:String,+syms:SymTables)->DirectCtx {
+    let +csv = syms.struct_fields.get_str("$lparams:".concat(name));
+    let +count = if csv == "" { 0 } else { csv.split(",").len() };
+    Ir.Worker.capture_args(count,ctx,name,0)
+}
+
+fn Ir.WasmMod.params(+ds: IrDecls, idx: u64) -> Vec<String> {
+    let +args = Ir.Bin.param_names(ds.c_params.get_str(idx));
+    let +csv = ds.extra2.get_str(idx);
+    if ds.kinds.get_str(idx) == "layer_method" && csv != "" {
+        for out = csv.split(","); name in args { out.push(name) }
+    } else { args }
 }
 
 fn Ir.WasmMod.push_export(buf: Vec<u64>, +name: String, kind: u64, idx: u64) -> Vec<u64> {

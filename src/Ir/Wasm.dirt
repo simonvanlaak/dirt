@@ -208,30 +208,35 @@ fn Ir.Wasm.expr_call(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: D
         } else if ctx.fn_idx.contains(s2) {
             let +fidx = ctx.fn_idx.get_u64(s2).sat_sub(1);
             let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-            Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 16), fidx))
+            Ir.Worker.call(c1, s2, fidx)
         } else {
             Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: call '${s2}'")
         }
     } else if op == 31 {
         let +ln = ctx.providers.get_str(s1);
         let +cn = f"layer__${ln}__${s2}";
-        if ln != "" && ctx.fn_idx.contains(cn) {
+        if ctx.providers.contains("$worker") && (ln == "" || ln == "Real".concat(s1)) {
+            Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,s1.concat(".").concat(s2))
+        } else if ln != "" && ctx.fn_idx.contains(cn) {
             let +fidx = ctx.fn_idx.get_u64(cn).sat_sub(1);
-            let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-            Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 16), fidx))
+            let +captured = Ir.WasmMod.load_captures(ctx,ln,syms);
+            let +c1 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, a, syms, captured, depth);
+            Ir.Worker.call(c1, cn, fidx)
         } else {
             Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: effect '${s1}.${s2}'")
         }
     } else if op == 32 {
         let +saved_p = ctx.providers;
-        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_providers(ctx, saved_p.insert(s1, s2)), depth);
-        Ir.Bin.with_providers(c1, saved_p)
+        let +saved = ctx.locals;
+        let +captured = Ir.WasmMod.capture(fuel,ar,b,syms,ctx,depth,f"$capture:${s2}:",0);
+        let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, Ir.Bin.with_providers(captured, saved_p.insert(s1, s2)), depth);
+        Ir.Bin.with_locals(Ir.Bin.with_providers(c1, saved_p),saved,c1.n_locals,c1.tco_off)
     } else if op == 33 {
         if ctx.fn_idx.contains(s1) {
             let +fidx = ctx.fn_idx.get_u64(s1).sat_sub(1);
             let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
             let +c2 = Ir.Wasm.emit_args(fuel.sat_sub(1), ar, b, syms, c1, depth);
-            Ir.Bin.with_buf(c2, Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 16), fidx))
+            Ir.Worker.call(c2, s1, fidx)
         } else {
             Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: method '${s1}'")
         }

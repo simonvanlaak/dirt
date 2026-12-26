@@ -1,0 +1,137 @@
+fn Ir.Worker.call(ctx:DirectCtx,+name:String,idx:u64)->DirectCtx {
+    let +out = Ir.Bin.with_buf(ctx,Ir.Bin.uleb(10,Ir.Bin.p1(ctx.buf,16),idx));
+    if ctx.providers.contains("$discover") { Ir.Bin.add_fix(out,0,name,0) } else { out }
+}
+
+fn Ir.Worker.capture_args(rem:u64,ctx:DirectCtx,+name:String,i:u64)->DirectCtx {
+    if rem == 0 { ctx } else {
+        let +key = f"$capture:${name}:${i.to_string()}";
+        if ctx.locals.contains(key) {
+            let +next = Ir.Bin.with_buf(ctx,Ir.Bin.uleb(10,Ir.Bin.p1(ctx.buf,32),ctx.locals.get_u64(key)));
+            Ir.Worker.capture_args(rem.sat_sub(1),next,name,i.wrap_add(1))
+        } else { Ir.Bin.set_err(ctx,"MissingLayerArgument") }
+    }
+}
+
+fn Ir.Worker.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
+    let +ds = im.decls;
+    let +ar = im.arena;
+    let (raw, total) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1), ds, 0, Ir.Bin.ctx_new(), 1);
+    let +n_fns = total.sat_sub(1);
+    let +ctx0 = Ir.Bin.with_providers(raw,raw.providers.insert("$worker","1"));
+    if n_fns == 0 {
+        ("", "DirectWasmUnsupported: no functions found")
+    } else {
+        let (t_body, f_body) = Ir.WasmMod.build_tf(ds.kinds.len().wrap_add(1), ds, 0, 0, Core.Util.empty_u64s(), Core.Util.empty_u64s());
+        let +exp0 = Ir.WasmMod.push_export(Core.Util.empty_u64s(), "memory", 2, 0);
+        let (e_body, e_cnt) = Ir.WasmMod.build_exps(ds.kinds.len().wrap_add(1), ds, 0, 1, exp0, 1);
+        let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, ctx0, Core.Util.empty_u64s());
+        if ctx1.err != "" {
+            ("", ctx1.err)
+        } else {
+            let +t_full = Ir.Bin.append(t_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), total), t_body, 0);
+            let +f_full = Ir.Bin.append(f_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), f_body, 0);
+            let +heap = ctx1.rodata.len().wrap_add(1039).bit_and(18446744073709551600);
+            let +pages = heap.wrap_div(65536).wrap_add(8);
+            let +m_full = Ir.Bin.uleb(10,Ir.Bin.uleb(10,Ir.Bin.p2(Core.Util.empty_u64s(),1,1),pages),1024);
+            let +e_full = Ir.Bin.append(e_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), e_cnt), e_body, 0);
+            let +c_full = Ir.Bin.append(c_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), c_body, 0);
+            let +w0 = Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 0, 97, 115, 109), 1, 0, 0, 0);
+            let +sig = Ir.Bin.p2(Ir.WasmMod.push_i64_params(8,Ir.Bin.p2(t_full,96,7),7),1,126);
+            let +types = Ir.WasmMod.section(w0, 1, sig);
+            
+            let +w1 = Ir.WasmMod.section(types,2,Ir.Bin.uleb(10,Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(),1,3,101,110),118,4,99,97),108,108,0),n_fns));
+            let +w2 = Ir.WasmMod.section(w1, 3, f_full);
+            let +w3 = Ir.WasmMod.section(w2, 5, m_full);
+            let +w4 = Ir.WasmMod.section(w3, 7, e_full);
+            let +w5 = Ir.WasmMod.section(w4, 10, c_full);
+            let +w6 = if ctx1.rodata.len() > 0 {
+                let +head = Ir.Bin.u64_le(Ir.Bin.p2(Ir.Bin.p4(Core.Util.empty_u64s(),2,0,65,0),11,8),heap);
+                let +d0 = Ir.Bin.p1(Ir.Bin.sleb64(10,Ir.Bin.p2(head,0,65),1024),11);
+                let +d1 = Ir.Bin.append(ctx1.rodata.len().wrap_add(1), Ir.Bin.uleb(10, d0, ctx1.rodata.len()), ctx1.rodata, 0);
+                Ir.WasmMod.section(w5, 11, d1)
+            } else {
+                w5
+            };
+            (Ir.Bin.to_hex(w6.len().wrap_add(1), w6, 0, StrBuf::new()), "")
+        }
+    }
+}
+
+fn Ir.Worker.host_call(fuel:u64,+ar:IrArena,a:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,+op:String)->DirectCtx {
+    if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
+        let +n = Ir.Bin.list_len(ar.list_val.len().wrap_add(1),ar,a,0);
+        let +allowed = "|Env.get|Clock.now|Crypto.hmac_sha256|Crypto.hmac_sha256_hex|Crypto.sha256_init|Crypto.sha256_update|Crypto.sha256_finish|Crypto.sha256_abort|Crypto.jwt_sign_rs256|Crypto.jwt_verify_rs256|Crypto.sha256|Crypto.random_u64|HttpClient.stream_open|HttpClient.stream_head|HttpClient.stream_read|HttpClient.stream_close|HttpClient.request_ex|HttpClient.request_bytes|DbPool.open|DbPool.close|DbPool.query_params|DbPool.tx_begin|DbPool.tx_commit|DbPool.tx_rollback|DbPool.migrate|";
+        if op == "Crypto.blake3" {
+            Ir.WasmExt.call_by_name(Ir.Wasm.emit_args(fuel.sat_sub(1),ar,a,syms,ctx,depth),"rt__blake3_hex")
+        } else if n > 6 || allowed.contains(f"|${op}|") == false { Ir.Bin.set_err(ctx,"UnsupportedWorkerEffect: ".concat(op)) } else {
+            let +args = Ir.Wasm.emit_args(fuel.sat_sub(1),ar,a,syms,Ir.WasmExt.emit_ro_str(ctx,op),depth);
+            let +buf = for b = args.buf; i in n..6 { Ir.Bin.p2(b,66,0) };
+            Ir.Bin.with_buf(args,Ir.Bin.p2(buf,16,0))
+        }
+    }
+}
+
+fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
+    let +ds = im.decls;
+    let +n = ds.kinds.len();
+    let (base,_count) = Ir.Bin.index_decls(n.wrap_add(1),ds,0,Ir.Bin.ctx_new(),0);
+    let +ctx = Ir.Bin.with_providers(base,base.providers.insert("$discover","1").insert("$worker","1"));
+    let +index = for m = Core.Util.empty_u64_map(); i in 0..n {
+        if "|fn|mono_fn|layer_method|impl_method|".contains(f"|${ds.kinds.get_str(i)}|") { m.insert(Ir.Bin.decl_cname(ds,i),i) } else { m }
+    };
+    let +roots = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
+    let (live,queue,err) = for (seen,todo,msg) = (Core.Util.empty_u64_map(),roots,""); j in 0..n.wrap_add(4) {
+        if j >= todo.len() { break (seen,todo,msg) } else {
+            let +name = todo.get_str(j);
+            if index.contains(name) == false { break (seen,todo,"missing Worker symbol ".concat(name)) } else {
+                let +c = Ir.Worker.trace(im,syms,ctx,index.get_u64(name));
+                if c.err != "" { break (seen,todo,name.concat(": ").concat(c.err)) } else {
+                    let (next,work) = for (s,w) = (seen.insert(name,1),todo); dep in c.fix_sym {
+                        if s.contains(dep) { (s,w) } else { (s.insert(dep,1),w.push(dep)) }
+                    };
+                    (next,work,msg)
+                }
+            }
+        }
+    };
+    let +out = for acc = Ir.Arena.decls_new(); i in 0..n {
+        if ds.kinds.get_str(i) == "const" || (index.contains(Ir.Bin.decl_cname(ds,i)) && live.contains(Ir.Bin.decl_cname(ds,i)) && index.get_u64(Ir.Bin.decl_cname(ds,i)) == i) {
+            Ir.Arena.decls_push(acc,ds.kinds.get_str(i),ds.names.get_str(i),ds.ret_tys.get_str(i),ds.c_params.get_str(i),ds.smt_params.get_str(i),ds.smt_decls.get_str(i),ds.extra.get_str(i),ds.extra2.get_str(i),ds.roots.get_u64(i),ds.flags.get_u64(i))
+        } else { acc }
+    };
+    IrMod { arena:im.arena, decls:out, used_rt:im.used_rt, err:err }
+}
+
+fn Ir.Worker.trace(+im:IrMod,+syms:SymTables,+ctx:DirectCtx,i:u64)->DirectCtx {
+    let +params = Ir.WasmMod.params(im.decls,i);
+    let +locals = Ir.WasmMod.bind_params(params.len().wrap_add(1),params,0,Core.Util.empty_u64_map());
+    let +start = Ir.Bin.with_locals(ctx,locals,params.len(),0);
+    Ir.Wasm.expr(im.arena.op.len().wrap_mul(8).wrap_add(64),im.arena,im.decls.roots.get_u64(i),syms,start,0)
+}
+
+law Ir.Worker.call_spec(+name:String)->{
+    let +c = Ir.Bin.ctx_new();
+    Ir.Worker.call(c,name,0).fix_sym.len() == 0
+}
+
+law Ir.Worker.capture_spec(+name:String)->{
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +c = Ir.Bin.ctx_new();
+    Ir.WasmMod.load_captures(c,name,syms).err == ""
+        && Ir.Worker.capture_args(1,c,name,0).err == "MissingLayerArgument"
+}
+
+law Ir.Worker.key_mode_spec(+ty:String,+key:String)->{
+    Ir.WasmExt.key_mode(ty,key) == (if ty.starts_with("Map<String") || (ty == "Map" && key == "String") { 1 } else { 0 })
+} proof { {==} }
+
+law Ir.Worker.lookup_spec(+symbol:String)->{
+    let +c = Ir.Bin.ctx_new();
+    Ir.WasmExt.call_by_name(c,symbol).err == f"DirectWasmUnsupported: missing rt fn '${symbol}'"
+        && Ir.WasmExt.lookup(c,"get","Map").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_option'"
+        && Ir.WasmExt.lookup(c,"get_str","Vec").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_get'"
+        && Ir.WasmExt.lookup(c,"contains","Map").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_contains'"
+        && Ir.WasmExt.lookup(c,"contains","Vec").err == "DirectWasmUnsupported: Vec.contains"
+}
+
