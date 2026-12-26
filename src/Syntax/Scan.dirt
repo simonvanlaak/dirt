@@ -1,0 +1,172 @@
+fn Syntax.Scan.bad_escape_loop(rem: u64, +s: String, i: u64) -> String {
+    if rem == 0 || i.wrap_add(1) >= s.len() {
+        ""
+    } else if s.byte_at(i) == 92 {
+        let +c = s.byte_at(i.wrap_add(1));
+        if c == 110 || c == 116 || c == 114 || c == 92 || c == 34 || c == 39 || c == 48 {
+            Syntax.Scan.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(2))
+        } else {
+            s.slice(i, i.wrap_add(2))
+        }
+    } else {
+        Syntax.Scan.bad_escape_loop(rem.sat_sub(1), s, i.wrap_add(1))
+    }
+}
+
+fn Syntax.Scan.digits_end(rem: u64, +s: String, i: u64) -> u64 {
+    if rem == 0 || i >= s.len() || Syntax.Ascii.is_digit(s.byte_at(i)) == false { i } else { Syntax.Scan.digits_end(rem.sat_sub(1), s, i.wrap_add(1)) }
+}
+
+fn Syntax.Scan.lex_loop(
+    rem: u64,
+    +src: String,
+    pos: u64,
+    line: u64,
+    col: u64,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offsets: Vec<u64>,
+) -> TokStream {
+    if rem == 0 || pos >= src.len() {
+        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
+    } else {
+        let +b = src.byte_at(pos);
+        if Syntax.Ascii.is_ws(b) {
+            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
+            Syntax.Scan.lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
+        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
+            let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
+            if cs.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
+            } else {
+                let +nl = cs.counter.bit_and(4294967295);
+                let +nc = cs.counter.shr(32);
+                Syntax.Scan.lex_loop(rem.sat_sub(1), src, cs.pos, nl, nc, kinds, texts, lines, cols, offsets)
+            }
+        } else {
+            let +st = Syntax.Scan.step_token(src, pos, line, col);
+            if st.err != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+            } else {
+                let +kd = st.counter.bit_and(255);
+                let +nl = st.counter.shr(8).bit_and(1048575);
+                let +nc = st.counter.shr(28);
+                Syntax.Scan.lex_loop(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+            }
+        }
+    }
+}
+
+fn Syntax.Scan.pack_meta(k: u64, line: u64, col: u64) -> u64 {
+    k.bit_or(line.shl(8)).bit_or(col.shl(28))
+}
+
+fn Syntax.Scan.step_raw_str(+src: String, pos: u64, line: u64, col: u64, is_f: bool) -> ExprRes {
+    let +off = if is_f { 1 } else { 0 };
+    let +b1 = if pos.wrap_add(off).wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(off).wrap_add(1)) } else { 0 };
+    let +has_h = b1 == 35;
+    let +cs = pos.wrap_add(off).wrap_add(if has_h { 3 } else { 2 });
+    let +cl = if has_h { "\"#" } else { "\"" };
+    let +ce = Core.Str.find_sub_loop(src.len().sat_sub(cs).wrap_add(1), src, cl, cs);
+    if ce >= src.len() {
+        ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated raw string literal" }
+    } else {
+        let +content = src.slice(cs, ce);
+        let +tok_end = ce.wrap_add(if has_h { 2 } else { 1 });
+        let +nls = content.split("\n").len().sat_sub(1);
+        let +nl = line.wrap_add(nls);
+        let +ncol = if nls == 0 { col.wrap_add(tok_end.sat_sub(pos)) } else { 1 };
+        let +kd = if is_f { 35 } else { 36 };
+        let +tx = if is_f { "R".concat(content) } else { content };
+        ExprRes { pos: tok_end, stmts: "", expr: tx, ty: "", counter: kd.bit_or(nl.shl(8)).bit_or(ncol.shl(28)), err: "" }
+    }
+}
+
+fn Syntax.Scan.step_str_lit(+src: String, pos: u64, line: u64, col: u64, is_f: bool) -> ExprRes {
+    if is_f {
+        let +end = Core.Str.scan_fstr(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(2), false, 0, false);
+        if end == 0 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated f-string literal" }
+        } else {
+            let +content = src.slice(pos.wrap_add(2), end.sat_sub(1));
+            let +nc = col.wrap_add(end.sat_sub(pos));
+            ExprRes { pos: end, stmts: "", expr: "F".concat(content), ty: "", counter: Syntax.Scan.pack_meta(35, line, nc), err: "" }
+        }
+    } else {
+        let +end = Core.Str.scan_str(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(1), false);
+        if end == 0 {
+            ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated string literal" }
+        } else {
+            let +raw = src.slice(pos, end);
+            let +be = Syntax.Scan.bad_escape_loop(raw.len(), raw, 1);
+            if be != "" {
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_string()}:${col.to_string()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
+            } else {
+                let +nc = col.wrap_add(end.sat_sub(pos));
+                ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: Syntax.Scan.pack_meta(3, line, nc), err: "" }
+            }
+        }
+    }
+}
+
+fn Syntax.Scan.step_token(+src: String, pos: u64, line: u64, col: u64) -> ExprRes {
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +b3 = if pos.wrap_add(2) < src.len() { src.byte_at(pos.wrap_add(2)) } else { 0 };
+    if b == 102 && b2 == 114 && (b3 == 34 || b3 == 35) {
+        Syntax.Scan.step_raw_str(src, pos, line, col, true)
+    } else if b == 114 && (b2 == 34 || (b2 == 35 && b3 == 34)) {
+        Syntax.Scan.step_raw_str(src, pos, line, col, false)
+    } else if b == 102 && b2 == 34 {
+        Syntax.Scan.step_str_lit(src, pos, line, col, true)
+    } else if b == 34 {
+        Syntax.Scan.step_str_lit(src, pos, line, col, false)
+    } else if Syntax.Ascii.is_ident_start(b) {
+        let +end = Syntax.Scan.Util.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos);
+        let +nc = col.wrap_add(end.sat_sub(pos));
+        ExprRes { pos: end, stmts: "", expr: src.slice(pos, end), ty: "", counter: Syntax.Scan.pack_meta(1, line, nc), err: "" }
+    } else if Syntax.Ascii.is_digit(b) {
+        let +end = Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos);
+        let +is_flt = end < src.len() && src.byte_at(end) == 46 && end.wrap_add(1) < src.len() && Syntax.Ascii.is_digit(src.byte_at(end.wrap_add(1)));
+        let +fend = if is_flt { Syntax.Scan.digits_end(src.len().sat_sub(end).wrap_add(1), src, end.wrap_add(1)) } else { end };
+        let +kd = if is_flt { 34 } else { 2 };
+        let +nc = col.wrap_add(fend.sat_sub(pos));
+        ExprRes { pos: fend, stmts: "", expr: src.slice(pos, fend), ty: "", counter: Syntax.Scan.pack_meta(kd, line, nc), err: "" }
+    } else {
+        let +k2 = Syntax.Token.two_char_kind(b, b2);
+        if k2 > 0 {
+            let +nc = col.wrap_add(2);
+            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: src.slice(pos, pos.wrap_add(2)), ty: "", counter: Syntax.Scan.pack_meta(k2, line, nc), err: "" }
+        } else {
+            let +k1 = Syntax.Token.one_char_kind(b);
+            if k1 > 0 && k1 != 99 {
+                let +nc = col.wrap_add(1);
+                let +ot = Syntax.Token.one_char_text(b); ExprRes { pos: pos.wrap_add(1), stmts: "", expr: if ot != "" { ot } else { src.slice(pos, pos.wrap_add(1)) }, ty: "", counter: Syntax.Scan.pack_meta(k1, line, nc), err: "" }
+            } else {
+                let +cmsg = if b == 38 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: references (& / &mut) are not part of Dirt | hint: Dirt uses Perceus value semantics; pass '+x' instead of & or &mut"
+                } else if b == 39 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: lifetimes ('a) and char literals are not part of Dirt | hint: memory is managed by Perceus RC; use u8/String instead"
+                } else if b == 47 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: bare '/' is not a binary int operator | hint: use .wrap_div(), .sat_div(), or .checked_div() (and no // comments)"
+                } else if b == 91 || b == 93 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '[' / ']' syntax is not part of Dirt | hint: use Vec::new().push(...) and .get_u64(i) / .get_str(i)"
+                } else if b == 35 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '#' is not valid Dirt syntax | hint: use '@attr' for attributes and '--msg' for rationale (no # comments or #[attr])"
+                } else if b == 96 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: backtick strings are not part of Dirt | hint: use f-strings or r\"...\""
+                } else if b == 126 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: '~' is not part of Dirt | hint: use .bit_xor(...) or '!'"
+                } else if b == 36 {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: bare '$' outside string | hint: '$' interpolation is only valid inside f-strings"
+                } else {
+                    f"SyntaxError at ${line.to_string()}:${col.to_string()}: unexpected character"
+                };
+                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: cmsg }
+            }
+        }
+    }
+}
+
