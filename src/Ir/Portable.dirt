@@ -1,0 +1,52 @@
+fn Ir.Portable.bind(ctx: DirectCtx, +ar: IrArena, node: u64, slot: u64) -> DirectCtx {
+    let +rhs = ar.a.get_u64(node);
+    let +kind = Ir.Portable.owned(Ir.Own.drop_kind(ar, node), ar.op.get_u64(rhs), ar.s1.get_str(rhs), ar.s2.get_str(rhs));
+    Ir.Own.push(ctx, slot, kind)
+}
+
+fn Ir.Portable.leave(ctx: DirectCtx, stop: u64, wasm: bool) -> DirectCtx {
+    let +n = ctx.locals.get_u64("$drops");
+    if n < stop { Ir.Bin.set_err(ctx, "InvalidOwnership: target scope mismatch") } else { Ir.Portable.unwind(n.sat_sub(stop), ctx, n, wasm) }
+}
+
+fn Ir.Portable.owned(kind: u64, op: u64, +method: String, +recv: String) -> u64 {
+    if kind == 1 && op == 55 && ((method == "to_string" && recv != "String") || method == "concat" || method == "json_escape") { 1 } else { 0 }
+}
+
+fn Ir.Portable.release(ctx: DirectCtx, slot: u64, wasm: bool) -> DirectCtx {
+    if slot >= ctx.n_locals { Ir.Bin.set_err(ctx, "InvalidOwnership: missing target spill slot") }
+    else if wasm {
+        let +c = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(ctx, Ir.Bin.uleb(10, Ir.Bin.p1(ctx.buf, 32), slot)), "dirt_wasm_free_ptr");
+        Ir.Bin.with_buf(c, Ir.Bin.p1(c.buf, 26))
+    } else {
+        let +b = Ir.Arm64.insn(ctx.buf, 2847898592);
+        let +c = Ir.Arm64.bl_sym(Ir.Bin.with_buf(ctx, Ir.Arm64.ld_reg(b, 0, slot)), "__dirt_rc_release");
+        Ir.Bin.with_buf(c, Ir.Arm64.insn(c.buf, 2831252448))
+    }
+}
+
+fn Ir.Portable.unwind(rem: u64, ctx: DirectCtx, n: u64, wasm: bool) -> DirectCtx {
+    if rem == 0 || ctx.err != "" { ctx }
+    else {
+        let +key = "$drop:".concat(n.to_string());
+        if ctx.locals.contains(key) == false { Ir.Bin.set_err(ctx, "InvalidOwnership: missing target cleanup") } else {
+            let +c = Ir.Portable.release(ctx, ctx.locals.get_u64(key).wrap_div(8), wasm);
+            Ir.Portable.unwind(rem.sat_sub(1), c, n.sat_sub(1), wasm)
+        }
+    }
+}
+
+law Ir.Portable.boundary(x: u64, w: bool) -> {
+    let +c = Ir.Bin.ctx_new();
+    Ir.Portable.owned(1, 55, "to_string", "u64") == 1
+    && Ir.Portable.owned(1, 55, "to_string", "String") == 0
+    && Ir.Portable.owned(1, 55, "finish", "StrBuf") == 0
+    && Ir.Portable.owned(1, 55, "concat", "String") == 1
+    && Ir.Portable.owned(0, 55, "concat", "String") == 0
+    && Ir.Portable.owned(1, 30, "concat", "String") == 0
+    && Ir.Portable.release(c, x, w).err == "InvalidOwnership: missing target spill slot"
+    && Ir.Portable.leave(c, 1, w).err == "InvalidOwnership: target scope mismatch"
+    && Ir.Portable.unwind(0, c, x, w).err == ""
+    && Ir.Portable.unwind(1, c, x, w).err == "InvalidOwnership: missing target cleanup"
+}
+

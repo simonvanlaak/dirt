@@ -60,6 +60,23 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_portable_string_reuse() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +src = "@export fn step(rem: u64) -> u64 { let +cnt = for acc = 0; i in 0..rem { let +digits = i.to_string(); acc.wrap_add(1) }; if cnt == rem { 42 } else { 1 } }\nfn main() -> u64 { step(100000) }\n";
+        let +arm = "/tmp/dt_mem_step_arm";
+        let +wasm = "/tmp/dt_mem_step.wasm";
+        let +a = Db.Build.build_direct_arm64(src, arm);
+        let (hex, err) = Emit.Build.compile_coro_wasm(src);
+        let +ok = err == "" && Emit.Build.write_hex_bin(hex, wasm, false);
+        let +js = "const e=new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))).exports; const n=e.memory.buffer.byteLength; const answer=e.step(100000n); if(answer===42n && e.memory.buffer.byteLength===n && e.dirt_wasm_reuse_count()>190000n) console.log('reused')";
+        let +out = if ok { Core.Proc.run_out("node", "-e", js, wasm, "", "") } else { err };
+        let _r1 = Core.Fs.rm_quiet(arm);
+        let _r2 = Core.Fs.rm_quiet(wasm);
+        assert(a == 0, "ARM64 integer strings use linked allocator and release helpers")
+            .wrap_add(assert(out.starts_with("0\nreused"), f"WebAssembly string formatting reuses both allocations without growing memory: ${out}"))
+    }
+}
+
 host_test Rt.TestSpace.selftest_runtime_scratch_balance() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
         let +src = "fn count_digits(n: u64) -> u64 {\n    let +s = n.to_string();\n    s.len()\n}\nfn signed(n: i64) -> String { n.to_string() }\nfn unsigned(n: u64) -> String { n.to_string() }\nfn integers() -> u64 {\n    let +a = MemStats::alloc_count();\n    let +f = MemStats::free_count();\n    let +sum = for acc = 0; i in 0..100000 { acc.wrap_add(count_digits(i)) };\n    let +al = MemStats::alloc_count().sat_sub(a);\n    let +fr = MemStats::free_count().sat_sub(f);\n    if sum != 488890 { 1 }\n    else if signed(-9223372036854775808) != \"-9223372036854775808\" { 2 }\n    else if signed(-7) != \"-7\" || signed(0) != \"0\" || signed(12345) != \"12345\" { 3 }\n    else if unsigned(18446744073709551615) != \"18446744073709551615\" { 4 }\n    else if al != fr { 5 }\n    else { 42 }\n}\nfn hash_once(+base: String) -> u64 {\n    let +s = base.blake3();\n    s.len()\n}\nfn sample() -> u64 needs { Process, Sqlite } {\n    let +p = match Process.run_bin_out(\"true\", \"\", \"\", \"\", \"\", \"\") { Ok(s) => s.len(), Err(e) => 0 };\n    let +q = match Sqlite.exec(\":memory:\", \"SELECT 42\", \"\", \"\", \"\") { Ok(t) => t.len(), Err(e) => 0 };\n    let +r = match Process.run_to_files(\"/bin/true\", \"\", \"\", \"\", \"/dev/null\", \"/dev/null\") { Ok(c) => if c == 0 { 1 } else { 0 }, Err(e) => 0 };\n    p.wrap_add(q).wrap_add(r)\n}\nfn main() -> u64 { provide { RealProcess, RealSqlite, RealSys } {\n    let +n = integers();\n    let +base = for sb = StrBuf::new(); i in 0..256 { sb.push(\"0123456789abcdef\") };\n    let +input = base.finish();\n    let +a = MemStats::alloc_count();\n    let +f = MemStats::free_count();\n    let +sum = for acc = 0; j in 0..100 { let _t = Sys.monotonic_ms(); acc.wrap_add(hash_once(input)) };\n    let +al = MemStats::alloc_count().sat_sub(a);\n    let +fr = MemStats::free_count().sat_sub(f);\n    let +warm = sample();\n    let +pa = MemStats::alloc_count();\n    let +pf = MemStats::free_count();\n    let +ok = for tot = 0; k in 0..16 { tot.wrap_add(sample()) };\n    let +na = MemStats::alloc_count().sat_sub(pa);\n    let +nf = MemStats::free_count().sat_sub(pf);\n    if n != 42 { n }\n    else if sum != 6400 || al != fr { 6 }\n    else if warm != 5 || ok != 80 { 7 }\n    else if na > nf.wrap_add(144) { 8 }\n    else { 42 }\n} }";
