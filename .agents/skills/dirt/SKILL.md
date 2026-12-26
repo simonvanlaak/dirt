@@ -39,7 +39,9 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 1. Query: dirt status log grep find cat context deps callers
 2. Branch: dirt branch create prune agents <br> | switch <br>
 3. Edit: dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
+   `dirt search` lists operations. `dirt search patch` matches signatures and branch definitions.
    Script: dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script
+   In scripts use Dirt.search("patch") or call repository functions directly.
 4. Verify: dirt check [--fix --json --no-laws] | test --only T | run | build
 5. Merge: dirt merge [--ours --theirs] (control 0=all-pr 1=contract 2=yolo; on auto_pr_opened with llm reviewers, spawn a DIFFERENT-model review agent to run dirt pr approve/reject N --model <m>)
 
