@@ -1,3 +1,5 @@
+struct Ir.EmitSmtSlice.WhileObligations { entry: String, step: String, post: String, err: String }
+
 fn Ir.EmitSmtSlice.close_refs_loop(
     rem: u64,
     qi: u64,
@@ -92,7 +94,6 @@ fn Ir.EmitSmtSlice.collect_lemmas_loop(
 }
 
 fn Ir.EmitSmtSlice.emit_law(
-    rem: u64,
     +m: IrMod,
     idx: u64,
     +syms: SymTables,
@@ -100,10 +101,7 @@ fn Ir.EmitSmtSlice.emit_law(
     +def_map: Map<String, String>,
     +lnames: Vec<String>,
     +llines: Vec<String>,
-    +law_names: Vec<String>,
-    +law_smts: Vec<String>,
-    +law_labels: Vec<String>,
-) -> CompileRes {
+) -> (String, String, String, String) {
     let +nm = m.decls.names.get_str(idx);
     let +sd = m.decls.smt_decls.get_str(idx);
     let +ex = m.decls.extra.get_str(idx);
@@ -112,25 +110,24 @@ fn Ir.EmitSmtSlice.emit_law(
     let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
     let +has_manual = fl.bit_and(4) != 0;
     let +is_refl = fl.bit_and(8) != 0;
-    let +i1 = idx.wrap_add(1);
     let +sr = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
     if sr.err != "" {
         let +is_skip = sr.err.starts_with("SkipSmt");
         let +why = if sr.err.starts_with("SkipSmt:") { f" (${sr.err.slice(8, sr.err.len())})" } else { "" };
         if has_manual && is_skip && is_refl {
-            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
+            ("REFL:".concat(nm), "proved(refl)", "", "")
         } else if has_manual && is_skip {
-            CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}" }
+            ("", "", "", f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}")
         } else if is_skip {
-            CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: law '${nm}' uses a construct the native prover lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, bool, String, Vec, Map and ADTs, or add a manual proof" }
+            ("", "", "", f"SmtUnsupported: law '${nm}' uses a construct the native prover lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, bool, String, Vec, Map and ADTs, or add a manual proof")
         } else {
-            CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: sr.err }
+            ("", "", "", sr.err)
         }
     } else if Smt.Proof.is_vacuous_law(sr.expr) {
-        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"VacuousLaw (${nm}): law body is syntactically tautological and does not constrain the target function | hint: assert a non-trivial postcondition or relationship" }
+        ("", "", "", f"VacuousLaw (${nm}): law body is syntactically tautological and does not constrain the target function | hint: assert a non-trivial postcondition or relationship")
     } else if has_manual && is_refl {
         let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
-        Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(nm), llines.push(ll), law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push("proved(refl)"))
+        ("REFL:".concat(nm), "proved(refl)", ll, "")
     } else {
         let +p_arr = sd.split(";");
         let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
@@ -140,7 +137,7 @@ fn Ir.EmitSmtSlice.emit_law(
         let +raw_script = f"(set-logic ALL)\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
         let +script = if has_manual { f"Z3H:;PROOF:${psrc}\n${raw_script}" } else { raw_script };
         let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
-        Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(nm), llines.push(ll), law_names.push(nm), law_smts.push(script), law_labels.push(ex))
+        (script, ex, ll, "")
     }
 }
 
@@ -194,12 +191,9 @@ fn Ir.EmitSmtSlice.emit_while(
     +def_map: Map<String, String>,
     +lnames: Vec<String>,
     +llines: Vec<String>,
-    +law_names: Vec<String>,
-    +law_smts: Vec<String>,
-    +law_labels: Vec<String>,
-) -> CompileRes {
+) -> Ir.EmitSmtSlice.WhileObligations {
     if rem == 0 {
-        CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "FuelExhausted" }
+        Ir.EmitSmtSlice.WhileObligations { entry: "", step: "", post: "", err: "FuelExhausted" }
     } else {
         let +ds = m.decls;
         let +ar = m.arena;
@@ -213,7 +207,7 @@ fn Ir.EmitSmtSlice.emit_while(
         let +ir = Ir.EmitSmt.expr(fuel, m, ar.c.get_u64(root), syms, em);
         let +dr = if acc_nm != "" && ar.d.get_u64(root) > 0 { Ir.EmitSmt.expr(fuel, m, ar.d.get_u64(root), syms, em) } else { cr };
         if cr.err != "" || br.err != "" || ir.err != "" || dr.err != "" {
-            CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: f"SmtUnsupported: while invariant in '${nm}'" }
+            Ir.EmitSmtSlice.WhileObligations { entry: "", step: "", post: "", err: f"SmtUnsupported: while invariant in '${nm}'" }
         } else {
             let +pns = ds.extra2.get_str(idx).split(",");
             let +wsd = Ir.EmitSmtAdt.zip_param_sd(pns.len().wrap_add(1), pns, syms.struct_fields.get_str("$fn_ptys:".concat(nm)).split(","), 0, "");
@@ -225,7 +219,7 @@ fn Ir.EmitSmtSlice.emit_while(
             let +sf_txt = Ir.EmitSmtSlice.slice_for_law(seed, "", order, def_map, lnames, llines);
             let +ws = Ir.EmitSmtAdt.fmt_while_scripts(nm, acc_nm, wsd, pd, ad, dh, sf_txt, ir.expr, cr.expr, br.expr, dr.expr, "", "");
             let +pl = Ir.EmitSmtAdt.fmt_while_post(nm, acc_nm, wsd, Ir.EmitSmtAdt.param_arg_syms(pns.len().wrap_add(1), pns, 0, ""), ir.expr, cr.expr);
-            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, idx.wrap_add(1), syms, order, def_map, lnames.push(f"${nm}__post"), llines.push(pl), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ws.get_str(0)).push(ws.get_str(1)), law_labels.push("proved(native)").push("proved(native)"))
+            Ir.EmitSmtSlice.WhileObligations { entry: ws.get_str(0), step: ws.get_str(1), post: pl, err: "" }
         }
     }
 }
@@ -255,11 +249,20 @@ fn Ir.EmitSmtSlice.mod_loop(
         let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(idx).bit_and(16) == 0;
         let +i1 = idx.wrap_add(1);
         if is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0 {
-            Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
+            let +ob = Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, order, def_map, lnames, llines);
+            if ob.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ob.err } } else {
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
+            }
         } else if kd == "law_refl" {
             Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push(ex))
         } else if kd == "law" {
-            Ir.EmitSmtSlice.emit_law(rem, m, idx, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
+            // WHY: a single self-tail call keeps stack use independent of the number of laws.
+            let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, order, def_map, lnames, llines);
+            if err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: err } } else {
+                let +ns = if lemma == "" { lnames } else { lnames.push(nm) };
+                let +ls = if lemma == "" { llines } else { llines.push(lemma) };
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, ns, ls, law_names.push(nm), law_smts.push(script), law_labels.push(label))
+            }
         } else {
             Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
         }
