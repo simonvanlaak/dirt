@@ -1,11 +1,11 @@
 DIRT_BAG_V1
 PKG:@dirt/json
-VER:0.1.0
-ROOT:41b07f56068df3d9a84742da3a6591789ca02f8f0f0c25528e9083e13f1a4a0e
+VER:0.1.1
+ROOT:212eba76314a2aaba8344ab96cb500a903a7ba0d9612db22ff2c744b95be6e2d
 NEEDS:
 FFI:
 ---BODY---
-struct JsonSpan { end: u64, text: String, nul: bool }
+struct JsonSpan { end: u64, text: String }
 
 struct JsonResult { raw: String, items: Vec<String>, valid: bool }
 
@@ -15,7 +15,7 @@ struct JsonCapture { key: String, hit: bool, pos: u64, raw: String, items: Vec<S
 
 fn Json.Text.byte(c: u64) -> String {
     // WHY: Dirt slices byte offsets but has no scalar constructor. Each table selects one UTF-8 byte from valid text.
-    if c == 0 || c > 244 { "" }
+    if c == 0 { "\0" } else if c > 244 { "" }
     else if c < 128 { "\t\n\r !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".slice(c.sat_sub(1), c) }
     else if c < 192 {
         let p = c.sat_sub(128).wrap_mul(2).wrap_add(1);
@@ -113,19 +113,16 @@ fn Json.Scan.in_num(rem: u64, j: String, i: u64, ph: u64) -> u64 {
 
 fn Json.Text.in_str(rem: u64, s: String, i: u64, from: u64, decode: bool, buf: StrBuf) -> JsonSpan {
     let c = s.byte_at(i);
-    if rem == 0 || c < 32 { JsonSpan { end: 0, text: "", nul: false } }
+    if rem == 0 || c < 32 { JsonSpan { end: 0, text: "" } }
     else if c == 34 {
         let v = if decode { buf.push(s.slice(from, i)).finish() } else { "" };
-        JsonSpan { end: i.wrap_add(1), text: v, nul: false }
+        JsonSpan { end: i.wrap_add(1), text: v }
     } else if c == 92 {
         let cp = Json.Text.in_esc(s, i.wrap_add(1), s.len());
         let width = if cp >= 65536 { 12 } else if s.byte_at(i.wrap_add(1)) == 117 { 6 } else { 2 };
         let next = i.wrap_add(width);
-        if cp > 1114111 { JsonSpan { end: 0, text: "", nul: false } }
-        else if cp == 0 && decode {
-            let tail = Json.Text.in_str(rem.sat_sub(1), s, next, next, false, buf);
-            JsonSpan { end: tail.end, text: "", nul: true }
-        } else {
+        if cp > 1114111 { JsonSpan { end: 0, text: "" } }
+        else {
             let out = if decode { buf.push(s.slice(from, i)).push(Json.Text.scalar(cp)) } else { buf };
             Json.Text.in_str(rem.sat_sub(1), s, next, next, decode, out)
         }
@@ -154,7 +151,7 @@ fn Json.Read.bad() -> JsonResult {
 }
 
 fn Json.Read.setkey(out: JsonCapture, span: JsonSpan) -> JsonCapture {
-    let found = out.raw == "" && span.nul == false && span.text == out.key;
+    let found = out.raw == "" && span.text == out.key;
     JsonCapture { key: out.key, hit: found, pos: 0, raw: out.raw, items: out.items }
 }
 
@@ -246,14 +243,14 @@ fn Json.get_raw(s: String, key: String) -> Option<String> {
 @public
 fn Json.items(s: String) -> Vec<String> { Json.Read.parse(s, "", 91).items }
 
-/// Decode a top-level string field. An embedded NUL cannot be represented in a native Dirt string.
+/// Decode a top-level string field. Escaped Unicode includes U+0000.
 @public
 fn Json.get_str(s: String, key: String) -> Option<String> {
     let raw = Json.Read.parse(s, key, 123).raw;
-    if raw == "" || raw.byte_at(0) != 34 { None } else {
-        let span = Json.Text.in_str(raw.len(), raw, 1, 1, true, StrBuf::new());
-        if span.nul || span.end == 0 { None } else { Some(span.text) }
-    }
+    // WHY: The scanner validated this exact span before returning it. Missing fields have no opening quote.
+    if raw.byte_at(0) == 34 {
+        Some(Json.Text.in_str(raw.len(), raw, 1, 1, true, StrBuf::new()).text)
+    } else { None }
 }
 
 /// Read an unsigned integer token only when it fits in u64.
@@ -306,7 +303,7 @@ law Json.Contracts.start(out: JsonCapture, p: u64) -> {
 
 law Json.Contracts.first(key: String) -> {
     let o = JsonCapture { key: key, hit: false, pos: 0, raw: "", items: Vec::new() };
-    let k = JsonSpan { text: key, end: 2, nul: false };
+    let k = JsonSpan { text: key, end: 2 };
     let a = Json.Read.setkey(o,k);
     let b = Json.Read.place("null",a,1,false,4);
     a.hit && b.raw == "null" && Json.Read.setkey(b,k).hit == false
@@ -344,7 +341,8 @@ law Json.Contracts.unfinished(s: String, p: u64, decode: bool) -> {
 }
 
 law Json.Contracts.scalar(cp: u64) -> {
-    (cp >= 128 || Json.Text.scalar(cp) == Json.Text.byte(cp)) && Json.Text.byte(0) == "" && Json.Text.scalar(1114112) == ""
+    (if cp < 128 { Json.Text.scalar(cp) == Json.Text.byte(cp) } else { true })
+        && Json.Text.byte(0) == "\0" && Json.Text.scalar(1114112) == ""
 }
 
 law Json.Contracts.unsigned(acc: u64, s: String, i: u64) -> {
@@ -360,7 +358,7 @@ law Json.Contracts.zero(key: String) -> {
 }
 
 law Json.Contracts.short_unit(s: String, n: u64) -> {
-    n >= 4 || Json.Text.unit(s,0,n) == 1114112
+    if 4 > n { Json.Text.unit(s,0,n) == 1114112 } else { true }
 }
 
 law Json.Contracts.non_array(key: String) -> {
