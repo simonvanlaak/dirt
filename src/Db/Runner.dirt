@@ -140,6 +140,28 @@ fn Db.Runner.find_first_law_for_falsify(rem: u64, +ts: TokStream, pos: u64) -> u
     }
 }
 
+fn Db.Runner.finish_test_bin(+out_bin: String, crc: u64, +ek: String, +ev: String) -> u64 needs { Process, Io } {
+    if crc != 0 {
+        crc
+    } else {
+        let +self_exe = Db.Runner.self_exe_path();
+        let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
+        let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
+        } else if ek != "" {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
+        } else {
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
+        };
+        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
+        let +code = Core.Str.str_to_u64(res.slice(0, nl));
+        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
+        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
+        let _x = Io.println("test_exit: ".concat(code.to_string()));
+        code
+    }
+}
+
 fn Db.Runner.format_test_output(+body: String) -> String {
     Core.Out.prioritize_failure_bytes("test", body, 2600)
 }
@@ -313,25 +335,7 @@ fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> u64 needs { 
 fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +out_bin = "/tmp/dirt_bin_".concat(Db.Identity.artifact_key(db, src));
     let +crc = Db.Identity.compile_cached(src, out_bin, db, branch);
-    if crc != 0 {
-        crc
-    } else {
-        let +self_exe = Db.Runner.self_exe_path();
-        let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
-        let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
-        } else if ek != "" {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
-        } else {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
-        };
-        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-        let +code = Core.Str.str_to_u64(res.slice(0, nl));
-        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println("test_exit: ".concat(code.to_string()));
-        code
-    }
+    Db.Runner.finish_test_bin(out_bin, crc, ek, ev)
 }
 
 fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_total: String, +covout: String) -> u64 needs { Fs, Process, Sqlite, Io } {
@@ -570,25 +574,7 @@ fn Db.Runner.run_test_src(+src: String) -> u64 needs { Fs, Process, Sqlite, Io }
 fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
     let +crc = Db.Build.compile_file(src, out_bin);
-    if crc != 0 {
-        crc
-    } else {
-        let +self_exe = Db.Runner.self_exe_path();
-        let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
-        let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
-        } else if ek != "" {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
-        } else {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
-        };
-        let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-        let +code = Core.Str.str_to_u64(res.slice(0, nl));
-        let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println("test_exit: ".concat(code.to_string()));
-        code
-    }
+    Db.Runner.finish_test_bin(out_bin, crc, ek, ev)
 }
 
 fn Db.Runner.self_exe_path() -> String needs { Process } {

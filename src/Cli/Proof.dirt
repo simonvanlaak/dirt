@@ -1,14 +1,6 @@
 fn Cli.Proof.all(+db: String, +br: String, +cr: CompileRes) -> (u64, String) needs { Sqlite, Arena } {
     let n = cr.law_names.len();
-    let fail = for bad = ""; i in 0..n {
-        let name = cr.law_names.get_str(i);
-        let script = cr.law_smts.get_str(i);
-        let code = Smt.Cert.lookup(db, br, name, script);
-        let mk = Arena.mark();
-        let ok = code != "" && Smt.Replay.check(script, code);
-        let _ar = Arena.reset(mk);
-        if ok { bad } else { break name }
-    };
+    let fail = Proof.Replay.first_invalid(db, br, cr);
     if fail != "" { Cli.Out.err(6, "proof", f"error: InvalidProof (${fail}) missing, stale or invalid certificate") }
     else { Cli.Out.ok("proof", f"replayed ${n}/${n} certificates") }
 }
@@ -46,21 +38,6 @@ fn Cli.Proof.cmd_verify(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs
     Cli.Proof.execute(c)
 }
 
-fn Cli.Proof.deps(+script: String) -> String {
-    let lines = script.split("\n");
-    let out = for s = StrBuf::new(); i in 0..lines.len() {
-        let line = lines.get_str(i);
-        if line.starts_with("(define-fun") { s.push(Core.Util.sexp_args(line).get_str(1)).push(" ").push(Core.Hash.content_hash(line)).push("\n") }
-        else if line.starts_with(";ENTRY:") || line.starts_with(";STEP:") {
-            let prefix = if line.starts_with(";ENTRY:") { "while_entry " } else { "while_step " };
-            s.push(prefix).push(Core.Hash.content_hash(line)).push("\n")
-        }
-        else if line.starts_with("(declare-datatypes ") || line.starts_with(";LEMMA:") || line.starts_with(";DIRT:") || line.starts_with("(declare-const ") || (line.starts_with("(assert ") && line.starts_with("(assert (not ") == false) { s.push(line).push("\n") }
-        else { s }
-    };
-    out.finish().trim()
-}
-
 fn Cli.Proof.execute(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
     let op = c.path.split(" ").get_str(1);
     let av = Core.Str.empty_strs().push("dirt").push("proof").push(c.db).push(c.branch).push(op);
@@ -91,9 +68,9 @@ fn Cli.Proof.kernel_source(+db: String, +br: String, +path: String) -> (u64, Str
 
 fn Cli.Proof.one(+db: String, +br: String, +name: String, +script: String, +op: String, +path: String) -> (u64, String) needs { Fs, Sqlite } {
     let code = if path.len() > 0 && Cli.Proof.is_replay(op) {
-        Smt.Cert.unpack(name, script, Core.Fs.read_or(path, ""))
+        Proof.Certificate.unpack(name, script, Core.Fs.read_or(path, ""))
     } else { Smt.Cert.lookup(db, br, name, script) };
-    if op == "deps" { Cli.Out.ok("proof", Cli.Proof.deps(script)) }
+    if op == "deps" { Cli.Out.ok("proof", Proof.Dependencies.describe(script)) }
     else if Smt.Replay.check(script, code) == false { Cli.Out.err(6, "proof", f"error: InvalidProof (${name}) missing, stale or invalid certificate") }
     else if op == "export" {
         Cli.Proof.export_file(name, script, code, path)

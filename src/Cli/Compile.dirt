@@ -30,3 +30,24 @@ fn Cli.Compile.file(+av: Vec<String>, +cmd: String) -> u64 needs { Fs, Process, 
     }
 }
 
+fn Cli.Compile.run_test_standalone(+src: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-test-XXXXXX", "", "", "");
+    let +dir = Core.Text.first_out_line(mk);
+    if mk.starts_with("0\n") == false || dir.starts_with("/tmp/apparent-dev-dirt-test-") == false {
+        let _e = Io.println("error: CannotCreateTestDirectory");
+        3
+    } else {
+        let +out_bin = dir.concat("/dirt_test_bin");
+        let +input = Db.Identity.stamp(src, "");
+        let +crc = Compiler.File.compile_with_options(input, "", out_bin, true, true);
+        let +rc = if Db.Canon.split_has_host_tests(src) {
+            Db.Runner.finish_test_bin(out_bin, crc, "DIRT_HOST_TESTS", "1")
+        } else {
+            Db.Runner.finish_test_bin(out_bin, crc, "", "")
+        };
+        let _rm = Core.Fs.rm_quiet(out_bin);
+        let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+        rc
+    }
+}
+

@@ -7,6 +7,20 @@ host_test Rt.TestSpace.selftest_bench_command_options() {
     }
 }
 
+host_test Rt.TestSpace.selftest_bounded_test_proofs() {
+    provide { RealProcess, RealEnv } {
+        let +laws = for b = StrBuf::new(); i in 0..256 {
+            b.push("law Stress").push(i.to_string()).push(".bounds(x: u64, y: u64, z: u64) -> { x.sat_sub(y) <= x && x.sat_add(z) >= x }\n")
+        };
+        let +src = laws.push("host_test Stress.ok() { assert(true, \"ran\") }\n").finish();
+        let +branch = Env.get("DIRT_BRANCH_BIN");
+        let +self = Env.get("DIRT_SELF_BIN");
+        let +cli = if branch != "" { branch } else if self != "" { self } else { "./bin/dirt" };
+        let +run = Core.Proc.run_out("sh", "-c", "printf '%s' \"$1\" | DIRT_MAX_MEM_MB=80 \"$2\" test -", "test", src, cli);
+        assert(run.starts_with("0\n") && run.contains("laws: 256/256 passed") && run.contains("host_test_pass: Stress.ok"), f"standalone verification reclaims proof memory before running tests: ${run}")
+    }
+}
+
 host_test Rt.TestSpace.selftest_capacity_wrappers() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
         let +src = "fn main() -> u64 {\n    let +a = BoundedVec.new<u64>(1);\n    let +v = match BoundedVec.push<u64>(a, 42) {\n        Ok(b) => match BoundedVec.push<u64>(b, 9) { Ok(c) => 0, Err(e) => b.data.get_u64(0) },\n        Err(e) => 0,\n    };\n    let +m = match BoundedMap.insert<u64>(BoundedMap.new<u64>(1), \"x\", 4) {\n        Ok(b) => match BoundedMap.insert<u64>(b, \"x\", 42) {\n            Ok(c) => match BoundedMap.insert<u64>(c, \"y\", 9) { Ok(d) => 0, Err(e) => c.data.get_u64(\"x\") },\n            Err(e) => 0,\n        },\n        Err(e) => 0,\n    };\n    let +s = match BoundedStrBuf.append(BoundedStrBuf.new(2), \"ab\") {\n        Ok(b) => match BoundedStrBuf.append(b, \"c\") { Ok(c) => 0, Err(e) => b.data.len() },\n        Err(e) => 0,\n    };\n    let +empty = match BoundedVec.push<String>(BoundedVec.new<String>(0), \"x\") { Ok(grown) => false, Err(e) => e.limit == 0 };\n    if empty && v == 42 && m == 42 && s == 2 { 42 } else { 1 }\n}";
