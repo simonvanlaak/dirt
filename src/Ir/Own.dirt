@@ -1,0 +1,199 @@
+fn Ir.Own.break_jump(ctx: DirectCtx, +label: String) -> DirectCtx {
+    let +stop = ctx.locals.get_u64(label);
+    Ir.Amd64.jmp_sym(Ir.Own.unwind(ctx, stop), label)
+}
+
+fn Ir.Own.drop_kind(+ar: IrArena, nid: u64) -> u64 {
+    if nid == 0 || nid >= ar.op.len() { 0 } else {
+        let +ty = ar.s3.get_str(nid);
+        let +d = ar.d.get_u64(nid);
+        let +rhs = ar.a.get_u64(nid);
+        let +op = ar.op.get_u64(rhs);
+        let +bt = ar.ty.get_str(nid);
+        if ty == "String" && d.wrap_rem(64) >= 32 { 1 }
+        else if Ir.Arena.is_rc_ty(ty) && d.wrap_rem(32) < 16 && (Lex.is_copy_type(bt) || bt == "String") {
+            let +m = ar.s1.get_str(rhs);
+            if ty == "Bytes" { 2 }
+            else if op == 55 && (m == "split" || m == "lines") && ar.s2.get_str(rhs) == "String" && Ir.Own.projections(ar.op.len(), ar, ar.b.get_u64(nid), ar.s2.get_str(nid)) { 5 }
+            else { 3 }
+        } else if (op == 40 || op == 44 || (op == 43 && ar.d.get_u64(rhs) == 1) || op == 46 || op == 47 || op == 48 || op == 49)
+            && d.wrap_rem(4) != 3 && Ir.Own.projections(ar.op.len(), ar, ar.b.get_u64(nid), ar.s2.get_str(nid)) {
+            4
+        } else { 0 }
+    }
+}
+
+fn Ir.Own.enter_loop(ctx: DirectCtx, +label: String) -> DirectCtx {
+    let +stop = ctx.locals.get_u64("$drops");
+    let +p = ctx.providers.insert("$brk", label);
+    Ir.Bin.bind_local(Ir.Bin.with_providers(ctx, p), label, stop)
+}
+
+fn Ir.Own.projection_list(rem: u64, +ar: IrArena, head: u64, +v: String) -> bool {
+    if rem == 0 || head >= ar.list_val.len() { false }
+    else if head == 0 { true }
+    else {
+        Ir.Own.projections(rem.sat_sub(1), ar, ar.list_val.get_u64(head), v)
+        && Ir.Own.projection_list(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head), v)
+    }
+}
+
+fn Ir.Own.projections(rem: u64, +ar: IrArena, node: u64, +v: String) -> bool {
+    if rem == 0 || node >= ar.op.len() { false } else {
+        let +op = ar.op.get_u64(node);
+        let +a = ar.a.get_u64(node);
+        if op <= 5 || op == 7 { true }
+        else if op == 6 { ar.s2.get_str(node) != v }
+        else if op == 42 || op == 45 {
+            ar.op.get_u64(a) == 6 && Lex.is_copy_type(ar.ty.get_str(node))
+        } else if op == 55 && (ar.s1.get_str(node) == "len" || ar.s1.get_str(node) == "is_empty") {
+            (ar.op.get_u64(a) == 6 || (ar.op.get_u64(a) == 42 && ar.op.get_u64(ar.a.get_u64(a)) == 6))
+                && ar.b.get_u64(node) == 0 && ar.c.get_u64(node) == 0
+        } else if op == 55 {
+            Ir.Own.projections(rem.sat_sub(1), ar, a, v)
+                && Ir.Own.projections(rem.sat_sub(1), ar, ar.b.get_u64(node), v)
+                && Ir.Own.projections(rem.sat_sub(1), ar, ar.c.get_u64(node), v)
+        } else if op == 30 || op == 40 || op == 44 {
+            Ir.Own.projection_list(rem.sat_sub(1), ar, a, v)
+        } else if op == 41 || op == 13 || op == 57 {
+            Ir.Own.projections(rem.sat_sub(1), ar, a, v)
+        } else if op == 10 || op == 21 || op == 23 || op == 25 || op == 14 {
+            Ir.Own.projections(rem.sat_sub(1), ar, a, v)
+                && Ir.Own.projections(rem.sat_sub(1), ar, ar.b.get_u64(node), v)
+                && (op != 14 || Ir.Own.projections(rem.sat_sub(1), ar, ar.c.get_u64(node), v))
+        } else { false }
+    }
+}
+
+fn Ir.Own.push(ctx: DirectCtx, slot: u64, kind: u64) -> DirectCtx {
+    if ctx.err != "" || kind == 0 { ctx } else if Ir.Own.valid_slot(slot, ctx.n_locals, kind) == false {
+        Ir.Bin.set_err(ctx, "InvalidOwnership: invalid spill slot or drop kind")
+    } else {
+        let +n = ctx.locals.get_u64("$drops").wrap_add(1);
+        let +c = Ir.Bin.bind_local(ctx, "$drops", n);
+        Ir.Bin.bind_local(c, "$drop:".concat(n.to_string()), slot.wrap_mul(8).wrap_add(kind))
+    }
+}
+
+fn Ir.Own.release_name(kind: u64) -> String {
+    if kind == 1 { "rt__rc_release_str" }
+    else if kind == 2 { "rt__rc_release_bytes" }
+    else if kind == 3 { "rt__rc_release_coll" }
+    else if kind == 4 { "__dirt_rc_release" }
+    else if kind == 5 { "rt__rc_release_strings" }
+    else { "" }
+}
+
+fn Ir.Own.string_balance(fresh: bool, escaped: bool, marked: bool, drop: bool, retained: bool) -> bool {
+    if fresh && escaped == false {
+        marked && drop && retained == false
+    } else {
+        marked == false && drop == false && retained == false
+    }
+}
+
+fn Ir.Own.unwind(ctx: DirectCtx, stop: u64) -> DirectCtx {
+    if ctx.err != "" { ctx } else {
+        let +n = ctx.locals.get_u64("$drops");
+        if n == stop { ctx } else if stop > n {
+            Ir.Bin.set_err(ctx, "InvalidOwnership: inconsistent lexical drop depth")
+        } else {
+            let (c1, rv) = Ir.Bin.alloc_slot(ctx);
+            let +c2 = Ir.Own.unwind_loop(n.sat_sub(stop), Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, rv)), n);
+            Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(c2.buf, rv))
+        }
+    }
+}
+
+fn Ir.Own.unwind_loop(rem: u64, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    if rem == 0 || ctx.err != "" { ctx } else {
+        let +ent = ctx.locals.get_u64("$drop:".concat(depth.to_string()));
+        let +sym = Ir.Own.release_name(ent.wrap_rem(8));
+        let +slot = ent.wrap_div(8);
+        if sym == "" || slot >= ctx.n_locals {
+            Ir.Bin.set_err(ctx, "InvalidOwnership: missing lexical drop")
+        } else {
+            let +c = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, slot)), sym);
+            Ir.Own.unwind_loop(rem.sat_sub(1), c, depth.sat_sub(1))
+        }
+    }
+}
+
+fn Ir.Own.valid_drop(+ar: IrArena, i: u64, kind: u64) -> bool {
+    if i == 0 || i >= ar.op.len() { false } else {
+        let +rhs = ar.a.get_u64(i);
+        let +body = ar.b.get_u64(i);
+        let +v = ar.s2.get_str(i);
+        let +d = ar.d.get_u64(i);
+        let +fuel = ar.op.len().wrap_add(16);
+        if rhs == 0 || rhs >= ar.op.len() || body >= ar.op.len() { false }
+        else if ar.s3.get_str(i) == "String" || d.wrap_rem(64) >= 32 {
+            let +fresh = Ir.OptStr.is_fresh_str_rhs(ar, rhs);
+            let +escaped = fresh && Ir.OptStr.is_str_escaped(fuel, ar, body, v);
+            Ir.Own.string_balance(fresh, escaped, d.wrap_rem(64) >= 32, kind == 1, d.wrap_rem(4) == 3)
+        } else if kind == 2 || kind == 3 || kind == 5 {
+            Ir.Opt.is_mut_consumed(fuel, ar, body, v) == false
+        } else { kind == 0 || kind == 4 }
+    }
+}
+
+fn Ir.Own.valid_slot(slot: u64, limit: u64, kind: u64) -> bool {
+    slot < limit && kind >= 1 && kind <= 5 && slot <= 2305843009213693951
+}
+
+fn Ir.Own.verify(rem: u64, +ar: IrArena, i: u64) -> String {
+    if rem == 0 { "InvalidOwnership: incomplete verification" }
+    else if i >= ar.op.len() { "" }
+    else if ar.op.get_u64(i) == 10 && Ir.Own.valid_drop(ar, i, Ir.Own.drop_kind(ar, i)) == false {
+        f"InvalidOwnership: inconsistent release for ${ar.s2.get_str(i)} at IR node ${i.to_string()}"
+    } else { Ir.Own.verify(rem.sat_sub(1), ar, i.wrap_add(1)) }
+}
+
+law Ir.Own.drop_symbols(x: u64) -> {
+    Ir.Own.release_name(1) == "rt__rc_release_str"
+    && Ir.Own.release_name(2) == "rt__rc_release_bytes"
+    && Ir.Own.release_name(3) == "rt__rc_release_coll"
+    && Ir.Own.release_name(4) == "__dirt_rc_release"
+    && Ir.Own.release_name(5) == "rt__rc_release_strings"
+    && Ir.Own.release_name(0) == ""
+    && (x <= 5 || Ir.Own.release_name(x) == "")
+}
+
+law Ir.Own.invalid_rhs(x: u64) -> {
+    let +ar = IrArena { op: Vec::new().push(0).push(10).push(10), ty: Vec::new().push("").push("u64").push("u64"), s1: Vec::new().push("").push("s").push("v"), s2: Vec::new().push("").push("s").push("v"), s3: Vec::new().push("").push("String").push(""), a: Vec::new().push(0).push(0).push(1), b: Vec::new().push(0).push(0).push(0), c: Vec::new().push(0).push(0).push(0), d: Vec::new().push(0).push(32).push(0), list_val: Vec::new().push(0), list_nxt: Vec::new().push(0) };
+    Ir.Own.valid_drop(ar, 2, 0) && Ir.Own.valid_drop(ar, 1, x) == false && Ir.Own.drop_kind(ar, 1) == 1 && Ir.Own.valid_drop(ar, 0, x) == false && Ir.Own.drop_kind(ar, 0) == 0
+}
+
+law Ir.Own.lexical_slots(x: u64) -> {
+    let +empty = Ir.Bin.ctx_new();
+    let +bad = Ir.Bin.set_err(empty, "bad");
+    (x == 0 || x > 0)
+    && Ir.Own.unwind(bad, x).err == "bad"
+    && Ir.Own.unwind_loop(0, empty, x).err == ""
+    && Ir.Own.push(bad, x, 1).err == "bad"
+    && Ir.Own.push(empty, 0, 1).err == "InvalidOwnership: invalid spill slot or drop kind"
+}
+
+law Ir.Own.return_cleanup(x: u64) -> {
+    let +c = Ir.Amd64.emit_return_jmp(Ir.Bin.ctx_new(), "end");
+    (x == 0 || x > 0) && c.n_locals == 0 && c.fix_sym.get_str(0) == "end"
+}
+
+law Ir.Own.slot_roundtrip(x: u64, limit: u64, k: u64) -> {
+    Ir.Own.valid_slot(x, limit, k) == (x < limit && k >= 1 && k <= 5 && x <= 2305843009213693951) && Ir.Own.valid_slot(0, 0, 1) == false
+    && Ir.Own.valid_slot(0, 1, 1) && Ir.Own.valid_slot(0, 1, 5)
+    && Ir.Own.valid_slot(1, 1, 1) == false && Ir.Own.valid_slot(0, 1, 6) == false
+}
+
+law Ir.Own.string_obligation(a: bool, b: bool, c: bool) -> {
+    Ir.Own.string_balance(a, b, c, c, false) == (c == (a && b == false))
+    && Ir.Own.string_balance(a, b, c, c == false, false) == false
+    && Ir.Own.string_balance(a, b, c, c, true) == false
+}
+
+law Ir.Own.verify_fuel(n: u64, +ar: IrArena) -> {
+    Ir.Own.verify(0, ar, n) == "InvalidOwnership: incomplete verification"
+    && Ir.Own.projections(0, ar, n, "") == false
+    && Ir.Own.projection_list(0, ar, n, "") == false
+}
+

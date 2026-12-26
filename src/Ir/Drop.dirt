@@ -1,0 +1,62 @@
+fn Ir.Drop.child(rem: u64, +ar: IrArena, node: u64, +syms: SymTables, ctx: DirectCtx, parent: u64, off: u64) -> DirectCtx {
+    if rem == 0 { Ir.Bin.set_err(ctx, "InvalidOwnership: child traversal exhausted") } else {
+        let +kind = Ir.Drop.child_kind(ar, node);
+        if kind == 0 { ctx } else {
+            let (c1, slot) = Ir.Bin.alloc_slot(ctx);
+            let +b1 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c1.buf, parent), off);
+            let +c2 = Ir.Own.push(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(b1, slot)), slot, kind);
+            if kind == 4 { Ir.Drop.children(rem.sat_sub(1), ar, node, syms, c2, slot) } else { c2 }
+        }
+    }
+}
+
+fn Ir.Drop.child_kind(+ar: IrArena, node: u64) -> u64 {
+    let +op = ar.op.get_u64(node);
+    if op == 40 || op == 44 || (op == 43 && ar.d.get_u64(node) == 1) || op == 46 || op == 47 || op == 48 || op == 49 {
+        4
+    } else if op == 55 && ar.s2.get_str(node) == "String" {
+        let +name = ar.s1.get_str(node);
+        if name == "split" || name == "lines" { 5 }
+        else if name == "concat" || name == "slice" { 1 }
+        else { 0 }
+    } else if op == 56 && Ir.Arena.is_fresh_node(ar, node) {
+        if ar.s1.get_str(node) == "Bytes" { 2 } else { 3 }
+    } else { 0 }
+}
+
+fn Ir.Drop.children(rem: u64, +ar: IrArena, node: u64, +syms: SymTables, ctx: DirectCtx, parent: u64) -> DirectCtx {
+    if rem == 0 { Ir.Bin.set_err(ctx, "InvalidOwnership: constructor traversal exhausted") } else {
+        let +op = ar.op.get_u64(node);
+        let +a = ar.a.get_u64(node);
+        if op == 46 || op == 48 || op == 49 {
+            Ir.Drop.child(rem.sat_sub(1), ar, a, syms, ctx, parent, 8)
+        } else if op == 40 || op == 43 || op == 44 {
+            let +owner = if op == 44 { "" } else if op == 40 { ar.s1.get_str(node) } else { f"${ar.s1.get_str(node)}::${ar.s3.get_str(node)}" };
+            Ir.Drop.fields(rem.sat_sub(1), ar, a, syms, ctx, parent, owner, if op == 43 { 8 } else { 0 })
+        } else { ctx }
+    }
+}
+
+fn Ir.Drop.fields(rem: u64, +ar: IrArena, head: u64, +syms: SymTables, ctx: DirectCtx, parent: u64, +owner: String, base: u64) -> DirectCtx {
+    if rem == 0 { Ir.Bin.set_err(ctx, "InvalidOwnership: field traversal exhausted") }
+    else if head == 0 || ctx.err != "" { ctx }
+    else {
+        let +field = ar.list_val.get_u64(head);
+        let +tuple = owner == "";
+        let +node = if tuple { field } else { ar.a.get_u64(field) };
+        let +off = if tuple { base } else { base.wrap_add(Ir.Layout.field_idx(syms, owner, ar.s1.get_str(field)).wrap_mul(8)) };
+        let +c = Ir.Drop.child(rem.sat_sub(1), ar, node, syms, ctx, parent, off);
+        Ir.Drop.fields(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head), syms, c, parent, owner, if tuple { base.wrap_add(8) } else { base })
+    }
+}
+
+law Ir.Drop.traversal_bounds(+sy: SymTables, off: u64) -> {
+    let +ar = Ir.Arena.new();
+    let +c = Ir.Bin.ctx_new();
+    Ir.Drop.children(0, ar, 0, sy, c, off).err == "InvalidOwnership: constructor traversal exhausted"
+    && Ir.Drop.child(0, ar, 0, sy, c, off, 0).err == "InvalidOwnership: child traversal exhausted"
+    && Ir.Drop.fields(1, ar, 0, sy, c, 0, "", 0).err == ""
+    && Ir.Drop.fields(0, ar, 0, sy, c, 0, "", 0).err == "InvalidOwnership: field traversal exhausted"
+    && Ir.Drop.child_kind(ar, 0) == 0
+}
+

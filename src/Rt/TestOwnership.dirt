@@ -1,0 +1,43 @@
+host_test Rt.TestOwnership.selftest_owned_tail_exits() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "struct Inner { key: u64, name: String }\nstruct Pair { x: u64, y: u64, inner: Inner, borrowed: String }\nfn run(rem: u64, acc: u64, +base: String) -> u64 {\n    if rem == 0 { acc } else {\n        let +s = base.concat(base);\n        let +v = s.split(\"z\");\n        let +n = v.len();\n        let +pt = Pair { x: s.len(), y: n, inner: Inner { key: n, name: base.concat(base) }, borrowed: base };\n        let +inc = pt.x.wrap_add(pt.y);\n        run(rem.sat_sub(1), acc.wrap_add(inc), base)\n    }\n}\nfn main() -> u64 {\n    let +s = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n    if run(200000, 0, s) == 25800000 { 42 } else { 1 }\n}";
+        let +src_p = "/tmp/dt_own_tail.dirt";
+        let +bin = "/tmp/dt_own_tail_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let _ws = Core.Fs.write_ok(src_p, src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && DIRT_MEM_STATS=1 '${bin}'", "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(src_p);
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(comp.starts_with("0\n"), f"string RC test binary compiles: ${comp}")
+            .wrap_add(assert(out.starts_with("42\n"), f"200000 tail calls drop split elements, local strings and record boxes under 32 MiB: ${out}"))
+    } } }
+}
+
+host_test Rt.TestOwnership.selftest_scope_and_bounds() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn capacity_vec() -> u64 {\n    let +v = Vec::new();\n    match Bounded.push<u64>(v, 42, 1) {\n        Ok(full) => match Bounded.push<u64>(full, 23, 1) {\n            Ok(bad) => 1,\n            Err(e) => full.get_u64(0),\n        },\n        Err(e) => 2,\n    }\n}\nfn capacity_map() -> u64 {\n    let +m = Map::new().insert(\"x\", 1);\n    let +a = match Bounded.insert<u64>(m, \"x\", 40, 1) {\n        Ok(full) => match Bounded.insert<u64>(full, \"y\", 23, 1) { Ok(bad) => 0, Err(e) => full.get_u64(\"x\") },\n        Err(e) => 0,\n    };\n    let +b = match Bounded.append(StrBuf::new(), \"ab\", 2) {\n        Ok(s) => match Bounded.append(s, \"x\", 2) { Ok(bad) => 0, Err(e) => s.len() },\n        Err(e) => 0,\n    };\n    a.wrap_add(b)\n}\nfn region() -> u64 needs { Arena } {\n    {\n        let +base = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n        let +n = for acc = 0; i in 0..1000 {\n            let +size = Arena.scope({\n                let +sb = for b = StrBuf::new(); j in 0..1024 { b.push(base) };\n                let +text = sb.finish();\n                text.len()\n            });\n            acc.wrap_add(size)\n        };\n        if n == 65536000 && base.len() == 64 { 42 } else { 1 }\n    }\n}\nfn early(+s: String, yes: bool) -> u64 {\n    let +a = s.concat(s);\n    if yes { return a.len(); } else { a.len().wrap_add(1) }\n}\nfn breaks() -> u64 {\n    let +s = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n    let +out = for acc = 0; i in 0..200000 {\n        let +n = for inner = 0; j in 0..2 {\n            let +b = s.concat(s);\n            if j == 0 { break b.len() } else { 0 }\n        };\n        acc.wrap_add(n).wrap_add(early(s, true))\n    };\n    if out == 51200000 { 42 } else { 1 }\n}\nfn main() -> u64 { provide { RealArena } { if region() == 42 && capacity_vec() == 42 && capacity_map() == 42 && breaks() == 42 { 42 } else { 1 } } }";
+        let +src_p = "/tmp/dt_own_scope.dirt";
+        let +bin = "/tmp/dt_own_scope_bin";
+        let _rm0 = Core.Fs.rm_quiet(bin);
+        let _ws = Core.Fs.write_ok(src_p, src);
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +b2 = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +dirt = if b2 != "" && Db.Runner.is_test_bin(b2) == false { b2 } else { "./bin/dirt" };
+        let +comp = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && DIRT_MEM_STATS=1 '${bin}'", "", "", "");
+        let _bad = Core.Fs.write_ok(src_p, "fn main() -> u64 { provide { RealArena } { let +old = Vec::new().push(1); Arena.scope(\"x\".concat(\"y\")) } }");
+        let +rejection = Core.Proc.run_out(dirt, src_p, bin, "", "", "");
+        let _rm1 = Core.Fs.rm_quiet(src_p);
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(comp.starts_with("0\n"), f"scope test binary compiles: ${comp}")
+            .wrap_add(assert(rejection.starts_with("5\n") && rejection.contains("RegionEscape"), f"reject escaping region value: ${rejection}"))
+            .wrap_add(assert(out.starts_with("42\n"), f"scope, break, return and capacity checks under 32 MiB: ${out}"))
+    } } }
+}
+

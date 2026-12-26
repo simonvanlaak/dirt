@@ -1,0 +1,36 @@
+fn Ir.Generic.field_type(+fields: Map<String, String>, +owner: String, +name: String) -> String {
+    let +ty = fields.get_str(owner.concat(".").concat(name));
+    if ty != "" || owner.ends_with(">") == false { ty } else {
+        let +base = owner.split("<").get_str(0);
+        let +param = fields.get_str("$gstruct_tparams:".concat(base));
+        if param == "" { ty } else {
+            let +args = owner.slice(base.len().wrap_add(1), owner.len().sat_sub(1));
+            let +raw = fields.get_str(base.concat(".").concat(name));
+            if raw == param && param.contains(",") == false { args } else {
+                let +tm = Check.Types.build_tparam_map(16, param, 0, args, 0, Core.Str.empty_str_map());
+                Check.Types.subst_type_name(16, raw, tm)
+            }
+        }
+    }
+}
+
+fn Ir.Generic.instance(+name: String, +env: Map<String, String>) -> String {
+    let +p = env.get_str("$params");
+    if p == "" { name } else if name == p && p.contains(",") == false { env.get_str("$args") } else {
+        let +tm = Check.Types.build_tparam_map(16, p, 0, env.get_str("$args"), 0, Core.Str.empty_str_map());
+        Check.Types.subst_type_name(16, name, tm)
+    }
+}
+
+law Ir.Generic.capacity_field(v: u64) -> {
+    let +fields = Core.Str.empty_str_map().insert("Raw.data", "u64");
+    let +env = fields.insert("$params", "T").insert("$args", "u64");
+    let +generic = fields.insert("$gstruct_tparams:Box", "T").insert("Box.value", "T");
+    (v == 0 || v > 0) && Ir.Generic.instance("T", fields) == "T"
+        && Ir.Generic.instance("T", env) == "u64"
+        && Ir.Generic.field_type(generic, "Box<u64>", "value") == "u64"
+        && Ir.Generic.field_type(fields, "Raw", "data") == "u64"
+        && Ir.Generic.field_type(fields, "Raw", "missing") == ""
+        && Check.Types.subst_type_name(4, "Bucket<T>", Core.Str.empty_str_map().insert("T", "u64")) == "Bucket<u64>"
+}
+

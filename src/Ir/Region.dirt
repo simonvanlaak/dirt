@@ -1,0 +1,76 @@
+fn Ir.Region.allowed(op: u64) -> bool {
+    op <= 6 || op == 10 || op == 11 || op == 14 || op == 15 || op == 16
+    || (op >= 18 && op <= 25) || (op >= 40 && op <= 49)
+    || op == 55 || op == 56
+}
+
+fn Ir.Region.lower(fuel: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vt: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64) -> IrLowRes {
+    if fuel == 0 { Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted") }
+    else if syms.eff_ret.contains("Arena.mark") == false || syms.eff_ret.contains("Arena.reset") == false {
+        Ir.Arena.low_err(ar, ds, pos, counter, "InvalidRegion: expected Arena.mark and Arena.reset")
+    } else if ts.kinds.get_u64(pos.wrap_add(3)) != 4 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "Expected Arena.scope(expression)")
+    } else {
+        let +start = ar.op.len();
+        let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, Ir.Low.no_tail(vt), ar, ds, counter, 0, "", 1);
+        if r.err != "" { r } else {
+            let +why = if ts.kinds.get_u64(r.pos) != 5 { "ArityMismatch: expected one expression" }
+            else if Lex.is_copy_type(r.ty) == false { f"RegionEscape: result '${r.ty}' may refer to reclaimed storage" }
+            else { Ir.Region.validate(r.arena.op.len().wrap_add(1), r.arena, start, vt) };
+            if why == "" { Ir.Region.wrap(r, syms.eff_ret.get_str("Arena.mark"), syms.eff_ret.get_str("Arena.reset")) }
+            else { Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("InvalidRegion", ts, pos, why, "return a scalar and keep all allocations local")) }
+        }
+    }
+}
+
+fn Ir.Region.validate(rem: u64, +ar: IrArena, i: u64, +outer: Map<String, String>) -> String {
+    if rem == 0 { "RegionCheckIncomplete" }
+    else if i >= ar.op.len() { "" }
+    else {
+        let +op = ar.op.get_u64(i);
+        let +name = ar.s1.get_str(i);
+        let +ty = ar.ty.get_str(i);
+        if Ir.Region.allowed(op) == false || (op == 56 && name == "Arena") {
+            "RegionEscape: calls, effects and nonlocal exits require a separate scope"
+        } else if op == 6 && outer.contains(name) && ty != "String" && Lex.is_copy_type(ty) == false {
+            f"RegionEscape: cannot reuse outer heap value '${name}' inside Arena.scope"
+        } else {
+            Ir.Region.validate(rem.sat_sub(1), ar, i.wrap_add(1), outer)
+        }
+    }
+}
+
+fn Ir.Region.wrap(r: IrLowRes, +mt: String, +rt: String) -> IrLowRes {
+    let +mk = "$region_mark".concat(r.counter.to_string());
+    let +out = "$region_result".concat(r.counter.to_string());
+    let (a1, mark) = Ir.Arena.push(r.arena, 31, mt, "Arena", "mark", "", 0, 0, 0, 0);
+    let (a2, ref_m) = Ir.Arena.push(a1, 6, mt, mk, mk, "", 0, 0, 0, 0);
+    let (a3, args) = Ir.Arena.cons(a2, ref_m, 0);
+    let (a4, reset) = Ir.Arena.push(a3, 31, rt, "Arena", "reset", "", args, 0, 0, 0);
+    let (a5, value) = Ir.Arena.push(a4, 6, r.ty, out, out, "", 0, 0, 0, 0);
+    let (a6, done) = Ir.Arena.push(a5, 10, r.ty, "$reset", "$reset", rt, reset, value, 0, 0);
+    let (a7, body) = Ir.Arena.push(a6, 10, r.ty, out, out, r.ty, r.node, done, 0, 0);
+    let (a8, scope) = Ir.Arena.push(a7, 10, r.ty, mk, mk, mt, mark, body, 0, 0);
+    Ir.Arena.low_ok(a8, r.decls, scope, r.pos.wrap_add(1), r.ty, r.counter.wrap_add(1))
+}
+
+law Ir.Region.lowering(n: u64, +ts: TokStream, +syms: SymTables, +ar: IrArena, +ds: IrDecls) -> {
+    Ir.Region.lower(0, ts, n, syms, Map::new(), ar, ds, n).err == "FuelExhausted"
+    && Ir.Quota.lower(0, ts, n, syms, Map::new(), ar, ds, n).err == "FuelExhausted"
+}
+
+law Ir.Region.preserve_result(n: u64) -> {
+    let +r = Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 8, "u64", n);
+    Ir.Region.wrap(r, "u64", "u64").pos == 9
+    && Ir.Quota.wrap(r, 0).counter == n.wrap_add(1)
+}
+
+law Ir.Region.scope_boundary(op: u64, +ar: IrArena) -> {
+    Ir.Region.allowed(op) == (op <= 6 || op == 10 || op == 11 || op == 14 || op == 15 || op == 16
+        || (op >= 18 && op <= 25) || (op >= 40 && op <= 49) || op == 55 || op == 56)
+    && Ir.Region.allowed(13) == false && Ir.Region.allowed(50) == false
+    && Ir.Region.allowed(31) == false && Ir.Region.allowed(57) == false
+    && Ir.Region.allowed(55) && Ir.Region.allowed(10)
+    && Ir.Region.validate(0, ar, op, Map::new()) == "RegionCheckIncomplete"
+}
+

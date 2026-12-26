@@ -1,0 +1,91 @@
+fn Ir.Quota.emit_builtin(ctx: DirectCtx, +ns: String, +opn: String, slot: u64) -> DirectCtx {
+    if ns == "$quota" { Ir.Quota.set(ctx, slot, opn == "start") }
+    else if opn == "mark" {
+        let +b1 = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(ctx.buf, 65, 187), 67108928), 73, 139, 3);
+        Ir.Bin.with_buf(ctx, b1)
+    } else {
+        let +b1 = Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p2(Ir.Amd64.ld_rax(ctx.buf, slot), 65, 187), 67108928), 73, 137, 3);
+        Ir.Bin.with_buf(ctx, Ir.Amd64.mov_imm(b1, 0))
+    }
+}
+
+fn Ir.Quota.guard(+buf: Vec<u64>) -> Vec<u64> {
+    // WHY: 840 enables metering, 841 tracks requested bytes before rounding and freelist reuse.
+    let +b0 = Ir.Bin.u32_le(Ir.Bin.p2(buf, 65, 187), 67115584);
+    let +b1 = Ir.Bin.p2(Ir.Bin.p4(b0, 73, 131, 59, 0), 116, 10);
+    let +b2 = Ir.Bin.p2(Ir.Bin.p4(b1, 73, 41, 123, 8), 15, 130);
+    let +start = b2.len();
+    let +out = Ir.Amd64Mod.emit_alloc_bytes(Ir.Bin.u32_le(b2, 0));
+    let +target = out.len().sat_sub(Ir.Quota.oom(Core.Util.empty_u64s()).len());
+    Ir.Amd64.patch_rel(out, start, target)
+}
+
+fn Ir.Quota.lower(fuel: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vt: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64) -> IrLowRes {
+    if fuel == 0 { Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted") }
+    else if ts.kinds.get_u64(pos.wrap_add(3)) != 4 || syms.eff_ret.get_str("Arena.mark") != "u64" || syms.eff_ret.contains("Arena.reset") == false {
+        Ir.Arena.low_err(ar, ds, pos, counter, "InvalidRegion: expected Arena.scope_bytes(max_bytes, expression) with Arena.mark and Arena.reset")
+    } else {
+        let +start = ar.op.len();
+        let +cap = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, Ir.Low.no_tail(vt), ar, ds, counter, 0, "", 1);
+        if cap.err != "" { cap }
+        else if ts.texts.get_str(cap.pos) != "," || start > cap.node || Ir.Quota.valid_limit(cap.ty, cap.arena.op.get_u64(cap.node), cap.arena.d.get_u64(cap.node), ts.texts.get_str(pos.wrap_add(4)) == cap.arena.s1.get_str(cap.node)) == false {
+            Ir.Arena.low_err(cap.arena, cap.decls, cap.pos, cap.counter, "InvalidRegion: expected a u64 byte limit (literal or binding) and an expression")
+        } else {
+            let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, cap.pos.wrap_add(1), syms, Ir.Low.no_tail(vt), cap.arena, cap.decls, cap.counter, 0, "", 1);
+            if r.err != "" { r } else {
+                let +why = if ts.kinds.get_u64(r.pos) != 5 { "ArityMismatch: expected a byte limit and one expression" }
+                else if Lex.is_copy_type(r.ty) == false { "RegionEscape: return a scalar from Arena.scope_bytes" }
+                else { Ir.Region.validate(r.arena.op.len().wrap_add(1), r.arena, start, vt) };
+                if why == "" { Ir.Region.wrap(Ir.Quota.wrap(r, cap.node), "u64", syms.eff_ret.get_str("Arena.reset")) }
+                else { Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, why) }
+            }
+        }
+    }
+}
+
+fn Ir.Quota.oom(buf: Vec<u64>) -> Vec<u64> {
+    let +b7 = Ir.Bin.p4(Ir.Bin.p2(buf, 72, 131), 236, 24, 72, 184);
+    let +b8 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b7, 101, 114, 114, 111), 114, 58, 32, 79), 72, 137, 4, 36), 72, 184, 117, 116);
+    let +b9 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b8, 79, 102, 77, 101), 109, 111, 72, 137), 68, 36, 8, 199), 68, 36, 16, 114);
+    let +b10 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b9, 121, 10, 0, 191), 2, 0, 0, 0), 72, 137, 230, 186), 19, 0, 0, 0);
+    let +b11 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b10, 184, 1, 0, 0), 0, 15, 5, 191), 137, 0, 0, 0), 184, 231, 0, 0);
+    Ir.Bin.p3(b11, 0, 15, 5)
+}
+
+fn Ir.Quota.set(ctx: DirectCtx, slot: u64, enable: bool) -> DirectCtx {
+    if ctx.fn_off.contains("$quota") == false { Ir.Bin.set_err(ctx, "InvalidRegion: allocator has no byte meter") } else {
+        let +b0 = Ir.Bin.u32_le(Ir.Bin.p2(ctx.buf, 65, 187), 67115584);
+        let +b1 = if enable { Ir.Bin.p4(Ir.Amd64.ld_rax(b0, slot), 73, 137, 67, 8) } else { b0 };
+        let +b2 = Ir.Bin.u32_le(Ir.Bin.p3(b1, 73, 199, 3), if enable { 1 } else { 0 });
+        Ir.Bin.with_buf(ctx, Ir.Amd64.mov_imm(b2, 0))
+    }
+}
+
+fn Ir.Quota.valid_limit(+ty: String, op: u64, sign: u64, canonical: bool) -> bool {
+    if op == 1 { ty == "IntLit" && sign == 0 && canonical }
+    else { op == 6 && (ty == "u64" || ty == "IntLit") }
+}
+
+fn Ir.Quota.wrap(r: IrLowRes, limit: u64) -> IrLowRes {
+    let +out = "$budget_value".concat(r.counter.to_string());
+    let (a1, start) = Ir.Arena.push(r.arena, 56, "u64", "$quota", "start", "", limit, 0, 0, 0);
+    let (a2, end) = Ir.Arena.push(a1, 56, "u64", "$quota", "end", "", 0, 0, 0, 0);
+    let (a3, value) = Ir.Arena.push(a2, 6, r.ty, out, out, "", 0, 0, 0, 0);
+    let (a4, done) = Ir.Arena.push(a3, 10, r.ty, "$budget_end", "$budget_end", "u64", end, value, 0, 0);
+    let (a5, body) = Ir.Arena.push(a4, 10, r.ty, out, out, r.ty, r.node, done, 0, 0);
+    let (a6, scope) = Ir.Arena.push(a5, 10, r.ty, "$budget_start", "$budget_start", "u64", start, body, 0, 0);
+    Ir.Arena.low_ok(a6, r.decls, scope, r.pos, r.ty, r.counter.wrap_add(1))
+}
+
+law Ir.Quota.byte_limits(n: u64) -> {
+    Ir.Quota.valid_limit("u64", 6, n, false)
+    && Ir.Quota.valid_limit("bool", 6, n, false) == false
+    && Ir.Quota.valid_limit("IntLit", 1, 0, true)
+    && Ir.Quota.valid_limit("IntLit", 1, 1, true) == false
+    && Ir.Quota.valid_limit("IntLit", 1, 0, false) == false
+}
+
+law Ir.Quota.missing_meter(slot: u64) -> {
+    Ir.Quota.emit_builtin(Ir.Bin.ctx_new(), "$quota", "start", slot).err == "InvalidRegion: allocator has no byte meter"
+}
+

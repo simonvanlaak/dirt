@@ -1,0 +1,18 @@
+fn Emit.Capped.prelude(+src: String, +acc: String) -> String {
+    if src.contains("Bounded") == false { acc } else {
+        let +v = if src.contains("BoundedVec.") && src.contains("struct BoundedVec<") == false { acc.concat("\nstruct BoundedVec<T> { data: Vec<T>, limit: u64 }\nfn BoundedVec.new<T>(limit: u64) -> BoundedVec<T> { BoundedVec<T> { data: Vec::new(), limit: limit } }\nfn BoundedVec.push<T>(v: BoundedVec<T>, item: T) -> Result<BoundedVec<T>, CapacityExceeded> {\n    let +limit = v.limit;\n    if v.data.len() >= limit { Err(CapacityExceeded { limit: limit }) }\n    else { Ok(BoundedVec<T> { data: v.data.push(item), limit: limit }) }\n}") } else { acc };
+        let +m = if src.contains("BoundedMap.") && src.contains("struct BoundedMap<") == false { v.concat("\nstruct BoundedMap<T> { data: Map<String,T>, limit: u64 }\nfn BoundedMap.new<T>(limit: u64) -> BoundedMap<T> { BoundedMap<T> { data: Map::new(), limit: limit } }\nfn BoundedMap.insert<T>(v: BoundedMap<T>, key: String, item: T) -> Result<BoundedMap<T>, CapacityExceeded> {\n    let +limit = v.limit;\n    if v.data.len() > limit || (v.data.len() == limit && v.data.contains(key) == false) { Err(CapacityExceeded { limit: limit }) }\n    else { Ok(BoundedMap<T> { data: v.data.insert(key, item), limit: limit }) }\n}") } else { v };
+        let +b = if src.contains("BoundedStrBuf.") && src.contains("struct BoundedStrBuf ") == false { m.concat("\nstruct BoundedStrBuf { data: StrBuf, max_bytes: u64 }\nfn BoundedStrBuf.new(limit: u64) -> BoundedStrBuf { BoundedStrBuf { data: StrBuf::new(), max_bytes: limit } }\nfn BoundedStrBuf.append(v: BoundedStrBuf, text: String) -> Result<BoundedStrBuf, CapacityExceeded> {\n    let +limit = v.max_bytes;\n    if v.data.len() > limit || text.len() > limit.sat_sub(v.data.len()) { Err(CapacityExceeded { limit: limit }) }\n    else { Ok(BoundedStrBuf { data: v.data.push(text), max_bytes: limit }) }\n}") } else { m };
+        if b == acc || acc.contains("error CapacityExceeded ") { b }
+        else { Emit.Core.std_prelude_err_entry(src, b, "CapacityExceeded", "error CapacityExceeded { limit: u64 }") }
+    }
+}
+
+law Emit.Capped.capacity_wrappers(n: u64) -> {
+    (n == 0 || n > 0) && Emit.Capped.prelude("fn plain()", "x") == "x"
+    && Emit.Capped.prelude("BoundedVec.new", "").contains("fn BoundedVec.push")
+    && Emit.Capped.prelude("BoundedMap.new", "").contains("fn BoundedMap.insert")
+    && Emit.Capped.prelude("BoundedStrBuf.new", "").contains("fn BoundedStrBuf.append")
+    && Emit.Capped.prelude("BoundedVec.new", "").contains("error CapacityExceeded")
+}
+

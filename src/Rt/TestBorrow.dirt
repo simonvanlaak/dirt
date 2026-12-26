@@ -1,0 +1,16 @@
+host_test Rt.TestBorrow.selftest_scalar_call_temporaries() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        let +src = "fn count(+s: String) -> u64 { s.len().wrap_add(s.len()) }\nfn count_pair(+a: String, +b: String) -> u64 { a.len().wrap_add(b.len()) }\nfn run(rem: u64, +base: String, acc: u64) -> u64 {\n    if rem == 0 { acc } else {\n        let +size = count(base.concat(base));\n        let +both = count_pair(base, base.concat(base));\n        run(rem.sat_sub(1), base, acc.wrap_add(size).wrap_add(both))\n    }\n}\nfn main() -> u64 {\n    let +s = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n    if run(200000, s, 0) == 89600000 && s.len() == 64 { 42 } else { 1 }\n}";
+        let +path = "/tmp/dt_borrow.dirt";
+        let +bin = "/tmp/dt_borrow_bin";
+        let +bb = Env.get("DIRT_BRANCH_BIN");
+        let +sb = Env.get("DIRT_SELF_BIN");
+        let +dirt = if bb != "" { bb } else if sb != "" { sb } else { "./bin/dirt" };
+        let _ws = Core.Fs.write_ok(path, src);
+        let +c = Core.Proc.run_out(dirt, path, bin, "", "", "");
+        let +out = Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && '${bin}'", "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-f", path, bin, "", "");
+        assert(c.starts_with("0\n") && out.starts_with("42\n"), f"fresh arguments reclaimed and shared parameter preserved: ${c} ${out}")
+    } } }
+}
+

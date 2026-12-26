@@ -168,7 +168,8 @@ fn Ir.Amd64.copy_tco_args(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) ->
     }
 }
 
-fn Ir.Amd64.emit_return_jmp(ctx: DirectCtx, +epi: String) -> DirectCtx {
+fn Ir.Amd64.emit_return_jmp(incoming: DirectCtx, +epi: String) -> DirectCtx {
+    let +ctx = Ir.Own.unwind(incoming, 0);
     let +unw = ctx.providers.get_str("$unw");
     if unw == "" {
         Ir.Amd64.jmp_sym(ctx, epi)
@@ -248,18 +249,12 @@ fn Ir.Amd64.expr(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Direc
                     Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, slot))
                 };
                 let +saved = c2b.locals;
-                let +c3 = Ir.Bin.bind_local(c2b, s2, slot);
+                let +kind = Ir.Own.drop_kind(ar, nid);
+                let +bound = Ir.Own.push(Ir.Bin.bind_local(c2b, s2, slot), slot, kind);
+                let +c3 = if kind == 4 { Ir.Drop.children(fuel, ar, a, syms, bound, slot) } else { bound };
                 let +c4 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, c3, epi);
-                if c4.err != "" {
-                    c4
-                } else if (Ir.Arena.is_rc_ty(s3) && d.bit_and(24) == 0 && (Lex.is_copy_type(ar.ty.get_str(nid)) || ar.ty.get_str(nid) == "String")) || (s3 == "String" && d.bit_and(32) != 0 && d.bit_and(8) == 0) {
-                    let (c5, rv_s) = Ir.Bin.alloc_slot(c4);
-                    let +rel_fn = if s3 == "String" { "rt__rc_release_str" } else if s3 == "Bytes" { "rt__rc_release_bytes" } else { "rt__rc_release_coll" };
-                    let +c6 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c5, Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c5.buf, rv_s), slot)), rel_fn);
-                    Ir.Bin.with_locals(Ir.Bin.with_buf(c6, Ir.Amd64.ld_rax(c6.buf, rv_s)), saved, c6.n_locals, c6.tco_off)
-                } else {
-                    Ir.Bin.with_locals(c4, saved, c4.n_locals, c4.tco_off)
-                }
+                let +c5 = if kind == 0 { c4 } else { Ir.Own.unwind(c4, saved.get_u64("$drops")) };
+                Ir.Bin.with_locals(c5, saved, c5.n_locals, c5.tco_off)
             }
         } else if op == 13 {
             let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
@@ -317,7 +312,7 @@ fn Ir.Amd64.expr_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
                     let +c1b = Ir.Bin.with_buf(c1, b1);
                     let +old_brk = c1b.providers.get_str("$brk");
                     let +brk_lbl = f"$brk:${nid.to_string()}";
-                    let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Bin.with_providers(c1b, c1b.providers.insert("$brk", brk_lbl)), epi);
+                    let +c2 = Ir.Amd64.expr(fuel.sat_sub(1), ar, b, syms, Ir.Own.enter_loop(c1b, brk_lbl), epi);
                     if c2.err != "" { c2 } else {
                         let +bs = if has_a { Ir.Amd64.st_rax(c2.buf, acc_s) } else { c2.buf };
                         let (b2, p_back) = Ir.Amd64.jmp_placeholder(bs);
@@ -358,13 +353,14 @@ fn Ir.Amd64.expr_p3(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
             } else {
             let (c1, tmps) = Ir.Amd64.eval_args(fuel.sat_sub(1), ar, a, syms, ctx, epi, Core.Util.empty_u64s());
             if c1.err != "" { c1 } else if d == 1 {
-                let +b1 = Ir.Amd64.copy_tco_args(tmps.len().wrap_add(1), c1.buf, tmps, 0);
+                let +clean = Ir.Own.unwind(c1, 0);
+                let +b1 = Ir.Amd64.copy_tco_args(tmps.len().wrap_add(1), clean.buf, tmps, 0);
                 let (b2, p_jmp) = Ir.Amd64.jmp_placeholder(b1);
-                Ir.Bin.with_buf(c1, Ir.Amd64.patch_rel(b2, p_jmp, c1.tco_off))
+                Ir.Bin.with_buf(clean, Ir.Amd64.patch_rel(b2, p_jmp, clean.tco_off))
             } else if s2.starts_with("fn_u____dirt_") {
                 Ir.Amd64.call_with_args(c1, tmps, s2.slice(6, s2.len()), false, 0)
             } else if c1.fn_idx.contains(s2) {
-                Ir.Amd64.call_with_args(c1, tmps, s2, false, 0)
+                Ir.Borrow.call(ar, a, tmps, s2, c1)
             } else {
                 Ir.Bin.set_err(c1, f"DirectX64Unsupported: call '${s2}'")
             }

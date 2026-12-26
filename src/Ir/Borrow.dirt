@@ -1,0 +1,103 @@
+fn Ir.Borrow.call(+ar: IrArena, head: u64, +slots: Vec<u64>, +sym: String, ctx: DirectCtx) -> DirectCtx {
+    if (head == 0) != (slots.len() == 0) {
+        Ir.Bin.set_err(ctx, "InvalidOwnership: argument spill count mismatch")
+    } else {
+        let +c = Ir.Amd64.call_with_args(ctx, slots, sym, false, 0);
+        if c.err != "" || head == 0 || c.providers.contains("$borrow:".concat(sym)) == false
+            || Ir.Borrow.safe_args(slots.len().wrap_add(1), ar, head, false) == false { c }
+        else {
+            let (c1, rv) = Ir.Bin.alloc_slot(c);
+            let +c2 = Ir.Borrow.release(slots.len().wrap_add(1), ar, head, slots, 0, Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, rv)));
+            Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(c2.buf, rv))
+        }
+    }
+}
+
+fn Ir.Borrow.index(rem: u64, +ar: IrArena, +ds: IrDecls, idx: u64, table: Map<String, String>) -> Map<String, String> {
+    if rem == 0 || idx >= ds.kinds.len() { table } else {
+        let +kind = ds.kinds.get_str(idx);
+        let +root = ds.roots.get_u64(idx);
+        let +safe = (kind == "fn" || kind == "mono_fn") && root != 0 && ds.flags.get_u64(idx).bit_and(16) == 0
+            && Lex.is_copy_type(ds.ret_tys.get_str(idx)) && Ir.Borrow.read_only(ar.op.len(), ar, root);
+        let +next = if safe { table.insert("$borrow:".concat(Ir.Bin.decl_cname(ds, idx)), "1") } else { table };
+        Ir.Borrow.index(rem.sat_sub(1), ar, ds, idx.wrap_add(1), next)
+    }
+}
+
+fn Ir.Borrow.read_only(rem: u64, +ar: IrArena, node: u64) -> bool {
+    if rem == 0 || node >= ar.op.len() { false }
+    else {
+        let +op = ar.op.get_u64(node);
+        let +a = ar.a.get_u64(node);
+        let +b = ar.b.get_u64(node);
+        let +c = ar.c.get_u64(node);
+        if op <= 6 { true }
+        else if op == 22 || op == 24 || op == 42 || op == 45 {
+            Ir.Borrow.read_only(rem.sat_sub(1), ar, a)
+        } else if op == 21 || op == 23 || op == 25 || op == 14 {
+            Ir.Borrow.read_only(rem.sat_sub(1), ar, a)
+            && Ir.Borrow.read_only(rem.sat_sub(1), ar, b)
+            && (op != 14 || Ir.Borrow.read_only(rem.sat_sub(1), ar, c))
+        } else if op == 55 {
+            let +m = ar.s1.get_str(node);
+            (m == "len" || m == "is_empty" || m == "byte_at" || m == "contains" || m == "starts_with" || m == "ends_with")
+            && Ir.Borrow.read_only(rem.sat_sub(1), ar, a)
+            && Ir.Borrow.read_only(rem.sat_sub(1), ar, b)
+            && Ir.Borrow.read_only(rem.sat_sub(1), ar, c)
+        } else { false }
+    }
+}
+
+fn Ir.Borrow.release(rem: u64, +ar: IrArena, head: u64, +slots: Vec<u64>, idx: u64, ctx: DirectCtx) -> DirectCtx {
+    if ctx.err != "" || (head == 0 && idx == slots.len()) { ctx }
+    else if rem == 0 || head == 0 || idx >= slots.len() { Ir.Bin.set_err(ctx, "InvalidOwnership: argument spill count mismatch") }
+    else {
+        let +sym = Ir.Borrow.temporary(ar, ar.list_val.get_u64(head));
+        let +next = if sym == "" { ctx } else {
+            Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, slots.get_u64(idx))), sym)
+        };
+        Ir.Borrow.release(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head), slots, idx.wrap_add(1), next)
+    }
+}
+
+fn Ir.Borrow.safe_args(rem: u64, +ar: IrArena, head: u64, any: bool) -> bool {
+    if rem == 0 { false } else if head == 0 { any } else {
+        let +node = ar.list_val.get_u64(head);
+        let +owned = Ir.Borrow.temporary(ar, node) != "";
+        let +safe = if owned {
+            Ir.Borrow.read_only(ar.op.len(), ar, ar.a.get_u64(node))
+            && Ir.Borrow.read_only(ar.op.len(), ar, ar.b.get_u64(node))
+            && Ir.Borrow.read_only(ar.op.len(), ar, ar.c.get_u64(node))
+        } else { Ir.Borrow.read_only(ar.op.len(), ar, node) };
+        safe && Ir.Borrow.safe_args(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head), any || owned)
+    }
+}
+
+fn Ir.Borrow.temporary(+ar: IrArena, node: u64) -> String {
+    let +op = ar.op.get_u64(node);
+    let +recv = ar.s2.get_str(node);
+    let +m = ar.s1.get_str(node);
+    if op == 55 && recv == "String" && (m == "concat" || m == "slice" || m == "trim") { "rt__rc_release_str" }
+    else if Ir.Arena.is_fresh_node(ar, node) {
+        if m == "Bytes" || recv == "Bytes" { "rt__rc_release_bytes" } else { "rt__rc_release_coll" }
+    } else { "" }
+}
+
+law Ir.Borrow.boundary(+ar: IrArena, x: u64) -> {
+    Ir.Borrow.read_only(0, ar, x) == false
+    && Ir.Borrow.read_only(1, Ir.Arena.new(), 0)
+    && Ir.Borrow.read_only(1, Ir.Arena.new(), 1) == false
+    && Ir.Borrow.safe_args(0, ar, x, true) == false
+    && Ir.Borrow.safe_args(1, ar, 0, false) == false
+    && Ir.Borrow.safe_args(1, ar, 0, true)
+    && Ir.Borrow.temporary(Ir.Arena.new(), 0) == ""
+    && Ir.Borrow.release(0, ar, 1, Core.Util.empty_u64s(), 0, Ir.Bin.ctx_new()).err == "InvalidOwnership: argument spill count mismatch"
+}
+
+law Ir.Borrow.spill_count(x: u64) -> {
+    let +ar = Ir.Arena.new();
+    let +ctx = Ir.Bin.ctx_new();
+    Ir.Borrow.call(ar, 0, Core.Util.empty_u64s().push(x), "f", ctx).err == "InvalidOwnership: argument spill count mismatch"
+    && Ir.Borrow.call(ar, 1, Core.Util.empty_u64s(), "f", ctx).err == "InvalidOwnership: argument spill count mismatch"
+}
+

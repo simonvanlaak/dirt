@@ -189,13 +189,17 @@ fn Ir.Low.ident(fuel: u64,
         } else if k1 == 14 && syms.eff_methods.contains(txt) {
             if vtypes.contains("$eff:".concat(txt)) == false {
                 Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, f"effect '${txt}' not in scope", f"add 'needs { ${txt} }', 'provide { ... }', or run 'dirt check --fix' for internal callers"))
+            } else if txt == "Arena" && ts.texts.get_str(pos.wrap_add(2)) == "scope_bytes" && syms.eff_ret.contains("Arena.scope_bytes") == false {
+                Ir.Quota.lower(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
+            } else if txt == "Arena" && ts.texts.get_str(pos.wrap_add(2)) == "scope" && syms.eff_ret.contains("Arena.scope") == false {
+                Ir.Region.lower(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter)
             } else {
                 let +mname = ts.texts.get_str(pos.wrap_add(2));
                 let +ekey = f"${txt}.${mname}";
                 if syms.eff_ret.contains(ekey) == false {
                     Ir.Arena.low_err(ar, ds, pos.wrap_add(2), counter, Core.Fmt.fmt_diag("UnknownEffectOp", ts, pos.wrap_add(2), f"effect '${txt}' has no op '${mname}' (ops: ${syms.eff_methods.get_str(txt)})", f"add 'fn ${mname}(...) -> T;' to effect ${txt} or drop your effect decl to use the std prelude"))
                 } else {
-                    let +eptys = if ekey == "Async.scope_spawn" { "u64;Thunk0" } else if ekey == "Async.scope_spawn_cpu" { "u64;PureThunk0" } else if ekey == "Async.spawn_workers" { "u64;Thunk0" } else if ekey == "Async.par_map" { "Vec<String>;PureThunk1" } else { syms.struct_fields.get_str("$eff_ptys:".concat(ekey)) };
+                    let +eptys = Ir.LowArgs.effect_params(ekey, syms.struct_fields);
                     let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(4), syms, vtypes, ar, ds, counter, 0, eptys);
                     if ar_r.err != "" {
                         ar_r
@@ -301,8 +305,9 @@ fn Ir.Low.ident_p2(fuel: u64,
             if fr.err != "" {
                 fr
             } else {
-                let (ar1, nid) = Ir.Arena.push(fr.arena, 40, tr.bty, tr.bty, tr.cty, "", fr.node, 0, 0, 0);
-                Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, tr.bty, fr.counter)
+                let +inst = Ir.Generic.instance(tr.bty, vtypes);
+                let (ar1, nid) = Ir.Arena.push(fr.arena, 40, inst, inst, if inst == tr.bty { tr.cty } else { Check.Types.c_type_of(inst) }, "", fr.node, 0, 0, 0);
+                Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, inst, fr.counter)
             }
         } else if k1 == 8 && syms.struct_fields.contains("$genum_pos:".concat(txt)) {
             let +tr = Parse.Syntax.parse_type_ref(ts, pos);
