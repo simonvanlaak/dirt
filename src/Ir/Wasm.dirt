@@ -68,7 +68,12 @@ fn Ir.Wasm.binop(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Direc
     let +lty = ar.s1.get_str(nid);
     let +rty = ar.s2.get_str(nid);
     let +is_s = lty == "i64" || rty == "i64";
-    if k == 22 {
+    if lty.starts_with("f64") && rty.starts_with("f64") {
+        let +left=Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.a.get_u64(nid),syms,ctx,depth);
+        let +right=Ir.Wasm.expr(fuel.sat_sub(1),ar,ar.b.get_u64(nid),syms,Ir.Bin.with_buf(left,left.buf.push(191)),depth);
+        let +cmp=if k==18{97}else if k==19{98}else if k==8{99}else if k==9{100}else if k==20{101}else{102};
+        Ir.Bin.with_buf(right,right.buf.push(191).push(cmp).push(173))
+    } else if k == 22 {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, ar.a.get_u64(nid), syms, ctx, depth);
         if c1.err != "" { c1 } else {
             let +b1 = Ir.Bin.p2(Ir.Wasm.emit_bool_i32(c1.buf), 4, 126);
@@ -135,6 +140,10 @@ fn Ir.Wasm.expr(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Direct
         let +b = ar.b.get_u64(nid);
         if op == 1 {
             Ir.Bin.with_buf(ctx, Ir.Bin.sleb64(10, Ir.Bin.p1(ctx.buf, 66), Ir.Bin.int_val(ar, nid)))
+        } else if op == 2 {
+            Ir.Bin.with_buf(ctx,Ir.Bin.sleb64(10,Ir.Bin.p1(ctx.buf,66),Ir.Layout.parse_f64_bits(s1,ar.d.get_u64(nid)==1)))
+        } else if op == 25 {
+            Ir.Wasm.float_op(fuel.sat_sub(1),ar,nid,syms,ctx,depth)
         } else if op == 3 {
             Ir.Bin.with_buf(ctx, Ir.Bin.p2(ctx.buf, 66, if a == 1 { 1 } else { 0 }))
         } else if op == 4 {
@@ -338,6 +347,18 @@ fn Ir.Wasm.expr_ctrl_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx
     }
 }
 
+fn Ir.Wasm.float_op(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx { if fuel==0 {Ir.Bin.set_err(ctx,"FuelExhausted")}else{let +a=ar.a.get_u64(nid);let +b=ar.b.get_u64(nid);let +s1=ar.s1.get_str(nid);
+            let +left=Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth);
+            let +bits=s1=="eq_bits";
+            let +start=if bits {left}else{Ir.Bin.with_buf(left,left.buf.push(191))};
+            let +unary="|abs|sqrt|floor|ceil|".contains(f"|${s1}|");
+            let +end=if unary {start}else{Ir.Wasm.expr(fuel.sat_sub(1),ar,b,syms,start,depth)};
+            let +code=Map::new().insert("add",160).insert("sub",161).insert("mul",162).insert("div",163).insert("sqrt",159).insert("abs",153).insert("ceil",155).insert("floor",156).get_u64(s1);
+            if bits {Ir.Bin.with_buf(end,end.buf.push(81).push(173))}else if code==0 {Ir.Bin.set_err(end,"DirectWasmUnsupported: f64 ".concat(s1))}else{
+            let +buf=if unary {end.buf}else{end.buf.push(191)};
+            Ir.Bin.with_buf(end,buf.push(code).push(189))}
+        }}
+
 fn Ir.Wasm.int_op(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
     if fuel == 0 {
         Ir.Bin.set_err(ctx, "FuelExhausted")
@@ -365,7 +386,7 @@ fn Ir.Wasm.int_op(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Dire
             let (c4, _lb) = Ir.Bin.alloc_slot(c3);
             let (c5, _ls) = Ir.Bin.alloc_slot(c4);
             Ir.Sat.emit(c5, opn, rty, "wasm", la)
-        } else if is_s == false && "|checked_div|checked_rem|".contains(f"|${opn}|") {
+        } else if rty.starts_with("u64") && "|checked_add|checked_sub|checked_mul|".contains(f"|${opn}|") { Ir.WasmExt.call_by_name(c2,"rt__".concat(opn)) } else if is_s == false && "|checked_div|checked_rem|".contains(f"|${opn}|") {
             Ir.WasmExt.call_by_name(c2,"rt__".concat(opn))
         } else if opn == "wrap_div" || opn == "wrap_rem" {
             let (c3, la) = Ir.Bin.alloc_slot(c2);
