@@ -97,8 +97,7 @@ fn Ir.EmitSmtSlice.emit_law(
     +m: IrMod,
     idx: u64,
     +syms: SymTables,
-    +order: Vec<String>,
-    +def_map: Map<String, String>,
+    +graph: Ir.ProofGraph.Index,
     +lnames: Vec<String>,
     +llines: Vec<String>,
 ) -> (String, String, String, String) {
@@ -127,7 +126,7 @@ fn Ir.EmitSmtSlice.emit_law(
         let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
         let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
         let +psrc = if has_manual { syms.struct_fields.get_str("$proof_src:".concat(nm)) } else { "" };
-        let +sf_txt = Ir.EmitSmtSlice.slice_for_law(sr.expr, psrc, order, def_map, lnames, llines);
+        let +sf_txt = Ir.ProofGraph.slice(sr.expr, psrc, graph, lnames, llines);
         let ctx = syms.struct_fields.get_str("$proof_context");
         let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
         let +script = if has_manual { f"Z3H:;PROOF:${psrc}\n${raw_script}" } else { raw_script };
@@ -152,8 +151,7 @@ fn Ir.EmitSmtSlice.emit_mod(+m: IrMod, +syms: SymTables) -> CompileRes {
         m,
         0,
         syms,
-        order,
-        def_map,
+        Ir.ProofGraph.index(order, def_map),
         Core.Str.empty_strs(),
         Core.Str.empty_strs(),
         Core.Str.empty_strs(),
@@ -228,8 +226,7 @@ fn Ir.EmitSmtSlice.mod_loop(
     +m: IrMod,
     idx: u64,
     +syms: SymTables,
-    +order: Vec<String>,
-    +def_map: Map<String, String>,
+    +graph: Ir.ProofGraph.Index,
     +lnames: Vec<String>,
     +llines: Vec<String>,
     +law_names: Vec<String>,
@@ -248,20 +245,20 @@ fn Ir.EmitSmtSlice.mod_loop(
         let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(idx).bit_and(16) == 0;
         let +i1 = idx.wrap_add(1);
         if is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0 {
-            let +ob = Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, order, def_map, lnames, llines);
+            let +ob = Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, graph.order, graph.lines, lnames, llines);
             if ob.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ob.err } } else {
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
             }
         } else if kd == "law" {
             // WHY: a single self-tail call keeps stack use independent of the number of laws.
-            let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, order, def_map, lnames, llines);
+            let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, graph, lnames, llines);
             if err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: err } } else {
                 let +ns = if lemma == "" { lnames } else { lnames.push(nm) };
                 let +ls = if lemma == "" { llines } else { llines.push(lemma) };
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, ns, ls, law_names.push(nm), law_smts.push(script), law_labels.push(label))
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, ns, ls, law_names.push(nm), law_smts.push(script), law_labels.push(label))
             }
         } else {
-            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names, law_smts, law_labels)
+            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lnames, llines, law_names, law_smts, law_labels)
         }
     }
 }
