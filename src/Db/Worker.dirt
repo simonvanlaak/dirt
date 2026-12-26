@@ -83,7 +83,18 @@ async function bucketRequest(bucket,key,method,h,body,upload){
       body=upload.body??new Uint8Array();
     }
     if(h.has("content-length")&&h.get("content-length")!==String(length))return empty(400);
-    const saved=await bucket.put(key,body,{onlyIf:h,httpMetadata:h});
+    const digest=h.get("x-dirt-sha256");
+    const options={onlyIf:h,httpMetadata:h};
+    if(digest!==null){
+      if(!/^[a-fA-F0-9]{64}$/.test(digest))return empty(400);
+      options.sha256=digest.toLowerCase();
+    }
+    let saved;
+    try{saved=await bucket.put(key,body,options)}
+    catch(err){
+      if(digest!==null&&/[(]10037[)]|sha-?256 checksum you specified did not match/i.test(String(err)))return empty(400);
+      throw err;
+    }
     return saved?new Response(null,{headers:{etag:saved.httpEtag}}):empty(412);
   }
   if(method!=="GET")return empty(405);
@@ -93,6 +104,7 @@ async function bucketRequest(bucket,key,method,h,body,upload){
   catch(err){if(h.has("range")&&/10039|unsatisfiable|range not satisfiable/i.test(String(err)))return empty(416);throw err}
   if(!obj)return empty(404);
   const headers=new Headers({etag:obj.httpEtag,"accept-ranges":"bytes","last-modified":obj.uploaded.toUTCString()});
+  if(obj.checksums?.sha256)headers.set("x-dirt-sha256",hex(obj.checksums.sha256));
   if(!obj.body)return new Response(null,{status:h.has("if-none-match")||h.has("if-modified-since")?304:412,headers});
   obj.writeHttpMetadata(headers);
   const range=h.has("range")?obj.range:null;
@@ -271,7 +283,7 @@ async function invoke(name,event,env,upload){
     const stream=streams.get(id),res=stream?.response;
     if(!res||stream.touched||status!==res.status||body)return new Response(null,{status:500});
     const out=new Headers(headers);
-    for(const k of ["content-length","content-range","etag","transfer-encoding"])out.delete(k);
+    for(const k of ["content-length","content-range","etag","transfer-encoding","x-dirt-sha256"])out.delete(k);
     for(const [k,v] of res.headers)if(!out.has(k))out.set(k,v);
     const answer=new Response(res.body,{status,headers:out});
     streams.delete(id);

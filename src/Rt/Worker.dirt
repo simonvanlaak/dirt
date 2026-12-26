@@ -55,7 +55,9 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
  (async()=>{
    let stored;
    const bucket={
-     put:async(k,b,opt)=>{assert.equal(k,"file");if(stored&&opt.onlyIf.has("if-none-match"))return null;stored=b;return {httpEtag:"tag"}},
+     put:async(k,b,opt)=>{assert.equal(k,"file");
+       if(opt.sha256==="a".repeat(64))throw Error("checksum failure (10037)");
+       if(opt.sha256==="b".repeat(64))throw Error("storage unavailable");if(stored&&opt.onlyIf.has("if-none-match"))return null;stored=b;return {httpEtag:"tag"}},
      get:async()=>stored?{body:stored,size:2097152,range:{offset:0,length:2097152},uploaded:new Date(),httpEtag:"tag",writeHttpMetadata(){}}:null,
      delete:async()=>{stored=null}
    };
@@ -63,6 +65,10 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
    const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array(2097152));c.close()}});
    const req={body:stream,headers:new Headers({"content-length":"2097152"})};
    assert.equal((await run("PUT",{"x-dirt-body":"request"},undefined,req)).status,200);
+   assert.strictEqual(stored,stream);
+   assert.equal((await run("PUT",{"x-dirt-sha256":"z".repeat(64)})).status,400);
+   assert.equal((await run("PUT",{"x-dirt-sha256":"A".repeat(64)})).status,400);
+   await assert.rejects(run("PUT",{"x-dirt-sha256":"b".repeat(64)}),/storage unavailable/);
    assert.strictEqual(stored,stream);
    assert.equal((await run("PUT",{"if-none-match":"*"})).status,412);
    assert.equal((await run("DELETE",{"if-match":"tag"})).status,400);
