@@ -203,7 +203,13 @@ fn Core.QueryDdl.validate_parts(ten_ok: bool, +tbl: String, +wc: Vec<String>, +o
 }
 
 fn Core.QueryDdl.validate_query_err(+q: DbQuery) -> String {
-    if q.meta.contains("conflict_suffix") && Core.QueryDdl.valid_conflict(q) == false {
+    let +ret = q.meta.get_str("returning");
+    let +write = "|UPDATE|DELETE|".contains(f"|${q.op}|");
+    if q.meta.contains("returning") && (ret.replace(" ","").replace("\t","").is_empty() || Core.QueryDdl.no_sql_inj(ret) == false || (write == false && Core.QueryDdl.is_insert(q.op) == false)) {
+        "ERROR: UnsafeSqlReturning"
+    } else if write && Core.QueryDdl.no_sql_inj(q.cte_sql) == false {
+        "ERROR: UnsafeSqlCte"
+    } else if q.meta.contains("conflict_suffix") && Core.QueryDdl.valid_conflict(q) == false {
         "ERROR: UnsafeSqlConflict"
     } else if (q.op == "CREATE UNIQUE INDEX IF NOT EXISTS" || q.op == "DROP TRIGGER IF EXISTS") && Core.QueryDdl.is_safe_ident(q.table) == false {
         "ERROR: UnsafeSqlIdent"

@@ -37,14 +37,21 @@ with tempfile.TemporaryDirectory(prefix='apparent-dev-sqlbuilder-',dir='/tmp') a
  let commit=Core.Sql.run_pool(p,Core.Sql.tx().push(Core.Sql.insert_into("rows1").set("id","z").set("name","to remove")));
  let del=Core.Sql.run_pool(p,Core.Sql.delete_from("rows1").where_eq("id","z"));
  let all=Core.Sql.run_pool(p,Core.Sql.from("rows1").select("name").where("name","NOT GLOB","stale*").where("id","IS NOT","z"));
+ let ri=Core.Sql.run_pool(p,Core.Sql.insert_into("rows1").set("id","r").set("name","one").returning("id, name"));
+ let ru=Core.Sql.run_pool(p,Core.Sql.insert_into("rows1").set("id","r").set("name","two").on_conflict_do_update("id","name=excluded.name","").returning("name"));
+ let src=Core.Sql.from("rows1").select("id");
+ let rw=Core.Sql.run_pool(p,Core.Sql.update("rows1").with_cte("targets","id",src).set("name","three").where_eq("id","r").returning("name"));
+ let badret=Core.Sql.run_pool(p,Core.Sql.delete_from("rows1").returning("id; DROP TABLE rows1"));
+ let rd=Core.Sql.run_pool(p,Core.Sql.delete_from("rows1").with_cte("targets","id",src).where_eq("id","r").returning("id"));
+ let returned=ri.concat(ru).concat(rw).concat(badret).concat(rd);
  let close=DbPool.close(p)?;
- Ok(a.concat(b).concat(c).concat(d).concat(e).concat(f).concat(ux).concat(drop).concat(bad).concat(first).concat(skip).concat(changed).concat(unsafe).concat(ins).concat(up).concat(rb).concat(commit).concat(del).concat(all))
+ Ok(a.concat(b).concat(c).concat(d).concat(e).concat(f).concat(ux).concat(drop).concat(bad).concat(first).concat(skip).concat(changed).concat(unsafe).concat(ins).concat(up).concat(rb).concat(commit).concat(del).concat(all).concat(returned))
 }
 fn main()->String {provide {RealDbPool}{match Demo.run(){Ok(s)=>s,Err(e)=>e.msg}}}''')
  cli('-b','consumer','build','app')
  for _ in range(2):
   out=sp.check_output(['./app'],text=True).strip()
-  assert out=="""OKOKOKOK[][][][]ERROR: UnsafeSqlDdl[][][]ERROR: UnsafeSqlConflict[][]ERROR: SqlStep[][][{"name":"O'Brien; -- 雪"}]""",out
+  assert out=="""OKOKOKOK[][][][]ERROR: UnsafeSqlDdl[][][]ERROR: UnsafeSqlConflict[][]ERROR: SqlStep[][][{"name":"O'Brien; -- 雪"}][{"id":"r","name":"one"}][{"name":"two"}][{"name":"three"}]ERROR: UnsafeSqlReturning[{"id":"r"}]""",out
   db=sqlite3.connect('store.db')
   assert db.execute('select count(*) from _dirt_migrations').fetchone()==(4,)
   assert db.execute("select strict from pragma_table_list where name='rows1'").fetchone()==(1,)

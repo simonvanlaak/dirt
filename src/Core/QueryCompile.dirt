@@ -101,6 +101,9 @@ fn Core.QueryCompile.compile_set_vals_loop(
 }
 
 fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u64) -> String {
+    let +cols = q.meta.get_str("returning");
+    let +ret = if cols.is_empty() { "" } else { " RETURNING ".concat(cols) };
+    let +prefix = if q.cte_sql.is_empty() { "" } else { q.cte_sql.concat(" ") };
     if q.op == "PRAGMA" {
         if q.cols == "" { f"PRAGMA ${q.table}" } else { f"PRAGMA ${q.table}=${q.cols}" }
     } else if q.op == "DROP TABLE IF EXISTS" {
@@ -117,7 +120,7 @@ fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u
         let +suffix = if q.meta.contains("strict") { " STRICT" } else { "" };
         f"CREATE TABLE IF NOT EXISTS ${q.table} (${body})${suffix}"
     } else if q.op == "INSERT" || q.op == "INSERT OR REPLACE" || q.op == "INSERT OR IGNORE" {
-        let +suffix = q.meta.get_str("conflict_suffix");
+        let +suffix = q.meta.get_str("conflict_suffix").concat(ret);
         if q.cte_sql != "" {
             f"${q.op} INTO ${q.table}(${q.cols}) ${q.cte_sql}${suffix}"
         } else {
@@ -128,11 +131,11 @@ fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u
         let (_cs, ss, np) = Core.QueryCompile.compile_set_vals_loop(q.set_cols.len().wrap_add(1), q.set_cols, q.set_vals, q.set_kinds, 0, true, pfx, 1, inline_after, StrBuf::new(), StrBuf::new());
         let (wb, _p2) = Core.QueryCompile.compile_where_body_loop(q.where_clauses.len().wrap_add(1), q.where_clauses, q.where_vals, 0, pfx, np, inline_after, "", StrBuf::new());
         let +ws = if wb == "" { "" } else { " WHERE ".concat(wb) };
-        f"UPDATE ${q.table} SET ${ss}${ws}"
+        f"${prefix}UPDATE ${q.table} SET ${ss}${ws}${ret}"
     } else if q.op == "DELETE" {
         let (wb, _p) = Core.QueryCompile.compile_where_body_loop(q.where_clauses.len().wrap_add(1), q.where_clauses, q.where_vals, 0, pfx, 1, inline_after, "", StrBuf::new());
         let +ws = if wb == "" { "" } else { " WHERE ".concat(wb) };
-        f"DELETE FROM ${q.table}${ws}"
+        f"${prefix}DELETE FROM ${q.table}${ws}${ret}"
     } else {
         let +dist = if q.meta.contains("distinct") { "DISTINCT " } else { "" };
         let +js = if q.joins.len() > 0 { " ".concat(Core.Str.join_strs_loop(q.joins.len().wrap_add(1), q.joins, 0, " ", "")) } else { "" };
@@ -145,7 +148,7 @@ fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u
         let +us = if q.meta.contains("union") { q.meta.get_str("union") } else { "" };
         let +ord_s = if q.order_clauses.len() > 0 { " ORDER BY ".concat(Core.Str.join_strs_loop(q.order_clauses.len().wrap_add(1), q.order_clauses, 0, ", ", "")) } else { "" };
         let +lim_s = if q.limit_n > 0 { f" LIMIT ${q.limit_n.to_string()}" } else { "" };
-        let +cs = if q.cte_sql == "" { "" } else { q.cte_sql.concat(" ") };
+        let +cs = prefix;
         f"${cs}SELECT ${dist}${q.cols} FROM ${q.table}${js}${ws}${gs}${hs}${us}${ord_s}${lim_s}"
     }
 }
