@@ -221,6 +221,21 @@ host_test Test.Axioms.selftest_history_analysis_signals() {
     }
 }
 
+host_test Test.Axioms.selftest_layer_result_context() {
+    let +prefix = r#"error Failed { code:u64 }
+effect Lookup { fn read(ok:bool)->Result<u64,Failed>; }
+layer Local : Lookup { fn read(ok:bool)->Result<u64,Failed> { "#;
+    let +suffix = " } }\nfn main()->u64 { provide { Local } { match Lookup.read(true) { Ok(v)=>v, Err(e)=>e.code } } }";
+    let +good = prefix.concat("if ok { Ok(7) } else { Err(Failed {code:9}) }").concat(suffix);
+    let +bad = Emit.Build.check_dirt_source(prefix.concat("Ok(false)").concat(suffix));
+    let +wrong = Emit.Build.check_dirt_source(prefix.concat("Err(7)").concat(suffix));
+    let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(good);
+    let (hex, err) = if im.err == "" { Ir.Amd64Mod.compile(im, syms) } else { ("", im.err) };
+    assert(err == "" && hex.len() > 0, err)
+        .wrap_add(assert(bad.err.contains("TypeMismatch") && bad.err.contains("expected"), bad.err))
+        .wrap_add(assert(wrong.err.contains("TypeMismatch") && wrong.err.contains("expected"), wrong.err))
+}
+
 host_test Test.Axioms.selftest_lead_time_multi_error_diag() {
     provide { RealArena, RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +bad_src = "fn Err.one(x: u64) -> String { x }\nfn Err.two(x: String) -> u64 { x }\nfn Err.three(x: bool) -> u64 { x }\n";
