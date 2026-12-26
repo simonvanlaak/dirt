@@ -24,11 +24,15 @@ host_test Rt.TestDb2.selftest_fast_eval_slice() {
         let _i = Db.Store.db_init(db);
         let _w = Core.Fs.write_ok(sf, "fn helper(x: u64) -> u64 { x.wrap_add(1) }\nfn target(x: u64) -> u64 { helper(x).wrap_mul(2) }\nfn unrelated(x: u64) -> u64 { x.wrap_add(99) }\n");
         let _t = Db.Store.db_tee_batch(db, "dev", sf, "init");
+        let _pkg = Db.Store.db_tee_src_core(db, "dev", "Lib.bundle", "fn Lib.value() -> u64 { 40 }\nfn Lib.answer() -> u64 { Lib.value().wrap_add(2) }", "import bag");
+        let +pkg_rc = Db.Query.db_eval(db, "dev", "Lib.answer()");
         let +sl = Db.Runner.eval_slice_src(db, "dev", "target(20)");
         let +rc = Db.Query.db_eval(db, "dev", "target(20)");
         assert(sl.contains("fn target("), "includes target")
             .wrap_add(assert(sl.contains("fn helper("), "includes transitive helper"))
             .wrap_add(assert(sl.contains("fn unrelated(") == false, "excludes unrelated"))
+            .wrap_add(assert(Db.Bags.default_ns("@dirt/yaml") == "Yaml" && Db.Bags.default_ns("@dirt/yaml@v1") == "Yaml", "stable YAML namespace"))
+            .wrap_add(assert_eq(pkg_rc, 0, "eval resolves declarations in a multi-definition bag"))
             .wrap_add(assert_eq(rc, 0, "db_eval rc"))
     } } } }
 }
