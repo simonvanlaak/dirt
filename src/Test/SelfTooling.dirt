@@ -30,6 +30,36 @@ host_test Test.SelfTooling.selftest_branch_flag_and_checkout_local() {
     } } } } }
 }
 
+host_test Test.SelfTooling.selftest_direct_sessions() {
+    provide { RealProcess, RealFs, RealEnv } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-agents-XXXXXX", "", "", "")).trim();
+        if job.starts_with("/tmp/apparent-dev-dirt-agents-") == false {
+            assert(false, "private workspace unavailable")
+        } else {
+            let +bin = Test.SuiteLang.suite_dirt_bin();
+            let +script = r#"set -eu
+case "$1" in /*) d=$1 ;; *) d=$PWD/$1 ;; esac
+cd "$2"
+unset DIRT_SESSION DIRT_BRANCH DIRT_DB DIRT_AGENT_HANDLES DIRT_AGENT_ID
+"$d" init ./dirt.db
+DIRT_AGENT_ID=first "$d" branch create left
+DIRT_AGENT_ID=second "$d" switch right
+DIRT_AGENT_ID=first "$d" status | grep -Fx 'branch: left'
+DIRT_AGENT_ID=second "$d" status | grep -Fx 'branch: right'
+DIRT_AGENT_ID=third "$d" status | grep -Fx 'branch: main'
+DIRT_AGENT_ID=first "$d" -b main status | grep -Fx 'branch: main'
+DIRT_AGENT_ID=first "$d" status | grep -Fx 'branch: left'
+DIRT_AGENT_ID=second "$d" branch rm left
+DIRT_AGENT_ID=third "$d" branch create left
+DIRT_AGENT_ID=first "$d" status | grep -Fx 'branch: main'
+"#;
+            let +out = Core.Proc.run_out("sh", "-c", script, "_", bin, job);
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(out.starts_with("0\n"), f"independent agent branches: ${out}")
+        }
+    }
+}
+
 host_test Test.SelfTooling.selftest_direct_workspace() {
     provide { RealProcess, RealFs } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-discovery-XXXXXX", "", "", "");
