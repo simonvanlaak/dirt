@@ -2,8 +2,8 @@
 name: dirt
 description: >-
   Use for all Dirt code and dirt.db work, including read-only queries.
-  Run dirt directly in the target workspace (e.g. bags/). Start with dirt
-  status to confirm the database and branch. No setup exports or wrappers.
+  Run dirt directly in the target workspace. Check dirt status. Select once
+  per agent with dirt switch <branch>, then use dirt check and dirt test.
 ---
 <!-- generated: edit Core.Docs.dirt_skill_text in dirt.db -->
 
@@ -35,9 +35,9 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible.
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
-# DB-First Loop (dirt.db; shared across worktrees)
-1. Query: dirt status log grep find cat context deps callers
-2. Branch: dirt branch create prune agents <br> | switch <br>
+# Run dirt directly in the workspace. No setup exports.
+1. dirt status log grep find cat context deps callers
+2. Once per agent: dirt switch <br> (creates if missing)
 3. Edit: dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
    `dirt search` lists operations. `dirt search patch` matches signatures and branch definitions.
    Script: dirt script [--dry-run] -e 'Dirt.defs("App.").len()' | dirt script App.audit | dirt guide script

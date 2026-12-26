@@ -1,0 +1,258 @@
+fn Smt.Replay.arithmetic(+op: String, +a: String, +b: String, +h: Map<String, String>) -> bool {
+    if op == "=" {
+        Smt.Native.lin_eq(a, b, h) || Smt.Replay.sat_eq(a, b, h) || (h.contains(f"le:${a}|${b}") && h.contains(f"le:${b}|${a}"))
+    } else if op == ">=" { Smt.Replay.ge(a, b, h) }
+    else if op == "<=" { Smt.Replay.ge(b, a, h) }
+    else if op == ">" { h.contains(f"lt:${b}|${a}") || Smt.Replay.ge(a, f"(+ ${b} 1)", h) || (b == "0" && Smt.Replay.ge(a, "1", h)) }
+    else if op == "<" { h.contains(f"lt:${a}|${b}") || Smt.Replay.ge(b, f"(+ ${a} 1)", h) || (a == "0" && Smt.Replay.ge(b, "1", h)) }
+    else { false }
+}
+
+fn Smt.Replay.binary(tag: String, op: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    if tag == "B" { (Smt.Replay.arithmetic(op, a, b, h), "", "", h) }
+    else if op == "=" { Smt.Replay.equality(tag, a, b, h) }
+    else if tag == "C" { Smt.Replay.clamp_bound(op, a, b, h) }
+    else { Smt.Replay.logical(tag, op, a, b, h) }
+}
+
+fn Smt.Replay.check(+script: String, +code: String) -> bool {
+    let parts = Smt.Replay.obligations(script);
+    let steps = code.split(".");
+    if steps.len() != parts.len() || parts.len() == 0 { false } else {
+        for ok = true; i in 0..parts.len() {
+            ok && Smt.Replay.check_one(parts.get_str(i), steps.get_str(i))
+        }
+    }
+}
+
+fn Smt.Replay.check_one(+script: String, +code: String) -> bool {
+    if code == "" || code.len() > 32768 { false } else {
+        let (g, h) = Smt.Replay.start(script);
+        g != "" && Smt.Replay.read(48, g, h, code, 0) == code.len()
+    }
+}
+
+fn Smt.Replay.clamp_bound(op: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let p = Core.Util.sexp_args(a);
+    let hi = p.get_str(2);
+    let q = Core.Util.sexp_args(p.get_str(3));
+    let lo = q.get_str(2);
+    let x = q.get_str(3);
+    let upper = Smt.Replay.unclamp(a);
+    if op == ">=" && upper != "" { (true, f"(>= 18446744073709551615 ${b})", f"(>= ${upper} ${b})", h) }
+    else if op == "<=" && x != "" && a == f"(ite (> ${x} ${hi}) ${hi} (ite (< ${x} ${lo}) ${lo} ${x}))" {
+        (true, f"(<= ${lo} ${b})", f"(<= ${x} ${b})", h)
+    } else { (false, "", "", h) }
+}
+
+fn Smt.Replay.conditional(tag: String, p: Vec<String>, g: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let op = p.get_str(0);
+    let a = p.get_str(1);
+    let b = p.get_str(2);
+    let bad = (false, "", "", h);
+    if tag == "I" && op == "ite" && p.len() == 4 {
+        (true, f"(=> ${a} ${b})", f"(=> ${Smt.Native.neg_cond(a)} ${p.get_str(3)})", h)
+    } else if tag == "N" && op == "not" && p.len() == 2 {
+        let n = Smt.Native.neg_cond(a);
+        if n != g { (true, n, "", h) } else { (Smt.fast_add_hyp(a, h).contains("$contra"), "", "", h) }
+    } else { bad }
+}
+
+fn Smt.Replay.equality(tag: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    if tag == "E" && (a == "true" || b == "true") { (true, if a == "true" { b } else { a }, "", h) }
+    else if tag == "F" && (a == "false" || b == "false") { (true, if a == "false" { f"(not ${b})" } else { f"(not ${a})" }, "", h) }
+    else if tag == "P" { (Smt.Kernel.poly_eq(a, b), "", "", h) }
+    else { (false, "", "", h) }
+}
+
+fn Smt.Replay.excluded_middle(a: String, b: String) -> bool {
+    let x = Core.Util.sexp_args(a);
+    let y = Core.Util.sexp_args(b);
+    x.len() == 3 && y.len() == 3 && x.get_str(0) == "=" && y.get_str(0) == "=" && x.get_str(1) == y.get_str(1) && Smt.Term.opposites(x.get_str(2), y.get_str(2))
+}
+
+fn Smt.Replay.flatten_sum(t: String, h: Map<String, String>) -> String {
+    let raw = Smt.Replay.unclamp(t);
+    let p = Core.Util.sexp_args(raw);
+    if p.len() != 3 || p.get_str(0) != "+" { raw } else {
+        let a = p.get_str(1);
+        let b = p.get_str(2);
+        let x = Smt.Replay.unclamp(a);
+        let y = Smt.Replay.unclamp(b);
+        if x != "" && Smt.Native.fast_is_nonneg(10, x, h) && Smt.Native.fast_is_nonneg(10, b, h) { f"(+ ${x} ${b})" }
+        else if y != "" && Smt.Native.fast_is_nonneg(10, a, h) && Smt.Native.fast_is_nonneg(10, y, h) { f"(+ ${a} ${y})" }
+        else { raw }
+    }
+}
+
+fn Smt.Replay.ge(+a: String, +b: String, +h: Map<String, String>) -> bool {
+    if Smt.Native.lin_ge(a, b, h) || Smt.Replay.sum_ge(a, b, h) { true }
+    else if b == "0" && Smt.Native.fast_is_nonneg(12, a, h) { true }
+    else if Lex.is_uint_str(a) && h.contains(f"ub:${b}") { Smt.Exact.lt(a, h.get_str(f"ub:${b}")) == false }
+    else if Lex.is_uint_str(b) && h.contains(f"lb:${a}") { Smt.Exact.lt(h.get_str(f"lb:${a}"), b) == false }
+    else {
+        let ub = Smt.Native.expr_ub(10, b, h);
+        let p = Core.Util.sexp_args(b);
+        (p.len() == 3 && p.get_str(0) == "+" && ((p.get_str(1) == "1" && h.contains(f"lt:${p.get_str(2)}|${a}")) || (p.get_str(2) == "1" && h.contains(f"lt:${p.get_str(1)}|${a}"))))
+            || (Lex.is_uint_str(a) && ub != "" && Smt.Exact.lt(a, ub) == false)
+            || (p.len() == 3 && p.get_str(0) == "div" && p.get_str(1) == a && Smt.Native.fast_is_nonneg(12, a, h) && Smt.Exact.word(p.get_str(2)) && Core.Str.str_to_u64(p.get_str(2)) > 0)
+    }
+}
+
+fn Smt.Replay.imp(+a: String, +b: String, +h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let p = Core.Util.sexp_args(a);
+    let l = p.get_str(1);
+    let r = p.get_str(2);
+    if a == "false" || a == b || Smt.Native.hyp_implies(a, b) { (true, "", "", h) }
+    else if p.len() == 3 && p.get_str(0) == "and" { (true, f"(=> ${l} (=> ${r} ${b}))", "", h) }
+    else if p.len() == 3 && p.get_str(0) == "or" { (true, f"(=> ${l} ${b})", f"(=> ${r} ${b})", h) }
+    else {
+        let nh = Smt.fast_add_hyp(a, h).insert(f"fact:${a}", "1");
+        let sub = if p.len() == 3 && p.get_str(0) == "=" && (l.starts_with("(fn__") || ((Lex.is_uint_str(Smt.Exact.magnitude(r)) || Smt.Str.is_lit(r)) && Smt.Coll.is_bound_term(l))) {
+            Smt.Term.replace(b, l, r)
+        } else if p.len() == 2 && p.get_str(0) == "not" {
+            Core.Sexp.subst_ite_cond(16, b, l, false)
+        } else { Core.Sexp.subst_ite_cond(16, b, a, true) };
+        let next = if sub.contains("(mod ") { Smt.Native.strip_safe_mod(16, sub, nh) } else { sub };
+        (next != "", next, "", nh)
+    }
+}
+
+fn Smt.Replay.induction(goal: String, line: String, defs: Map<String, String>, bounds: Map<String, String>) -> String {
+    let v = "v__".concat(line.split(" ").get_str(1));
+    if bounds.contains(v) == false || bounds.get_str(f"ub:${v}") != "18446744073709551615" || bounds.contains(f"lb:${v}") { "" } else {
+        let base = Smt.fast_inline_one(32, Smt.Term.replace(goal, v, "0"), defs.insert("$base", "1"));
+        let step = Smt.Proof.unfold_once(24, Smt.Term.replace(goal, v, f"(+ ${v} 1)"), defs, v);
+        if base == "" || step == "" { "" } else { f"(and ${base} (=> ${goal} ${step}))" }
+    }
+}
+
+fn Smt.Replay.logical(tag: String, op: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let bad = (false, "", "", h);
+    if op == "and" && tag == "A" { (true, a, b, h) }
+    else if op == "or" && tag == "L" { (true, a, "", h) }
+    else if op == "or" && tag == "R" { (true, b, "", h) }
+    else if op == "or" && tag == "O" { (true, f"(=> ${Smt.Native.neg_cond(a)} ${b})", "", h) }
+    else if op == "=>" && tag == "H" { Smt.Replay.imp(a, b, h) }
+    else if op == "=>" && tag == "V" { (true, Smt.Native.neg_cond(a), "", h) }
+    else { bad }
+}
+
+fn Smt.Replay.obligations(script: String) -> Vec<String> {
+    let empty = Core.Str.empty_strs();
+    if script.contains("\n;ENTRY:") == false { empty.push(script) }
+    else {
+        let ls = script.split("\n");
+        let at = for k = 0.to_u64(); i in 1..ls.len() {
+            if ls.get_str(i).starts_with(";ENTRY:") { if k == 0 { i } else { break 0.to_u64() } } else { k }
+        };
+        let lemma = ls.get_str(at -| 1);
+        let head = lemma.split("|");
+        let params = head.get_str(1);
+        let post = head.get_str(2);
+        let context = ls.get_str(2);
+        let ent = ls.get_str(at);
+        let step = ls.get_str(at +% 1);
+        let entry = Smt.Str.unquote(ent.slice(7, ent.len()));
+        let preserve = Smt.Str.unquote(step.slice(6, step.len()));
+        if at == 0 || head.len() != 3 || lemma.starts_with(";LEMMA:") == false || head.get_str(0).ends_with("__post") == false
+            || context.starts_with(";DIRT:") == false || context.split("|").get_str(1) != params || post == ""
+            || ent != ";ENTRY:".concat(Smt.Str.quote(entry)) || step != ";STEP:".concat(Smt.Str.quote(preserve)) { empty }
+        else {
+            let last = ls.get_str(ls.len() -| 3);
+            let goal = Core.Util.sexp_args(Core.Util.sexp_args(last).get_str(1)).get_str(1);
+            let tail = f"(assert (not ${goal}))\n(check-sat)\n";
+            if goal == "" || script.ends_with(tail) == false { empty }
+            else {
+                let top = script.slice(0, script.len() -| tail.len());
+                empty.push(entry).push(preserve).push(f"${top}(assert (not (=> ${post} ${goal})))\n(check-sat)\n")
+            }
+        }
+    }
+}
+
+fn Smt.Replay.read(fuel: u64, +goal: String, +h: Map<String, String>, +code: String, pos: u64) -> u64 {
+    if fuel == 0 || pos >= code.len() || goal == "" { 0 }
+    else {
+        let g = Smt.Native.fast_norm_expr(32, goal);
+        let (ok, a, b, next) = Smt.Replay.step(code.slice(pos, pos +% 1), g, h);
+        if ok == false { 0 } else {
+            let end = if a == "" { pos +% 1 } else { Smt.Replay.read(fuel -| 1, a, next, code, pos +% 1) };
+            if end == 0 || b == "" { end } else { Smt.Replay.read(fuel -| 1, b, next, code, end) }
+        }
+    }
+}
+
+fn Smt.Replay.sat_eq(a: String, b: String, h: Map<String, String>) -> bool {
+    let x = Smt.Replay.flatten_sum(a, h);
+    let y = Smt.Replay.flatten_sum(b, h);
+    if x != "" && y != "" { Smt.Native.lin_eq(x, y, h) }
+    else if x != "" { Smt.Native.lin_eq(x, b, h) && Smt.Native.fast_is_nonneg(8, b, h) && Smt.Replay.ge("18446744073709551615", b, h) }
+    else if y != "" { Smt.Native.lin_eq(a, y, h) && Smt.Native.fast_is_nonneg(8, a, h) && Smt.Replay.ge("18446744073709551615", a, h) }
+    else { false }
+}
+
+fn Smt.Replay.split(g: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let bad = (false, "", "", h);
+        let c = Smt.Native.find_ite_cond(12, g);
+        if c == "" { bad } else {
+            let t = Core.Sexp.subst_ite_cond(16, g, c, true);
+            let e = Core.Sexp.subst_ite_cond(16, g, c, false);
+            (t != g && e != g, f"(=> ${c} ${t})", f"(=> ${Smt.Native.neg_cond(c)} ${e})", h)
+        }
+}
+
+fn Smt.Replay.start(+script: String) -> (String, Map<String, String>) {
+    let ls = script.split("\n");
+    let i = ls.len() -| 3;
+    let assertion = Core.Util.sexp_args(ls.get_str(i));
+    let neg = Core.Util.sexp_args(assertion.get_str(1));
+    if i == 0 || ls.get_str(i +% 1) != "(check-sat)" || assertion.len() != 2 || assertion.get_str(0) != "assert" || neg.len() != 2 || neg.get_str(0) != "not" {
+        ("", Core.Str.empty_str_map())
+    } else {
+        let bounds = Smt.Native.fast_extract_nonneg_loop(i, ls, 0, Map::new());
+        let manual = script.starts_with("Z3H:");
+        let cases_hint = manual && ls.get_str(0).contains("match ");
+        let defs = if manual && cases_hint == false { Smt.fast_extract_defs_loop(i, ls, 0, Map::new()).insert("$base", "1") } else { Smt.fast_extract_defs_loop(i, ls, 0, Map::new()) };
+        let goal = Smt.Prove.pre_subst_guard(Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Core.Str.empty_str_map()));
+        let proof_line = ls.get_str(0);
+        let ind = cases_hint && proof_line.contains("IH") && proof_line.starts_with("Z3H:;PROOF:match ") && script.contains("(assert (let ") == false;
+        let scoped = if cases_hint { defs.insert("$cases", "1") } else { defs };
+        let inl = if ind { Smt.Replay.induction(goal, proof_line, defs, bounds) }
+            else { Smt.fast_inline_one(48, goal, scoped) };
+        let norm = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, inl, bounds));
+        let g = Smt.Native.wrap_ref_asserts(i, ls, 0, defs, norm);
+        let vars = Smt.Native.extract_bools_loop(i, ls, 0, Vec::new());
+        let cases = for t = g; j in 0..vars.len() {
+            let v = vars.get_str(j);
+            let yes = Smt.Term.replace(t, v, "true");
+            let no = Smt.Term.replace(t, v, "false");
+            if t == "" || t.len() > 1048576 { break "" } else if yes == no { yes } else { f"(and ${yes} ${no})" }
+        };
+        (cases, bounds)
+    }
+}
+
+fn Smt.Replay.step(+tag: String, +g: String, +h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    if tag == "T" { (g == "true" || h.contains("$contra") || h.contains(f"fact:${g}"), "", "", h) }
+    else if tag == "S" { Smt.Replay.split(g, h) }
+    else {
+        let p = Core.Util.sexp_args(g);
+        if p.len() == 3 { Smt.Replay.binary(tag, p.get_str(0), p.get_str(1), p.get_str(2), h) }
+        else { Smt.Replay.conditional(tag, p, g, h) }
+    }
+}
+
+fn Smt.Replay.sum_ge(a: String, b: String, h: Map<String, String>) -> bool {
+    let p = Core.Util.sexp_args(a);
+    let x = p.get_str(1);
+    let y = p.get_str(2);
+    p.len() == 3 && p.get_str(0) == "+" && ((Smt.Native.fast_is_nonneg(8, x, h) && Smt.Native.lin_ge(y, b, h)) || (Smt.Native.fast_is_nonneg(8, y, h) && Smt.Native.lin_ge(x, b, h)))
+}
+
+fn Smt.Replay.unclamp(t: String) -> String {
+    let p = Core.Util.sexp_args(t);
+    let x = Core.Util.sexp_args(p.get_str(3)).get_str(3);
+    if x != "" && t == f"(ite (> ${x} 18446744073709551615) 18446744073709551615 (ite (< ${x} 0) 0 ${x}))" { x } else { "" }
+}
+

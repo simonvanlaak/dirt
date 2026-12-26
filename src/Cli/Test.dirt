@@ -1,3 +1,40 @@
+host_test Cli.Test.selftest_certificate_store() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealArena } {
+        let root = Env.get("TMPDIR");
+        let parent = if root == "" { "/tmp" } else { root };
+        let temp = Core.Proc.run_out("mktemp", "-d", parent.concat("/proof-store-XXXXXXXX"), "", "", "");
+        let dir = temp.split("\n").get_str(1);
+        if temp.starts_with("0\n") == false || dir == "" { 1 } else {
+            let db = dir.concat("/proof.db");
+            let file = dir.concat("/upper.proof");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "test");
+            let _law = Db.Store.db_tee_src_core(db, "test", "upper", "law upper(x: u64) -> { x <= 18446744073709551615 }", "valid");
+            let rc = Db.Query.db_check(db, "test");
+            let empty = Core.Str.empty_strs();
+            let args = empty.push("upper");
+            let show = Cli.Parse.call(Cli.Registry.lookup("proof show"), db, "test", args, empty);
+            let deps = Cli.Parse.call(Cli.Registry.lookup("proof deps"), db, "test", args, empty);
+            let save = Cli.Parse.call(Cli.Registry.lookup("proof export"), db, "test", args.push(file), empty);
+            let replay = Cli.Parse.call(Cli.Registry.lookup("proof replay"), db, "test", args.push(file), empty);
+            let all = Cli.Parse.call(Cli.Registry.lookup("proof verify"), db, "test", empty, empty.push("--all"));
+            let kernel = Cli.Parse.call(Cli.Registry.lookup("proof kernel"), db, "test", empty.push(dir.concat("/kernel.dirt")), empty);
+            let ok = Cli.Proof.class_proof() == 2 && rc == 0 && Cli.Proof.cmd_verify(all).status == 0
+                && Cli.Proof.cmd_show(show).status == 0
+                && Cli.Proof.cmd_deps(deps).lines.len() > 0
+                && Cli.Proof.cmd_export(save).status == 0 && Cli.Proof.cmd_replay(replay).status == 0
+                && Cli.Proof.cmd_kernel(kernel).status == 5;
+            let _corrupt = Core.Sql.run(db, Core.Sql.update("proof_certificates").set("steps", "X").where_eq("branch", "test"));
+            let rejected = Cli.Proof.cmd_verify(all).status == 6;
+            let fixed = Db.Query.db_check(db, "test") == 0 && Cli.Proof.cmd_verify(all).status == 0;
+            let _edit = Db.Store.db_tee_src_core(db, "test", "upper", "law upper(x: u64) -> { x >= 9223372036854775808 }", "invalid");
+            let stale = Cli.Proof.cmd_replay(replay).status == 6 && Cli.Proof.cmd_verify(all).status == 6 && Db.Query.db_check(db, "test") == 6;
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(ok && rejected && fixed && stale, "stored certificates must replay and cached passes must never bypass replay")
+        }
+    }
+}
+
 host_test Cli.Test.selftest_compat_cli_dispatch() {
     provide { RealArena, RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +av_no = Core.Str.empty_strs().push("dirt").push("unknown_x");

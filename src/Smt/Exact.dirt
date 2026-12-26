@@ -1,0 +1,114 @@
+fn Smt.Exact.combine(minus: bool, x: String, y: String, an: bool, bn: bool) -> String {
+        let sub = minus != (an != bn);
+        let swap = Smt.Exact.lt(x, y);
+        let z = if sub == false { Smt.Exact.scale_add(x, 1, y) } else if swap { Smt.Exact.diff(y, x) } else { Smt.Exact.diff(x, y) };
+        if an != (sub && swap) { Smt.Exact.neg(z) } else { z }
+
+}
+
+fn Smt.Exact.compare(op: String, a: String, b: String, x: String, y: String, an: bool, bn: bool) -> String {
+    if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "=" {
+        let lt = if an != bn { an } else if an { Smt.Exact.lt(y, x) } else { Smt.Exact.lt(x, y) };
+        let ok = if op == "<" { lt } else if op == ">" { lt == false && a != b } else if op == ">=" { lt == false } else if op == "<=" { lt || a == b } else { a == b };
+        if ok { "true" } else { "false" }
+    } else { "" }
+}
+
+fn Smt.Exact.diff(+a: String, +b: String) -> String {
+    let (borrow, result) = for (c, out) = (0.to_u64(), ""); i in 0..a.len() {
+        let v = 10 +% Smt.Exact.digit(a, i) -| Smt.Exact.digit(b, i) -| c;
+        (if v < 10 { 1.to_u64() } else { 0.to_u64() }, v.wrap_rem(10).to_string().concat(out))
+    };
+    let start = for n = 0.to_u64(); i in 0..result.len() {
+        if result.byte_at(i) == 48 { n +% 1 } else { break n }
+    };
+    if start == result.len() { "0" } else { result.slice(start, result.len()) }
+}
+
+fn Smt.Exact.digit(+a: String, i: u64) -> u64 {
+    if i >= a.len() { 0 } else { a.byte_at(a.len() -| i -| 1) -| 48 }
+}
+
+fn Smt.Exact.fold(+op: String, +a: String, +b: String) -> String {
+    let x = Smt.Exact.magnitude(a);
+    let y = Smt.Exact.magnitude(b);
+    let an = a != x;
+    let bn = b != y;
+    if Lex.is_uint_str(x) == false || Lex.is_uint_str(y) == false { "" }
+    else if Smt.Exact.is_additive(op) {
+        Smt.Exact.combine(op == "-", x, y, an, bn)
+    } else if op == "*" {
+        let z = Smt.Exact.product(x, y);
+        if an == bn { z } else { Smt.Exact.neg(z) }
+    } else if op == "mod" { Smt.Exact.reduce_word(x, b, an)
+    } else { Smt.Exact.compare(op, a, b, x, y, an, bn) }
+}
+
+fn Smt.Exact.is_additive(op: String) -> bool { op == "-" || op == "+" }
+
+fn Smt.Exact.lt(+a: String, +b: String) -> bool {
+    if a.len() == b.len() { Core.Str.str_lt(a, b) } else { a.len() < b.len() }
+}
+
+fn Smt.Exact.magnitude(+a: String) -> String {
+    if a.starts_with("(- ") && a.ends_with(")") { a.slice(3, a.len() -| 1) } else { a }
+}
+
+fn Smt.Exact.neg(+a: String) -> String {
+    if a == "0" { "0" } else { f"(- ${a})" }
+}
+
+fn Smt.Exact.product(+a: String, +b: String) -> String {
+    if a == "0" || b == "0" { "0" }
+    else if a.len() +% b.len() < 20 { (Core.Str.str_to_u64(a) *% Core.Str.str_to_u64(b)).to_string() }
+    else {
+        for p = "0"; i in 0..b.len() {
+            let d = b.byte_at(i) -| 48;
+            let t = if p == "0" { "0" } else { p.concat("0") };
+            if d == 0 { t } else { Smt.Exact.scale_add(a, d, t) }
+        }
+    }
+}
+
+fn Smt.Exact.reduce_word(x: String, b: String, an: bool) -> String {
+    if (b == "18446744073709551616" || b == "65536" || b == "4294967296" || b == "256") {
+        let bits = if an { 0.to_u64() -% Core.Str.str_to_u64(x) } else { Core.Str.str_to_u64(x) };
+        if b == "18446744073709551616" { bits.to_string() } else { bits.wrap_rem(Core.Str.str_to_u64(b)).to_string() }
+    } else { "" }
+}
+
+fn Smt.Exact.repeated(+keys: Vec<String>) -> bool {
+    let (seen, dup) = for (m, d) = (Core.Str.empty_str_map(), false); i in 0..keys.len() {
+        let k = keys.get_str(i);
+        if m.contains(k) { break (m, true) } else { (m.insert(k, "1"), d) }
+    };
+    dup
+}
+
+fn Smt.Exact.scale_add(+a: String, k: u64, +b: String) -> String {
+    let n = if a.len() > b.len() { a.len() } else { b.len() };
+    let (carry, s) = for (c, out) = (0.to_u64(), ""); i in 0..n {
+        let v = Smt.Exact.digit(a, i) *% k +% Smt.Exact.digit(b, i) +% c;
+        (v.wrap_div(10), v.wrap_rem(10).to_string().concat(out))
+    };
+    if carry == 0 { s } else { carry.to_string().concat(s) }
+}
+
+fn Smt.Exact.small(+a: String) -> bool {
+    Lex.is_uint_str(a) && Smt.Exact.lt(a, "9223372036854775808")
+}
+
+fn Smt.Exact.sub_symbolic(a: String, b: String) -> String {
+    if b == "0" { a } else if a == b { "0" } else { f"(- ${a} ${b})" }
+}
+
+fn Smt.Exact.try_fold(op: String, a: String, b: String) -> String {
+    if op == "-" || a.starts_with("(- ") || b.starts_with("(- ") || op == "mod" {
+        Smt.Exact.fold(op, a, b)
+    } else { "" }
+}
+
+fn Smt.Exact.word(+a: String) -> bool {
+    Lex.is_uint_str(a) && Smt.Exact.lt(a, "18446744073709551616")
+}
+

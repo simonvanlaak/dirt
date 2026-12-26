@@ -109,14 +109,11 @@ fn Ir.EmitSmtSlice.emit_law(
     let +fl = m.decls.flags.get_u64(idx);
     let +fuel = m.arena.op.len().wrap_mul(4).wrap_add(64);
     let +has_manual = fl.bit_and(4) != 0;
-    let +is_refl = fl.bit_and(8) != 0;
     let +sr = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
     if sr.err != "" {
         let +is_skip = sr.err.starts_with("SkipSmt");
         let +why = if sr.err.starts_with("SkipSmt:") { f" (${sr.err.slice(8, sr.err.len())})" } else { "" };
-        if has_manual && is_skip && is_refl {
-            ("REFL:".concat(nm), "proved(refl)", "", "")
-        } else if has_manual && is_skip {
+        if has_manual && is_skip {
             ("", "", "", f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}")
         } else if is_skip {
             ("", "", "", f"SmtUnsupported: law '${nm}' uses a construct the native prover lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, bool, String, Vec, Map and ADTs, or add a manual proof")
@@ -125,19 +122,19 @@ fn Ir.EmitSmtSlice.emit_law(
         }
     } else if Smt.Proof.is_vacuous_law(sr.expr) {
         ("", "", "", f"VacuousLaw (${nm}): law body is syntactically tautological and does not constrain the target function | hint: assert a non-trivial postcondition or relationship")
-    } else if has_manual && is_refl {
-        let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
-        ("REFL:".concat(nm), "proved(refl)", ll, "")
     } else {
         let +p_arr = sd.split(";");
         let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
         let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
         let +psrc = if has_manual { syms.struct_fields.get_str("$proof_src:".concat(nm)) } else { "" };
         let +sf_txt = Ir.EmitSmtSlice.slice_for_law(sr.expr, psrc, order, def_map, lnames, llines);
-        let +raw_script = f"(set-logic ALL)\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
+        let ctx = syms.struct_fields.get_str("$proof_context");
+        let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
         let +script = if has_manual { f"Z3H:;PROOF:${psrc}\n${raw_script}" } else { raw_script };
         let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
-        (script, ex, ll, "")
+        // WHY: reflexivity is a display label only. Every manual proof still needs the full script and a checked certificate.
+        let label = if has_manual == false { ex } else if fl.bit_and(8) != 0 { "proved(refl)" } else { "proved(manual)" };
+        (script, label, ll, "")
     }
 }
 
@@ -216,10 +213,12 @@ fn Ir.EmitSmtSlice.emit_while(
             let +ad = if acc_nm != "" { Ir.EmitSmt.law_decls(2, m, Vec::new().push(f"${acc_nm}:${ar.s2.get_str(root)}"), 0, syms, "") } else { "" };
             let +dh = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
             let +seed = f"${ir.expr} ${cr.expr} ${br.expr} ${dr.expr}";
-            let +sf_txt = Ir.EmitSmtSlice.slice_for_law(seed, "", order, def_map, lnames, llines);
+            let ctx = syms.struct_fields.get_str("$proof_context");
+            let sf_txt = f";DIRT:${nm}|${wsd}|${ctx}\n".concat(Ir.EmitSmtSlice.slice_for_law(seed, "", order, def_map, lnames, llines));
             let +ws = Ir.EmitSmtAdt.fmt_while_scripts(nm, acc_nm, wsd, pd, ad, dh, sf_txt, ir.expr, cr.expr, br.expr, dr.expr, "", "");
             let +pl = Ir.EmitSmtAdt.fmt_while_post(nm, acc_nm, wsd, Ir.EmitSmtAdt.param_arg_syms(pns.len().wrap_add(1), pns, 0, ""), ir.expr, cr.expr);
-            Ir.EmitSmtSlice.WhileObligations { entry: ws.get_str(0), step: ws.get_str(1), post: pl, err: "" }
+            let evidence = if pl == "" { "" } else { f"${pl};ENTRY:${Smt.Str.quote(ws.get_str(0))}\n;STEP:${Smt.Str.quote(ws.get_str(1))}\n" };
+            Ir.EmitSmtSlice.WhileObligations { entry: ws.get_str(0), step: ws.get_str(1), post: evidence, err: "" }
         }
     }
 }
@@ -253,8 +252,6 @@ fn Ir.EmitSmtSlice.mod_loop(
             if ob.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ob.err } } else {
                 Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
             }
-        } else if kd == "law_refl" {
-            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, order, def_map, lnames, llines, law_names.push(nm), law_smts.push("REFL:".concat(nm)), law_labels.push(ex))
         } else if kd == "law" {
             // WHY: a single self-tail call keeps stack use independent of the number of laws.
             let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, order, def_map, lnames, llines);

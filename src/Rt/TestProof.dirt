@@ -12,6 +12,62 @@ host_test Rt.TestProof.selftest_bend_proof_kernel() {
     } } } }
 }
 
+host_test Rt.TestProof.selftest_checked_derivations() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let bad = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x >= 9223372036854775808 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 0 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => true, None => false } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw bad_manual(x: u64) -> { x >= 9223372036854775808 } proof { { == } }\nlaw trunc(x: u64) -> { x +% 1 >= x }\nlaw prefix(x: bool, xx: bool) -> { if x { xx } else { true } }\nfn main() -> u64 { 0 }\n");
+        let good = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x <= 18446744073709551615 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 18446744073709551615 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => false, None => true } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"v__x\") } else { true } }\nlaw manual(x: u64) -> { x <= 18446744073709551615 } proof { { == } }\nlaw wrap(x: u64) -> { if x == 18446744073709551615 { x +% 1 == 0 } else { true } }\nlaw narrow(x: u8) -> { if x == 255 { x +| 1 == 255 && x +% 1 == 0 } else { true } }\nfn main() -> u64 { 0 }\n");
+        let failures = for n = 0.to_u64(); i in 0..bad.law_names.len() {
+            let name = bad.law_names.get_str(i);
+            let goal = bad.law_smts.get_str(i);
+            n +% assert(Smt.Derive.issue(goal) == "" && Smt.Replay.check(goal, "T") == false, name)
+        };
+        let errors = for n = failures; i in 0..good.law_names.len() {
+            let name = good.law_names.get_str(i);
+            let goal = good.law_smts.get_str(i);
+            let code = Smt.Derive.issue(goal);
+            let file = Smt.Cert.pack(name, goal, code);
+            let ok = Smt.Cert.portable(Smt.Cert.subject(name, goal), file) && code != "" && Smt.Replay.check(goal, code) && Smt.Cert.unpack(name, goal, file) == code;
+            let reject = Smt.Replay.check(goal, code.concat("T")) == false && Smt.Replay.check(goal, code.slice(0, code.len() -| 1)) == false
+                && Smt.Cert.unpack(name, bad.law_smts.get_str(i), file) == "" && Smt.Cert.unpack(name, goal, file.concat("!")) == "";
+            n +% assert(ok && reject, name)
+        };
+        let rc = Smt.verify_laws_loop(9, 0, good.law_names, good.law_smts, good.law_labels, "", "");
+        let split = Smt.Native.split_bools(2, Core.Str.empty_strs().push("v__x"), 0, "(ite v__x (= (= v__s \"v__x\") (= v__s \"true\")) true)", Core.Str.empty_str_map());
+        let manual = Smt.Kernel.prove_manual_smt(good.law_smts.get_str(5)) && Smt.Kernel.prove_manual_smt(bad.law_smts.get_str(5)) == false;
+        errors +% assert(manual && split == false, "direct manual and split paths") +% assert(bad.err == "" && good.err == "" && good.law_names.len() == 8 && bad.law_names.len() == 8 && rc == 0, "all controls must lower and replay")
+    }
+}
+
+host_test Rt.TestProof.selftest_enum_field_scope() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let good = Emit.Build.compile_dirt_source("enum Timing { Missing, Measured { ms: u64 } }\nfn timing_eq(a: Timing, b: Timing) -> bool {\n    match a {\n        Timing::Missing => match b {\n            Timing::Missing => true,\n            Timing::Measured { ms } => { let _ = ms; false },\n        },\n        Timing::Measured { ms } => {\n            let left = ms;\n            match b {\n                Timing::Missing => false,\n                Timing::Measured { ms } => left == ms,\n            }\n        },\n    }\n}\nlaw measured_eq(a: u64, b: u64) -> {\n    timing_eq(Timing::Measured { ms: a }, Timing::Measured { ms: b }) == (a == b)\n}\nfn main() -> u64 { if timing_eq(Timing::Measured { ms: 0 }, Timing::Measured { ms: 7 }) { 1 } else { 0 } }\n");
+        let bad = Emit.Build.compile_dirt_source("enum Timing { Missing, Measured { ms: u64 } }\nfn timing_eq(a: Timing, b: Timing) -> bool {\n    match a {\n        Timing::Missing => match b {\n            Timing::Missing => true,\n            Timing::Measured { ms } => { let _ = ms; false },\n        },\n        Timing::Measured { ms } => {\n            let left = ms;\n            match b {\n                Timing::Missing => false,\n                Timing::Measured { ms } => left == ms,\n            }\n        },\n    }\n}\nlaw measured_eq(a: u64, b: u64) -> {\n    timing_eq(Timing::Measured { ms: a }, Timing::Measured { ms: b }) == (a != b)\n}\nfn main() -> u64 { if timing_eq(Timing::Measured { ms: 0 }, Timing::Measured { ms: 7 }) { 1 } else { 0 } }\n");
+        let rc = Smt.verify_laws_loop(2, 0, good.law_names, good.law_smts, good.law_labels, "", "");
+        let g = good.law_smts.get_str(0);
+        let b = bad.law_smts.get_str(0);
+        assert(good.err == "" && bad.err == "" && g != "" && b != "" && rc == 0 && Smt.Eval.find_counterexample(g) == "" && Smt.Derive.issue(b) == "", "nested enum matches must preserve the outer binding and reject disequality")
+    }
+}
+
+host_test Rt.TestProof.selftest_signed_saturation() {
+    provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite } {
+        let root = Env.get("TMPDIR");
+        let path = if root == "" { "/tmp/dirt_signed_saturation" } else { root.concat("/dirt_signed_saturation") };
+        let src = "fn plus(a: i64, b: i64) -> i64 { a +| b }\nfn minus(a: i64, b: i64) -> i64 { a -| b }\nlaw neg(x: i64) -> { if x == 18446744073709551615.to_i64() { plus(x, 2) == 1 } else { true } }\nlaw under(x: i64) -> { if x == 1 { minus(x, 2) == 18446744073709551615.to_i64() } else { true } }\nlaw sat(x: i64) -> { if x == 9223372036854775807 { plus(x, 1) == x } else { true } }\nlaw sat_min(x: i64) -> { if x == 9223372036854775808.to_i64() { minus(x, 1) == x } else { true } }\nfn main() -> u64 {\n    let lo = 9223372036854775808.to_i64();\n    let hi = 9223372036854775807.to_i64();\n    let neg = 18446744073709551615.to_i64();\n    if plus(neg, 2) != 1 { 1 }\n    else if minus(1, 2) != neg { 2 }\n    else if plus(hi, 1) != hi { 3 }\n    else if plus(lo, neg) != lo { 4 }\n    else if minus(lo, 1) != lo { 5 }\n    else if minus(hi, neg) != hi { 6 }\n    else { 0 }\n}\n";
+        let cr = Emit.Build.compile_dirt_source(src);
+        let rc = Smt.verify_laws_loop(5, 0, cr.law_names, cr.law_smts, cr.law_labels, "", "");
+        let built = Emit.Build.compile_direct_bin(src, path) == 0;
+        let run = if built { Core.Proc.run_out(path, "", "", "", "", "") } else { "" };
+        let wasm = path.concat(".wasm");
+        let compiled = Db.Build.build_direct_wasm(src, wasm) == 0;
+        let script = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1])); process.exit(Number(new WebAssembly.Instance(m).exports.main()))";
+        let result = if compiled { Core.Proc.run_out("node", "-e", script, wasm, "", "") } else { "" };
+        let _w = Core.Fs.rm_quiet(wasm);
+        let _rm = Core.Fs.rm_quiet(path);
+        assert(cr.err == "" && cr.law_names.len() == 4 && rc == 0 && built && compiled && result.starts_with("0\n") && run.starts_with("0\n"), "signed saturating add and subtract must clamp both endpoints and preserve mixed signs")
+    }
+}
+
 host_test Rt.TestProof.selftest_smt_forward_callee_law() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +src = "fn Aa.pad(+s: String, w: u64) -> String { if s.len() >= w { s } else { Zz.rep(w.sat_sub(s.len()), \" \", \"\").concat(s) } }\nlaw Aa.pad_spec(s: String) -> { Aa.pad(s, 0) == s && Aa.pad(\"ab\", 4) == \"  ab\" }\nfn Zz.rep(rem: u64, +ch: String, +acc: String) -> String { if rem == 0 { acc } else { Zz.rep(rem.sat_sub(1), ch, acc.concat(ch)) } }\nfn main() -> u64 { 0 }\n";

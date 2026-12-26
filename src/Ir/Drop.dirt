@@ -14,10 +14,9 @@ fn Ir.Drop.child_kind(+ar: IrArena, node: u64) -> u64 {
     let +op = ar.op.get_u64(node);
     if op == 40 || op == 44 || (op == 43 && ar.d.get_u64(node) == 1) || op == 46 || op == 47 || op == 48 || op == 49 {
         4
-    } else if op == 55 && ar.s2.get_str(node) == "String" {
+    } else if Ir.Drop.fresh_text(ar, node) { 1 } else if op == 55 && ar.s2.get_str(node) == "String" {
         let +name = ar.s1.get_str(node);
         if name == "split" || name == "lines" { 5 }
-        else if name == "concat" || name == "slice" { 1 }
         else { 0 }
     } else if op == 56 && Ir.Arena.is_fresh_node(ar, node) {
         if ar.s1.get_str(node) == "Bytes" { 2 } else { 3 }
@@ -48,6 +47,62 @@ fn Ir.Drop.fields(rem: u64, +ar: IrArena, head: u64, +syms: SymTables, ctx: Dire
         let +c = Ir.Drop.child(rem.sat_sub(1), ar, node, syms, ctx, parent, off);
         Ir.Drop.fields(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head), syms, c, parent, owner, if tuple { base.wrap_add(8) } else { base })
     }
+}
+
+fn Ir.Drop.fresh_text(+ar: IrArena, node: u64) -> bool {
+    Ir.Drop.text_method(ar.op.get_u64(node), ar.s2.get_str(node), ar.s1.get_str(node))
+}
+
+fn Ir.Drop.length_symbol(kind: u64) -> String {
+    if kind == 2 || kind == 3 || kind == 5 { Ir.Own.release_name(kind) } else { "" }
+}
+
+fn Ir.Drop.read_length(ctx: DirectCtx, kind: u64, empty: bool) -> DirectCtx {
+    let +sym = Ir.Drop.length_symbol(kind);
+    if sym != "" {
+        let (c1, slot) = Ir.Bin.alloc_slot(ctx);
+        let +c2 = Ir.Amd64Loop.inline_len_or_empty(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, slot)), empty);
+        let (c3, rv) = Ir.Bin.alloc_slot(c2);
+        let +c4 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c3, Ir.Amd64.ld_rax(Ir.Amd64.st_rax(c3.buf, rv), slot)), sym);
+        Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, rv))
+    } else { Ir.Amd64Loop.inline_len_or_empty(ctx, empty) }
+}
+
+fn Ir.Drop.release_operands(c5: DirectCtx, sa: u64, sb: u64, fa: bool, fb: bool) -> DirectCtx {
+    if fa == false && fb == false {
+        c5
+    } else {
+        let (c6, rv_s) = Ir.Bin.alloc_slot(c5);
+        let +c7 = Ir.Bin.with_buf(c6, Ir.Amd64.st_rax(c6.buf, rv_s));
+        let +c8 = if fa { Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c7, Ir.Amd64.ld_rax(c7.buf, sa)), "rt__rc_release_str") } else { c7 };
+        let +c9 = if fb { Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c8, Ir.Amd64.ld_rax(c8.buf, sb)), "rt__rc_release_str") } else { c8 };
+        Ir.Bin.with_buf(c9, Ir.Amd64.ld_rax(c9.buf, rv_s))
+    }
+}
+
+fn Ir.Drop.text_method(op: u64, +recv: String, +m: String) -> bool {
+    if op != 55 { false }
+    else if recv == "String" { m == "concat" || m == "slice" || m == "trim" }
+    else { m == "to_string" && (recv == "u64" || recv == "i64" || recv == "bool" || recv == "u32" || recv == "u8") }
+}
+
+law Ir.Drop.length_receivers(k: u64) -> {
+    Ir.Drop.length_symbol(2) == "rt__rc_release_bytes"
+    && Ir.Drop.length_symbol(3) == "rt__rc_release_coll"
+    && Ir.Drop.length_symbol(5) == "rt__rc_release_strings"
+    && (k == 2 || k == 3 || k == 5 || Ir.Drop.length_symbol(k) == "")
+    && Ir.Drop.read_length(Ir.Bin.ctx_new(), 0, false).n_locals == 0
+}
+
+law Ir.Drop.text_origins(op: u64) -> {
+    Ir.Drop.text_method(op, "String", "concat") == (op == 55)
+    && Ir.Drop.text_method(55, "String", "slice") && Ir.Drop.text_method(55, "String", "trim")
+    && Ir.Drop.text_method(55, "String", "to_string") == false
+    && Ir.Drop.text_method(55, "u64", "to_string") && Ir.Drop.text_method(55, "i64", "to_string")
+    && Ir.Drop.text_method(55, "bool", "to_string") && Ir.Drop.text_method(55, "u32", "to_string")
+    && Ir.Drop.text_method(55, "u8", "to_string") && Ir.Drop.text_method(55, "u64", "len") == false
+    && Ir.Drop.text_method(55, "Bytes", "to_string") == false
+    && Ir.Drop.fresh_text(Ir.Arena.new(), 0) == false
 }
 
 law Ir.Drop.traversal_bounds(+sy: SymTables, off: u64) -> {

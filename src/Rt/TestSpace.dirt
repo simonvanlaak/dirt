@@ -69,6 +69,47 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_expression_temporary_balance() {
+    provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
+        
+        let +src = r#"struct Item { name: String }
+fn measure(+s: String) -> u64 { s.len() }
+fn test() -> u64 {
+    let +base = "abc".concat("def");
+    let +before = MemStats::mmap_count();
+    let +a = MemStats::alloc_count();
+    let +f = MemStats::free_count();
+    let +sum = for acc = 0; i in 0..100000 {
+        let +rec = Item { name: i.to_string() };
+        let +d = rec.name.len();
+        let +temp = if i.to_string() == i.to_string() && "a".concat("b") != "a" { 1 } else { 0 };
+        let +arg = measure(i.to_string());
+        let +words = "a,b,c".split(",").len();
+        let +bytes = Bytes::from_str("abc").len();
+        acc.wrap_add(d).wrap_add(temp).wrap_add(arg).wrap_add(words).wrap_add(bytes)
+    };
+    let +al = MemStats::alloc_count().sat_sub(a);
+    let +fr = MemStats::free_count().sat_sub(f);
+    if sum != 1677780 || base != "ab".concat("cdef") { 1 }
+    else if MemStats::mmap_count() > before.wrap_add(1) { 2 }
+    else if al > fr.wrap_add(200000) { 3 }
+    else if base != "abcdef" { 4 } else { 42 }
+}
+fn main() -> u64 { test() }"#;
+        let +path = "/tmp/dt_mem_temps.dirt";
+        let +bin = "/tmp/dt_mem_temps_bin";
+        let +bb = Env.get("DIRT_BRANCH_BIN");
+        let +sb = Env.get("DIRT_SELF_BIN");
+        let +dirt = if bb != "" { bb } else if sb != "" { sb } else { "./bin/dirt" };
+        let _ws = Core.Fs.write_ok(path, src);
+        let +c = Core.Proc.run_out(dirt, path, bin, "", "", "");
+        let +out = if c.starts_with("0\n") { Core.Proc.run_out("sh", "-c", f"ulimit -d 32768 && '${bin}'", "", "", "") } else { c };
+        let _rm = Core.Proc.run_out("rm", "-f", path, bin, "", "");
+        // WHY: Each split vector and Bytes value releases two blocks but reports one logical free.
+        assert(out.starts_with("42\n"), f"temporary comparisons, field, arguments and collection reads stay bounded: ${out}")
+    } } }
+}
+
 host_test Rt.TestSpace.selftest_invalid_release_obligations() {
     provide { RealArena } {
         let +mark = Arena.mark();

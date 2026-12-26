@@ -1,0 +1,76 @@
+fn Smt.Derive.choices(+g: String) -> String {
+    let p = Core.Util.sexp_args(g);
+    let op = p.get_str(0);
+    if op == "ite" { "I" } else if op == "and" { "A" }
+    else if op == "or" { "SLRO" } else if op == "=>" { "HV" }
+    else if op == "not" { "NS" } else if op == "=" { "BEFPS" }
+    else { "BCS" }
+}
+
+fn Smt.Derive.issue(+script: String) -> String {
+    let parts = Smt.Replay.obligations(script);
+    if Smt.Derive.manual_valid(script) == false { "" } else {
+        for acc = ""; i in 0..parts.len() {
+            let code = Smt.Derive.issue_one(parts.get_str(i));
+            if code == "" { break "" } else if i == 0 { code } else { acc.concat(".").concat(code) }
+        }
+    }
+}
+
+fn Smt.Derive.issue_one(+script: String) -> String {
+    let (goal, bounds) = Smt.Replay.start(script);
+    if goal == "" { "" } else {
+        let (code, left) = Smt.Derive.search(48, 32768, goal, bounds);
+        if code != "" && code.len() <= 32768 && Smt.Replay.read(48, goal, bounds, code, 0) == code.len() { code } else { "" }
+    }
+}
+
+fn Smt.Derive.manual_valid(script: String) -> bool {
+    if script.starts_with("Z3H:") == false { true } else {
+        let ls = script.split("\n");
+        let first = ls.get_str(0);
+        let steps = first.slice(11, first.len()).trim();
+        if first.starts_with("Z3H:;PROOF:") == false { false }
+        else if Smt.ProofAst.step_kind(steps) == 1 { true }
+        else {
+            let end = ls.len() -| 3;
+            let goal = Core.Util.sexp_args(Core.Util.sexp_args(ls.get_str(end)).get_str(1)).get_str(1);
+            let h = Smt.Native.fast_extract_nonneg_loop(end, ls, 0, Map::new());
+            let defs = Smt.fast_extract_defs_loop(end, ls, 0, Map::new());
+            let lemmas = Smt.Proof.extract_lemmas(end, ls, 0, Map::new());
+            Smt.Proof.check_steps(24, steps, goal, "", "", defs, h, lemmas, ls)
+        }
+    }
+}
+
+fn Smt.Derive.search(fuel: u64, budget: u64, +goal: String, +h: Map<String, String>) -> (String, u64) {
+    if fuel == 0 || budget == 0 || goal == "" { ("", 0.to_u64()) } else {
+        let g = Smt.Native.fast_norm_expr(32, goal);
+        if g == "true" || h.contains("$contra") || h.contains(f"fact:${g}") { ("T", budget -| 1) }
+        else if g == "false" { ("", budget -| 1) }
+        else {
+            Smt.Derive.try_rules(fuel, budget, g, h)
+        }
+    }
+}
+
+fn Smt.Derive.try_rules(fuel: u64, budget: u64, g: String, h: Map<String, String>) -> (String, u64) {
+            let choices = Smt.Derive.choices(g);
+            for (proof_text, left) = ("", budget -| 1); i in 0..choices.len() {
+                let tag = choices.slice(i, i +% 1);
+                let (ok, a, b, next) = Smt.Replay.step(tag, g, h);
+                if ok == false { ("", left) }
+                else if a == "" { break (tag, left) }
+                else {
+                    let (l, n) = Smt.Derive.search(fuel.sat_sub(1), left, a, next);
+                    if l.len() == 0 { ("", n) }
+                    else if b == "" { break (tag.concat(l), n) }
+                    else {
+                        let (r, k) = Smt.Derive.search(fuel.sat_sub(1), n, b, next);
+                        if r.len() == 0 { ("", k) } else { break (tag.concat(l).concat(r), k) }
+                    }
+                }
+            }
+
+}
+

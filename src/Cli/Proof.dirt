@@ -1,0 +1,139 @@
+fn Cli.Proof.all(+db: String, +br: String, +cr: CompileRes) -> (u64, String) needs { Sqlite, Arena } {
+    let n = cr.law_names.len();
+    let fail = for bad = ""; i in 0..n {
+        let name = cr.law_names.get_str(i);
+        let script = cr.law_smts.get_str(i);
+        let code = Smt.Cert.lookup(db, br, name, script);
+        let mk = Arena.mark();
+        let ok = code != "" && Smt.Replay.check(script, code);
+        let _ar = Arena.reset(mk);
+        if ok { bad } else { break name }
+    };
+    if fail != "" { Cli.Out.err(6, "proof", f"error: InvalidProof (${fail}) missing, stale or invalid certificate") }
+    else { Cli.Out.ok("proof", f"replayed ${n}/${n} certificates") }
+}
+
+@register(CliCmdClass, "proof")
+fn Cli.Proof.class_proof() -> u64 { 2 }
+
+@register(CliCommand, "proof deps")
+fn Cli.Proof.cmd_deps(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+@register(CliCommand, "proof export")
+fn Cli.Proof.cmd_export(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+@register(CliCommand, "proof kernel")
+fn Cli.Proof.cmd_kernel(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+@register(CliCommand, "proof replay")
+fn Cli.Proof.cmd_replay(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+@register(CliCommand, "proof show")
+fn Cli.Proof.cmd_show(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+@register(CliCommand, "proof verify")
+fn Cli.Proof.cmd_verify(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
+fn Cli.Proof.deps(+script: String) -> String {
+    let lines = script.split("\n");
+    let out = for s = StrBuf::new(); i in 0..lines.len() {
+        let line = lines.get_str(i);
+        if line.starts_with("(define-fun") { s.push(Core.Util.sexp_args(line).get_str(1)).push(" ").push(Core.Hash.content_hash(line)).push("\n") }
+        else if line.starts_with(";ENTRY:") || line.starts_with(";STEP:") {
+            let prefix = if line.starts_with(";ENTRY:") { "while_entry " } else { "while_step " };
+            s.push(prefix).push(Core.Hash.content_hash(line)).push("\n")
+        }
+        else if line.starts_with("(declare-datatypes ") || line.starts_with(";LEMMA:") || line.starts_with(";DIRT:") || line.starts_with("(declare-const ") || (line.starts_with("(assert ") && line.starts_with("(assert (not ") == false) { s.push(line).push("\n") }
+        else { s }
+    };
+    out.finish().trim()
+}
+
+fn Cli.Proof.execute(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    let op = c.path.split(" ").get_str(1);
+    let av = Core.Str.empty_strs().push("dirt").push("proof").push(c.db).push(c.branch).push(op);
+    let args = Cli.Args.drop_prefix_loop(c.operands.len(), c.operands, 0, av);
+    let (rc, body) = Cli.Proof.run(if c.options.contains("--all") { args.push("--all") } else { args });
+    Cli.Result.text(rc, Cli.Result.code(rc), body)
+}
+
+fn Cli.Proof.export_file(name: String, script: String, code: String, path: String) -> (u64, String) needs { Fs } {
+        if path == "" || path.ends_with(".db") || Fs.exists(path) { Cli.Out.err(1, "proof", "usage: dirt proof export <law> <new-file>") }
+        else if Core.Fs.write_ok(path, Smt.Cert.pack(name, script, code)) { Cli.Out.ok("proof", f"exported ${name} to ${path}") }
+        else { Cli.Out.err(3, "proof", "error: ProofWriteFailed") }
+}
+
+fn Cli.Proof.is_replay(op: String) -> bool { op == "replay" }
+
+fn Cli.Proof.kernel_source(+db: String, +br: String, +path: String) -> (u64, String) needs { Fs, Sqlite } {
+    let seed = Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("name", "Smt.Cert.portable");
+    let q = Core.Sql.from("defs").with_recursive("needed", "name", seed, Db.Schema.cov_rec(br, "needed"))
+        .select("src || char(10)").where_eq("branch", br).where_in_sub("name", Core.Sql.from("needed").select("name")).order_by("name", "");
+    let defs = Core.Sql.run_ro(db, q);
+    let entry = "fn main() -> u64 { provide { RealArgs, RealFs } { if Args.arg_count() != 3 { 1 } else { match Fs.read_file(Args.arg(2)) { Ok(file) => { if Smt.Cert.portable(Args.arg(1), file) { 0 } else { 6 } }, Err(e) => 3 } } } }\n";
+    if path == "" || Fs.exists(path) || path.ends_with(".db") { Cli.Out.err(1, "proof", "usage: dirt proof kernel <new-source-file>") }
+    else if defs.contains("fn Smt.Cert.portable(") == false || defs.contains("Smt.Derive.") || defs.contains("Smt.fast_prove") { Cli.Out.err(5, "proof", "error: InvalidKernelClosure") }
+    else if Core.Fs.write_ok(path, defs.concat(entry)) { Cli.Out.ok("proof", f"kernel source ${path}") }
+    else { Cli.Out.err(3, "proof", "error: ProofWriteFailed") }
+}
+
+fn Cli.Proof.one(+db: String, +br: String, +name: String, +script: String, +op: String, +path: String) -> (u64, String) needs { Fs, Sqlite } {
+    let code = if path.len() > 0 && Cli.Proof.is_replay(op) {
+        Smt.Cert.unpack(name, script, Core.Fs.read_or(path, ""))
+    } else { Smt.Cert.lookup(db, br, name, script) };
+    if op == "deps" { Cli.Out.ok("proof", Cli.Proof.deps(script)) }
+    else if Smt.Replay.check(script, code) == false { Cli.Out.err(6, "proof", f"error: InvalidProof (${name}) missing, stale or invalid certificate") }
+    else if op == "export" {
+        Cli.Proof.export_file(name, script, code, path)
+    } else if op == "show" {
+        let lines = script.split("\n");
+        let target = lines.get_str(lines.len() -| 3);
+        Cli.Out.ok("proof", f"DirtProof/1 ${name}\nsubject ${Smt.Cert.subject(name, script)}\nterms=1 integers=1 rules=3\nsteps ${code}\n${target}")
+    } else { Cli.Out.ok("proof", f"replayed ${name}") }
+}
+
+@register(CliVerb, "proof")
+fn Cli.Proof.run(+av: Vec<String>) -> (u64, String) needs { Fs, Sqlite, Arena } {
+    let db = av.get_str(2);
+    let br = av.get_str(3);
+    let op = av.get_str(4);
+    let name = av.get_str(5);
+    let all = op == "verify" && name == "--all";
+    if op == "kernel" { Cli.Proof.kernel_source(db, br, name) }
+    else if name.len() == 0 || (all == false && op != "show" && op != "deps" && op != "export" && op != "replay") {
+        Cli.Out.err(1, "proof", "usage: dirt proof show|deps <law> | export <law> <new-file> | replay <law> [file] | verify --all | kernel <new-source-file>\nRun dirt check to issue certificates. Export the checker from the compiler branch with dirt proof kernel kernel.dirt, then compile it with dirt kernel.dirt kernel.\nRun ./kernel <trusted-subject> <file>. Pin the subject from dirt proof show on trusted source. Never trust a digest supplied by the file itself.")
+    } else if Db.Store.branch_exists(db, br) == false {
+        Cli.Out.err(3, "proof", f"error: UnknownBranch (${br})")
+    } else {
+        let src = Db.Store.db_load_branch_src(db, br);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
+        if src.starts_with("ERROR") || im.err != "" { Cli.Out.err(5, "proof", f"error: ProofContext (${im.err})") }
+        else {
+            let cr = Ir.EmitSmt.mod(im, syms);
+            if cr.err != "" { Cli.Out.err(5, "proof", cr.err) }
+            else if all { Cli.Proof.all(db, br, cr) }
+            else {
+                let idx = for found = cr.law_names.len(); i in 0..cr.law_names.len() {
+                    if cr.law_names.get_str(i) == name { break i } else { found }
+                };
+                if idx >= cr.law_names.len() { Cli.Out.err(1, "proof", f"error: UnknownLaw (${name})") }
+                else { Cli.Proof.one(db, br, name, cr.law_smts.get_str(idx), op, av.get_str(6)) }
+            }
+        }
+    }
+}
+
+law Cli.Proof.replay_spec(op: String) -> { Cli.Proof.is_replay(op) == (op == "replay") }
+

@@ -53,24 +53,26 @@ fn Ir.Amd64Op.binop(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
                 };
                 Ir.Bin.with_buf(c1, Ir.Bin.p3(Ir.Bin.p3(b0, 15, cc, 192), 15, 182, 192))
             } else {
-                Ir.Amd64Op.binop_slow(fuel.sat_sub(1), ar, bn, k, d, lty, rty, is_s, syms, c1, epi)
+                Ir.Amd64Op.binop_slow(fuel.sat_sub(1), ar, nid, k, d, lty, rty, is_s, syms, c1, epi)
             }
         }
     }
 }
 
-fn Ir.Amd64Op.binop_slow(fuel: u64, +ar: IrArena, bn: u64, k: u64, d: u64, +lty: String, +rty: String, is_s: bool, +syms: SymTables, c1: DirectCtx, +epi: String) -> DirectCtx {
+fn Ir.Amd64Op.binop_slow(fuel: u64, +ar: IrArena, nid: u64, k: u64, d: u64, +lty: String, +rty: String, is_s: bool, +syms: SymTables, c1: DirectCtx, +epi: String) -> DirectCtx {
     if fuel == 0 {
         Ir.Bin.set_err(c1, "FuelExhausted")
     } else {
+        let +bn = ar.b.get_u64(nid);
         let (c2, lslot) = Ir.Bin.alloc_slot(c1);
         let +c3 = Ir.Amd64.expr(fuel.sat_sub(1), ar, bn, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, lslot)), epi);
         if c3.err != "" { c3 } else if d == 1 {
             let (c4, rslot) = Ir.Bin.alloc_slot(c3);
             let +c5 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, rslot)), lslot, rslot, "rt__str_eq");
-            if k == 19 {
+            let +cmp = if k == 19 {
                 Ir.Bin.with_buf(c5, Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(c5.buf, 72, 133, 192), 15, 148, 192), 15, 182, 192))
-            } else { c5 }
+            } else { c5 };
+            Ir.Drop.release_operands(cmp, lslot, rslot, Ir.Drop.fresh_text(ar, ar.a.get_u64(nid)), Ir.Drop.fresh_text(ar, bn))
         } else if d == 3 {
             let (c4, rslot) = Ir.Bin.alloc_slot(c3);
             let (c5, acc_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, rslot)));
@@ -192,19 +194,21 @@ fn Ir.Amd64Op.int_op_slow(fuel: u64, +ar: IrArena, bn: u64, +opn: String, +rty: 
                 Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 9, 200), rty))
             } else if opn == "bit_xor" {
                 Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b0, 72, 49, 200), rty))
-            } else if opn == "shl" || opn == "shr" {
+            } else if Ir.Int.is_shift(opn) {
                 let +sm = if rty == "u8" { 7 } else if rty == "u32" { 31 } else { 63 };
                 let +b1 = Ir.Bin.p3(Ir.Bin.p2(b0, 72, 145), 131, 225, sm);
                 let +sh = if opn == "shl" { 224 } else if is_s { 248 } else { 232 };
                 Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(Ir.Bin.p3(b1, 72, 211, sh), rty))
+            } else if is_s && (Ir.Int.is_sat(opn)) {
+                // WHY: Saturate towards the sign of the left operand, using signed overflow on the final arithmetic instruction.
+                let sign = Ir.Bin.p4(Ir.Bin.p3(b0, 72, 137, 202), 72, 193, 250, 63);
+                let mx = Ir.Bin.u64_le(Ir.Bin.p2(sign, 73, 184), 9223372036854775807);
+                let limit = Ir.Bin.p3(mx, 76, 49, 194);
+                let raw = Ir.Bin.p3(limit, 72, if opn == "sat_add" { 1 } else { 41 }, 193);
+                Ir.Bin.with_buf(c3, Ir.Bin.p3(Ir.Bin.p4(raw, 72, 15, 64, 202), 72, 137, 200))
             } else if opn == "sat_sub" {
-                if is_s {
-                    let +b1 = Ir.Bin.p3(Ir.Bin.p3(b0, 72, 41, 193), 72, 137, 200);
-                    Ir.Bin.with_buf(c3, b1)
-                } else {
                     let +b1 = Ir.Bin.p4(Ir.Bin.u32_le(Ir.Bin.p1(Ir.Bin.p3(b0, 72, 41, 193), 184), 0), 72, 15, 67, 193);
                     Ir.Bin.with_buf(c3, Ir.Amd64.mask_ty(b1, rty))
-                }
             } else if opn == "sat_add" {
                 if rty == "u8" || rty == "u32" {
                     let +mx = if rty == "u8" { 255 } else { 4294967295 };

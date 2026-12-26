@@ -41,7 +41,7 @@ fn Smt.Proof.apply_rewrite(+step: String, +goal: String, +ih_lhs: String, +ih_rh
             } else {
                 lexpr0
             };
-            if is_use {
+            if lexpr.len() == 0 { (false, goal, bounds) } else if is_use {
                 (true, f"(=> ${lexpr} ${goal})", Smt.fast_add_hyp(lexpr, bounds))
             } else {
                 let +ps = Core.Util.sexp_args(lexpr.trim());
@@ -151,16 +151,16 @@ fn Smt.Proof.check_match(
                 let +ht = Smt.Proof.find_arm(arms.len().wrap_add(1), arms, 0, "true");
                 let +hf = Smt.Proof.find_arm(arms.len().wrap_add(1), arms, 0, "false");
                 ht != "" && hf != ""
-                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(ht), goal.replace(vsym, "true"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
-                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hf), goal.replace(vsym, "false"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(ht), Smt.Term.replace(goal, vsym, "true"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hf), Smt.Term.replace(goal, vsym, "false"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
             } else if sort == "Int" && bounds.contains(vsym) {
                 let +h0 = Smt.Proof.find_arm(arms.len().wrap_add(1), arms, 0, "0");
                 let +hs = Smt.Proof.find_int_step_arm(arms.len().wrap_add(1), arms, 0);
                 if h0 == "" || hs == "" {
                     false
                 } else {
-                    let +base_g = Smt.Proof.unfold_once(24, goal.replace(vsym, "0"), fdefs, vsym);
-                    let +step_g = Smt.Proof.unfold_once(24, goal.replace(vsym, f"(+ ${vsym} 1)"), fdefs, vsym);
+                    let +base_g = Smt.Proof.unfold_once(24, Smt.Term.replace(goal, vsym, "0"), fdefs, vsym);
+                    let +step_g = Smt.Proof.unfold_once(24, Smt.Term.replace(goal, vsym, f"(+ ${vsym} 1)"), fdefs, vsym);
                     let +gp = Core.Util.sexp_args(goal.trim());
                     let +nih_l = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(1).trim() } else { "$PROP" };
                     let +nih_r = if gp.len() == 3 && gp.get_str(0) == "=" { gp.get_str(2).trim() } else { goal.trim() };
@@ -203,8 +203,8 @@ fn Smt.Proof.check_match_adt(
                 let +bv = Smt.Proof.pat_bind_var(Smt.Proof.arm_pat(hs));
                 let +sfv = f"sf__${vname}__val";
                 let +inner_sym = if bounds.contains(sfv) { sfv } else { "v__".concat(bv) };
-                Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hn), goal.replace(vsym, "opt__none"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
-                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hs), goal.replace(vsym, f"(opt__some ${inner_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hn), Smt.Term.replace(goal, vsym, "opt__none"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(hs), Smt.Term.replace(goal, vsym, f"(opt__some ${inner_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
             }
         } else if sort == "Result" {
             let +ho = Smt.Proof.find_arm(arms.len().wrap_add(1), arms, 0, "Ok");
@@ -218,8 +218,8 @@ fn Smt.Proof.check_match_adt(
                 let +sfe = f"sf__${vname}__err";
                 let +ok_sym = if bounds.contains(sfo) { sfo } else { "v__".concat(bvo) };
                 let +err_sym = if bounds.contains(sfe) { sfe } else { "v__".concat(bve) };
-                Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(ho), goal.replace(vsym, f"(res__ok ${ok_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
-                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(he), goal.replace(vsym, f"(res__err ${err_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(ho), Smt.Term.replace(goal, vsym, f"(res__ok ${ok_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
+                    && Smt.Proof.check_steps(fuel.sat_sub(1), Smt.Proof.arm_body(he), Smt.Term.replace(goal, vsym, f"(res__err ${err_sym})"), ih_lhs, ih_rhs, fdefs, bounds, lemmas, lines)
             }
         } else {
             let +ctors = Smt.ProofAst.extract_ctor_specs(lines.len().wrap_add(1), lines, 0, sort);
@@ -264,7 +264,7 @@ fn Smt.Proof.check_steps_loop(
     } else {
         let +st = steps.get_str(idx).trim();
         let +kind = Smt.ProofAst.step_kind(st);
-        if kind == 1 {
+        if (kind == 1 || kind == 5) && idx +% 1 < steps.len() { false } else if kind == 1 {
             let +nrdefs = Smt.Proof.nonrec_defs(lines.len().wrap_add(1), lines, 0, Map::new());
             Smt.Proof.discharge(goal, ih_lhs, ih_rhs, nrdefs, bounds)
         } else if kind == 2 || kind == 3 || kind == 4 {
@@ -287,7 +287,7 @@ fn Smt.Proof.check_steps_loop(
 
 fn Smt.Proof.discharge(+goal: String, +ih_lhs: String, +ih_rhs: String, +fdefs: Map<String, String>, +bounds: Map<String, String>) -> bool {
     let +g1 = if ih_lhs != "" && ih_lhs != "$PROP" && goal.contains(ih_lhs) {
-        goal.replace(ih_lhs, ih_rhs)
+        Smt.Term.replace(goal, ih_lhs, ih_rhs)
     } else if ih_lhs == "$PROP" && goal.starts_with(f"(=> ${ih_rhs} ") == false {
         f"(=> ${ih_rhs} ${goal})"
     } else {
@@ -296,17 +296,8 @@ fn Smt.Proof.discharge(+goal: String, +ih_lhs: String, +ih_rhs: String, +fdefs: 
     let +inl = Smt.fast_inline_one(48, g1, fdefs);
     let +stripped = Smt.Native.strip_safe_mod(16, inl, bounds);
     let +normed = Smt.Native.fast_norm_expr(64, stripped);
-    if Smt.fast_prove_goal(32, normed, bounds) || Smt.Eval.eval_expr(48, normed, Map::new()) == "true" {
-        true
-    } else {
-        let +ps = Core.Util.sexp_args(inl.trim());
-        if ps.len() == 3 && ps.get_str(0) == "=" && Smt.Kernel.poly_eq(ps.get_str(1), ps.get_str(2)) {
-            true
-        } else {
-            let +ps2 = Core.Util.sexp_args(normed.trim());
-            ps2.len() == 3 && ps2.get_str(0) == "=" && Smt.Kernel.poly_eq(ps2.get_str(1), ps2.get_str(2))
-        }
-    }
+    let (code, left) = Smt.Derive.search(48, 32768, normed, bounds);
+    code != "" && Smt.Replay.read(48, normed, bounds, code, 0) == code.len()
 }
 
 fn Smt.Proof.extract_lemmas(rem: u64, +lines: Vec<String>, idx: u64, +acc: Map<String, String>) -> Map<String, String> {
@@ -370,20 +361,14 @@ fn Smt.Proof.find_int_step_arm(rem: u64, +arms: Vec<String>, idx: u64) -> String
 }
 
 fn Smt.Proof.inst_lemma_args(rem: u64, +p_arr: Vec<String>, +a_arr: Vec<String>, idx: u64, +expr: String) -> String {
-    if rem == 0 || idx >= p_arr.len() || idx >= a_arr.len() {
-        expr
-    } else {
-        let +item = p_arr.get_str(idx).trim();
-        let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
-        let +pname = if col < item.len() { item.slice(0, col).trim() } else { item };
-        let +arg_raw = a_arr.get_str(idx).trim();
-        let +arg_smt = if arg_raw == "true" || arg_raw == "false" || Lex.is_uint_str(arg_raw) || Smt.Str.is_lit(arg_raw) {
-            arg_raw
-        } else {
-            "v__".concat(arg_raw)
+    if p_arr.len() != a_arr.len() || rem < p_arr.len() -| idx { "" } else {
+        let env = for m = Core.Str.empty_str_map(); i in idx..p_arr.len() {
+            let pname = p_arr.get_str(i).split(":").get_str(0).trim();
+            let raw = a_arr.get_str(i).trim();
+            let arg = if raw == "true" || raw == "false" || Lex.is_uint_str(raw) || Smt.Str.is_lit(raw) { raw } else { "v__".concat(raw) };
+            m.insert("v__".concat(pname), arg)
         };
-        let +ne = if pname != "" && arg_raw != "" { expr.replace(f"v__${pname}", arg_smt) } else { expr };
-        Smt.Proof.inst_lemma_args(rem.sat_sub(1), p_arr, a_arr, idx.wrap_add(1), ne)
+        Smt.Term.instantiate(expr.len() +% 1, expr, env)
     }
 }
 
@@ -443,20 +428,19 @@ fn Smt.Proof.pat_matches(+pat: String, +key: String) -> bool {
 
 fn Smt.Proof.simp_succ(+expr: String, +vsym: String) -> String {
     let +succ = f"(+ ${vsym} 1)";
-    let +s1 = expr
-        .replace(f"(ite (< (- ${succ} 1) 0) 0 (- ${succ} 1))", vsym)
-        .replace(f"(ite (< (- (+ 1 ${vsym}) 1) 0) 0 (- (+ 1 ${vsym}) 1))", vsym)
-        .replace(f"(- ${succ} 1)", vsym)
-        .replace(f"(- (+ 1 ${vsym}) 1)", vsym)
-        .replace(f"(ite (> ${vsym} 18446744073709551615) 18446744073709551615 ${vsym})", vsym)
-        .replace(f"(= ${succ} 0)", "false")
-        .replace(f"(= (+ 1 ${vsym}) 0)", "false")
-        .replace(f"(= 0 ${succ})", "false")
-        .replace(f"(> ${succ} 0)", "true")
-        .replace(f"(<= ${succ} 0)", "false")
-        .replace(f"(< ${succ} 1)", "false")
-        .replace(f"(>= ${succ} 1)", "true");
-    Smt.Native.fast_norm_expr(24, s1)
+    let s1 = Smt.Term.replace(expr, f"(ite (< (- ${succ} 1) 0) 0 (- ${succ} 1))", vsym);
+    let s2 = Smt.Term.replace(s1, f"(ite (< (- (+ 1 ${vsym}) 1) 0) 0 (- (+ 1 ${vsym}) 1))", vsym);
+    let s3 = Smt.Term.replace(s2, f"(- ${succ} 1)", vsym);
+    let s4 = Smt.Term.replace(s3, f"(- (+ 1 ${vsym}) 1)", vsym);
+    let s5 = Smt.Term.replace(s4, f"(ite (> ${vsym} 18446744073709551615) 18446744073709551615 ${vsym})", vsym);
+    let s6 = Smt.Term.replace(s5, f"(= ${succ} 0)", "false");
+    let s7 = Smt.Term.replace(s6, f"(= (+ 1 ${vsym}) 0)", "false");
+    let s8 = Smt.Term.replace(s7, f"(= 0 ${succ})", "false");
+    let s9 = Smt.Term.replace(s8, f"(> ${succ} 0)", "true");
+    let s10 = Smt.Term.replace(s9, f"(<= ${succ} 0)", "false");
+    let s11 = Smt.Term.replace(s10, f"(< ${succ} 1)", "false");
+    let s12 = Smt.Term.replace(s11, f"(>= ${succ} 1)", "true");
+    Smt.Native.fast_norm_expr(24, s12)
 }
 
 fn Smt.Proof.split_top(rem: u64, +s: String, sep: u64, pos: u64, start: u64, depth: u64, +acc: Vec<String>) -> Vec<String> {
@@ -484,7 +468,8 @@ fn Smt.Proof.split_top(rem: u64, +s: String, sep: u64, pos: u64, start: u64, dep
 
 fn Smt.Proof.unfold_args(fuel: u64, +ps: Vec<String>, idx: u64, +fdefs: Map<String, String>, +vsym: String, +buf: StrBuf) -> String {
     if fuel == 0 || idx >= ps.len() {
-        buf.finish()
+        let rest = for s = buf; i in idx..ps.len() { s.push(" ").push(ps.get_str(i)) };
+        rest.finish()
     } else {
         let +ai = Smt.Proof.unfold_once(fuel.sat_sub(1), ps.get_str(idx), fdefs, vsym);
         Smt.Proof.unfold_args(fuel.sat_sub(1), ps, idx.wrap_add(1), fdefs, vsym, buf.push(" ").push(ai))

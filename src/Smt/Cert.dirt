@@ -1,0 +1,60 @@
+fn Smt.Cert.lookup(+db: String, +br: String, +name: String, +script: String) -> String needs { Sqlite } {
+    let code = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("subject", Smt.Cert.subject(name, script)).limit(1));
+    if code.starts_with("ERROR") || code == "OK" { "" } else { code }
+}
+
+fn Smt.Cert.pack(+name: String, +script: String, +code: String) -> String {
+    f"DirtProof/1\n${name}\n${Smt.Cert.subject(name, script)}\n${code}\n${script}"
+}
+
+fn Smt.Cert.portable(+subject: String, +file: String) -> bool {
+    let ls = file.split("\n");
+    let name = ls.get_str(1);
+    let code = ls.get_str(3);
+    let prefix = f"DirtProof/1\n${name}\n${subject}\n${code}\n";
+    if subject.len() != 64 || file.starts_with(prefix) == false || name == "" || code == "" { false }
+    else {
+        let script = file.slice(prefix.len(), file.len());
+        Smt.Cert.subject(name, script) == subject && Smt.Replay.check(script, code)
+    }
+}
+
+fn Smt.Cert.prepare(db: String) -> bool needs { Sqlite } {
+    // WHY: Cached SQLite handles and symbols must outlive temporary proof arenas.
+    db == "" || (Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("1").limit(1)).starts_with("ERROR") == false
+        && Core.Sql.run(db, Smt.Cert.schema()).starts_with("ERROR") == false)
+}
+
+fn Smt.Cert.resolve(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> (String, bool) needs { Sqlite } {
+    let hit = reuse && db != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass";
+    let code = if hit { Smt.Cert.lookup(db, br, name, script) } else { "" };
+    if code != "" && Smt.Replay.check(script, code) { (code, true) }
+    else { (Smt.Derive.issue(script), false) }
+}
+
+fn Smt.Cert.schema() -> DbQuery {
+    Core.Sql.create_table("proof_certificates").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("subject", "TEXT", "NOT NULL").col("steps", "TEXT", "NOT NULL").primary_key("branch, law_name")
+}
+
+fn Smt.Cert.subject(+name: String, +script: String) -> String {
+    Core.Hash.content_hash(f"DirtProof/1|terms=1|integers=1|rules=3\n${name}\n${script}")
+}
+
+fn Smt.Cert.unpack(+name: String, +script: String, +file: String) -> String {
+    let code = file.split("\n").get_str(3);
+    if code != "" && Smt.Cert.pack(name, script, code) == file { code } else { "" }
+}
+
+fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +key: String, reuse: bool) -> u64 needs { Sqlite } {
+    let (code, hit) = Smt.Cert.resolve(db, br, name, script, key, reuse);
+    if code == "" { 0.to_u64() } else if hit { 1.to_u64() }
+    else if db == "" { 2.to_u64() } else {
+        let cert = Core.Sql.insert_or_replace("proof_certificates")
+            .set("branch", br).set("law_name", name)
+            .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
+        let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert);
+        let tx = Smt.push_verdict_sql(db, br, name, key, batch);
+        if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else { 2.to_u64() }
+    }
+}
+

@@ -350,17 +350,19 @@ fn Ir.Wasm.int_op(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Dire
         } else if opn == "wrap_add" || opn == "wrap_sub" || opn == "wrap_mul" || opn == "bit_and" || opn == "bit_or" || opn == "bit_xor" {
             let +wop = if opn == "wrap_add" { 124 } else if opn == "wrap_sub" { 125 } else if opn == "wrap_mul" { 126 } else if opn == "bit_and" { 131 } else if opn == "bit_or" { 132 } else { 133 };
             Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(c2.buf, wop), rty))
-        } else if opn == "shl" || opn == "shr" {
+        } else if Ir.Int.is_shift(opn) {
             let +sm = if rty == "u8" { 7 } else if rty == "u32" { 31 } else { 63 };
             let +b1 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(c2.buf, 66), sm), 131);
             let +wop = if opn == "shl" { 134 } else if is_s { 135 } else { 136 };
             Ir.Bin.with_buf(c2, Ir.Wasm.mask_ty(Ir.Bin.p1(b1, wop), rty))
-        } else if opn == "sat_add" || opn == "sat_sub" {
+        } else if Ir.Int.is_sat(opn) {
             let (c3, la) = Ir.Bin.alloc_slot(c2);
             let (c4, lb) = Ir.Bin.alloc_slot(c3);
             let (c5, ls) = Ir.Bin.alloc_slot(c4);
             let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c5.buf, 33), lb), 33), la);
-            if opn == "sat_sub" {
+            if is_s {
+                Ir.Bin.with_buf(c5, Ir.Wasm.signed_sat(b0, la, lb, ls, opn == "sat_sub"))
+            } else if opn == "sat_sub" {
                 let +b1 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), la), 32), lb), 125);
                 let +b2 = Ir.Bin.p2(b1, 66, 0);
                 let +b3 = Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), la), 32), lb), 90);
@@ -420,6 +422,24 @@ fn Ir.Wasm.or_cond(rem: u64, +parts: Vec<String>, idx: u64, scr_slot: u64, is_en
     }
 }
 
+fn Ir.Wasm.sat_opcode(sub: bool) -> u64 { if sub { 125 } else { 124 } }
+
+fn Ir.Wasm.sat_sign_local(sub: bool, lhs: u64, result: u64) -> u64 { if sub { lhs } else { result } }
+
+fn Ir.Wasm.signed_sat(buf: Vec<u64>, a: u64, b: u64, s: u64, sub: bool) -> Vec<u64> {
+    // WHY: Test the sign bit of (a xor result) and (b xor (sub ? a : result)).
+    let lhs = Ir.Bin.uleb(10, Ir.Bin.p1(buf, 32), a);
+    let both = Ir.Bin.uleb(10, Ir.Bin.p1(lhs, 32), b);
+    let raw = Ir.Bin.uleb(10, Ir.Bin.p2(both, Ir.Wasm.sat_opcode(sub), 33), s);
+    let mx = Ir.Bin.sleb64(10, Ir.Bin.p1(raw, 66), 9223372036854775807);
+    let sign = Ir.Bin.p4(Ir.Bin.uleb(10, Ir.Bin.p1(mx, 32), a), 66, 63, 135, 133);
+    let options = Ir.Bin.uleb(10, Ir.Bin.p1(sign, 32), s);
+    let x = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(options, 32), a), 32), s);
+    let y = Ir.Bin.uleb(10, Ir.Bin.p2(x, 133, 32), b);
+    let z = Ir.Bin.uleb(10, Ir.Bin.p1(y, 32), Ir.Wasm.sat_sign_local(sub, a, s));
+    Ir.Bin.p2(Ir.Bin.p4(z, 133, 131, 66, 0), 83, 27)
+}
+
 fn Ir.Wasm.tail_eval(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, ctx: DirectCtx, depth: u64, tmps: Vec<u64>) -> (DirectCtx, Vec<u64>) {
     if fuel == 0 || lhead == 0 || ctx.err != "" {
         (ctx, tmps)
@@ -445,5 +465,10 @@ fn Ir.Wasm.tail_store(rem: u64, buf: Vec<u64>, +tmps: Vec<u64>, idx: u64) -> Vec
         let +b2 = Ir.Bin.uleb(10, Ir.Bin.p1(b1, 33), idx);
         Ir.Wasm.tail_store(rem.sat_sub(1), b2, tmps, idx.wrap_add(1))
     }
+}
+
+law Ir.Wasm.sat_encoding(lhs: u64, result: u64) -> {
+    Ir.Wasm.sat_opcode(false) == 124 && Ir.Wasm.sat_sign_local(false, lhs, result) == result
+        && Ir.Wasm.sat_opcode(true) == 125 && Ir.Wasm.sat_sign_local(true, lhs, result) == lhs
 }
 

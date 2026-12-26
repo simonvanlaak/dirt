@@ -420,6 +420,16 @@ fn Db.Policy.is_tcb_def(+name: String, +src: String, self_hosting: bool) -> bool
     }
 }
 
+fn Db.Policy.src_budget_report(+src: String, as_json: bool) -> (Vec<String>, bool, String) {
+    let +ts = Lex.lex_source_unexpanded(src);
+    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
+    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
+    let (viols, has_block) = res;
+    let +topology = if has_block || sr.err != "" { "" } else { Db.Topology.src_topology_report(ts, sr, defined) };
+    (viols, has_block, topology)
+}
+
 fn Db.Policy.src_budget_scan_loop(
     rem: u64,
     +ts: TokStream,
@@ -474,23 +484,17 @@ fn Db.Policy.src_budget_scan_loop(
 }
 
 fn Db.Policy.src_check_budgets(+src: String, as_json: bool) -> u64 needs { Io } {
-    let +ts = Lex.lex_source_unexpanded(src);
-    let +sr = Parse.Syntax.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-    let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
-    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
-    let (viols, has_block) = res;
-    if as_json {
+    let (viols, has_block, topology) = Db.Policy.src_budget_report(src, as_json);
+    let _v = if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
         let +status = if has_block { "fail" } else { "pass" };
         let _p = Io.println(f"{\"status\":\"${status}\",\"violations\":[${j}]}");
-        if has_block { 7 } else { if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) } }
-    } else if viols.len() == 0 {
-        if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) }
-    } else {
-        let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
-        let _p = Io.println(out);
-        if has_block { 7 } else { if sr.err != "" { 0 } else { Db.Topology.src_check_topology_sr(ts, sr, defined) } }
-    }
+        0
+    } else if viols.len() == 0 { 0 } else {
+        let _p = Io.println(Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n"));
+        0
+    };
+    if has_block { 7 } else if topology == "" { 0 } else { let _t = Io.println(topology); 7 }
 }
 
 fn Db.Policy.src_cone_count_loop(rem: u64, +ts: TokStream, idx: u64, +self_nm: String, +defined: Map<String, u64>, +seen: Map<String, u64>, cnt: u64) -> u64 {

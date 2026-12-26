@@ -1,0 +1,54 @@
+fn Smt.Term.instantiate(fuel: u64, +e: String, +env: Map<String, String>) -> String {
+    let t = e.trim();
+    if env.contains(t) { env.get_str(t) }
+    else if fuel == 0 || t.starts_with("(") == false { t }
+    else {
+        let p = Core.Util.sexp_args(t);
+        if p.len() == 3 && p.get_str(0) == "let" {
+            let binds = Core.Util.sexp_args(p.get_str(1));
+            let scope = for m = env; i in 0..binds.len() {
+                let b = Core.Util.sexp_args(binds.get_str(i));
+                let v = Smt.Term.instantiate(fuel -| 1, b.get_str(1), env);
+                m.insert(b.get_str(0), v)
+            };
+            Smt.Term.instantiate(fuel -| 1, p.get_str(2), scope)
+        } else if p.len() == 0 { t } else {
+            let out = for s = StrBuf::new().push("(").push(p.get_str(0)); i in 1..p.len() {
+                s.push(" ").push(Smt.Term.instantiate(fuel -| 1, p.get_str(i), env))
+            };
+            out.push(")").finish()
+        }
+    }
+}
+
+fn Smt.Term.is_conversion(op: String) -> bool { op == "str.trim" || op == "int.to_str" }
+
+fn Smt.Term.is_selector(op: String) -> bool {
+    op == "opt__is_some" || op == "opt__val" || op == "res__is_ok" || op == "res__ok_val" || op == "res__err_val" || op.starts_with("fld__") || op.starts_with("is__dt__")
+}
+
+fn Smt.Term.opposites(a: String, b: String) -> bool {
+    (a == "true" && b == "false") || (a == "false" && b == "true")
+}
+
+fn Smt.Term.project(op: String, arg: String, defs: Map<String, String>) -> String {
+    // WHY: Project first so selecting one field does not unfold unrelated recursive computations.
+    let p = Core.Util.sexp_args(arg);
+    let fn_name = p.get_str(0);
+    let df = if defs.contains(fn_name) { Core.Util.sexp_args(defs.get_str(fn_name)) } else { Vec::new() };
+    let body = if df.len() == 5 && df.get_str(0) == "define-fun" {
+        let params = Core.Util.sexp_args(df.get_str(2));
+        if params.len() +% 1 == p.len() { Smt.fast_subst_params(params.len() +% 1, df.get_str(4), params, p, 0) }
+        else { "" }
+    } else { arg };
+    if body.starts_with("(mk__") || body.starts_with("(dt__") {
+        let selected = Core.Sexp.reduce_adt(op, body);
+        if selected == f"(${op} ${body})" { "" } else { selected }
+    } else { "" }
+}
+
+fn Smt.Term.replace(+e: String, +key: String, +value: String) -> String {
+    if key == "" || e.contains(key) == false { e }
+    else { Smt.Term.instantiate(e.len() +% 1, e, Core.Str.empty_str_map().insert(key, value)) }
+}
+
