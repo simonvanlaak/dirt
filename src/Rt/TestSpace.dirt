@@ -60,6 +60,28 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_invalid_release_obligations() {
+    provide { RealArena } {
+        let +mark = Arena.mark();
+        let (m, _syms) = Emit.Build.lower_dirt_ir_with_syms("fn main() -> u64 { let +s = \"abc\".concat(\"def\"); s.len() }");
+        let +ar = m.arena;
+        let +i = for found = 0; j in 0..ar.op.len() {
+            if ar.op.get_u64(j) == 10 && ar.s3.get_str(j) == "String" && Ir.Plan.kind(ar.d.get_u64(j)) == 1 { j } else { found }
+        };
+        let +d = ar.d.get_u64(i);
+        let +fuel = ar.op.len();
+        let +missing = Ir.Arena.set_d(ar, i, Ir.Plan.encode(d, 0));
+        let +wrong = Ir.Arena.set_d(ar, i, Ir.Plan.encode(d, 3));
+        let +extra = Ir.Arena.set_d(ar, i, Ir.Plan.encode(d, 6));
+        let +ok = i > 0 && m.err == "" && Ir.Own.verify(fuel, ar, 1) == ""
+            && Ir.Own.verify(fuel, missing, 1).starts_with("InvalidOwnership")
+            && Ir.Own.verify(fuel, wrong, 1).starts_with("InvalidOwnership")
+            && Ir.Own.verify(fuel, extra, 1).starts_with("InvalidOwnership");
+        let _drop = Arena.reset(mark);
+        assert(ok, "the release verifier rejects missing, mismatched and unknown drop operations")
+    }
+}
+
 host_test Rt.TestSpace.selftest_many_law_frames() {
     provide { RealArena } {
         let +mark = Arena.mark();

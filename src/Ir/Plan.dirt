@@ -1,0 +1,43 @@
+fn Ir.Plan.agrees(flags: u64, required: u64) -> bool {
+    Ir.Plan.matches(Ir.Plan.kind(flags), required)
+}
+
+fn Ir.Plan.assign(+ar: IrArena) -> IrArena {
+    // WHY: bits 0..5 describe reuse, alias and escape. Only Let nodes carry a release kind above them.
+    let +bits = for v = Core.Util.empty_u64s(); i in 0..ar.op.len() { v.push(Ir.Plan.entry(ar, i)) };
+    IrArena { op: ar.op, ty: ar.ty, s1: ar.s1, s2: ar.s2, s3: ar.s3, a: ar.a, b: ar.b, c: ar.c, d: bits, list_val: ar.list_val, list_nxt: ar.list_nxt }
+}
+
+fn Ir.Plan.encode(flags: u64, release: u64) -> u64 {
+    flags.wrap_rem(64).wrap_add(release.wrap_mul(64))
+}
+
+fn Ir.Plan.entry(+ar: IrArena, i: u64) -> u64 {
+    let +bits = ar.d.get_u64(i);
+    if ar.op.get_u64(i) == 10 { Ir.Plan.encode(bits, Ir.Own.drop_kind(ar, i)) } else { bits }
+}
+
+fn Ir.Plan.kind(flags: u64) -> u64 { flags.wrap_div(64) }
+
+fn Ir.Plan.matches(actual: u64, required: u64) -> bool {
+    required <= 5 && actual == required
+}
+
+law Ir.Plan.binding(x: u64) -> {
+    let +ar = IrArena { op: Vec::new().push(0).push(10).push(1), ty: Vec::new().push("").push("u64").push("u64"), s1: Vec::new().push("").push("s").push("v"), s2: Vec::new().push("").push("s").push("v"), s3: Vec::new().push("").push("String").push(""), a: Vec::new().push(0).push(0).push(1), b: Vec::new().push(0).push(0).push(0), c: Vec::new().push(0).push(0).push(0), d: Vec::new().push(0).push(32).push(x), list_val: Vec::new().push(0), list_nxt: Vec::new().push(0) };
+    Ir.Plan.entry(ar, 1) == 96 && Ir.Plan.entry(ar, 2) == x
+}
+
+law Ir.Plan.layout(x: u64) -> {
+    Ir.Plan.agrees(0, 0) && Ir.Plan.agrees(32, 1) == false
+    && Ir.Plan.agrees(96, 1) && Ir.Plan.agrees(96, 0) == false
+    && Ir.Plan.matches(x, 6) == false
+    && Ir.Plan.kind(96) == 1 && Ir.Plan.kind(383) == 5
+    && Ir.Plan.encode(96, 2) == 160
+}
+
+law Ir.Plan.obligations(a: u64, r: u64) -> {
+    Ir.Plan.matches(a, r) == (r <= 5 && a == r)
+    && Ir.Plan.matches(5, 5) && Ir.Plan.matches(6, 6) == false
+}
+
