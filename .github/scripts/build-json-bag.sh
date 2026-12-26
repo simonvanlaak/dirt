@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Run from the repository root with the bootstrapped compiler on PATH.
+set -euo pipefail
+
+root=$PWD
+out=${1:?pass an empty output directory}
+mkdir -p "$out/json"
+out=$(cd "$out" && pwd)
+source_file="$root/bags/bags.dirt"
+previous="$root/bags/json/dirt_json.bag"
+candidate="$out/json/dirt_json.bag"
+test ! -e "$candidate"
+work=$(mktemp -d "${TMPDIR:-/tmp}/apparent-dev-json-ci-XXXXXX")
+trap 'rm -rf "$work"' EXIT
+unset DIRT_BRANCH DIRT_DB DIRT_BAGS_DIR
+
+workspace() {
+  mkdir "$work/$1"
+  cd "$work/$1"
+  export DIRT_DB="$PWD/dirt.db"
+  dirt init
+  dirt branch create verify
+  export DIRT_BRANCH=verify
+}
+
+workspace source
+dirt tee --msg 'Load first-party bag mirror' < "$source_file"
+dirt check
+for name in traversal closed; do
+  test_name="Test.Bags.selftest_json_$name"
+  dirt test --only "$test_name" | tee "$work/$name.log"
+  grep -Fxq "host_test_pass: $test_name" "$work/$name.log"
+done
+
+# Seed the version history without adding the old definitions to the build branch.
+if [[ -f "$previous" ]]; then
+  dirt branch create previous
+  dirt bag import "$DIRT_DB" previous "$previous"
+fi
+dirt bag publish "$DIRT_DB" verify @dirt/json Json "$candidate"
+head -n 7 "$candidate" > "$work/header"
+grep -Fxq 'PKG:@dirt/json' "$work/header"
+grep -Fxq 'NEEDS:' "$work/header"
+grep -Fxq 'FFI:' "$work/header"
+grep -Fxq -- '---BODY---' "$work/header"
+if [[ -f "$previous" ]] && cmp -s <(tail -n +4 "$previous") <(tail -n +4 "$candidate"); then
+  cp "$previous" "$candidate"
+fi
+
+workspace consumer
+DIRT_BAGS_DIR="$out" dirt bag add @dirt/json
+dirt check --gates
+dirt run -e 'Json.get_raw(r#"{"k":[42]}"#,"k")' | grep -Fx 'Some("[42]")'
+dirt run -e 'Json.get_str(r#"{"k":"\u00e9\uD83D\uDE80"}"#,"k")' | grep -Fx 'Some("é🚀")'
+dirt run -e 'Json.items("[1,]").len()' | grep -Fx '0'
+dirt run -e 'Json.items("[1,null,true]").get_str(1)' | grep -Fx 'null'
+dirt run -e 'Json.valid("[1e]")' | grep -Fx 'false'
+dirt run -e 'Json.get_u64(r#"{"k":42}"#,"k")' | grep -Fx 'Some(42)'
+sha256sum "$candidate"

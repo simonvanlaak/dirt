@@ -1,0 +1,81 @@
+name: JSON bag
+
+on:
+  pull_request:
+    paths: &inputs
+      - bags/bags.dirt
+      - bags/json/**
+      - .github/actions/bootstrap-dirt/**
+      - .github/scripts/build-json-bag.sh
+      - .github/workflows/json-bag.yml
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: json-bag-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DIRT_MAX_MEM_MB: "12000"
+    outputs:
+      changed: ${{ steps.package.outputs.changed }}
+      digest: ${{ steps.package.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/bootstrap-dirt
+      - name: Build from source and test in a clean consumer
+        id: package
+        run: |
+          PATH="$PWD/bin:$PATH" bash .github/scripts/build-json-bag.sh "$RUNNER_TEMP/dist"
+          file="$RUNNER_TEMP/dist/json/dirt_json.bag"
+          if ! cmp -s "$file" bags/json/dirt_json.bag; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.changed == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: json-bag
+          path: ${{ runner.temp }}/dist/json/dirt_json.bag
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: verify
+    if: github.repository == 'simonvanlaak/dirt' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.verify.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: json-bag
+      - name: Commit only the verified package if main still matches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          printf '%s  dirt_json.bag\n' "$DIGEST" | sha256sum --check
+          gh api graphql -f query='
+            mutation($repo: String!, $head: GitObjectID!, $body: Base64String!) {
+              createCommitOnBranch(input: {
+                branch: { repositoryNameWithOwner: $repo, branchName: "main" }
+                expectedHeadOid: $head
+                message: { headline: "Publish verified @dirt/json" }
+                fileChanges: { additions: [{ path: "bags/json/dirt_json.bag", contents: $body }] }
+              }) { commit { url } }
+            }' -f repo="$GITHUB_REPOSITORY" -f head="$GITHUB_SHA" -f body="$(base64 -w0 dirt_json.bag)" \
+            --jq '.data.createCommitOnBranch.commit.url'
