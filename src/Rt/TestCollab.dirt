@@ -101,6 +101,7 @@ host_test Rt.TestCollab.selftest_hydrate_failclosed_and_race_guards() {
         let +skip_rc = Db.Repo.ensure_repo_db_synced(wdb);
         let +head_while_locked = Db.Repo.meta_or(wdb, "git_head", "");
         let _wait = Core.Proc.run_out("sh", "-c", f"flock -w 5 '${mlock}' true", "", "", "");
+        let +safe = Rt.Workspace.pending_fixture(wdb, base);
         let +sync_rc = Db.Repo.ensure_repo_db_synced(wdb);
         let +head_after = Db.Repo.meta_or(wdb, "git_head", "");
         let +b_v2 = Core.Sql.run(wdb, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Beta.g"));
@@ -115,7 +116,7 @@ host_test Rt.TestCollab.selftest_hydrate_failclosed_and_race_guards() {
             .wrap_add(assert(lk_out.starts_with("0\n"), "background merge lock acquired"))
             .wrap_add(assert_eq(skip_rc, 0, "ensure_repo_db_synced returns 0 while merge lock held"))
             .wrap_add(assert_eq(head_while_locked, "deadbeef", "ensure_repo_db_synced skips hydrate while merge lock held"))
-            .wrap_add(assert_eq(sync_rc, 0, "ensure_repo_db_synced hydrates after merge lock released"))
+            .wrap_add(assert(safe && sync_rc == 0, "preserve main until pending mirror is synced, then resume automatic hydration"))
             .wrap_add(assert(head_after != "deadbeef" && head_after != "", "git_head updated after sync"))
             .wrap_add(assert(b_v2.contains("wrap_add(2)"), "sparse-hidden hydrate updated Beta.g from git archive"))
             .wrap_add(assert(th_cnt != "0" && th_cnt != "", "hydrate snapshots main in trunk_history"))

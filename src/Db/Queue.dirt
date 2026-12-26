@@ -443,9 +443,10 @@ fn Db.Queue.spawn_mirror_flush(+exe: String, +db: String) -> u64 needs { Fs, Pro
         0
     } else {
         let +mlk = db.concat(".mirror.lock");
-        let +cmd = f"flock -n '${mlk}' env -u DIRT_HOST_TESTS '${exe}' merge '${db}' --mirror-flush </dev/null >/dev/null 2>&1 &";
-        let _r = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
-        0
+        // WHY: The parent may exit before the detached flush execs. Inherit the open compiler image across that boundary.
+        let +cmd = r#"exec 9<"$0" || exit 3; flock -n "$1" env -u DIRT_HOST_TESTS /proc/self/fd/9 merge "$2" --mirror-flush </dev/null >/dev/null 2>&1 &"#;
+        let +started = Core.Proc.run_out("/bin/sh", "-c", cmd, exe, mlk, db);
+        if started.starts_with("0\n") { 0 } else { 3 }
     }
 }
 

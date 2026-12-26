@@ -147,8 +147,12 @@ fn Db.Repo.cmd_clone(+spec: String, +target_dir0: String) -> u64 needs { Fs, Pro
 
 fn Db.Repo.cmd_git_pull(+db: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +root = Db.Repo.repo_root_of(db);
-    let +gp = Core.Proc.run_out("git", "-C", root, "pull", "--ff-only", "");
-    if gp.starts_with("0\n") == false {
+    let +busy = Db.Workspace.refresh_blocked(db);
+    let +gp = if busy { "" } else { Core.Proc.run_out("git", "-C", root, "pull", "--ff-only", "") };
+    if busy {
+        let _e = Io.println("error: WorkspaceBusy (merge or mirror pending)");
+        9
+    } else if gp.starts_with("0\n") == false {
         let _e = Io.println(f"error: GitPullFailed => ${gp}");
         8
     } else {
@@ -204,9 +208,7 @@ fn Db.Repo.ensure_repo_db_synced(+db: String) -> u64 needs { Fs, Process, Sqlite
                 let +saved_head = Db.Repo.meta_or(db, "git_head", "");
                 let +cur_head = Db.Repo.git_head_sha(root);
                 if saved_head != "" && cur_head != "" && saved_head != cur_head {
-                    let +mlock = db.concat(".merge.lock");
-                    let +merge_busy = Fs.exists(mlock) && Core.Proc.run_out("flock", "-n", mlock, "true", "", "").starts_with("1\n");
-                    if merge_busy {
+                    if Db.Workspace.refresh_blocked(db) {
                         0
                     } else {
                         let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
@@ -309,7 +311,9 @@ fn Db.Repo.hydrate_main_core(+db: String, +repo_root: String) -> (u64, String) n
                     (7, Db.SqlPolicy.fmt_raw_sql_err(bad_sql))
                 } else {
                 let +gh = Db.Repo.git_head_sha(repo_root);
-                if gh0 != "" && gh != "" && gh != gh0 {
+                if Db.Workspace.refresh_blocked(db) {
+                    (9, "error: WorkspaceBusy (merge or mirror pending, preserving database main)")
+                } else if gh0 != "" && gh != "" && gh != gh0 {
                     (0, "hydrate_skipped: HEAD moved concurrently")
                 } else {
                     let +old_raw = Core.Sql.run(db, Core.Sql.from("defs").select("name || '\t' || hash").where_eq("branch", "main"));

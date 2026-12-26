@@ -1,0 +1,12 @@
+fn Rt.Workspace.pending_fixture(+db: String, +base: String) -> bool needs { Fs, Process, Sqlite, Io } {
+    let +mark = Db.Queue.mark_mirror_dirty(db, "pending", "hold newer database main", "0.1.0", "0.1.1");
+    let +missing = Db.Queue.spawn_mirror_flush(base.concat("/missing-compiler"), db);
+    let +auto = Db.Repo.ensure_repo_db_synced(db);
+    let +pull = Db.Repo.cmd_git_pull(db);
+    let (rc, _reason) = Db.Repo.hydrate_main_core(db, base.concat("/repo/"));
+    let +head = Db.Repo.meta_or(db, "git_head", "");
+    let +src = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Beta.g"));
+    let _flushed = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_synced_hash").set("value", "pending"));
+    mark == 0 && missing == 3 && auto == 0 && pull == 9 && rc == 9 && head == "deadbeef" && src.contains("wrap_add(1)") && Db.Workspace.refresh_blocked(db) == false
+}
+

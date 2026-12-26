@@ -42,42 +42,45 @@ host_test Rt.TestProof.selftest_while_loop_invariants() {
 
 host_test Rt.TestProof.suite_proof_kernel_and_collections() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-law-proof-XXXXXX", "", "", ""));
+    if job.starts_with("/tmp/apparent-dev-dirt-law-proof-") == false { 1 } else {
     let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
     let +str_ok = "law str_concat_prefix(a: String, b: String) -> { a.concat(b).starts_with(a) }\nlaw str_concat_contains(a: String, b: String) -> { a.concat(b).contains(b) }\nlaw str_concat_assoc(a: String, b: String, c: String) -> { a.concat(b).concat(c) == a.concat(b.concat(c)) }\nlaw str_concat_id(a: String) -> { a.concat(\"\") == a }\nlaw str_len_add(a: String, b: String) -> { a.concat(b).len() >= a.len() }\nlaw arr_push_len(xs: Vec<u64>) -> { xs.len() < 100 == false || xs.push(1).len() > xs.len() }\nlaw map_new_empty(x: u64) -> { Map::new().len() == 0 && x >= 0 }\nfn main() -> u64 { 0 }\n";
-    let +f1 = Db.Runner.run_negative_case(dirt, "prover_str_arr_map_ok", "/tmp/dt_pk_str_ok.dirt", str_ok, "0\n", "laws: 7/7 passed");
+    let +f1 = Db.Runner.run_negative_case(dirt, "prover_str_arr_map_ok", f"${job}/dt_pk_str_ok.dirt", str_ok, "0\n", "laws: 7/7 passed");
     let +str_bad = "law str_comm_bad(a: String, b: String) -> { a.concat(b) == b.concat(a) }\nfn main() -> u64 { 0 }\n";
-    let +f2 = Db.Runner.run_negative_case(dirt, "prover_str_false_ce", "/tmp/dt_pk_str_bad.dirt", str_bad, "6\n", "LawFalsified (str_comm_bad) | counterexample: sat:");
+    let +f2 = Db.Runner.run_negative_case(dirt, "prover_str_false_ce", f"${job}/dt_pk_str_bad.dirt", str_bad, "6\n", "LawFalsified (str_comm_bad) | counterexample: sat:");
     let +man_ok = "enum Color { Red, Green, Blue }\nfn is_warm(c: Color) -> bool { match c { Color::Red => true, Color::Green => false, Color::Blue => false } }\nlaw color_match_proof(c: Color) -> { is_warm(c) == true || is_warm(c) == false }\nproof color_match_proof(c: Color) { match c { Color::Red => {==}, Color::Green => {==}, Color::Blue => {==} } }\nlaw bool_split_proof(b: bool) -> { b || (b == false) }\nproof bool_split_proof(b: bool) { match b { true => {==}, false => {==} } }\nlaw opt_split_proof(o: Option<u64>) -> { match o { Option::None => 0, Option::Some(v) => v } >= 0 }\nproof opt_split_proof(o: Option<u64>) { match o { Option::None => {==}, Option::Some(v) => {==} } }\nlaw base_comm(x: u64, y: u64) -> { x.wrap_add(y) == y.wrap_add(x) }\nlaw use_rewrite(a: u64, b: u64) -> { a.wrap_add(b) == b.wrap_add(a) }\nproof use_rewrite(a: u64, b: u64) { rewrite base_comm(a, b); {==} }\nfn main() -> u64 { 0 }\n";
-    let +f3 = Db.Runner.run_negative_case(dirt, "prover_bend_manual_ok", "/tmp/dt_pk_man_ok.dirt", man_ok, "0\n", "laws: 5/5 passed");
+    let +f3 = Db.Runner.run_negative_case(dirt, "prover_bend_manual_ok", f"${job}/dt_pk_man_ok.dirt", man_ok, "0\n", "laws: 5/5 passed");
     let +man_bad_arm = "enum Color { Red, Green, Blue }\nlaw incomplete_match(c: Color) -> { c == Color::Red || c == Color::Green || c == Color::Blue }\nproof incomplete_match(c: Color) { match c { Color::Red => {==}, Color::Green => {==} } }\nfn main() -> u64 { 0 }\n";
-    let +f4 = Db.Runner.run_negative_case(dirt, "prover_incomplete_match_rejected", "/tmp/dt_pk_man_arm.dirt", man_bad_arm, "5\n", "ProofUnverified (incomplete_match)");
+    let +f4 = Db.Runner.run_negative_case(dirt, "prover_incomplete_match_rejected", f"${job}/dt_pk_man_arm.dirt", man_bad_arm, "5\n", "ProofUnverified (incomplete_match)");
     let +man_bad_rw = "law bad_rw(x: u64) -> { x == x }\nproof bad_rw(x: u64) { rewrite nonexistent_lemma(x); {==} }\nfn main() -> u64 { 0 }\n";
-    let +f5 = Db.Runner.run_negative_case(dirt, "prover_unknown_rewrite_rejected", "/tmp/dt_pk_man_rw.dirt", man_bad_rw, "5\n", "ProofUnverified (bad_rw)");
-    let +pht_db = "/tmp/dt_pht.dirt.db";
-    let _cl = Core.Proc.run_out("rm", "-rf", pht_db, "", "", "");
+    let +f5 = Db.Runner.run_negative_case(dirt, "prover_unknown_rewrite_rejected", f"${job}/dt_pk_man_rw.dirt", man_bad_rw, "5\n", "ProofUnverified (bad_rw)");
+    let +pht_db = f"${job}/dt_pht.dirt.db";
     let _in = Core.Proc.run_out(dirt, "init", pht_db, "", "", "");
-    let _wp = Core.Fs.write_ok("/tmp/dt_pht_pure.dirt", "fn zero() -> u64 { 0 }\nhost_test pure_ht() { zero() }\n");
-    let _tb = Core.Proc.run_out(dirt, "tee", pht_db, "pht_br", "/tmp/dt_pht_pure.dirt", "");
+    let _wp = Core.Fs.write_ok(f"${job}/dt_pht_pure.dirt", "fn zero() -> u64 { 0 }\nhost_test pure_ht() { zero() }\n");
+    let _tb = Core.Proc.run_out(dirt, "tee", pht_db, "pht_br", f"${job}/dt_pht_pure.dirt", "");
     let +f6 = Check.Types.check_out("merge_gate_blocks_pure_host_test", Core.Proc.run_out(dirt, "merge", pht_db, "pht_br", "", ""), "6\n", "PureHostTest (pure_ht)");
-    let _ws = Core.Fs.write_ok("/tmp/dt_pht_str.dirt", "fn greet(s: String) -> String { \"hi \".concat(s) }\nhost_test greet_ht() { if greet(\"a\") == \"hi a\" { 0 } else { 1 } }\n");
-    let _ts = Core.Proc.run_out(dirt, "tee", pht_db, "str_lr_br", "/tmp/dt_pht_str.dirt", "");
+    let _ws = Core.Fs.write_ok(f"${job}/dt_pht_str.dirt", "fn greet(s: String) -> String { \"hi \".concat(s) }\nhost_test greet_ht() { if greet(\"a\") == \"hi a\" { 0 } else { 1 } }\n");
+    let _ts = Core.Proc.run_out(dirt, "tee", pht_db, "str_lr_br", f"${job}/dt_pht_str.dirt", "");
     let +f7 = Check.Types.check_out("merge_gate_requires_law_for_string_fn", Core.Proc.run_out(dirt, "merge", pht_db, "str_lr_br", "", ""), "6\n", "LawRequired (greet)");
     let +str_ite = "fn Demo.model_display_name(model: String) -> String { if model == \"gemini-4-neon\" { \"Gemini 4 Neon\" } else if model == \"gpt-6.3-astra\" { \"GPT-6.3 Astra\" } else { model } }\nlaw Demo.model_display_name_known(model: String) -> { if model == \"gemini-4-neon\" { Demo.model_display_name(model) == \"Gemini 4 Neon\" } else if model == \"gpt-6.3-astra\" { Demo.model_display_name(model) == \"GPT-6.3 Astra\" } else { Demo.model_display_name(model) == model } }\nlaw Demo.model_display_name_single(model: String) -> { if model == \"gemini-4-neon\" { Demo.model_display_name(model) == \"Gemini 4 Neon\" } else { true } }\nlaw Demo.model_display_name_other(model: String) -> { if model != \"gemini-4-neon\" && model != \"gpt-6.3-astra\" { Demo.model_display_name(model) == model } else { true } }\nlaw Demo.model_display_name_concrete(x: u64) -> { Demo.model_display_name(\"gemini-4-neon\") == \"Gemini 4 Neon\" && x == x }\nproof Demo.model_display_name_concrete(x: u64) { {==} }\nfn main() -> u64 { 0 }\n";
-    let +f8 = Db.Runner.run_negative_case(dirt, "prover_str_ite_spaces_and_refl", "/tmp/dt_pk_str_ite.dirt", str_ite, "0\n", "laws: 4/4 passed");
-    let _w9 = Core.Fs.write_ok("/tmp/dt_lp_inline.dirt", "enum Kind { A, B }\nfn to_str(k: Kind) -> String { match k { Kind::A => \"a\", Kind::B => \"b\" } }\nlaw to_str_nonempty(k: Kind) -> { to_str(k) != \"\" && (k != Kind::A || to_str(k) == \"a\") } proof { match k { Kind::A => {==}, Kind::B => {==}, } }\n");
-    let +f9 = Check.Types.check_out("inline_law_proof_tee", Core.Proc.run_out(dirt, "tee", pht_db, "lp_in", "/tmp/dt_lp_inline.dirt", ""), "0\n", "stored_batch: lp_in (3 defs)")
+    let +f8 = Db.Runner.run_negative_case(dirt, "prover_str_ite_spaces_and_refl", f"${job}/dt_pk_str_ite.dirt", str_ite, "0\n", "laws: 4/4 passed");
+    let _w9 = Core.Fs.write_ok(f"${job}/dt_lp_inline.dirt", "enum Kind { A, B }\nfn to_str(k: Kind) -> String { match k { Kind::A => \"a\", Kind::B => \"b\" } }\nlaw to_str_nonempty(k: Kind) -> { to_str(k) != \"\" && (k != Kind::A || to_str(k) == \"a\") } proof { match k { Kind::A => {==}, Kind::B => {==}, } }\n");
+    let +f9 = Check.Types.check_out("inline_law_proof_tee", Core.Proc.run_out(dirt, "tee", pht_db, "lp_in", f"${job}/dt_lp_inline.dirt", ""), "0\n", "stored_batch: lp_in (3 defs)")
         .wrap_add(Check.Types.check_out("inline_law_proof_cat", Core.Proc.run_out(dirt, "cat", pht_db, "lp_in", "to_str_nonempty", ""), "0\n", "proof {"))
         .wrap_add(Check.Types.check_out("inline_law_proof_check", Core.Proc.run_out(dirt, "check", pht_db, "lp_in", "", ""), "0\n", "proved(manual)"))
         .wrap_add(Check.Types.check_out("inline_law_proof_merge", Core.Proc.run_out(dirt, "merge", pht_db, "lp_in", "", ""), "0\n", "merged: lp_in -> main"));
-    let _w10a = Core.Fs.write_ok("/tmp/dt_lp_sep_a.dirt", "enum Tag { X, Y }\nfn tag_str(t: Tag) -> String { match t { Tag::X => \"x\", Tag::Y => \"y\" } }\nlaw tag_str_nonempty(t: Tag) -> { tag_str(t) != \"\" && (t != Tag::X || tag_str(t) == \"x\") }\n");
-    let _w10b = Core.Fs.write_ok("/tmp/dt_lp_sep_b.dirt", "proof tag_str_nonempty(t: Tag) -> { match t { Tag::X => {==}, Tag::Y => {==}, } }\n");
+    let _w10a = Core.Fs.write_ok(f"${job}/dt_lp_sep_a.dirt", "enum Tag { X, Y }\nfn tag_str(t: Tag) -> String { match t { Tag::X => \"x\", Tag::Y => \"y\" } }\nlaw tag_str_nonempty(t: Tag) -> { tag_str(t) != \"\" && (t != Tag::X || tag_str(t) == \"x\") }\n");
+    let _w10b = Core.Fs.write_ok(f"${job}/dt_lp_sep_b.dirt", "proof tag_str_nonempty(t: Tag) -> { match t { Tag::X => {==}, Tag::Y => {==}, } }\n");
     let _b10 = Core.Proc.run_out(dirt, "branch", "create", pht_db, "lp_sep", "");
-    let _t10a = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", "/tmp/dt_lp_sep_a.dirt", "");
-    let _t10b = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", "/tmp/dt_lp_sep_b.dirt", "");
+    let _t10a = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", f"${job}/dt_lp_sep_a.dirt", "");
+    let _t10b = Core.Proc.run_out(dirt, "tee", pht_db, "lp_sep", f"${job}/dt_lp_sep_b.dirt", "");
     let +f10 = Check.Types.check_out("sep_law_proof_cat", Core.Proc.run_out(dirt, "cat", pht_db, "lp_sep", "tag_str_nonempty", ""), "0\n", "law tag_str_nonempty")
         .wrap_add(Check.Types.check_out("sep_law_proof_check", Core.Proc.run_out(dirt, "check", pht_db, "lp_sep", "", ""), "0\n", "proved(manual)"))
         .wrap_add(Check.Types.check_out("sep_law_proof_merge", Core.Proc.run_out(dirt, "merge", pht_db, "lp_sep", "", ""), "0\n", "merged: lp_sep -> main"));
+    let _cleanup = Core.Proc.run_out("rm", "-rf", job, "", "", "");
     f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5).wrap_add(f6).wrap_add(f7).wrap_add(f8).wrap_add(f9).wrap_add(f10)
+    }
 } } } } }
 }
 
