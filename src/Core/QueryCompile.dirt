@@ -44,8 +44,8 @@ fn Core.QueryCompile.compile_ddl_op(+op: String, +table: String, +cols: String) 
         "CREATE TRIGGER IF NOT EXISTS ".concat(table).concat(" ").concat(cols)
     } else if op == "DROP TRIGGER IF EXISTS" {
         "DROP TRIGGER IF EXISTS ".concat(table)
-    } else if op == "CREATE INDEX IF NOT EXISTS" {
-        "CREATE INDEX IF NOT EXISTS ".concat(table).concat(" ON ").concat(cols)
+    } else if op == "CREATE INDEX IF NOT EXISTS" || op == "CREATE UNIQUE INDEX IF NOT EXISTS" {
+        op.concat(" ").concat(table).concat(" ON ").concat(cols)
     } else if op == "DROP INDEX IF EXISTS" {
         "DROP INDEX IF EXISTS ".concat(table)
     } else if op == "CREATE TABLE WITHOUT ROWID" {
@@ -117,11 +117,12 @@ fn Core.QueryCompile.compile_sql_mode(+q: DbQuery, +pfx: String, inline_after: u
         let +suffix = if q.meta.contains("strict") { " STRICT" } else { "" };
         f"CREATE TABLE IF NOT EXISTS ${q.table} (${body})${suffix}"
     } else if q.op == "INSERT" || q.op == "INSERT OR REPLACE" || q.op == "INSERT OR IGNORE" {
+        let +suffix = q.meta.get_str("conflict_suffix");
         if q.cte_sql != "" {
-            f"${q.op} INTO ${q.table}(${q.cols}) ${q.cte_sql}"
+            f"${q.op} INTO ${q.table}(${q.cols}) ${q.cte_sql}${suffix}"
         } else {
             let (cs, vs, _p) = Core.QueryCompile.compile_set_vals_loop(q.set_cols.len().wrap_add(1), q.set_cols, q.set_vals, q.set_kinds, 0, false, pfx, 1, inline_after, StrBuf::new(), StrBuf::new());
-            f"${q.op} INTO ${q.table}(${cs}) VALUES (${vs})"
+            f"${q.op} INTO ${q.table}(${cs}) VALUES (${vs})${suffix}"
         }
     } else if q.op == "UPDATE" {
         let (_cs, ss, np) = Core.QueryCompile.compile_set_vals_loop(q.set_cols.len().wrap_add(1), q.set_cols, q.set_vals, q.set_kinds, 0, true, pfx, 1, inline_after, StrBuf::new(), StrBuf::new());
@@ -212,6 +213,11 @@ fn Core.QueryCompile.compile_where_body_loop(
             Core.QueryCompile.compile_where_body_loop(rem.sat_sub(1), clauses, vals, idx.wrap_add(1), pfx, pidx.wrap_add(1), inline_after, force_conj, buf.push(sep).push(col).push(" ").push(wop).push(" ").push(ph))
         }
     }
+}
+
+fn Core.QueryCompile.conflict_suffix(+target: String, +sets: String, +cond: String) -> String {
+    let +suffix = if cond == "" { "" } else { " WHERE ".concat(cond) };
+    f" ON CONFLICT(${target}) DO UPDATE SET ${sets}${suffix}"
 }
 
 fn Core.QueryCompile.create_index(+name: String, +spec: String) -> DbQuery { Core.Query.new("CREATE INDEX IF NOT EXISTS", name, spec) }

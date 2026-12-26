@@ -56,6 +56,10 @@ fn Core.QueryDdl.has_str_loop(rem: u64, +arr: Vec<String>, idx: u64, +needle: St
     }
 }
 
+fn Core.QueryDdl.is_insert(+op: String) -> bool {
+    op == "INSERT" || op == "INSERT OR REPLACE" || op == "INSERT OR IGNORE"
+}
+
 fn Core.QueryDdl.is_safe_ident(+s: String) -> bool {
     s != ""
         && Core.QueryDdl.no_sql_inj(s)
@@ -76,7 +80,7 @@ fn Core.QueryDdl.is_safe_op(+op: String) -> bool {
         || op == ">="
         || op == "LIKE"
         || op == "NOT LIKE"
-        || op == "GLOB"
+        || op == "GLOB" || op == "NOT GLOB" || op == "IS NOT"
         || op == "IS NULL"
         || op == "IS NOT NULL"
         || op == "IN"
@@ -179,6 +183,11 @@ fn Core.QueryDdl.trigger_stmt_loop(rem: u64, +stmts: Vec<DbQuery>, idx: u64, +bu
     }
 }
 
+fn Core.QueryDdl.valid_conflict(+q: DbQuery) -> bool {
+    Core.QueryDdl.is_insert(q.op) && Core.QueryDdl.is_safe_ident(q.meta.get_str("conflict_target"))
+        && q.meta.get_str("conflict_set") != "" && Core.QueryDdl.no_sql_inj(q.meta.get_str("conflict_suffix"))
+}
+
 fn Core.QueryDdl.validate_parts(ten_ok: bool, +tbl: String, +wc: Vec<String>, +oc: Vec<String>) -> String {
     if ten_ok == false {
         "ERROR: MissingTenantFilter"
@@ -194,13 +203,24 @@ fn Core.QueryDdl.validate_parts(ten_ok: bool, +tbl: String, +wc: Vec<String>, +o
 }
 
 fn Core.QueryDdl.validate_query_err(+q: DbQuery) -> String {
-    if q.op == "CREATE TABLE IF NOT EXISTS" && (Core.QueryDdl.check_strs_no_inj_loop(q.ddl_cols.len().wrap_add(1), q.ddl_cols, 0) == false || Core.QueryDdl.no_sql_inj(q.meta.get_str("ddl_pk")) == false) {
+    if q.meta.contains("conflict_suffix") && Core.QueryDdl.valid_conflict(q) == false {
+        "ERROR: UnsafeSqlConflict"
+    } else if (q.op == "CREATE UNIQUE INDEX IF NOT EXISTS" || q.op == "DROP TRIGGER IF EXISTS") && Core.QueryDdl.is_safe_ident(q.table) == false {
+        "ERROR: UnsafeSqlIdent"
+    } else if q.op == "CREATE TABLE IF NOT EXISTS" && (Core.QueryDdl.check_strs_no_inj_loop(q.ddl_cols.len().wrap_add(1), q.ddl_cols, 0) == false || Core.QueryDdl.no_sql_inj(q.meta.get_str("ddl_pk")) == false) {
         "ERROR: UnsafeSqlDdl"
-    } else if "|ADD COLUMN|RENAME COLUMN|RENAME TO|CREATE INDEX IF NOT EXISTS|CREATE TABLE WITHOUT ROWID|".contains(f"|${q.op}|") && Core.QueryDdl.no_sql_inj(q.cols) == false {
+    } else if "|ADD COLUMN|RENAME COLUMN|RENAME TO|CREATE INDEX IF NOT EXISTS|CREATE UNIQUE INDEX IF NOT EXISTS|CREATE TABLE WITHOUT ROWID|".contains(f"|${q.op}|") && Core.QueryDdl.no_sql_inj(q.cols) == false {
         "ERROR: UnsafeSqlDdl"
     } else {
         Core.QueryDdl.validate_parts(Core.QueryDdl.tenant_check_ok(q), q.table, q.where_clauses, q.order_clauses)
     }
+}
+
+fn Core.QueryDdl.with_conflict(+q: DbQuery, +target: String, +set_clause: String, +where_clause: String) -> DbQuery {
+    let +suffix = Core.QueryCompile.conflict_suffix(target, set_clause, where_clause);
+    let +a = Core.Query.with_meta(q, "conflict_target", target);
+    let +b = Core.Query.with_meta(a, "conflict_set", set_clause);
+    Core.Query.with_meta(b, "conflict_suffix", suffix)
 }
 
 fn Core.QueryDdl.with_require_tenant(+q: DbQuery) -> DbQuery {
@@ -212,4 +232,12 @@ fn Core.QueryDdl.without_rowid(+q: DbQuery) -> DbQuery {
     let +pk = if q.meta.contains("ddl_pk") { q.meta.get_str("ddl_pk") } else { "" };
     Core.Query.new("CREATE TABLE WITHOUT ROWID", q.table, Core.QueryDdl.fmt_create_table_body(cstr, pk))
 }
+
+law Core.QueryDdl.conflict_suffix_spec(+target: String, +sets: String, +cond: String) -> {
+    Core.QueryCompile.conflict_suffix(target, sets, cond) == " ON CONFLICT(".concat(target).concat(") DO UPDATE SET ").concat(sets).concat(if cond == "" { "" } else { " WHERE ".concat(cond) })
+} proof { {==} }
+
+law Core.QueryDdl.insert_ops_spec(+op: String) -> {
+    Core.QueryDdl.is_insert(op) == (op == "INSERT" || op == "INSERT OR REPLACE" || op == "INSERT OR IGNORE")
+} proof { {==} }
 

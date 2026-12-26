@@ -281,6 +281,19 @@ host_test Test.Policy.selftest_raw_sql_hardening() {
 }
 }
 
+host_test Test.Policy.selftest_sql_conflict() {
+    let +ix = Core.Sql.Ddl.create_unique_index("ux", "items(id)");
+    let +drop = Core.Sql.drop_trigger("old");
+    let +q = Core.Sql.insert_into("items").set("id","a");
+    let +u = Core.QueryDdl.with_conflict(q, "id", "id=excluded.id", "items.id IS NOT NULL");
+    assert_eq(Core.QueryCompile.compile_ddl_op(ix.op,ix.table,ix.cols), "CREATE UNIQUE INDEX IF NOT EXISTS ux ON items(id)", "unique index")
+        .wrap_add(assert_eq(Core.QueryCompile.compile_ddl_op(drop.op,drop.table,drop.cols), "DROP TRIGGER IF EXISTS old", "drop trigger"))
+        .wrap_add(assert_eq(u.meta.get_str("conflict_suffix"), " ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE items.id IS NOT NULL", "conditional upsert"))
+        .wrap_add(assert_eq(Core.QueryDdl.validate_query_err(q.on_conflict_do_update("id--","id=1","")), "ERROR: UnsafeSqlConflict", "target"))
+        .wrap_add(assert_eq(Core.QueryDdl.validate_query_err(q.on_conflict_do_update("id","id=1","1/*")), "ERROR: UnsafeSqlConflict", "predicate"))
+        .wrap_add(assert_eq(Core.QueryDdl.validate_query_err(Core.Sql.update("items").on_conflict_do_update("id","id=1","")), "ERROR: UnsafeSqlConflict", "insert only"))
+}
+
 host_test Test.Policy.selftest_sqlite_batch_consumer() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");
