@@ -46,7 +46,7 @@ fn Db.Queue.build_wave_cmd_loop(rem: u64, +exe: String, +db: String, +ids: Vec<S
 
 fn Db.Queue.drain_entry(+exe: String, +db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let _t = Db.Queue.ensure_tables(db);
-    let _reset = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "queued").where_eq("status", "verifying"));
+    let _reset = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "queued").set("output", "").where_eq("status", "verifying"));
     Db.Queue.drain_loop(256, exe, db)
 }
 
@@ -108,7 +108,8 @@ fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: 
         let _e = Io.println("error: MergeQueueEnqueueFailed");
         3
     } else {
-        Db.Queue.wait_job_loop(6000, exe, db, jid.to_string(), sync_mirror)
+        let +start = if Env.get("DIRT_MERGE_PROGRESS") == "0" { 0 } else { Db.QueueRun.elapsed_ms() };
+        Db.Queue.wait_job_loop(6000, exe, db, jid.to_string(), sync_mirror, start, "", 0)
     }
 }
 
@@ -392,6 +393,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
                 .push("env")
                 .push("-u").push("DIRT_HOST_TESTS")
                 .push(f"DIRT_QUEUE_WORKER=${db}")
+                .push(f"DIRT_MERGE_JOB=${job_id_s}")
                 .push(f"DIRT_MERGE_BARRIER=${bar}")
                 .push(exe).push("merge").push(db).push(br);
             let +av1 = if keep { av0.push("--keep") } else { av0 };
@@ -428,6 +430,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
                 Core.Sql.update("merge_queue")
                     .set("status", st)
                     .set_int("exit_code", rc.to_string())
+                    .set("output", "")
                     .where_int_eq("id", job_id_s)
             );
             rc
@@ -448,7 +451,7 @@ fn Db.Queue.spawn_mirror_flush(+exe: String, +db: String) -> u64 needs { Fs, Pro
 
 fn Db.Queue.status_cli(+db: String) -> u64 needs { Sqlite, Io } {
     let +q = Core.Sql.from("merge_queue")
-        .select("id || '\t' || status || '\tbarrier=' || is_barrier || '\trc=' || exit_code || '\t' || branch")
+        .select("id || '\t' || status || '\tbarrier=' || is_barrier || '\trc=' || exit_code || '\t' || branch || CASE WHEN status = 'verifying' AND output != '' THEN '\tstage=' || output ELSE '' END")
         .order_by("id", "DESC")
         .limit(20);
     let +rows0 = Core.Sql.run_ro(db, q);
@@ -466,8 +469,8 @@ fn Db.Queue.status_cli(+db: String) -> u64 needs { Sqlite, Io } {
     0
 }
 
-fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String, sync_mirror: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let +st = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", job_id_s).limit(1));
+fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String, sync_mirror: bool, start: u64, +previous: String, last: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +st = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("CASE WHEN status = 'verifying' AND output != '' THEN output ELSE status END").where_int_eq("id", job_id_s).limit(1));
     if st == "done" || st == "failed" {
         let +rc_s = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("exit_code").where_int_eq("id", job_id_s).limit(1));
         let +out0 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", job_id_s).limit(1));
@@ -486,6 +489,12 @@ fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String
         let _e = Io.println(f"error: MergeQueueTimeout (job ${job_id_s})");
         9
     } else {
+        let +now = if start == 0 { 0 } else { Db.QueueRun.elapsed_ms() };
+        let +elapsed = now.sat_sub(start).wrap_div(1000);
+        let +line = Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last);
+        let _show = if line != "" { Io.println(line) } else { true };
+        let +next_stage = if line != "" { st.split(" ").get_str(0) } else { previous };
+        let +next_s = if line != "" { elapsed } else { last };
         let +qlk = db.concat(".queue.lock");
         let +sm_env = if sync_mirror { "DIRT_SYNC_MIRROR=1 " } else { "" };
         let +try_cmd = f"if command -v flock >/dev/null 2>&1; then if flock -n '${qlk}' true 2>/dev/null; then nohup flock -n '${qlk}' env -u DIRT_HOST_TESTS ${sm_env}'${exe}' merge '${db}' --drain </dev/null >/dev/null 2>&1 & exit 201; else exit 200; fi; else exit 127; fi";
@@ -500,7 +509,7 @@ fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String
         } else {
             "0\n"
         };
-        Db.Queue.wait_job_loop(rem.sat_sub(1), exe, db, job_id_s, sync_mirror)
+        Db.Queue.wait_job_loop(rem.sat_sub(1), exe, db, job_id_s, sync_mirror, start, next_stage, next_s)
     }
 }
 

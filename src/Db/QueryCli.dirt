@@ -428,14 +428,7 @@ fn Db.QueryCli.ns_prefix(+ns: String) -> String {
 }
 
 fn Db.QueryCli.record_check_pass(+db: String, +branch: String, +ch: String) -> String needs { Sqlite } {
-    Core.Sql.run(
-        db,
-        Core.Sql.insert_or_replace("verdicts")
-            .set("branch", branch)
-            .set_str_lit("law_name", "$branch_check_m")
-            .set("hash", ch)
-            .set_str_lit("status", "pass")
-    )
+    Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$branch_check_m", ch, "pass"))
 }
 
 fn Db.QueryCli.rx_char_eq(+pat: String, pi: u64, +text: String, ti: u64) -> bool {
@@ -533,10 +526,10 @@ fn Db.QueryCli.rx_search_loop(rem: u64, +pat: String, +text: String, ti: u64) ->
     }
 }
 
-fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, fp_changed: bool) -> String needs { Sqlite } {
+fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, +hfp: String) -> String needs { Sqlite } {
     let +ub = Db.Compact.has_defs_blobs(db);
     let +dtbl = if ub { "defs_rows" } else { "defs" };
-    if fp_changed {
+    if hfp == "" {
         Core.Sql.run(db, Core.Sql.from_as(dtbl, "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test"))
     } else {
         let +sh = Db.Policy.is_self_hosting(db);
@@ -545,8 +538,8 @@ fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, fp_changed: b
         let +smt_chg = sh && Core.Sql.run(db, chg_base.where_or(Core.Sql.pred().where("x.name", "LIKE", "Smt.%").where("x.name", "LIKE", "Ir.EmitSmt.%"))) == "1";
         let +comp_p = Core.Sql.pred().where("x.name", "LIKE", "Ir.%").where("x.name", "LIKE", "Emit.%").where("x.name", "LIKE", "Parse.%").where("x.name", "LIKE", "Lex.%").where("x.name", "LIKE", "Check.%");
         let +comp_chg = sh && Core.Sql.run(db, chg_base.where_or(comp_p)) == "1";
-        let +u0 = Core.Query.where_not(Core.Sql.pred(), "AND", Db.CovCompact.cov_valid_pred_ex(branch, branch, ub));
-        let +uncached = Core.Query.where_not(u0, "AND", Db.CovCompact.cov_valid_pred_ex(branch, "$shared", ub));
+        let +u0 = Core.Query.where_not(Core.Sql.pred(), "AND", Db.CovCompact.cov_valid_pred_ex(branch, branch, ub, hfp));
+        let +uncached = Core.Query.where_not(u0, "AND", Db.CovCompact.cov_valid_pred_ex(branch, "$shared", ub, hfp));
         let +or0 = Core.Query.where_group(Core.Sql.pred(), "AND", uncached, "AND");
         let +or1 = if db_cli_chg { or0.where("d.name", "LIKE", "Test.SuiteVcs.%").where("d.name", "LIKE", "Test.SuiteLawReq.%") } else { or0 };
         let +or2 = if smt_chg { or1.where("d.name", "LIKE", "Test.SuiteProverAdt.%").where("d.name", "LIKE", "Test.SuiteZ3.%") } else { or1 };

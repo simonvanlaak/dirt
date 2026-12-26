@@ -42,6 +42,21 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
     }
 }
 
+fn Db.QueueRun.elapsed_ms() -> u64 needs { Fs, Process } {
+    let +up = Core.Fs.read_or("/proc/uptime", "");
+    if up == "" { Db.Stats.now_ms() } else {
+        Core.Str.str_to_u64(up.split(" ").get_str(0).replace(".", "")).wrap_mul(10)
+    }
+}
+
+fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, cached: u64, ran: u64, weak: u64) -> String needs { Fs, Sqlite } {
+    if job == "" { "OK" } else {
+        let +rss = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/self/status", ""), "VmRSS:").wrap_div(1024);
+        let +skip = done.sat_sub(cached).sat_sub(ran);
+        Db.QueueRun.publish(db, job, f"mut ${done.to_string()}/${total.to_string()} cached=${cached.to_string()} ran=${ran.to_string()} skipped=${skip.to_string()} weak=${weak.to_string()} rss=${rss.to_string()}MB")
+    }
+}
+
 fn Db.QueueRun.post_commit_mirror(
     +db: String,
     +src_branch: String,
@@ -51,6 +66,7 @@ fn Db.QueueRun.post_commit_mirror(
     do_push: bool,
     +commit_msg: String,
 ) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _progress = Db.QueueRun.publish(db, Db.QueueRun.worker_job(db), "mirror");
     let +is_bar = Env.get("DIRT_MERGE_BARRIER") == "1";
     let +sync_m = Env.get("DIRT_SYNC_MIRROR") == "1";
     let +pr = if (is_bar || sync_m) && Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
@@ -81,6 +97,24 @@ fn Db.QueueRun.post_commit_mirror(
     }
 }
 
+fn Db.QueueRun.progress_line(+job: String, +snapshot: String, elapsed: u64, +previous: String, last: u64) -> String {
+    if elapsed < 10 || snapshot == "" || snapshot.starts_with("ERROR") || snapshot == "OK" {
+        ""
+    } else {
+        let +stage = snapshot.split(" ").get_str(0);
+        if stage != previous || elapsed.sat_sub(last) >= 20 {
+            f"merge_progress: job=${job} stage=${snapshot} elapsed=${elapsed.to_string()}s"
+        } else { "" }
+    }
+}
+
+fn Db.QueueRun.publish(+db: String, +job: String, +stage: String) -> String needs { Sqlite } {
+    // WHY: The worker replaces this snapshot atomically with the final output and exit status.
+    if job == "" { "OK" } else {
+        Core.Sql.run(db, Core.Sql.update("merge_queue").set("output", stage).where_int_eq("id", job).where_eq("status", "verifying"))
+    }
+}
+
 fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: String) -> bool needs { Sqlite } {
     let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
     let _ea2 = Db.Store.ensure_def_attrs(db, "main");
@@ -101,5 +135,9 @@ fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: Str
             .select("r.arg").join("main_reg", "m", "m.arg = r.arg").limit(1)
     );
     rov == "" || rov == "OK"
+}
+
+fn Db.QueueRun.worker_job(+db: String) -> String needs { Env } {
+    if Env.get("DIRT_QUEUE_WORKER") == db { Env.get("DIRT_MERGE_JOB") } else { "" }
 }
 

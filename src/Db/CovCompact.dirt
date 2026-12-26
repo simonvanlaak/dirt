@@ -75,12 +75,14 @@ fn Db.CovCompact.cov_schema_tx() -> DbQuery {
         .push(Core.Sql.create_trigger("test_cov_del", "INSTEAD OF DELETE", "test_cov", sh_del))
 }
 
-fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: bool) -> DbQuery {
+fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: bool, +hfp: String) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +bq = Core.Query.sql_quote(branch);
     let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
-    let +has_self = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "d.name").where_col("c.hash", "=", "d.hash");
-    let +stale = Core.Sql.from_as("test_cov_b", "c").select("1").left_join(dtbl, "x", f"x.branch = ${bq} AND x.name = c.def").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("COALESCE(x.hash, '')", "!=", "c.hash");
+    // WHY: Bind each pass to its own toolchain, including concurrent branch and shared writes.
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
+    let +has_self = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "d.name").where_col("c.hash", "=", f"d.hash || ${suffix}");
+    let +stale = Core.Sql.from_as("test_cov_b", "c").select("1").left_join(dtbl, "x", f"x.branch = ${bq} AND x.name = c.def").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "!=", "c.test").where_col("COALESCE(x.hash, '')", "!=", "c.hash");
     let +rt_miss = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "r.def_name");
     let +rt_uncov = Core.Sql.from_as("def_attrs", "r").select("1").where_eq("r.branch", branch).where_eq("r.attr", "runtime").where_in("r.arg", rt_args).where_not_exists(rt_miss);
     Core.Sql.pred().where_exists(has_self).where_not_exists(stale).where_not_exists(rt_uncov)
@@ -153,35 +155,6 @@ fn Db.CovCompact.orphan_branch_del(+tbl: String, +col: String, include_merge_scr
     }
 }
 
-fn Db.CovCompact.promote_cov_edges_tx(+branch: String, drop_branch_copy: bool) -> DbQuery {
-    let +sh_id = Core.Sql.from("cov_syms").select("id").where_eq("val", "$shared");
-    let +br_id = Core.Sql.from("cov_syms").select("id").where_eq("val", branch);
-    let +sub_t = Core.Sql.from("cov_edges").distinct().select("test_id").where_in_sub("branch_id", br_id);
-    let +sel = Core.Sql.from_as("cov_edges", "e").select("s.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "s", "s.val = '$shared'").where_in_sub("e.branch_id", br_id);
-    let +tx0 = Core.Sql.tx()
-        .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
-        .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", sh_id).where_in_sub("test_id", sub_t))
-        .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel));
-    if drop_branch_copy {
-        tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", br_id))
-    } else {
-        tx0
-    }
-}
-
-fn Db.CovCompact.promote_cov_sel(+db: String, +branch: String, +sel: String) -> String needs { Sqlite } {
-    let +sel_csv = f",${sel},";
-    let +sub_t = Core.Query.with_where(Core.Sql.from("test_cov_b").distinct().select("test").where_eq("branch", branch), "AND", "',' || test || ','", "", "INSTR", sel_csv);
-    let +sel_sh = Core.Query.with_where(Core.Sql.from("test_cov_b").select("'$shared', test, def, hash").where_eq("branch", branch), "AND", "',' || test || ','", "", "INSTR", sel_csv);
-    let +sel_lg = Core.Query.with_where(Core.Sql.from("test_cov_b").select("test, def, hash").where_eq("branch", branch), "AND", "',' || test || ','", "", "INSTR", sel_csv);
-    let +ptx = Core.Sql.tx()
-        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", "$shared").where_in_sub("test", sub_t))
-        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel_sh))
-        .push(Core.Sql.delete_from("test_cov").where_in_sub("test", sub_t))
-        .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", sel_lg));
-    Core.Sql.run(db, ptx)
-}
-
 fn Db.CovCompact.prune_cov_tx(use_blobs: bool, use_edges: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +live_t = Core.Sql.from(dtbl).distinct().select("name").where_eq("kind", "host_test");
@@ -242,6 +215,7 @@ fn Db.CovCompact.record_cov_batch_loop(
     idx: u64,
     n: u64,
     update_shared: bool,
+    +hfp: String,
     +tx: DbQuery,
     batch_cnt: u64,
 ) -> u64 needs { Sqlite } {
@@ -250,39 +224,24 @@ fn Db.CovCompact.record_cov_batch_loop(
         n
     } else {
         let +ln = lines.get_str(idx);
-        let +lim = if update_shared { 8 } else { 16 };
-        if ln == "" {
-            Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n, update_shared, tx, batch_cnt)
+        let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
+        let +test = if tab < ln.len() { ln.slice(0, tab) } else { ln.trim() };
+        if test == "" {
+            Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n, update_shared, hfp, tx, batch_cnt)
         } else {
-            let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
-            if tab < ln.len() {
-                let +test = ln.slice(0, tab);
+            let +local = if tab < ln.len() {
                 let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-                let +tx1 = Db.CovCompact.record_cov_push(tx, branch, test, csv, false);
-                let +tx2 = if update_shared { Db.CovCompact.record_cov_push(tx1, branch, test, csv, true) } else { tx1 };
-                let +bc1 = batch_cnt.wrap_add(1);
-                if bc1 >= lim {
-                    let _fl = Core.Sql.run(db, tx2);
-                    Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(1), update_shared, Core.Sql.tx(), 0)
-                } else {
-                    Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(1), update_shared, tx2, bc1)
-                }
+                Db.CovCompact.record_cov_push(tx, branch, test, csv)
             } else {
-                let +test = ln.trim();
-                if test == "" {
-                    Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n, update_shared, tx, batch_cnt)
-                } else {
-                    let +tx1 = Db.CovCompact.record_cov_fallback_push(tx, branch, test, false);
-                    let +tx2 = if update_shared { Db.CovCompact.record_cov_fallback_push(tx1, branch, test, true) } else { tx1 };
-                    let +bc1 = batch_cnt.wrap_add(1);
-                    if bc1 >= lim {
-                        let _fl = Core.Sql.run(db, tx2);
-                        Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(1), update_shared, Core.Sql.tx(), 0)
-                    } else {
-                        Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(1), update_shared, tx2, bc1)
-                    }
-                }
-            }
+                Db.CovCompact.record_cov_fallback_push(tx, branch, test)
+            };
+            let +next = if update_shared { Db.CovCompact.share_legacy_pass(local, branch, test, hfp) } else { local };
+            let +size = batch_cnt.wrap_add(1);
+            let +flush = size >= 8;
+            let _write = if flush { Core.Sql.run_tx(db, next) } else { "OK" };
+            let +rest = if flush { Core.Sql.tx() } else { next };
+            let +pending = if flush { 0 } else { size };
+            Db.CovCompact.record_cov_batch_loop(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(1), update_shared, hfp, rest, pending)
         }
     }
 }
@@ -293,12 +252,14 @@ fn Db.CovCompact.record_cov_edges_tx(
     +csv: String,
     for_shared: bool,
     use_blobs: bool,
+    +hfp: String,
 ) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +bval = if for_shared { "$shared" } else { branch };
     let +bq = Core.Query.sql_quote(branch);
     let +bvq = Core.Query.sql_quote(bval);
     let +tq = Core.Query.sql_quote(test);
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
     let +rt0 = Core.Str.empty_strs().push("core").push("core2").push("sys");
     let +need_w = csv.contains("Wasm") || csv.contains("wasm") || test.contains("wasm") || test.contains("coro");
     let +need_e = csv.contains("Ir.Amd64Link") || csv.contains("Ir.RtBundle") || csv.contains("Emit.Core") || test.contains("http") || test.contains("net") || test.contains("pg") || test.contains("queue") || test.contains("crypto") || test.contains("archive") || test.contains("ops") || test.contains("coro") || test.contains("web") || test.contains("stdlib") || test.contains("db_pool");
@@ -307,7 +268,7 @@ fn Db.CovCompact.record_cov_edges_tx(
     let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
     let +hit_or = Core.Query.with_where(Core.Sql.pred(), "AND", "',' || d.name || ','", "", "INSTR", csv).where_eq("d.name", test).where_exists(rt_sub);
     let +skip_k = Core.Str.empty_strs().push("fn").push("host_test").push("law").push("proof");
-    let +sel1 = Core.Sql.from_as(dtbl, "d").select("d.name AS def, d.hash AS hash").where_eq("d.branch", branch).where_or(hit_or);
+    let +sel1 = Core.Sql.from_as(dtbl, "d").select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_or(hit_or);
     let +sel2 = Core.Query.with_where(Core.Sql.from_as("def_deps", "p").select("x.name AS def, x.hash AS hash").join(dtbl, "x", f"x.branch = ${bq} AND x.name = p.dep_name").where_not_in("x.kind", skip_k).where_eq("p.branch", branch), "AND", "',' || p.def_name || ','", "", "INSTR", csv);
     let +rc_sel = sel1.union(sel2);
     let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
@@ -330,16 +291,18 @@ fn Db.CovCompact.record_cov_fallback_edges_tx(
     +test: String,
     for_shared: bool,
     use_blobs: bool,
+    +hfp: String,
 ) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +bval = if for_shared { "$shared" } else { branch };
     let +bvq = Core.Query.sql_quote(bval);
     let +tq = Core.Query.sql_quote(test);
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
     let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
     let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
     let +rec = Core.Sql.from_as("def_deps", "p").select("p.dep_name").join("need", "n", "p.def_name = n.name").where_eq("p.branch", branch);
     let +or_p = Core.Sql.pred().where_in_sub("d.name", Core.Sql.from("need").select("name")).where_exists(rt_sub);
-    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), rec).select("d.name AS def, d.hash AS hash").where_eq("d.branch", branch).where_or(or_p);
+    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), rec).select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_or(or_p);
     let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
     let +t_id = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
     let +ins_edges = Core.Sql.from_as("temp._rc", "r").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", f"b.val = ${bvq}").join("cov_syms", "t", f"t.val = ${tq}").join("cov_syms", "d", "d.val = r.def").join("cov_syms", "h", "h.val = r.hash");
@@ -355,27 +318,21 @@ fn Db.CovCompact.record_cov_fallback_edges_tx(
         .push(Core.Sql.drop_table("temp._rc"))
 }
 
-fn Db.CovCompact.record_cov_fallback_push(+tx: DbQuery, +branch: String, +test: String, for_shared: bool) -> DbQuery {
+fn Db.CovCompact.record_cov_fallback_push(+tx: DbQuery, +branch: String, +test: String) -> DbQuery {
     let +bq = Core.Query.sql_quote(branch);
     let +tq = Core.Query.sql_quote(test);
     let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
     let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
     let +rec = Core.Sql.from_as("def_deps", "p").select("p.dep_name").join("need", "n", "p.def_name = n.name").where_eq("p.branch", branch);
     let +or_p = Core.Sql.pred().where_in_sub("d.name", Core.Sql.from("need").select("name")).where_exists(rt_sub);
-    let +pfx_sel = if for_shared { tq } else { f"${bq}, ${tq}" };
+    let +pfx_sel = f"${bq}, ${tq}";
     let +sel = Core.Sql.from_as("defs", "d").with_recursive("need", "name", Core.Sql.select_val(test), rec).select(f"${pfx_sel}, d.name, d.hash").where_eq("d.branch", branch).where_or(or_p);
-    if for_shared {
-        tx
-            .push(Core.Sql.delete_from("test_cov").where_eq("test", test))
-            .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", sel))
-    } else {
-        tx
-            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", branch).where_eq("test", test))
-            .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel))
-    }
+    tx
+        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", branch).where_eq("test", test))
+        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel))
 }
 
-fn Db.CovCompact.record_cov_push(+tx: DbQuery, +branch: String, +test: String, +csv: String, for_shared: bool) -> DbQuery {
+fn Db.CovCompact.record_cov_push(+tx: DbQuery, +branch: String, +test: String, +csv: String) -> DbQuery {
     let +bq = Core.Query.sql_quote(branch);
     let +tq = Core.Query.sql_quote(test);
     let +rt0 = Core.Str.empty_strs().push("core").push("core2").push("sys");
@@ -388,20 +345,23 @@ fn Db.CovCompact.record_cov_push(+tx: DbQuery, +branch: String, +test: String, +
     let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
     let +hit_or = Core.Sql.pred().where_in("d.name", hits_t).where_exists(rt_sub);
     let +skip_k = Core.Str.empty_strs().push("fn").push("host_test").push("law").push("proof");
-    let +pfx_sel = if for_shared { tq } else { f"${bq}, ${tq}" };
+    let +pfx_sel = f"${bq}, ${tq}";
     let +sel1 = Core.Sql.from_as("defs", "d").select(f"${pfx_sel}, d.name, d.hash").where_eq("d.branch", branch).where_or(hit_or);
     let +sel2 = Core.Sql.from_as("def_deps", "p").select(f"${pfx_sel}, x.name, x.hash").join("defs", "x", f"x.branch = ${bq} AND x.name = p.dep_name").where_eq("p.branch", branch).where_in("p.def_name", hits).where_not_in("x.kind", skip_k);
-    if for_shared {
-        let +tx1 = tx
-            .push(Core.Sql.delete_from("test_cov").where_eq("test", test))
-            .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", sel1));
-        if hits.len() > 0 { tx1.push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", sel2)) } else { tx1 }
-    } else {
-        let +tx1 = tx
-            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", branch).where_eq("test", test))
-            .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel1));
-        if hits.len() > 0 { tx1.push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel2)) } else { tx1 }
-    }
+    let +tx1 = tx
+        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", branch).where_eq("test", test))
+        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel1));
+    if hits.len() > 0 { tx1.push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", sel2)) } else { tx1 }
+}
+
+fn Db.CovCompact.share_legacy_pass(+tx: DbQuery, +branch: String, +test: String, +hfp: String) -> DbQuery {
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
+    let +local = Core.Sql.from("test_cov_b").where_eq("branch", branch).where_eq("test", test);
+    tx.push(Core.Sql.update("test_cov_b").set_lit("hash", f"hash || ${suffix}").where_eq("branch", branch).where_eq("test", test).where_eq("def", test))
+        .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", "$shared").where_eq("test", test))
+        .push(Core.Sql.insert_or_ignore("test_cov_b").from_select("branch, test, def, hash", local.select("'$shared', test, def, hash")))
+        .push(Core.Sql.delete_from("test_cov").where_eq("test", test))
+        .push(Core.Sql.insert_or_ignore("test_cov").from_select("test, def, hash", local.select("test, def, hash")))
 }
 
 fn Db.CovCompact.split_nonempty_csv(+csv: String) -> Vec<String> {

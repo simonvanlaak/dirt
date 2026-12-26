@@ -1,3 +1,69 @@
+fn Rt.TestQueue.check_legacy_pass(+db: String) -> u64 needs { Sqlite, Io } {
+    let _drop = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.QueryCompile.drop_view("test_cov_b")).push(Core.QueryCompile.drop_view("test_cov")).push(Core.Sql.drop_table("cov_edges")));
+    let _mk = Core.Sql.run(db, Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"));
+    let _cov = Db.Schema.ensure_test_cov(db);
+    let _a = Db.Query.record_cov_loop_ex(2, db, "main", Vec::new().push("ta"), 0, 0, true, "one");
+    let _b = Db.Query.record_cov_loop_ex(2, db, "main", Vec::new().push("tb\ttb,"), 0, 0, true, "two");
+    let +sel = Db.QueryCli.select_affected_tests(db, "main", "two");
+    let +other = Db.QueryCli.select_affected_tests(db, "main", "one");
+    let +n = Core.Sql.run_ro(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("branch", "$shared").where_col("test", "=", "def"));
+    assert(Db.Compact.has_cov_edges(db) == false && sel == "ta" && other == "tb" && n == "2", f"legacy toolchains: ${sel} / ${other} shared=${n}")
+}
+
+fn Rt.TestQueue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
+    let _ensure = Db.Queue.ensure_tables(db);
+    let _ins = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "retry").set("status", "verifying"));
+    let +job = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("MAX(id)"));
+    let _mut = Db.QueueRun.mut_progress(db, job, 25, 30, 12, 10, 1);
+    let +q = Core.Sql.from("merge_queue").select("output").where_int_eq("id", job);
+    let +snap = Core.Sql.run_ro(db, q);
+    let +show = Db.QueueRun.dispatch_merge_cli(Vec::new(), db, "--queue");
+    let _done = Core.Sql.run(db, Core.Sql.update("merge_queue").set("status", "failed").set("output", "final").where_int_eq("id", job));
+    let _late = Db.QueueRun.publish(db, job, "commit");
+    let +out = Core.Sql.run_ro(db, q);
+    let +silent = Db.QueueRun.progress_line(job, snap, 9, "", 0);
+    let +first = Db.QueueRun.progress_line(job, snap, 10, "", 0);
+    let +throttle = Db.QueueRun.progress_line(job, snap, 29, "mut", 10);
+    let +beat = Db.QueueRun.progress_line(job, snap, 30, "mut", 10);
+    let +change = Db.QueueRun.progress_line(job, "commit", 11, "mut", 10);
+    assert(show == 0 && out == "final" && snap.starts_with("mut 25/30 cached=12 ran=10 skipped=3 weak=1 rss="), f"isolated snapshot: ${snap}")
+        .wrap_add(assert(silent == "" && first.contains("stage=mut") && throttle == "" && beat != "" && change.contains("stage=commit"), "grace, interval and stage changes"))
+}
+
+fn Rt.TestQueue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
+    let +tail = for batch = Core.Sql.tx(); i in 0..17 {
+        Smt.push_verdict_sql(db, "_m_chunk", f"chunk${i.to_string()}", "hash", batch)
+    };
+    let +q = Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "$shared").where("law_name", "LIKE", "chunk%");
+    let +early = Core.Sql.run_ro(db, q);
+    let _flush = Smt.flush_verdicts(db, tail);
+    let +all = Core.Sql.run_ro(db, q);
+    let _fail = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "_m_chunk", "chunk0", "new", "fail"));
+    let +shared = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("branch", "$shared").where_eq("law_name", "chunk0"));
+    assert(early == "16" && all == "17" && shared == "hash", f"proof batch: ${early} then ${all}, shared=${shared}")
+}
+
+fn Rt.TestQueue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, Env, Arena } {
+    let _b = Db.Vcs.db_branch_create(db, "retry");
+    let _law = Db.Store.db_tee_src_core(db, "retry", "same", "law same(x: u64) -> { x == x }", "first law");
+    let _law2 = Db.Store.db_tee_src_core(db, "retry", "same2", "law same2(x: u32) -> { x == x }", "second law");
+    let _a = Db.Store.db_tee_src_core(db, "retry", "ta", "host_test ta() { provide { RealClock } { if Clock.now() > 0 { 0 } else { 1 } } }", "pass");
+    let _f = Db.Store.db_tee_src_core(db, "retry", "tb", "host_test tb() { provide { RealClock } { if Clock.now() > 0 { 1 } else { 0 } } }", "fail");
+    let +rc = Db.Merge.merge_once(db, "retry", false, false);
+    let +st = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "_m_retry"));
+    let +keys = Vec::new().push("same").push("same2").push("$branch_check").push("$branch_check_m").push("$budgets");
+    let +passes = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "$shared").where_eq("status", "pass").where_in("law_name", keys));
+    let +fp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
+    let +sel = Db.QueryCli.select_affected_tests(db, "retry", fp);
+    let +old = Db.QueryCli.select_affected_tests(db, "retry", "old-toolchain");
+    let _fix = Db.Store.db_tee_src_core(db, "retry", "tb", "host_test tb() { provide { RealClock } { if Clock.now() > 0 { 0 } else { 1 } } }", "fix tb");
+    let +after = Db.QueryCli.select_affected_tests(db, "retry", fp);
+    let +retry = Db.Merge.merge_once(db, "retry", false, false);
+    assert(rc != 0 && st == "0" && passes == "5", f"stage cleaned, laws and gates retained: rc=${rc.to_string()} stage=${st} passes=${passes}")
+        .wrap_add(assert(sel == "tb" && after == "tb" && retry == 0, f"retry only failed test: ${sel} / ${after}"))
+        .wrap_add(assert(old.contains("ta") && old.contains("tb"), "changed host invalidates coverage"))
+}
+
 host_test Rt.TestQueue.selftest_dag_partitioner_unit() {
     let +b1 = Db.Queue.footprint_is_barrier("Db.a\nEmit.b", true);
     let +b2 = Db.Queue.footprint_is_barrier("Db.a\nCli.b", true) == false;
@@ -131,6 +197,23 @@ host_test Rt.TestQueue.selftest_directed_footprint_and_commutativity() {
             .wrap_add(assert(ov_au && bar_u, f"editing callee of branch+compiler overlaps and triggers @barrier: fpu=${fpu}"))
             .wrap_add(assert(comm_ab, "sibling branches sharing callee+caller commute cleanly"))
     } } } }
+}
+
+host_test Rt.TestQueue.selftest_merge_retry_cache() {
+    provide { RealFs, RealArena, RealEnv, RealProcess, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-retry-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-retry-") == false { 1 } else {
+            let +dir = mk.slice(2, mk.len()).trim();
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let +merge = Rt.TestQueue.check_retry(db);
+            let +progress = Rt.TestQueue.check_progress(db);
+            let +proof = Rt.TestQueue.check_proof_batch(db);
+            let +legacy = Rt.TestQueue.check_legacy_pass(db);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            merge.wrap_add(progress).wrap_add(proof).wrap_add(legacy)
+        }
+    }
 }
 
 host_test Rt.TestQueue.selftest_queue_register_conflict_barrier_and_coalesced_mirror() {

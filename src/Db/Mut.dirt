@@ -1,40 +1,40 @@
-fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> u64 needs { Fs, Process, Sqlite } {
+fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> (u64, bool, bool) needs { Fs, Process, Sqlite } {
     let +slice_src = Db.Mut.fn_mut_slice_src(db, st, fname);
     if slice_src.len() == 0 {
-        0
+        (0, false, false)
     } else {
         let +ckey = f"$fn_mut:${fname}";
         let +fmk = f"dirt-fn-mut-v1|prover=${prover}|fn=${fname}\n${slice_src}";
         let +fmh = Core.Hash.content_hash(fmk);
         let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
         if ver.starts_with("pass") {
-            0
+            (0, true, false)
         } else {
             let +fn_src = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", st).where_eq("name", fname).limit(1));
             if fn_src.len() == 0 || fn_src == "OK" || fn_src.starts_with("ERROR") {
-                0
+                (0, false, false)
             } else {
                 let +fn_ts = Lex.lex_source(fn_src);
                 let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
                 let +total = mut_fns.len();
                 if total == 0 {
                     let _c0 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
-                    0
+                    (0, false, false)
                 } else {
                     let +padded = "\n".concat(slice_src).concat("\n");
                     let +needle = "\n".concat(fn_src).concat("\n");
                     let +pos = Core.Str.find_sub_loop(padded.len().wrap_add(1), padded, needle, 0);
                     if pos >= padded.len() {
-                        0
+                        (0, false, false)
                     } else {
                         let +pre = padded.slice(1, pos.wrap_add(1));
                         let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
                         let +killed = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe);
                         if killed > 0 {
                             let _c1 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
-                            0
+                            (0, false, true)
                         } else {
-                            total
+                            (total, false, true)
                         }
                     }
                 }
@@ -127,6 +127,12 @@ fn Db.Mut.check_merge_mutants_sliced(
     +prover: String,
     +exe: String,
     +weak: Vec<String>,
+    +job: String,
+    total: u64,
+    done: u64,
+    cached: u64,
+    ran: u64,
+    last_ms: u64,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= fn_rows.len() {
         let +wn = weak.len();
@@ -155,13 +161,20 @@ fn Db.Mut.check_merge_mutants_sliced(
         let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
         let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
         if fname == "" || fname == "OK" {
-            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, weak)
+            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, weak, job, total, done, cached, ran, last_ms)
         } else {
             let +mk = Arena.mark();
-            let +fail_total = Db.Mut.check_fn_mutant_sliced(db, st, fname, prover, exe);
+            let (fail_total, hit, tested) = Db.Mut.check_fn_mutant_sliced(db, st, fname, prover, exe);
             let _rst = Arena.reset(mk);
             let +nweak = if fail_total > 0 { weak.push(f"${fname}: killed=0/${fail_total.to_string()}") } else { weak };
-            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, nweak)
+            let +nd = done.wrap_add(1);
+            let +nc = if hit { cached.wrap_add(1) } else { cached };
+            let +nr = if tested { ran.wrap_add(1) } else { ran };
+            let +now = if job == "" { 0 } else { Db.QueueRun.elapsed_ms() };
+            let +send = nd == total || now.sat_sub(last_ms) >= 5000;
+            let _pub = if send { Db.QueueRun.mut_progress(db, job, nd, total, nc, nr, nweak.len()) } else { "OK" };
+            let +stamp = if send { now } else { last_ms };
+            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, nweak, job, total, nd, nc, nr, stamp)
         }
     }
 }

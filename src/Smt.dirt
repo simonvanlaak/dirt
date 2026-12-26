@@ -486,13 +486,14 @@ fn Smt.push_verdict_sql(+db_path: String, +branch: String, +lname: String, +sh: 
     if db_path == "" {
         batch
     } else {
-        batch.push(
-            Core.Sql.insert_or_replace("verdicts")
-                .set("branch", branch)
-                .set("law_name", lname)
-                .set("hash", sh)
-                .set_str_lit("status", "pass")
-        )
+        let +next = Smt.verdict_tx(batch, branch, lname, sh, "pass");
+        // WHY: Commit every 16 new proofs (two rows each) even if a later gate is interrupted.
+        if next.ddl_cols.len() >= 32 {
+            let _fl = Smt.flush_verdicts(db_path, next);
+            Core.Sql.tx()
+        } else {
+            next
+        }
     }
 }
 
@@ -558,6 +559,16 @@ fn Smt.validate_manual_proof(rem: u64, +ts: TokStream, pos: u64, end_pos: u64, +
             let +nw = has_witness || (k == 6 && ts.kinds.get_u64(pos.wrap_add(1)) == 18 && ts.kinds.get_u64(pos.wrap_add(2)) == 7) || txt == "rewrite" || txt == "match" || txt == "use";
             Smt.validate_manual_proof(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, lname, syms, nw)
         }
+    }
+}
+
+fn Smt.verdict_tx(+batch: DbQuery, +branch: String, +name: String, +hash: String, +status: String) -> DbQuery {
+    let +row = Core.Sql.insert_or_replace("verdicts").set("law_name", name).set("hash", hash).set("status", status);
+    let +local = batch.push(row.set("branch", branch));
+    if status == "pass" && branch != "$shared" {
+        local.push(row.set("branch", "$shared"))
+    } else {
+        local
     }
 }
 

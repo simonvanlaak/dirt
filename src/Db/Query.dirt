@@ -442,11 +442,8 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Proc
         }
     } else {
         let +hfp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
-        let +prev_fp = Db.Schema.get_meta(db, "last_test_host_fp");
-        let +fp_changed = prev_fp != "" && prev_fp != "OK" && prev_fp.starts_with("ERROR") == false && prev_fp != hfp;
-        let +sel = Db.QueryCli.select_affected_tests(db, branch, fp_changed);
+        let +sel = Db.QueryCli.select_affected_tests(db, branch, hfp);
         if sel == "" || sel == "OK" {
-            let _uf = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "last_test_host_fp").set("value", hfp));
             let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
             0
         } else {
@@ -454,22 +451,13 @@ fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Proc
             if lrc != 999 {
                 lrc
             } else {
-                let +cov_k = f"${db}|${branch}|${sel}";
+                let +cov_k = f"${db}|${branch}|${hfp}|${sel}";
                 let +covout = "/tmp/dirt_covout_".concat(Core.Hash.content_hash(cov_k));
                 let _rm0 = Core.Fs.rm_quiet(covout);
                 let +rc = Db.Runner.run_test_dispatch(db, branch, sel, ht_total, covout);
                 let +cov = Core.Fs.read_or(covout, "");
                 let _rm1 = Core.Fs.rm_quiet(covout);
-                let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, false) } else { 0 };
-                let _prom = if rc == 0 {
-                    if Db.Compact.has_cov_edges(db) {
-                        let +drop_br = branch == "main" || branch.starts_with("_m_");
-                        Core.Sql.run_tx(db, Db.CovCompact.promote_cov_edges_tx(branch, drop_br))
-                    } else {
-                        Db.CovCompact.promote_cov_sel(db, branch, sel)
-                    }
-                } else { "OK" };
-                let _uf = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "last_test_host_fp").set("value", hfp)) } else { "OK" };
+                let _rec = if cov != "" { Db.Query.record_cov_loop_ex(cov.len().wrap_add(1), db, branch, cov.split("\n"), 0, 0, true, hfp) } else { 0 };
                 rc
             }
         }
@@ -509,51 +497,45 @@ fn Db.Query.extract_reg_key(+src: String, +group: String) -> String {
 }
 
 fn Db.Query.record_cov_entry(+db: String, +branch: String, +ln: String, update_shared: bool) -> u64 needs { Sqlite } {
-    if ln == "" {
-        0
-    } else {
-        let _ea = Db.Store.ensure_def_attrs(db, branch);
-        let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
-        let +ub = Db.Compact.has_defs_blobs(db);
-        let +ue = Db.Compact.has_cov_edges(db);
-        if tab < ln.len() {
-            let +test = ln.slice(0, tab);
-            let +csv = ",".concat(ln.slice(tab.wrap_add(1), ln.len()));
-            let _rb = if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_edges_tx(branch, test, csv, false, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, false)) };
-            let _rs = if update_shared {
-                if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_edges_tx(branch, test, csv, true, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_tx(branch, test, csv, true)) }
-            } else {
-                "OK"
-            };
-            1
-        } else {
-            let +test = ln.trim();
-            if test == "" { 0 } else {
-                let _rb = if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_fallback_edges_tx(branch, test, false, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, false)) };
-                let _rs = if update_shared {
-                    if ue { Core.Sql.run_tx(db, Db.CovCompact.record_cov_fallback_edges_tx(branch, test, true, ub)) } else { Core.Sql.run(db, Db.Schema.record_cov_fallback_tx(branch, test, true)) }
-                } else {
-                    "OK"
-                };
-                1
-            }
-        }
-    }
+    Db.Query.record_cov_loop_ex(2, db, branch, Vec::new().push(ln), 0, 0, update_shared, "")
 }
 
 fn Db.Query.record_cov_loop(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64) -> u64 needs { Sqlite } {
-    Db.Query.record_cov_loop_ex(rem, db, branch, lines, idx, n, true)
+    Db.Query.record_cov_loop_ex(rem, db, branch, lines, idx, n, true, "")
 }
 
-fn Db.Query.record_cov_loop_ex(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64, update_shared: bool) -> u64 needs { Sqlite } {
+fn Db.Query.record_cov_loop_ex(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64, update_shared: bool, +hfp: String) -> u64 needs { Sqlite } {
     if rem == 0 || idx >= lines.len() {
         n
     } else if Db.Compact.has_cov_edges(db) {
-        let +add = Db.Query.record_cov_entry(db, branch, lines.get_str(idx), update_shared);
-        Db.Query.record_cov_loop_ex(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared)
+        let _ea = if idx == 0 { Db.Store.ensure_def_attrs(db, branch) } else { 0 };
+        let +add = Db.Query.record_pass(db, branch, lines.get_str(idx), update_shared, hfp);
+        Db.Query.record_cov_loop_ex(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared, hfp)
     } else {
         let _ea = Db.Store.ensure_def_attrs(db, branch);
-        Db.CovCompact.record_cov_batch_loop(rem, db, branch, lines, idx, n, update_shared, Core.Sql.tx(), 0)
+        Db.CovCompact.record_cov_batch_loop(rem, db, branch, lines, idx, n, update_shared, hfp, Core.Sql.tx(), 0)
+    }
+}
+
+fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared: bool, +hfp: String) -> u64 needs { Sqlite } {
+    let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
+    let +test = if tab < ln.len() { ln.slice(0, tab) } else { ln.trim() };
+    if test == "" { 0 } else {
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +shared_only = update_shared && hfp != "" && (branch == "main" || branch.starts_with("_m_"));
+        let +csv = if tab < ln.len() { ",".concat(ln.slice(tab.wrap_add(1), ln.len())) } else { "" };
+        let +first = if shared_only { 1 } else { 0 };
+        let +end = if update_shared { 2 } else { 1 };
+        for count = 0; i in first..end {
+            let +shared = i == 1;
+            let +tx = if csv == "" {
+                Db.CovCompact.record_cov_fallback_edges_tx(branch, test, shared, ub, hfp)
+            } else {
+                Db.CovCompact.record_cov_edges_tx(branch, test, csv, shared, ub, hfp)
+            };
+            let +res = Core.Sql.run_tx(db, tx);
+            if res.starts_with("ERROR") { count } else { 1 }
+        }
     }
 }
 

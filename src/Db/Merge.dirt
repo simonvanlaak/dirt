@@ -255,14 +255,17 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
             let +snap_br = "_m0_".concat(src_branch);
             let +ub = Db.Compact.has_defs_blobs(db);
             let +ue = Db.Compact.has_cov_edges(db);
+            let +job = Db.QueueRun.worker_job(db);
+            let _stage = Db.QueueRun.publish(db, job, "staging");
             let +sr = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub));
             if sr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");
                 3
             } else {
                 let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
+                let _checking = Db.QueueRun.publish(db, job, "check");
                 let +crc = Db.Ops.branch_check_or_cached(db, st, src_branch);
-                let +grc = if crc == 0 { Db.Vcs.db_merge_gates(db, st) } else { crc };
+                let +grc = if crc == 0 { Db.Vcs.db_merge_gates(db, st, job) } else { crc };
                 if grc != 0 {
                     let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
                     let _e = Io.println("error: UnverifiedMerge");
@@ -293,6 +296,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
                         let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
                         7
                     } else {
+                        let _commit = Db.QueueRun.publish(db, job, "commit");
                         Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, f"${main_h0}|${st_h0}", do_push, keep)
                     }
                 }
