@@ -321,6 +321,20 @@ fn Db.Policy.has_attr_like_scrape(+nm: String, +dsrc: String) -> bool {
     }
 }
 
+fn Db.Policy.import_visibility(+db: String, +tgt: String, +pol: String, +alw: String) -> String needs { Sqlite } {
+    let +existing = Core.Sql.from("visibility").where_eq("target", tgt);
+    let +cur = Core.Sql.run(db, existing.select("policy"));
+    let +listed = "allowlist";
+    let +hidden = "private";
+    let +open = "public";
+    let +ddl = "Core.Sql.,Cli.Shovel.migrate_loop";
+    let +pinned = tgt == "Core.Sql.run_user_ddl" && cur == listed && Core.Sql.run(db, existing.select("allowlist")) == ddl;
+    let +weaken = (pinned && pol == listed && alw != ddl) || (cur == hidden && pol != hidden) || (cur == listed && pol == open);
+    if tgt.is_empty() == false && (pol == hidden || pol == listed || pol == open) && weaken == false {
+        Core.Sql.run(db, Core.Sql.insert_or_replace("visibility").set("target", tgt).set("policy", pol).set("allowlist", alw))
+    } else { "OK" }
+}
+
 fn Db.Policy.is_automated_actor(+db: String) -> bool needs { Sqlite } {
     let +actor = Db.Schema.get_meta(db, "actor");
     let +model = Db.Schema.get_meta(db, "model");

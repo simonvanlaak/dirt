@@ -15,6 +15,30 @@ fn Test.Policy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: Str
         .wrap_add(assert((pr == "open") == expect_shift, f"${br}: proposal status=${pr}"))
 }
 
+host_test Test.Policy.retired_ddl() {
+    provide { RealProcess, RealFs, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-ddl-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-ddl-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +init = Db.Schema.init_core_tables(db);
+            let +ddl = "Core.Sql.run_user_ddl";
+            let +old = "Core.Sql.,Shovel.";
+            let +exact = "Core.Sql.,Cli.Shovel.migrate_loop";
+            let +set = Governance.Visibility.configure(db, "set", ddl, "allowlist", old);
+            let +deny = Governance.Visibility.update(db, ddl, "allowlist", exact);
+            let +src = Db.Store.db_tee_src_core(db, "dev", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source() -> u64 { 0 }", "fixture");
+            let +copied = Core.Sql.run_tx(db, Db.Schema.copy_branch_tx_ex("main", "dev", false, Db.Compact.has_defs_blobs(db)));
+            let +broad = Governance.Visibility.update(db, ddl, "allowlist", "Core.Sql.,Cli.");
+            let +ok = Governance.Visibility.update(db, ddl, "allowlist", exact);
+            let +reverse = Governance.Visibility.update(db, ddl, "allowlist", old);
+            let _load = Db.Policy.import_visibility(db, ddl, "allowlist", old);
+            let +actual = Core.Sql.run_ro(db, Core.Sql.from("visibility").select("allowlist").where_eq("target", ddl));
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(init && src.starts_with("stored") && copied.starts_with("ERROR") == false && set == 0 && deny == 7 && broad == 7 && ok == 0 && reverse == 7 && actual == exact, f"migration: ${src} ${copied} ${deny} ${broad} ${ok} ${reverse} ${actual}")
+        }
+    }
+}
+
 host_test Test.Policy.selftest_dag_visibility() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_vis_test.db";

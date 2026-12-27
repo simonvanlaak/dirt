@@ -24,11 +24,29 @@ fn Governance.Visibility.list(+db: String) -> u64 needs { Sqlite, Io } {
     0
 }
 
+fn Governance.Visibility.retired_caller(+db: String, +target: String, +policy: String, +allowlist: String) -> bool needs { Sqlite } {
+    target == "Core.Sql.run_user_ddl" && policy == "allowlist" && allowlist == "Core.Sql.,Cli.Shovel.migrate_loop" && Db.Policy.is_self_hosting(db)
+}
+
 fn Governance.Visibility.update(+db: String, +target: String, +policy: String, +allowlist: String) -> u64 needs { Sqlite, Io } {
     let +cur = Core.Sql.run(db, Core.Sql.from("visibility").select("policy").where_eq("target", target));
     let +prot_locked = cur != "" && cur != "OK" && Db.SqlPolicy.is_sql_protected_def(target);
     let +weaken = prot_locked || (cur == "private" && policy != "private") || (cur == "allowlist" && policy == "public");
-    if weaken {
+    let +migrate = cur == policy && Governance.Visibility.retired_caller(db, target, policy, allowlist);
+    if migrate {
+        let +before = Core.Sql.from("visibility").where_eq("target", target).where_eq("policy", policy);
+        let +old = "Core.Sql.,Shovel.";
+        if Core.Sql.run(db, before.select("allowlist")) != old {
+            let _e = Io.println("error: VisibilityRelaxation (expected retired Shovel namespace)");
+            7
+        } else {
+            let +res = Core.Sql.run(db, Core.Sql.update("visibility").set("allowlist", allowlist).where_eq("target", target).where_eq("policy", policy).where_eq("allowlist", old));
+            if res.starts_with("ERROR") || Core.Sql.run(db, before.select("allowlist")) != allowlist {
+                let _e = Io.println("error: VisibilityUpdateFailed");
+                3
+            } else { let _ok = Io.println(f"vis_set: ${target} = ${allowlist}"); 0 }
+        }
+    } else if weaken {
         let _e = Io.println(f"error: VisibilityRelaxation (cannot weaken visibility of '${target}' from '${cur}' to '${policy}')");
         7
     } else {
