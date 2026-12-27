@@ -14,9 +14,10 @@ fn Cli.Registry.decode(+row: String) -> Cli.Contract.Spec {
 }
 
 fn Cli.Registry.describe(+s: Cli.Contract.Spec) -> String {
-    let fields = Cli.Registry.descriptors(s.options);
+    let legacy = if Core.Commands.retired_lookup(s.path) { "\"deprecated\":true,\"replacement\":\"".concat(Cli.Result.replacement(s.path).json_escape()).concat("\",") } else { "" };
+    let fields = Cli.Registry.descriptors(Cli.Registry.primary_options(s));
     let paging = if Cli.Registry.pageable(s) { "true" } else { "false" };
-    f"{\"path\":\"${s.path.json_escape()}\",\"json\":\"${Cli.Registry.json_mode(s)}\",\"policy\":\"${s.policy}\",\"layout\":${s.layout},\"operands\":\"${s.operands.json_escape()}\",\"pagination\":${paging},\"options\":[${Cli.Registry.join(fields, ",")}]}"
+    f"{${legacy}\"path\":\"${s.path.json_escape()}\",\"json\":\"${Cli.Registry.json_mode(s)}\",\"policy\":\"${s.policy}\",\"layout\":${s.layout},\"operands\":\"${s.operands.json_escape()}\",\"pagination\":${paging},\"options\":[${Cli.Registry.join(fields, ",")}]}"
 }
 
 fn Cli.Registry.descriptors(+options: String) -> Vec<String> {
@@ -75,6 +76,15 @@ fn Cli.Registry.pageable(+spec: Cli.Contract.Spec) -> bool {
     spec.mode.pageable
 }
 
+fn Cli.Registry.primary_options(+s: Cli.Contract.Spec) -> String {
+    if s.path == "find" {
+        let keep = for opts = Core.Str.empty_strs(); opt in s.options.split(" ") {
+            if Core.Args.has_flag("--dup --complex --unproved".split(" "), opt) { opts } else { opts.push(opt) }
+        };
+        Cli.Registry.join(keep, " ")
+    } else if s.path == "grep" { "-n ".concat(s.options) } else { s.options }
+}
+
 fn Cli.Registry.resolve(+av: Vec<String>) -> Cli.Contract.Spec {
     let verb = av.get_str(1);
     let pair = f"${verb} ${av.get_str(2)}";
@@ -96,7 +106,7 @@ fn Cli.Registry.stream(+s: Cli.Contract.Spec, +av: Vec<String>) -> bool {
 }
 
 fn Cli.Registry.synopsis(+s: Cli.Contract.Spec) -> String {
-    let opts = s.options.split(" ");
+    let opts = Cli.Registry.primary_options(s).split(" ");
     let args = for acc = ""; o in opts {
         if o == "" { acc } else { f"${acc} [${Cli.Registry.flag_help(o)}]" }
     };
