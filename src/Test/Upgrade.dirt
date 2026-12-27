@@ -114,6 +114,37 @@ host_test Test.Upgrade.native_cache() {
     }
 }
 
+host_test Test.Upgrade.portable_obligations() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +fn_src = "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }";
+            let +nm = "Consumer.tags";
+            let _old = Db.Store.db_tee_src_core(db, "old", "tag", fn_src, "original");
+            let _test = Db.Store.db_tee_src_core(db, "old", nm, "host_test Consumer.tags() { provide { RealIo } { let ok = tag(7) == 1 && tag(8) == 2; if ok { 0 } else { let _ = Io.println(\"failed\"); 1 } } }", "examples");
+            let _new = Db.Store.db_tee_src_core(db, "new", "tag", fn_src, "candidate");
+            let _exact = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
+
+            let (err, tx) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx());
+            let +stored = Core.Sql.run_tx(db, tx);
+            let +replayed = Db.Obligations.replay(db, "new");
+            let +dir = job.concat("/copy/src/");
+            let +mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+            let +exported = Db.Vcs.db_export_dir(db, "new", dir);
+            let +copy = job.concat("/copy/dirt.db");
+            let +hydrated = Db.Repo.hydrate_main_from_src(copy, job.concat("/copy/"), true);
+            let +ok = Db.Obligations.replay(copy, "main");
+            let _branch = Db.Vcs.db_branch_create(copy, "later");
+            let _edit = Db.Store.db_tee_src_core(copy, "later", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "weaker");
+            let +missing = Db.Obligations.replay(copy, "later");
+            let +flat = Db.Portable.source(db, "new");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(err == "" && stored.starts_with("ERROR") == false && replayed == "" && mk.starts_with("0\n") && exported == 0 && hydrated == 0 && ok == "" && missing.starts_with("DirtObligation.") && flat.contains("const DirtObligation."), f"portable export=${exported} hydrate=${hydrated} replay=${ok} weaker=${missing}")
+        }
+    }
+}
+
 host_test Test.Upgrade.selftest_check_upgrade() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();

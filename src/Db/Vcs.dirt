@@ -126,7 +126,7 @@ fn Db.Vcs.db_drop_branch_quiet(+db: String, +b: String) -> u64 needs { Sqlite, I
 }
 
 fn Db.Vcs.db_export(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
+    let +src = Db.Portable.source(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -143,7 +143,7 @@ fn Db.Vcs.db_export(+db: String, +branch: String, +out_path: String) -> u64 need
 fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
     let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END", "").order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN ord ELSE 0 END", "").order_by("name", ""));
-    if rows == "" || rows == "OK" || rows.starts_with("ERROR") {
+    if rows.is_empty() || rows == "OK" || rows.starts_with("ERROR") {
         let _e = Io.println(f"error: BranchEmpty (${branch})");
         3
     } else {
@@ -151,16 +151,21 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> u64 need
         let +names = rows.split("\n");
         let +nss = Db.Vcs.ns_collect_list(names.len().wrap_add(1), names, 0, Core.Util.empty_u64_map(), Core.Str.empty_strs());
         let +n = Db.Vcs.ns_export_loop(nss.len().wrap_add(1), db, branch, d, names, nss, 0, 0);
+        let +extra = Db.Portable.render(db, branch);
+        let +saved = extra.is_empty() || (extra.starts_with("ERROR") == false && Core.Fs.write_ok(d.concat("_obligations.dirt"), extra));
         let _ro = Core.Proc.run_out("sh", "-c", f"find '${d}' -name '*.dirt' -exec chmod 444 {} + 2>/dev/null || true", "", "", "");
         let +mf = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
-        let _wm = Core.Fs.write_ok(d.concat("_manifest.txt"), mf);
-        let _meta = if branch == "main" {
+        let +manifest = if extra.is_empty() { mf } else { mf.concat("_obligations.dirt\n") };
+        let +written = saved && Core.Fs.write_ok(d.concat("_manifest.txt"), manifest);
+        let _meta = if written && branch == "main" {
             Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d))))
         } else {
             "OK"
         };
+        if written == false { 3 } else {
         let _p = Io.println(f"exported_dir: ${d} (${n.to_string()} namespace files)");
         0
+        }
     }
 }
 
@@ -396,7 +401,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
     } else {
         let +grem = Core.Sql.run(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
         let +gbr = Core.Sql.run(db, Core.Sql.from("remotes").select("git_branch").where_eq("name", "main"));
-        let +src = Db.Store.db_load_branch_src(db, "main");
+        let +src = Db.Portable.source(db, "main");
         let +is_dir = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
         let +gm = Db.Mirror.resolve_git_mirror(db, exp_raw);
         let +gm_parts = gm.split("\n");

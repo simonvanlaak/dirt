@@ -1,0 +1,56 @@
+fn Db.Portable.check(+db: String, +st: String) -> String needs { Sqlite } {
+    let +keys = Core.Sql.run_ro(db, Core.Sql.from("defs").select("DISTINCT name").where_in("branch", Core.Str.empty_strs().push("main").push(st)).where("name","LIKE","DirtObligation.%").order_by("name",""));
+    if keys.starts_with("ERROR") { "portable obligation query failed" }
+    else if keys == "" || keys == "OK" { "" } else {
+        for err = ""; nm in keys.split("\n") {
+            let +decl = Db.Schema.get_def_src(db, st, nm).trim();
+            let +prefix = f"const ${nm}: String = \"";
+            if decl.starts_with(prefix) == false || decl.ends_with("\";") == false { break nm } else {
+                let +data = Core.Fmt.dirt_unescape(decl.slice(prefix.len(), decl.len() -| 2));
+                let +cut = Core.Str.find_sub_loop(data.len() +% 1, data, "\n", 0);
+                if cut >= data.len() || Db.Portable.name(data) != nm { break nm } else {
+                    let +deps = data.slice(0, cut).replace(",", "\n");
+                    if Db.Obligations.prove(db, st, deps, data.slice(cut +% 1, data.len())) { err } else { break nm }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Portable.name(+payload: String) -> String {
+    let +digest = Core.Hash.content_hash(payload).replace("a","A").replace("b","B").replace("c","C").replace("d","D").replace("e","E").replace("f","F");
+    "DirtObligation.V1_".concat(digest)
+}
+
+fn Db.Portable.render(+db: String, +br: String) -> String needs { Sqlite } {
+    let +has = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "example_obligations"));
+    if has.starts_with("ERROR") { "ERROR" }
+    else if has != "1" { "" } else {
+        let +keys = Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("id").order_by("id", ""));
+        if keys.starts_with("ERROR") { "ERROR" }
+        else if keys.is_empty() || keys == "OK" { "" } else {
+            for out = ""; key in keys.split("\n") {
+                let +row = Core.Sql.from("example_obligations").where_eq("id", key);
+                let +deps = Core.Sql.run_ro(db, row.select("deps"));
+                let +goal = Core.Sql.run_ro(db, row.select("goal"));
+                let +data = deps.replace("\n", ",").concat("\n").concat(goal);
+                let +nm = Db.Portable.name(data);
+                let +existing = Db.Schema.get_def_src(db, br, nm);
+                let +decl = f"const ${nm}: String = \"${data.json_escape()}\";";
+                if deps.starts_with("ERROR") || goal.starts_with("ERROR") || deps.is_empty() || goal.is_empty() { break "ERROR" }
+                else if existing.is_empty() || existing == "OK" { out.concat(decl).concat("\n") }
+                else if existing.trim() == decl { out }
+                else { break "ERROR" }
+            }
+        }
+    }
+}
+
+fn Db.Portable.source(+db: String, +br: String) -> String needs { Sqlite } {
+    let +extra = Db.Portable.render(db, br);
+    if extra.starts_with("ERROR") { "ERROR" } else {
+        let +src = Db.Store.db_load_branch_src(db, br);
+        if extra == "" { src } else { src.concat("\n").concat(extra) }
+    }
+}
+
