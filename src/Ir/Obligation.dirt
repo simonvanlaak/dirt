@@ -1,0 +1,162 @@
+struct Ir.Obligation.Args { params:String,values:String }
+
+struct Ir.Obligation.Contract { owner:String, member:String, params:String, args:String, types:String }
+
+fn Ir.Obligation.checked(+prior:String,+err:String,+original:String,+unique:String) -> String {
+    if prior == "" && err == "" { unique } else { original }
+}
+
+fn Ir.Obligation.compile(+src:String,+owner:String,+decl:String,+ts:TokStream) -> String {
+    let +ordinary = Ir.EffectLaws.declaration(owner,decl,ts);
+    if decl.contains(".") { Ir.Obligation.instantiate(src,owner,decl,ts,ordinary) } else { ordinary }
+}
+
+fn Ir.Obligation.config(rem:u64,+types:Vec<String>,i:u64,+params:String,+values:String,+name:String) -> Ir.Obligation.Args {
+    if rem == 0 || i >= types.len() { Ir.Obligation.Args { params:params,values:values } } else {
+        let +sep = if i == 0 { "" } else { "," };
+        Ir.Obligation.config(rem.sat_sub(1),types,i.wrap_add(1),f"${params}${sep}${name}:${types.get_str(i)}",f"${values}${sep}${name}",name.concat("_"))
+    }
+}
+
+fn Ir.Obligation.contract(+owner:String,+decl:String,+ts:TokStream) -> Ir.Obligation.Contract {
+    let +p = Ir.Parameters.parse_params(ts,1,Core.Util.empty_u64_map());
+    Ir.Obligation.Contract { owner:owner,member:ts.texts.get_str(0),params:Ir.Obligation.params(decl,ts.offsets,p.pos),args:p.param_names_csv,types:p.vtypes.get_str("$ptys") }
+}
+
+fn Ir.Obligation.instantiate(+src:String,+owner:String,+decl:String,+ts:TokStream,+ordinary:String) -> String {
+    for result = ordinary; predicate in Ir.Obligation.plan(ordinary) {
+        let +full = Syntax.Lex.lex_source(src);
+        let +contract = Ir.Obligation.contract(owner,decl,ts);
+        predicate.concat(Ir.Obligation.unique(src,full,Ir.Obligation.providers(full.kinds.len(),full,0,contract,"")))
+    }
+}
+
+fn Ir.Obligation.layer(+ts:TokStream,i:u64,+c:Ir.Obligation.Contract) -> String {
+    let +pos = i.wrap_add(2);
+    let +p = if ts.kinds.get_u64(pos) == 4 { Ir.Parameters.parse_params(ts,pos,Core.Util.empty_u64_map()) } else {
+        ParamsRes { pos:pos,c_params:"",c_types:"",smt_params:"",smt_decls:"",first_param:"",param_names_csv:"",vtypes:Core.Str.empty_str_map() }
+    };
+    let +previous = ts.texts.get_str(i.sat_sub(1));
+    let +actual = ts.texts.get_str(p.pos.wrap_add(1));
+    if Ir.Obligation.match_layer(ts.texts.get_str(i),previous,actual,c.owner) {
+        Ir.Obligation.provider(c,ts.texts.get_str(i.wrap_add(1)),p.vtypes.get_str("$ptys"))
+    } else { "" }
+}
+
+fn Ir.Obligation.match_layer(+word:String,+previous:String,+actual:String,+contract:String) -> bool {
+    word == "layer" && previous != "extern" && actual == contract
+}
+
+fn Ir.Obligation.missing(+key:String,known:bool,+src:String) -> String {
+    if key != "" && known { "" } else { src.concat("\n") }
+}
+
+fn Ir.Obligation.params(+decl:String,+offsets:Vec<u64>,after:u64) -> String {
+    decl.slice(offsets.get_u64(2),offsets.get_u64(after.sat_sub(1)))
+}
+
+fn Ir.Obligation.plan(+decl:String) -> Vec<String> {
+    if decl.starts_with("\nfn ") { Core.Str.empty_strs().push(decl) } else { Core.Str.empty_strs() }
+}
+
+fn Ir.Obligation.provider(+contract:Ir.Obligation.Contract,+name:String,+types:String) -> String {
+    let +fields = types.split(";");
+    let +args = if types == "" { Ir.Obligation.Args { params:"",values:"" } } else { Ir.Obligation.config(fields.len(),fields,0,"","","__layer_arg") };
+    Ir.Obligation.render(contract.owner,contract.member,name,contract.params,contract.args,args.params,args.values)
+}
+
+fn Ir.Obligation.providers(rem:u64,+ts:TokStream,i:u64,+c:Ir.Obligation.Contract,+acc:String) -> String {
+    if rem == 0 { acc } else {
+        let +extra = if ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "layer" { Ir.Obligation.layer(ts,i,c) } else { "" };
+        Ir.Obligation.providers(rem.sat_sub(1),ts,i.wrap_add(1),c,acc.concat(extra))
+    }
+}
+
+fn Ir.Obligation.render(+effect:String,+member:String,+layer:String,+params:String,+args:String,+config:String,+values:String) -> String {
+    let +provider = if values == "" { layer } else { f"${layer}(${values})" };
+    let +all = if config == "" { params } else { f"${params}, ${config}" };
+    f"\nlaw ${effect}.${member}__${layer}(${all}) -> { provide { ${provider} } { ${effect}.${member}(${args}) } }\n"
+}
+
+fn Ir.Obligation.signature(+kind:String,+name:String,+src:String) -> String {
+    let +prefix = "law ".concat(name);
+    if kind == "law" && src.starts_with(prefix.concat("(")) { src.slice(prefix.len(),src.len()) } else { "" }
+}
+
+fn Ir.Obligation.split(+src:String,+ts:TokStream) -> SplitRes {
+    Ir.Split.split_decls_loop(Ir.Coro.source_fuel(src),src,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map())
+}
+
+fn Ir.Obligation.unique(+src:String,+ts:TokStream,+generated:String) -> String {
+    let +prior = Ir.Obligation.split(src,ts);
+    let +parts = Ir.Obligation.split(generated,Syntax.Lex.lex_source(generated));
+    let +known = for m = Core.Util.empty_u64_map(); i in 0..prior.names.len() {
+        m.insert(Ir.Obligation.signature(prior.kinds.get_str(i),prior.names.get_str(i),prior.srcs.get_str(i)),1)
+    };
+    let +out = for acc = StrBuf::new(); i in 0..parts.names.len() {
+        let +body = parts.srcs.get_str(i);
+        let +key = Ir.Obligation.signature(parts.kinds.get_str(i),parts.names.get_str(i),body);
+        acc.push(Ir.Obligation.missing(key,known.contains(key),body))
+    };
+    Ir.Obligation.checked(prior.err,parts.err,generated,out.finish())
+}
+
+law Ir.Obligation.bounds(s:String) -> {
+    Ir.Obligation.params(s,Vec::new().push(0).push(1).push(2).push(7),4) == s.slice(2,7)
+}
+
+law Ir.Obligation.checked_spec(a:String,b:String,x:String,y:String) -> {
+    Ir.Obligation.checked(a,b,x,y) == (if a == "" && b == "" { y } else { x })
+}
+
+law Ir.Obligation.config_pair(t:String) -> {
+    let +pair = Ir.Obligation.config(2,Vec::new().push(t).push("bool"),0,"","","cfg");
+    pair.params == f"cfg:${t},cfg_:bool" && pair.values == "cfg,cfg_"
+}
+
+law Ir.Obligation.config_spec(t:String) -> {
+    let +a = Ir.Obligation.config(1,Vec::new().push(t),0,"","","cfg");
+    let +c = Ir.Obligation.config(1,Vec::new().push(t).push("bool"),1,"x:u64","x","y");
+    let +e = Ir.Obligation.config(1,Vec::new(),0,t,t,"y");
+    a.params == f"cfg:${t}" && a.values == "cfg" && c.params == "x:u64,y:bool" && c.values == "x,y" && e.params == t && e.values == t
+}
+
+law Ir.Obligation.distinct(layer:String) -> {
+    Ir.Obligation.render("E","id",layer,"x:u64","x","","") == f"\nlaw E.id__${layer}(x:u64) -> { provide { ${layer} } { E.id(x) } }\n"
+    && Ir.Obligation.render("E","id",layer,"x:u64","x","cfg:u64","cfg") == f"\nlaw E.id__${layer}(x:u64, cfg:u64) -> { provide { ${layer}(cfg) } { E.id(x) } }\n"
+}
+
+law Ir.Obligation.explicit_spec(s:String) -> {
+    Ir.Obligation.plan(s) == (if s.starts_with("\nfn ") { Core.Str.empty_strs().push(s) } else { Core.Str.empty_strs() })
+}
+
+law Ir.Obligation.later(name:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1).push(1).push(1).push(1),texts:Vec::new().push("}").push("layer").push(name).push(":").push("E"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    let +c = Ir.Obligation.Contract { owner:"E",member:"id",params:"x:u64",args:"x",types:"u64" };
+    Ir.Obligation.providers(2,ts,0,c,"") == Ir.Obligation.render("E","id",name,"x:u64","x","","")
+}
+
+law Ir.Obligation.match_exact(w:String,p:String,a:String,e:String) -> {
+    Ir.Obligation.match_layer(w,p,a,e) == (w == "layer" && p != "extern" && a == e)
+}
+
+law Ir.Obligation.missing_spec(key:String,known:bool,s:String) -> {
+    Ir.Obligation.missing(key,known,s) == (if key != "" && known { "" } else { s.concat("\n") })
+}
+
+law Ir.Obligation.plain(name:String) -> {
+    let +c = Ir.Obligation.Contract { owner:"E",member:"id",params:"x:u64",args:"x",types:"u64" };
+    Ir.Obligation.provider(c,name,"") == Ir.Obligation.render("E","id",name,"x:u64","x","","")
+}
+
+law Ir.Obligation.signature_spec(k:String,n:String,s:String) -> {
+    let +prefix = "law ".concat(n);
+    Ir.Obligation.signature(k,n,s) == (if k == "law" && s.starts_with(prefix.concat("(")) { s.slice(prefix.len(),s.len()) } else { "" })
+}
+
+law Ir.Obligation.single(name:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1).push(1).push(1).push(1),texts:Vec::new().push("layer").push(name).push(":").push("E"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    let +c = Ir.Obligation.Contract { owner:"E",member:"id",params:"x:u64",args:"x",types:"u64" };
+    Ir.Obligation.providers(1,ts,0,c,"") == Ir.Obligation.render("E","id",name,"x:u64","x","","")
+}
+

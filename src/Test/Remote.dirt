@@ -45,6 +45,15 @@ host_test Test.Remote.inherited_predicate() {
     }
 }
 
+host_test Test.Remote.invalid_provider() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite,RealArena } {
+        let +src = "effect Identity { fn id(x:u64) -> u64; law same(x:u64) -> { Identity.id(x) == x } } layer Configured(t:u64) : Identity { fn id(x:u64) -> u64 { x } } fn main() -> u64 { 0 }";
+        let +bad = src.replace("{ x }","{ t }");
+        let +cr = Emit.Build.check_dirt_source(bad);
+        if cr.err == "" && cr.law_names.get_str(0) == "Identity.same__Configured" && Db.Mut.check_mut_src_inproc(src) == 0 && Db.Mut.check_mut_src_inproc(bad) == 1 { 0 } else { let _msg = Io.println(cr.err.concat(Ir.Coro.expand_source(bad))); 1 }
+    }
+}
+
 host_test Test.Remote.local_effects() {
     provide { RealIo } {
         let +src = "effect Echo { fn list() -> u64; }\nfn label() -> String { \"@remote effect Echo\" }\n";
@@ -81,6 +90,16 @@ struct Failure { code:u64,message:String }
         let (_c,c) = Emit.Remote.input(src.replace("Red,","Red { n:u64 },"),false);
         if im.err.is_empty() && a.err.contains("recursive wire type") && b.err.contains("Unknown") && c.err.contains("Color") { 0 }
         else { let _log = Io.println(im.err.concat(a.err).concat(b.err).concat(c.err)); 1 }
+    }
+}
+
+host_test Test.Remote.provider_selection() {
+    provide { RealIo } {
+        let +src = "layer A : Identity { fn id(x:u64) -> u64 { x } } extern layer External : Identity { } layer Other : Nothing { } layer B(t:u64) : Identity { fn id(x:u64) -> u64 { x } }";
+        let +body = "same(x:u64) -> { Identity.id(x) == x }";
+        let +out = Ir.Obligation.instantiate(src,"Identity",body,Syntax.Lex.lex_source(body),"\nfn Identity.same");
+        let +ok = out.contains("law Identity.same__A(x:u64)") && out.contains("law Identity.same__B(x:u64, __layer_arg:u64)") && out.contains("provide { B(__layer_arg) }") && !out.contains("__Other") && !out.contains("__External");
+        if ok { 0 } else { let _msg = Io.println(out); 1 }
     }
 }
 
