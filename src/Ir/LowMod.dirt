@@ -66,7 +66,7 @@ fn Ir.LowMod.impl_methods(
         Ir.Arena.low_ok(ar, ds, 0, np, "", 0)
     } else if ts.texts.get_str(pos) == "fn" {
         let +mname = ts.texts.get_str(pos.wrap_add(1));
-        let +pr = Parse.Syntax.parse_impl_params(ts, pos.wrap_add(2), type_name, syms.enum_set);
+        let +pr = Ir.Parameters.parse_impl_params(ts, pos.wrap_add(2), type_name, syms.enum_set);
         let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "Unit", cty: "uint8_t" } };
         let +cname = f"${type_name}__${trait_name}__${mname}";
         let +vt = pr.vtypes.insert("$cur_fn", cname).insert("$cur_ret", tr.bty).insert("$tail", "0");
@@ -226,7 +226,7 @@ fn Ir.LowMod.mod_loop_p1(rem: u64,
             Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0)
         } else if kw == "extern" {
             let +p_col = if ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
-                Parse.Syntax.parse_params(ts, pos.wrap_add(3), syms.enum_set).pos
+                Ir.Parameters.parse_params(ts, pos.wrap_add(3), syms.enum_set).pos
             } else {
                 pos.wrap_add(3)
             };
@@ -251,7 +251,7 @@ fn Ir.LowMod.mod_loop_p2(rem: u64,
         if kw == "layer" {
             let +lname = ts.texts.get_str(pos.wrap_add(1));
             let +p_col = if ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
-                Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set).pos
+                Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set).pos
             } else {
                 pos.wrap_add(2)
             };
@@ -263,7 +263,7 @@ fn Ir.LowMod.mod_loop_p2(rem: u64,
             }
         } else if kw == "proof" {
             let +pname = ts.texts.get_str(pos.wrap_add(1));
-            let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+            let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set);
             let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
             let +perr = Smt.validate_manual_proof(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos, pname, syms, false);
@@ -329,12 +329,12 @@ fn Ir.LowMod.mod_loop_p4(rem: u64,
             let +fname = ts.texts.get_str(pos.wrap_add(1));
             if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
                 let +ar_ang = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
-                let +pr = Parse.Syntax.parse_params(ts, ar_ang.pos, syms.enum_set);
+                let +pr = Ir.Parameters.parse_params(ts, ar_ang.pos, syms.enum_set);
                 let +tr = Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1));
                 let +next_pos = Core.Ast.skip_braced(rem, ts, tr.pos.wrap_add(1), 1);
                 Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0)
             } else {
-                let +pr = Parse.Syntax.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+                let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set);
                 let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" } };
                 let +nr = if ts.texts.get_str(tr.pos) == "needs" { Syntax.Effects.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "") } else { ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" } };
                 let +is_exp = syms.fn_export.get_u64(fname);
@@ -454,6 +454,7 @@ fn Ir.LowMod.ns_builtin_p2(fuel: u64,
     } else {
         let +txt = ts.texts.get_str(pos);
         let +vname = ts.texts.get_str(pos.wrap_add(2));
+        let +variants = syms.struct_fields.get_str("$enum_variants:".concat(txt));
         if vname == "new" && syms.struct_fields.contains("$ref_base:".concat(txt)) {
             let +bty = syms.struct_fields.get_str("$ref_base:".concat(txt));
             let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
@@ -475,12 +476,13 @@ fn Ir.LowMod.ns_builtin_p2(fuel: u64,
             }
         } else if vname == "from_json" && syms.struct_fields.contains("$fields:".concat(txt)) {
             Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${txt}::from_json cannot derive a decoder for this struct", "check nested fields: Option<Struct> is unsupported. Decode optional objects separately"))
+        } else if !variants.is_empty() && !",".concat(variants).concat(",").contains(",".concat(vname).concat(",")) {
+            Ir.Arena.low_err(ar,ds,pos,counter,Core.Fmt.fmt_diag("UnknownVariant",ts,pos,"unknown variant ".concat(txt).concat("::").concat(vname),""))
         } else if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
             let +fr = Ir.Low.fields(fuel.sat_sub(1), ts, pos.wrap_add(4), syms, vtypes, ar, ds, counter, 0);
-            if fr.err != "" { fr } else {
-                let (ar1, nid) = Ir.Arena.push(fr.arena, 43, txt, txt, txt, vname, fr.node, 0, 0, 1);
-                Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, txt, fr.counter)
-            }
+            Ir.Payload.lower(syms,ts,pos,txt,vname,fr)
+        } else if syms.struct_fields.contains("$fields:".concat(txt).concat("::").concat(vname)) {
+            Ir.Arena.low_err(ar,ds,pos,counter,Core.Fmt.fmt_diag("TypeMismatch",ts,pos,"missing enum payload for ".concat(txt).concat("::").concat(vname),""))
         } else if syms.enum_set.contains(txt) == false && Core.Fmt.hallucination_hint(txt) != "" {
             Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownType", ts, pos, f"unknown type '${txt}'", Core.Fmt.hallucination_hint(txt)))
         } else {

@@ -1,0 +1,143 @@
+struct Emit.Wire.Plan { code:String, seen:Map<String,u64> }
+
+fn Emit.Wire.container(optional:bool) -> (String,String) {
+    if optional {
+        ("match value { Some(v) => Rpc.Wire.encode_$inner(v), None => \"null\", }",
+         "if raw == \"null\" { Ok(None) } else { let item = Rpc.Wire.decode_$inner(raw)?; Ok(Some(item)) }")
+    } else {
+        (r#"let (body,_n) = for (s,n) = ("",0); v in value {
+            let sep = if n == 0 { "" } else { "," };
+            (s.concat(sep).concat(Rpc.Wire.encode_$inner(v)),n.sat_add(1))
+        };
+        "[".concat(body).concat("]")"#,
+        r#"let parts = Rpc.Wire.parts(raw,91,93)?;
+        let items = for xs = Vec::new(); part in parts {
+            let v = Rpc.Wire.decode_$inner(part)?;
+            xs.push(v)
+        };
+        Ok(items)"#)
+    }
+}
+
+fn Emit.Wire.emit(+ty:String,+inner:String,+shape:String) -> String {
+    let (enc,dec) = if !inner.is_empty() { Emit.Wire.container(ty.starts_with("Option<")) }
+        else if shape.starts_with("#") { Emit.Wire.tags(shape.slice(1,shape.len())) }
+        else { Emit.Wire.record(shape) };
+    let +src = f"\nfn Rpc.Wire.encode_$id(value:$type) -> String { ${enc} }\nfn Rpc.Wire.decode_$id(raw:String) -> Result<$type,Rpc.WireError> { ${dec} }\n";
+    src.replace("$type",ty).replace("$id",Emit.Wire.id(ty)).replace("$inner",Emit.Wire.id(inner))
+}
+
+fn Emit.Wire.generate(+ops:Vec<Emit.Remote.Op>,+idx:Emit.Remote.Index,+ts:TokStream) -> Result<String,Emit.Remote.Diagnostic> {
+    let +plan = for acc = Emit.Wire.Plan { code:"",seen:Core.Util.empty_u64_map() }; op in ops {
+        let +req = if op.rich_in { Emit.Wire.visit(24,op.input,idx,ts,op.pos,acc)? } else { acc };
+        if op.rich_out { Emit.Wire.visit(24,op.output,idx,ts,op.pos,req)? } else { req }
+    };
+    Ok(if plan.code.is_empty() { "" } else { Emit.Wire.runtime().concat(plan.code) })
+}
+
+fn Emit.Wire.id(+ty:String) -> String {
+    ty.replace("_","_u").replace(".","_d").replace("<","_l").replace(">","_r")
+}
+
+fn Emit.Wire.record(+fields:String) -> (String,String) {
+    let (enc,dec,init,_n) = for (a,b,c,i) = ("\"{\"","let parts = Rpc.Wire.parts(raw,123,125)?;\n","",0); field in fields.split(",") {
+        let +pair = field.split(":");
+        let +key = pair.get_str(0);
+        let +id = Emit.Wire.id(pair.get_str(1));
+        let +sep = if i == 0 { "" } else { "," };
+        let +e = f".concat(\"${sep}\\\"${key}\\\":\").concat(Rpc.Wire.encode_${id}(value.${key}))";
+        let +v = i.to_string();
+        let +d = f"let raw${v} = Rpc.Wire.field(parts.get_str(${v}),\"${key}\")?;\nlet v${v} = Rpc.Wire.decode_${id}(raw${v})?;\n";
+        (a.concat(e),b.concat(d),c.concat(f"${key}:v${v},"),i.wrap_add(1))
+    };
+    (enc.concat(".concat(\"}\")"),dec.concat(f"if parts.len() != ${_n} { Err(Rpc.WireError { code:7 }) } else { Ok($type { ${init} }) }"))
+}
+
+fn Emit.Wire.runtime() -> String {
+    r#"
+error Rpc.WireError { code:u64 }
+struct Rpc.TextValue { v:String }
+struct Rpc.NumberValue { v:u64 }
+
+fn Rpc.Wire.encode_String(value:String) -> String {
+    let json = Rpc.TextValue { v:value }.to_json();
+    json.slice(5,json.len().sat_sub(1))
+}
+
+fn Rpc.Wire.decode_String(raw:String) -> Result<String,Rpc.WireError> {
+    match Rpc.TextValue::from_json("{\"v\":".concat(raw).concat("}")) {
+        Ok(v) => if Rpc.Wire.encode_String(v.v) == raw { Ok(v.v) } else { Err(Rpc.WireError { code:1 }) },
+        Err(_e) => Err(Rpc.WireError { code:1 }),
+    }
+}
+
+fn Rpc.Wire.encode_u64(value:u64) -> String { value.to_string() }
+
+fn Rpc.Wire.decode_u64(raw:String) -> Result<u64,Rpc.WireError> {
+    match Rpc.NumberValue::from_json("{\"v\":".concat(raw).concat("}")) {
+        Ok(n) => if n.v.to_string() == raw { Ok(n.v) } else { Err(Rpc.WireError { code:2 }) },
+        Err(_e) => Err(Rpc.WireError { code:2 }),
+    }
+}
+
+fn Rpc.Wire.encode_bool(value:bool) -> String { if value { "true" } else { "false" } }
+
+fn Rpc.Wire.decode_bool(raw:String) -> Result<bool,Rpc.WireError> {
+    if raw == "true" { Ok(true) } else if raw == "false" { Ok(false) } else { Err(Rpc.WireError { code:3 }) }
+}
+
+fn Rpc.Wire.parts(raw:String,open:u64,close:u64) -> Result<Vec<String>,Rpc.WireError> {
+    let last = raw.len().sat_sub(1);
+    if last < 1 || raw.byte_at(0) != open || raw.byte_at(last) != close { Err(Rpc.WireError { code:4 }) }
+    else if last == 1 { Ok(Vec::new()) } else {
+        let (items,start,depth,quote) = for (xs,from,n,q) = (Vec::new(),1,0,0); i in 1..last {
+            let b = raw.byte_at(i);
+            if q == 2 { (xs,from,n,1) }
+            else if b == 92 && q == 1 { (xs,from,n,2) }
+            else if b == 34 { (xs,from,n,if q == 0 { 1 } else { 0 }) }
+            else if q == 1 { (xs,from,n,1) }
+            else if b == 123 || b == 91 { (xs,from,n.sat_add(1),0) }
+            else if b == 125 || b == 93 {
+                if n == 0 { break (xs,from,1,0) } else { (xs,from,n.sat_sub(1),0) }
+            } else if b == 44 && n == 0 { (xs.push(raw.slice(from,i)),i.sat_add(1),n,0) }
+            else { (xs,from,n,0) }
+        };
+        if quote != 0 || depth != 0 || start >= last { Err(Rpc.WireError { code:5 }) }
+        else { Ok(items.push(raw.slice(start,last))) }
+    }
+}
+
+fn Rpc.Wire.field(pair:String,key:String) -> Result<String,Rpc.WireError> {
+    let prefix = "\"".concat(key).concat("\":");
+    if pair.starts_with(prefix) { Ok(pair.slice(prefix.len(),pair.len())) }
+    else { Err(Rpc.WireError { code:6 }) }
+}
+"#
+}
+
+fn Emit.Wire.tags(+variants:String) -> (String,String) {
+    let (enc,dec) = for (a,b) = ("match value { ",""); tag in variants.split(",") {
+        (a.concat(f"$type::${tag} => \"\\\"${tag}\\\"\", "),b.concat(f"if raw == \"\\\"${tag}\\\"\" { Ok($type::${tag}) } else "))
+    };
+    (enc.concat("}"),dec.concat("{ Err(Rpc.WireError { code:8 }) }"))
+}
+
+fn Emit.Wire.visit(rem:u64,+ty:String,+idx:Emit.Remote.Index,+ts:TokStream,p:u64,+plan:Emit.Wire.Plan) -> Result<Emit.Wire.Plan,Emit.Remote.Diagnostic> {
+    if rem == 0 { Err(Emit.Remote.problem(ts,p,"remote wire nesting exceeds 24 levels")) }
+    else if ty == "String" || ty == "u64" || ty == "bool" || plan.seen.get_u64(ty) == 2 { Ok(plan) } else {
+        let +shape = idx.records.get_str(ty);
+        let +inner = if ty.starts_with("Vec<") { ty.slice(4,ty.len().sat_sub(1)) }
+            else if ty.starts_with("Option<") { ty.slice(7,ty.len().sat_sub(1)) } else { "" };
+        let _ok = Emit.Remote.require(ts,p,!plan.seen.contains(ty) && (!inner.is_empty() || !shape.is_empty()),"unsupported or recursive wire type ".concat(ty))?;
+        let +start = Emit.Wire.Plan { code:plan.code,seen:plan.seen.insert(ty,1) };
+        let +next = if !inner.is_empty() { Emit.Wire.visit(rem.sat_sub(1),inner,idx,ts,p,start)? }
+            else if shape.starts_with("#") { start } else {
+                for acc = start; field in shape.split(",") {
+                    let +child = field.split(":").get_str(1);
+                    Emit.Wire.visit(rem.sat_sub(1),child,idx,ts,p,acc)?
+                }
+            };
+        Ok(Emit.Wire.Plan { code:next.code.concat(Emit.Wire.emit(ty,inner,shape)),seen:next.seen.insert(ty,2) })
+    }
+}
+

@@ -145,6 +145,7 @@ fn Emit.Build.emit_web_host_js() -> String {
   const readStr = (p) => p ? dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p)))) : "";
   const writeStr = (s) => { const b = enc.encode(s), p = ex.dirt_wasm_alloc(BigInt(b.length + 1)), v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
   const resetHeap = () => { if (ex.dirt_wasm_heap_reset) ex.dirt_wasm_heap_reset(); };
+  const latest = new Map();
   let stateJson = "", currentTree = null;
   const env = {
     dirt_dom_create: (tp) => { const id = nextId++; nodes.set(id, document.createElement(readStr(tp))); return id; },
@@ -168,7 +169,15 @@ fn Emit.Build.emit_web_host_js() -> String {
         if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
       }
       const opts = m === "GET" || m === "HEAD" ? { method: m, headers, credentials: "same-origin" } : { method: m, headers, body: b, credentials: "same-origin" };
-      fetch(u, opts).then((r) => r.text().then((t) => dispatch(cb, `${r.status}\n${t}`))).catch((e) => dispatch(cb, "0\nERR:" + e));
+      const remote = u === "/rpc/" + cb, id = nextId++;
+      if (remote) latest.set(cb, id);
+      const finish = value => {
+        if (remote && latest.get(cb) !== id) return;
+        if (remote) latest.delete(cb);
+        dispatch(cb, value);
+      };
+      fetch(u, opts).then(async r => r.status + "\n" + await r.text())
+        .then(finish, e => finish("0\nERR:" + e));
       return 1n;
     },
     dirt_web_post_message: (op, mp) => { if (window.parent) window.parent.postMessage(readStr(mp), readStr(op) || "*"); return 1; },
@@ -189,14 +198,25 @@ fn Emit.Build.emit_web_host_js() -> String {
     const prev = new Set(Array.from(el.attributes).map((a) => a.name));
     for (const [k, v] of Object.entries(attrs)) {
       prev.delete(k);
-      if (k === "value" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) { if (document.activeElement !== el && el.value !== v) el.value = v; }
-      else if (k === "checked" && el.tagName === "INPUT") { el.checked = v === "true" || v === "checked"; }
-      else if (k === "disabled" || k === "open") { if (v === "true" || v === k) el.setAttribute(k, ""); else el.removeAttribute(k); }
+      if (k === "value" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) { if (el.value !== v && !el.__duiComposing) {
+          const active = document.activeElement === el && el.selectionStart != null;
+          const start = el.selectionStart, end = el.selectionEnd, dir = el.selectionDirection;
+          el.value = v;
+          if (active) el.setSelectionRange(start, end, dir);
+        } }
+      else if (k === "checked" && el.tagName === "INPUT") { const on = v === "true" || v === "checked"; if (el.checked !== on) el.checked = on; }
+      else if (k === "disabled" || k === "open") { el.toggleAttribute(k, v === "true" || v === k); }
       else if (el.getAttribute(k) !== v) el.setAttribute(k, v);
     }
     for (const old of prev) el.removeAttribute(old);
+    if (el.__duiChecked && !("checked" in attrs)) el.checked = false;
+    el.__duiChecked = "checked" in attrs;
   }
   function bindEvents(el, events = {}) {
+    if (!el.__duiEvents && (el.tagName === "TEXTAREA" || el.tagName === "INPUT")) {
+      el.addEventListener("compositionstart", () => { el.__duiComposing = true; });
+      el.addEventListener("compositionend", () => { el.__duiComposing = false; });
+    }
     el.__duiEvents = events;
     for (const ev of Object.keys(events)) {
       if (el.__duiBound && el.__duiBound.has(ev)) continue;
@@ -225,19 +245,41 @@ fn Emit.Build.emit_web_host_js() -> String {
     if (vn.tag === TXT) { if (dom.nodeType !== 3) { const t = document.createTextNode(vn.text || ""); parent.replaceChild(t, dom); return t; } if (dom.nodeValue !== (vn.text || "")) dom.nodeValue = vn.text || ""; return dom; }
     if (dom.nodeType !== 1 || dom.tagName.toLowerCase() !== vn.tag.toLowerCase() || (dom.__duiKey || "") !== (vn.key || "")) { const n = createDom(vn); parent.replaceChild(n, dom); return n; }
     patchAttrs(dom, vn.attrs); bindEvents(dom, vn.events);
-    const nc = vn.children || [], cc = Array.from(dom.childNodes), m = Math.max(cc.length, nc.length);
-    for (let i = 0; i < m; i++) { if (i >= nc.length) dom.removeChild(cc[i]); else patchDom(dom, cc[i], nc[i]); }
+    const children = vn.children || [], old = Array.from(dom.childNodes);
+    const keyed = new Map(), plain = [], used = new Set();
+    for (const child of old) {
+      if (child.__duiKey) keyed.set(child.__duiKey, child);
+      else plain.push(child);
+    }
+    let pos = 0;
+    for (const [i, child] of children.entries()) {
+      const match = child.key ? keyed.get(child.key) : plain[pos++];
+      if (child.key) keyed.delete(child.key);
+      if (match) used.add(match);
+      const next = match ? patchDom(dom, match, child) : createDom(child);
+      const at = dom.childNodes[i] || null;
+      if (next !== at) {
+        if (next.parentNode === dom && dom.moveBefore) dom.moveBefore(next, at);
+        else dom.insertBefore(next, at);
+      }
+    }
+    for (const child of old) if (!used.has(child) && child.parentNode === dom) child.remove();
     return dom;
   }
   function render() {
     if (!ex.app_view) return;
     const vn = JSON.parse(readStr(ex.app_view(writeStr(stateJson)))); resetHeap();
     if (vn.attrs && vn.attrs["data-theme"]) document.documentElement.setAttribute("data-theme", vn.attrs["data-theme"]);
+    const active = document.activeElement;
     currentTree = patchDom(rootEl, currentTree, vn);
+    if (active && active.isConnected && active !== document.body && document.activeElement === document.body) active.focus({preventScroll:true});
   }
   function dispatch(ev, val = "") {
     if (!ex.app_update) return;
-    stateJson = readStr(ex.app_update(writeStr(stateJson), writeStr(ev), writeStr(val))); resetHeap(); render();
+    const next = readStr(ex.app_update(writeStr(stateJson), writeStr(ev), writeStr(val))); resetHeap();
+    if (next === stateJson) return;
+    stateJson = next;
+    render();
   }
   async function runDirtCoro(entry, arg0) {
     const startFn = ex["coro_start__" + entry], stepFn = ex["coro_step__" + entry];

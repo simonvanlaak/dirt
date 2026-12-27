@@ -1,27 +1,44 @@
-topology Shovel = stream;
-
-fn Shovel.cli(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Shovel.cli(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +sub = if av.len() >= 3 { av.get_str(2) } else { "--help" };
     let +db = av.get_str(3);
     let +a4 = if av.len() >= 5 { av.get_str(4) } else { "" };
     let +a5 = if av.len() >= 6 { av.get_str(5) } else { "" };
-    let +cur_br = a4;
-    if sub == "--help" || sub == "-h" || sub == "help" {
+    if Core.Args.has_flag("--help -h help".split(" "), sub) {
         let _p = Io.println("dirt serve shovel <subcommand>:\n  routes [branch]                         list @register(HttpRoute, ...) & HTTP routes\n  jobs [branch]                           list @register(Job, ...) background job handlers\n  migrate <app.db> <schema.sql> [--dry-run]  preview or apply SQL schema migrations\n  work <app.db> [--once]                  run pending background jobs from _dirt_jobs\n  eval <expr>                             evaluate expression against dirt.db");
         0
-    } else if sub == "routes" {
-        let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
-        let +rp = Core.Sql.pred().where_contains("src", "@register(HttpRoute").where("name", "LIKE", "Route.%").where("name", "LIKE", "Api.%").where("name", "LIKE", "route_%").where_contains("src", "Http.req_");
-        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("kind", "fn").where_or(rp).order_by("name", ""));
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-            let _p = Io.println("routes: (none)");
-            0
+    } else if sub == "routes" || sub == "jobs" {
+        Cli.Shovel.list_handlers(db, a4, sub)
+    } else { Cli.Shovel.execute(av, db, a4, a5, sub) }
+}
+
+@register(CliServe, "shovel")
+fn Cli.Shovel.cmd_shovel(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _u = argc;
+    Cli.Shovel.cli(av)
+}
+
+fn Cli.Shovel.execute(+av: Vec<String>, +db: String, +a4: String, +a5: String, +sub: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    if sub == "migrate" { Cli.Shovel.migrate(av, a4, a5) } else if sub == "work" {
+        let +app_db = if a4 != "" && a4.starts_with("--") == false { a4 } else { db };
+        Cli.Shovel.work_once(app_db)
+    } else if sub == "eval" {
+        if a5.is_empty() {
+            let _e = Io.println("usage: dirt shovel eval <expr>");
+            1
         } else {
-            let +ns = raw.split("\n");
-            Shovel.routes_loop(ns.len().wrap_add(1), db, br, ns, 0, 0)
+            Db.Query.db_eval(db, a4, a5)
         }
-    } else if sub == "jobs" {
-        let +br = if a4 != "" && a4.starts_with("--") == false { a4 } else { cur_br };
+    } else {
+        let _e = Io.println(f"error: UnknownShovelCmd (${sub}) | hint: run `dirt shovel --help`");
+        1
+    }
+}
+
+fn Cli.Shovel.list_handlers(+db: String, +br: String, +sub: String) -> u64 needs { Sqlite, Io } {
+    if sub == "routes" { Cli.Shovel.list_routes(db, br) } else { Cli.Shovel.list_jobs(db, br) }
+}
+
+fn Cli.Shovel.list_jobs(+db: String, +br: String) -> u64 needs { Sqlite, Io } {
         let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("kind", "fn").where_contains("src", "@register(Job").order_by("name", ""));
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             let _p = Io.println("jobs: (none)");
@@ -30,7 +47,21 @@ fn Shovel.cli(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
             let +ns = raw.split("\n");
             Db.Query.shovel_jobs_loop(ns.len().wrap_add(1), db, br, ns, 0, 0)
         }
-    } else if sub == "migrate" {
+}
+
+fn Cli.Shovel.list_routes(+db: String, +br: String) -> u64 needs { Sqlite, Io } {
+        let +rp = Core.Sql.pred().where_contains("src", "@register(HttpRoute").where("name", "LIKE", "Route.%").where("name", "LIKE", "Api.%").where("name", "LIKE", "route_%").where_contains("src", "Http.req_");
+        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("kind", "fn").where_or(rp).order_by("name", ""));
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+            let _p = Io.println("routes: (none)");
+            0
+        } else {
+            let +ns = raw.split("\n");
+            Cli.Shovel.routes_loop(ns.len().wrap_add(1), db, br, ns, 0, 0)
+        }
+}
+
+fn Cli.Shovel.migrate(+av: Vec<String>, +a4: String, +a5: String) -> u64 needs { Fs, Sqlite, Io } {
         if a4 == "" || a5 == "" {
             let _e = Io.println("usage: dirt shovel migrate <app.db> <schema.sql> [--dry-run]");
             1
@@ -42,47 +73,27 @@ fn Shovel.cli(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
             } else {
                 let _tm = Core.Sql.run(a4, Core.Sql.create_table("_dirt_migrations").col("version", "TEXT", "PRIMARY KEY").col("applied_at", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
                 let +stmts = ddl.split(";");
-                Shovel.migrate_loop(stmts.len().wrap_add(1), a4, stmts, 0, Core.Args.has_flag(av, "--dry-run"))
+                Cli.Shovel.migrate_loop(stmts.len().wrap_add(1), a4, stmts, 0, Core.Args.has_flag(av, "--dry-run"))
             }
         }
-    } else if sub == "work" {
-        let +app_db = if a4 != "" && a4.starts_with("--") == false { a4 } else { db };
-        Shovel.work_once(app_db)
-    } else if sub == "eval" {
-        if a5 == "" {
-            let _e = Io.println("usage: dirt shovel eval <expr>");
-            1
-        } else {
-            Db.Query.db_eval(db, cur_br, a5)
-        }
-    } else {
-        let _e = Io.println(f"error: UnknownShovelCmd (${sub}) | hint: run `dirt shovel --help`");
-        1
-    }
 }
 
-@register(CliServe, "shovel")
-fn Shovel.cmd_shovel(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
-    let _u = argc;
-    Shovel.cli(av)
-}
-
-fn Shovel.migrate_loop(rem: u64, +app_db: String, +stmts: Vec<String>, idx: u64, dry_run: bool) -> u64 needs { Sqlite, Io } {
+fn Cli.Shovel.migrate_loop(rem: u64, +app_db: String, +stmts: Vec<String>, idx: u64, dry_run: bool) -> u64 needs { Sqlite, Io } {
     if rem == 0 || idx >= stmts.len() {
         0
     } else {
         let +s = stmts.get_str(idx).trim();
         if s == "" {
-            Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+            Cli.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
         } else {
             let +ver = Core.Hash.content_hash(s).slice(0, 12);
             let +seen = Core.Sql.run(app_db, Core.Sql.from("_dirt_migrations").select("version").where_eq("version", ver));
             if seen == ver {
                 let _p = Io.println(f"APPLIED\t${ver}");
-                Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+                Cli.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
             } else if dry_run {
                 let _p = Io.println(f"PENDING\t${ver}\t${s}");
-                Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+                Cli.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
             } else {
                 let +r = Core.Sql.run_user_ddl(app_db, s);
                 if r.starts_with("ERROR") {
@@ -91,14 +102,14 @@ fn Shovel.migrate_loop(rem: u64, +app_db: String, +stmts: Vec<String>, idx: u64,
                 } else {
                     let _i = Core.Sql.run(app_db, Core.Sql.insert_or_ignore("_dirt_migrations").set("version", ver));
                     let _p = Io.println(f"MIGRATED\t${ver}");
-                    Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
+                    Cli.Shovel.migrate_loop(rem.sat_sub(1), app_db, stmts, idx.wrap_add(1), dry_run)
                 }
             }
         }
     }
 }
 
-fn Shovel.routes_loop(rem: u64, +db: String, +branch: String, +names: Vec<String>, idx: u64, count: u64) -> u64 needs { Sqlite, Io } {
+fn Cli.Shovel.routes_loop(rem: u64, +db: String, +branch: String, +names: Vec<String>, idx: u64, count: u64) -> u64 needs { Sqlite, Io } {
     if rem == 0 || idx >= names.len() {
         let _p = if count == 0 { Io.println("routes: (none)") } else { true };
         0
@@ -108,11 +119,11 @@ fn Shovel.routes_loop(rem: u64, +db: String, +branch: String, +names: Vec<String
         let +sig = Db.Canon.extract_contract_sig(src);
         let +rk = Db.Query.extract_reg_key(src, "HttpRoute");
         let _p = if rk != "" { Io.println(f"${nm}\t${sig}\t@register(HttpRoute, \"${rk}\")") } else { Io.println(f"${nm}\t${sig}") };
-        Shovel.routes_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), count.wrap_add(1))
+        Cli.Shovel.routes_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), count.wrap_add(1))
     }
 }
 
-fn Shovel.work_once(+app_db: String) -> u64 needs { Sqlite, Io } {
+fn Cli.Shovel.work_once(+app_db: String) -> u64 needs { Sqlite, Io } {
     let _t = Core.Sql.run(app_db, Core.Sql.create_table("_dirt_jobs").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("queue", "TEXT", "NOT NULL DEFAULT 'default'").col("handler", "TEXT", "NOT NULL").col("payload", "TEXT", "NOT NULL DEFAULT '{}'").col("status", "TEXT", "NOT NULL DEFAULT 'pending'").col("attempts", "INTEGER", "NOT NULL DEFAULT 0").col("max_attempts", "INTEGER", "NOT NULL DEFAULT 3").col("run_at", "INTEGER", "NOT NULL DEFAULT 0").col("last_err", "TEXT", "NOT NULL DEFAULT ''"));
     let +row = Core.Sql.run(app_db, Core.Sql.from("_dirt_jobs").select("id || '\t' || handler || '\t' || payload").where_eq("status", "pending").order_by("id", "").limit(1));
     if row == "" || row == "OK" || row.starts_with("ERROR") {

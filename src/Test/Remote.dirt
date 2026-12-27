@@ -47,6 +47,23 @@ host_test Test.Remote.native() {
     }
 }
 
+host_test Test.Remote.nested_wire() {
+    provide { RealIo } {
+        let +src = r#"enum Color { Red, Blue }
+struct Label { title:String,color:Color }
+struct Message { tags:Vec<Label>,highlight:Option<Label>,active:bool }
+struct Failure { code:u64,message:String }
+@remote effect Board { fn add(item:Message) -> Result<Vec<Message>,Failure>; }
+"#;
+        let (im,_syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let (_a,a) = Emit.Remote.input(src.replace("title:String","title:Message"),false);
+        let (_b,b) = Emit.Remote.input(src.replace("active:bool","active:Unknown"),false);
+        let (_c,c) = Emit.Remote.input(src.replace("Red,","Red { n:u64 },"),false);
+        if im.err.is_empty() && a.err.contains("recursive wire type") && b.err.contains("Unknown") && c.err.contains("Color") { 0 }
+        else { let _log = Io.println(im.err.concat(a.err).concat(b.err).concat(c.err)); 1 }
+    }
+}
+
 host_test Test.Remote.targets() {
     provide { RealIo } {
         let +src = Test.Remote.contract().concat("@remote effect Feed { fn list() -> Result<Msg,Failure>; }\n");
@@ -58,6 +75,24 @@ host_test Test.Remote.targets() {
             && web.contains("Rpc.Echo.read_list") && web.contains("Rpc.Feed.read_list")
             && web.contains("\"GET\",\"/rpc/Echo.list\"") && web.contains("\"POST\",\"/rpc/Echo.put\"");
         if ok { 0 } else { let _msg = Io.println("unexpected remote lowering: ".concat(im.err.concat(w.err).concat(t.err))); 1 }
+    }
+}
+
+host_test Test.Remote.typed_completions() {
+    provide { RealIo } {
+        let +src = Test.Remote.contract().concat(r#"
+struct State { phase:String }
+fn Echo.on_list(m:State,result:Result<Vec<Msg>,Failure>,ticket:String) -> State { m }
+fn Echo.on_put(m:State,result:Result<Msg,Failure>,ticket:String) -> State { m }
+fn send(m:State) -> State { Rpc.run(m,RemoteCommand::Echo_put { request:Msg { body:"ok" } }) }
+"#);
+        let (im,_syms) = Emit.Build.lower_dirt_ir_opts(src,false,false);
+        let (bad,_symbols) = Emit.Build.lower_dirt_ir_opts(src.replace("request:Msg","request:State").replace("body:\"ok\"","phase:\"ok\""),false,false);
+        let (unknown,_s) = Emit.Build.lower_dirt_ir_opts(src.replace("RemoteCommand::Echo_put","RemoteCommand::Typo"),false,false);
+        let (_a,a) = Emit.Remote.input(src.replace("on_put","missing_put"),false);
+        let (_b,b) = Emit.Remote.input(src.replace("result:Result<Msg","result:Result<State"),false);
+        if im.err.is_empty() && unknown.err.contains("UnknownVariant") && bad.err.contains("TypeMismatch") && a.err.contains("missing completion") && b.err.contains("completion Echo.on_put expects") { 0 }
+        else { let _log = Io.println(im.err.concat(bad.err).concat(a.err).concat(b.err)); 1 }
     }
 }
 

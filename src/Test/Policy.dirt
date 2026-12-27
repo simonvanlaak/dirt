@@ -30,7 +30,18 @@ host_test Test.Policy.selftest_dag_visibility() {
         let _s3 = Governance.Visibility.configure(db, "set", "Auth.Internal.", "private", "");
         let +r_priv = Db.Policy.db_check_visibility(db, "dev");
         let +r_weak = Governance.Visibility.configure(db, "set", "Auth.Internal.", "allowlist", "Billing.");
-        assert_eq(r_allow, 0, "allowlist permits Billing.")
+        let ddl = "Core.Sql.run_user_ddl";
+        let initial = Governance.Visibility.configure(db, "set", ddl, "allowlist", "Core.Sql.,Shovel.");
+        let broad = Governance.Visibility.configure(db, "set", ddl, "allowlist", "Core.Sql.,Cli.");
+        let staged = Governance.Visibility.configure(db, "set", ddl, "allowlist", "Core.Sql.,Shovel.migrate_loop,Cli.Shovel.migrate_loop");
+        let moved = Governance.Visibility.configure(db, "set", ddl, "allowlist", "Core.Sql.,Cli.Shovel.migrate_loop");
+        let reverse = Governance.Visibility.configure(db, "set", ddl, "allowlist", "Core.Sql.,Shovel.migrate_loop,Cli.Shovel.migrate_loop");
+        assert_eq(initial, 0, "set initial DDL policy")
+            .wrap_add(assert_eq(broad, 7, "reject CLI-wide access"))
+            .wrap_add(assert_eq(staged, 0, "stage exact DDL callers"))
+            .wrap_add(assert_eq(moved, 0, "retire old DDL caller"))
+            .wrap_add(assert_eq(reverse, 7, "cannot restore retired caller"))
+            .wrap_add(assert_eq(r_allow, 0, "allowlist permits Billing."))
             .wrap_add(assert_eq(r_deny, 7, "allowlist denies non-listed Billing."))
             .wrap_add(assert_eq(r_priv, 7, "private blocks cross-namespace caller"))
             .wrap_add(assert_eq(r_weak, 7, "cannot weaken private back to allowlist"))
@@ -64,7 +75,7 @@ host_test Test.Policy.selftest_dbquery_and_raw_sql_policy() {
     let _br_ok = Db.Vcs.db_branch_create(db, "clean_br");
     let +t_ok = Db.Store.db_tee_src_core(db, "clean_br", "App.read", "fn App.read(+d: String) -> String needs { Sqlite } { let +s = \"Sqlite.exec\"; Core.Sql.run(d, Core.Sql.from(\"items\").select(\"label\").where_eq(\"label\", s)) }", "clean query");
     let +t_ro_ok = Db.Store.db_tee_src_core(db, "clean_br", "Db.Store.db_sql", "fn Db.Store.db_sql(+d: String, +q: String) -> String needs { Sqlite } { Core.Sql.run_user_ro(d, q) }", "allowlisted ro");
-    let +t_ddl_ok = Db.Store.db_tee_src_core(db, "clean_br", "Shovel.migrate_loop", "fn Shovel.migrate_loop(+d: String, +q: String) -> String needs { Sqlite } { Core.Sql.run_user_ddl(d, q) }", "allowlisted ddl");
+    let +t_ddl_ok = Db.Store.db_tee_src_core(db, "clean_br", "Cli.Shovel.migrate_loop", "fn Cli.Shovel.migrate_loop(+d: String, +q: String) -> String needs { Sqlite } { Core.Sql.run_user_ddl(d, q) }", "allowlisted ddl");
     let +rc_clean = Db.SqlPolicy.check_no_raw_sql(db, "clean_br");
     let +hard_fail = 0;
     let _br_e1 = Db.Vcs.db_branch_create(db, "bad_exec");
@@ -90,6 +101,7 @@ host_test Test.Policy.selftest_dbquery_and_raw_sql_policy() {
         .wrap_add(assert(ok_tx, "tx quotes single quote"))
         .wrap_add(assert_eq(got_lbl, "Ada's", "tx roundtrip preserved single quote"))
         .wrap_add(assert(t_ok.starts_with("stored:") && t_ro_ok.starts_with("stored:") && t_ddl_ok.starts_with("stored:"), "clean + allowlisted writes succeed"))
+        .wrap_add(assert(Db.SqlPolicy.allows_user_ddl("Shovel.migrate_loop") == false, "retired migration handler cannot run DDL"))
         .wrap_add(assert_eq(rc_clean, 0, "clean DbQuery + string literal + allowlisted helpers pass RawSqlPolicy"))
         .wrap_add(assert_eq(rc_exec, 7, "direct DB Core.Sql.exec blocked by check_no_raw_sql"))
         .wrap_add(assert_eq(rc_sq, 7, "direct DB Sqlite.exec blocked by check_no_raw_sql"))

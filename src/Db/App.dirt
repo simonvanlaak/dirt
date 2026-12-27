@@ -1,0 +1,72 @@
+fn Db.App.assemble(+path:String,+contract:String,+part:String,server:bool) -> u64 needs { Sqlite,Io,Fs,Process } {
+    let +src = contract.concat("\n").concat(part);
+    let +ts = Syntax.Lex.lex_source(src);
+    let +defs = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2),src,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
+    let +role = if ts.err.is_empty() && defs.err.is_empty() { Db.App.role(ts,defs,server) } else { "" };
+    if ts.err != "" || defs.err != "" || defs.names.len() != defs.name_set.len() {
+        let _e = Io.println("error: InvalidApplicationModule (check for duplicate definitions) ".concat(ts.err).concat(defs.err));
+        5
+    } else if !role.is_empty() {
+        let _e = Io.println("error: ".concat(role));
+        5
+    } else if Db.Store.db_init(path) != 0 { 3 } else {
+        let +stored = Db.Store.batch_tee(path,"app",src,"Assemble application from shared contract and target definitions");
+        if !stored.starts_with("stored:") {
+            let _e = Io.println(stored);
+            5
+        } else {
+            let +checked = Core.Proc.run_out(Db.Runner.self_exe_path(),"check",path,"app","--gates","");
+            let _log = Io.println(checked.slice(2,checked.len()).trim());
+            if checked.starts_with("0\n") { 0 } else { 6 }
+        }
+    }
+}
+
+fn Db.App.build(+db:String,+branch:String,+out:String) -> u64 needs { Fs,Process,Sqlite,Io } {
+    let +contract = Db.Store.db_load_branch_src(db,branch);
+    let +server = Db.Store.db_load_branch_src(db,branch.concat(".server"));
+    let +client = Db.Store.db_load_branch_src(db,branch.concat(".client"));
+    let (_shared,checked) = Emit.Remote.input(contract,false);
+    let +sdb = out.concat("/server.db");
+    let +cdb = out.concat("/client.db");
+    if !Emit.Remote.marked(Syntax.Lex.lex_source(contract)) || server.trim() == "" || client.trim() == "" || server.trim() == "OK" || client.trim() == "OK" {
+        let _e = Io.println("error: MissingAppModule (expected a remote contract on ".concat(branch).concat(" and branches ").concat(branch).concat(".server and ").concat(branch).concat(".client)"));
+        5
+    } else if !checked.err.is_empty() {
+        let _e = Io.println("error: InvalidSharedContract ".concat(checked.err));
+        5
+    } else if Emit.Remote.marked(Syntax.Lex.lex_source(client)) || Emit.Remote.marked(Syntax.Lex.lex_source(server)) {
+        let _e = Io.println("error: PutRemoteDeclarationsOnSharedBranch");
+        5
+    } else if Fs.exists(out) || !Core.Fs.mkdir_ok(out) {
+        let _e = Io.println("error: AppOutputRequiresNewDirectory ".concat(out));
+        3
+    } else {
+        let +s = Db.App.assemble(sdb,contract,server,true);
+        let +c = if s == 0 { Db.App.assemble(cdb,contract,client,false) } else { s };
+        if c != 0 { c } else {
+            let +bin = Core.Proc.run_out(Db.Runner.self_exe_path(),"build",sdb,"app","--out",out.concat("/server"));
+            let _log = Io.println(bin.slice(2,bin.len()).trim());
+            if !bin.starts_with("0\n") { 4 } else { Db.Inspect.db_build_web(cdb,"app",out.concat("/index.html")) }
+        }
+    }
+}
+
+fn Db.App.role(+ts:TokStream,+defs:SplitRes,server:bool) -> String {
+    let +idx = Emit.Remote.index(ts,defs);
+    match Emit.Remote.collect(ts,defs,idx) {
+        Err(e) => e.message,
+        Ok(ops) => {
+            let +invalid = for name = ""; op in ops {
+                let +method = op.service.concat(".").concat(op.name);
+                if idx.functions.contains(method) != server { break method } else { name }
+            };
+            if !invalid.is_empty() {
+                if server { "MissingAppHandler ".concat(invalid) } else { "UnexpectedClientHandler ".concat(invalid) }
+            } else if server && !idx.functions.contains("main") { "MissingAppEntry main" }
+            else if !server && !idx.functions.contains("app_mount") && !(idx.functions.contains("app_init_state") && idx.functions.contains("app_view") && idx.functions.contains("app_update")) { "MissingAppEntry app_mount or app_init_state/app_view/app_update" }
+            else { "" }
+        },
+    }
+}
+

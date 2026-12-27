@@ -1,0 +1,32 @@
+host_test Test.Deployment.adapter() {
+    provide { RealIo } {
+        let +none=Core.Str.empty_strs();
+        let +one=none.push("Cf.Resource.open");
+        let +both=one.push("Cf.Resource.url");
+        let a=Db.Worker.adapter(none).starts_with("// dirt-worker-v1 d1= r2=\n");
+        let b=Db.Worker.adapter(one).starts_with("// dirt-worker-v1 d1=DB r2=\n");
+        let c=Db.Worker.adapter(both).starts_with("// dirt-worker-v1 d1=DB r2=BUCKET\n");
+        if a && b && c {0} else {1}
+    }
+}
+
+host_test Test.Deployment.journal() {
+    provide { RealIo, RealFs, RealProcess, RealSqlite } {
+        let +mk=Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-infra-test-XXXXXX","","","");
+        let +dir=Core.Text.first_out_line(mk);
+        if !mk.starts_with("0\n") || !dir.starts_with("/tmp/apparent-dev-infra-test-") { 1 } else {
+            let +db=dir.concat("/journal.db");
+            let +token="reviewed".blake3();
+            let +s=Db.Infra.Snapshot{stage:"staging",identity:"account/worker",artifact:"bundle".blake3(),desired:"desired".blake3(),previous:"version",token:token};
+            let +c=Cli.Contract.Call{context:Cli.Execution.empty(),db:db,branch:"main",path:"infra",operands:Core.Str.empty_strs().push("history").push("staging"),options:Core.Str.empty_str_map()};
+            let ready=Cli.Infra.command(c).status==0 && Db.Infra.prepare(db);
+            let locked=Db.Infra.begin(db,s,"revision") && !Db.Infra.begin(db,s,"revision");
+            let safe=!Db.Infra.finish(db,s,"wrong","abandoned","revision") && Db.Infra.finish(db,s,token,"applied","revision");
+            let +last=Db.Infra.latest(db,"staging");
+            let ok=Db.Infra.state(last,s)=="current" && !last.contains(token) && Db.Infra.state(last.replace("version","changed"),s)=="drift";
+            let _clean=Core.Proc.run_out("rm","-rf",dir,"","","");
+            if ready && locked && safe && ok { 0 } else {1}
+        }
+    }
+}
+

@@ -1,0 +1,26 @@
+fn Emit.Completion.generate(+ops:Vec<Emit.Remote.Op>,+ts:TokStream,+idx:Emit.Remote.Index) -> Result<String,Emit.Remote.Diagnostic> {
+    let +enabled = for found = false; op in ops {
+        found || idx.functions.contains(op.service.concat(".on_").concat(op.name))
+    };
+    if !enabled { Ok("") } else {
+        let (model,variants,send,read) = for (state,vs,ss,rs) = ("","Idle,","RemoteCommand::Idle => m,",""); op in ops {
+            let +cb = op.service.concat(".on_").concat(op.name);
+            let +p = idx.functions.get_u64(cb);
+            let _found = Emit.Remote.require(ts,op.pos,p > 0,"missing completion ".concat(cb))?;
+            let +params = Ir.Parameters.parse_params(ts,p.wrap_add(1),Core.Util.empty_u64_map());
+            let +ret = Check.TypeRef.parse_type_ref(ts,params.pos.wrap_add(1));
+            let +ty = if state == "" { ret.bty } else { state };
+            let +want = f"${ty};Result<${op.output},${op.failure}>;String";
+            let _typed = Emit.Remote.require(ts,p,params.vtypes.get_str("$ptys") == want && ret.bty == ty && idx.records.contains(ty),f"completion ${cb} expects (${want}) -> ${ty}")?;
+            let +tag = op.service.replace(".","_").concat("_").concat(op.name);
+            let +variant = if op.input.is_empty() { tag } else { tag.concat(" { request:").concat(op.input).concat(" }") };
+            let +pattern = if op.input.is_empty() { tag } else { tag.concat(" { request:req }") };
+            let +arg = if op.input.is_empty() { "" } else { "req" };
+            let +arm = Emit.Remote.render(op,"RemoteCommand::".concat(pattern).concat(" => if $method(").concat(arg).concat(") { m } else { $service.on_$op(m,Err($error { code:0,message:\"Dispatch failed\" }),\"\") },\n"));
+            let +route = Emit.Remote.render(op,"if event == Rpc.$service.event_$op() { Some($service.on_$op(m,Rpc.$service.read_$op(value),Rpc.ticket(value))) } else ");
+            (ty,vs.concat(variant).concat(","),ss.concat(arm),rs.concat(route))
+        };
+        Ok(f"\nenum RemoteCommand { ${variants} }\nfn Rpc.run(m:${model},command:RemoteCommand) -> ${model} { match command { ${send} } }\nfn Rpc.receive(m:${model},event:String,value:String) -> Option<${model}> { ${read}{ None } }\n")
+    }
+}
+

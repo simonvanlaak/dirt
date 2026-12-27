@@ -1,0 +1,32 @@
+fn Ir.Payload.lower(+syms:SymTables,+ts:TokStream,pos:u64,+txt:String,+vname:String,fr:IrLowRes) -> IrLowRes {
+    let +issue = if fr.err.is_empty() && syms.struct_fields.contains("$enum_variants:".concat(txt)) { Ir.Payload.validate(syms,txt,vname,fr) } else { "" };
+    if fr.err != "" { fr } else if issue != "" {
+        Ir.Arena.low_err(fr.arena,fr.decls,pos,fr.counter,Core.Fmt.fmt_diag("TypeMismatch",ts,pos,issue,""))
+    } else {
+        let (ar1, nid) = Ir.Arena.push(fr.arena, 43, txt, txt, txt, vname, fr.node, 0, 0, 1);
+        Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, txt, fr.counter)
+    }
+}
+
+fn Ir.Payload.validate(+syms:SymTables,+name:String,+variant:String,+fr:IrLowRes) -> String {
+    let +owner = name.concat("::").concat(variant);
+    let +fields = syms.struct_fields.get_str("$fields:".concat(owner));
+    let (_tail,seen,err) = for (p,keys,bad) = (fr.node,Core.Util.empty_u64_map(),""); i in 0..fr.arena.list_val.len() {
+        if p == 0 || !bad.is_empty() { break (p,keys,bad) } else {
+            let +n = fr.arena.list_val.get_u64(p);
+            let +key = fr.arena.s1.get_str(n);
+            let +actual = fr.arena.ty.get_str(n);
+            let +expected = syms.struct_fields.get_str(owner.concat(".").concat(key));
+            let +detail = if expected.is_empty() || keys.contains(key) { f"unknown or duplicate field ${owner}.${key}" }
+                else if !Check.Types.types_compat(actual,expected) { f"${owner}.${key} expects ${expected}, got ${actual}" }
+                else { "" };
+            (fr.arena.list_nxt.get_u64(p),keys.insert(key,1),detail)
+        }
+    };
+    if !err.is_empty() { err } else {
+        for msg = ""; field in fields.split(",") {
+            if field.is_empty() || seen.contains(field.split(":").get_str(0)) { msg } else { break "missing field in ".concat(owner).concat(": ").concat(field) }
+        }
+    }
+}
+

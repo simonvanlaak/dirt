@@ -1,0 +1,146 @@
+fn Compiler.Bootstrap.copy_out(+src_bin: String, +out_path: String) -> u64 needs { Process, Io } {
+    if out_path == "" {
+        0
+    } else {
+        let +tmp = f"${out_path}.tmp";
+        let +cp = Core.Proc.run_out("cp", "-f", src_bin, tmp, "", "");
+        let +mv = if cp.starts_with("0\n") { Core.Proc.run_out("mv", "-f", tmp, out_path, "", "") } else { "1\n" };
+        if mv.starts_with("0\n") { 0 } else { let _e = Io.println(f"error: IoFailed (copy to ${out_path})"); 3 }
+    }
+}
+
+@public
+fn Compiler.Bootstrap.db_bootstrap(+db: String, +branch: String, stage: u64, +out_path: String, verify_laws: bool, no_cache: bool, want_json: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Identity.compiler_source(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed");
+        3
+    } else {
+        let +brc = Db.Policy.src_check_budgets(src, false);
+        if brc != 0 {
+            brc
+        } else {
+            let +h = Db.Runner.compiler_input(src);
+            let +cid = if verify_laws { "checked" } else { "unchecked" };
+            let +dir = f"/tmp/dirt_boot_${h}";
+            let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+            let +src_p = f"${dir}/src.dirt";
+            let _ws = Core.Fs.write_ok(src_p, src);
+            let +s1_p = f"${dir}/s1_${cid}";
+            let +s2_p = f"${dir}/s2";
+            let +s3_p = f"${dir}/s3";
+            let +s1_cached = no_cache == false && Db.Identity.cached(s1_p);
+            let +t0 = Compiler.Bootstrap.now_ms();
+            let +c1 = if s1_cached { 0 } else { Db.Build.compile_file_opts(src, s1_p, verify_laws) };
+            let _seal = if c1 == 0 && s1_cached == false { Db.Identity.seal(s1_p) } else { true };
+            let +s1_ms = if s1_cached { 0 } else { Compiler.Bootstrap.now_ms().sat_sub(t0) };
+            if c1 != 0 {
+                c1
+            } else {
+                let (rc2, s2_ms, s2_rss) = Compiler.Bootstrap.run_stage(s1_p, src_p, s2_p, f"${dir}/s2.stat", f"${dir}/s2");
+                if rc2 != 0 || Fs.exists(s2_p) == false {
+                    Compiler.Bootstrap.print_stage_fail("Stage2Failed", if rc2 == 0 { 4 } else { rc2 }, f"${dir}/s2")
+                } else if stage <= 2 {
+                    let +cp = Compiler.Bootstrap.copy_out(s2_p, out_path);
+                    if cp != 0 { cp } else { Compiler.Bootstrap.emit_report(branch, 2, false, s1_ms, s2_ms, s2_rss, 0, 0, s2_p, "", out_path, want_json) }
+                } else {
+                    let (rc3, s3_ms, s3_rss) = Compiler.Bootstrap.run_stage(s2_p, src_p, s3_p, f"${dir}/s3.stat", f"${dir}/s3");
+                    if rc3 != 0 || Fs.exists(s3_p) == false {
+                        Compiler.Bootstrap.print_stage_fail("Stage3Failed", if rc3 == 0 { 4 } else { rc3 }, f"${dir}/s3")
+                    } else {
+                        let +fix_ok = Core.Proc.run_out("cmp", "-s", s2_p, s3_p, "", "").starts_with("0\n");
+                        let +cp = if fix_ok { Compiler.Bootstrap.copy_out(s3_p, out_path) } else { 0 };
+                        if cp != 0 { cp } else { Compiler.Bootstrap.emit_report(branch, 3, fix_ok, s1_ms, s2_ms, s2_rss, s3_ms, s3_rss, s2_p, s3_p, out_path, want_json) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Compiler.Bootstrap.emit_report(+branch: String, stage: u64, fix_ok: bool, s1_ms: u64, s2_ms: u64, s2_rss: u64, s3_ms: u64, s3_rss: u64, +s2_p: String, +s3_p: String, +out_path: String, want_json: bool) -> u64 needs { Io } {
+    let +fix_s = if stage < 3 { "skipped" } else if fix_ok { "ok" } else { "diverged" };
+    if want_json {
+        let +ok_s = if stage < 3 || fix_ok { "true" } else { "false" };
+        let +fx_b = if fix_ok { "true" } else { "false" };
+        let _p = Io.println(f"{\"ok\":${ok_s},\"branch\":\"${branch}\",\"stage\":${stage},\"fixpoint_ok\":${fx_b},\"stage1_ms\":${s1_ms},\"stage2_ms\":${s2_ms},\"stage2_max_rss_kb\":${s2_rss},\"stage3_ms\":${s3_ms},\"stage3_max_rss_kb\":${s3_rss},\"stage2_bin\":\"${s2_p}\",\"stage3_bin\":\"${s3_p}\",\"out_bin\":\"${out_path}\"}");
+        if stage >= 3 && fix_ok == false { 4 } else { 0 }
+    } else {
+        let +st_s = if stage < 3 || fix_ok { "ok" } else { "diverged" };
+        let _p0 = Io.println(f"bootstrap: ${st_s} (branch=${branch}, stage=${stage}, fixpoint=${fix_s})");
+        let _p1 = Io.println(f"stage1_ms: ${s1_ms}");
+        let _p2 = Io.println(f"stage2_ms: ${s2_ms} stage2_max_rss_kb: ${s2_rss}");
+        let _p3 = if stage >= 3 { Io.println(f"stage3_ms: ${s3_ms} stage3_max_rss_kb: ${s3_rss}") } else { true };
+        let _p4 = Io.println(f"stage2_bin: ${s2_p}");
+        let _p5 = if stage >= 3 { Io.println(f"stage3_bin: ${s3_p}") } else { true };
+        let _p6 = if out_path != "" { Io.println(f"out_bin: ${out_path}") } else { true };
+        if stage >= 3 && fix_ok == false { 4 } else { 0 }
+    }
+}
+
+fn Compiler.Bootstrap.now_ms() -> u64 needs { Process } {
+    let +r = Core.Proc.run_out("date", "+%s%3N", "", "", "", "");
+    if r.starts_with("0\n") { Core.Str.str_to_u64(r.slice(2, r.len()).trim()) } else { 0 }
+}
+
+fn Compiler.Bootstrap.parse_secs_ms(+s: String) -> u64 {
+    let +t = s.trim();
+    let +ps = t.split(".");
+    let +sec = if ps.len() >= 1 { Core.Str.str_to_u64(ps.get_str(0)) } else { 0 };
+    let +frac = if ps.len() >= 2 { ps.get_str(1) } else { "" };
+    let +ms = if frac.len() == 0 {
+        0
+    } else if frac.len() == 1 {
+        Core.Str.str_to_u64(frac).wrap_mul(100)
+    } else if frac.len() == 2 {
+        Core.Str.str_to_u64(frac).wrap_mul(10)
+    } else {
+        Core.Str.str_to_u64(frac.slice(0, 3))
+    };
+    sec.wrap_mul(1000).wrap_add(ms)
+}
+
+fn Compiler.Bootstrap.parse_time_stat(+raw: String) -> (u64, u64) {
+    let +ps = raw.trim().split(" ");
+    if ps.len() >= 2 {
+        (Compiler.Bootstrap.parse_secs_ms(ps.get_str(1)), Core.Str.str_to_u64(ps.get_str(0)))
+    } else {
+        (0, 0)
+    }
+}
+
+fn Compiler.Bootstrap.print_stage_fail(+label: String, rc: u64, +log_base: String) -> u64 needs { Fs, Io } {
+    let +out_s = Core.Fs.read_or(f"${log_base}.out", "").trim();
+    let +err_s = Core.Fs.read_or(f"${log_base}.err", "").trim();
+    let +msg = if out_s != "" && err_s != "" { f"${out_s}\n${err_s}" } else if out_s != "" { out_s } else { err_s };
+    let +capped = Core.Text.summarize_lines(msg.split("\n"), 20, 200, f"full log: ${log_base}.out");
+    let _e = Io.println(f"error: ${label} (exit=${rc})\n${capped}");
+    if msg.contains("budget_violation") { 7 } else if rc == 0 { 4 } else { rc }
+}
+
+fn Compiler.Bootstrap.run_stage(+bin: String, +src_path: String, +out_path: String, +stat_path: String, +log_base: String) -> (u64, u64, u64) needs { Fs, Process } {
+    let _rm = Core.Proc.run_out("rm", "-f", out_path, stat_path, f"${log_base}.out", f"${log_base}.err");
+    let +out_f = f"${log_base}.out";
+    let +err_f = f"${log_base}.err";
+    if Fs.exists("/usr/bin/time") {
+        let +argv = Vec::new().push("/usr/bin/time").push("-f").push("%M %e").push("-o").push(stat_path).push(bin).push(src_path).push(out_path);
+        let +rc_i = match Process.exec(argv, Vec::new(), false, "", 0, out_f, err_f) {
+            Result::Ok(c) => c,
+            Result::Err(_e) => -1,
+        };
+        let +rc = if rc_i == 0 { 0 } else if rc_i < 0 { 127 } else { Core.Str.str_to_u64(rc_i.to_string()) };
+        let (ms, rss) = Compiler.Bootstrap.parse_time_stat(Core.Fs.read_or(stat_path, ""));
+        (rc, ms, rss)
+    } else {
+        let +t0 = Compiler.Bootstrap.now_ms();
+        let +argv = Vec::new().push(bin).push(src_path).push(out_path);
+        let +rc_i = match Process.exec(argv, Vec::new(), false, "", 0, out_f, err_f) {
+            Result::Ok(c) => c,
+            Result::Err(_e) => -1,
+        };
+        let +t1 = Compiler.Bootstrap.now_ms();
+        let +rc = if rc_i == 0 { 0 } else if rc_i < 0 { 127 } else { Core.Str.str_to_u64(rc_i.to_string()) };
+        (rc, t1.sat_sub(t0), 0)
+    }
+}
+

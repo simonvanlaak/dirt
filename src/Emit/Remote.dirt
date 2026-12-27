@@ -1,6 +1,6 @@
 struct Emit.Remote.Op {
     service:String, name:String, input:String, output:String, failure:String, record:String,
-    many:bool, pos:u64, next:u64,
+    rich_in:bool,rich_out:bool,many:bool, pos:u64, next:u64,
 }
 
 struct Emit.Remote.Index {
@@ -17,7 +17,7 @@ fn Emit.Remote.bind(+ts:TokStream,+idx:Emit.Remote.Index,+op:Emit.Remote.Op) -> 
     let +name = op.service.concat(".").concat(op.name);
     let +p = idx.functions.get_u64(name);
     let _found = Emit.Remote.require(ts,op.pos,p > 0,"missing native handler ".concat(name))?;
-    let +params = Parse.Syntax.parse_params(ts,p.wrap_add(1),Core.Util.empty_u64_map());
+    let +params = Ir.Parameters.parse_params(ts,p.wrap_add(1),Core.Util.empty_u64_map());
     let +ret = Check.TypeRef.parse_type_ref(ts,params.pos.wrap_add(1));
     let +args = params.vtypes.get_str("$ptys");
     let +ctx = if op.input == "" { "String" } else { "String;".concat(op.input) };
@@ -38,7 +38,10 @@ fn Emit.Remote.bind(+ts:TokStream,+idx:Emit.Remote.Index,+op:Emit.Remote.Op) -> 
 
 fn Emit.Remote.browser(+op:Emit.Remote.Op,web:bool) -> String {
     let +provider = if web { "BrowserWeb" } else { "MemWeb" };
-    let +src = Emit.Remote.browser_template().replace("$read",Emit.Remote.decode(op.many)).replace("$provider",provider);
+    let +read = if op.rich_out {
+        "match Rpc.Wire.decode_".concat(Emit.Wire.id(op.output)).concat("(data) { Ok(v) => Ok(v), Err(_e) => Err(bad), }")
+    } else { Emit.Remote.decode(op.many) };
+    let +src = Emit.Remote.browser_template().replace("$read",read).replace("$provider",provider);
     Emit.Remote.render(op,src)
 }
 
@@ -177,6 +180,10 @@ fn Emit.Remote.index(+ts:TokStream,+parts:SplitRes) -> Emit.Remote.Index {
         if kind == "struct" && ts.kinds.get_u64(p.wrap_add(2)) == 6 {
             let +fields = Check.DeclTypes.collect_struct_fields(ts.kinds.len(),ts,p.wrap_add(3),name,"",Core.Str.empty_str_map());
             (rs.insert(name,fields.struct_fields.get_str("$fields:".concat(name))),fs,ms1)
+        } else if kind == "enum" && ts.kinds.get_u64(p.wrap_add(2)) == 6 {
+            let +er = Ir.Decls.collect_enum_variants(ts.kinds.len(),ts,p.wrap_add(3),name,0,"","","",false,Core.Str.empty_str_map());
+            let +tags = er.struct_fields.get_str("$enum_variants:".concat(name));
+            if er.has_payload || tags.is_empty() { (rs,fs,ms1) } else { (rs.insert(name,"#".concat(tags)),fs,ms1) }
         } else if kind == "fn" { (rs,fs.insert(name,p.wrap_add(1)),ms1) }
         else { (rs,fs,ms1) }
     };
@@ -223,7 +230,9 @@ fn Emit.Remote.links(+service:String,+decl:TokStream,+refs:Map<String,u64>) -> V
             let +method = service.concat(".").concat(op);
             let +call = dispatch || refs.contains(rpc.concat("call_").concat(op));
             let +uses = call || refs.contains(method) || refs.contains(rpc.concat("event_").concat(op)) || refs.contains(rpc.concat("read_").concat(op));
-            (if call { list.push(method) } else { list },hit || uses)
+            let +receives = refs.contains("Rpc.receive") || refs.contains("Rpc.run");
+            let +next = if call { list.push(method) } else { list };
+            (if receives { next.push(service.concat(".on_").concat(op)) } else { next },hit || uses || receives)
         }
     };
     if used && Emit.Remote.marked(decl) { targets.push(service) } else { Core.Str.empty_strs() }
@@ -242,8 +251,11 @@ fn Emit.Remote.marked(+ts:TokStream) -> bool {
 }
 
 fn Emit.Remote.native(+op:Emit.Remote.Op,+prev:String,+args:String,+caps:String) -> String {
-    let +src = Emit.Remote.native_template().replace("$encode",Emit.Remote.encode(op.many))
-        .replace("$call",Emit.Remote.invoke(op.input.is_empty()))
+    let +enc = if op.rich_out { "Rpc.Wire.encode_".concat(Emit.Wire.id(op.output)).concat("(value)") } else { Emit.Remote.encode(op.many) };
+    let +call = Emit.Remote.invoke(op.input.is_empty());
+    let +decode = if op.rich_in { call.replace("$input::from_json","Rpc.Wire.decode_".concat(Emit.Wire.id(op.input))) } else { call };
+    let +src = Emit.Remote.native_template().replace("$encode",enc)
+        .replace("$call",decode)
         .replace("$args",args).replace("$prev",prev).replace("$caps",caps);
     Emit.Remote.render(op,src)
 }
@@ -274,7 +286,7 @@ fn Rpc.$service.route_$op(db:String,path:String,verb:String,body:String) -> (u64
 fn Emit.Remote.operation(+ts:TokStream,p:u64,+service:String,+idx:Emit.Remote.Index) -> Result<Emit.Remote.Op,Emit.Remote.Diagnostic> {
     let +name = ts.texts.get_str(p.wrap_add(1));
     let +method = service.concat(".").concat(name);
-    let +params = Parse.Syntax.parse_params(ts,p.wrap_add(2),Core.Util.empty_u64_map());
+    let +params = Ir.Parameters.parse_params(ts,p.wrap_add(2),Core.Util.empty_u64_map());
     let +input = params.vtypes.get_str("$ptys");
     let +ret = Check.TypeRef.parse_type_ref(ts,params.pos.wrap_add(1));
     let +out = Core.Util.res_ok_ty(ret.bty);
@@ -289,15 +301,15 @@ fn Emit.Remote.operation(+ts:TokStream,p:u64,+service:String,+idx:Emit.Remote.In
         "expected a named method"
     } else if ts.kinds.get_u64(params.pos) != 15 || ts.kinds.get_u64(ret.pos) != 13 || !ret.bty.starts_with("Result<") {
         "expected -> Result<Record or Vec<Record>, Failure> followed by a semicolon"
-    } else if !simple || input.contains(";") || (input != "" && !Emit.Remote.plain(idx.records.get_str(input))) {
-        "expected zero arguments or one flat request record with String or u64 fields"
-    } else if !Emit.Remote.plain(idx.records.get_str(rec)) {
-        "unsupported response ".concat(out).concat(", expected a flat record or vector of records with String or u64 fields")
+    } else if !simple || input.contains(";") || (input != "" && (idx.records.get_str(input).is_empty() || idx.records.get_str(input).starts_with("#"))) {
+        "expected zero arguments or one request record"
+    } else if idx.records.get_str(rec).is_empty() || idx.records.get_str(rec).starts_with("#") {
+        "unsupported response ".concat(out).concat(", expected a record or vector of records")
     } else if fields != "code:u64,message:String" && fields != "message:String,code:u64" {
         "failure must be a record with code:u64 and message:String"
     } else { "" };
     if detail != "" { Err(Emit.Remote.problem(ts,p,method.concat(" ").concat(detail))) }
-    else { Ok(Emit.Remote.Op { service:service,name:name,input:input,output:out,failure:fail,record:rec,many:many,pos:p,next:ret.pos.wrap_add(1) }) }
+    else { Ok(Emit.Remote.Op { service:service,name:name,input:input,output:out,failure:fail,record:rec,rich_in:!input.is_empty() && !Emit.Remote.plain(idx.records.get_str(input)),rich_out:!Emit.Remote.plain(idx.records.get_str(rec)),many:many,pos:p,next:ret.pos.wrap_add(1) }) }
 }
 
 fn Emit.Remote.plain(+fields:String) -> bool {
@@ -330,13 +342,15 @@ fn Emit.Remote.project(+base:String,+ts:TokStream,+parts:SplitRes,web:bool) -> R
             (masked,end)
         } else { (buf,last) }
     };
+    let +wire = Emit.Wire.generate(ops,idx,ts)?;
     let +bindings = if native { Emit.Remote.handlers(ops,ts,idx)? } else {
         let +out = for acc = StrBuf::new().push(Emit.Remote.client_prelude()); op in ops {
             acc.push(Emit.Remote.browser(op,web))
         };
-        out.finish()
+        let +extra = Emit.Completion.generate(ops,ts,idx)?;
+        out.push(extra).finish()
     };
-    Ok(source.push(base.slice(offset,base.len())).push("\n").push(bindings).finish())
+    Ok(source.push(base.slice(offset,base.len())).push("\n").push(wire).push(bindings).finish())
 }
 
 fn Emit.Remote.render(+op:Emit.Remote.Op,+source:String) -> String {
@@ -344,7 +358,7 @@ fn Emit.Remote.render(+op:Emit.Remote.Op,+source:String) -> String {
     let +method = op.service.concat(".").concat(op.name);
     source.replace("$op",op.name).replace("$service",op.service).replace("$method",method)
         .replace("$arg",if empty { "" } else { "request: ".concat(op.input) })
-        .replace("$payload",if empty { "\"\"" } else { "request.to_json()" })
+        .replace("$payload",if empty { "\"\"" } else if op.rich_in { "Rpc.Wire.encode_".concat(Emit.Wire.id(op.input)).concat("(request)") } else { "request.to_json()" })
         .replace("$input",op.input).replace("$output",op.output).replace("$error",op.failure)
         .replace("$record",op.record).replace("$verb",if empty { "GET" } else { "POST" })
 }
