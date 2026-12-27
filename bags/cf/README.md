@@ -1,10 +1,19 @@
 # @dirt/cf
 
-Use the same typed D1 and R2 values for the Worker and its release declaration. Pass `Cf.Resource.database()` to `Cf.Resource.open` and `Cf.Resource.artifacts()` to `Cf.Resource.url`. Plow wraps these constructors in `Platform.Resources`. The current profile supports one D1 binding (`DB`) and one R2 binding (`BUCKET`). The compiler emits their requirements from reachable Worker calls. Offline validation rejects mismatched declarations or adapter versions before contacting Cloudflare.
+A Worker declares zero or more `Cf.Provider.Database` and `Cf.Provider.Bucket` values in `databases` and `buckets`. Each database carries a typed `ref`, a name and a UUID. Each bucket carries a typed `ref` and its name. Share the references with the runtime calls `Cf.Resource.open` and `Cf.Resource.url`. The built-in constructors `Cf.Resource.database()` and `Cf.Resource.artifacts()` select DB and BUCKET.
+
+For additional bindings, use constant-returning functions named `Bindings.D1.NAME` or `Bindings.R2.NAME`. Match the suffix to the binding exactly. Use uppercase letters, digits and underscores. For example, define the following in the application database.
+
+```dirt
+fn Bindings.D1.AUDIT()->Cf.Resource.D1 { Cf.Resource.D1{binding:"AUDIT"} }
+fn Bindings.R2.FILES()->Cf.Resource.R2 { Cf.Resource.R2{binding:"FILES"} }
+```
+
+Use `Bindings.D1.AUDIT()` in both the Worker call and the provider record. The compiler scans reachable function names for the manifest. It cannot infer names computed at runtime. The provider verifies the exact binding sets, checks for name collisions with variables and secrets, and observes each remote resource before publishing. The generated bridge enforces the manifest at runtime and tracks transaction state per D1 handle. The compiler and bag must agree on the v2 ABI.
 
 ## Cloudflare Workers
 
-`Cf.Provider.Worker` declares one Worker per stage with an existing D1 database, R2 bucket, plain-text variables, cron triggers, workers.dev exposure and an optional secret binding. Plow Dirt's first implementation is queryable with `dirt cat Infra.Plow.worker Infra.Plow.publish` in its workspace. Both the application and the release code live in that application's Dirt database.
+`Cf.Provider.Worker` declares one Worker per stage with references to existing D1 databases and R2 buckets, plain-text variables, cron triggers, workers.dev exposure and an optional secret binding. Plow Dirt's first implementation is queryable with `dirt cat Infra.Plow.worker Infra.Plow.publish` in its workspace. Both the application and the release code live in that application's Dirt database.
 
 1. Build with `dirt build dist --target cf-worker`. A native Dirt executable reads the two modules with `Cf.Provider.load("dist")` under `Fs`. The current limits are 1 MiB for JavaScript and 32 MiB for uncompressed WASM.
 2. Call `Cf.Provider.check(worker, bundle)` for a local structural check. Keep secrets out of the Worker record and plain variables. Pass API credentials and the optional runtime secret separately.

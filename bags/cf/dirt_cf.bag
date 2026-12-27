@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/cf
-VER:0.1.3
-ROOT:2c20219e023f3ff92cdc3d8886f1267a96e640c253125f8fa28fe5e12516fa4c
+VER:0.1.4
+ROOT:d65e1238cd83f51c5d0866e34fcca3a89a9df707a5dec839242c6e364bb58928
 NEEDS:Fs,Http,HttpClient,DbPool,Clock,Env,Crypto,Async
 FFI:
 ---BODY---
@@ -104,7 +104,7 @@ fn Cf.assets_passthrough_json(+path: String) -> String {
 
 @public struct Cf.Provider.Worker {
     stage: String, account: String, name: String, date: String, workers_dev: bool,
-    database: String, uuid: String, d1: Cf.Resource.D1, bucket: String, r2: Cf.Resource.R2,
+    databases: Vec<Cf.Provider.Database>, buckets: Vec<Cf.Provider.Bucket>,
     vars: Vec<Cf.Provider.Variable>, crons: Vec<String>, secret_name: String
 }
 
@@ -152,7 +152,9 @@ fn Cf.Provider.resource(s:String) -> bool {
 
 fn Cf.Provider.bindings(w:Cf.Provider.Worker) -> bool {
     let extra=if w.secret_name=="" { Vec::new() } else { Vec::new().push(w.secret_name) };
-    let names=for keys=extra.push(w.d1.binding).push(w.r2.binding); v in w.vars { keys.push(v.name) };
+    let dbs=for keys=extra; d in w.databases {keys.push(d.ref.binding)};
+    let all=for keys=dbs; b in w.buckets {keys.push(b.ref.binding)};
+    let names=for keys=all; v in w.vars { keys.push(v.name) };
     for unique=true; name in names {
         let n=for count=0; other in names { if other==name { count +| 1 } else { count } };
         if n!=1 || !Cf.Provider.chars(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") { break false } else { unique }
@@ -161,9 +163,10 @@ fn Cf.Provider.bindings(w:Cf.Provider.Worker) -> bool {
 
 fn Cf.Provider.valid(w:Cf.Provider.Worker)->bool {
     let schedules=for ok=true; c in w.crons { ok && c.split(" ").len()==5 && Cf.Provider.chars(c,"0123456789*,-/ ") };
-    Cf.Provider.hex(w.account) && Cf.Provider.uuid(w.uuid) && Cf.Provider.resource(w.stage)
-      && Cf.Provider.resource(w.name) && Cf.Provider.resource(w.database)
-      && Cf.Provider.resource(w.bucket) && w.bucket.len()>=3 && Cf.Provider.bindings(w) && w.d1.binding==Cf.Host.db() && w.r2.binding==Cf.Host.bucket()
+    Cf.Provider.hex(w.account) && Cf.Provider.resource(w.stage)
+      && Cf.Provider.resource(w.name) && Cf.Provider.bindings(w)
+      && (for ok=true; d in w.databases {ok && Cf.Provider.uuid(d.uuid) && Cf.Provider.resource(d.name)})
+      && (for ok=true; b in w.buckets {ok && b.name.len()>=3 && Cf.Provider.resource(b.name)})
       && w.date.len()==10 && Cf.Provider.chars(w.date,"0123456789-") && schedules
 }
 
@@ -207,12 +210,17 @@ fn Cf.Provider.Api.bucket(body:String)->Result<String,Cf.Provider.Fault>{
 fn Cf.Provider.Wire.quote(s:String)->String { "\"".concat(s.json_escape()).concat("\"") }
 
 fn Cf.Provider.Wire.metadata(w:Cf.Provider.Worker)->String {
-    let d1=fr#"{"type":"d1","name":"${w.d1.binding}","id":"${w.uuid}"}"#;
-    let r2=fr#"{"type":"r2_bucket","name":"${w.r2.binding}","bucket_name":"${w.bucket}"}"#;
-    let vars=for text=""; v in w.vars {
+    let d1=for text=""; d in w.databases {
+        text.concat(fr#",{"type":"d1","name":"${d.ref.binding}","id":"${d.uuid}"}"#)
+    };
+    let r2=for text=d1; b in w.buckets {
+        text.concat(fr#",{"type":"r2_bucket","name":"${b.ref.binding}","bucket_name":"${b.name}"}"#)
+    };
+    let vars=for text=r2; v in w.vars {
         text.concat(fr#",{"type":"plain_text","name":"${v.name}","text":${Cf.Provider.Wire.quote(v.value)}}"#)
     };
-    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${d1},${r2}${vars}]}"#
+    let bindings=vars.strip_prefix(",");
+    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${bindings}]}"#
 }
 
 fn Cf.Provider.Wire.schedules(w:Cf.Provider.Worker)->String {
@@ -265,7 +273,7 @@ fn Cf.Provider.Wire.valid(b:Cf.Provider.Bundle)->bool {
 
 @public fn Cf.Provider.check(w:Cf.Provider.Worker,b:Cf.Provider.Bundle)->Result<bool,Cf.Provider.Fault>{
     if !Cf.Provider.valid(w) { Err(Cf.Provider.fault("Invalid Worker declaration or binding")) }
-    else if b.js!=Cf.Host.emit(true,true) { Err(Cf.Provider.fault("Worker binding requirements or host ABI mismatch")) }
+    else if !Cf.Provider.compatible(w,b.js) { Err(Cf.Provider.fault("Worker binding requirements or host ABI mismatch")) }
     else if !Cf.Provider.Wire.valid(b) { Err(Cf.Provider.fault("Expected Dirt Worker modules")) }
     else {
         let mark=Cf.Provider.Wire.boundary(b);
@@ -289,13 +297,18 @@ fn Cf.Provider.Api.auth(key:String)->bool {
 }
 
 fn Cf.Provider.Api.storage(w:Cf.Provider.Worker,key:String)->Result<bool,Cf.Provider.Fault> needs { HttpClient } {
-    let d=Cf.Provider.Api.request(w.account,key,"GET","d1/database/".concat(w.uuid),"")?;
-    let db=Cf.Provider.Api.database(d)?;
-    if db.name!=w.database || db.uuid!=w.uuid { Err(Cf.Provider.fault("D1 identity mismatch")) }
-    else {
-        let r=Cf.Provider.Api.request(w.account,key,"GET","r2/buckets/".concat(w.bucket),"")?;
-        let bucket=Cf.Provider.Api.bucket(r)?;
-        if bucket!=w.bucket { Err(Cf.Provider.fault("R2 identity mismatch")) } else { Ok(true) }
+    let verified=for ok=true; d in w.databases {
+        let reply=Cf.Provider.Api.request(w.account,key,"GET","d1/database/".concat(d.uuid),"")?;
+        let db=Cf.Provider.Api.database(reply)?;
+        if db.name!=d.name || db.uuid!=d.uuid {break false}else{ok}
+    };
+    if !verified {Err(Cf.Provider.fault("D1 identity mismatch"))} else {
+        let checked=for ok=true; b in w.buckets {
+            let reply=Cf.Provider.Api.request(w.account,key,"GET","r2/buckets/".concat(b.name),"")?;
+            let bucket=Cf.Provider.Api.bucket(reply)?;
+            if bucket!=b.name {break false}else{ok}
+        };
+        if !checked {Err(Cf.Provider.fault("R2 identity mismatch"))}else{Ok(true)}
     }
 }
 
@@ -486,7 +499,8 @@ async function bucketRequest(bucket,key,method,h,body,upload){
   return new Response(obj.body,{status:range?206:200,headers});
 }
 async function invoke(name,event,env,upload){
-  let ex,tx=null,next=1;
+  let ex,next=1;
+  const pools=new Map(),d1Names="__DIRT_DB__".split(","),r2Names="__DIRT_BUCKET__".split(",");
   const hashes=new Map(),streams=new Map(),marks=[];
   const view=()=>new DataView(ex.memory.buffer);
   const load=(p,i)=>view().getBigUint64(Number(p)+i,true);
@@ -577,19 +591,27 @@ async function invoke(name,event,env,upload){
         hashes.delete(a);await writer.close();
         return ok(op==="Crypto.sha256_finish"?put(hex(await stream.digest)):1n);
       }
-      if(op==="DbPool.open")return env["__DIRT_DB__"]?ok(1n):fail(op);
-      if(op==="DbPool.close"){tx=null;return ok(1n)}
-      if(op==="DbPool.tx_begin"){if(tx)return fail(op);tx=[];return ok(1n)}
-      if(op==="DbPool.tx_rollback"){tx=null;return ok(1n)}
-      if(op==="DbPool.tx_commit"){const q=tx;tx=null;if(q.length)await env["__DIRT_DB__"].batch(q);return ok(1n)}
+      if(op==="DbPool.open"){
+        const name=str(a)==="d1"?"DB":str(a).startsWith("d1:")?str(a).slice(3):"";
+        if(!name||!d1Names.includes(name)||!Object.hasOwn(env,name)||!env[name]?.prepare)return fail(op);
+        const id=BigInt(next++);
+        pools.set(id,{db:env[name],tx:null});
+        return ok(id);
+      }
+      const pool=pools.get(a);
+      if(op.startsWith("DbPool.")&&!pool)return fail(op);
+      if(op==="DbPool.close"){pools.delete(a);return ok(1n)}
+      if(op==="DbPool.tx_begin"){if(pool.tx)return fail(op);pool.tx=[];return ok(1n)}
+      if(op==="DbPool.tx_rollback"){pool.tx=null;return ok(1n)}
+      if(op==="DbPool.tx_commit"){const q=pool.tx;pool.tx=null;if(!q)return fail(op);if(q.length)await pool.db.batch(q);return ok(1n)}
       if(op==="DbPool.query_params"){
-        const params=vector(c,false),stmt=env["__DIRT_DB__"].prepare(str(b));
+        const params=vector(c,false),stmt=pool.db.prepare(str(b));
         const bound=params.length?stmt.bind(...params):stmt;
-        if(tx){tx.push(bound);return ok(put("[]"))}
+        if(pool.tx){pool.tx.push(bound);return ok(put("[]"))}
         return ok(put(JSON.stringify((await bound.all()).results)));
       }
       if(op==="DbPool.migrate"){
-        const db=env["__DIRT_DB__"],v=str(b);
+        const db=pool.db,v=str(b);
         await db.prepare("CREATE TABLE IF NOT EXISTS _dirt_migrations(version TEXT PRIMARY KEY)").run();
         if(!await db.prepare("SELECT version FROM _dirt_migrations WHERE version=?").bind(v).first())
           await db.batch([db.prepare(str(c)),db.prepare("INSERT INTO _dirt_migrations VALUES (?)").bind(v)]);
@@ -627,10 +649,11 @@ async function invoke(name,event,env,upload){
         const body=method==="GET"||method==="HEAD"?undefined:op.endsWith("bytes")?vector(d,true):bytes(d).slice();
         const url=str(b);
         let res;
-        const r2=url.startsWith("r2://__DIRT_BUCKET__/");
+        const r2=url.startsWith("r2://");
         if(r2){
-          if(!env["__DIRT_BUCKET__"]||!((op==="HttpClient.stream_open"&&method==="GET")||((op==="HttpClient.request_ex"||op==="HttpClient.request_bytes")&&(method==="PUT"||method==="DELETE"))))return fail(op);
-          res=await bucketRequest(env["__DIRT_BUCKET__"],url.slice("r2://__DIRT_BUCKET__/".length),method,headers,body,upload);
+          const end=url.indexOf("/",5),name=url.slice(5,end);
+          if(end<6||!r2Names.includes(name)||!Object.hasOwn(env,name)||!env[name]||!((op==="HttpClient.stream_open"&&method==="GET")||((op==="HttpClient.request_ex"||op==="HttpClient.request_bytes")&&(method==="PUT"||method==="DELETE"))))return fail(op);
+          res=await bucketRequest(env[name],url.slice(end+1),method,headers,body,upload);
         }else{
           res=await fetch(url,{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
         }
@@ -686,13 +709,11 @@ export default {
 @public fn Cf.Host.bucket()->String { "BUCKET" }
 
 @public fn Cf.Host.adapter()->String {
-    Cf.Host.template().replace("__DIRT_DB__",Cf.Host.db()).replace("__DIRT_BUCKET__",Cf.Host.bucket())
+    Cf.Host.bridge(Cf.Host.db(),Cf.Host.bucket())
 }
 
 @public fn Cf.Host.emit(db:bool,bucket:bool)->String {
-    let d=if db {Cf.Host.db()} else {""};
-    let b=if bucket {Cf.Host.bucket()} else {""};
-    f"// dirt-worker-v1 d1=${d} r2=${b}\n".concat(Cf.Host.adapter())
+    Cf.Host.render(if db {Cf.Host.db()} else {""},if bucket {Cf.Host.bucket()} else {""})
 }
 
 @public struct Cf.Resource.D1 { binding:String }
@@ -708,5 +729,35 @@ export default {
 }
 
 @public fn Cf.Resource.open(db:Cf.Resource.D1)->Option<u64> needs { DbPool } {
-    if db.binding!=Cf.Host.db(){None}else{match DbPool.open("d1",1) {Ok(pid)=>Some(pid),Err(_)=>None}}
+    if !Cf.Provider.chars(db.binding,"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"){None}else{match DbPool.open("d1:".concat(db.binding),1) {Ok(pid)=>Some(pid),Err(_)=>None}}
+}
+
+fn Cf.Host.bridge(d:String,b:String)->String {
+    Cf.Host.template().replace("__DIRT_DB__",d.json_escape()).replace("__DIRT_BUCKET__",b.json_escape())
+}
+
+@public fn Cf.Host.render(d:String,b:String)->String {
+    f"// dirt-worker-v2 d1=${d} r2=${b}\n".concat(Cf.Host.bridge(d,b))
+}
+
+@public struct Cf.Provider.Database { ref:Cf.Resource.D1, name:String, uuid:String }
+
+@public struct Cf.Provider.Bucket { ref:Cf.Resource.R2, name:String }
+
+fn Cf.Provider.compatible(w:Cf.Provider.Worker,js:String)->bool {
+    let line=js.split("\n").get_str(0).split(" ");
+    let db=line.get_str(2).strip_prefix("d1=");
+    let bucket=line.get_str(3).strip_prefix("r2=");
+    let ds=for keys=Vec::new(); d in w.databases { keys.push(d.ref.binding) };
+    let bs=for keys=Vec::new(); b in w.buckets { keys.push(b.ref.binding) };
+    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && js==Cf.Host.render(db,bucket)
+}
+
+fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
+    let list=csv.split(",");
+    if names.len()==0 {csv==""} else {
+        list.len()==names.len() && for ok=true; name in names {
+            ok && for seen=false; item in list {seen || item==name}
+        }
+    }
 }

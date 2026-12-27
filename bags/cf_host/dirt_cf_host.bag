@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/cf-host
-VER:0.1.0
-ROOT:6278d52fcac8a1d63e3e17e2bc7e80958ea6636e103c02f53986947fe9b12fe8
+VER:0.1.1
+ROOT:5f62dfbcc1a22cced433e5f3faed2ff8707c87e850687a5c5018b611e7f23da7
 NEEDS:Http,HttpClient,DbPool,Clock,Env,Crypto,Async
 FFI:
 ---BODY---
@@ -92,7 +92,8 @@ async function bucketRequest(bucket,key,method,h,body,upload){
   return new Response(obj.body,{status:range?206:200,headers});
 }
 async function invoke(name,event,env,upload){
-  let ex,tx=null,next=1;
+  let ex,next=1;
+  const pools=new Map(),d1Names="__DIRT_DB__".split(","),r2Names="__DIRT_BUCKET__".split(",");
   const hashes=new Map(),streams=new Map(),marks=[];
   const view=()=>new DataView(ex.memory.buffer);
   const load=(p,i)=>view().getBigUint64(Number(p)+i,true);
@@ -183,19 +184,27 @@ async function invoke(name,event,env,upload){
         hashes.delete(a);await writer.close();
         return ok(op==="Crypto.sha256_finish"?put(hex(await stream.digest)):1n);
       }
-      if(op==="DbPool.open")return env["__DIRT_DB__"]?ok(1n):fail(op);
-      if(op==="DbPool.close"){tx=null;return ok(1n)}
-      if(op==="DbPool.tx_begin"){if(tx)return fail(op);tx=[];return ok(1n)}
-      if(op==="DbPool.tx_rollback"){tx=null;return ok(1n)}
-      if(op==="DbPool.tx_commit"){const q=tx;tx=null;if(q.length)await env["__DIRT_DB__"].batch(q);return ok(1n)}
+      if(op==="DbPool.open"){
+        const name=str(a)==="d1"?"DB":str(a).startsWith("d1:")?str(a).slice(3):"";
+        if(!name||!d1Names.includes(name)||!Object.hasOwn(env,name)||!env[name]?.prepare)return fail(op);
+        const id=BigInt(next++);
+        pools.set(id,{db:env[name],tx:null});
+        return ok(id);
+      }
+      const pool=pools.get(a);
+      if(op.startsWith("DbPool.")&&!pool)return fail(op);
+      if(op==="DbPool.close"){pools.delete(a);return ok(1n)}
+      if(op==="DbPool.tx_begin"){if(pool.tx)return fail(op);pool.tx=[];return ok(1n)}
+      if(op==="DbPool.tx_rollback"){pool.tx=null;return ok(1n)}
+      if(op==="DbPool.tx_commit"){const q=pool.tx;pool.tx=null;if(!q)return fail(op);if(q.length)await pool.db.batch(q);return ok(1n)}
       if(op==="DbPool.query_params"){
-        const params=vector(c,false),stmt=env["__DIRT_DB__"].prepare(str(b));
+        const params=vector(c,false),stmt=pool.db.prepare(str(b));
         const bound=params.length?stmt.bind(...params):stmt;
-        if(tx){tx.push(bound);return ok(put("[]"))}
+        if(pool.tx){pool.tx.push(bound);return ok(put("[]"))}
         return ok(put(JSON.stringify((await bound.all()).results)));
       }
       if(op==="DbPool.migrate"){
-        const db=env["__DIRT_DB__"],v=str(b);
+        const db=pool.db,v=str(b);
         await db.prepare("CREATE TABLE IF NOT EXISTS _dirt_migrations(version TEXT PRIMARY KEY)").run();
         if(!await db.prepare("SELECT version FROM _dirt_migrations WHERE version=?").bind(v).first())
           await db.batch([db.prepare(str(c)),db.prepare("INSERT INTO _dirt_migrations VALUES (?)").bind(v)]);
@@ -233,10 +242,11 @@ async function invoke(name,event,env,upload){
         const body=method==="GET"||method==="HEAD"?undefined:op.endsWith("bytes")?vector(d,true):bytes(d).slice();
         const url=str(b);
         let res;
-        const r2=url.startsWith("r2://__DIRT_BUCKET__/");
+        const r2=url.startsWith("r2://");
         if(r2){
-          if(!env["__DIRT_BUCKET__"]||!((op==="HttpClient.stream_open"&&method==="GET")||((op==="HttpClient.request_ex"||op==="HttpClient.request_bytes")&&(method==="PUT"||method==="DELETE"))))return fail(op);
-          res=await bucketRequest(env["__DIRT_BUCKET__"],url.slice("r2://__DIRT_BUCKET__/".length),method,headers,body,upload);
+          const end=url.indexOf("/",5),name=url.slice(5,end);
+          if(end<6||!r2Names.includes(name)||!Object.hasOwn(env,name)||!env[name]||!((op==="HttpClient.stream_open"&&method==="GET")||((op==="HttpClient.request_ex"||op==="HttpClient.request_bytes")&&(method==="PUT"||method==="DELETE"))))return fail(op);
+          res=await bucketRequest(env[name],url.slice(end+1),method,headers,body,upload);
         }else{
           res=await fetch(url,{method,headers,body,redirect:"manual",signal:e?AbortSignal.timeout(Number(e)):undefined});
         }
@@ -292,11 +302,17 @@ export default {
 @public fn Cf.Host.bucket()->String { "BUCKET" }
 
 @public fn Cf.Host.adapter()->String {
-    Cf.Host.template().replace("__DIRT_DB__",Cf.Host.db()).replace("__DIRT_BUCKET__",Cf.Host.bucket())
+    Cf.Host.bridge(Cf.Host.db(),Cf.Host.bucket())
 }
 
 @public fn Cf.Host.emit(db:bool,bucket:bool)->String {
-    let d=if db {Cf.Host.db()} else {""};
-    let b=if bucket {Cf.Host.bucket()} else {""};
-    f"// dirt-worker-v1 d1=${d} r2=${b}\n".concat(Cf.Host.adapter())
+    Cf.Host.render(if db {Cf.Host.db()} else {""},if bucket {Cf.Host.bucket()} else {""})
+}
+
+fn Cf.Host.bridge(d:String,b:String)->String {
+    Cf.Host.template().replace("__DIRT_DB__",d.json_escape()).replace("__DIRT_BUCKET__",b.json_escape())
+}
+
+@public fn Cf.Host.render(d:String,b:String)->String {
+    f"// dirt-worker-v2 d1=${d} r2=${b}\n".concat(Cf.Host.bridge(d,b))
 }
