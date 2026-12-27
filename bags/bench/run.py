@@ -2,10 +2,10 @@
 """
 High-ROI benchmark harness for Dirt (inspired by anomalyco/blood/bench).
 
-Stdlib-only Python 3. Compiles bench/*.dirt into an isolated temp directory,
+Stdlib-only Python 3. Compiles bags/bench/*.dirt into an isolated temp directory,
 runs warmup + N timed iterations, verifies byte-exact stdout parity against
 optional native/scripting rivals (C -O2, Blood, Node.js, Python 3), and measures
-Dirt toolchain + Z3 cold/cached verification latency in an isolated temp DB.
+Dirt toolchain + native cold/cached verification latency in an isolated temp DB.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parent.parent
-BENCH_DIR = ROOT / "bench"
+ROOT = Path(__file__).resolve().parents[2]
+BENCH_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = BENCH_DIR / "manifest.json"
 
 
@@ -293,7 +293,7 @@ def run_toolchain_benchmarks(
         )
 
         comp_samples: list[float] = []
-        src = ROOT / "bench" / "sum_tco.dirt"
+        src = BENCH_DIR / "sum_tco.dirt"
         for i in range(tc_runs):
             out_bin = tmp_dir / f"sum_tco_{i}.bin"
             ms, _, _ = run_cmd([dirt_bin, str(src), str(out_bin)])
@@ -301,7 +301,7 @@ def run_toolchain_benchmarks(
         results.append(
             {
                 "id": "compile_standalone",
-                "workload": "dirt bench/sum_tco.dirt <tmp.bin>",
+                "workload": "dirt bags/bench/sum_tco.dirt <tmp.bin>",
                 **summarize_ms(comp_samples),
             }
         )
@@ -343,7 +343,7 @@ def run_toolchain_benchmarks(
         results.append(
             {
                 "id": "z3_check_cold",
-                "workload": "cold dirt check (4 Z3 laws, isolated temp DB)",
+                "workload": "cold dirt check (4 native laws, isolated temp DB)",
                 **summarize_ms(cold_samples),
             }
         )
@@ -389,7 +389,7 @@ def print_table(runtime_res: list[dict[str, Any]], toolchain_res: list[dict[str,
         )
 
     if toolchain_res:
-        print("\n=== Dirt Toolchain & Z3 Verification Microbenchmarks ===")
+        print("\n=== Dirt Toolchain & Native Verification Microbenchmarks ===")
         th = f"{'Benchmark':<20} {'Min':>9} {'p50':>9} {'p95':>9}  {'Workload'}"
         print(th)
         print("-" * len(th) + "-" * 32)
@@ -403,7 +403,7 @@ def print_table(runtime_res: list[dict[str, Any]], toolchain_res: list[dict[str,
             cold = tmap["z3_check_cold"]["p50_ms"]
             cached = tmap["z3_check_cached"]["p50_ms"]
             if cached > 0:
-                print(f"\nZ3 BLAKE3 cache speedup: {cold / cached:.2f}x ({cold:.1f}ms cold -> {cached:.1f}ms cached)")
+                print(f"\nNative BLAKE3 cache speedup: {cold / cached:.2f}x ({cold:.1f}ms cold -> {cached:.1f}ms cached)")
 
 
 def main() -> int:
@@ -412,7 +412,7 @@ def main() -> int:
     parser.add_argument("--warmup", type=int, default=1, help="Warmup runs per benchmark (default: 1)")
     parser.add_argument("--suite", type=str, default="all", help="Comma-separated benchmark IDs or 'all'")
     parser.add_argument("--no-rivals", action="store_true", help="Skip C/Blood/Node/Python rival comparisons")
-    parser.add_argument("--no-toolchain", action="store_true", help="Skip toolchain/Z3 microbenchmarks")
+    parser.add_argument("--no-toolchain", action="store_true", help="Skip toolchain/native verifier microbenchmarks")
     parser.add_argument("--json", nargs="?", const="-", default=None, help="Write JSON report to path or '-' for stdout")
     args = parser.parse_args()
 

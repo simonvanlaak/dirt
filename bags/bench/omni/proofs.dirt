@@ -1,0 +1,52 @@
+type Port = u64 where self >= 1 && self <= 65535;
+
+enum Span { Empty, Pair { a: u64, b: u64 } }
+
+fn span_sum(s: Span) -> u64 {
+    match s { Span::Empty => 0, Span::Pair { a: x, b: y } => x.sat_add(y) }
+}
+
+law span_total(s: Span) -> { span_sum(s) >= 0 } proof {
+    match s { Empty => { == }, Pair { a: x, b: y } => { == } }
+}
+
+fn debit(x: u64, n: u64) -> u64 { if n <= x { x.wrap_sub(n) } else { x } }
+
+law debit_exact(x: u64, n: u64) -> {
+    debit(x, n) == (if n <= x { x.wrap_sub(n) } else { x })
+        && debit(12, 4) == 8 && debit(4, 4) == 0 && debit(2, 4) == 2
+}
+
+law debit_bound(x: u32, n: u32) -> { debit(x.to_u64(), n.to_u64()) <= x.to_u64() }
+
+law conservation(x: u32, n: u32) -> {
+    let a = x.to_u64();
+    let b = n.to_u64();
+    debit(a, b).wrap_add(if b <= a { b } else { 0 }) == a
+}
+
+fn twice(x: u64) -> u64 { x.sat_add(x) }
+
+law twice_bound(x: u64) -> { twice(x) >= x }
+
+law twice_step(x: u64) -> { twice(x).sat_add(1) >= x } proof {
+    use twice_bound(x);
+    { == }
+}
+
+law vec_len(x: u64) -> { Vec::new().push(x).push(x).len() == 2 }
+
+law map_len(x: u64) -> { Map::new().insert("a", x).insert("b", x).len() == 2 }
+
+law algebra(x: u32, y: u32) -> { x.to_u64().wrap_add(y.to_u64()) == y.to_u64().wrap_add(x.to_u64()) }
+
+host_test port_boundary() {
+    provide { RealEnv } {
+        let +_actor = Env.get("DIRT_ACTOR");
+        let p = match Port::new(65535) { Some(v) => v.value(), None => 0 };
+        let q = match Port::new(65536) { Some(v) => v.value(), None => 0 };
+        assert_eq(p.wrap_add(q), 65535, "port refinement")
+    }
+}
+
+fn main() -> u64 { debit(10, 10) }

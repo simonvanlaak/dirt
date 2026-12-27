@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Launch only from a frozen directory. The native runner owns measurement and scoring.
+set -euo pipefail
+umask 077
+export BENCH_HOME
+BENCH_HOME=$(cd -- "$(dirname -- "$0")" && pwd)
+cd "$BENCH_HOME"
+[[ -f inputs.sha256 ]] || { echo "Run bags/bench/freeze first." >&2; exit 2; }
+exec 9>.lock
+flock -n 9 || { echo "Another run owns this fixture." >&2; exit 2; }
+sha256sum --quiet -c inputs.sha256
+[[ ! -s fixture.db-wal ]] || { echo "Unexpected snapshot WAL." >&2; exit 2; }
+unset DIRT_DB DIRT_BRANCH DIRT_HOST_TESTS DIRT_BRANCH_BIN DIRT_SELF_BIN DIRT_TELEMETRY_LOG DIRT_TELEMETRY DIRT_QUEUE_WORKER DIRT_MERGE_BARRIER DIRT_SYNC_MIRROR
+args=()
+pin=()
+while (( $# )); do
+    case "$1" in
+        --compare) args+=("$1" "${2:?missing baseline}" "${3:?missing candidate}"); shift 3 ;;
+        --pin-core) pin=(taskset -c "${2:?missing CPU list}"); shift 2 ;;
+        --base-bin|--cand-bin|--out|--profile) args+=("$1" "${2:?missing value}"); shift 2 ;;
+        --max-regress-pct|--repeats|--max-load)
+            [[ ${2:-} =~ ^[0-9]{1,5}$ ]] || { echo "Expected an integer after $1." >&2; exit 2; }
+            args+=("$1" "$2"); shift 2 ;;
+        *) echo "Unknown option $1" >&2; exit 2 ;;
+    esac
+done
+BENCH_FIXTURE=$(
+    {
+        cat inputs.sha256
+        uname -nrm
+        grep -m1 '^model name' /proc/cpuinfo
+        "${pin[@]}" grep '^Cpus_allowed_list:' /proc/self/status
+        printf 'memory limit MB %s\n' "${DIRT_MAX_MEM_MB:-4096}"
+    } | sha256sum | cut -d' ' -f1
+)
+export BENCH_FIXTURE
+exec "${pin[@]}" ./measure "${args[@]}"
