@@ -99,6 +99,25 @@ fn Test.Queue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, E
         .wrap_add(assert(old.contains("ta") && old.contains("tb"), "changed host invalidates coverage"))
 }
 
+host_test Test.Queue.selftest_concurrent_host_fixture() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-collision-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-collision-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +src = dir.concat("/probe.dirt");
+            let +bin = dir.concat("/test");
+            let _w = Core.Fs.write_ok(src, "host_test Probe.shared_fixture() {\n    provide { RealProcess } {\n        match Process.exec(Vec::new().push(\"sh\").push(\"-c\").push(\"mkdir guard || exit 1; sleep 0.3; rmdir guard\"), Vec::new().push(\"X=1\"), false, \"\", 2500, \"\", \"\") {\n            Ok(c) => if c == 0 { 0 } else { 1 },\n            Err(e) => 1,\n        }\n    }\n}\nhost_test Twin.shared_fixture() {\n    provide { RealProcess } {\n        match Process.exec(Vec::new().push(\"sh\").push(\"-c\").push(\"mkdir guard || exit 1; sleep 0.3; rmdir guard\"), Vec::new().push(\"X=1\"), false, \"\", 2500, \"\", \"\") {\n            Ok(c) => if c == 0 { 0 } else { 1 },\n            Err(e) => 1,\n        }\n    }\n}\n");
+            let +branch = Env.get("DIRT_BRANCH_BIN");
+            let +compiler = if branch.is_empty() { Db.Runner.self_exe_path() } else { branch };
+            let +built = Core.Proc.run_out(compiler, src, bin, "", "", "");
+            let +cmd = "cd \"$1\" || exit 1; DIRT_HOST_TESTS=Probe.shared_fixture ./test & a=$!; DIRT_HOST_TESTS=Twin.shared_fixture ./test & b=$!; wait $a; x=$?; wait $b && exit $x";
+            let +pair = Core.Proc.run_out("sh", "-c", cmd, "probe", dir, "");
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(built.starts_with("0\n") && pair.starts_with("0\n") && pair.split("host_tests: 1/1 passed").len() == 3, f"same fixture across concurrent suites: ${built} ${pair}")
+        }
+    }
+}
+
 host_test Test.Queue.selftest_dag_partitioner_unit() {
     let +b1 = Db.Queue.footprint_is_barrier("Db.a\nEmit.b", true);
     let +b2 = Db.Queue.footprint_is_barrier("Db.a\nCli.b", true) == false;
