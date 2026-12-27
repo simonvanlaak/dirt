@@ -1,0 +1,66 @@
+fn Db.BagDeps.ensure(+db: String, +branch: String) -> bool needs { Sqlite } {
+    // WHY: A single exported function is stored as kind fn under an alias. Ordinary functions may also end in .bundle.
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where("name", "LIKE", "%.bundle"));
+    if rows == "" || rows == "OK" { true } else if rows.starts_with("ERROR") { false } else {
+        for ok = true; owner in rows.split("\n") {
+            let +src = Db.Schema.get_def_src(db, branch, owner);
+            let +ts = Syntax.Lex.lex_source(src);
+            let +decls = Db.Routes.split(src, ts);
+            if !ts.err.is_empty() || !decls.err.is_empty() || decls.names.len() == 0 { break false }
+            else if decls.names.len() == 1 && decls.names.get_str(0) == owner { ok }
+            else if Db.BagDeps.index(db, branch, owner, decls.names, ts) {
+                ok
+            } else { break false }
+        }
+    }
+}
+
+fn Db.BagDeps.index(+db: String, +branch: String, +owner: String, +names: Vec<String>, +ts: TokStream) -> bool needs { Sqlite } {
+    // WHY: Dispatch can reach a registration without mentioning its function name. Runtime bundles have implicit users.
+    let (exports, uncertain) = for pair = (names, false); i in 0..ts.kinds.len() {
+        let (items, unknown) = pair;
+        if ts.texts.get_str(i) != "@" { pair } else {
+            let +attr = ts.texts.get_str(i +| 1);
+            if attr == "register" { (items.push(ts.texts.get_str(i +| 3)), unknown) }
+            else { (items, unknown || attr == "runtime") }
+        }
+    };
+    if uncertain { false } else {
+        let (filter, symbols, _seen) = for state = (Core.Sql.pred(), Core.Util.empty_u64_map(), Core.Util.empty_u64_map()); name in exports {
+            let (q, ids, seen) = state;
+            let +hint = if name.contains(".") { name.split(".").get_str(0).concat(".") } else { name };
+            let +next = if seen.contains(hint) { q } else { q.where_contains("d.src", hint) };
+            (next, ids.insert(name, 1), seen.insert(hint, 1))
+        };
+        let +known = Core.Sql.from_as("def_deps", "p").select("1").where_eq("p.branch", branch).where_col("p.def_name", "=", "d.name").where_eq("p.dep_name", owner);
+        let +cols = "d.name || '|' || replace(replace(d.src, '%', '%25'), char(10), '%0A')";
+        let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "d").select(cols).where_eq("d.branch", branch).where_ne("d.name", owner).where_or(filter).where_not_exists(known));
+        Db.BagDeps.link(db, branch, owner, rows, symbols)
+    }
+}
+
+fn Db.BagDeps.link(+db: String, +branch: String, +owner: String, +rows: String, +symbols: Map<String, u64>) -> bool needs { Sqlite } {
+    if rows.starts_with("ERROR") { false } else if rows.is_empty() || rows == "OK" { true } else {
+        let (tx, changed, ok) = for state = (Core.Sql.tx(), false, true); row in rows.split("\n") {
+            let (q, dirty, valid) = state;
+            let +name = row.split("|").get_str(0);
+            let +src = row.slice(name.len() +| 1, row.len()).replace("%0A", "\n").replace("%25", "%");
+            let +ts = Syntax.Lex.lex_source(src);
+            let +used = for hit = false; i in 0..ts.kinds.len() {
+                if ts.kinds.get_u64(i) == 1 && symbols.contains(ts.texts.get_str(i)) { break true } else { hit }
+            };
+            if !ts.err.is_empty() { break (q, dirty, false) }
+            else if !used { state }
+            else { (q.push(Core.Sql.insert_or_ignore("def_deps").set("branch", branch).set("def_name", name).set("dep_name", owner)), true, valid) }
+        };
+        ok && (!changed || !Core.Sql.run_tx(db, tx).starts_with("ERROR"))
+    }
+}
+
+fn Db.BagDeps.missing(+cov_br: String) -> DbQuery {
+    // WHY: A previously passing caller may predate a new bundle or the migration to owner edges.
+    let +caller = Core.Sql.from_as("test_cov_b", "v").select("1").where_eq("v.branch", cov_br).where_col("v.test", "=", "d.name").where_col("v.def", "=", "r.caller");
+    let +bag = Core.Sql.from_as("test_cov_b", "v").select("1").where_eq("v.branch", cov_br).where_col("v.test", "=", "d.name").where_col("v.def", "=", "r.owner");
+    Core.Sql.from_as("bag_refs", "r").select("1").where_exists(caller).where_not_exists(bag)
+}
+

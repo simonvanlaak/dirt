@@ -1,3 +1,72 @@
+host_test Test.Selection.selftest_bag_alias_change() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-bags-XXXXXX", "", "", "");
+        if !mk.starts_with("0\n/tmp/apparent-dev-dirt-bags-") { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _tbl = Db.Pkg.pkg_ensure_table(db);
+            let _pkg = Core.Sql.run(db, Core.Sql.insert_into("packages").set("pkg_name", "Lib").set("root_hash", "fixture").set("namespace", "Vendor"));
+            let +body = "fn Lib.adjust(x: u64) -> u64 { Lib.extra(x) }\nfn Lib.extra(x: u64) -> u64 { x.sat_add(2) }";
+            let _v1 = Db.Store.db_tee_src_core(db, "dev", "Vendor.bundle", body, "library");
+            let _nested = Db.Store.db_tee_src_core(db, "dev", "Bridge.bundle", "fn Bridge.value() -> u64 { Lib.adjust(1) }", "bridge");
+            let _test = Db.Store.db_tee_src_core(db, "dev", "t", "host_test t() { if Bridge.value() == 3 { 0 } else { 1 } }", "test");
+            let +tests = Vec::new().push("t");
+            let _pass = Db.Query.record_cov_loop_ex(2, db, "dev", tests, 0, 0, true, "fp");
+            let +removed = Db.Bags.remove_bag(db, "dev", "Vendor");
+            let +gone = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _v2 = Db.Store.db_tee_src_core(db, "dev", "Other.bundle", body, "renamed");
+            let +new = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _fresh = Db.Query.record_cov_loop_ex(2, db, "dev", tests, 0, 0, true, "fp");
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(removed == 0 && gone == "t" && new == "t" && (hit.is_empty() || hit == "OK"), f"nested bundle alias transition: ${gone} / ${new} / ${hit}")
+        }
+    }
+}
+
+host_test Test.Selection.selftest_bag_evidence() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-bags-XXXXXX", "", "", "");
+        if !mk.starts_with("0\n/tmp/apparent-dev-dirt-bags-") { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let +seed = r#"@@tee
+fn App.use_lib(x: u64) -> u64 { Lib.adjust(x) }
+fn App.relay() -> u64 { App.use_lib(2) }
+host_test dependent() { if App.relay() == 3 { 0 } else { 1 } }
+host_test unrelated() { if "Lib.adjust(2)" != "" { 0 } else { 1 } }
+"#;
+            let +init = Db.Store.db_batch_core(db, "dev", seed, "seed", false, true);
+            let _v1 = Db.Store.db_tee_src_core(db, "dev", "Vendor.bundle", "fn Lib.adjust(x: u64) -> u64 { x.sat_add(1) }", "first bag");
+            let +linked = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", "dev").where_eq("dep_name", "Vendor.bundle"));
+            let _legacy = Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", "dev").where_eq("dep_name", "Vendor.bundle"));
+            let +tests = Vec::new().push("dependent").push("unrelated");
+            let _old = Db.Query.record_cov_loop_ex(3, db, "dev", tests, 0, 0, true, "fp");
+            let +missing = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _pass = Db.Query.record_cov_loop_ex(3, db, "dev", tests, 0, 0, true, "fp");
+            let _side = Db.Store.db_tee_src_core(db, "dev", "Side.bundle", "fn Side.extra() -> u64 { 4 }", "unrelated");
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _v2 = Db.Store.db_tee_src_core(db, "dev", "Vendor.bundle", "fn Lib.adjust(x: u64) -> u64 { x.sat_add(2) }", "upgrade");
+            let +changed = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let +src = Db.Runner.test_slice_src(db, "dev", "dependent");
+            let +rc = Db.Query.db_test_only(db, "dev", "dependent");
+            let _remove = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "dev").where_eq("name", "Vendor.bundle"));
+            let +gone = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(init.contains("batch: applied") && linked == "App.use_lib", f"new bag reaches real callers only: ${init} ${linked}")
+                .wrap_add(assert(missing == "dependent" && (hit.is_empty() || hit == "OK"), f"legacy gap and unrelated bag: ${missing} / ${hit}"))
+                .wrap_add(assert(changed == "dependent" && gone == "dependent", f"upgrade and removal: ${changed} / ${gone}"))
+                .wrap_add(assert(src.contains("x.sat_add(2)") && !src.contains("Side.extra") && rc != 0, "rebuilt slice runs current library"))
+        }
+    }
+}
+
 host_test Test.Selection.selftest_external_evidence() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-select-XXXXXX", "", "", "");
