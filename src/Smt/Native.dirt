@@ -182,27 +182,24 @@ fn Smt.Native.fast_norm_expr(fuel: u64, +e: String) -> String {
     } else {
         let +tr = Core.Sexp.trim(e);
         let +ps = Core.Util.sexp_args(tr);
+        let next = fuel -| 1;
+        let op = ps.get_str(0);
         if ps.len() == 2 {
             Smt.Native.norm_unary(fuel, ps, tr)
-        } else if ps.len() == 4 && (ps.get_str(0) == "str.slice" || ps.get_str(0) == "str.replace") {
+        } else if ps.len() == 4 && (Smt.Str.ternary(op) || op.starts_with("map.")) {
             let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
             let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
-            Smt.Str.norm_ternary(ps.get_str(0), a, b, c)
-        } else if ps.len() == 4 && ps.get_str(0) == "ite" {
+            if op.starts_with("map.") { f"(${op} ${a} ${b} ${c})" } else { Smt.Str.norm_ternary(op, a, b, c) }
+        } else if ps.len() == 4 && op == "ite" {
             let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-            let +t = Smt.Native.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(2), c, true));
-            let +el = Smt.Native.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(3), c, false));
+            let +t = if c == "false" { "" } else { Smt.Native.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(2), c, true)) };
+            let +el = if c == "true" { "" } else { Smt.Native.fast_norm_expr(fuel.sat_sub(1), Core.Sexp.subst_ite_cond(8, ps.get_str(3), c, false)) };
             Smt.Native.norm_branches(c, t, el)
         } else if ps.len() == 3 {
             let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
             let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
-            Smt.Native.fast_norm_binop(fuel.sat_sub(1), ps.get_str(0), a, b)
-        } else if ps.len() == 4 && ps.get_str(0).starts_with("map.") {
-            let +a = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-            let +b = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(2));
-            let +c = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(3));
-            f"(${ps.get_str(0)} ${a} ${b} ${c})"
+            Smt.Native.fast_norm_binop(next, op, a, b)
         } else {
             tr
         }

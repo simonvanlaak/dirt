@@ -14,17 +14,21 @@ fn Cli.Execute.capture(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { 
     Cli.Execute.payload(q, rc, raw, fields, diags)
 }
 
-fn Cli.Execute.coverage(+db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Execute.check_child(+exe: String, +db: String, +br: String, +flag: String) -> u64 needs { Process, Io } {
+    let proc = Core.Proc.run_out(exe, "check-only", db, br, flag, "");
+    let split = Core.Str.find_sub_loop(proc.len().wrap_add(1), proc, "\n", 0);
+    let body = if split < proc.len() { proc.slice(split.wrap_add(1), proc.len()).strip_suffix("\n") } else { "" };
+    let _print = if body == "" { true } else { Io.println(body) };
+    let code = proc.slice(0, split);
+    if Cli.Parse.numeric(code, false) { Core.Str.str_to_u64(code) } else { 127 }
+}
+
+fn Cli.Execute.coverage(+db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let exe = Db.Runner.self_exe_path();
     if exe == "" || Db.Runner.is_test_bin(exe) {
         Db.Policy.check_gates_post_cov(db, br)
     } else {
-        let proc = Core.Proc.run_out(exe, "check-only", db, br, "--coverage", "");
-        let split = Core.Str.find_sub_loop(proc.len().wrap_add(1), proc, "\n", 0);
-        let body = if split < proc.len() { proc.slice(split.wrap_add(1), proc.len()).strip_suffix("\n") } else { "" };
-        let _print = if body == "" { true } else { Io.println(body) };
-        let code = proc.slice(0, split);
-        if Cli.Parse.numeric(code, false) { Core.Str.str_to_u64(code) } else { 127 }
+        Cli.Execute.check_child(exe, db, br, "--coverage")
     }
 }
 
@@ -99,7 +103,13 @@ fn Cli.Execute.payload(+q: Cli.Contract.Request, rc: u64, +raw: String, +fields:
 }
 
 fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let checked = Cli.Cmd.dispatch_verify(av, "check-only", av.len());
+    // WHY: Release the check process and its IR before coverage loads the same branch.
+    let exe = Db.Runner.self_exe_path();
+    let checked = if exe == "" || Db.Runner.is_test_bin(exe) || Core.Args.has_flag(av, "--json") {
+        Cli.Cmd.dispatch_verify(av, "check-only", av.len())
+    } else {
+        Cli.Execute.check_child(exe, db, br, if Core.Args.has_flag(av, "--no-cache") { "--no-cache" } else { "" })
+    };
     if checked != 0 { checked } else {
         let cov = Cli.Execute.coverage(db, br);
         let budget = Db.Policy.db_check_budgets(db, br, false);

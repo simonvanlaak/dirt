@@ -268,9 +268,10 @@ fn Smt.Eval.extract_str_vars_loop(rem: u64, +lines: Vec<String>, idx: u64, +ivar
 
 fn Smt.Eval.find_counterexample(+smt: String) -> String {
     let +raw_smt = if smt.starts_with("Z3H:") { smt.slice(4, smt.len()) } else { smt };
+    let witness = if !smt.starts_with("Z3H:") && smt.contains("(define-fun-rec ") { Smt.Eval.string_witness(smt) } else { "" };
     let +marker = "(assert (not ";
     let +mp = Core.Str.find_sub_loop(raw_smt.len().wrap_add(1), raw_smt, marker, 0);
-    if mp >= raw_smt.len() {
+    if witness != "" { witness } else if mp >= raw_smt.len() {
         ""
     } else {
         let +g0 = mp.wrap_add(marker.len());
@@ -371,6 +372,24 @@ fn Smt.Eval.smt_mod(a: i64, m: i64) -> i64 {
     } else {
         let +r = a.wrap_rem(m);
         if r < 0 { r.wrap_add(m) } else { r }
+    }
+}
+
+fn Smt.Eval.string_witness(+script: String) -> String {
+    // WHY: Try short concrete inputs before expanding a symbolic recursive tail. Only a closed false goal refutes a law.
+    let lines = script.split("\n");
+    let i = lines.len() -| 3;
+    let decl = Core.Util.sexp_args(lines.get_str(i -| 1));
+    if i < 2 || decl.len() != 3 || decl.get_str(0) != "declare-const" || decl.get_str(2) != "String"
+        || script.split("(assert ").len() != 2 || script.split("(declare-const ").len() != 2 { "" } else {
+        let assertion = lines.get_str(i);
+        let name = decl.get_str(1);
+        for found = ""; value in "0 a".split(" ") {
+            let literal = Smt.Str.quote(value);
+            let trial = Smt.Term.replace(assertion, name, literal);
+            let (goal, bounds) = Smt.Replay.start(script.replace(assertion, trial), true);
+            if bounds.len() == 0 && goal == "false" { break f"sat: (define-fun ${name} () String ${literal}) " } else { found }
+        }
     }
 }
 

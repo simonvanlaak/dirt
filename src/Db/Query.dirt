@@ -5,7 +5,7 @@ fn Db.Query.build_profile(+db: String, +branch: String, +out_path: String, +prof
     if cfg.name == "bootstrap" {
         Db.Ops.cmd_promote(db)
     } else if cfg.name == "direct-elf" {
-        Db.Build.build_direct_elf(Db.Identity.compiler_source(db, branch), out_path)
+        Db.Build.direct_scoped(Db.Identity.compiler_source(db, branch), out_path, "x86_64-linux-gnu")
     } else if cfg.name == "wasm32" {
         Db.Query.db_build_wasm(db, branch, out_path)
     } else {
@@ -390,10 +390,10 @@ fn Db.Query.db_refactor_fstrings_loop(rem: u64, +db: String, +branch: String, +n
 }
 
 fn Db.Query.db_test_cached(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    Db.Query.db_test_mode(db, branch, true)
+    provide { Db.Build.RetainedArena } { Db.Query.db_test_mode(db, branch, true) }
 }
 
-fn Db.Query.db_test_mode(+db: String, +branch: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.db_test_mode(+db: String, +branch: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _ct = Db.Schema.ensure_test_cov(db);
     let _ea = Db.Store.ensure_def_attrs(db, branch);
     let +ht_total = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"));
@@ -409,7 +409,8 @@ fn Db.Query.db_test_mode(+db: String, +branch: String, reuse: bool) -> u64 needs
 
 fn Db.Query.db_test_only(+db: String, +branch: String, +only: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +selfhost = Db.Policy.is_self_hosting(db);
-    let +sl = Db.Runner.test_slice_src(db, branch, only);
+    // WHY: Direct slice compilation is silent on failure and already falls back. Avoid lowering the same source twice.
+    let +sl = Db.Runner.select_test_slice(db, branch, only, false);
     let +needs_full = selfhost && (sl.contains("suite_dirt_bin(") || sl.contains("DIRT_BRANCH_BIN") || sl.contains("compile_direct_bin") || sl.contains("compile_file") || sl.contains("tier_src("));
     let +s_rc = if sl != "" && needs_full == false { Db.Runner.run_test_slice(sl, only) } else { 999 };
     if s_rc != 999 {
@@ -496,7 +497,7 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
     }
 }
 
-fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") || src == "" { 3 } else {
         let +key = Core.Hash.content_hash(f"host-passes-v1|${hfp}\n${src}");

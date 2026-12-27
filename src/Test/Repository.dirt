@@ -1,3 +1,28 @@
+host_test Test.Repository.layer_slice() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealCrypto } {
+        let +dir = Env.get("TMPDIR");
+        let +db = (if dir == "" { "/tmp" } else { dir }).concat("/dt-layer-").concat(Crypto.random_u64().to_string()).concat(".db");
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db,"dev");
+        let +seed = r#"@@tee
+effect Ping { fn ping() -> u64; }
+layer Chosen : Ping { fn ping() -> u64 { wanted() } }
+layer Other : Ping { fn ping() -> u64 { unrelated() } }
+fn wanted() -> u64 { 42 }
+fn unrelated() -> u64 { 13 }
+host_test selected() { provide { Chosen } { if Ping.ping() == 42 { 0 } else { 1 } } }
+"#;
+        let +stored = Db.Store.db_batch_core(db,"dev",seed,"layer providers",false,true);
+        let +src = Db.Runner.test_slice_src(db,"dev","selected");
+        let +rc = Db.Query.db_test_only(db,"dev","selected");
+        let _clean = Core.Fs.rm_quiet(db);
+        assert(stored.contains("batch: applied"),"store layer fixture")
+            .wrap_add(assert(src.contains("layer Chosen") && src.contains("fn wanted("),"include provider and its helper"))
+            .wrap_add(assert(!src.contains("layer Other") && !src.contains("fn unrelated("),"exclude unrelated providers"))
+            .wrap_add(assert_eq(rc,0,"execute selected test"))
+    }
+}
+
 host_test Test.Repository.registry_slice() {
     provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealCrypto } {
         let +dir = Env.get("TMPDIR");

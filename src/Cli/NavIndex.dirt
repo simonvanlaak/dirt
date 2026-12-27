@@ -69,6 +69,8 @@ fn Cli.NavIndex.direct(cmd: String, depth: u64) -> bool {
     depth == 1 && (cmd == "deps" || cmd == "callers")
 }
 
+fn Cli.NavIndex.empty_buffers() -> Map<String, StrBuf> { Map::new() }
+
 fn Cli.NavIndex.empty_streams() -> Map<String, TokStream> { Map::new() }
 
 fn Cli.NavIndex.environment(+d: Cli.Nav.Defs, +methods: Map<String, u64>) -> (String, Map<String, u64>, Map<String, u64>) {
@@ -192,22 +194,31 @@ fn Cli.NavIndex.layer(+ts: TokStream) -> String {
 }
 
 fn Cli.NavIndex.materialize(+d: Cli.Nav.Defs, +sources: Vec<String>, +ordinary: Map<String, String>, +candidates: Map<String, TokStream>, +syms: SymTables) -> Cli.Nav.Graph {
-    let (outgoing, incoming) = for state = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); name in sources {
-        let (out, rev) = state;
-        let +raw = Cli.Remote.navigation(d,name,ordinary.get_str(name));
+    // WHY: Copying the full reverse list on every append is quadratic for common effects and utilities.
+    let (outgoing, buffers, targets) = for state = (Core.Str.empty_str_map(), Cli.NavIndex.empty_buffers(), Core.Str.empty_strs()); name in sources {
+        let (out, rev, seen) = state;
+        let +raw = Cli.Remote.navigation(d, name, ordinary.get_str(name));
         let +links = match candidates.get(name) {
             Some(ts) => Cli.NavIndex.method_links(d, name, ts, syms, raw),
             None => raw,
         };
-        let +by_to = for m = rev; row in links.split("\n") {
-            if row == "" { m } else {
-                let +to = row.split("|").get_str(0);
+        let (by_to, names) = for acc = (rev, seen); row in links.split("\n") {
+            if row == "" { acc } else {
+                let (m, keys) = acc;
+                let +cut = Core.Str.find_sub_loop(row.len() +| 1, row, "|", 0);
+                let +to = if cut < row.len() { row.slice(0, cut) } else { row };
                 let +suffix = row.slice(to.len(), row.len());
-                let +back = m.get_str(to).concat(f"${name}${suffix}\n");
-                m.insert(to, back)
+                let (b, next) = match m.get(to) {
+                    Some(buf) => (buf, keys),
+                    None => (StrBuf::new(), keys.push(to)),
+                };
+                (m.insert(to, b.push(name).push(suffix).push("\n")), next)
             }
         };
-        (out.insert(name, links), by_to)
+        (out.insert(name, links), by_to, names)
+    };
+    let +incoming = for m = Core.Str.empty_str_map(); target in targets {
+        match buffers.get(target) { Some(b) => m.insert(target, b.finish()), None => m }
     };
     Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
 }

@@ -27,8 +27,11 @@ fn Smt.Replay.check(+script: String, +code: String) -> bool {
 
 fn Smt.Replay.check_one(+script: String, +code: String) -> bool {
     if code == "" || code.len() > 32768 { false } else {
-        let (g, h) = Smt.Replay.start(script);
-        g != "" && Smt.Replay.read(48, g, h, code, 0) == code.len()
+        let first = if !script.starts_with("Z3H:") && script.contains("(define-fun-rec ") { 0 } else { 1 };
+        for ok = false; i in first..2 {
+            let (g, h) = Smt.Replay.start(script, i == 0);
+            if g != "" && Smt.Replay.read(48, g, h, code, 0) == code.len() { break true } else { false }
+        }
     }
 }
 
@@ -206,7 +209,7 @@ fn Smt.Replay.split(g: String, h: Map<String, String>) -> (bool, String, String,
         }
 }
 
-fn Smt.Replay.start(+script: String) -> (String, Map<String, String>) {
+fn Smt.Replay.start(+script: String, shallow: bool) -> (String, Map<String, String>) {
     let ls = script.split("\n");
     let i = ls.len() -| 3;
     let assertion = Core.Util.sexp_args(ls.get_str(i));
@@ -217,21 +220,25 @@ fn Smt.Replay.start(+script: String) -> (String, Map<String, String>) {
         let bounds = Smt.Native.fast_extract_nonneg_loop(i, ls, 0, Map::new());
         let manual = script.starts_with("Z3H:");
         let cases_hint = manual && ls.get_str(0).contains("match ");
-        let defs = if manual && cases_hint == false { Smt.fast_extract_defs_loop(i, ls, 0, Map::new()).insert("$base", "1") } else { Smt.fast_extract_defs_loop(i, ls, 0, Map::new()) };
+        let all = Smt.fast_extract_defs_loop(i, ls, 0, Map::new());
+        let defs = if manual && !cases_hint { all.insert("$base", "1") } else { all };
         let goal = Smt.Prove.pre_subst_guard(Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Core.Str.empty_str_map()));
         let proof_line = ls.get_str(0);
         let ind = cases_hint && proof_line.contains("IH") && proof_line.starts_with("Z3H:;PROOF:match ") && script.contains("(assert (let ") == false;
-        let scoped = if cases_hint { defs.insert("$cases", "1") } else { defs };
+        // WHY: Try one symbolic unfolding first. Full expansion is still available for deeper proofs and old receipts.
+        let scoped = if cases_hint || shallow { defs.insert("$cases", "1") } else { defs };
         let inl = if ind { Smt.Replay.induction(goal, proof_line, defs, bounds) }
             else { Smt.fast_inline_one(48, goal, scoped) };
         let norm = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, inl, bounds));
         let g = Smt.Native.wrap_ref_asserts(i, ls, 0, defs, norm);
         let vars = Smt.Native.extract_bools_loop(i, ls, 0, Vec::new());
         let cases = for t = g; j in 0..vars.len() {
-            let v = vars.get_str(j);
-            let yes = Smt.Term.replace(t, v, "true");
-            let no = Smt.Term.replace(t, v, "false");
-            if t == "" || t.len() > 1048576 { break "" } else if yes == no { yes } else { f"(and ${yes} ${no})" }
+            if t == "" || t.len() > 1048576 { break "" } else {
+                let v = vars.get_str(j);
+                let yes = Smt.Term.replace(t, v, "true");
+                let no = Smt.Term.replace(t, v, "false");
+                if yes == no { yes } else { f"(and ${yes} ${no})" }
+            }
         };
         (cases, bounds)
     }

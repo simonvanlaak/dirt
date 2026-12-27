@@ -1,3 +1,20 @@
+host_test Rt.TestRt5.json_dispatch_output() {
+    provide { RealFs, RealProcess, RealCrypto } {
+        let +path = "/tmp/dt-json-dispatch-".concat(Crypto.random_u64().to_string());
+        let +src = r#"struct Inner { key: String, n: u64 }
+struct Envelope { ok: bool, maybe: Option<String>, items: Vec<Inner> }
+fn main() -> u64 {
+    let v = Envelope { ok: true, maybe: Some("example"), items: Vec::new().push(Inner { key: "key", n: 9 }) };
+    if v.to_json() == "{\"ok\":true,\"maybe\":\"example\",\"items\":[{\"key\":\"key\",\"n\":9}]}" { 0 } else { 1 }
+}
+"#;
+        let +rc = Emit.Build.compile_direct_bin(src,path);
+        let +out = if rc == 0 { Core.Proc.run_out(path,"","","","","") } else { "compile failed" };
+        let _rm = Core.Fs.rm_quiet(path);
+        assert(out.trim() == "0", "encode arrays, options, text and scalar values via registered JSON emitters")
+    }
+}
+
 host_test Rt.TestRt5.selftest_from_json_and_arena() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"struct JobPayload { name: String, count: u64, delta: i64, active: bool }
@@ -379,5 +396,45 @@ host_test Rt.TestRt5.selftest_web_target_and_browser_dom() {
         && html.contains("mountDirtWeb")
         && html.contains("dirt_dom_create");
     if ok { 0 } else { 1 }
+}
+
+host_test Rt.TestRt5.shared_map_blocks() {
+    provide { RealArena, RealCrypto } {
+        let +prefix = Crypto.random_u64().to_string();
+        let +base = for m = Core.Util.empty_u64_map(); i in 0..2048 { m.insert(prefix.concat(i.to_string()), i) };
+        let +left = base.insert(prefix.concat("99"), 9999).insert("left", 11);
+        let +right = base.insert(prefix.concat("99"), 7777).insert("right", 22);
+        let +grown = for table = left; j in 2048..6144 { table.insert(prefix.concat(j.to_string()), j) };
+        let mark = Arena.mark();
+        let +tmp = right.insert(prefix.concat("99"), 5555).insert("scratch", 33);
+        let +ok = tmp.get_u64(prefix.concat("99")) == 5555 && tmp.contains("scratch") && tmp.len() == 2050;
+        let _drop = Arena.reset(mark);
+        let +all = for good = true; n in 0..6144 {
+            let +value = grown.get_u64(prefix.concat(n.to_string()));
+            if value != (if n == 99 { 9999 } else { n }) { break false } else { good }
+        };
+        assert(ok && all && grown.len() == 6145 && grown.get_u64("left") == 11 && !grown.contains("right"), "grow shared map")
+            .wrap_add(assert(base.len() == 2048 && base.get_u64(prefix.concat("99")) == 99 && !base.contains("left") && !base.contains("right"), "original snapshot"))
+            .wrap_add(assert(right.len() == 2049 && right.get_u64(prefix.concat("99")) == 7777 && !right.contains("left") && !right.contains("scratch"), "sibling snapshot"))
+    }
+}
+
+host_test Rt.TestRt5.shared_vector_tails() {
+    provide { RealArena, RealCrypto } {
+        let +v = Crypto.random_u64();
+        let +base = for a = Core.Util.empty_u64s(); i in 0..333 { a.push(v.wrap_add(i)) };
+        let +first = base.push(1);
+        let +second = base.push(2);
+        let +changed = first.set(10, v);
+        let +grown = for a = first; j in 0..1000 { a.push(j) };
+        let mark = Arena.mark();
+        let +temp = second.push(v);
+        let +ok = temp.get_u64(334) == v && temp.get_u64(333) == 2;
+        let _drop = Arena.reset(mark);
+        let +after = second.push(v.wrap_add(1));
+        assert(ok && after.get_u64(334) == v.wrap_add(1) && second.len() == 334 && second.get_u64(333) == 2, "independent tails across reset")
+            .wrap_add(assert(base.len() == 333 && base.get_u64(10) == v.wrap_add(10) && changed.get_u64(10) == v, "set detaches shared data"))
+            .wrap_add(assert(grown.get_u64(333) == 1 && grown.get_u64(10) == v.wrap_add(10) && grown.get_u64(1333) == 999, "growth preserves shared prefix"))
+    }
 }
 

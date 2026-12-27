@@ -44,6 +44,16 @@
         let _sv = __dirt_st64(nd, ln.wrap_mul(8), val);
         let _sl = __dirt_st64(a, 0, ln.wrap_add(1));
         a
+    } else if ln >= 256 && ln < cap {
+        // WHY: Only the newest prefix may extend the shared tail. Older snapshots must copy before appending.
+        let +na = __dirt_alloc(24);
+        let _hold = __dirt_rc_retain(data);
+        let _close = __dirt_st64(a, 8, ln);
+        let _sv = __dirt_st64(data, ln.wrap_mul(8), val);
+        let _s0 = __dirt_st64(na, 0, ln.wrap_add(1));
+        let _s1 = __dirt_st64(na, 8, cap);
+        let _s2 = __dirt_st64(na, 16, data);
+        na
     } else {
         let +nc = if ln >= cap { if cap == 0 { 4 } else { cap.wrap_mul(2) } } else { cap };
         let +na = __dirt_alloc(24);
@@ -61,7 +71,7 @@
     let +ln = __dirt_ld64(a, 0);
     if idx >= ln {
         a
-    } else if __dirt_rc_unique(a) == 1 {
+    } else if __dirt_rc_unique(a) == 1 && __dirt_rc_unique(__dirt_ld64(a, 16)) == 1 {
         let _r = Rt.Core.rt_bump_reuse();
         let _sv = __dirt_st64(__dirt_ld64(a, 16), idx.wrap_mul(8), val);
         a
@@ -176,7 +186,7 @@
         let _r = Rt.Core.rt_bump_reuse();
         let +nc = if ln.wrap_add(1).wrap_mul(10) >= cap.wrap_mul(7) { cap.wrap_mul(2) } else { cap };
         let +ne = if nc > cap {
-            let +buf = __dirt_alloc(nc.wrap_mul(24));
+            let +buf = Rt.Coll.rt_map_storage(nc);
             let _rh = Rt.Coll.rt_map_rehash(cap.wrap_add(1), ents, cap, buf, nc, 0);
             let _sc = __dirt_st64(m, 8, nc);
             let _se = __dirt_st64(m, 16, buf);
@@ -189,8 +199,11 @@
     } else {
         let +nc = if ln.wrap_add(1).wrap_mul(10) >= cap.wrap_mul(7) { cap.wrap_mul(2) } else { cap };
         let +nm = __dirt_alloc(24);
-        let +buf = __dirt_alloc(nc.wrap_mul(24));
-        let _rh = Rt.Coll.rt_map_rehash(cap.wrap_add(1), ents, cap, buf, nc, 0);
+        let +buf = if nc == cap && cap >= 256 { Rt.Coll.rt_map_share(ents,cap) } else {
+            let +fresh = Rt.Coll.rt_map_storage(nc);
+            let _rh = Rt.Coll.rt_map_rehash(cap.wrap_add(1), ents, cap, fresh, nc, 0);
+            fresh
+        };
         let +added = Rt.Coll.rt_map_put_raw(nc.wrap_add(1), buf, nc, k, h, v, h.bit_and(nc.sat_sub(1)));
         let _s0 = __dirt_st64(nm, 0, ln.wrap_add(added));
         let _s1 = __dirt_st64(nm, 8, nc);
@@ -318,16 +331,30 @@
     if rem == 0 || cap >= need { cap } else { Rt.Coll.rt_grow_cap(rem.sat_sub(1), cap.wrap_mul(2), need) }
 }
 
+@runtime(core) fn Rt.Coll.rt_map_entry(ents:u64,cap:u64,slot:u64,write:u64) -> u64 {
+    if cap < 256 { ents.wrap_add(slot.wrap_mul(24)) } else {
+        let +off = slot.shr(5).wrap_mul(8);
+        let +old = __dirt_ld64(ents,off);
+        let +block = if write == 0 { old } else if old == 0 || __dirt_ld64(old,0) != 0 {
+            let +fresh = __dirt_alloc(776);
+            let _cp = if old == 0 { 0 } else { Rt.Core.rt_memcpy(fresh.wrap_add(8),old.wrap_add(8),768) };
+            let _store = __dirt_st64(ents,off,fresh);
+            fresh
+        } else { old };
+        if block == 0 { 0 } else { block.wrap_add(8).wrap_add(slot.bit_and(31).wrap_mul(24)) }
+    }
+}
+
 @runtime(core) fn Rt.Coll.rt_map_find_loop(rem: u64, ents: u64, cap: u64, k: u64, h: u64, slot: u64) -> u64 {
     if rem == 0 {
         0
     } else {
-        let +off = slot.wrap_mul(24);
-        let +ek = __dirt_ld64(ents, off);
+        let +off = Rt.Coll.rt_map_entry(ents,cap,slot,0);
+        let +ek = if off == 0 { 0 } else { __dirt_ld64(off,0) };
         if ek == 0 {
             0
-        } else if __dirt_ld64(ents, off.wrap_add(8)) == h && Rt.Core.rt__str_eq(ek, k) == 1 {
-            ents.wrap_add(off)
+        } else if __dirt_ld64(off,8) == h && Rt.Core.rt__str_eq(ek, k) == 1 {
+            off
         } else {
             Rt.Coll.rt_map_find_loop(rem.sat_sub(1), ents, cap, k, h, slot.wrap_add(1).bit_and(cap.sat_sub(1)))
         }
@@ -338,15 +365,16 @@
     if rem == 0 {
         0
     } else {
-        let +off = slot.wrap_mul(24);
-        let +ek = __dirt_ld64(ents, off);
+        let +off = Rt.Coll.rt_map_entry(ents,cap,slot,0);
+        let +ek = if off == 0 { 0 } else { __dirt_ld64(off,0) };
         if ek == 0 {
-            let _1 = __dirt_st64(ents, off, k);
-            let _2 = __dirt_st64(ents, off.wrap_add(8), h);
-            let _3 = __dirt_st64(ents, off.wrap_add(16), v);
+            let +dst = Rt.Coll.rt_map_entry(ents,cap,slot,1);
+            let _1 = __dirt_st64(dst,0,k);
+            let _2 = __dirt_st64(dst,8,h);
+            let _3 = __dirt_st64(dst,16,v);
             1
-        } else if __dirt_ld64(ents, off.wrap_add(8)) == h && Rt.Core.rt__str_eq(ek, k) == 1 {
-            let _3 = __dirt_st64(ents, off.wrap_add(16), v);
+        } else if __dirt_ld64(off,8) == h && Rt.Core.rt__str_eq(ek, k) == 1 {
+            let _3 = __dirt_st64(Rt.Coll.rt_map_entry(ents,cap,slot,1),16,v);
             0
         } else {
             Rt.Coll.rt_map_put_raw(rem.sat_sub(1), ents, cap, k, h, v, slot.wrap_add(1).bit_and(cap.sat_sub(1)))
@@ -358,15 +386,31 @@
     if rem == 0 || idx >= old_cap {
         0
     } else {
-        let +off = idx.wrap_mul(24);
-        let +ek = __dirt_ld64(old_e, off);
+        let +off = Rt.Coll.rt_map_entry(old_e,old_cap,idx,0);
+        let +ek = if off == 0 { 0 } else { __dirt_ld64(off,0) };
         let _ins = if ek != 0 {
-            let +eh = __dirt_ld64(old_e, off.wrap_add(8));
-            let +ev = __dirt_ld64(old_e, off.wrap_add(16));
+            let +eh = __dirt_ld64(off,8);
+            let +ev = __dirt_ld64(off,16);
             Rt.Coll.rt_map_put_raw(new_cap.wrap_add(1), new_e, new_cap, ek, eh, ev, eh.bit_and(new_cap.sat_sub(1)))
         } else { 0 };
         Rt.Coll.rt_map_rehash(rem.sat_sub(1), old_e, old_cap, new_e, new_cap, idx.wrap_add(1))
     }
+}
+
+@runtime(core) fn Rt.Coll.rt_map_share(ents:u64,cap:u64) -> u64 {
+    // WHY: Freeze shared blocks on both sides. Either version may later become the unique owner of its directory.
+    let +copy = Rt.Coll.rt_map_storage(cap);
+    for out = copy; i in 0..cap.shr(5) {
+        let +off = i.wrap_mul(8);
+        let +block = __dirt_ld64(ents,off);
+        let _freeze = if block == 0 { 0 } else { __dirt_st64(block,0,1) };
+        let _save = __dirt_st64(out,off,block);
+        out
+    }
+}
+
+@runtime(core) fn Rt.Coll.rt_map_storage(cap:u64) -> u64 {
+    if cap < 256 { __dirt_alloc(cap.wrap_mul(24)) } else { __dirt_alloc(cap.shr(5).wrap_mul(8)) }
 }
 
 @runtime(core) fn Rt.Coll.rt_replace_loop(rem: u64, s: u64, ls: u64, old: u64, lo: u64, nw: u64, pos: u64, sb: u64) -> u64 {
