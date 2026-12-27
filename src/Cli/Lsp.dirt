@@ -1,0 +1,91 @@
+@register(CliServe, "lsp")
+fn Cli.Lsp.cmd_lsp(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    if argc < 3 { let _p = Io.println("usage: dirt serve lsp [db]"); 1 } else { Cli.Lsp.loop(1000000, av.get_str(2)) }
+}
+
+fn Cli.Lsp.document_response(+db: String, +line: String, +br: String, +id: String, +method: String) -> String needs { Sqlite } {
+    if method == "textDocument/documentSymbol" {
+        let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", br).order_by("name", ""));
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":[{\"name\":\"${rows.json_escape()}\",\"kind\":12}]}"
+    } else if method == "textDocument/hover" {
+        Cli.Lsp.hover(db, line, br, id)
+    } else if method == "textDocument/definition" {
+        let +sym = Core.Str.extract_json_str(line, "symbol");
+        let +ord = Core.Sql.run_ro(db, Core.Sql.from("defs").select("ord").where_eq("branch", br).where_eq("name", sym)).trim();
+        let +kind = Core.Sql.run_ro(db, Core.Sql.from("defs").select("kind").where_eq("branch", br).where_eq("name", sym)).trim();
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"uri\":\"dirt://${br.json_escape()}/${sym.json_escape()}\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"ord\":\"${ord.json_escape()}\",\"kind\":\"${kind.json_escape()}\"}}"
+    } else {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+    }
+}
+
+fn Cli.Lsp.format_response(+db: String, +line: String) -> String needs { Sqlite } {
+    let +id = Syntax.JsonRpc.extract_json_id(line);
+    let +method = Core.Str.extract_json_str(line, "method");
+    let +br0 = Core.Str.extract_json_str(line, "branch");
+    let +br = if br0 == "" { "main" } else { br0 };
+    if method == "initialize" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"capabilities\":{\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"dirt-lsp\",\"version\":\"1.1.0\"}}}"
+    } else if method == "shutdown" {
+        f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":null}"
+    } else { Cli.Lsp.document_response(db, line, br, id, method) }
+}
+
+fn Cli.Lsp.handle_msg(+db: String, +line: String) -> u64 needs { Sqlite, Io } {
+    let +id = Syntax.JsonRpc.extract_json_id(line);
+    let +method = Core.Str.extract_json_str(line, "method");
+    if method == "exit" {
+        1
+    } else if id == "" {
+        0
+    } else {
+        let +resp = Cli.Lsp.format_response(db, line);
+        let _p = Io.println(resp);
+        0
+    }
+}
+
+fn Cli.Lsp.hover(+db: String, +line: String, +br: String, +id: String) -> String needs { Sqlite } {
+    let +sym = Core.Str.extract_json_str(line, "symbol");
+    let +src = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", br).where_eq("name", sym));
+    let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Cli.Lsp.sig_line(src) };
+    let +rat = Core.Sql.run_ro(db, Core.Sql.from("rationale").select("msg").where_eq("branch", br).where_eq("def_name", sym)).trim();
+    let +st_direct = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", sym)).trim();
+    let +st_laws = Core.Sql.run_ro(db, Core.Sql.from_as("verdicts", "v").select("group_concat(v.law_name || ':' || v.status, ', ')").join("def_deps", "d", "d.branch = v.branch AND d.def_name = v.law_name").where_eq("v.branch", br).where_eq("d.dep_name", sym)).trim();
+    let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
+        st_direct
+    } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {
+        st_laws
+    } else {
+        "unproved"
+    };
+    let +rat_part = if rat != "" && rat != "OK" && rat.starts_with("ERROR") == false {
+        f"\nrationale: ${rat}"
+    } else {
+        ""
+    };
+    let +info = f"${sig}${rat_part}\nverdict: ${z3_st}";
+    f"{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"${info.json_escape()}\"}}}"
+}
+
+fn Cli.Lsp.loop(rem: u64, +db: String) -> u64 needs { Sqlite, Io } {
+    if rem == 0 {
+        0
+    } else {
+        let +line = Io.read_line();
+        if line == "__EOF__" {
+            0
+        } else if line.starts_with("Content-Length:") || line == "" {
+            Cli.Lsp.loop(rem.sat_sub(1), db)
+        } else {
+            let +rc = Cli.Lsp.handle_msg(db, line);
+            if rc != 0 { 0 } else { Cli.Lsp.loop(rem.sat_sub(1), db) }
+        }
+    }
+}
+
+fn Cli.Lsp.sig_line(+src: String) -> String {
+    let +nl = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "\n", 0);
+    src.slice(0, nl).trim()
+}
+
