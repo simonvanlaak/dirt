@@ -5,6 +5,39 @@ fn Db.StageProof.prepare(+db: String, +tools: String) -> String needs { Sqlite }
     }
 }
 
+fn Db.StageProof.replay_batch(+db: String, +br: String, +cr: CompileRes, +engine: String, +z3: String, +compiler: String, +trusted: Map<String, u64>) -> Map<String, u64> needs { Sqlite, Arena } {
+    let +empty = Core.Util.empty_u64_map();
+    if engine == "" { trusted } else if cr.law_names.len() == 0 || Smt.Cert.prepare(db) == false { empty } else {
+        let +cols = "CASE WHEN instr(law_name || fingerprint || steps, char(10)) OR instr(law_name || fingerprint || steps, char(0)) OR instr(law_name || fingerprint || steps, char(124)) THEN '!' ELSE law_name || '|' || fingerprint || '|' || steps END";
+        let +raw = Core.Sql.run_ro(db, Core.Sql.from("stage_proofs").select(cols));
+        let +hints = for m = Core.Str.empty_str_map(); line in raw.split("\n") {
+            let +p = line.split("|");
+            if p.len() == 3 && p.get_str(1).len() == 64 { m.insert(p.get_str(0).concat("|").concat(p.get_str(1)), p.get_str(2)) } else { m }
+        };
+        // WHY: Recheck untrusted hints once before persisting exact subjects.
+        let (seen, pending, ok) = for (ids, tx, good) = (empty, Core.Sql.tx(), true); i in 0..cr.law_names.len() {
+            let +n = cr.law_names.get_str(i);
+            let +s = cr.law_smts.get_str(i);
+            let +code = hints.get_str(n.concat("|").concat(Db.Receipt.key(n, s, engine)));
+            let mk = Arena.mark();
+            let valid = code != "" && Smt.Derive.manual_valid(s) && Smt.Replay.check(s, code);
+            let _drop = Arena.reset(mk);
+            if valid == false { (ids, tx, good) } else {
+                let +subject = Smt.Cert.subject(n, s);
+                let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(s), z3, "500000", compiler);
+                let +cert = Core.Sql.insert_or_replace("proof_certificates").set("branch", br).set("law_name", n).set("subject", subject).set("steps", code);
+                let +hint = Core.Sql.insert_or_replace("proof_hints").set("branch", br).set("law_name", n).set("goal", goal).set("steps", code);
+                let +batch = Smt.verdict_tx(tx.push(cert).push(hint), br, n, Core.Hash.z3_verdict_key(s, z3, "500000", compiler), "pass");
+                let +next = ids.insert("stage:".concat(subject), 1).insert(Db.Receipt.key(n, s, code), 1);
+                if batch.ddl_cols.len() < 64 { (next, batch, good) }
+                else if Smt.flush_verdicts(db, batch).starts_with("ERROR") { break (empty, Core.Sql.tx(), false) }
+                else { (next, Core.Sql.tx(), true) }
+            }
+        };
+        if ok && (pending.ddl_cols.len() == 0 || Smt.flush_verdicts(db, pending).starts_with("ERROR") == false) { seen } else { empty }
+    }
+}
+
 fn Db.StageProof.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +engine: String) -> (u64, u64) needs { Sqlite } {
     // WHY: One untrusted hint per law. Rebuild the dependency slice and check every obligation, even on a hit.
     let +fp = Db.Receipt.key(name, script, engine);

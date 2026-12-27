@@ -535,6 +535,8 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
         let _e = Io.println(f"error: Stage3Failed => ${r3}");
         4
     } else {
+        let +mh_v = if from_db { Db.CovCompact.compiler_closure_manifest(db_arg) } else { "" };
+        let +exec_id = if from_db { Db.Runner.executable_manifest(db_arg, "main") } else { "" };
         let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
         let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
         if cmp_r.starts_with("0\n") == false {
@@ -547,12 +549,12 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
             9
         } else {
             let +sh_v = if from_db { Core.Hash.content_hash(src) } else { "" };
-            let +mh_v = if from_db { Db.CovCompact.compiler_closure_manifest(db_arg) } else { "" };
-            let _seedh = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}"))) } else { "OK" };
             let +dest = Core.Util.resolve_rel_to_db(db_arg, "bin/dirt");
             let +cp_r = Core.Proc.run_out("cp", "-f", s3, f"${dest}.tmp", "", "");
             let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
             if mv_r.starts_with("0\n") {
+                // WHY: Publish the seed identities only after the verified executable was installed.
+                let +saved = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", f"${sh_v}:${exec_id}"))) } else { "OK" };
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
                 let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
                 let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };
@@ -565,8 +567,13 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
                         if Core.Fs.read_or(skill_p, "") != fresh { Core.Fs.write_ok(skill_p, fresh) } else { true }
                     }
                 } else { true };
-                let _ok = Io.println(f"${base}${tag}");
-                0
+                if saved.starts_with("ERROR") {
+                    let _err = Io.println("error: SeedMetadataWriteFailed (installed binary, could not record identity)");
+                    3
+                } else {
+                    let _ok = Io.println(f"${base}${tag}");
+                    0
+                }
             } else {
                 let _e = Io.println("error: IoFailed");
                 3

@@ -600,8 +600,12 @@ fn Db.Vcs.seed_is_stale(+db: String) -> bool needs { Sqlite } {
     } else {
         let +sh = Db.Schema.get_meta(db, "seed_hash");
         let +sm = Db.Schema.get_meta(db, "seed_manifest");
-        let +mh = Db.CovCompact.compiler_closure_manifest(db);
-        if sh != "" && mh != "" && sm == f"${sh}:${mh}" {
+        let +exe = Db.Schema.get_meta(db, "seed_executable");
+        // WHY: Skip closure analysis when the installed executable inputs are unchanged.
+        let +same = sh.len() == 64 && exe.len() == 129 && exe.starts_with(sh.concat(":"))
+            && exe == sh.concat(":").concat(Db.Runner.executable_manifest(db, "main"));
+        let +mh = if same { "" } else { Db.CovCompact.compiler_closure_manifest(db) };
+        if same { false } else if sh != "" && mh != "" && sm == f"${sh}:${mh}" {
             false
         } else if sh != "" && mh != "" && sm.starts_with(f"${sh}:") {
             true

@@ -1,0 +1,49 @@
+fn Db.Incremental.compatible(+db: String, +br: String, +snap: String) -> bool needs { Sqlite } {
+    let +base = Core.Query.sql_quote(snap);
+    let +different = Core.Sql.from_as("defs", "s").select("s.name")
+        .left_join("base_defs", "b", f"b.branch = ${base} AND b.name = s.name").where_eq("s.branch", br)
+        .where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        .where_or(Core.Sql.pred().where_ne("s.kind", "law").where_col("COALESCE(b.hash, '')", "!=", "''"));
+    Core.Sql.run_ro(db, Core.Sql.from_sub(different).select("COUNT(*)")) == "0"
+}
+
+fn Db.Incremental.compose(+db: String, +st: String, +src: String, +snap: String, blobs: bool) -> bool needs { Sqlite, Io, Process } {
+    // WHY: Allow independent new laws. Retiring examples also requires an unchanged executable on both sides.
+    let +tbl = if blobs { "defs_rows" } else { "defs" };
+    let +q = Core.Query.sql_quote(st);
+    let +base = Core.Query.sql_quote(snap);
+    let +added = Core.Sql.from_as(tbl, "m").select("m.name").left_join("base_defs", "b", f"b.branch = ${base} AND b.name = m.name").where_eq("m.branch", "main").where_null("b.name");
+    let +deleted = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(tbl, "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", snap).where_null("m.name");
+    let +additions = Core.Sql.run_ro(db, Core.Sql.from_sub(deleted).select("COUNT(*)")) == "0";
+    let +ok = Db.Incremental.compatible(db, "main", snap) && (additions || (Db.Incremental.evidence_only(db, src) && Db.Incremental.compatible(db, st, snap)));
+    let +safe = Core.Sql.from_as(tbl, "s").select("s.name").where_eq("s.branch", st).where_in_sub("s.name", deleted).where_ne("s.kind", "host_test");
+    let +lost = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(tbl, "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", snap).where_null("m.name").where_not_exists(Core.Sql.from_as(tbl, "s").select("1").where_eq("s.branch", st).where_col("s.name", "=", "b.name"));
+    if ok == false || Core.Sql.run_ro(db, Core.Sql.from_sub(safe.union(lost)).select("COUNT(*)")) != "0" { false } else {
+        let +cols = if blobs { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+        let +sel = if blobs { f"${q}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${q}, name, kind, hash, ord, src" };
+        let +tx = Core.Sql.tx()
+            .push(Core.Sql.delete_from(tbl).where_eq("branch", st).where_in_sub("name", deleted))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", deleted))
+            .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st).where_in_sub("def_name", deleted))
+            .push(Core.Sql.insert_into(tbl).from_select(cols, Core.Sql.from(tbl).select(sel).where_eq("branch", "main").where_in_sub("name", added)))
+            .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${q}, def_name, dep_name").where_eq("branch", "main").where_in_sub("def_name", added)))
+            .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${q}, def_name, attr, arg").where_eq("branch", "main").where_in_sub("def_name", added)));
+        Core.Sql.run_tx(db, tx).starts_with("ERROR") == false && Db.Policy.db_check_budgets(db, st, false) == 0
+            && Db.Policy.db_check_visibility(db, st) == 0 && Db.Topology.db_check_topology(db, st) == 0
+    }
+}
+
+fn Db.Incremental.evidence_only(+db: String, +br: String) -> bool needs { Sqlite } {
+    // WHY: Check old and new declarations so replacing an executable stays exclusive.
+    let +types = Core.Str.empty_strs().push("law").push("host_test");
+    let +before = Core.Sql.from_as("base_defs", "b").select("b.name")
+        .left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", br).where_col("s.name", "=", "b.name").where_col("s.hash", "=", "b.hash"))
+        .left_join("defs", "old", "old.branch = 'main' AND old.name = b.name AND old.hash = b.hash")
+        .where_eq("b.branch", br).where_null("s.name").where_not_in("COALESCE(old.kind, '')", types);
+    let +after = Core.Sql.from_as("defs", "s").select("s.name")
+        .left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", br).where_col("b.name", "=", "s.name").where_col("b.hash", "=", "s.hash"))
+        .where_eq("s.branch", br).where_null("b.name").where_not_in("s.kind", types);
+    let +bad = Core.Sql.run_ro(db, Core.Sql.from_sub(before.union(after)).select("COUNT(*)"));
+    bad == "0"
+}
+

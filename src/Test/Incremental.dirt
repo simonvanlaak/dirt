@@ -1,0 +1,95 @@
+host_test Test.Incremental.concurrent_laws() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +blobs = Db.Compact.has_defs_blobs(db);
+            let +edges = Db.Compact.has_cov_edges(db);
+            let _a = Db.Vcs.db_branch_create(db, "first");
+            let _b = Db.Vcs.db_branch_create(db, "second");
+            let _law1 = Db.Store.db_tee_src_core(db, "first", "Check.one", "law Check.one(x: u64) -> { x == x }", "one");
+            let _law2 = Db.Store.db_tee_src_core(db, "second", "Ir.two", "law Ir.two(x: u64) -> { x.sat_add(1) >= x }", "two");
+            let +h = Db.Identity.source(db, "main");
+            let _stage = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex("_m_second", "second", "_m0_second", blobs));
+            let +inputs = h.concat("|").concat(Db.Identity.source(db, "_m_second")).concat("|").concat(Db.Identity.source(db, "second"));
+            let _main = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("first", "first", "_m0_first", blobs, edges));
+            let _ddl = Core.Sql.run(db, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
+            let _bad = Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "invalid").set("deps", "missing").set("goal", ""));
+            let +failed = Db.Merge.commit_staged_direct(db, "second", "_m_second", "_m0_second", inputs, false, false);
+            let +prior = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("kind", "law"));
+            let _clear = Core.Sql.run(db, Core.Sql.delete_from("example_obligations").where_eq("id", "invalid"));
+            let _drop = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex("_m_second", "_m0_second", blobs, edges));
+            let _erase = Db.Vcs.db_branch_create(db, "third");
+            let _third = Db.Store.db_tee_src_core(db, "third", "Ir.three", "law Ir.three(x: u64) -> { x == x }", "three");
+            let +h2 = Db.Identity.source(db, "main");
+            let _reset = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex("_m_second", "second", "_m0_second", blobs));
+            let +fresh = h2.concat("|").concat(Db.Identity.source(db, "_m_second")).concat("|").concat(Db.Identity.source(db, "second"));
+            let _next = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("third", "third", "_m0_third", blobs, edges));
+            let +rc = Db.Merge.commit_staged_direct(db, "second", "_m_second", "_m0_second", fresh, false, false);
+            let +count = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("kind", "law"));
+            let _br = Db.Vcs.db_branch_create(db, "executable");
+            let _fn = Db.Store.db_tee_src_core(db, "executable", "Other.app", "fn Other.app(x: u64) -> u64 { x }", "fn");
+            let +blocked = !Db.Incremental.compatible(db, "executable", "executable") && !Db.Incremental.evidence_only(db, "executable");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(failed != 0 && prior == "1", "invalid combined obligations cannot modify main")
+                .wrap_add(assert(rc == 0 && count == "3", f"compose on moved main keeps all laws rc=${rc} count=${count}"))
+                .wrap_add(assert(blocked, "an executable delta requires fresh checks"))
+        }
+    }
+}
+
+host_test Test.Incremental.queue_evidence() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "seed");
+            let _seed = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "compiler");
+            let _main = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let +before = Db.Identity.source(db, "main");
+            let +manifest = Db.Runner.executable_manifest(db, "main");
+            let _meta = Db.Schema.ensure_meta(db);
+            let _installed = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", before)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", before.concat(":").concat(manifest))));
+            let _br = Db.Vcs.db_branch_create(db, "evidence");
+            let _law = Db.Store.db_tee_src_core(db, "evidence", "Check.ExampleLaws.small", "law Check.ExampleLaws.small(x: u64) -> { x == x }", "example");
+            let +id = Db.Queue.enqueue(db, "evidence", "", false, false);
+            let +bar = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("is_barrier").where_int_eq("id", id.to_string()));
+            let _one = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("evidence", "evidence", "_m0_evidence", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let +clean = !Db.Vcs.seed_is_stale(db) && Db.Identity.source(db, "main") != before;
+            let _br2 = Db.Vcs.db_branch_create(db, "runtime");
+            let _change = Db.Store.db_tee_src_core(db, "runtime", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x.sat_add(2) }", "runtime");
+            let +id2 = Db.Queue.enqueue(db, "runtime", "", false, false);
+            let +exclusive = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("is_barrier").where_int_eq("id", id2.to_string()));
+            let _two = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("runtime", "runtime", "_m0_runtime", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let +stale = Db.Vcs.seed_is_stale(db);
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(id > 0 && bar == "0" && clean, f"proof edit reuses installed seed bar=${bar} clean=${clean}")
+                .wrap_add(assert(id2 > 0 && exclusive == "1" && stale, "compiler edit needs an exclusive rebuild"))
+        }
+    }
+}
+
+host_test Test.Incremental.replay_windows() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +br = "_m_windows";
+            let _create = Db.Vcs.db_branch_create(db, br);
+            let +made = for ok = true; i in 0..35 {
+                let +name = f"Demo.item${i}";
+                let +write = Db.Store.db_tee_src_core(db, br, name, f"law ${name}(x: u64) -> { x.sat_add(${i}) >= x }", "proof window");
+                ok && !write.starts_with("error")
+            };
+            let +cold = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _clear = Core.Sql.run(db, Core.Sql.delete_from("proof_certificates").where_eq("branch", br));
+            let _damage = Core.Sql.run(db, Core.Sql.update("stage_proofs").set("steps", "X").where_eq("law_name", "Demo.item16"));
+            let +warm = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let +count = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select("COUNT(*)").where_eq("branch", br));
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(made && cold.starts_with("0\n") && count == "35", f"rebuild all windows including the tail count=${count} cold=${cold}")
+                .wrap_add(assert(warm.starts_with("0\n") && warm.contains("replayed=34 fresh=1 missing=0 changed=0 invalid=1"), f"invalid step rederived: ${warm}"))
+        }
+    }
+}
+
