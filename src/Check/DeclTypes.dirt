@@ -1,0 +1,142 @@
+fn Check.DeclTypes.collect_struct_fields(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +sname: String,
+    +acc: String,
+    +sf: Map<String, String>,
+) -> SymTables {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        SymTables {
+            eff_ret: Core.Str.empty_str_map(),
+            eff_methods: Core.Str.empty_str_map(),
+            layer_eff: Core.Str.empty_str_map(),
+            layer_extern: Core.Util.empty_u64_map(),
+            fn_ret: Core.Str.empty_str_map(),
+            fn_needs: Core.Str.empty_str_map(),
+            fn_export: Core.Util.empty_u64_map(),
+            struct_fields: sf,
+            enum_set: Core.Util.empty_u64_map(),
+            c_types: acc,
+            c_effs: "",
+            c_fwd: StrBuf::new(),
+            wasm_fwd: StrBuf::new(),
+            smt_sorts: "",
+            smt_ctors: "",
+            main_ret: pos.wrap_add(1).to_string(),
+            err: "",
+        }
+    } else {
+        let +fname = ts.texts.get_str(pos);
+        let +tr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(2));
+        let +key = f"${sname}.${fname}";
+        let +fl_k = f"$fields:${sname}";
+        let +prev_fl = if sf.contains(fl_k) { sf.get_str(fl_k) } else { "" };
+        let +next_fl = if prev_fl == "" { f"${fname}:${tr.bty}" } else { f"${prev_fl},${fname}:${tr.bty}" };
+        let +nsf = sf.insert(key, tr.bty).insert(fl_k, next_fl);
+        let +line = f"  ${tr.cty} ${fname};\n";
+        let +p2 = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        Check.DeclTypes.collect_struct_fields(rem.sat_sub(1), ts, p2, sname, acc.concat(line), nsf)
+    }
+}
+
+fn Check.DeclTypes.emit_err_union_typedef(+bty: String) -> String {
+    let +parts = bty.split("|");
+    let +fields = Check.Types.err_union_fields_loop(parts.len().wrap_add(1), parts, 0, "");
+    let +cty = Check.Types.c_type_of(bty);
+    f"typedef struct {\n  uint32_t _trace_node;\n  uint32_t _tag;\n  union {\n${fields}  } data;\n} ${cty};\n"
+}
+
+fn Check.DeclTypes.emit_struct_eq_body(
+    rem: u64,
+    +fields_csv: String,
+    pos: u64,
+    +sf: Map<String, String>,
+    +enum_set: Map<String, u64>,
+    +acc: String,
+) -> String {
+    if rem == 0 || pos >= fields_csv.len() {
+        if acc == "" { "true" } else { acc }
+    } else {
+        let +end = Core.Str.scan_csv_item(fields_csv.len().sat_sub(pos).wrap_add(1), fields_csv, pos);
+        let +item = fields_csv.slice(pos, end);
+        let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+        let +fname = item.slice(0, col);
+        let +fty = item.slice(col.wrap_add(1), item.len());
+        let +cmp = Check.DeclTypes.field_comparison(fname, fty, sf, enum_set);
+        if cmp == "$SKIP" {
+            "$SKIP"
+        } else {
+            let +nacc = if acc == "" { cmp } else { f"${acc} && ${cmp}" };
+            let +npos = if end < fields_csv.len() { end.wrap_add(1) } else { end };
+            Check.DeclTypes.emit_struct_eq_body(rem.sat_sub(1), fields_csv, npos, sf, enum_set, nacc)
+        }
+    }
+}
+
+fn Check.DeclTypes.emit_tuple_typedef(+bty: String) -> String {
+    let +n = Check.Types.tup_arity(bty);
+    let +cty = Check.Types.c_type_of(bty);
+    let +t0 = Check.Types.tup_elem_at(bty, 0);
+    let +t1 = Check.Types.tup_elem_at(bty, 1);
+    if n == 4 {
+        let +t2 = Check.Types.tup_elem_at(bty, 2);
+        let +t3 = Check.Types.tup_elem_at(bty, 3);
+        f"typedef struct { ${Check.Types.c_type_of(t0)} _0; ${Check.Types.c_type_of(t1)} _1; ${Check.Types.c_type_of(t2)} _2; ${Check.Types.c_type_of(t3)} _3; } ${cty};\n"
+    } else if n == 3 {
+        let +t2 = Check.Types.tup_elem_at(bty, 2);
+        f"typedef struct { ${Check.Types.c_type_of(t0)} _0; ${Check.Types.c_type_of(t1)} _1; ${Check.Types.c_type_of(t2)} _2; } ${cty};\n"
+    } else {
+        f"typedef struct { ${Check.Types.c_type_of(t0)} _0; ${Check.Types.c_type_of(t1)} _1; } ${cty};\n"
+    }
+}
+
+fn Check.DeclTypes.field_comparison(+fname: String, +fty: String, +sf: Map<String, String>, +enum_set: Map<String, u64>) -> String {
+    if fty == "String" {
+        f"dirt_str_eq(_a.${fname}, _b.${fname})"
+    } else if enum_set.contains(fty) {
+        f"(_a.${fname}.tag == _b.${fname}.tag)"
+    } else if sf.contains("$has_eq:".concat(fty)) {
+        f"struct_eq__${fty}(_a.${fname}, _b.${fname})"
+    } else if Syntax.Types.is_copy_type(fty) {
+        f"(_a.${fname} == _b.${fname})"
+    } else {
+        "$SKIP"
+    }
+}
+
+fn Check.DeclTypes.is_nested_json_struct(+fty: String) -> bool {
+    if fty.len() == 0 || fty.contains("<") {
+        false
+    } else if fty == "u8" || fty == "u32" || fty == "u64" || fty == "i64" || fty == "f64" || fty == "bool" || fty == "Vec" || fty == "String" || fty == "Unit" || fty == "Bytes" || fty == "StrBuf" || fty == "Tape" || fty == "Nat" {
+        false
+    } else {
+        let +b0 = fty.byte_at(0);
+        b0 >= 65 && b0 <= 90
+    }
+}
+
+fn Check.DeclTypes.struct_fields_json_decodable(rem: u64, +flds: Vec<String>, idx: u64) -> bool {
+    if rem == 0 || idx >= flds.len() {
+        idx > 0
+    } else {
+        let +ent = flds.get_str(idx);
+        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
+        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "" };
+        let +ok = fty == "u64" || fty == "u32" || fty == "u8" || fty == "i64" || fty == "bool" || fty == "String" || fty == "f64"
+            || fty == "Option<String>" || fty == "Option<u64>" || fty == "Option<i64>" || fty == "Option<bool>" || fty == "Option<f64>"
+            || fty == "Vec<String>" || fty == "Vec<u64>"
+            || Check.DeclTypes.is_nested_json_struct(fty)
+            || (fty.starts_with("Vec<") && fty.len() > 5 && Check.DeclTypes.is_nested_json_struct(fty.slice(4, fty.len().sat_sub(1))));
+        if ok {
+            Check.DeclTypes.struct_fields_json_decodable(rem.sat_sub(1), flds, idx.wrap_add(1))
+        } else {
+            false
+        }
+    }
+}
+
+law Check.DeclTypes.nested_json_empty_false(fty: String) -> {
+    if fty == "" { Check.DeclTypes.is_nested_json_struct(fty) == false } else { true }
+}
+

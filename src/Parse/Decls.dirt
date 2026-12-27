@@ -223,7 +223,7 @@ fn Parse.Decls.collect_enum_variants(
         let +p1 = pos.wrap_add(1);
         if ts.kinds.get_u64(p1) == 6 {
             let +pfx = f"${ename}::${vname}";
-            let +fr = Parse.Decls.collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf1);
+            let +fr = Check.DeclTypes.collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf1);
             let +p_after_b = Core.Str.str_to_u64(fr.main_ret);
             let +p2 = if ts.kinds.get_u64(p_after_b) == 10 { p_after_b.wrap_add(1) } else { p_after_b };
             let +umem = f"    struct {\n${fr.c_types}    } ${vname};\n";
@@ -299,7 +299,7 @@ fn Parse.Decls.collect_gen_builtin(
     } else {
         let +nseen = seen.insert(tr.cty, 1);
         if txt == "Tuple" {
-            let +td = Parse.EmitDecls.emit_tuple_typedef(tr.bty);
+            let +td = Check.DeclTypes.emit_tuple_typedef(tr.bty);
             if Check.Types.tup_all_builtin(tr.bty) {
                 (GenTypesRes { pre: pre.concat(td), post: post, struct_fields: sf, err: "" }, nseen)
             } else {
@@ -322,7 +322,7 @@ fn Parse.Decls.collect_gen_builtin(
             let +err_t = Core.Util.res_err_ty(tr.bty);
             let +eu_cty = Check.Types.c_type_of(err_t);
             let +need_eu = err_t.contains("|") && nseen.contains(eu_cty) == false;
-            let +eu_td = if need_eu { Parse.EmitDecls.emit_err_union_typedef(err_t) } else { "" };
+            let +eu_td = if need_eu { Check.DeclTypes.emit_err_union_typedef(err_t) } else { "" };
             let +nseen2 = if need_eu { nseen.insert(eu_cty, 1) } else { nseen };
             let +td = f"${eu_td}typedef struct { bool is_ok; union { ${Check.Types.c_type_of(ok_t)} ok; ${eu_cty} err; } data; } ${tr.cty};\n";
             if Syntax.Types.is_builtin_c_type(ok_t) && Syntax.Types.is_builtin_c_type(err_t) {
@@ -392,7 +392,7 @@ fn Parse.Decls.collect_generic_typedefs_loop(
             let +tr = Check.TypeRef.parse_type_ref(ts, pos);
             if tr.bty.starts_with("Tuple<") && seen.contains(tr.cty) == false && Check.Types.tup_all_upper(tr.bty) {
                 let +nseen = seen.insert(tr.cty, 1);
-                let +td = Parse.EmitDecls.emit_tuple_typedef(tr.bty);
+                let +td = Check.DeclTypes.emit_tuple_typedef(tr.bty);
                 if Check.Types.tup_all_builtin(tr.bty) {
                     Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre.concat(td), post, sf)
                 } else {
@@ -405,7 +405,7 @@ fn Parse.Decls.collect_generic_typedefs_loop(
             let +tr = Check.TypeRef.parse_type_ref(ts, pos);
             if tr.bty.contains("|") && seen.contains(tr.cty) == false {
                 let +nseen = seen.insert(tr.cty, 1);
-                let +td = Parse.EmitDecls.emit_err_union_typedef(tr.bty);
+                let +td = Check.DeclTypes.emit_err_union_typedef(tr.bty);
                 Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), nseen, pre, post.concat(td), sf)
             } else {
                 Parse.Decls.collect_generic_typedefs_loop(rem.sat_sub(1), ts, pos.wrap_add(1), seen, pre, post, sf)
@@ -570,48 +570,6 @@ fn Parse.Decls.collect_impl_methods(
         Parse.Decls.collect_impl_methods(rem.sat_sub(1), ts, next_pos, trait_name, type_name, nsyms)
     } else {
         Parse.Decls.collect_impl_methods(rem.sat_sub(1), ts, pos.wrap_add(1), trait_name, type_name, syms)
-    }
-}
-
-fn Parse.Decls.collect_struct_fields(
-    rem: u64,
-    +ts: TokStream,
-    pos: u64,
-    +sname: String,
-    +acc: String,
-    +sf: Map<String, String>,
-) -> SymTables {
-    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
-        SymTables {
-            eff_ret: Core.Str.empty_str_map(),
-            eff_methods: Core.Str.empty_str_map(),
-            layer_eff: Core.Str.empty_str_map(),
-            layer_extern: Core.Util.empty_u64_map(),
-            fn_ret: Core.Str.empty_str_map(),
-            fn_needs: Core.Str.empty_str_map(),
-            fn_export: Core.Util.empty_u64_map(),
-            struct_fields: sf,
-            enum_set: Core.Util.empty_u64_map(),
-            c_types: acc,
-            c_effs: "",
-            c_fwd: StrBuf::new(),
-            wasm_fwd: StrBuf::new(),
-            smt_sorts: "",
-            smt_ctors: "",
-            main_ret: pos.wrap_add(1).to_string(),
-            err: "",
-        }
-    } else {
-        let +fname = ts.texts.get_str(pos);
-        let +tr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(2));
-        let +key = f"${sname}.${fname}";
-        let +fl_k = f"$fields:${sname}";
-        let +prev_fl = if sf.contains(fl_k) { sf.get_str(fl_k) } else { "" };
-        let +next_fl = if prev_fl == "" { f"${fname}:${tr.bty}" } else { f"${prev_fl},${fname}:${tr.bty}" };
-        let +nsf = sf.insert(key, tr.bty).insert(fl_k, next_fl);
-        let +line = f"  ${tr.cty} ${fname};\n";
-        let +p2 = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
-        Parse.Decls.collect_struct_fields(rem.sat_sub(1), ts, p2, sname, acc.concat(line), nsf)
     }
 }
 
