@@ -1,7 +1,7 @@
 fn Db.App.assemble(+path:String,+contract:String,+part:String,server:bool) -> u64 needs { Sqlite,Io,Fs,Process } {
     let +src = contract.concat("\n").concat(part);
     let +ts = Syntax.Lex.lex_source(src);
-    let +defs = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2),src,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
+    let +defs = Db.Routes.split(src,ts);
     let +role = if ts.err.is_empty() && defs.err.is_empty() { Db.App.role(ts,defs,server) } else { "" };
     if ts.err != "" || defs.err != "" || defs.names.len() != defs.name_set.len() {
         let _e = Io.println("error: InvalidApplicationModule (check for duplicate definitions) ".concat(ts.err).concat(defs.err));
@@ -38,6 +38,9 @@ fn Db.App.build(+db:String,+branch:String,+out:String) -> u64 needs { Fs,Process
     } else if Emit.Remote.marked(Syntax.Lex.lex_source(client)) || Emit.Remote.marked(Syntax.Lex.lex_source(server)) {
         let _e = Io.println("error: PutRemoteDeclarationsOnSharedBranch");
         5
+    } else if Db.Routes.placement(server) != "" || Db.Routes.placement(client) != "" {
+        let _e = Io.println("error: PutPageRoutesOnSharedBranch");
+        5
     } else if Fs.exists(out) || !Core.Fs.mkdir_ok(out) {
         let _e = Io.println("error: AppOutputRequiresNewDirectory ".concat(out));
         3
@@ -65,6 +68,7 @@ fn Db.App.role(+ts:TokStream,+defs:SplitRes,server:bool) -> String {
                 if server { "MissingAppHandler ".concat(invalid) } else { "UnexpectedClientHandler ".concat(invalid) }
             } else if server && !idx.functions.contains("main") { "MissingAppEntry main" }
             else if !server && !idx.functions.contains("app_mount") && !(idx.functions.contains("app_init_state") && idx.functions.contains("app_view") && idx.functions.contains("app_update")) { "MissingAppEntry app_mount or app_init_state/app_view/app_update" }
+            else if server { Db.Routes.verify(Db.Routes.registrations(ts,defs),ops) }
             else { "" }
         },
     }

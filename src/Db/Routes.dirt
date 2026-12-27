@@ -1,0 +1,83 @@
+struct Db.Routes.Entry { kind:String, key:String, owner:String }
+
+fn Db.Routes.decimal(+s:String) -> bool {
+    if s.is_empty() || s.len() > 20 || s.starts_with("0") { false } else {
+        let +n = for acc = 0; i in 0..s.len() {
+            let +b = s.byte_at(i);
+            if b < 48 || b > 57 { break 0 } else { acc.wrap_mul(10).wrap_add(b.sat_sub(48)) }
+        };
+        n.to_string() == s
+    }
+}
+
+fn Db.Routes.overlap(+a:Db.Routes.Entry,+b:Db.Routes.Entry) -> bool {
+    if a.key == b.key { true } else if a.kind != "PageRoute" && b.kind != "PageRoute" { false } else {
+        let +xs = a.key.split("/");
+        let +ys = b.key.split("/");
+        if xs.len() != ys.len() { false } else {
+            for ok = true; i in 0..xs.len() {
+                let +x = xs.get_str(i);
+                let +y = ys.get_str(i);
+                if x == y || (a.kind == "PageRoute" && x == ":id" && Db.Routes.decimal(y))
+                    || (b.kind == "PageRoute" && y == ":id" && Db.Routes.decimal(x)) { ok } else { break false }
+            }
+        }
+    }
+}
+
+fn Db.Routes.placement(+src:String) -> String {
+    let +ts = Syntax.Lex.lex_source(src);
+    let +defs = Db.Routes.split(src,ts);
+    for err = ""; r in Db.Routes.registrations(ts,defs) {
+        if r.kind == "PageRoute" { break "PutPageRoutesOnSharedBranch ".concat(r.owner) }
+        else { err }
+    }
+}
+
+fn Db.Routes.registrations(+ts:TokStream,+defs:SplitRes) -> Vec<Db.Routes.Entry> {
+    for entries = Vec::new(); i in 0..defs.names.len() {
+        let +start = defs.tstarts.get_u64(i);
+        let (group,value,_end) = for (g,v,k) = ("","",start); n in start..defs.tends.get_u64(i) {
+            if ts.kinds.get_u64(k) != 26 { break (g,v,k) }
+            else if ts.texts.get_str(k.wrap_add(1)) == "register" {
+                break (ts.texts.get_str(k.wrap_add(3)),ts.texts.get_str(k.wrap_add(5)),k)
+            } else { (g,v,Syntax.Token.skip_attr(ts,k)) }
+        };
+        if group == "PageRoute" || group == "HttpRoute" {
+            let +literal = value.slice(1,value.len().sat_sub(1));
+            let +key = if group == "PageRoute" { "GET ".concat(literal) } else { literal };
+            entries.push(Db.Routes.Entry { kind:group,key:key,owner:defs.names.get_str(i) })
+        } else { entries }
+    }
+}
+
+fn Db.Routes.sources(+ts:TokStream,+defs:SplitRes,+tag:String) -> String {
+    for acc = ""; i in 0..defs.names.len() {
+        let +found = for yes = false; k in defs.tstarts.get_u64(i)..defs.tends.get_u64(i) {
+            if ts.texts.get_str(k) == "RemoteCommand" && ts.texts.get_str(k.wrap_add(2)) == tag { break true } else { yes }
+        };
+        if found && defs.kinds.get_str(i) == "fn" { acc.concat(defs.names.get_str(i)).concat(" ") } else { acc }
+    }
+}
+
+fn Db.Routes.split(+src:String,+ts:TokStream) -> SplitRes {
+    Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2),src,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map())
+}
+
+fn Db.Routes.verify(+regs:Vec<Db.Routes.Entry>,+ops:Vec<Emit.Remote.Op>) -> String {
+    let +all = for items = regs; op in ops {
+        items.push(Db.Routes.Entry { kind:"remote",key:Emit.Remote.render(op,"$verb /rpc/$method"),owner:op.service.concat(".").concat(op.name) })
+    };
+    for err = ""; a in all {
+        let +other = for found = ""; b in all {
+            if (a.owner != b.owner || a.kind != b.kind) && Db.Routes.overlap(a,b) { break b.key.concat(" -> ").concat(b.owner) }
+            else { found }
+        };
+        if !other.is_empty() { break "RouteCollision ".concat(a.key).concat(" -> ").concat(a.owner).concat(" conflicts with ").concat(other) }
+        else if a.key.contains("?") || a.key.contains("#") || !a.key.contains(" /")
+            || (a.kind == "PageRoute" && (!a.key.starts_with("GET /") || a.key.replace("/:id/","/").strip_suffix("/:id").contains(":"))) {
+            break "InvalidRoute ".concat(a.key)
+        } else { err }
+    }
+}
+

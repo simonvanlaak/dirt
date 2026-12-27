@@ -73,9 +73,13 @@ fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
 fn Ir.WasmMod.compile_target(+im: IrMod, +syms: SymTables, web: bool) -> (String, String) {
     let +ds = im.decls;
     let +ar = im.arena;
-    let +fetch = web && syms.layer_eff.get_str("BrowserWeb") == "Web";
-    let +offset = if fetch { 1 } else { 0 };
-    let +index = if fetch { Core.Util.empty_u64_map().insert("layer__BrowserWeb__fetch_with",1) } else { Core.Util.empty_u64_map() };
+    let +methods = if web && (syms.layer_eff.get_str("BrowserWeb") == "Web" || syms.layer_eff.get_str("AppHistory") == "History") { Ir.WasmMod.web_methods(ar) } else { Core.Str.empty_strs() };
+    let +offset = methods.len();
+    let +index = for names = Core.Util.empty_u64_map(); i in 0..offset {
+        let +method = methods.get_str(i);
+        let +with_web = names.insert("layer__BrowserWeb__".concat(method),i.wrap_add(1));
+        if method == "fetch_with" { with_web } else { with_web.insert("layer__AppHistory__".concat(method),i.wrap_add(1)) }
+    };
     let (ctx0,total) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1),ds,0,Ir.Direct.ctx_index(index),offset);
     let +n_fns = total.sat_sub(offset);
     if n_fns == 0 {
@@ -94,12 +98,7 @@ fn Ir.WasmMod.compile_target(+im: IrMod, +syms: SymTables, web: bool) -> (String
             let +e_full = Ir.Bin.append(e_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), e_cnt), e_body, 0);
             let +c_full = Ir.Bin.append(c_body.len().wrap_add(1), Ir.Bin.uleb(10, Core.Util.empty_u64s(), n_fns), c_body, 0);
             let +w0 = Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 0, 97, 115, 109), 1, 0, 0, 0);
-            let +w1 = if fetch {
-                let +sig = Ir.Bin.p2(Ir.WasmMod.push_i64_params(6,Ir.Bin.p2(t_full,96,5),5),1,126);
-                let +env = Ir.Bin.p1(Ir.Bin.p4(Core.Util.empty_u64s(),1,3,101,110),118);
-                let +imp = Ir.WasmMod.push_export(env,"dirt_web_fetch_with",0,n_fns);
-                Ir.WasmMod.section(Ir.WasmMod.section(w0,1,sig),2,imp)
-            } else { Ir.WasmMod.section(w0,1,t_full) };
+            let +w1 = Ir.WasmMod.web_sections(w0,t_full,methods,n_fns);
             let +w2 = Ir.WasmMod.section(w1, 3, f_full);
             let +w3 = Ir.WasmMod.section(w2, 5, m_full);
             let +w4 = Ir.WasmMod.section(w3, 7, e_full);
@@ -223,6 +222,30 @@ fn Ir.WasmMod.strip_host_fns_loop(rem: u64, +src: String, pos: u64, acc: StrBuf)
             let +nacc = if drop_it { acc.push(src.slice(pos, hit)) } else { acc.push(src.slice(pos, fn_end)) };
             Ir.WasmMod.strip_host_fns_loop(rem.sat_sub(1), src, fn_end, nacc)
         }
+    }
+}
+
+fn Ir.WasmMod.web_methods(+ar:IrArena) -> Vec<String> {
+    let +used = for seen = Core.Util.empty_u64_map(); i in 0..ar.op.len() {
+        if ar.op.get_u64(i) == 31 && (ar.s1.get_str(i) == "Web" || ar.s1.get_str(i) == "History") { seen.insert(ar.s2.get_str(i),1) }
+        else { seen }
+    };
+    for methods = Core.Str.empty_strs(); name in "fetch_with,current_route,current_search,push_route,replace_route".split(",") {
+        if used.contains(name) { methods.push(name) } else { methods }
+    }
+}
+
+fn Ir.WasmMod.web_sections(header:Vec<u64>,types:Vec<u64>,+methods:Vec<String>,defined:u64) -> Vec<u64> {
+    if methods.is_empty() { Ir.WasmMod.section(header,1,types) } else {
+        let +count = Ir.Bin.uleb(10,Core.Util.empty_u64s(),methods.len());
+        let (sigs,imports) = for (ts,imps) = (types,count); i in 0..methods.len() {
+            let +method = methods.get_str(i);
+            let +arity = if method == "fetch_with" { 5 } else if method == "push_route" || method == "replace_route" { 1 } else { 0 };
+            let +params = Ir.WasmMod.push_i64_params(arity.wrap_add(1),Ir.Bin.p2(ts,96,arity),arity);
+            let +env = Ir.Bin.p4(imps,3,101,110,118);
+            (Ir.Bin.p2(params,1,126),Ir.WasmMod.push_export(env,"dirt_web_".concat(method),0,defined.wrap_add(i)))
+        };
+        Ir.WasmMod.section(Ir.WasmMod.section(header,1,sigs),2,imports)
     }
 }
 

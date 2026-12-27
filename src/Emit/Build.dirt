@@ -145,6 +145,17 @@ fn Emit.Build.emit_web_host_js() -> String {
   const readStr = (p) => p ? dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p)))) : "";
   const writeStr = (s) => { const b = enc.encode(s), p = ex.dirt_wasm_alloc(BigInt(b.length + 1)), v = new Uint8Array(ex.memory.buffer, Number(p), b.length + 1); v.set(b); v[b.length] = 0; return p; };
   const resetHeap = () => { if (ex.dirt_wasm_heap_reset) ex.dirt_wasm_heap_reset(); };
+  function navigate(pp, replace) {
+    const path = readStr(pp);
+    try {
+      if (replace) history.replaceState(null, "", path);
+      else history.pushState(null, "", path);
+      return 1n;
+    } catch (e) {
+      if (e.name === "SecurityError") return 0n;
+      throw e;
+    }
+  }
   const latest = new Map();
   let stateJson = "", currentTree = null;
   const env = {
@@ -158,7 +169,8 @@ fn Emit.Build.emit_web_host_js() -> String {
     dirt_web_fetch: (mp, up, bp, cbp) => { const m = readStr(mp), u = readStr(up), b = readStr(bp), cb = readStr(cbp); fetch(u, m === "GET" || m === "HEAD" ? { method: m } : { method: m, body: b }).then((r) => r.text()).then((t) => dispatch(cb, t)).catch((e) => dispatch(cb, "ERR:" + e)); return 1; },
     dirt_web_ws_open: (up, cbp) => { const id = nextId++, cb = readStr(cbp), ws = new WebSocket(readStr(up)); nodes.set(id, ws); ws.onmessage = (e) => dispatch(cb, String(e.data ?? "")); return id; },
     dirt_web_ws_send: (id, mp) => { const ws = nodes.get(id); if (!ws || ws.readyState !== 1) return 0; ws.send(readStr(mp)); return 1; },
-    dirt_web_push_route: (pp) => { history.pushState(null, "", readStr(pp)); return 1; },
+    dirt_web_push_route: pp => navigate(pp, false),
+    dirt_web_replace_route: pp => navigate(pp, true),
     dirt_web_current_route: () => writeStr(location.pathname || "/"),
     dirt_web_current_search: () => writeStr(location.search || ""),
     dirt_web_fetch_with: (mp, up, hp, bp, cbp) => {
@@ -225,6 +237,15 @@ fn Emit.Build.emit_web_host_js() -> String {
       el.addEventListener(ev, (e) => {
         const h = el.__duiEvents && el.__duiEvents[ev];
         if (!h) return;
+        if (ev === "click" && el.tagName === "A" && el.hasAttribute("data-route")) {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || el.target || el.hasAttribute("download") || el.origin !== location.origin) return;
+          e.preventDefault();
+          const focus = el.getAttribute("data-focus");
+          dispatch(h, el.pathname + el.search);
+          const target = focus ? document.getElementById(focus) : document.querySelector("[data-route-focus]");
+          if (target) target.focus();
+          return;
+        }
         if (ev === "submit") e.preventDefault();
         const val = ev === "input" ? String(e.target.value ?? "")
           : ev === "change" ? String(e.target.type === "checkbox" ? e.target.checked : e.target.value ?? "")
@@ -280,6 +301,10 @@ fn Emit.Build.emit_web_host_js() -> String {
     if (next === stateJson) return;
     stateJson = next;
     render();
+    if (ev === "route:change") {
+      const target = document.querySelector("[data-route-focus]");
+      if (target) target.focus();
+    }
   }
   async function runDirtCoro(entry, arg0) {
     const startFn = ex["coro_start__" + entry], stepFn = ex["coro_step__" + entry];

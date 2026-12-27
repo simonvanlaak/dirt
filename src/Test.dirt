@@ -1,2 +1,63 @@
 topology Test = enabling;
 
+host_test Test.application_graph() {
+    provide { RealEnv,RealFs,RealProcess,RealSqlite,RealIo,RealCrypto } {
+        let +tmp = Env.get("TMPDIR");
+        let +db = (if tmp == "" { "/tmp" } else { tmp }).concat("/dt-app-").concat(Crypto.random_u64().to_string()).concat(".db");
+        let _init = Db.Store.db_init(db);
+        let _a = Db.Store.batch_tee(db,"demo",r#"
+struct Item { key:u64 }
+struct Problem { code:u64,message:String }
+@remote effect Data { fn load() -> Result<Item,Problem>; }
+@register(PageRoute, "/")
+fn home(id:u64) -> u64 { id }
+"#,"contract");
+        let _b = Db.Store.batch_tee(db,"demo.server",r#"
+fn main() -> u64 { 0 }
+fn Data.load(db:String) -> Result<Item,Problem> needs { Sqlite } { Ok(Item { key:db.len() }) }
+"#,"native");
+        let _c = Db.Store.batch_tee(db,"demo.client",r#"
+fn app_mount(root:u64) -> u64 { root }
+fn start() -> RemoteCommand { RemoteCommand::Data_load }
+fn Data.on_load(m:Item,value:Result<Item,Problem>,ticket:String) -> Item { m }
+"#,"browser");
+        let +spec = Cli.Registry.lookup("serve shovel graph");
+        let +empty = Core.Str.empty_strs();
+        let +all = Cli.Query.graph(Cli.Parse.call(spec,db,"demo",empty,empty));
+        let +only = Cli.Query.graph(Cli.Parse.call(spec,db,"demo",empty.push("Data.load"),empty));
+        let _rm = Core.Fs.rm_quiet(db);
+        assert(all.status == 0 && all.lines.len() == 2 && all.lines.get_str(0) == "PageRoute GET / -> home",Cli.Registry.join(all.lines,"\n"))
+          .wrap_add(assert(only.status == 0 && only.lines.len() == 1 && only.lines.get_str(0) == "start RemoteCommand::Data_load -> GET /rpc/Data.load -> Data.load needs {Sqlite} -> Data.on_load",Cli.Registry.join(only.lines,"\n")))
+    }
+}
+
+host_test Test.application_routes() {
+    let +src = r#"@register(PageRoute, "/things/:id") fn detail(id:u64) -> u64 { id }
+@register(HttpRoute, "GET /things/42") fn item() -> u64 { 42 }
+"#;
+    let +ts = Syntax.Lex.lex_source(src);
+    let +defs = Db.Routes.split(src,ts);
+    let +regs = Db.Routes.registrations(ts,defs);
+    let +err = Db.Routes.verify(regs,Vec::new());
+    let +get = Db.Routes.Entry { kind:"PageRoute",key:"GET /things/:id",owner:"detail" };
+    let +post = Db.Routes.Entry { kind:"HttpRoute",key:"POST /things/42",owner:"save" };
+    let +new = Db.Routes.Entry { kind:"PageRoute",key:"GET /things/new",owner:"create" };
+    if err.starts_with("RouteCollision") && err.contains("GET /things/42") && !Db.Routes.overlap(get,post)
+        && !Db.Routes.overlap(get,new) && !Db.Routes.decimal("01") && !Db.Routes.decimal("18446744073709551616")
+        && Db.Routes.placement(src).starts_with("PutPageRoutes") { 0 } else { 1 }
+}
+
+host_test Test.web_navigation_imports() {
+    let +sample = r#"@export fn load() -> bool { provide { BrowserWeb } { Web.fetch_with("GET", "/data", "", "", "loaded") } }
+@export fn location() -> String { provide { BrowserWeb } { Web.current_route().concat(Web.current_search()) } }
+@export fn navigate(path:String) -> bool { let pushed = provide { BrowserWeb } { Web.push_route(path) }; let replaced = provide { AppHistory } { History.replace_route(path) }; pushed && replaced }"#;
+    let (im,syms) = Emit.Build.lower_dirt_ir_with_syms(Ir.RtBundle.tier_src(16).concat("\n").concat(sample));
+    let (bytes,err) = Ir.WasmMod.compile_target(im,syms,true);
+    let +ok = im.err == "" && err == "" && bytes.contains("646972745f7765625f66657463685f77697468")
+        && bytes.contains("646972745f7765625f63757272656e745f726f757465")
+        && bytes.contains("646972745f7765625f63757272656e745f736561726368")
+        && bytes.contains("646972745f7765625f707573685f726f757465")
+        && bytes.contains("646972745f7765625f7265706c6163655f726f757465");
+    if ok { 0 } else { 1 }
+}
+

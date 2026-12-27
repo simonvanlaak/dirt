@@ -87,6 +87,53 @@ fn Cli.Query.find(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, P
     }
 }
 
+@register(CliCommand, "serve shovel graph")
+fn Cli.Query.graph(+call:Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
+    let +db = call.db;
+    let +branch = call.branch;
+    let +filter = call.operands.get_str(0);
+    let +shared = Db.Store.db_load_branch_src(db,branch).concat("\n");
+    let +native = Db.Store.db_load_branch_src(db,branch.concat(".server"));
+    let +server = shared.concat(native);
+    let +browser = Db.Store.db_load_branch_src(db,branch.concat(".client"));
+    let +client = shared.concat(browser);
+    let +ts = Syntax.Lex.lex_source(server);
+    let +cs = Syntax.Lex.lex_source(client);
+    let +defs = Db.Routes.split(server,ts);
+    let +cd = Db.Routes.split(client,cs);
+    let +idx = Emit.Remote.index(ts,defs);
+    let +ci = Emit.Remote.index(cs,cd);
+    let +err = Db.Routes.placement(native).concat(Db.Routes.placement(browser)).concat(ts.err).concat(cs.err).concat(defs.err).concat(cd.err).concat(Db.App.role(ts,defs,true)).concat(Db.App.role(cs,cd,false));
+    if err != "" { Cli.Result.text(5,"InvalidApp","error: ".concat(err)) } else {
+        match Emit.Remote.collect(ts,defs,idx) {
+            Err(e) => { Cli.Result.text(5,"InvalidApp",e.message) },
+            Ok(ops) => {
+                let +regs = for out = StrBuf::new(); r in Db.Routes.registrations(ts,defs) {
+                    out.push(r.kind).push(" ").push(r.key).push(" -> ").push(r.owner).push("\n")
+                };
+                let (lines,problem) = for (out,issue) = (regs,""); op in ops {
+                    let +cb = op.service.concat(".on_").concat(op.name);
+                    let +tag = op.service.replace(".","_").concat("_").concat(op.name);
+                    let +caps = match Emit.Remote.bind(ts,idx,op) {
+                        Ok(h) => h.caps,
+                        Err(e) => break (out,e.message),
+                    };
+                    let +has_cb = ci.functions.contains(cb);
+                    let +end = if has_cb { " -> ".concat(cb) } else { "" };
+                    let +start = if has_cb { Db.Routes.sources(cs,cd,tag).concat("RemoteCommand::").concat(tag) } else { Emit.Remote.render(op,"$method") };
+                    (out.push(start)
+                        .push(Emit.Remote.render(op," -> $verb /rpc/$method -> $method needs {")).push(caps).push("}").push(end).push("\n"),issue)
+                };
+                let +rows = for n = Core.Str.empty_strs(); line in lines.finish().split("\n") {
+                    if line != "" && (filter == "" || line.contains(filter)) { n.push(line) } else { n }
+                };
+                if problem != "" { Cli.Result.text(5,"InvalidApp",problem) }
+                else { Cli.Query.table(0,Cli.Registry.join(rows,"\n"),"edge") }
+            },
+        }
+    }
+}
+
 @register(CliCommand, "grep")
 fn Cli.Query.grep(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
     let c = Core.Str.str_to_u64(call.options.get_str("-C"));
