@@ -40,6 +40,25 @@ host_test Test.Upgrade.consumer_host_baseline() {
     }
 }
 
+host_test Test.Upgrade.equation_replay() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +src = "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }";
+            let _fn = Db.Store.db_tee_src_core(db, "new", "tag", src, "candidate");
+            let _law = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
+            let +nested = Db.Obligations.prove(db, "new", "tag", "(= (fn__tag (fn__tag 7)) 2)");
+            let +order = Db.Obligations.prove(db, "new", "tag", "(> (fn__tag 8) (fn__tag 7))");
+            let +reverse = Db.Obligations.prove(db, "new", "tag", "(> (fn__tag 7) (fn__tag 8))");
+            let +negative = Db.Obligations.prove(db, "new", "tag", "(not (= (fn__tag 7) 1))");
+            let +foreign = Db.Obligations.prove(db, "new", "tag", "(= (fn__other 7) 1)");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(nested && order && reverse == false && negative == false && foreign == false, f"nested=${nested} order=${order} reverse=${reverse} negative=${negative} other=${foreign}")
+        }
+    }
+}
+
 host_test Test.Upgrade.example_implication() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();

@@ -55,28 +55,13 @@ fn Db.ExampleProof.implies(fuel: u64, +goal: String, +clause: String) -> bool {
 }
 
 fn Db.ExampleProof.instance(+goal: String, +clause: String) -> bool {
-    let +g = Core.Util.sexp_args(goal);
     let +p = Core.Util.sexp_args(clause);
-    let +lhs = if g.get_str(0) == "=" { g.get_str(1) } else { goal };
-    let +call = Core.Util.sexp_args(lhs);
     let +pattern = Core.Util.sexp_args(if p.get_str(0) == "=" { p.get_str(1) } else { clause });
-    if call.get_str(0).starts_with("fn__") == false || call.get_str(0) != pattern.get_str(0) || call.len() != pattern.len() {
-        false
-    } else {
-        let +args = for env = Core.Str.empty_str_map(); i in 1..call.len() {
-            let +key = pattern.get_str(i);
-            if key.starts_with("v__") { env.insert(key, call.get_str(i)) } else { env }
-        };
-        let +fact = Smt.Term.instantiate(128, clause, args);
-        let +parts = Core.Util.sexp_args(fact);
-        // WHY: Use a proved equation as a rewrite. Never unfold the implementation under test.
-        if fact == goal { true }
-        else if parts.get_str(0) != "=" || parts.get_str(1) != lhs { false }
-        else {
-            let +reduced = Smt.Term.replace(goal, lhs, parts.get_str(2));
-            Smt.Eval.eval_expr(128, reduced, Core.Str.empty_str_map()) == "true"
-                || Smt.fast_prove_goal(128, reduced, Core.Str.empty_str_map())
-        }
+    if pattern.get_str(0).starts_with("fn__") == false || goal.contains(pattern.get_str(0)) == false { false }
+    else {
+        let +reduced = Db.ExampleProof.rewrite(64, goal, clause, pattern);
+        reduced != goal && (Smt.Eval.eval_expr(128, reduced, Core.Str.empty_str_map()) == "true"
+            || Smt.fast_prove_goal(128, reduced, Core.Str.empty_str_map()))
     }
 }
 
@@ -103,6 +88,30 @@ fn Db.ExampleProof.removed(+st: String, +base: String) -> DbQuery {
         .left_join("defs", "cur", f"cur.branch = ${sq} AND cur.name = old.name AND cur.hash = old.hash")
         .where_eq("old.branch", base).where_eq("old.kind", "host_test")
         .where_null("cur.name")
+}
+
+fn Db.ExampleProof.rewrite(fuel: u64, +term: String, +clause: String, +pattern: Vec<String>) -> String {
+    let +parts = Core.Util.sexp_args(term);
+    if fuel == 0 || parts.len() == 0 { term } else {
+        let +op = parts.get_str(0);
+        let +inner = for acc = term; i in 1..parts.len() {
+            let +arg = parts.get_str(i);
+            let +value = Db.ExampleProof.rewrite(fuel -| 1, arg, clause, pattern);
+            if value == arg { acc } else { Smt.Term.replace(acc, arg, value) }
+        };
+        if op != pattern.get_str(0) || parts.len() != pattern.len() { inner } else {
+            let +call = Core.Util.sexp_args(inner);
+            let +args = for env = Core.Str.empty_str_map(); i in 1..call.len() {
+                let +key = pattern.get_str(i);
+                if key.starts_with("v__") { env.insert(key, call.get_str(i)) } else { env }
+            };
+            let +fact = Smt.Term.instantiate(128, clause, args);
+            let +eq = Core.Util.sexp_args(fact);
+            // WHY: Recheck the whole left side after substitution, including repeated variables and constants.
+            if eq.get_str(0) == "=" && eq.len() == 3 && eq.get_str(1) == inner { eq.get_str(2) }
+            else if fact == inner { "true" } else { inner }
+        }
+    }
 }
 
 fn Db.ExampleProof.slice(+db: String, +st: String, +cands_nl: String, include_laws: bool) -> String needs { Sqlite } {
