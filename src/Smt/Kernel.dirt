@@ -1,44 +1,16 @@
-fn Smt.Kernel.insert_factor(rem: u64, +fs: Vec<String>, idx: u64, +f: String, placed: bool, +acc: Vec<String>) -> Vec<String> {
-    if rem == 0 || idx >= fs.len() {
-        if placed { acc } else { acc.push(f) }
-    } else {
-        let +cur = fs.get_str(idx);
-        if placed == false && Core.Str.str_lt(f, cur) {
-            Smt.Kernel.insert_factor(rem.sat_sub(1), fs, idx.wrap_add(1), f, true, acc.push(f).push(cur))
-        } else {
-            Smt.Kernel.insert_factor(rem.sat_sub(1), fs, idx.wrap_add(1), f, placed, acc.push(cur))
-        }
-    }
-}
-
-fn Smt.Kernel.join_star(rem: u64, +fs: Vec<String>, idx: u64, acc: StrBuf) -> String {
-    if rem == 0 || idx >= fs.len() {
-        acc.finish()
-    } else {
-        let +sep = if idx == 0 { "" } else { "*" };
-        Smt.Kernel.join_star(rem.sat_sub(1), fs, idx.wrap_add(1), acc.push(sep).push(fs.get_str(idx)))
-    }
-}
-
-fn Smt.Kernel.merge_loop(rem: u64, +src: Vec<String>, idx: u64, +dst: Vec<String>) -> Vec<String> {
-    if rem == 0 || idx >= src.len() {
-        dst
-    } else {
-        let +nd = Smt.Kernel.insert_factor(dst.len().wrap_add(1), dst, 0, src.get_str(idx), false, Vec::new());
-        Smt.Kernel.merge_loop(rem.sat_sub(1), src, idx.wrap_add(1), nd)
-    }
-}
-
-fn Smt.Kernel.merge_monomials(+m1: String, +m2: String) -> String {
-    if m1 == "1" {
-        m2
-    } else if m2 == "1" {
-        m1
-    } else {
-        let +f1 = m1.split("*");
-        let +f2 = m2.split("*");
-        let +merged = Smt.Kernel.merge_loop(f2.len().wrap_add(1), f2, 0, f1);
-        Smt.Kernel.join_star(merged.len().wrap_add(1), merged, 0, StrBuf::new())
+fn Smt.Kernel.merge_monomials(+a:String,+b:String) -> String {
+    if a == "1" { b } else if b == "1" { a } else {
+        let sorted = for xs = a.split("*"); f in b.split("*") {
+            let (out,put) = for (ys,placed) = (Core.Str.empty_strs(),false); x in xs {
+                if !placed && Core.Str.str_lt(f,x) { (ys.push(f).push(x),true) }
+                else { (ys.push(x),placed) }
+            };
+            if put { out } else { out.push(f) }
+        };
+        let text = for s = StrBuf::new(); i in 0..sorted.len() {
+            s.push(if i == 0 { "" } else { "*" }).push(sorted.get_str(i))
+        };
+        text.finish()
     }
 }
 
@@ -49,36 +21,43 @@ fn Smt.Kernel.poly_add_term(+k: String, c: i64, +ks: Vec<String>, +m: Map<String
     else { m.insert(k, sum.to_string()) }
 }
 
-fn Smt.Kernel.poly_collect(fuel: u64, +e: String, +mod_m: String, sign: i64, +acc: Map<String, String>) -> Map<String, String> {
-    if fuel == 0 {
-        acc.insert("$overflow", "1")
-    } else {
-        let +tr = e.trim();
-        let +ps = Core.Util.sexp_args(tr);
-        if Smt.Exact.small(tr) {
-            let +v = Core.Str.str_to_u64(tr);
-            if v <= 9223372036854775807 { Smt.Kernel.poly_add_term("1", sign.wrap_mul(v.to_i64()), Vec::new(), acc) }
-            else { Smt.Kernel.poly_add_term(tr, sign, Vec::new(), acc) }
-        } else if ps.len() == 3 && ps.get_str(0) == "mod" && mod_m != "" && ps.get_str(2).trim() == mod_m {
-            Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, acc)
-        } else if ps.len() == 3 && ps.get_str(0) == "+" {
-            let +a1 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, acc);
-            Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(2), mod_m, sign, a1)
-        } else if ps.len() == 3 && ps.get_str(0) == "-" {
-            let +a1 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, acc);
-            Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(2), mod_m, 0.to_i64().wrap_sub(sign), a1)
-        } else if ps.len() == 3 && ps.get_str(0) == "*" {
-            let +m1 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(1), mod_m, sign, Map::new());
-            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Vec::new());
-            let +m2 = Smt.Kernel.poly_collect(fuel.sat_sub(1), ps.get_str(2), mod_m, 1, Map::new());
-            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Vec::new());
-            if m1.contains("$overflow") || m2.contains("$overflow") || Smt.Exact.repeated(k1) || Smt.Exact.repeated(k2) {
-                acc.insert("$overflow", "1")
-            } else { Smt.Kernel.poly_mul_outer(k1.len().wrap_add(1), k1, 0, m1, k2, m2, acc) }
+fn Smt.Kernel.poly_collect(fuel:u64,+e:String,+mod_m:String,sign:i64,+acc:Map<String,String>) -> Map<String,String> {
+    let t = e.trim();
+    let p = Core.Util.sexp_args(t);
+    let op = if p.len() == 3 { p.get_str(0) } else { "" };
+    let a = p.get_str(1);
+    let b = p.get_str(2);
+    if fuel == 0 { acc.insert("$overflow","1") }
+    else if Smt.Exact.small(t) {
+        let v = Core.Str.str_to_u64(t);
+        if v <= 9223372036854775807 { Smt.Kernel.poly_add_term("1",sign.wrap_mul(v.to_i64()),Vec::new(),acc) }
+        else { Smt.Kernel.poly_add_term(t,sign,Vec::new(),acc) }
+    } else if op == "mod" && mod_m != "" && b.trim() == mod_m { Smt.Kernel.poly_collect(fuel -| 1,a,mod_m,sign,acc) }
+    else if Smt.Exact.is_additive(op) {
+        let m = Smt.Kernel.poly_collect(fuel -| 1,a,mod_m,sign,acc);
+        let k = if p.get_str(0) == "+" { sign } else { 0.to_i64().wrap_sub(sign) };
+        Smt.Kernel.poly_collect(fuel -| 1,b,mod_m,k,m)
+    } else if op == "*" {
+        let u = Smt.Kernel.poly_collect(fuel -| 1,a,mod_m,sign,Map::new());
+        let v = Smt.Kernel.poly_collect(fuel -| 1,b,mod_m,1,Map::new());
+        let xs = Smt.Kernel.poly_keys(fuel -| 1,a,mod_m,Vec::new());
+        let ys = Smt.Kernel.poly_keys(fuel -| 1,b,mod_m,Vec::new());
+        if u.contains("$overflow") || v.contains("$overflow") || Smt.Exact.repeated(xs) || Smt.Exact.repeated(ys) {
+            acc.insert("$overflow","1")
         } else {
-            if tr.contains("*") { acc.insert("$overflow", "1") } else { Smt.Kernel.poly_add_term(tr, sign, Vec::new(), acc) }
+            let lo = 0.to_i64().wrap_sub(2147483647);
+            for terms = acc; x in xs {
+                let c = if u.contains(x) { Smt.Native.str_to_i64(u.get_str(x)) } else { 0 };
+                for out = terms; y in ys {
+                    let d = if v.contains(y) { Smt.Native.str_to_i64(v.get_str(y)) } else { 0 };
+                    if c == 0 || d == 0 { out }
+                    else if c > 2147483647 || c < lo || d > 2147483647 || d < lo { out.insert("$overflow","1") }
+                    else { Smt.Kernel.poly_add_term(Smt.Kernel.merge_monomials(x,y),c.wrap_mul(d),ys,out) }
+                }
+            }
         }
-    }
+    } else if t.contains("*") { acc.insert("$overflow","1") }
+    else { Smt.Kernel.poly_add_term(t,sign,Vec::new(),acc) }
 }
 
 fn Smt.Kernel.poly_eq(+a: String, +b: String) -> bool {
@@ -98,66 +77,26 @@ fn Smt.Kernel.poly_eq(+a: String, +b: String) -> bool {
     Smt.Native.lin_keys_zero(k2.len().wrap_add(1), k2, 0, m2)
 }
 
-fn Smt.Kernel.poly_keys(fuel: u64, +e: String, +mod_m: String, +acc: Vec<String>) -> Vec<String> {
-    if fuel == 0 {
-        acc.push(e.trim())
-    } else {
-        let +tr = e.trim();
-        let +ps = Core.Util.sexp_args(tr);
-        if Smt.Exact.small(tr) {
-            acc.push("1")
-        } else if ps.len() == 3 && ps.get_str(0) == "mod" && mod_m != "" && ps.get_str(2).trim() == mod_m {
-            Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, acc)
-        } else if ps.len() == 3 && (ps.get_str(0) == "+" || ps.get_str(0) == "-") {
-            let +a1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, acc);
-            Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, a1)
-        } else if ps.len() == 3 && ps.get_str(0) == "*" {
-            let +k1 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(1), mod_m, Vec::new());
-            let +k2 = Smt.Kernel.poly_keys(fuel.sat_sub(1), ps.get_str(2), mod_m, Vec::new());
-            Smt.Kernel.poly_mul_keys_outer(k1.len().wrap_add(1), k1, 0, k2, acc)
-        } else {
-            acc.push(tr)
+fn Smt.Kernel.poly_keys(fuel:u64,+e:String,+mod_m:String,+acc:Vec<String>) -> Vec<String> {
+    let t = e.trim();
+    let p = Core.Util.sexp_args(t);
+    let op = p.get_str(0);
+    let a = p.get_str(1);
+    let b = p.get_str(2);
+    if fuel == 0 { acc.push(t) }
+    else if Smt.Exact.small(t) { acc.push("1") }
+    else if p.len() != 3 { acc.push(t) }
+    else if op == "mod" && mod_m != "" && b.trim() == mod_m { Smt.Kernel.poly_keys(fuel -| 1,a,mod_m,acc) }
+    else if Smt.Exact.is_additive(op) {
+        let xs = Smt.Kernel.poly_keys(fuel -| 1,a,mod_m,acc);
+        Smt.Kernel.poly_keys(fuel -| 1,b,mod_m,xs)
+    } else if op == "*" {
+        let xs = Smt.Kernel.poly_keys(fuel -| 1,a,mod_m,Vec::new());
+        let ys = Smt.Kernel.poly_keys(fuel -| 1,b,mod_m,Vec::new());
+        for keys = acc; x in xs {
+            for out = keys; y in ys { out.push(Smt.Kernel.merge_monomials(x,y)) }
         }
-    }
-}
-
-fn Smt.Kernel.poly_mul_inner(rem: u64, +k1: String, c1: i64, +ks2: Vec<String>, idx2: u64, +m2: Map<String, String>, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || idx2 >= ks2.len() {
-        acc
-    } else {
-        let +k2 = ks2.get_str(idx2);
-        let +c2 = if m2.contains(k2) { Smt.Native.str_to_i64(m2.get_str(k2)) } else { 0 };
-        let +na = if c2 == 0 { acc } else if c1 > 2147483647 || c1 < 0.to_i64().wrap_sub(2147483647) || c2 > 2147483647 || c2 < 0.to_i64().wrap_sub(2147483647) { acc.insert("$overflow", "1") } else { Smt.Kernel.poly_add_term(Smt.Kernel.merge_monomials(k1, k2), c1.wrap_mul(c2), ks2, acc) };
-        Smt.Kernel.poly_mul_inner(rem.sat_sub(1), k1, c1, ks2, idx2.wrap_add(1), m2, na)
-    }
-}
-
-fn Smt.Kernel.poly_mul_keys_inner(rem: u64, +k1: String, +ks2: Vec<String>, idx2: u64, +acc: Vec<String>) -> Vec<String> {
-    if rem == 0 || idx2 >= ks2.len() {
-        acc
-    } else {
-        Smt.Kernel.poly_mul_keys_inner(rem.sat_sub(1), k1, ks2, idx2.wrap_add(1), acc.push(Smt.Kernel.merge_monomials(k1, ks2.get_str(idx2))))
-    }
-}
-
-fn Smt.Kernel.poly_mul_keys_outer(rem: u64, +ks1: Vec<String>, idx1: u64, +ks2: Vec<String>, +acc: Vec<String>) -> Vec<String> {
-    if rem == 0 || idx1 >= ks1.len() {
-        acc
-    } else {
-        let +na = Smt.Kernel.poly_mul_keys_inner(ks2.len().wrap_add(1), ks1.get_str(idx1), ks2, 0, acc);
-        Smt.Kernel.poly_mul_keys_outer(rem.sat_sub(1), ks1, idx1.wrap_add(1), ks2, na)
-    }
-}
-
-fn Smt.Kernel.poly_mul_outer(rem: u64, +ks1: Vec<String>, idx1: u64, +m1: Map<String, String>, +ks2: Vec<String>, +m2: Map<String, String>, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || idx1 >= ks1.len() {
-        acc
-    } else {
-        let +k1 = ks1.get_str(idx1);
-        let +c1 = if m1.contains(k1) { Smt.Native.str_to_i64(m1.get_str(k1)) } else { 0 };
-        let +na = if c1 == 0 { acc } else { Smt.Kernel.poly_mul_inner(ks2.len().wrap_add(1), k1, c1, ks2, 0, m2, acc) };
-        Smt.Kernel.poly_mul_outer(rem.sat_sub(1), ks1, idx1.wrap_add(1), m1, ks2, m2, na)
-    }
+    } else { acc.push(t) }
 }
 
 fn Smt.Kernel.prove_manual_smt(+smt: String) -> bool {

@@ -1,0 +1,121 @@
+fn Smt.Bv.allowed(+op:String,+rhs:String,n:u64,m:u64,wrapped:bool) -> bool {
+    if n != m || (n != 1 && n != 64) { false }
+    else if wrapped { n == 64 && (op == "+" || op == "-" || (op == "*" && (rhs == "2" || rhs == "6"))) }
+    else if op == "=" || op == "distinct" { true }
+    else if n == 1 { op == "and" || op == "or" || op == "=>" }
+    else { op == "<" || op == ">" || op == "<=" || op == ">=" || ((op == "div" || op == "mod") && rhs == "2") }
+}
+
+fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>) -> (Smt.Bdd.State,Vec<u64>) {
+    let empty = Core.Util.empty_u64s();
+    if t == "true" || t == "false" { (s,empty.push(if t == "true" { 1 } else { 0 })) }
+    else if vars.contains(t) {
+        let v = vars.get_u64(t);
+        for (st,out) = (s,empty); i in 0..64 {
+            let (next,id) = Smt.Bdd.node(st,i *% 16 +% v,0,1);
+            (next,out.push(id))
+        }
+    } else {
+        let n = if t.len() <= 20 { Core.Str.str_to_u64(t) } else { 0 };
+        if f"${n}" != t { (s,empty) } else {
+            let (left,bits) = for (k,a) = (n,empty); i in 0..64 { (k.wrap_div(2),a.push(k.wrap_rem(2))) };
+            (s,bits)
+        }
+    }
+}
+
+fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String) {
+    let p = Core.Util.sexp_args(t);
+    let op = p.get_str(0);
+    if op == "mod" && p.len() == 3 && p.get_str(2) == "18446744073709551616" {
+        let q = Core.Util.sexp_args(p.get_str(1));
+        let offset = q.len() == 3 && q.get_str(0) == "+" && q.get_str(2) == "18446744073709551616";
+        (if offset { Core.Util.sexp_args(q.get_str(1)) } else { q },true,"")
+    } else if op.starts_with("fn__") && defs.contains(op) {
+        let df = Core.Util.sexp_args(defs.get_str(op));
+        let args = Core.Util.sexp_args(df.get_str(2));
+        let valid = df.len() == 5 && df.get_str(0) == "define-fun" && args.len() +% 1 == p.len();
+        (p,false,if valid { Smt.fast_subst_params(args.len(),df.get_str(4),args,p,0) } else { "" })
+    } else {
+        let raw = if op == "ite" { Smt.Replay.unclamp(t) } else { "" };
+        let q = Core.Util.sexp_args(raw);
+        let sub = q.len() == 3 && q.get_str(0) == "-";
+        (p,false,if sub { f"(ite (< ${q.get_str(1)} ${q.get_str(2)}) 0 (mod ${raw} 18446744073709551616))" } else { "" })
+    }
+}
+
+fn Smt.Bv.eval(fuel:u64,s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>,+defs:Map<String,String>) -> (Smt.Bdd.State,Vec<u64>) {
+    let empty = Core.Util.empty_u64s();
+    if fuel == 0 || t == "" || t.len() > 32768 || s.good == false { (s,empty) }
+    else if t.starts_with("(") == false { Smt.Bv.atom(s,t,vars) }
+    else {
+        let (p,wrap,expand) = Smt.Bv.decode(t,defs);
+        let op = p.get_str(0);
+        if expand != "" { Smt.Bv.eval(fuel -| 1,s,expand,vars,defs) } else if p.len() < 2 { (s,empty) } else {
+            let (st,a) = Smt.Bv.eval(fuel -| 1,s,p.get_str(1),vars,defs);
+            if a.len() == 0 { (st,empty) }
+            else if !wrap && op == "not" && p.len() == 2 && a.len() == 1 {
+                let (ns,id) = Smt.Bdd.ite(st,a.get_u64(0),0,1);
+                (ns,empty.push(id))
+            } else {
+                let rhs = p.get_str(2);
+                let (u,b) = Smt.Bv.eval(fuel -| 1,st,rhs,vars,defs);
+                if !wrap && op == "ite" && p.len() == 4 && a.len() == 1 && b.len() > 0 {
+                    let (v,c) = Smt.Bv.eval(fuel -| 1,u,p.get_str(3),vars,defs);
+                    if b.len() == c.len() { for (st,out) = (v,empty); i in 0..b.len() {
+                        let (next,id) = Smt.Bdd.ite(st,a.get_u64(0),b.get_u64(i),c.get_u64(i));
+                        (next,out.push(id))
+                    } } else { (v,empty) }
+                } else if p.len() == 3 && Smt.Bv.allowed(op,rhs,a.len(),b.len(),wrap) { Smt.Word.binary(u,op,a,b) }
+                else { (u,empty) }
+            }
+        }
+    }
+}
+
+fn Smt.Bv.fixture(+term:String) -> String {
+    f"(set-logic ALL)\n(declare-const v__x Int)\n(assert (and (>= v__x 0) (< v__x 18446744073709551616)))\n(assert (not ${term}))\n(check-sat)\n"
+}
+
+fn Smt.Bv.prove(+script:String) -> bool {
+    let ls = script.split("\n");
+    let end = ls.len() -| 3;
+    let goal = Core.Util.sexp_args(Core.Util.sexp_args(ls.get_str(end)).get_str(1)).get_str(1);
+    if goal == "" || ls.get_str(0) != "(set-logic ALL)" || script.ends_with(f"(assert (not ${goal}))\n(check-sat)\n") == false { false }
+    else {
+        let vars = for m = Core.Util.empty_u64_map(); i in 1..end {
+            let line = ls.get_str(i);
+            let name = Core.Util.sexp_args(line).get_str(1);
+            let bound = f"(assert (and (>= ${name} 0) (< ${name} 18446744073709551616)))";
+            if name.starts_with("v__") && !m.contains(name) && line == f"(declare-const ${name} Int)" && ls.get_str(i +% 1) == bound { m.insert(name,m.len()) } else { m }
+        };
+        let defs = Smt.fast_extract_defs_loop(end,ls,0,Map::new());
+        if vars.len() > 16 { false } else {
+            let (s,r) = Smt.Bv.eval(64,Smt.Bdd.init(),Smt.Term.instantiate(64,goal,Core.Str.empty_str_map()),vars,defs);
+            s.good && r.len() == 1 && r.get_u64(0) == 1
+        }
+    }
+}
+
+law Smt.Bv.sorts(op:String,rhs:String,n:u64,m:u64,wrapped:bool) -> {
+    Smt.Bv.allowed(op,rhs,n,m,wrapped) ==
+    if n != m || (n != 1 && n != 64) { false }
+    else if wrapped { n == 64 && (op == "+" || op == "-" || (op == "*" && (rhs == "2" || rhs == "6"))) }
+    else if op == "=" || op == "distinct" { true }
+    else if n == 1 { op == "and" || op == "or" || op == "=>" }
+    else { op == "<" || op == ">" || op == "<=" || op == ">=" || ((op == "div" || op == "mod") && rhs == "2") }
+} proof { {==} }
+
+host_test Smt.Bv.selftest_replay() {
+    let half = Smt.Bv.fixture("(= (mod (* (div v__x 2) 2) 18446744073709551616) (mod (- v__x (mod v__x 2)) 18446744073709551616))");
+    let bad = Smt.Bv.fixture("(> (mod (+ v__x 1) 18446744073709551616) v__x)");
+    let raw = Smt.Bv.fixture("(= (+ v__x 1) (mod (+ v__x 1) 18446744073709551616))");
+    let over = Smt.Bv.fixture("(= 18446744073709551616 0)");
+    let missing = Smt.Bv.fixture("(= v__x v__y)");
+    let negative = "(set-logic ALL)\n(declare-const v__x Int)\n(assert (not (>= v__x 0)))\n(check-sat)\n";
+    assert(Smt.Replay.check(half,"BV64") && Smt.Derive.issue(half) == "BV64","symbolic parity")
+      .wrap_add(assert(!Smt.Replay.check(bad,"BV64") && !Smt.Replay.check(half,"BV64T"),"overflow and trailing rule"))
+      .wrap_add(assert(!Smt.Replay.check(raw,"BV64") && !Smt.Replay.check(over,"BV64"),"no implicit reduction"))
+      .wrap_add(assert(!Smt.Replay.check(missing,"BV64") && !Smt.Replay.check(negative,"BV64"),"only declared bounded inputs"))
+}
+

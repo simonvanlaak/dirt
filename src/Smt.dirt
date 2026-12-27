@@ -138,73 +138,51 @@ fn Smt.fast_inline_args(fuel: u64, +ps: Vec<String>, idx: u64, +fdefs: Map<Strin
     }
 }
 
-fn Smt.fast_inline_let(rem: u64, +binds: Vec<String>, idx: u64, +body: String) -> String {
-    let env = for m = Core.Str.empty_str_map(); i in idx..binds.len() {
-        let b = Core.Util.sexp_args(binds.get_str(i));
-        m.insert(b.get_str(0), b.get_str(1))
-    };
-    Smt.Term.instantiate(body.len() +% 1, body, env)
-}
-
-fn Smt.fast_inline_one(fuel: u64, +expr: String, +fdefs: Map<String, String>) -> String {
-    if fuel == 0 {
-        expr
-    } else {
-        let +tr = Core.Sexp.trim(expr);
-        let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 3 && ps.get_str(0) == ">=" && ps.get_str(2) == "0" && Smt.Native.fast_is_nonneg(6, ps.get_str(1), Map::new()) {
-            "true"
-        } else if ps.len() == 3 && ps.get_str(0) == "=" && Smt.Term.same_after_call(2, ps.get_str(1), ps.get_str(2), fdefs) {
-            "true"
-        } else if ps.len() == 3 && ps.get_str(0) == "let" {
-            let +binds = Core.Util.sexp_args(ps.get_str(1));
-            let +sub = Smt.fast_inline_let(binds.len().wrap_add(1), binds, 0, ps.get_str(2));
-            Smt.fast_inline_one(fuel.sat_sub(1), sub, fdefs)
-        } else if ps.len() == 4 && ps.get_str(0) == "ite" {
-            let +ci = Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(1), fdefs);
-            let +cn = Smt.Native.fast_norm_expr(8, ci);
-            if cn == "true" {
-                Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(2), fdefs)
-            } else if cn == "false" {
-                Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(3), fdefs)
-            } else {
-                let +ti = Smt.fast_inline_one(fuel.sat_sub(1), Smt.Prove.apply_eq_guards(8, cn, ps.get_str(2)), fdefs);
-                let +ei = Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(3), fdefs);
-                f"(ite ${cn} ${ti} ${ei})"
+fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String {
+    if fuel == 0 { expr } else {
+        let t = Core.Sexp.trim(expr);
+        let p = Core.Util.sexp_args(t);
+        let h = p.get_str(0);
+        let a = p.get_str(1);
+        let b = p.get_str(2);
+        if p.len() == 3 && p.get_str(0) == ">=" && b == "0" && Smt.Native.fast_is_nonneg(6,a,Map::new()) { "true" }
+        else if p.len() == 3 && p.get_str(0) == "=" && Smt.Term.same_after_call(2,a,b,defs) { "true" }
+        else if p.len() == 3 && p.get_str(0) == "let" {
+            Smt.fast_inline_one(fuel.sat_sub(1),Smt.Term.instantiate(t.len() +% 1,t,Map::new()),defs)
+        } else if p.len() == 4 && p.get_str(0) == "ite" {
+            let c = Smt.Native.fast_norm_expr(8,Smt.fast_inline_one(fuel.sat_sub(1),a,defs));
+            let e = p.get_str(3);
+            if c == "true" { Smt.fast_inline_one(fuel.sat_sub(1),b,defs) }
+            else if c == "false" { Smt.fast_inline_one(fuel.sat_sub(1),e,defs) }
+            else {
+                let x = Smt.fast_inline_one(fuel.sat_sub(1),Smt.Prove.apply_eq_guards(8,c,b),defs);
+                let y = Smt.fast_inline_one(fuel.sat_sub(1),e,defs);
+                f"(ite ${c} ${x} ${y})"
             }
-        } else if ps.len() >= 2 {
-            let +head = ps.get_str(0);
-            let +is_rec = fdefs.contains(head) && fdefs.get_str(head).starts_with("(define-fun-rec ");
-            let field = if ps.len() == 2 && head.starts_with("fld__") { Smt.Term.project(head, ps.get_str(1), fdefs) } else { "" };
-            if field != "" { Smt.fast_inline_one(fuel.sat_sub(1), field, fdefs) }
-            else if fdefs.contains(head) && (is_rec == false || (fuel >= 24 && tr.len() < 16384)) {
-                let +df = Core.Util.sexp_args(fdefs.get_str(head));
-                if df.len() == 5 {
-                    let +params = Core.Util.sexp_args(df.get_str(2));
-                    let +norm_args = Smt.fast_inline_args(fuel.sat_sub(1), ps, 1, fdefs, StrBuf::new().push("(").push(head)).concat(")");
-                    let +nps = Core.Util.sexp_args(Smt.Native.fast_norm_expr(8, norm_args));
-                    let +use_ps = if nps.len() == ps.len() { nps } else { ps };
-                    if is_rec && use_ps.len() >= 2 && (use_ps.get_str(1).contains("fn__") || (fdefs.contains("$base") && use_ps.get_str(1) != "0")) {
-                        norm_args
-                    } else {
-                        let +inlined = Smt.fast_subst_params(params.len().wrap_add(1), df.get_str(4), params, use_ps, 0);
-                        // WHY: One symbolic unfolding exposes the case guard without expanding the recursive tail.
-                        let symbolic = is_rec && fdefs.contains("$cases") && Syntax.Ascii.is_uint_str(use_ps.get_str(1)) == false;
-                        let next = if symbolic { fdefs.insert("$base", "1") } else { fdefs };
-                        Smt.fast_inline_one(fuel.sat_sub(1), inlined, next)
-                    }
-                } else {
-                    tr
-                }
-            } else {
-                let +rebuilt = Smt.fast_inline_args(fuel.sat_sub(1), ps, 1, fdefs, StrBuf::new().push("(").push(head));
-                Smt.Native.fast_norm_expr(6, rebuilt.concat(")"))
-            }
-        } else if fdefs.contains(tr) {
-            let +df = Core.Util.sexp_args(fdefs.get_str(tr));
-            if df.len() == 5 { Smt.fast_inline_one(fuel.sat_sub(1), df.get_str(4), fdefs) } else { tr }
+        } else if p.len() < 2 {
+            let df = Core.Util.sexp_args(defs.get_str(t));
+            if df.len() == 5 { Smt.fast_inline_one(fuel.sat_sub(1),df.get_str(4),defs) } else { t }
         } else {
-            tr
+            let field = if p.len() == 2 && h.starts_with("fld__") { Smt.Term.project(h,a,defs) } else { "" };
+            if field != "" { Smt.fast_inline_one(fuel.sat_sub(1),field,defs) } else {
+                let rec = defs.get_str(h).starts_with("(define-fun-rec ");
+                let df = Core.Util.sexp_args(defs.get_str(h));
+                let call = Smt.fast_inline_args(fuel.sat_sub(1),p,1,defs,StrBuf::new().push("(").push(h)).concat(")");
+                if !defs.contains(h) || (rec && (fuel < 24 || t.len() >= 16384)) { Smt.Native.fast_norm_expr(6,call) }
+                else if df.len() != 5 { t } else {
+                    let args = Core.Util.sexp_args(df.get_str(2));
+                    let norm = Core.Util.sexp_args(Smt.Native.fast_norm_expr(8,call));
+                    let use = if norm.len() == p.len() { norm } else { p };
+                    let first = use.get_str(1);
+                    if rec && (first.contains("fn__") || (defs.contains("$base") && first != "0")) { call }
+                    else {
+                        let body = Smt.fast_subst_params(args.len(),df.get_str(4),args,use,0);
+                        // WHY: One symbolic unfolding exposes the case guard without expanding the recursive tail.
+                        let base = rec && defs.contains("$cases") && !Syntax.Ascii.is_uint_str(first);
+                        Smt.fast_inline_one(fuel.sat_sub(1),body,if base { defs.insert("$base","1") } else { defs })
+                    }
+                }
+            }
         }
     }
 }

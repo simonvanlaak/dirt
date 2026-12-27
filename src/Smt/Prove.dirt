@@ -1,25 +1,16 @@
-fn Smt.Prove.apply_eq_guards(fuel: u64, +cond: String, +body: String) -> String {
-    if fuel == 0 || cond.starts_with("(") == false {
-        body
-    } else {
-        let +cp = Core.Util.sexp_args(cond.trim());
-        if cp.len() == 3 && cp.get_str(0) == "and" {
-            let +b1 = Smt.Prove.apply_eq_guards(fuel.sat_sub(1), cp.get_str(1), body);
-            Smt.Prove.apply_eq_guards(fuel.sat_sub(1), cp.get_str(2), b1)
-        } else if cp.len() == 3 && cp.get_str(0) == "=" {
-            let +a = cp.get_str(1).trim();
-            let +b = Smt.Native.fast_norm_expr(16, cp.get_str(2));
-            if Smt.Prove.is_simple_var(a) && (Syntax.Ascii.is_uint_str(Smt.Exact.magnitude(b)) || Smt.Str.is_lit(b)) {
-                Smt.Prove.subst_var_token(body, a, b)
-            } else if Smt.Prove.is_simple_var(b) && (Syntax.Ascii.is_uint_str(a) || Smt.Str.is_lit(a)) {
-                Smt.Prove.subst_var_token(body, b, a)
-            } else {
-                body
-            }
-        } else {
-            body
-        }
-    }
+fn Smt.Prove.apply_eq_guards(fuel:u64,+cond:String,+body:String) -> String {
+    let p = Core.Util.sexp_args(cond);
+    let a = p.get_str(1).trim();
+    if fuel == 0 || !cond.starts_with("(") || p.len() != 3 { body }
+    else if p.get_str(0) == "and" {
+        let t = Smt.Prove.apply_eq_guards(fuel -| 1,a,body);
+        Smt.Prove.apply_eq_guards(fuel -| 1,p.get_str(2),t)
+    } else if p.get_str(0) == "=" {
+        let b = Smt.Native.fast_norm_expr(16,p.get_str(2));
+        if Smt.Prove.is_simple_var(a) && (Syntax.Ascii.is_uint_str(Smt.Exact.magnitude(b)) || Smt.Str.is_lit(b)) { Smt.Term.replace(body,a,b) }
+        else if Smt.Prove.is_simple_var(b) && (Syntax.Ascii.is_uint_str(a) || Smt.Str.is_lit(a)) { Smt.Term.replace(body,b,a) }
+        else { body }
+    } else { body }
 }
 
 fn Smt.Prove.goal_b(fuel: u64, steps: u64, +goal: String, +nonneg: Map<String, String>) -> (bool, u64) {
@@ -35,42 +26,18 @@ fn Smt.Prove.is_simple_var(+v: String) -> bool {
     }
 }
 
-fn Smt.Prove.pre_subst_guard(+expr: String) -> String {
-    if expr == "" {
-        expr
-    } else if expr.starts_with("(") == false && expr.starts_with(" ") == false {
-        expr
-    } else {
-        let +tr = expr.trim();
-        if tr.starts_with("(") == false {
-            tr
-        } else {
-            let +ps = Core.Util.sexp_args(tr);
-            if ps.len() == 4 && ps.get_str(0) == "ite" && ps.get_str(3).trim() == "true" {
-                let +t2 = Smt.Prove.apply_eq_guards(8, ps.get_str(1), ps.get_str(2));
-                f"(ite ${ps.get_str(1)} ${t2} true)"
-            } else if ps.len() == 3 && ps.get_str(0) == "=>" {
-                let +t2 = Smt.Prove.apply_eq_guards(8, ps.get_str(1), ps.get_str(2));
-                f"(=> ${ps.get_str(1)} ${t2})"
-            } else if ps.len() == 3 && ps.get_str(0) == "or" {
-                let +ap = Core.Util.sexp_args(ps.get_str(1).trim());
-                if ap.len() == 2 && ap.get_str(0) == "not" {
-                    let +b2 = Smt.Prove.apply_eq_guards(8, ap.get_str(1), ps.get_str(2));
-                    f"(or ${ps.get_str(1)} ${b2})"
-                } else if ap.len() == 3 && ap.get_str(0) == "=" && ap.get_str(2).trim() == "false" {
-                    let +b2 = Smt.Prove.apply_eq_guards(8, ap.get_str(1), ps.get_str(2));
-                    f"(or ${ps.get_str(1)} ${b2})"
-                } else {
-                    tr
-                }
-            } else {
-                tr
-            }
-        }
-    }
-}
-
-fn Smt.Prove.subst_var_token(+body: String, +v: String, +lit: String) -> String {
-    Smt.Term.replace(body, v, lit)
+fn Smt.Prove.pre_subst_guard(+expr:String) -> String {
+    let t = if expr.starts_with(" ") || expr.starts_with("(") { expr.trim() } else { expr };
+    let p = Core.Util.sexp_args(t);
+    let h = p.get_str(0);
+    let a = p.get_str(1);
+    let q = Core.Util.sexp_args(a);
+    let neg = (q.len() == 2 && q.get_str(0) == "not") || (q.len() == 3 && q.get_str(0) == "=" && q.get_str(2).trim() == "false");
+    let ite = p.len() == 4 && h == "ite" && p.get_str(3).trim() == "true";
+    if ite || (p.len() == 3 && (h == "=>" || (h == "or" && neg))) {
+        let g = if h == "or" { q.get_str(1) } else { a };
+        let b = Smt.Prove.apply_eq_guards(8,g,p.get_str(2));
+        if ite { f"(ite ${a} ${b} true)" } else { f"(${h} ${a} ${b})" }
+    } else { t }
 }
 
