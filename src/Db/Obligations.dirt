@@ -1,0 +1,111 @@
+fn Db.Obligations.assertions(fuel: u64, +m: IrMod, +syms: SymTables, n: u64, +env: Map<String, u64>) -> String {
+    if fuel == 0 || n == 0 { "" } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(n);
+        let +a = ar.a.get_u64(n);
+        let +b = ar.b.get_u64(n);
+        if op == 32 {
+            let +layers = env.insert("$eff:".concat(ar.s1.get_str(n)), ar.d.get_u64(n));
+            Db.Obligations.assertions(fuel -| 1, m, syms, a, layers)
+        } else if op == 10 {
+            let +host = Db.LawReq.node_has_extern(fuel, m, a, syms, env, false);
+            let +key = ar.s2.get_str(n);
+            let +next = env.insert(key, if host { 1 } else { 0 });
+            let +tail = Db.Obligations.assertions(fuel -| 1, m, syms, b, next);
+            let +rhs = Ir.EmitSmt.expr(512, m, a, syms, Core.Str.empty_str_map());
+            let +rest = if tail.contains("v__".concat(key)) {
+                if rhs.err != "" { "" } else { Smt.Term.replace(tail, "v__".concat(key), rhs.expr) }
+            } else { tail };
+            if Db.LawReq.node_has_extern(fuel, m, a, syms, env, true) {
+                Db.Obligations.both(Db.Obligations.assertions(fuel -| 1, m, syms, a, env), rest)
+            } else { rest }
+        } else if op == 23 || op == 21 {
+            Db.Obligations.both(Db.Obligations.assertions(fuel -| 1, m, syms, a, env), Db.Obligations.assertions(fuel -| 1, m, syms, b, env))
+        } else if op == 36 && Db.LawReq.node_has_extern(fuel, m, n, syms, env, false) { "$host" }
+        else { Db.ExampleProof.goal(fuel, m, syms, n) }
+    }
+}
+
+fn Db.Obligations.both(+a: String, +b: String) -> String {
+    if a == "" || b == "" { "" }
+    else if a == "$host" { b }
+    else if b == "$host" { a }
+    else { f"(and ${a} ${b})" }
+}
+
+fn Db.Obligations.extract(+db: String, +base: String, +nm: String) -> String needs { Sqlite } {
+    let +src = Db.LawReq.slice_cands_src(db, base, nm);
+    let (partial, tables) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+    // WHY: Dependency slices can omit calls inside interpolated strings.
+    let (m, syms) = if partial.err == "" { (partial, tables) } else {
+        Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, base), false, false)
+    };
+    let +ds = m.decls;
+    let +idx = Ir.Arena.find_decl_idx(ds.names.len().wrap_add(1), ds, 0, "host_test", nm);
+    if m.err != "" || idx >= ds.names.len() { "" } else {
+        let +root = ds.roots.get_u64(idx);
+        let +env = Core.Util.empty_u64_map().insert("$boundary", 1);
+        let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
+        let +host = Db.LawReq.node_has_extern(fuel, m, root, syms, env, false);
+        let +mixed = Db.LawReq.node_has_extern(fuel, m, root, syms, env, true);
+        if host && mixed == false { "$host" } else {
+            let +goal = Db.Obligations.assertions(512, m, syms, root, env);
+            Smt.Term.instantiate(512, goal, Core.Str.empty_str_map())
+        }
+    }
+}
+
+fn Db.Obligations.plan(+db: String, +st: String, +base: String, +tx: DbQuery) -> (String, DbQuery) needs { Sqlite } {
+    let +names = Core.Sql.run_ro(db, Db.ExampleProof.removed(st, base).order_by("old.name", ""));
+    if names == "" || names == "OK" { ("", tx) }
+    else if names.starts_with("ERROR") { ("example query failed", tx) }
+    else {
+        let +ddl = Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL");
+        for (err, batch) = ("", tx); nm in names.split("\n") {
+            let +goal = Db.Obligations.extract(db, base, nm);
+            if goal == "$host" { (err, batch) } else {
+                let +deps = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("dep_name").where_eq("branch", base).where_eq("def_name", nm).order_by("dep_name", ""));
+                if Db.Obligations.prove(db, st, deps, goal) {
+                    let +key = nm.concat("@").concat(Core.Hash.content_hash(goal));
+                    let +save = Core.Sql.insert_or_ignore("example_obligations").set("id", key).set("deps", deps).set("goal", goal);
+                    (err, batch.push(ddl).push(save))
+                } else { break (nm, batch) }
+            }
+        }
+    }
+}
+
+fn Db.Obligations.promote(+db: String, +st: String, +tx: DbQuery) -> String needs { Sqlite } {
+    let +prior = Db.Obligations.replay(db, st);
+    let (missing, batch) = Db.Obligations.plan(db, st, "main", tx);
+    if prior != "" || missing != "" { "ERROR: UnprovedExample" } else { Core.Sql.run_tx(db, batch) }
+}
+
+fn Db.Obligations.prove(+db: String, +st: String, +deps: String, +goal: String) -> bool needs { Sqlite } {
+    if goal == "" || deps == "" || deps == "OK" || deps.starts_with("ERROR") { false } else {
+        let +laws = Core.Sql.from_as("def_deps", "d").select("DISTINCT d.def_name")
+            .join("defs", "l", "l.branch = d.branch AND l.name = d.def_name")
+            .where_eq("d.branch", st).where_eq("l.kind", "law").where_in("d.dep_name", deps.split("\n"));
+        let +roots = Core.Sql.run_ro(db, laws);
+        let +src = Db.ExampleProof.slice(db, st, roots, true);
+        src != "" && Db.ExampleProof.verify(src, goal)
+    }
+}
+
+fn Db.Obligations.replay(+db: String, +st: String) -> String needs { Sqlite } {
+    let +exists = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "example_obligations"));
+    if exists.starts_with("ERROR") { "obligation lookup failed" }
+    else if exists != "1" { "" } else {
+        let +keys = Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("id").order_by("id", ""));
+        if keys.starts_with("ERROR") { "obligation read failed" }
+        else if keys == "" || keys == "OK" { "" } else {
+            for err = ""; key in keys.split("\n") {
+                let +row = Core.Sql.from("example_obligations").where_eq("id", key);
+                let +deps = Core.Sql.run_ro(db, row.select("deps"));
+                let +goal = Core.Sql.run_ro(db, row.select("goal"));
+                if Db.Obligations.prove(db, st, deps, goal) { err } else { break key }
+            }
+        }
+    }
+}
+

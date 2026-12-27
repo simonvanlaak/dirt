@@ -1,0 +1,188 @@
+@runtime(core2) fn Rt.Shared.decode(rem:u64,j:u64,p:u64,end:u64,out:u64,i:u64) -> u64 {
+    if p == end { i +% 1 }
+    else if rem == 0 || p > end { 0 }
+    else {
+        let +b = __dirt_ld8(j,p);
+        if b < 32 { 0 }
+        else if b != 92 {
+            let _a = __dirt_st8(out,i,b);
+            Rt.Shared.decode(rem -| 1,j,p +% 1,end,out,i +% 1)
+        } else {
+            let +c = Rt.Shared.scalar(j,p,end);
+            if c > 1114111 { 0 } else {
+                let +step = if c > 65535 { 12 } else if __dirt_ld8(j,p +% 1) == 117 { 6 } else { 2 };
+                Rt.Shared.decode(rem -| 1,j,p +% step,end,out,Rt.Shared.put_utf8(out,i,c))
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.delim(j:u64,i:u64,n:u64) -> bool {
+    let +p = Rt.Shared.ws(n,j,i,n);
+    p < n && (__dirt_ld8(j,p) == 44 || __dirt_ld8(j,p) == 125)
+}
+
+@runtime(core2) fn Rt.Shared.escape(rem: u64, s: u64, i: u64, n: u64, out: u64, j: u64) -> u64 {
+    if rem == 0 || i >= n {
+        let _z = __dirt_st8(out, j, 0);
+        j
+    } else {
+        let +c = __dirt_ld8(s, i);
+        if c < 32 && c != 9 && c != 10 && c != 13 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 117);
+            let _c = __dirt_st8(out, j.wrap_add(2), 48);
+            let _d = __dirt_st8(out, j.wrap_add(3), 48);
+            let _e = __dirt_st8(out, j.wrap_add(4), 48 +% c.shr(4));
+            let +low = c.bit_and(15);
+            let _f = __dirt_st8(out, j.wrap_add(5), if low < 10 { low +% 48 } else { low +% 87 });
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(6))
+        } else if c == 34 || c == 92 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), c);
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 10 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 110);
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 13 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 114);
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else if c == 9 {
+            let _a = __dirt_st8(out, j, 92);
+            let _b = __dirt_st8(out, j.wrap_add(1), 116);
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(2))
+        } else {
+            let _a = __dirt_st8(out, j, c);
+            Rt.Shared.escape(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(1))
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.find(j:u64,n:u64,k:u64,size:u64) -> u64 {
+    let +a = Rt.Shared.ws(n,j,0,n);
+    if a >= n || __dirt_ld8(j,a) != 123 { n }
+    else { Rt.Shared.members(n,j,n,k,size,Rt.Shared.ws(n,j,a +% 1,n),n) }
+}
+
+@runtime(core2) fn Rt.Shared.fits(acc:u64,digit:u64) -> bool {
+    acc < 1844674407370955161 || (acc == 1844674407370955161 && digit <= 5)
+}
+
+@runtime(core2) fn Rt.Shared.hex(c:u64) -> u64 {
+    if c >= 48 && c <= 57 { c -| 48 }
+    else if c >= 65 && c <= 70 { c -| 55 }
+    else if c >= 97 && c <= 102 { c -| 87 }
+    else { 65536 }
+}
+
+@runtime(core2) fn Rt.Shared.hex4(j:u64,i:u64) -> u64 {
+    Rt.Shared.hex(__dirt_ld8(j,i)) *% 4096 +% Rt.Shared.hex(__dirt_ld8(j,i +% 1)) *% 256 +% Rt.Shared.hex(__dirt_ld8(j,i +% 2)) *% 16 +% Rt.Shared.hex(__dirt_ld8(j,i +% 3))
+}
+
+@runtime(core2) fn Rt.Shared.key_eq(rem:u64,j:u64,p:u64,end:u64,k:u64,i:u64,size:u64) -> u64 {
+    if p == end && i == size { 1 }
+    else if rem == 0 || p >= end || i >= size { 0 }
+    else {
+        let +b = __dirt_ld8(j,p);
+        let +escaped = b == 92 && p +% 6 <= end && __dirt_ld8(j,p +% 1) == 117;
+        let +c = if escaped { Rt.Shared.hex4(j,p +% 2) } else { b };
+        if c != __dirt_ld8(k,i) { 0 }
+        else { Rt.Shared.key_eq(rem -| 1,j,p +% (if escaped { 6 } else { 1 }),end,k,i +% 1,size) }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.members(rem:u64,j:u64,n:u64,k:u64,size:u64,i:u64,found:u64) -> u64 {
+    if rem == 0 || i >= n || __dirt_ld8(j,i) != 34 { n } else {
+        let +end = Rt.Shared.quote_end(n,j,i +% 1,n);
+        let +colon = Rt.Shared.ws(n,j,end +% 1,n);
+        if colon >= n || __dirt_ld8(j,colon) != 58 { n } else {
+            let +p = Rt.Shared.ws(n,j,colon +% 1,n);
+            let +stop = Rt.Shared.value_end(n,j,p,n,0);
+            let +hit = Rt.Shared.key_eq(size,j,i +% 1,end,k,0,size) == 1;
+            let +pos = if hit { p } else { found };
+            if stop >= n || stop == p || (hit && found < n) { n }
+            else if __dirt_ld8(j,stop) == 125 {
+                if Rt.Shared.ws(n,j,stop +% 1,n) == n { pos } else { n }
+            } else { Rt.Shared.members(rem -| 1,j,n,k,size,Rt.Shared.ws(n,j,stop +% 1,n),pos) }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.put_utf8(out:u64,i:u64,c:u64) -> u64 {
+    if c < 128 { let _a = __dirt_st8(out,i,c); i +% 1 }
+    else {
+        let +len = if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 };
+        let +head = if len == 2 { 192 +% c.shr(6) } else if len == 3 { 224 +% c.shr(12) } else { 240 +% c.shr(18) };
+        let _a = __dirt_st8(out,i,head);
+        let _b = if len == 4 { __dirt_st8(out,i +% 1,128 +% c.shr(12).bit_and(63)) } else { 0 };
+        let _d = if len >= 3 { __dirt_st8(out,i +% len -| 2,128 +% c.shr(6).bit_and(63)) } else { 0 };
+        let _e = __dirt_st8(out,i +% len -| 1,128 +% c.bit_and(63));
+        i +% len
+    }
+}
+
+@runtime(core2) fn Rt.Shared.quote_end(rem:u64,j:u64,i:u64,n:u64) -> u64 {
+    if rem == 0 || i >= n { n } else {
+        let +c = __dirt_ld8(j,i);
+        if c == 34 { i } else if c < 32 { n }
+        else { Rt.Shared.quote_end(rem -| 1,j,i +% (if c == 92 { 2 } else { 1 }),n) }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.scalar(j:u64,p:u64,end:u64) -> u64 {
+    if p +% 2 > end { 1114112 } else {
+        let +c = __dirt_ld8(j,p +% 1);
+        if c == 34 || c == 92 || c == 47 { c }
+        else if c == 98 { 8 } else if c == 102 { 12 } else if c == 110 { 10 }
+        else if c == 114 { 13 } else if c == 116 { 9 }
+        else if c != 117 || p +% 6 > end { 1114112 }
+        else {
+            let +hi = Rt.Shared.hex4(j,p +% 2);
+            if hi > 65535 { 1114112 }
+            else if hi < 55296 || hi > 57343 { hi }
+            else if hi >= 56320 || p +% 12 > end || __dirt_ld8(j,p +% 6) != 92 || __dirt_ld8(j,p +% 7) != 117 { 1114112 }
+            else {
+                let +lo = Rt.Shared.hex4(j,p +% 8);
+                if lo < 56320 || lo > 57343 { 1114112 }
+                else { 65536 +% (hi -| 55296) *% 1024 +% (lo -| 56320) }
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.uint(rem:u64,j:u64,i:u64,n:u64,acc:u64,opt:u64) -> u64 {
+    if rem == 0 || i >= n { opt } else {
+        let +c = __dirt_ld8(j,i);
+        if c < 48 || c > 57 {
+            if rem == 21 || Rt.Shared.delim(j,i,n) == false { opt } else {
+                let _a = __dirt_st64(opt,0,1);
+                let _b = __dirt_st64(opt,8,acc);
+                opt
+            }
+        } else if (rem < 21 && acc == 0) || Rt.Shared.fits(acc,c -| 48) == false { opt }
+        else { Rt.Shared.uint(rem -| 1,j,i +% 1,n,acc *% 10 +% (c -| 48),opt) }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.value_end(rem:u64,j:u64,i:u64,n:u64,depth:u64) -> u64 {
+    if rem == 0 || i >= n { n } else {
+        let +c = __dirt_ld8(j,i);
+        if depth == 0 && (c == 44 || c == 125) { i }
+        else if c == 93 && depth == 0 { n }
+        else {
+            let +next = if c == 34 { Rt.Shared.quote_end(n,j,i +% 1,n) +% 1 } else { i +% 1 };
+            let +d = if c == 123 || c == 91 { depth +% 1 } else if c == 125 || c == 93 { depth -| 1 } else { depth };
+            Rt.Shared.value_end(rem -| 1,j,next,n,d)
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.ws(rem:u64,j:u64,i:u64,n:u64) -> u64 {
+    if rem == 0 || i >= n { i } else {
+        let +c = __dirt_ld8(j,i);
+        if c == 32 || c == 10 || c == 13 || c == 9 { Rt.Shared.ws(rem -| 1,j,i +% 1,n) } else { i }
+    }
+}
+

@@ -37,7 +37,7 @@ fn Db.LawReq.all_scalar_tys(rem: u64, +tys: Vec<String>, idx: u64) -> bool {
     }
 }
 
-fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
+fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
     if fuel == 0 || lhead == 0 {
         false
     } else {
@@ -45,9 +45,9 @@ fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables,
         let +nxt = m.arena.list_nxt.get_u64(lhead);
         let +gid = m.arena.a.get_u64(aid);
         let +bid = m.arena.b.get_u64(aid);
-        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, env))
-            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, env)
-            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms, env)
+        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, env, scan))
+            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, env, scan)
+            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms, env, scan)
     }
 }
 
@@ -398,7 +398,8 @@ fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<S
             let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
             let +empty = Core.Util.empty_u64_map();
             let +env = if baseline.contains(f"\n${nm}\n") { empty.insert("$legacy", 1) } else { empty };
-            Db.LawReq.node_has_extern(fuel, m, root, syms, env) == false
+            Db.LawReq.node_has_extern(fuel, m, root, syms, env, false) == false
+                || (env.contains("$legacy") == false && Db.LawReq.node_has_extern(fuel, m, root, syms, env, true))
         } else {
             false
         };
@@ -419,13 +420,13 @@ fn Db.LawReq.is_scalar_ty(+ty: String) -> bool {
     ty == "u8" || ty == "u32" || ty == "u64" || ty == "i64" || ty == "Nat" || ty == "bool"
 }
 
-fn Db.LawReq.list_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
+fn Db.LawReq.list_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
     if fuel == 0 || lhead == 0 {
         false
     } else {
         let +nid = m.arena.list_val.get_u64(lhead);
         let +nxt = m.arena.list_nxt.get_u64(lhead);
-        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms, env) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms, env)
+        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms, env, scan) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms, env, scan)
     }
 }
 
@@ -497,7 +498,7 @@ fn Db.LawReq.new_pure_fns_loop(rem: u64, +syms: SymTables, +names: Vec<String>, 
     }
 }
 
-fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
+fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
     if fuel == 0 || nid == 0 {
         false
     } else {
@@ -511,51 +512,43 @@ fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +
         let +name = ar.s1.get_str(nid);
         let +legacy = env.contains("$legacy");
         if op == 6 {
-            env.get_u64(key) == 1
+            scan == false && env.get_u64(key) == 1
         } else if op == 10 {
             // WHY: Only a consumed binding can make the verdict depend on the host.
-            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env);
+            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, false);
             let +next = env.insert(key, if host { 1 } else { 0 });
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next)
+            (scan && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan))
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next, scan)
         } else if op == 36 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
-                || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env))
+            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, false)
+                || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, false));
+            if scan {
+                host == false || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+                    || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
+                    || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan))
+            } else { host }
         } else if op == 32 && legacy && d != 0 {
             true
         } else if op == 32 {
             let +layers = env.insert("$eff:".concat(name), d);
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, layers)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, layers, scan)
         } else if op == 13 || op == 57 || op == 41 || op == 45 || op == 50 || op == 51 || op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
         } else if op == 11 || op == 16 || op == 25 || (op == 56 && name != "$quota") || op == 18 || op == 21 || op == 23 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
         } else if op == 14 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan)
+        } else if op == 33 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
         } else if op == 15 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms, env)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
         } else if op == 19 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, env)
-        } else if op == 30 {
-            let +cname = name;
-            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(cname));
-            let +needs_s = syms.fn_needs.get_str(cname);
-            let +effects = needs_s.split(",");
-            let +external = Db.HostCheck.external(effects.len(), effects, env);
-            external || (ptys != "" && needs_s == "" && Db.LawReq.fn_is_provable(m, syms, cname) == false)
-                || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
-        } else if op == 31 {
-            env.get_u64("$eff:".concat(name)) != 0 || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
-        } else if op == 40 || op == 43 || op == 44 {
-            Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
-        } else if op == 55 || op == 12 || op == 20 || op == 35 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
-                || (b != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env))
-                || (c != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env))
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, env, scan)
         } else {
-            false
+            Db.HostCheck.call(fuel.sat_sub(1), m, nid, syms, env, scan)
         }
     }
 }

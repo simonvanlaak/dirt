@@ -1,3 +1,35 @@
+fn Db.HostCheck.call(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +name = ar.s1.get_str(nid);
+        if op == 30 {
+            let +cname = name;
+            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(cname));
+            let +needs_s = syms.fn_needs.get_str(cname);
+            let +effects = needs_s.split(",");
+            let +external = Db.HostCheck.external(effects.len(), effects, env);
+            (scan == false && (external || (env.contains("$boundary") == false && ptys != "" && needs_s == "" && Db.LawReq.fn_is_provable(m, syms, cname) == false)))
+                || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+        } else if op == 31 {
+            (scan == false && env.get_u64("$eff:".concat(name)) != 0) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+        } else if op == 40 || op == 43 || op == 44 {
+            Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+        } else if op == 55 || op == 12 || op == 20 || op == 35 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
+                || (b != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan))
+                || (c != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan))
+        } else {
+            false
+        }
+    }
+}
+
 fn Db.HostCheck.external(rem: u64, +effects: Vec<String>, +env: Map<String, u64>) -> bool {
     if rem == 0 { false } else {
         let +i = rem -| 1;

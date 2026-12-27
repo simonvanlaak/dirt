@@ -3,20 +3,8 @@ fn Db.ExampleProof.check(+db: String, +st: String) -> String needs { Sqlite } {
 }
 
 fn Db.ExampleProof.compare(+db: String, +st: String, +base: String) -> String needs { Sqlite } {
-    let +removed = Db.ExampleProof.removed(st, base);
-    let +names = Core.Sql.run_ro(db, removed.order_by("old.name", ""));
-    if names == "" || names == "OK" { "" }
-    else if names.starts_with("ERROR") { "example query failed" }
-    else {
-        let +deps = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", base).where_in_sub("def_name", removed);
-        let +laws = Core.Sql.from_as("def_deps", "d").select("d.def_name")
-            .join("defs", "l", "l.branch = d.branch AND l.name = d.def_name")
-            .where_eq("d.branch", st).where_eq("l.kind", "law").where_in_sub("d.dep_name", deps);
-        let +roots = Core.Sql.run_ro(db, laws.union(deps));
-        let +src = Db.ExampleProof.slice(db, st, roots, true);
-        let +old = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src || char(10)").where_eq("branch", base).where_in_sub("name", removed));
-        Db.ExampleProof.verify(src.concat("\n").concat(old), names)
-    }
+    let +prior = Db.Obligations.replay(db, st);
+    if prior != "" { prior } else { Db.Obligations.plan(db, st, base, Core.Sql.tx()).0 }
 }
 
 fn Db.ExampleProof.covered(fuel: u64, +goal: String, +facts: Vec<String>) -> bool {
@@ -93,9 +81,19 @@ fn Db.ExampleProof.instance(+goal: String, +clause: String) -> bool {
 }
 
 fn Db.ExampleProof.mutation_targets(+db: String, +st: String) -> String needs { Sqlite } {
+    let +retired = Core.Sql.run_ro(db, Db.ExampleProof.removed(st, "main"));
+    let +examples = for names = Core.Str.empty_strs().push(""); nm in retired.split("\n") {
+        if nm == "" || nm == "OK" || Db.Obligations.extract(db, "main", nm) == "$host" { names }
+        else { names.push(nm) }
+    };
     let +migrated = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main")
-        .where_in_sub("def_name", Db.ExampleProof.removed(st, "main"));
-    let +changed = Core.Sql.pred().where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_in_sub("s.name", migrated);
+        .where_in("def_name", examples);
+    let +sq = Core.Query.sql_quote(st);
+    let +revised = Core.Sql.from_as("defs", "l").select("l.name")
+        .left_join("defs", "n", f"n.branch = ${sq} AND n.name = l.name AND n.hash = l.hash")
+        .where_eq("l.branch", "main").where_eq("l.kind", "law").where_null("n.name");
+    let +targets = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_in_sub("def_name", revised);
+    let +changed = Core.Sql.pred().where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_in_sub("s.name", migrated.union(targets));
     Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_or(changed).order_by("s.name", ""))
 }
 
@@ -104,7 +102,7 @@ fn Db.ExampleProof.removed(+st: String, +base: String) -> DbQuery {
     Core.Sql.from_as("defs", "old").select("old.name")
         .left_join("defs", "cur", f"cur.branch = ${sq} AND cur.name = old.name AND cur.hash = old.hash")
         .where_eq("old.branch", base).where_eq("old.kind", "host_test")
-        .where("old.name", "LIKE", "Test.Examples.%").where_null("cur.name")
+        .where_null("cur.name")
 }
 
 fn Db.ExampleProof.slice(+db: String, +st: String, +cands_nl: String, include_laws: bool) -> String needs { Sqlite } {
@@ -122,9 +120,9 @@ fn Db.ExampleProof.slice(+db: String, +st: String, +cands_nl: String, include_la
     }
 }
 
-fn Db.ExampleProof.verify(+src: String, +names: String) -> String {
+fn Db.ExampleProof.verify(+src: String, +goal: String) -> bool {
     let (m, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
-    if m.err != "" { names.replace("\n", ", ") } else {
+    if m.err != "" { false } else {
         let +ds = m.decls;
         let +facts = for acc = Core.Str.empty_strs(); i in 0..ds.names.len() {
             if ds.kinds.get_str(i) == "law" {
@@ -132,12 +130,7 @@ fn Db.ExampleProof.verify(+src: String, +names: String) -> String {
                 if e.err == "" { acc.push(Smt.Term.instantiate(128, e.expr, Core.Str.empty_str_map())) } else { acc }
             } else { acc }
         };
-        for err = ""; nm in names.split("\n") {
-            let +idx = Ir.Arena.find_decl_idx(ds.names.len() +% 1, ds, 0, "host_test", nm);
-            let +goal = if idx < ds.names.len() { Db.ExampleProof.goal(128, m, syms, ds.roots.get_u64(idx)) } else { "" };
-            if Db.ExampleProof.covered(128, Smt.Term.instantiate(128, goal, Core.Str.empty_str_map()), facts) { err }
-            else { break nm }
-        }
+        Db.ExampleProof.covered(512, goal, facts)
     }
 }
 

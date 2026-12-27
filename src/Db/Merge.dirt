@@ -77,7 +77,8 @@ fn Db.Merge.commit_staged_direct(
         let +main_moved = Core.Hash.content_hash(old_main_src) != exp_main_h;
         let +ub = Db.Compact.has_defs_blobs(db);
         let +ue = Db.Compact.has_cov_edges(db);
-        if main_moved && (src_branch == "main" || Db.Merge.is_commutative(db, src_branch, snap_br) == false) {
+        let +retired = if main_moved { Core.Sql.run_ro(db, Db.ExampleProof.removed(st, "main").limit(1)) } else { "" };
+        if main_moved && (Db.Compact.has_table(db, "example_obligations") || retired != "OK" && retired != "" || src_branch == "main" || Db.Merge.is_commutative(db, src_branch, snap_br) == false) {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
             19
         } else {
@@ -88,7 +89,7 @@ fn Db.Merge.commit_staged_direct(
                 let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
                 Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
             } else {
-                Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
+                Db.Obligations.promote(db, st, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
             };
             if pr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");

@@ -57,20 +57,31 @@ host_test Rt.TestSVcs2.suite_merge_gate_blocks_uncovered_fn() {
 host_test Rt.TestSVcs2.suite_mutation_gate_kills_strong_law() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
-    let _rmx = Core.Proc.run_out("rm", "-rf", "/tmp/dt_mut.dirt.db", "", "", "");
-    let +mdb = "/tmp/dt_mut.dirt.db";
+    let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-mutation-XXXXXX", "", "", ""));
+    if job.starts_with("/tmp/apparent-dev-dirt-mutation-") == false { 1 } else {
+    let +mdb = f"${job}/dt_mut.dirt.db";
     let _mi = Core.Proc.run_out(dirt, "init", mdb, "", "", "");
-    let _m1 = Core.Fs.write_ok("/tmp/dt_mut_strong.dirt", "fn pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: u64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> u64 { pick(0) }\n");
-    let _mt1 = Core.Proc.run_out(dirt, "tee", mdb, "strong", "/tmp/dt_mut_strong.dirt", "");
+    let _m1 = Core.Fs.write_ok(f"${job}/dt_mut_strong.dirt", "fn pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw pick_ok(x: u64) -> { if x == 0 { pick(x) == 10 } else { pick(x) == 20 } }\nfn main() -> u64 { pick(0) }\n");
+    let _mt1 = Core.Proc.run_out(dirt, "tee", mdb, "strong", f"${job}/dt_mut_strong.dirt", "");
     let +f50 = Check.Types.check_out("mutation_gate_kills_strong_law", Core.Proc.run_out(dirt, "test", "mutate", mdb, "strong", "pick"), "0\n", "mutation_gate: killed=2/2");
-    let _m2 = Core.Fs.write_ok("/tmp/dt_mut_weak.dirt", "fn pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: u64) -> { pick(x) >= 0 }\nfn main() -> u64 { pick(0) }\n");
-    let _mt2 = Core.Proc.run_out(dirt, "tee", mdb, "weak", "/tmp/dt_mut_weak.dirt", "");
+    let _m2 = Core.Fs.write_ok(f"${job}/dt_mut_weak.dirt", "fn pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw pick_weak(x: u64) -> { pick(x) >= 0 }\nfn main() -> u64 { pick(0) }\n");
+    let _mt2 = Core.Proc.run_out(dirt, "tee", mdb, "weak", f"${job}/dt_mut_weak.dirt", "");
     let +f51 = Check.Types.check_out("mutation_gate_catches_weak_law", Core.Proc.run_out(dirt, "test", "mutate", mdb, "weak", "pick"), "6\n", "WeakLaw");
     let +strong = Core.Proc.run_out(dirt, "test", "mutate", mdb, "strong", "pick");
     let +weak = Core.Proc.run_out(dirt, "test", "mutate", mdb, "weak", "pick");
+    let _p = Core.Fs.write_ok(f"${job}/dt_mut_weak.dirt", "fn score(x: u64) -> u64 { if x == 0 { 0 } else { if x == 7 { 1 } else { 2 } } }\nlaw zero(x: u64) -> { (score(x) == 0) == (x == 0) }\n");
+    let _t = Core.Proc.run_out(dirt, "tee", mdb, "partial", f"${job}/dt_mut_weak.dirt", "");
+    let +partial = Core.Proc.run_out(dirt, "merge", mdb, "partial", "", "");
+    let _eq = Core.Fs.write_ok(f"${job}/dt_mut_weak.dirt", "fn same(x: u64) -> u64 { if x == 7 { x } else { x } }\nlaw identity(x: u64) -> { same(x) == x }\n");
+    let _et = Core.Proc.run_out(dirt, "tee", mdb, "equivalent", f"${job}/dt_mut_weak.dirt", "");
+    let +same = Core.Proc.run_out(dirt, "test", "mutate", mdb, "equivalent", "same");
+    let _cleanup = Core.Proc.run_out("rm", "-rf", job, "", "", "");
     f50.wrap_add(f51)
+        .wrap_add(assert(partial.starts_with("6\n") && partial.contains("survivors=2"), partial))
+        .wrap_add(assert(same.starts_with("0\n") && same.contains("equivalent=1"), same))
         .wrap_add(assert(strong.contains("property_coverage: 1/1") && strong.contains("survival_rate_bps=0"), strong))
         .wrap_add(assert(weak.contains("survival_rate_bps=10000"), weak))
+    }
 } } } } }
 }
 

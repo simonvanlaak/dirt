@@ -43,6 +43,57 @@ fn main() -> String {
     } }
 }
 
+host_test Rt.TestRt5.selftest_json_member_parity() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"
+struct Note { id:u64, body:String, created:String, revision:u64 }
+struct Text { v:String }
+struct Num { v:u64 }
+fn reads(j:String, expected:String) -> bool {
+    match Text::from_json(j) { Ok(x) => x.v == expected, Err(_) => false }
+}
+fn bad_text(j:String) -> bool {
+    match Text::from_json(j) { Ok(_) => false, Err(_) => true }
+}
+fn bad_number(j:String) -> bool {
+    match Num::from_json(j) { Ok(_) => false, Err(_) => true }
+}
+@export fn probe() -> u64 {
+    let n = Note { id:1,body:"revision",created:"today",revision:1 };
+    let a = match Note::from_json(n.to_json()) { Ok(x) => x.body == "revision" && x.id == 1 && x.created == "today" && x.revision == 1, Err(_) => false };
+    let b = reads("{\"v\":\"\\u96EA\\uD834\\uDD1E\"}", "雪𝄞");
+    let c = bad_number("{\"v\":18446744073709551616}") && bad_number("{\"v\":01}") && bad_number("{\"v\":1.0}");
+    let d = match Text::from_json("{\"v\":\"a\\u0001b\"}") {
+        Ok(x) => x.to_json() == "{\"v\":\"a\\u0001b\"}", Err(_) => false
+    };
+    let e = reads("{\"other\":[{\"v\":\"trap\"},\"}\\\"\"],\"\\u0076\" : \"ok\"}", "ok");
+    let f = bad_text("{\"v\":\"\\uD800\"}") && bad_text("{\"v\":\"\\q\"}") && bad_text("{\"v\":\"x\",\"v\":\"y\"}");
+    let g = match Num::from_json("{\"v\":18446744073709551615}") { Ok(x) => x.v == 18446744073709551615, Err(_) => false };
+    let h = reads("{\"v\":\"\\u0000abc\"}", "\0abc");
+    (if a { 1 } else { 0 }) +% (if b { 2 } else { 0 }) +% (if c { 4 } else { 0 }) +% (if d { 8 } else { 0 }) +% (if e { 16 } else { 0 }) +% (if f { 32 } else { 0 }) +% (if g { 64 } else { 0 }) +% (if h { 128 } else { 0 })
+}
+fn main() -> String { probe().to_string() }
+
+"#;
+        let +mk = Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-dirt-json-XXXXXX","","","");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(mk.starts_with("0\n") && dir != "",f"JSON fixture directory: ${mk}")
+        } else {
+            let +bin = dir.concat("/probe");
+            let +native = if Emit.Build.compile_direct_bin(src,bin) == 0 { Core.Proc.run_out(bin,"","","","","") } else { "compile failed" };
+            let _clean = Core.Fs.rm_quiet(bin);
+            let _dir = Core.Proc.run_out("rmdir",dir,"","","","");
+            let (im,syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+            let (hex,err) = Ir.WasmMod.compile_target(im,syms,true);
+            let +js = "const mod=new WebAssembly.Module(Buffer.from(process.argv[1],'hex'));console.log(new WebAssembly.Instance(mod).exports.probe().toString())";
+            let +web = if im.err == "" && err == "" { Core.Proc.run_out("node","-e",js,hex,"","") } else { im.err.concat(err) };
+            assert(native.starts_with("0\n255\n"), f"native JSON checks: ${native}")
+                .wrap_add(assert(web.starts_with("0\n255\n"), f"web JSON checks: ${web}"))
+        }
+    }
+}
+
 host_test Rt.TestRt5.selftest_sqlite_conn_cache_and_persist_wal() {
     provide { RealFs } { provide { RealSqlite } {
         let +db = "/tmp/dt_sq_cache_test.db";
