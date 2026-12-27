@@ -156,7 +156,7 @@ fn Emit.Build.emit_web_host_js() -> String {
       throw e;
     }
   }
-  const latest = new Map();
+  const latest = new Map(), pending = new Map();
   let stateJson = "", currentTree = null;
   const env = {
     dirt_dom_create: (tp) => { const id = nextId++; nodes.set(id, document.createElement(readStr(tp))); return id; },
@@ -169,6 +169,17 @@ fn Emit.Build.emit_web_host_js() -> String {
     dirt_web_fetch: (mp, up, bp, cbp) => { const m = readStr(mp), u = readStr(up), b = readStr(bp), cb = readStr(cbp); fetch(u, m === "GET" || m === "HEAD" ? { method: m } : { method: m, body: b }).then((r) => r.text()).then((t) => dispatch(cb, t)).catch((e) => dispatch(cb, "ERR:" + e)); return 1; },
     dirt_web_ws_open: (up, cbp) => { const id = nextId++, cb = readStr(cbp), ws = new WebSocket(readStr(up)); nodes.set(id, ws); ws.onmessage = (e) => dispatch(cb, String(e.data ?? "")); return id; },
     dirt_web_ws_send: (id, mp) => { const ws = nodes.get(id); if (!ws || ws.readyState !== 1) return 0; ws.send(readStr(mp)); return 1; },
+    dirt_web_delay: (ms, ep, vp) => {
+      const key = readStr(ep), value = readStr(vp);
+      clearTimeout(pending.get(key));
+      pending.set(key, setTimeout(() => { pending.delete(key); dispatch(key, value); }, Number(ms)));
+      return 1n;
+    },
+    dirt_web_focus: ip => {
+      const id = readStr(ip);
+      queueMicrotask(() => document.getElementById(id)?.focus());
+      return 1n;
+    },
     dirt_web_push_route: pp => navigate(pp, false),
     dirt_web_replace_route: pp => navigate(pp, true),
     dirt_web_current_route: () => writeStr(location.pathname || "/"),

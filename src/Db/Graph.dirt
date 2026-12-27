@@ -1,0 +1,70 @@
+fn Db.Graph.children(+ar:IrArena,n:u64) -> Vec<u64> {
+    let +op = ar.op.get_u64(n);
+    let +a = ar.a.get_u64(n);
+    let +b = ar.b.get_u64(n);
+    let +c = ar.c.get_u64(n);
+    let +empty = Core.Util.empty_u64s();
+    if op == 19 { empty.push(a).push(b).push(c).push(ar.d.get_u64(n)) }
+    else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 { empty.push(a).push(b).push(c) }
+    else if op == 10 || op == 11 || op == 16 || op == 18 || op == 21 || op == 23 || op == 25 || op == 56 { empty.push(a).push(b) }
+    else if op == 13 || op == 57 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || (op >= 48 && op <= 52) { empty.push(a) }
+    else {
+        let +with_head = op == 15 || op == 32 || op == 33;
+        let +list = if with_head { b } else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 { a } else { 0 };
+        let (items,_end) = for (xs,i) = (if with_head { empty.push(a) } else { empty },list); step in 0..ar.list_val.len() {
+            if i == 0 { break (xs,i) } else { (xs.push(ar.list_val.get_u64(i)),ar.list_nxt.get_u64(i)) }
+        };
+        items
+    }
+}
+
+fn Db.Graph.edges(+im:IrMod,+defs:SplitRes) -> Vec<String> {
+    let +ds = im.decls;
+    let +raw = for buf = StrBuf::new(); i in 0..ds.names.len() {
+        let +name = ds.names.get_str(i);
+        if ds.kinds.get_str(i) == "fn" && defs.name_set.contains(name) {
+            let +decl = buf.push(name).push("\treturns\t").push(ds.ret_tys.get_str(i)).push("\n");
+            Db.Graph.walk(im.arena.op.len(),im.arena,ds.roots.get_u64(i),name,"",decl)
+        } else { buf }
+    };
+    let (result,_seen) = for (rows,seen) = (Core.Str.empty_strs(),Core.Util.empty_u64_map()); row in raw.finish().split("\n") {
+        if row == "" || seen.contains(row) { (rows,seen) } else { (rows.push(row),seen.insert(row,1)) }
+    };
+    result
+}
+
+fn Db.Graph.relation(+ar:IrArena,n:u64,+owner:String) -> String {
+    let +op = ar.op.get_u64(n);
+    let +x = ar.s1.get_str(n);
+    let +y = ar.s2.get_str(n);
+    let +z = ar.s3.get_str(n);
+    if op == 43 { owner.concat("\tconstructs\t").concat(x).concat("::").concat(z) }
+    else if op == 30 { owner.concat("\tcalls\t").concat(x) }
+    else if op == 31 { owner.concat("\tperforms\t").concat(x).concat(".").concat(y) }
+    else if op == 42 { owner.concat("\treads\t").concat(y).concat(".").concat(x) }
+    else if op == 40 { owner.concat("\tconstructs\t").concat(ar.ty.get_str(n)) }
+    else { "" }
+}
+
+fn Db.Graph.walk(rem:u64,+ar:IrArena,n:u64,+owner:String,+scope:String,out:StrBuf) -> StrBuf {
+    if n == 0 || rem == 0 { out } else {
+        let +op = ar.op.get_u64(n);
+        let +kind = ar.s1.get_str(n);
+        let +arm = if op == 16 && kind == "enum_pay" { ar.s3.get_str(n).concat("::").concat(ar.s2.get_str(n)) }
+            else if op == 16 && kind == "enum_tag" { ar.s2.get_str(n) } else { "" };
+        let +branch = if arm == "" { scope } else { owner.concat("#").concat(arm) };
+        let +edge = Db.Graph.relation(ar,n,owner);
+        let +start = if arm != "" { out.push(arm).push("\thandled-by\t").push(branch).push("\n") }
+            else if edge == "" { out } else if branch != "" {
+                out.push(edge).push("\n").push(Db.Graph.relation(ar,n,branch)).push("\n")
+            } else { out.push(edge).push("\n") };
+        let +fields = if op == 42 {
+            let +record = ar.s2.get_str(n);
+            start.push(record).push("\tfield\t").push(record).push(".").push(kind).push("\n")
+        } else { start };
+        for buf = fields; child in Db.Graph.children(ar,n) {
+            Db.Graph.walk(rem.sat_sub(1),ar,child,owner,branch,buf)
+        }
+    }
+}
+

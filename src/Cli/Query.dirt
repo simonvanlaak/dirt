@@ -103,11 +103,17 @@ fn Cli.Query.graph(+call:Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlit
     let +cd = Db.Routes.split(client,cs);
     let +idx = Emit.Remote.index(ts,defs);
     let +ci = Emit.Remote.index(cs,cd);
-    let +err = Db.Routes.placement(native).concat(Db.Routes.placement(browser)).concat(ts.err).concat(cs.err).concat(defs.err).concat(cd.err).concat(Db.App.role(ts,defs,true)).concat(Db.App.role(cs,cd,false));
+    let (im,_sym) = Emit.Build.lower_dirt_ir_opts(client,false,false);
+    let +edges = Db.Graph.edges(im,cd);
+    let +err = im.err.concat(Db.Routes.placement(native).concat(Db.Routes.placement(browser)).concat(ts.err).concat(cs.err).concat(defs.err).concat(cd.err).concat(Db.App.role(ts,defs,true)).concat(Db.App.role(cs,cd,false)));
     if err != "" { Cli.Result.text(5,"InvalidApp","error: ".concat(err)) } else {
         match Emit.Remote.collect(ts,defs,idx) {
             Err(e) => { Cli.Result.text(5,"InvalidApp",e.message) },
-            Ok(ops) => {
+            Ok(ops) => if filter == "edges" || filter.starts_with("edges=") {
+                let (sm,_ss) = Emit.Build.lower_dirt_ir_opts(server,false,false);
+                if sm.err != "" { Cli.Result.text(5,"InvalidApp",sm.err) }
+                else { Cli.Query.graph_table(filter,edges,Db.Graph.edges(sm,defs),Db.Routes.registrations(ts,defs),ops,ts,idx,ci) }
+            } else {
                 let +regs = for out = StrBuf::new(); r in Db.Routes.registrations(ts,defs) {
                     out.push(r.kind).push(" ").push(r.key).push(" -> ").push(r.owner).push("\n")
                 };
@@ -120,7 +126,7 @@ fn Cli.Query.graph(+call:Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlit
                     };
                     let +has_cb = ci.functions.contains(cb);
                     let +end = if has_cb { " -> ".concat(cb) } else { "" };
-                    let +start = if has_cb { Db.Routes.sources(cs,cd,tag).concat("RemoteCommand::").concat(tag) } else { Emit.Remote.render(op,"$method") };
+                    let +start = if has_cb { Db.Routes.sources(edges,tag).concat("RemoteCommand::").concat(tag) } else { Emit.Remote.render(op,"$method") };
                     (out.push(start)
                         .push(Emit.Remote.render(op," -> $verb /rpc/$method -> $method needs {")).push(caps).push("}").push(end).push("\n"),issue)
                 };
@@ -132,6 +138,36 @@ fn Cli.Query.graph(+call:Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlit
             },
         }
     }
+}
+
+fn Cli.Query.graph_table(+filter:String,+client:Vec<String>,+server:Vec<String>,+regs:Vec<Db.Routes.Entry>,+ops:Vec<Emit.Remote.Op>,+ts:TokStream,+idx:Emit.Remote.Index,+ci:Emit.Remote.Index) -> Cli.Contract.Result {
+    let +reg = for rows = Core.Str.empty_strs(); r in regs { rows.push("route\t".concat(r.key).concat("\tregisters\t").concat(r.owner)) };
+    let (links,problem) = for (rows,err) = (reg,""); op in ops {
+        let +method = op.service.concat(".").concat(op.name);
+        let +key = Emit.Remote.render(op,"$verb /rpc/$method");
+        let +cb = op.service.concat(".on_").concat(op.name);
+        let +cmd = "RemoteCommand::".concat(op.service.replace(".","_")).concat("_").concat(op.name);
+        let +caps = match Emit.Remote.bind(ts,idx,op) { Ok(h) => h.caps, Err(e) => break (rows,e.message), };
+        let +wire = rows.push("rpc\t".concat(key).concat("\tdispatches\t").concat(method))
+            .push("rpc\t".concat(method).concat("\tfails-with\t").concat(op.failure))
+            .push("rpc\t".concat(method).concat("\treturns\t").concat(op.output));
+        let +typed = if ci.functions.contains(cb) {
+            wire.push("rpc\t".concat(cmd).concat("\trequests\t").concat(key))
+                .push("rpc\t".concat(method).concat("\tcompletes\t").concat(cb))
+        } else { wire.push("rpc\t".concat(method).concat("\trequests\t").concat(key)) };
+        let +with_caps = for all = typed; cap in caps.split(",") {
+            if cap == "" { all } else { all.push("server\t".concat(method).concat("\tneeds\t").concat(cap)) }
+        };
+        (with_caps,err)
+    };
+    let +a = for rows = links; line in client { rows.push("client\t".concat(line)) };
+    let +b = for rows = a; line in server { rows.push("server\t".concat(line)) };
+    let +query = filter.slice(6,filter.len());
+    let +selected = for rows = Core.Str.empty_strs(); line in b {
+        if query == "" || line.contains(query) { rows.push(line) } else { rows }
+    };
+    if problem != "" { Cli.Result.text(5,"InvalidApp",problem) }
+    else { Cli.Query.table(0,Cli.Registry.join(selected,"\n"),"target source relation destination") }
 }
 
 @register(CliCommand, "grep")

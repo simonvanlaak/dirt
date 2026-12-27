@@ -73,12 +73,16 @@ fn Ir.WasmMod.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
 fn Ir.WasmMod.compile_target(+im: IrMod, +syms: SymTables, web: bool) -> (String, String) {
     let +ds = im.decls;
     let +ar = im.arena;
-    let +methods = if web && (syms.layer_eff.get_str("BrowserWeb") == "Web" || syms.layer_eff.get_str("AppHistory") == "History") { Ir.WasmMod.web_methods(ar) } else { Core.Str.empty_strs() };
+    let +methods = if web && (syms.layer_eff.get_str("BrowserWeb") == "Web" || syms.layer_eff.get_str("AppHistory") == "History" || syms.layer_eff.get_str("AppTasks") == "UiTasks") { Ir.WasmMod.web_methods(ar) } else { Core.Str.empty_strs() };
     let +offset = methods.len();
     let +index = for names = Core.Util.empty_u64_map(); i in 0..offset {
         let +method = methods.get_str(i);
-        let +with_web = names.insert("layer__BrowserWeb__".concat(method),i.wrap_add(1));
-        if method == "fetch_with" { with_web } else { with_web.insert("layer__AppHistory__".concat(method),i.wrap_add(1)) }
+        let +slot = i.wrap_add(1);
+        if method == "delay" || method == "focus" { names.insert("layer__AppTasks__".concat(method),slot) }
+        else {
+            let +with_web = names.insert("layer__BrowserWeb__".concat(method),slot);
+            if method == "fetch_with" { with_web } else { with_web.insert("layer__AppHistory__".concat(method),slot) }
+        }
     };
     let (ctx0,total) = Ir.Bin.index_decls(ds.kinds.len().wrap_add(1),ds,0,Ir.Direct.ctx_index(index),offset);
     let +n_fns = total.sat_sub(offset);
@@ -227,20 +231,22 @@ fn Ir.WasmMod.strip_host_fns_loop(rem: u64, +src: String, pos: u64, acc: StrBuf)
 
 fn Ir.WasmMod.web_methods(+ar:IrArena) -> Vec<String> {
     let +used = for seen = Core.Util.empty_u64_map(); i in 0..ar.op.len() {
-        if ar.op.get_u64(i) == 31 && (ar.s1.get_str(i) == "Web" || ar.s1.get_str(i) == "History") { seen.insert(ar.s2.get_str(i),1) }
+        if ar.op.get_u64(i) == 31 && (ar.s1.get_str(i) == "Web" || ar.s1.get_str(i) == "History" || ar.s1.get_str(i) == "UiTasks") { seen.insert(ar.s2.get_str(i),1) }
         else { seen }
     };
-    for methods = Core.Str.empty_strs(); name in "fetch_with,current_route,current_search,push_route,replace_route".split(",") {
+    for methods = Core.Str.empty_strs(); name in "fetch_with,current_route,current_search,push_route,replace_route,delay,focus".split(",") {
         if used.contains(name) { methods.push(name) } else { methods }
     }
 }
 
 fn Ir.WasmMod.web_sections(header:Vec<u64>,types:Vec<u64>,+methods:Vec<String>,defined:u64) -> Vec<u64> {
     if methods.is_empty() { Ir.WasmMod.section(header,1,types) } else {
+        let +arities = Core.Util.empty_u64_map().insert("fetch_with",5).insert("delay",3).insert("focus",1)
+            .insert("push_route",1).insert("replace_route",1);
         let +count = Ir.Bin.uleb(10,Core.Util.empty_u64s(),methods.len());
         let (sigs,imports) = for (ts,imps) = (types,count); i in 0..methods.len() {
             let +method = methods.get_str(i);
-            let +arity = if method == "fetch_with" { 5 } else if method == "push_route" || method == "replace_route" { 1 } else { 0 };
+            let +arity = arities.get_u64(method);
             let +params = Ir.WasmMod.push_i64_params(arity.wrap_add(1),Ir.Bin.p2(ts,96,arity),arity);
             let +env = Ir.Bin.p4(imps,3,101,110,118);
             (Ir.Bin.p2(params,1,126),Ir.WasmMod.push_export(env,"dirt_web_".concat(method),0,defined.wrap_add(i)))

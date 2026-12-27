@@ -47,6 +47,21 @@ host_test Test.application_routes() {
         && Db.Routes.placement(src).starts_with("PutPageRoutes") { 0 } else { 1 }
 }
 
+host_test Test.graph_ir() {
+    let +src = r#"enum RemoteCommand { Idle, Send { n:u64 } }
+struct Model { revision:u64 }
+fn action(m:Model) -> RemoteCommand { RemoteCommand::Send { n:m.revision } }
+fn observe(c:RemoteCommand) -> String {
+    match c { RemoteCommand::Send { n:id } => id.to_string(), _ => "RemoteCommand::Send", }
+}"#;
+    let (im,_syms) = Emit.Build.lower_dirt_ir_opts(src,false,false);
+    let +edges = Db.Graph.edges(im,Db.Routes.split(src,Syntax.Lex.lex_source(src)));
+    let +out = Cli.Registry.join(edges,"\n");
+    let +types = out.contains("action\treturns\tRemoteCommand") && out.contains("Model\tfield\tModel.revision");
+    if types && im.err.is_empty() && Db.Routes.sources(edges,"Send") == "action " && out.contains("action\treads\tModel.revision")
+        && out.contains("RemoteCommand::Send\thandled-by\tobserve") { 0 } else { 1 }
+}
+
 host_test Test.web_navigation_imports() {
     let +sample = r#"@export fn load() -> bool { provide { BrowserWeb } { Web.fetch_with("GET", "/data", "", "", "loaded") } }
 @export fn location() -> String { provide { BrowserWeb } { Web.current_route().concat(Web.current_search()) } }
@@ -59,5 +74,14 @@ host_test Test.web_navigation_imports() {
         && bytes.contains("646972745f7765625f707573685f726f757465")
         && bytes.contains("646972745f7765625f7265706c6163655f726f757465");
     if ok { 0 } else { 1 }
+}
+
+host_test Test.web_tasks() {
+    let +sample = r#"@export fn wait(ms:u64) -> bool { provide { AppTasks } { UiTasks.delay(ms,"tick","A") } }
+@export fn move() -> bool { provide { AppTasks } { UiTasks.focus("input") } }"#;
+    let (im,syms) = Emit.Build.lower_dirt_ir_with_syms(Ir.RtBundle.tier_src(16).concat("\n").concat(sample));
+    let (bytes,err) = Ir.WasmMod.compile_target(im,syms,true);
+    if im.err.is_empty() && err.is_empty() && bytes.contains("646972745f7765625f64656c6179")
+        && bytes.contains("646972745f7765625f666f637573") && !bytes.contains("646972745f7765625f66657463685f77697468") { 0 } else { 1 }
 }
 
