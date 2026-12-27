@@ -240,12 +240,43 @@ struct Infra.Model.Step { key: String, action: String, before: String, previous:
 
 struct Infra.Model.Plan { stage: String, base: String, revision: u64, steps: Vec<Infra.Model.Step>, token: String }
 
+@public struct Infra.Cloudflare.Worker {
+    stage: String, account: String, name: String, date: String, workers_dev: bool,
+    database: String, uuid: String, db_binding: String, bucket: String, r2_binding: String,
+    vars: Vec<Infra.Cloudflare.Variable>, crons: Vec<String>, secret_name: String
+}
+
+@public struct Infra.Cloudflare.Variable { name: String, value: String }
+
+@public struct Infra.Cloudflare.Bundle { js: String, wasm: String }
+
+@public struct Infra.Cloudflare.Plan {
+    worker: Infra.Cloudflare.Worker, js_hash: String, wasm_hash: String,
+    previous: String, action: String, set_secret: bool, token: String
+}
+
+struct Infra.Cloudflare.Api.Accepted { success: bool }
+
+struct Infra.Cloudflare.Api.Database { name: String, uuid: String }
+
+struct Infra.Cloudflare.Api.D1Reply { result: Infra.Cloudflare.Api.Database }
+
+struct Infra.Cloudflare.Api.Bucket { name: String }
+
+struct Infra.Cloudflare.Api.R2Reply { result: Infra.Cloudflare.Api.Bucket }
+
+struct Infra.Cloudflare.Api.Code { code:u64 }
+
+struct Infra.Cloudflare.Api.Errors { success:bool, errors:Vec<Infra.Cloudflare.Api.Code> }
+
 error UiValidationErr {
     field: String,
     message: String,
 }
 
 error Infra.Model.Error : Root { code: String, key: String }
+
+@public error Infra.Cloudflare.Fault { reason: String }
 
 layer UiMemDom : UiDom {
     fn mount_json(+tree_json: String) -> bool {
@@ -5943,6 +5974,291 @@ fn Infra.command(stack: Infra.Model.Stack, command: String, token: String) -> u6
     }
 }
 
+fn Infra.Cloudflare.fault(reason:String) -> Infra.Cloudflare.Fault { Infra.Cloudflare.Fault {reason:reason} }
+
+fn Infra.Cloudflare.chars(s:String, alphabet:String) -> bool {
+    s.len()>0 && for ok=true; i in 0..s.len() {
+        if alphabet.contains(s.slice(i,i +| 1)) { ok } else { break false }
+    }
+}
+
+fn Infra.Cloudflare.hex(s:String) -> bool {
+    s.len()==32 && Infra.Cloudflare.chars(s,"0123456789abcdefABCDEF")
+}
+
+fn Infra.Cloudflare.uuid(s:String) -> bool {
+    s.len()==36 && s.byte_at(8)==45 && s.byte_at(13)==45 && s.byte_at(18)==45 && s.byte_at(23)==45
+      && Infra.Cloudflare.hex(s.replace("-","")) && s!="00000000-0000-0000-0000-000000000000"
+}
+
+fn Infra.Cloudflare.resource(s:String) -> bool {
+    s.len()<=63 && !s.starts_with("-") && !s.ends_with("-") && Infra.Cloudflare.chars(s,"abcdefghijklmnopqrstuvwxyz0123456789-")
+}
+
+fn Infra.Cloudflare.bindings(w:Infra.Cloudflare.Worker) -> bool {
+    let extra=if w.secret_name=="" { Vec::new() } else { Vec::new().push(w.secret_name) };
+    let names=for keys=extra.push(w.db_binding).push(w.r2_binding); v in w.vars { keys.push(v.name) };
+    for unique=true; name in names {
+        let n=for count=0; other in names { if other==name { count +| 1 } else { count } };
+        if n!=1 || !Infra.Cloudflare.chars(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") { break false } else { unique }
+    }
+}
+
+fn Infra.Cloudflare.valid(w:Infra.Cloudflare.Worker)->bool {
+    let schedules=for ok=true; c in w.crons { ok && c.split(" ").len()==5 && Infra.Cloudflare.chars(c,"0123456789*,-/ ") };
+    Infra.Cloudflare.hex(w.account) && Infra.Cloudflare.uuid(w.uuid) && Infra.Cloudflare.resource(w.stage)
+      && Infra.Cloudflare.resource(w.name) && Infra.Cloudflare.resource(w.database)
+      && Infra.Cloudflare.resource(w.bucket) && w.bucket.len()>=3 && Infra.Cloudflare.bindings(w)
+      && w.date.len()==10 && Infra.Cloudflare.chars(w.date,"0123456789-") && schedules
+}
+
+fn Infra.Cloudflare.Api.url(account:String,path:String)->String {
+    f"https://api.cloudflare.com/client/v4/accounts/${account}/${path}"
+}
+
+fn Infra.Cloudflare.Api.script(w:Infra.Cloudflare.Worker)->String { "workers/scripts/".concat(w.name) }
+
+fn Infra.Cloudflare.Api.decode(raw:String,op:String)->Result<String,Infra.Cloudflare.Fault>{
+    let cut=for pos=0; i in 1..raw.len() { if raw.byte_at(i)==10 && raw.byte_at(i -| 1)==10 { break i +| 1 } else { pos } };
+    let status=raw.slice(0,3);
+    if cut<5 || !status.starts_with("2") { Err(Infra.Cloudflare.fault(f"${op}: HTTP ${status}")) }
+    else {
+        let body=raw.slice(cut,raw.len());
+        let success=match Infra.Cloudflare.Api.Accepted::from_json(body) { Ok(r)=>r.success, Err(_)=>false };
+        if success { Ok(body) } else { Err(Infra.Cloudflare.fault(op.concat(": API rejected or malformed response"))) }
+    }
+}
+
+fn Infra.Cloudflare.Api.request(account:String,key:String,method:String,path:String,body:String)->Result<String,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let headers=f"Authorization: Bearer ${key}\r\nContent-Type: application/json";
+    match HttpClient.request_ex(method,Infra.Cloudflare.Api.url(account,path),headers,body,60000,0) {
+        Ok(raw)=>Infra.Cloudflare.Api.decode(raw,path),
+        Err(_)=>Err(Infra.Cloudflare.fault(path.concat(": transport error"))),
+    }
+}
+
+fn Infra.Cloudflare.Api.database(body:String)->Result<Infra.Cloudflare.Api.Database,Infra.Cloudflare.Fault>{
+    match Infra.Cloudflare.Api.D1Reply::from_json(body) {
+        Ok(d)=>Ok(d.result), Err(_)=>Err(Infra.Cloudflare.fault("Invalid D1 response")),
+    }
+}
+
+fn Infra.Cloudflare.Api.bucket(body:String)->Result<String,Infra.Cloudflare.Fault>{
+    match Infra.Cloudflare.Api.R2Reply::from_json(body) {
+        Ok(b)=>Ok(b.result.name), Err(_)=>Err(Infra.Cloudflare.fault("Invalid R2 response")),
+    }
+}
+
+fn Infra.Cloudflare.Wire.quote(s:String)->String { "\"".concat(s.json_escape()).concat("\"") }
+
+fn Infra.Cloudflare.Wire.metadata(w:Infra.Cloudflare.Worker)->String {
+    let d1=fr#"{"type":"d1","name":"${w.db_binding}","id":"${w.uuid}"}"#;
+    let r2=fr#"{"type":"r2_bucket","name":"${w.r2_binding}","bucket_name":"${w.bucket}"}"#;
+    let vars=for text=""; v in w.vars {
+        text.concat(fr#",{"type":"plain_text","name":"${v.name}","text":${Infra.Cloudflare.Wire.quote(v.value)}}"#)
+    };
+    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${d1},${r2}${vars}]}"#
+}
+
+fn Infra.Cloudflare.Wire.schedules(w:Infra.Cloudflare.Worker)->String {
+    let rows=for items=""; cron in w.crons {
+        let sep=if items=="" {""} else {","};
+        items.concat(sep).concat(fr#"{"cron":"${cron}"}"#)
+    };
+    f"[${rows}]"
+}
+
+fn Infra.Cloudflare.Wire.subdomain(w:Infra.Cloudflare.Worker)->String {
+    if w.workers_dev { r#"{"enabled":true,"previews_enabled":false}"# } else { r#"{"enabled":false,"previews_enabled":false}"# }
+}
+
+fn Infra.Cloudflare.Wire.boundary(b:Infra.Cloudflare.Bundle)->String {
+    "dirt-".concat(b.wasm.blake3().slice(0,40))
+}
+
+fn Infra.Cloudflare.Wire.part(mark:String,name:String,mime:String,body:String)->String {
+    let file=if name=="metadata" { "" } else { f"; filename=\"${name}\"" };
+    let head=f"--${mark}\r\nContent-Disposition: form-data; name=\"${name}\"${file}\r\nContent-Type: ${mime}\r\n\r\n";
+    head.concat(body).concat("\r\n")
+}
+
+fn Infra.Cloudflare.Wire.multipart(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle)->String {
+    let m=Infra.Cloudflare.Wire.boundary(b);
+    let meta=Infra.Cloudflare.Wire.part(m,"metadata","application/json",Infra.Cloudflare.Wire.metadata(w));
+    let entry=Infra.Cloudflare.Wire.part(m,"worker.js","application/javascript+module",b.js);
+    let wasm=Infra.Cloudflare.Wire.part(m,"app.wasm","application/wasm",b.wasm);
+    meta.concat(entry).concat(wasm).concat(f"--${m}--\r\n")
+}
+
+fn Infra.Cloudflare.Wire.octets(s:String)->Vec<u8> {
+    for data=Vec::new(); i in 0..s.len() { data.push(s.byte_at(i).to_u8()) }
+}
+
+fn Infra.Cloudflare.Wire.valid(b:Infra.Cloudflare.Bundle)->bool {
+    b.js.len()>0 && b.js.len()<=1048576 && b.js.contains("./app.wasm") && b.wasm.len()>=8 && b.wasm.len()<=33554432
+        && b.wasm.byte_at(0)==0 && b.wasm.slice(1,4)=="asm" && b.wasm.byte_at(4)==1
+        && b.wasm.byte_at(5)==0 && b.wasm.byte_at(6)==0 && b.wasm.byte_at(7)==0
+}
+
+@public fn Infra.Cloudflare.load(dir:String)->Result<Infra.Cloudflare.Bundle,Infra.Cloudflare.Fault> needs { Fs } {
+    let js=dir.concat("/worker.js");
+    let wasm=dir.concat("/app.wasm");
+    let a=Infra.Cloudflare.Wire.read(js,1048576)?;
+    let b=Infra.Cloudflare.Wire.read(wasm,33554432)?;
+    Ok(Infra.Cloudflare.Bundle {js:a,wasm:b})
+}
+
+@public fn Infra.Cloudflare.check(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle)->Result<bool,Infra.Cloudflare.Fault>{
+    if !Infra.Cloudflare.valid(w) { Err(Infra.Cloudflare.fault("Invalid Worker declaration or binding")) }
+    else if !Infra.Cloudflare.Wire.valid(b) { Err(Infra.Cloudflare.fault("Expected Dirt Worker modules")) }
+    else {
+        let mark=Infra.Cloudflare.Wire.boundary(b);
+        let meta=Infra.Cloudflare.Wire.metadata(w);
+        if meta.len()>65536 || meta.contains(mark) || b.js.contains(mark) || b.wasm.contains(mark) { Err(Infra.Cloudflare.fault("Invalid multipart payload")) }
+        else { Ok(true) }
+    }
+}
+
+fn Infra.Cloudflare.Wire.read(path:String,limit:u64)->Result<String,Infra.Cloudflare.Fault> needs { Fs } {
+    let n=match Fs.file_size(path) { Ok(size)=>size, Err(_)=>0 };
+    if n==0 || n>limit { Err(Infra.Cloudflare.fault("Missing or oversized Worker module")) }
+    else { match Fs.read_file(path) {
+        Ok(data)=>if data.len()==n { Ok(data) } else { Err(Infra.Cloudflare.fault("Worker module changed")) },
+        Err(_)=>Err(Infra.Cloudflare.fault("Cannot read Worker module")),
+    } }
+}
+
+fn Infra.Cloudflare.Api.auth(key:String)->bool {
+    key.len()<=1024 && Infra.Cloudflare.chars(key,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+}
+
+fn Infra.Cloudflare.Api.storage(w:Infra.Cloudflare.Worker,key:String)->Result<bool,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let d=Infra.Cloudflare.Api.request(w.account,key,"GET","d1/database/".concat(w.uuid),"")?;
+    let db=Infra.Cloudflare.Api.database(d)?;
+    if db.name!=w.database || db.uuid!=w.uuid { Err(Infra.Cloudflare.fault("D1 identity mismatch")) }
+    else {
+        let r=Infra.Cloudflare.Api.request(w.account,key,"GET","r2/buckets/".concat(w.bucket),"")?;
+        let bucket=Infra.Cloudflare.Api.bucket(r)?;
+        if bucket!=w.bucket { Err(Infra.Cloudflare.fault("R2 identity mismatch")) } else { Ok(true) }
+    }
+}
+
+fn Infra.Cloudflare.Api.snapshot(w:Infra.Cloudflare.Worker,key:String)->Result<String,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let _ok=Infra.Cloudflare.Api.storage(w,key)?;
+    let script=Infra.Cloudflare.Api.script(w);
+    let path=script.concat("/deployments");
+    let headers=f"Authorization: Bearer ${key}";
+    match HttpClient.request_ex("GET",Infra.Cloudflare.Api.url(w.account,path),headers,"",60000,0) {
+        Err(_)=>Err(Infra.Cloudflare.fault("Worker lookup failed")),
+        Ok(raw)=>if raw.starts_with("404\n") && Infra.Cloudflare.Api.absent(raw) { Ok("") } else {
+            let current=Infra.Cloudflare.Api.decode(raw,path)?;
+            let cron=Infra.Cloudflare.Api.request(w.account,key,"GET",script.concat("/schedules"),"")?;
+            let sub=Infra.Cloudflare.Api.request(w.account,key,"GET",script.concat("/subdomain"),"")?;
+            Ok(current.blake3().concat(cron.blake3()).concat(sub.blake3()).blake3())
+        },
+    }
+}
+
+fn Infra.Cloudflare.Api.absent(raw:String)->bool {
+    let cut=for pos=0; i in 1..raw.len() { if raw.byte_at(i)==10 && raw.byte_at(i -| 1)==10 { break i +| 1 } else { pos } };
+    match Infra.Cloudflare.Api.Errors::from_json(raw.slice(cut,raw.len())) {
+        Err(_)=>false, Ok(e)=> !e.success && e.errors.len()==1 && match e.errors.get(0) { Some(c)=>c.code==10007, None=>false },
+    }
+}
+
+fn Infra.Cloudflare.review(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle,prev:String,secret:String)->Infra.Cloudflare.Plan {
+    let js=b.js.blake3();
+    let wasm=b.wasm.blake3();
+    let action=if prev=="" { "create" } else { "publish" };
+    let token="dirt.cf.v1:".concat(w.to_json()).concat(js).concat(wasm).concat(prev).concat(secret.blake3()).blake3();
+    Infra.Cloudflare.Plan { worker:w, js_hash:js, wasm_hash:wasm, previous:prev, action:action, set_secret:secret!="", token:token }
+}
+
+@public fn Infra.Cloudflare.plan(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle,key:String,secret:String)->Result<Infra.Cloudflare.Plan,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let _checked=Infra.Cloudflare.check(w,b)?;
+    if !Infra.Cloudflare.Api.auth(key) || (secret!="" && w.secret_name=="") { Err(Infra.Cloudflare.fault("Invalid Cloudflare credentials or missing secret binding")) }
+    else {
+        let prev=Infra.Cloudflare.Api.snapshot(w,key)?;
+        Ok(Infra.Cloudflare.review(w,b,prev,secret))
+    }
+}
+
+fn Infra.Cloudflare.Api.upload(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle,key:String)->Result<bool,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let path=Infra.Cloudflare.Api.script(w);
+    let mark=Infra.Cloudflare.Wire.boundary(b);
+    let headers=f"Authorization: Bearer ${key}\r\nContent-Type: multipart/form-data; boundary=${mark}";
+    let data=Infra.Cloudflare.Wire.octets(Infra.Cloudflare.Wire.multipart(w,b));
+    match HttpClient.request_bytes("PUT",Infra.Cloudflare.Api.url(w.account,path),headers,data,120000,0) {
+        Err(_)=>Err(Infra.Cloudflare.fault("Worker upload failed")),
+        Ok(raw)=>{ let _v=Infra.Cloudflare.Api.decode(raw,path)?; Ok(true) },
+    }
+}
+
+fn Infra.Cloudflare.Api.configure(w:Infra.Cloudflare.Worker,key:String,secret:String)->Result<bool,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let path=Infra.Cloudflare.Api.script(w);
+    let _sync=if secret=="" { Ok(true) } else {
+        let data=fr#"{"type":"secret_text","name":"${w.secret_name}","text":${Infra.Cloudflare.Wire.quote(secret)}}"#;
+        let _updated=Infra.Cloudflare.Api.request(w.account,key,"PUT",path.concat("/secrets"),data)?;
+        Ok(true)
+    }?;
+    let _sub=Infra.Cloudflare.Api.request(w.account,key,"POST",path.concat("/subdomain"),Infra.Cloudflare.Wire.subdomain(w))?;
+    let _cron=Infra.Cloudflare.Api.request(w.account,key,"PUT",path.concat("/schedules"),Infra.Cloudflare.Wire.schedules(w))?;
+    Ok(true)
+}
+
+@public fn Infra.Cloudflare.apply(w:Infra.Cloudflare.Worker,b:Infra.Cloudflare.Bundle,key:String,secret:String,token:String)->Result<bool,Infra.Cloudflare.Fault> needs { HttpClient } {
+    let next=Infra.Cloudflare.plan(w,b,key,secret)?;
+    if next.token!=token { Err(Infra.Cloudflare.fault("Stale Cloudflare plan")) }
+    else {
+        let _sent=Infra.Cloudflare.Api.upload(w,b,key)?;
+        Infra.Cloudflare.Api.configure(w,key,secret)
+    }
+}
+
+@public fn Infra.Cloudflare.provision(account:String,key:String,kind:String,name:String)->Result<String,Infra.Cloudflare.Fault> needs { HttpClient } {
+    if !Infra.Cloudflare.hex(account) || !Infra.Cloudflare.Api.auth(key) || !Infra.Cloudflare.resource(name) || name.len()<3 { Err(Infra.Cloudflare.fault("Invalid resource target")) }
+    else {
+        let payload=fr#"{"name":"${name}"}"#;
+        if kind=="d1" {
+            let body=Infra.Cloudflare.Api.request(account,key,"POST","d1/database",payload)?;
+            let db=Infra.Cloudflare.Api.database(body)?;
+            if db.name==name && Infra.Cloudflare.uuid(db.uuid) { Ok(db.uuid) } else { Err(Infra.Cloudflare.fault("D1 creation unconfirmed")) }
+        } else if kind=="r2" {
+            let body=Infra.Cloudflare.Api.request(account,key,"POST","r2/buckets",payload)?;
+            let bucket=Infra.Cloudflare.Api.bucket(body)?;
+            if bucket==name { Ok(bucket) } else { Err(Infra.Cloudflare.fault("R2 creation unconfirmed")) }
+        } else { Err(Infra.Cloudflare.fault("Expected d1 or r2")) }
+    }
+}
+
+@public fn Test.Cf.fixture()->Infra.Cloudflare.Worker {
+    Infra.Cloudflare.Worker { stage:"staging",account:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",name:"demo",date:"2026-12-07",workers_dev:true,
+        database:"demo",uuid:"11111111-2222-3333-4444-555555555555",db_binding:"DB",bucket:"demo-artifacts",r2_binding:"BUCKET",
+        vars:Vec::new().push(Infra.Cloudflare.Variable{name:"ORIGIN",value:"https://demo.example"}),crons:Vec::new().push("* * * * *"),secret_name:"TICK" }
+}
+
+fn Test.Cf.bundle()->Infra.Cloudflare.Bundle {
+    Infra.Cloudflare.Bundle {js:"import module from \"./app.wasm\";",wasm:"\0asm\0\0\0"}
+}
+
+fn Test.Cf.stub(w:Infra.Cloudflare.Worker) -> bool needs { TestCtl } {
+    let root=Infra.Cloudflare.Api.url(w.account,"");
+    let worker=root.concat("workers/scripts/demo");
+    let db=r#"{"success":true,"result":{"uuid":"11111111-2222-3333-4444-555555555555","name":"demo","extra":3}}"#;
+    let r2=r#"{"success":true,"result":{"name":"demo-artifacts"}}"#;
+    let ok=r#"{"success":true,"result":{"test":true}}"#;
+    let _a=TestCtl.stub_http(root.concat("d1/database/").concat(w.uuid),db);
+    let _b=TestCtl.stub_http(root.concat("r2/buckets/demo-artifacts"),r2);
+    let _c=TestCtl.stub_http(root.concat("d1/database"),db);
+    let _d=TestCtl.stub_http(root.concat("r2/buckets"),r2);
+    let _e=TestCtl.stub_http(worker.concat("/deployments"),ok);
+    let _f=TestCtl.stub_http(worker.concat("/schedules"),ok);
+    let _g=TestCtl.stub_http(worker.concat("/subdomain"),ok);
+    let _h=TestCtl.stub_http(worker.concat("/secrets"),ok);
+    let _j=TestCtl.stub_http(worker,ok);
+    true
+}
+
 law Ui.Dom.diff_same_tag_and_key_reuses(same_tag: bool, same_key: bool) -> {
     (same_tag && same_key) == (Ui.Dom.diff_should_replace(same_tag, same_key) == false)
 }
@@ -6795,6 +7111,14 @@ law Infra.no_unrequested_delete(same: bool, metadata: bool) -> {
         && Infra.action("a", "", metadata) == "delete"
 }
 
+law Infra.Cloudflare.endpoint(w:Infra.Cloudflare.Worker) -> {
+    Infra.Cloudflare.Api.script(w)=="workers/scripts/".concat(w.name)
+}
+
+law Infra.Cloudflare.exposure(w:Infra.Cloudflare.Worker) -> {
+    Infra.Cloudflare.Wire.subdomain(w)==if w.workers_dev { r#"{"enabled":true,"previews_enabled":false}"# } else { r#"{"enabled":false,"previews_enabled":false}"# }
+}
+
 host_test Test.Bags.selftest_ui_and_uidev() {
     let +btn = Ui.button("Save", UiTone::Primary, UiSize::Md, false, "save");
     let +html = Ui.Dom.render_html(btn);
@@ -7157,6 +7481,44 @@ host_test Test.Bags.selftest_infra_review() {
         let bad = match Infra.plan(b) { Err(e) => e.code == "CorruptState", _ => false };
         let usage = Infra.local(Infra.stack("usage"),"") == 2;
         if corrupt && foreign && stored && same && blocked && bad && usage { 0 } else { 1 }
+    }
+}
+
+host_test Test.Cf.selftest_cloudflare_release() {
+    provide { RealIo, MemHttp, MemTestCtl, MemFs } {
+        let w=Test.Cf.fixture();
+        let b=Test.Cf.bundle();
+        let _init=Test.Cf.stub(w);
+        let m=match Fs.write_file("dist/app.wasm",b.wasm) {Ok(v)=>v,_=>false};
+        let j=match Fs.write_file("dist/worker.js",b.js) {Ok(v)=>v,_=>false};
+        let loaded=match Infra.Cloudflare.load("dist") {Ok(v)=>v.wasm==b.wasm,Err(_)=>false};
+        let plan=match Infra.Cloudflare.plan(w,b,"token","private") {
+            Err(e)=>{ let _err=Io.println(e.reason); false },
+            Ok(p)=>{
+                let stale=match Infra.Cloudflare.apply(w,b,"token","changed",p.token){Err(e)=>e.reason=="Stale Cloudflare plan",_=>false};
+                let sent=match Infra.Cloudflare.apply(w,b,"token","private",p.token){Ok(v)=>v,Err(e)=>{ let _err=Io.println(e.reason); false }};
+                stale && sent && p.action=="publish" && !p.to_json().contains("private")
+            },
+        };
+        let db=match Infra.Cloudflare.provision(w.account,"token","d1","demo") {Ok(v)=>v==w.uuid,_=>false};
+        let r2=match Infra.Cloudflare.provision(w.account,"token","r2",w.bucket) {Ok(v)=>v==w.bucket,_=>false};
+        assert(m && j && loaded,"load").wrap_add(assert(plan,"publish")).wrap_add(assert(db && r2,"create"))
+    }
+}
+
+host_test Test.Cf.selftest_cloudflare_wire() {
+    provide { RealIo, MemHttp, MemTestCtl } {
+        let w=Test.Cf.fixture();
+        let b=Test.Cf.bundle();
+        let raw=Infra.Cloudflare.Wire.multipart(w,b);
+        let ok=raw.contains(b.wasm) && raw.contains("application/javascript+module") && raw.contains("application/wasm") && raw.contains("\"id\":\"1111") && raw.contains("demo-artifacts");
+        let cron=Infra.Cloudflare.Wire.schedules(w)==r#"[{"cron":"* * * * *"}]"#;
+        let absent=Infra.Cloudflare.Api.absent("404\n\n{\"success\":false,\"errors\":[{\"code\":10007}]}");
+        let bad=match Infra.Cloudflare.Api.decode("200\n\n{\"success\":false}","test") {Err(_)=>true,_=>false};
+        let _init=Test.Cf.stub(w);
+        let _wrong=TestCtl.stub_http(Infra.Cloudflare.Api.url(w.account,"d1/database/".concat(w.uuid)),r#"{"success":true,"result":{"name":"other","uuid":"wrong"}}"#);
+        let mismatch=match Infra.Cloudflare.plan(w,b,"token","") { Err(e)=>e.reason=="D1 identity mismatch", _=>false };
+        assert(ok && cron,"multipart").wrap_add(assert(absent && bad,"API envelope")).wrap_add(assert(mismatch,"fail closed"))
     }
 }
 
