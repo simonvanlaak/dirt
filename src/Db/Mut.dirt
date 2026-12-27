@@ -185,7 +185,7 @@ fn Db.Mut.check_merge_mutants_sliced(
     }
 }
 
-fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite } {
+fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite, Arena } {
     let +src = Core.Fs.read_or(path, "");
     if src == "" {
         3
@@ -196,7 +196,7 @@ fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite } {
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "")
+            Db.Mut.verify_scoped(cr.law_names, cr.law_smts)
         }
     }
 }
@@ -336,7 +336,7 @@ fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, killed: u64
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            let +vrc = Smt.verify_laws_quiet_loop(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, "", "", "", "");
+            let +vrc = Db.Mut.verify_scoped(cr.law_names, cr.law_smts);
             if vrc == 6 { 1 } else { 0 }
         };
         let +same = if is_killed == 0 && Db.MutProof.equivalent(src, ms, name) { 1 } else { 0 };
@@ -400,6 +400,16 @@ fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> u64 needs { Fs, Process,
 
 fn Db.Mut.unaccounted(total: u64, accounted: u64) -> u64 {
     if accounted > total { 1 } else { total -| accounted }
+}
+
+fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Arena } {
+    // WHY: A mutant can have hundreds of obligations. Keep only the first failing status across scratch resets.
+    for status = 0.to_u64(); i in 0..names.len() {
+        let mark = Arena.mark();
+        let rc = Smt.verify_laws_quiet_loop(1, i, names, scripts, "", "", "", "");
+        let _reset = Arena.reset(mark);
+        if rc != 0 { break rc } else { status }
+    }
 }
 
 law Db.Mut.complete_accounting(total: u64, accounted: u64) -> {
