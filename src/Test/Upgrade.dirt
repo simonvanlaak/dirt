@@ -244,6 +244,9 @@ host_test Test.Upgrade.portable_obligations() {
             let _new = Db.Store.db_tee_src_core(db, "new", "tag", fn_src, "candidate");
             let _exact = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
 
+            let _helper = Db.Store.db_tee_src_core(db, "new", "helper", "fn helper() -> String { \"ok\" }", "nested call");
+            let _label = Db.Store.db_tee_src_core(db, "new", "label", "fn label() -> String { f\"[${helper()}]\" }", "interpolation");
+
             let (err, tx) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx());
             let +stored = Core.Sql.run_tx(db, tx);
             let +replayed = Db.Obligations.replay(db, "new");
@@ -252,13 +255,14 @@ host_test Test.Upgrade.portable_obligations() {
             let +exported = Db.Vcs.db_export_dir(db, "new", dir);
             let +copy = job.concat("/copy/dirt.db");
             let +hydrated = Db.Repo.hydrate_main_from_src(copy, job.concat("/copy/"), true);
+            let +edge = Core.Sql.run_ro(copy, Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_eq("def_name", "label").where_eq("dep_name", "helper"));
             let +ok = Db.Obligations.replay(copy, "main");
             let _branch = Db.Vcs.db_branch_create(copy, "later");
             let _edit = Db.Store.db_tee_src_core(copy, "later", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "weaker");
             let +missing = Db.Obligations.replay(copy, "later");
             let +flat = Db.Portable.source(db, "new");
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
-            assert(err == "" && stored.starts_with("ERROR") == false && replayed == "" && mk.starts_with("0\n") && exported == 0 && hydrated == 0 && ok == "" && missing.starts_with("DirtObligation.") && flat.split("const DirtObligation.").len() == 2, f"portable export=${exported} hydrate=${hydrated} replay=${ok} weaker=${missing}")
+            assert(edge == "helper" && err == "" && stored.starts_with("ERROR") == false && replayed == "" && mk.starts_with("0\n") && exported == 0 && hydrated == 0 && ok == "" && missing.starts_with("DirtObligation.") && flat.split("const DirtObligation.B").len() == 2, f"portable export=${exported} hydrate=${hydrated} replay=${ok} weaker=${missing}")
         }
     }
 }

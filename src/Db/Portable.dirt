@@ -8,13 +8,20 @@ fn Db.Portable.check(+db: String, +st: String) -> String needs { Sqlite } {
             if decl.starts_with(prefix) == false || decl.ends_with("\";") == false { break nm } else {
                 let +data = Core.Fmt.dirt_unescape(decl.slice(prefix.len(), decl.len() -| 2));
                 let +cut = Core.Str.find_sub_loop(data.len() +% 1, data, "\n", 0);
-                if cut >= data.len() || Db.Portable.name(data) != nm { break nm } else {
+                let +legacy = Db.Portable.name(data);
+                if cut >= data.len() || (legacy != nm && Db.Portable.shard(legacy) != nm) { break nm } else {
                     let +deps = data.slice(0, cut).replace(",", "\n");
                     if Db.Obligations.prove(db, st, deps, data.slice(cut +% 1, data.len())) { err } else { break nm }
                 }
             }
         }
     }
+}
+
+fn Db.Portable.export_name(+db: String, +br: String, +data: String) -> String needs { Sqlite } {
+    let +legacy = Db.Portable.name(data);
+    let +prev = Db.Schema.get_def_src(db, br, legacy);
+    if prev == "" || prev == "OK" { Db.Portable.shard(legacy) } else { legacy }
 }
 
 fn Db.Portable.name(+payload: String) -> String {
@@ -34,7 +41,7 @@ fn Db.Portable.render(+db: String, +br: String) -> String needs { Sqlite } {
                 let +deps = Core.Sql.run_ro(db, row.select("deps"));
                 let +goal = Core.Sql.run_ro(db, row.select("goal"));
                 let +data = deps.replace("\n", ",").concat("\n").concat(goal);
-                let +nm = Db.Portable.name(data);
+                let +nm = Db.Portable.export_name(db, br, data);
                 let +existing = Db.Schema.get_def_src(db, br, nm);
                 let +decl = f"const ${nm}: String = \"${data.json_escape()}\";";
                 if deps.starts_with("ERROR") || goal.starts_with("ERROR") || deps.is_empty() || goal.is_empty() { break "ERROR" }
@@ -45,6 +52,13 @@ fn Db.Portable.render(+db: String, +br: String) -> String needs { Sqlite } {
             }
         }
     }
+}
+
+fn Db.Portable.shard(+legacy: String) -> String {
+    let +stem = "DirtObligation.";
+    let +version = "DirtObligation.V1_";
+    let +bucket = legacy.slice(version.len(), version.len().wrap_add(2));
+    stem.concat("Bucket").concat(bucket).concat(".").concat(legacy.slice(stem.len(), legacy.len()))
 }
 
 fn Db.Portable.source(+db: String, +br: String) -> String needs { Sqlite } {
