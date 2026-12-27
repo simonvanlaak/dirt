@@ -49,6 +49,55 @@ fn Ir.Decls.collect_decls_loop(rem: u64, +ts: TokStream, pos: u64, +syms: SymTab
     }
 }
 
+fn Ir.Decls.collect_enum_variants(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +ename: String,
+    idx: u64,
+    +c_acc: String,
+    +u_acc: String,
+    +smt_acc: String,
+    has_payload: bool,
+    +sf: Map<String, String>,
+) -> EnumRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 7 || ts.kinds.get_u64(pos) == 0 {
+        EnumRes {
+            pos: pos.wrap_add(1),
+            tags_c: c_acc,
+            union_c: u_acc,
+            smt_ctors: smt_acc,
+            has_payload: has_payload,
+            struct_fields: sf,
+        }
+    } else {
+        let +vname = ts.texts.get_str(pos);
+        let +ev_key = "$enum_variants:".concat(ename);
+        let +prev_ev = sf.get_str(ev_key);
+        let +next_ev = if prev_ev == "" { vname } else { f"${prev_ev},${vname}" };
+        let +sf1 = sf.insert(ev_key, next_ev);
+        let +line = f"  ${ename}__${vname} = ${idx.to_string()},\n";
+        let +ssep = if smt_acc == "" { "" } else { " " };
+        let +sc = f"${ssep}(dt__${ename}__${vname})";
+        let +p1 = pos.wrap_add(1);
+        if ts.kinds.get_u64(p1) == 6 {
+            let +pfx = f"${ename}::${vname}";
+            let +fr = Check.DeclTypes.collect_struct_fields(rem, ts, p1.wrap_add(1), pfx, "", sf1);
+            let +p_after_b = Core.Str.str_to_u64(fr.main_ret);
+            let +p2 = if ts.kinds.get_u64(p_after_b) == 10 { p_after_b.wrap_add(1) } else { p_after_b };
+            let +umem = f"    struct {\n${fr.c_types}    } ${vname};\n";
+            let +fl = fr.struct_fields.get_str(f"$fields:${pfx}");
+            let +fparts = fl.split(",");
+            let +fspec = Smt.Adt.fmt_ctor_fields(fparts.len().wrap_add(1), fparts, 0, "");
+            let +psc = f"${ssep}(dt__${ename}__${vname}${fspec})";
+            Ir.Decls.collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc.concat(umem), smt_acc.concat(psc), true, fr.struct_fields)
+        } else {
+            let +p2 = if ts.kinds.get_u64(p1) == 10 { p1.wrap_add(1) } else { p1 };
+            Ir.Decls.collect_enum_variants(rem.sat_sub(1), ts, p2, ename, idx.wrap_add(1), c_acc.concat(line), u_acc, smt_acc.concat(sc), has_payload, sf1)
+        }
+    }
+}
+
 fn Ir.Decls.data_declaration(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
     let +kw = ts.texts.get_str(pos);
     if kw == "enum" {
@@ -183,7 +232,7 @@ fn Ir.Decls.decl_const(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pen
 
 fn Ir.Decls.decl_effect(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
     let +ename = ts.texts.get_str(pos.wrap_add(1));
-    let +res = Parse.Decls.collect_effect_methods(rem, ts, pos.wrap_add(3), ename, syms, "");
+    let +res = Ir.Methods.collect_effect_methods(rem, ts, pos.wrap_add(3), ename, syms, "");
     let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$eff_next"));
     let +nsyms = SymTables {
         eff_ret: res.eff_ret,
@@ -214,7 +263,7 @@ fn Ir.Decls.decl_enum(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
         let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
         let +b_start = ar.pos.wrap_add(1);
         let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
-        let +er = Parse.Decls.collect_enum_variants(rem, ts, b_start, ename, 0, "", "", "", false, syms.struct_fields);
+        let +er = Ir.Decls.collect_enum_variants(rem, ts, b_start, ename, 0, "", "", "", false, syms.struct_fields);
         let +nsf = er.struct_fields.insert("$genum_pos:".concat(ename), b_start.to_string()).insert("$genum_tparams:".concat(ename), tparams);
         let +nsyms = SymTables {
             eff_ret: syms.eff_ret,
@@ -237,7 +286,7 @@ fn Ir.Decls.decl_enum(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
         };
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     } else {
-    let +er = Parse.Decls.collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "", "", false, syms.struct_fields);
+    let +er = Ir.Decls.collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "", "", false, syms.struct_fields);
     let +body_u = if er.has_payload {
         f" union { uint8_t _empty;\n${er.union_c}  } data; "
     } else {
@@ -361,7 +410,7 @@ fn Ir.Decls.decl_extern_layer(rem: u64, +ts: TokStream, pos: u64, +syms: SymTabl
     let +body_pos = nr.pos.wrap_add(1);
     let +next_pos = Core.Ast.skip_braced(rem, ts, body_pos, 1);
     let +ffi_lib = if external { syms.struct_fields.get_str("$pending_ffi") } else { "" };
-    let +ffi_c = if ffi_lib != "" { Parse.Decls.collect_ffi_wrappers(rem, ts, body_pos, lname, ffi_lib, "") } else { "" };
+    let +ffi_c = if ffi_lib != "" { Ir.Methods.collect_ffi_wrappers(rem, ts, body_pos, lname, ffi_lib, "") } else { "" };
     let +nsf0 = if ffi_lib != "" { syms.struct_fields.insert("$ffi_lib:".concat(lname), ffi_lib).insert("$pending_ffi", "") } else { syms.struct_fields };
     let +nsf1 = if lpr.param_names_csv != "" {
         nsf0.insert("$lparams:".concat(lname), lpr.param_names_csv)
@@ -665,7 +714,7 @@ fn Ir.Decls.struct_or_impl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables,
     } else if kw == "impl" {
         let +tname = ts.texts.get_str(pos.wrap_add(1));
         let +tyname = ts.texts.get_str(pos.wrap_add(3));
-        let +res = Parse.Decls.collect_impl_methods(rem, ts, pos.wrap_add(5), tname, tyname, syms);
+        let +res = Ir.Methods.collect_impl_methods(rem, ts, pos.wrap_add(5), tname, tyname, syms);
         let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$impl_next"));
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, res, 0)
     } else {
