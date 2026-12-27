@@ -169,24 +169,47 @@ fn Db.Build.db_check_finish_ir(
     } else {
         let (lr, ht) = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
         let +missing = Db.ExampleProof.check(db, branch);
-        if lr != "" {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "pure/provable functions require a law (not just a host_test)", as_json));
+        let +on_main = branch == "main";
+        if lr.is_empty() == false {
+            let +prior = if on_main { "" } else { Db.LawReq.check_gates(db, "main").0 };
+            let +existing = for names = Core.Str.empty_strs(); name in lr.split(", ") {
+                if Core.Args.has_flag(prior.split(", "), name) { names.push(name) } else { names }
+            };
+            let +note = if existing.len() > 0 { f" Also failing on main: ${Core.Text.summarize_csv(existing, 12)}." } else { "" };
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "pure/provable functions require a law (not just a host_test)".concat(note), as_json));
             6
         } else if missing != "" {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "UnprovedExample", missing, "retain the example or prove each assertion with a quantified law", as_json));
+            let +prior = if on_main == false && (missing.contains("@") || missing.starts_with("DirtObligation.")) {
+                let +baseline = Db.Obligations.replay(db, "main");
+                if baseline == missing { " Also failing on main." }
+                else if baseline.is_empty() { " Compare dirt diff --names and rebase if main added obligations." }
+                else { f" Baseline comparison blocked by an earlier failure on main (${baseline})." }
+            } else { "" };
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "UnprovedExample", missing, f"retain the example or prove each assertion with a quantified law.${prior} Inspect dirt proof explain ${missing}", as_json));
             6
         } else if ht.starts_with("EXT:") {
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
             6
         } else if ht != "" {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "each assertion and the host_test verdict must depend on host behavior or unsupported logic; use a law for pure assertions", as_json));
+            let +hint = if on_main { "" } else {
+                let (_, baseline) = Db.LawReq.check_gates(db, "main");
+                let +prior = baseline.split(", ");
+                let +both = for matches = Core.Str.empty_strs(); n in ht.split(", ") {
+                    if Core.Args.has_flag(prior, n) { matches.push(n) } else { matches }
+                };
+                if baseline.starts_with("EXT:") { " Baseline blocked by a host boundary violation. Compare dirt -b main check --no-tests." } else if both.len() == 0 { " No matching PureHostTest reported on main. Compare dirt -b main check --no-tests." } else {
+                    let +other = ht.split(", ").len().sat_sub(both.len());
+                    f" Also failing on main (${both.len()}): ${Core.Text.summarize_csv(both, 12)}. Additional violations here: ${other}. Check the workspace compiler pin before migrating tests."
+                }
+            };
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "each assertion and the host_test verdict must depend on host behavior or unsupported logic; use a law for pure assertions.".concat(hint), as_json));
             6
         } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
             7
         } else {
             let +problem = Db.Identity.record_check(db, branch, ch);
             if problem != "" {
-                let _e = Io.println(f"error: ${problem}");
+                let _e = if problem.starts_with("CheckInputsChanged") { true } else { Io.println(Db.LawReq.fmt_gate_err(branch, "CheckRecordFailed", problem, "Check workspace access and retry dirt check.", as_json)) };
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
             // WHY: record_check just revalidated the complete input manifest, including the toolchain.
@@ -346,7 +369,7 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
         let _e = Io.println("error: DbReadFailed");
         (3, "", false)
     } else if manifest.starts_with(f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src.blake3()}\"") == false {
-        let _e = Io.println("error: CheckInputsChanged");
+        let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", "source_blake3", "Inspect dirt diff --names and rerun dirt check.", as_json));
         (9, "", false)
     } else {
         let (input,ts) = Emit.Remote.scoped_input(src);
@@ -375,6 +398,14 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
             }
         } else {
             let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted, headers, keys);
+            let _drift = if rc == 9 {
+                let +current = Db.Identity.check_inputs(db, branch);
+                let +changed = for diff = ""; field in "source_blake3 closure_blake3 workspace_version compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved mode target config policy".split(" ") {
+                    if Core.Str.extract_json_str(manifest, field) != Core.Str.extract_json_str(current, field) { diff.concat(" ").concat(field) } else { diff }
+                };
+                let +reason = if changed == "" || current == "" { "verification inputs changed during check" } else { changed.trim() };
+                Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", reason, "Inspect dirt status --short and rerun dirt check to reuse eligible proofs.", as_json))
+            } else { true };
             let _report = if rc == 0 && prior.len() > 0 && as_json == false { Io.println(f"local lowering: ${prior.len()}/${keys.len()} reused") } else { true };
             (rc, "", false)
         }

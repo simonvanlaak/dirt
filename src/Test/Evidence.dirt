@@ -1,0 +1,50 @@
+host_test Test.Evidence.explain_missing() {
+    provide { RealSqlite } {
+        let +c = Cli.Parse.call(Cli.Registry.lookup("proof explain"), ":memory:", "main", Core.Str.empty_strs().push("Missing"), Core.Str.empty_strs());
+        let +r = Cli.Evidence.explain(c);
+        if r.status == 3 && r.code == "GoalUnavailable" { 0 } else { 1 }
+    }
+}
+
+host_test Test.Evidence.explain_stored() {
+    provide { RealSqlite, RealProcess, RealFs, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-evidence-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-evidence-") == false { 1 } else {
+            let +db = dir.concat("/e.db");
+            let +ready = Db.Schema.init_core_tables(db);
+            let +ddl = Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL");
+            let +row = Core.Sql.insert_into("example_obligations").set("id", "Check@abc").set("deps", "f").set("goal", "(and (= (fn__f 1) 1) (= (fn__f 2) 3))");
+            let +added = Core.Sql.run_tx(db, Core.Sql.tx().push(ddl).push(row));
+            let +c = Cli.Parse.call(Cli.Registry.lookup("proof explain"), db, "dev", Core.Str.empty_strs().push("Check@abc"), Core.Str.empty_strs());
+            let +r = Cli.Evidence.explain(c);
+            let +line = r.lines.get_str(0);
+            let +payload = "f\n(and (= (fn__f 1) 1)\n (= (fn__f 2) 3))";
+            let +key = Db.Portable.name(payload);
+            let +req = Cli.Parse.call(Cli.Registry.lookup("proof explain"), db, "dev", Core.Str.empty_strs().push(key), Core.Str.empty_strs());
+            let +missing = Cli.Evidence.explain(req);
+            let +put = Db.Store.db_tee_src_core(db, "dev", key, f"const ${key}: String = \"${payload.json_escape()}\";", "portable");
+            let +portable = Cli.Evidence.explain(req);
+            let +mod = Db.Store.db_tee_src_core(db, "dev", key, f"const ${key}: String = \"broken\";", "invalid");
+            let +invalid = Cli.Evidence.explain(req);
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(missing.code == "MissingObligation" && put.starts_with("stored") && portable.status == 0 && portable.lines.get_str(0).contains("(fn__f 2)") && mod.starts_with("stored") && invalid.code == "InvalidObligation" && ready && added.starts_with("ERROR") == false && r.status == 0 && line.contains("unproved: 2") && line.contains("(fn__f 2)") && r.records.get_str(0).contains("\"clauses\":2"), line)
+        }
+    }
+}
+
+host_test Test.Evidence.precheck_provider() {
+    provide { RealSqlite, RealProcess, RealFs, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-precheck-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-precheck-") == false { 1 } else {
+            let +db = dir.concat("/e.db");
+            let +ready = Db.Schema.init_core_tables(db);
+            let +body = "fn Config.limit() -> String needs { Env } { Env.get(\"AX_LIMIT\") }";
+            let +stored = Db.Store.db_tee_src_core(db, "dev", "Rt.Config.limit", "host_test Rt.Config.limit() { provide { RealEnv } { if Config.limit() == \"2\" { 0 } else { 1 } } }", "fixture");
+            let +ok = Db.Precheck.check_slice(db, "dev", body);
+            let +bad = Db.Precheck.check_slice(db, "dev", body.replace("Env.get", "Unknown.get"));
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(ready && stored.starts_with("stored") && ok.is_empty() && bad.contains("Unknown"), ok.concat(bad))
+        }
+    }
+}
+

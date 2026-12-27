@@ -1,0 +1,52 @@
+@register(CliCommand, "proof explain")
+fn Cli.Evidence.explain(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
+    let +db = c.db;
+    let +nm = c.operands.get_str(0);
+    let +row = Core.Sql.from("example_obligations").where_eq("id", nm);
+    let +stored = nm.contains("@");
+    let +portable = nm.starts_with("DirtObligation.");
+    let +decl = Db.Schema.get_def_src(db, if portable { c.branch } else { "main" }, nm).trim();
+    let +prefix = f"const ${nm}: String = \"";
+    let +data = if portable && decl.starts_with(prefix) && decl.ends_with("\";") { Core.Fmt.dirt_unescape(decl.slice(prefix.len(), decl.len() -| 2)) } else { "" };
+    let +cut = Core.Str.find_sub_loop(data.len() +% 1, data, "\n", 0);
+    let +valid = portable && cut < data.len() && Db.Portable.name(data) == nm;
+    let +goal = if stored { Core.Sql.run_ro(db, row.select("goal")) }
+        else if valid { data.slice(cut +% 1, data.len()) }
+        else if portable { "" }
+        else if Cli.Query.absent(decl) { "" }
+        else { Db.Obligations.extract(db, "main", nm) };
+    let +deps = if stored { Core.Sql.run_ro(db, row.select("deps")) }
+        else if valid { data.slice(0, cut).replace(",", "\n") }
+        else if portable { "" }
+        else { Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_eq("def_name", nm).order_by("dep_name", "")) };
+    if portable && Cli.Query.absent(decl) {
+        Cli.Result.text(3, "MissingObligation", f"error: MissingObligation (${nm}) | hint: compare the selected branch with main and restore the missing declaration")
+    } else if portable && valid == false {
+        Cli.Result.text(6, "InvalidObligation", f"error: InvalidObligation (${nm}) | hint: restore the original declaration, its name must match the complete proof payload")
+    } else if Cli.Query.absent(goal) {
+        Cli.Result.text(3, "GoalUnavailable", f"error: GoalUnavailable (${nm}) | hint: check the exact obligation ID or the original host_test on main")
+    } else {
+        let +host = goal == "$host";
+        let +ok = host == false && Db.Obligations.prove(db, c.branch, deps, goal);
+        let +clauses = for parts = Core.Str.empty_strs().push(goal); depth in 0..32 {
+            let (next, split) = for (acc, changed) = (Core.Str.empty_strs(), false); part in parts {
+                let +args = Core.Util.sexp_args(part);
+                if args.get_str(0) == "and" && args.len() == 3 && parts.len() < 32 {
+                    (acc.push(args.get_str(1)).push(args.get_str(2)), true)
+                } else { (acc.push(part), changed) }
+            };
+            if split { next } else { break next }
+        };
+        let +missed = for missing = Core.Str.empty_strs(); part in clauses {
+            if host || ok || Db.Obligations.prove(db, c.branch, deps, part) { missing } else { missing.push(part) }
+        };
+        let +failed = if ok == false && host == false && missed.len() == 0 { goal } else { Cli.Registry.join(missed, "\n") };
+        let +state = if host { "host behavior" } else if ok { "proved" } else { "unproved" };
+        let +summary = if host || (ok == false && missed.len() == 0) { "" } else { f"\nclauses: ${clauses.len()}  preserved: ${clauses.len().sat_sub(missed.len())}  unproved: ${missed.len()}" };
+        let +next = if host || ok { "" } else { "Restore the example or prove each unresolved clause with a law over the same dependencies:\n".concat(failed) };
+        let +text = f"${nm}  ${state}${summary}\ngoal: ${goal}\ndependencies: ${deps.replace("\n", ", ")}\n${next}";
+        let +detail = f"{\"name\":\"${nm.json_escape()}\",\"state\":\"${state}\",\"clauses\":${clauses.len()},\"unproved\":${missed.len()},\"unresolved\":\"${failed.json_escape()}\",\"goal\":\"${goal.json_escape()}\",\"dependencies\":\"${deps.json_escape()}\",\"next\":\"${next.json_escape()}\"}";
+        Cli.Result.rows(Core.Str.empty_strs().push(text), Core.Str.empty_strs().push(detail), "{}")
+    }
+}
+

@@ -1,0 +1,13 @@
+fn Db.Precheck.check_slice(+db: String, +branch: String, +sl: String) -> String needs { Sqlite } {
+    let +err = Emit.Build.typecheck_dirt_source(sl);
+    if err.contains("UnknownVar") && sl.contains("needs") {
+        // WHY: Precheck omits host tests which can be the sole providers of a standard effect.
+        let +tests = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src || char(10)").where_eq("branch", branch).where_eq("kind", "host_test").where_contains("src", "provide"));
+        if tests.is_empty() || tests == "OK" || tests.starts_with("ERROR") { err } else {
+            let +prelude = Emit.Core.std_prelude_for(sl.concat("\n").concat(tests));
+            let +retry = Emit.Build.typecheck_dirt_source(sl.concat("\n").concat(prelude));
+            if retry.is_empty() { "" } else { err }
+        }
+    } else { err }
+}
+
