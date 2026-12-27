@@ -1,0 +1,31 @@
+host_test Test.StageProof.replay() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +br = "_m_proof";
+            let _create = Db.Vcs.db_branch_create(db, br);
+            let _fn = Db.Store.db_tee_src_core(db, br, "inc", "fn inc(x: u64) -> u64 { x.sat_add(1) }", "first");
+            let _one = Db.Store.db_tee_src_core(db, br, "monotone", "law monotone(x: u64) -> { inc(x) >= x }", "dependent");
+            let _two = Db.Store.db_tee_src_core(db, br, "other", "law other(x: u64) -> { x.sat_add(2) >= x }", "independent");
+            let +cold = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let +warm = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _edit = Db.Store.db_tee_src_core(db, br, "inc", "fn inc(x: u64) -> u64 { x.sat_add(2) }", "edited");
+            let +partial = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _damage = Core.Sql.run(db, Core.Sql.update("stage_proofs").set("steps", "X").where_eq("law_name", "monotone"));
+            let +fixed = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _other = Core.Sql.run(db, Core.Sql.update("stage_proofs").set("fingerprint", Core.Hash.content_hash("other engine")).where_eq("law_name", "other"));
+            let +stale = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _bad = Db.Store.db_tee_src_core(db, br, "inc", "fn inc(x: u64) -> u64 { 0 }", "negative");
+            let +bad = Test.Upgrade.invoke(job, br, "check", "--no-cache");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold.starts_with("0\n") && cold.contains("replayed=0 fresh=2 missing=2"), "first stage derives both proofs")
+                .wrap_add(assert(warm.starts_with("0\n") && warm.contains("replayed=2 fresh=0") && warm.contains("local receipts:") == false, "fresh replay without local trust"))
+                .wrap_add(assert(partial.starts_with("0\n") && partial.contains("replayed=1 fresh=1 missing=0 changed=1"), "changed dependency rederives only its users"))
+                .wrap_add(assert(fixed.starts_with("0\n") && fixed.contains("replayed=1 fresh=1 missing=0 changed=0 invalid=1"), "bad steps trigger fresh proof"))
+                .wrap_add(assert(stale.starts_with("0\n") && stale.contains("replayed=1 fresh=1 missing=0 changed=1"), "different fingerprint must miss"))
+                .wrap_add(assert(bad.starts_with("6\n") && bad.contains("failed=1"), "old evidence cannot prove false law"))
+        }
+    }
+}
+

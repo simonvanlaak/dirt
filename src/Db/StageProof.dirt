@@ -1,0 +1,29 @@
+fn Db.StageProof.prepare(+db: String, +tools: String) -> String needs { Sqlite } {
+    let +schema = Core.Sql.create_table("stage_proofs").col("law_name", "TEXT", "PRIMARY KEY").col("fingerprint", "TEXT", "NOT NULL").col("steps", "TEXT", "NOT NULL");
+    if Core.Sql.run(db, schema).starts_with("ERROR") { "" } else {
+        Smt.Cert.subject("stage-v1", Core.Hash.z3_verdict_key("", tools, "500000", tools.split("\t").get_str(4)))
+    }
+}
+
+fn Db.StageProof.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +engine: String) -> (u64, u64) needs { Sqlite } {
+    // WHY: One untrusted hint per law. Rebuild the dependency slice and check every obligation, even on a hit.
+    let +fp = Db.Receipt.key(name, script, engine);
+    let +cols = "CASE WHEN instr(steps, char(0)) OR instr(steps, char(10)) OR instr(steps, char(124)) THEN '!' ELSE fingerprint || '|' || steps END";
+    let +row = Core.Sql.run_ro(db, Core.Sql.from("stage_proofs").select(cols).where_eq("law_name", name).limit(1));
+    let +fields = row.split("|");
+    let +steps = fields.get_str(1);
+    let +malformed = fields.len() != 2 || fields.get_str(0).len() != 64 || steps == "";
+    let +match_key = malformed == false && fields.get_str(0) == fp;
+    let +replayed = match_key && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, steps);
+    let +miss = if row == "OK" || row.len() == 0 { 1 } else if malformed || match_key { 3 } else { 2 };
+    let +reason = if replayed { 0 } else { miss };
+    let +code = if replayed { steps } else { Smt.Derive.issue(script) };
+    if code == "" { (0.to_u64(), reason) } else {
+        let +rc = Smt.Cert.persist(db, br, name, script, key, goal, code, replayed);
+        let _save = if rc == 2 {
+            Core.Sql.run(db, Core.Sql.insert_or_replace("stage_proofs").set("law_name", name).set("fingerprint", fp).set("steps", code))
+        } else { "" };
+        (rc, reason)
+    }
+}
+
