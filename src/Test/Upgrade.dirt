@@ -20,6 +20,26 @@ fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: Stri
     }
 }
 
+host_test Test.Upgrade.consumer_host_baseline() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +original = job.concat("/dirt.db");
+            let _old = Db.Store.db_tee_src_core(original, "seed", "Consumer.legacy", "host_test Consumer.legacy() { provide { RealIo } { if true { 0 } else { let _ = Io.println(\"failed\"); 1 } } }", "imported test");
+            let +dir = job.concat("/copy/src/");
+            let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+            let +exported = Db.Vcs.db_export_dir(original, "seed", dir);
+            let +db = job.concat("/copy/dirt.db");
+            let +hydrated = Db.Repo.hydrate_main_from_src(db, job.concat("/copy/"), true);
+            let _br = Db.Vcs.db_branch_create(db, "dev");
+            let +on_main = Db.LawReq.check_host_tests(db, "main");
+            let +on_branch = Db.LawReq.check_host_tests(db, "dev");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(exported == 0 && hydrated == 0 && on_main == "Consumer.legacy" && on_branch == "Consumer.legacy", f"main=${on_main} branch=${on_branch}")
+        }
+    }
+}
+
 host_test Test.Upgrade.example_implication() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
