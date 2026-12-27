@@ -1,0 +1,171 @@
+struct Ir.Postcondition.Binding {
+    owner:String,
+    law_name:String,
+    params:String,
+    args:String,
+    result_name:String,
+    result_type:String,
+    call:String,
+    post:String,
+}
+
+fn Ir.Postcondition.accept(+word:String,+binder:String,+eq:String,+target:String,+owner:String) -> bool {
+    word == "let" && binder == "observed" && eq == "=" && target.starts_with(owner.concat("."))
+}
+
+fn Ir.Postcondition.args_only(+ks:Vec<u64>,open:u64,semi:u64) -> bool {
+    Ir.Postcondition.simple_args(ks.len(),ks,open.wrap_add(6),semi.sat_sub(1))
+}
+
+fn Ir.Postcondition.binding(+owner:String,+decl:String,+ts:TokStream,+args:String,+ty:String,after:u64,open:u64,semi:u64) -> Ir.Postcondition.Binding {
+    let +o = ts.offsets;
+    Ir.Postcondition.Binding {
+        owner:owner,law_name:ts.texts.get_str(0),params:decl.slice(o.get_u64(2),o.get_u64(after.sat_sub(1))),args:args,
+        result_name:"observed",result_type:ty,
+        call:decl.slice(o.get_u64(open.wrap_add(4)),o.get_u64(semi)),
+        post:decl.slice(o.get_u64(semi.wrap_add(1)),o.get_u64(o.len().sat_sub(2))),
+    }
+}
+
+fn Ir.Postcondition.call_end(+ts:TokStream,open:u64) -> u64 {
+    Syntax.Token.find_tok_kind(ts.kinds.len(),ts,open,ts.kinds.len(),13)
+}
+
+fn Ir.Postcondition.choose(+ordinary:String,+candidate:String,ok:bool) -> String {
+    if ok { candidate } else { ordinary }
+}
+
+fn Ir.Postcondition.eligible(declared:u64,+args:String) -> bool {
+    declared > 0 && !f",${args},".contains(",observed,")
+}
+
+fn Ir.Postcondition.expand(+src:String,+owner:String,+decl:String,+ts:TokStream,+ordinary:String) -> String {
+    let +n = ts.kinds.len();
+    let +open = Core.Ast.skip_to_top_brace(n,ts,0,n,0);
+    let +method = Ir.Postcondition.member(ts,open,owner);
+    let +semi = Ir.Postcondition.call_end(ts,open);
+    let +all = Syntax.Lex.lex_source(src);
+    let +i = Ir.Postcondition.find_method(all.texts.len(),all.texts,0,owner,method,false);
+    let +ty = Ir.Postcondition.operation_type(src,all,i);
+    let +pr = Ir.Parameters.parse_params(ts,1,Core.Util.empty_u64_map());
+    let +b = Ir.Postcondition.binding(owner,decl,ts,pr.param_names_csv,ty,pr.pos,open,semi);
+    let +ok = Ir.Postcondition.eligible(i,pr.param_names_csv) && ordinary.starts_with("\nfn ") && Ir.Postcondition.valid(ts.texts.get_str(semi),pr.param_names_csv,ty,method) && Ir.Postcondition.args_only(ts.kinds,open,semi);
+    Ir.Postcondition.choose(ordinary,Ir.Postcondition.render(b),ok)
+}
+
+fn Ir.Postcondition.find_method(rem:u64,+words:Vec<String>,i:u64,+owner:String,+member:String,inside:bool) -> u64 {
+    if rem == 0 { 0 } else {
+        let +word = words.get_str(i);
+        let +next = words.get_str(i.wrap_add(1));
+        if inside && word == "fn" && next == member { i } else {
+            Ir.Postcondition.find_method(rem.sat_sub(1),words,i.wrap_add(1),owner,member,Ir.Postcondition.in_effect(word,next,owner,inside))
+        }
+    }
+}
+
+fn Ir.Postcondition.first_arg(i:u64) -> u64 { i.wrap_add(3) }
+
+fn Ir.Postcondition.in_effect(+word:String,+next:String,+owner:String,inside:bool) -> bool {
+    if word == "effect" { next == owner } else { inside }
+}
+
+fn Ir.Postcondition.member(+ts:TokStream,open:u64,+owner:String) -> String {
+    let +t = ts.texts;
+    let +target = t.get_str(open.wrap_add(4));
+    if Ir.Postcondition.accept(t.get_str(open.wrap_add(1)),t.get_str(open.wrap_add(2)),t.get_str(open.wrap_add(3)),target,owner) {
+        target.split(".").get_str(1)
+    } else { "" }
+}
+
+fn Ir.Postcondition.operation_type(+src:String,+ts:TokStream,i:u64) -> String {
+    let +close = Core.Scan.fsr_match_paren(ts.kinds.len(),ts,Ir.Postcondition.first_arg(i),1,false);
+    Ir.Postcondition.type_after(src,ts,close)
+}
+
+fn Ir.Postcondition.render(+b:Ir.Postcondition.Binding) -> String {
+    f"\nfn ${b.owner}.${b.law_name}_holds(${b.params},${b.result_name}:${b.result_type}) -> bool { ${b.post} }\nfn ${b.owner}.${b.law_name}(${b.params}) -> bool needs { ${b.owner} } { ${b.owner}.${b.law_name}_holds(${b.args},${b.call}) }\n"
+}
+
+fn Ir.Postcondition.simple_args(rem:u64,+kinds:Vec<u64>,i:u64,end:u64) -> bool {
+    if rem == 0 || i >= end { i == end } else {
+        let +kind = kinds.get_u64(i);
+        (kind == 1 || kind == 10) && Ir.Postcondition.simple_args(rem.sat_sub(1),kinds,i.wrap_add(1),end)
+    }
+}
+
+fn Ir.Postcondition.type_after(+src:String,+ts:TokStream,close:u64) -> String {
+    let +start = close.wrap_add(2);
+    let +n = ts.kinds.len();
+    let +semi = Syntax.Token.find_tok_kind(n,ts,start,n,13);
+    src.slice(ts.offsets.get_u64(start),ts.offsets.get_u64(semi)).trim()
+}
+
+fn Ir.Postcondition.valid(+word:String,+args:String,+ty:String,+member:String) -> bool {
+    word == ";" && args != "" && ty != "" && member != ""
+}
+
+law Ir.Postcondition.accept_spec(w:String,b:String,e:String,t:String,o:String) -> {
+    Ir.Postcondition.accept(w,b,e,t,o) == (w == "let" && b == "observed" && e == "=" && t.starts_with(o.concat(".")))
+}
+
+law Ir.Postcondition.args_only_spec(k:u64) -> {
+    let +ks = Vec::new().push(k);
+    Ir.Postcondition.args_only(ks,0,7) && !Ir.Postcondition.args_only(ks,0,6)
+}
+
+law Ir.Postcondition.args_spec(k:u64) -> {
+    let +ks = Vec::new().push(1).push(k);
+    Ir.Postcondition.simple_args(2,ks,0,2) == (k == 1 || k == 10) && !Ir.Postcondition.simple_args(1,ks,0,2)
+}
+
+law Ir.Postcondition.binding_spec(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),offsets:Vec::new().push(0).push(1).push(2).push(3).push(4).push(5).push(6).push(7),lines:Vec::new(),cols:Vec::new(),err:"" };
+    let +b = Ir.Postcondition.binding("E",s,ts,"x","u64",4,0,4);
+    b.params == s.slice(2,3) && b.post == s.slice(5,6) && b.call == s.slice(4,4)
+}
+
+law Ir.Postcondition.call_spec(open:u64) -> {
+    let +ts = TokStream { kinds:Vec::new().push(13),texts:Vec::new(),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Postcondition.call_end(ts,open) == 0
+}
+
+law Ir.Postcondition.choose_spec(x:String,y:String) -> {
+    Ir.Postcondition.choose(x,y,true) == y && Ir.Postcondition.choose(x,y,false) == x
+}
+
+law Ir.Postcondition.eligible_spec(i:u64) -> {
+    Ir.Postcondition.eligible(i,"x") == (i > 0) && !Ir.Postcondition.eligible(i,"x,observed")
+}
+
+law Ir.Postcondition.find_at(m:String) -> {
+    let +ws = Vec::new().push("effect").push("X").push("fn").push(m);
+    Ir.Postcondition.find_method(3,ws,0,"X",m,false) == 2
+    && Ir.Postcondition.find_method(2,ws,0,"X",m,false) == 0
+    && Ir.Postcondition.find_method(3,ws,0,"Y",m,false) == 0
+}
+
+law Ir.Postcondition.member_spec(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),offsets:Vec::new(),texts:Vec::new().push("{").push("let").push("observed").push("=").push("E.id"),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Postcondition.member(ts,0,s) == (if "E.id".starts_with(s.concat(".")) { "E.id".split(".").get_str(1) } else { "" })
+}
+
+law Ir.Postcondition.operation_example(i:u64) -> { Ir.Postcondition.first_arg(i) == i.wrap_add(3) }
+
+law Ir.Postcondition.relation_shared(body:String) -> {
+    let +b = Ir.Postcondition.Binding { owner:"Identity",law_name:"same",params:"x:u64",args:"x",result_name:"observed",result_type:"u64",call:"Identity.id(x)",post:body };
+    Ir.Postcondition.render(b) == f"\nfn Identity.same_holds(x:u64,observed:u64) -> bool { ${body} }\nfn Identity.same(x:u64) -> bool needs { Identity } { Identity.same_holds(x,Identity.id(x)) }\n"
+}
+
+law Ir.Postcondition.track_scope(w:String,t:String,o:String,b:bool) -> {
+    Ir.Postcondition.in_effect(w,t,o,b) == (if w == "effect" { t == o } else { b })
+}
+
+law Ir.Postcondition.type_after_close(t:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(5).push(15).push(1).push(13),offsets:Vec::new().push(0).push(1).push(3).push(t.len()),texts:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Postcondition.type_after(t,ts,0) == t.slice(3,t.len()).trim()
+}
+
+law Ir.Postcondition.valid_spec(w:String,a:String,t:String,m:String) -> {
+    Ir.Postcondition.valid(w,a,t,m) == (w == ";" && a != "" && t != "" && m != "")
+}
+

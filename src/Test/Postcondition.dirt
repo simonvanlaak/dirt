@@ -1,0 +1,23 @@
+host_test Test.Postcondition.proof() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite } {
+        let +e = "effect Identity { fn id(x:u64) -> u64; }";
+        let +d = "same(x:u64) -> { let observed = Identity.id(x); observed == x }";
+        let +p = Ir.Postcondition.expand(e,"Identity",d,Syntax.Lex.lex_source(d),"\nfn fallback");
+        let +src = e.concat(p).concat("fn step(x:u64,observed:u64) -> bool { observed == x } law client(x:u64,observed:u64) -> { if Identity.same_holds(x,observed) { step(x,observed) } else { true } } fn main() -> u64 { 0 }");
+        let +good = Emit.Build.check_dirt_source(src);
+        let +bad = Emit.Build.check_dirt_source(src.replace("if Identity.same_holds(x,observed) { step(x,observed) } else { true }","step(x,observed)"));
+        let +wrong = Emit.Build.check_dirt_source(src.replace("{ observed == x } law client","{ observed != x } law client"));
+        let +real = Emit.Build.check_dirt_source(src.concat(" layer Wrong : Identity { fn id(x:u64) -> u64 { 0 } } law bad_provider(x:u64) -> { provide { Wrong } { Identity.same(x) } }"));
+        let +other = d.replace("observed == x","observed == Identity.id(x)");
+        let +impure = Emit.Build.check_dirt_source(e.concat(Ir.Postcondition.expand(e,"Identity",other,Syntax.Lex.lex_source(other),"\nfn fallback")).concat("fn main() -> u64 { 0 }"));
+        let +nested = d.replace("Identity.id(x)","Identity.id(Identity.id(x))");
+        let +ok = good.err == "" && good.law_names.len() == 1 && bad.err == "" && wrong.err == "" && real.err == ""
+            && impure.err != "" && Ir.Postcondition.expand(e,"Identity",nested,Syntax.Lex.lex_source(nested),"\nfn fallback") == "\nfn fallback"
+            && Smt.verify_laws_quiet_loop(3,0,good.law_names,good.law_smts,"","","","") == 0
+            && Smt.verify_laws_quiet_loop(3,0,bad.law_names,bad.law_smts,"","","","") == 6
+            && Smt.verify_laws_quiet_loop(3,0,wrong.law_names,wrong.law_smts,"","","","") == 6
+            && Smt.verify_laws_quiet_loop(3,0,real.law_names,real.law_smts,"","","","") == 6;
+        if ok { 0 } else { let _m = Io.println(f"postcondition failed ${src} ${good.err} ${bad.err} ${wrong.err} ${real.err} ${impure.err}"); 1 }
+    }
+}
+
