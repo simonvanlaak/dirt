@@ -69,7 +69,11 @@ fn Db.Merge.commit_staged_direct(
     let +st_empty = st_cnt == "0" || st_cnt == "" || st_cnt == "OK" || st_cnt.starts_with("ERROR");
     let +st_mismatch = exp_st_h != "" && Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st)) != exp_st_h;
     let +sh_drop = Db.Policy.is_self_hosting(db) && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("name", "Emit.Build.compile_dirt_source").limit(1)) != "1";
-    if st_empty || st_mismatch || sh_drop {
+    if hparts.len() >= 3 && Db.Identity.source(db, src_branch) != hparts.get_str(2) {
+        let _clear = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let _e = Io.println("error: MergeSourceChanged (branch changed during verification)");
+        9
+    } else if st_empty || st_mismatch || sh_drop {
         let _e = Io.println(f"error: StageMissingOrStale (${st}; refusing to promote over main)");
         19
     } else {
@@ -186,75 +190,70 @@ fn Db.Merge.merge_cli(+av: Vec<String>, +db: String, +target: String) -> u64 nee
 }
 
 fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let _tb = Db.Schema.ensure_base_defs(db);
-    if src_branch != "main" && Db.Store.branch_exists(db, src_branch) == false && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", src_branch).limit(1)) != "1" {
-        let _e = Io.println(f"error: BranchNotFound (${src_branch})");
-        1
-    } else {
-        let _warn = 0;
-        let +sq = Core.Query.sql_quote(src_branch);
-        let +c1 = Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "m.hash").where_col("s.hash", "!=", "COALESCE(b.hash, '')").where_col("m.hash", "!=", "COALESCE(b.hash, '')");
-        let +c2 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "m", "m.branch = 'main' AND m.name = b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name").where_col("m.hash", "!=", "b.hash");
-        let +c3 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").left_join("defs", "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", src_branch).where_null("m.name").where_col("s.hash", "!=", "b.hash");
-        let +conflicts = Core.Sql.run(db, Core.Sql.from_sub(c1.union(c2).union(c3)).select("name").order_by("name", ""));
-        if conflicts.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
-        } else if conflicts != "OK" && conflicts != "" {
-            let _e = Io.println(f"error: MergeConflict (${Core.Text.summarize_csv(conflicts.split("\n"), 12)}) | hint: pass --ours / --theirs to dirt merge, or run `dirt rebase`");
-            let _co = Db.Agent.print_conflict_owners(db, src_branch, conflicts);
-            let _hc = Db.History.record_conflicts(db, src_branch, conflicts, "merge");
+    let +rc = Db.Merge.preflight_conflicts(db, src_branch);
+    if rc != 0 { rc } else {
+        let +main_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let +st = "_m_".concat(src_branch);
+        let +snap_br = "_m0_".concat(src_branch);
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let +job = Db.QueueRun.worker_job(db);
+        let +source = Db.Identity.source(db, src_branch);
+        let +normal = job != "" && Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("1").where_int_eq("id", job).where_eq("mode", "").limit(1)) == "1";
+        let _stage = Db.QueueRun.publish(db, job, "staging");
+        let +sr = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub));
+        if source.is_empty() || source != Db.Identity.source(db, src_branch) || normal && Db.QueueRun.matches_source(db, job, src_branch, source) == false {
+            let _clear = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            let _stale = Io.println("error: MergeSourceChanged (branch changed during staging)");
             9
+        } else if sr.starts_with("ERROR") {
+            let _e = Io.println("error: DbMergeFailed");
+            3
         } else {
-            let +main_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
-            let +st = "_m_".concat(src_branch);
-            let +snap_br = "_m0_".concat(src_branch);
-            let +ub = Db.Compact.has_defs_blobs(db);
-            let +ue = Db.Compact.has_cov_edges(db);
-            let +job = Db.QueueRun.worker_job(db);
-            let _stage = Db.QueueRun.publish(db, job, "staging");
-            let +sr = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub));
-            if sr.starts_with("ERROR") {
-                let _e = Io.println("error: DbMergeFailed");
-                3
+            let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
+            let _early = Db.QueueRun.publish(db, job, "preflight");
+            let +missing = Db.Obligations.plan(db, st, "main", Core.Sql.tx()).0;
+            let +crc = if missing != "" {
+                let _bad = Io.println(f"error: UnprovedExample (${missing}) | hint: retain the example or prove its assertions");
+                6
             } else {
-                let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
                 let _checking = Db.QueueRun.publish(db, job, "check");
-                let +crc = Db.Ops.branch_check_or_cached(db, st, src_branch);
-                let +grc = if crc == 0 { Db.Vcs.db_merge_gates(db, st, job) } else { crc };
-                if grc != 0 {
-                    let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
-                    let _e = Io.println("error: UnverifiedMerge");
-                    grc
-                } else {
-                    let (gate_block, ctrl_lvl) = if src_branch != "main" {
-                        let _pt0 = Db.Ops.pr_ensure_tables(db);
-                        let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
-                        let +appr = Core.Sql.run(db, Core.Sql.from_as("proposals", "p").select("p.id").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", src_branch).where_eq("p.status", "approved").where_eq("a.branch_hash", src_h).limit(1));
-                        if appr == "" || appr == "OK" || appr.starts_with("ERROR") {
-                            Db.Control.needs_pr_gate(db, src_branch)
-                        } else {
-                            (false, Db.Control.read_level(db))
-                        }
+                Db.Ops.branch_check_or_cached(db, st, src_branch)
+            };
+            let +grc = if crc == 0 { Db.Vcs.db_merge_gates(db, st, job) } else { crc };
+            if grc != 0 {
+                let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                let _e = Io.println("error: UnverifiedMerge");
+                // WHY: A concurrent merge changes the workspace version in the check manifest. Restage on bounded retry.
+                if crc == 9 && Db.Identity.source(db, "main") != main_h0 { 19 } else { grc }
+            } else {
+                let (gate_block, ctrl_lvl) = if src_branch != "main" {
+                    let _pt0 = Db.Ops.pr_ensure_tables(db);
+                    let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
+                    let +appr = Core.Sql.run(db, Core.Sql.from_as("proposals", "p").select("p.id").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", src_branch).where_eq("p.status", "approved").where_eq("a.branch_hash", src_h).limit(1));
+                    if appr == "" || appr == "OK" || appr.starts_with("ERROR") {
+                        Db.Control.needs_pr_gate(db, src_branch)
                     } else {
-                        (false, 1)
-                    };
-                    if gate_block {
-                        let _clg = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
-                        let _pt = Db.Ops.pr_ensure_tables(db);
-                        let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary/capability shift" };
-                        let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
-                        let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
-                        let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
-                        let +why = if ctrl_lvl == 0 { "control_level=0" } else { "contract shift" };
-                        let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; ${why} requires `dirt pr approve ${pid}`)");
-                        let _gd = Db.Review.emit_open_guidance(db, pid, src_branch, "");
-                        let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
-                        7
-                    } else {
-                        let _commit = Db.QueueRun.publish(db, job, "commit");
-                        Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, f"${main_h0}|${st_h0}", do_push, keep)
+                        (false, Db.Control.read_level(db))
                     }
+                } else {
+                    (false, 1)
+                };
+                if gate_block {
+                    let _clg = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                    let _pt = Db.Ops.pr_ensure_tables(db);
+                    let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary/capability shift" };
+                    let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
+                    let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
+                    let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
+                    let +why = if ctrl_lvl == 0 { "control_level=0" } else { "contract shift" };
+                    let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; ${why} requires `dirt pr approve ${pid}`)");
+                    let _gd = Db.Review.emit_open_guidance(db, pid, src_branch, "");
+                    let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
+                    7
+                } else {
+                    let _commit = Db.QueueRun.publish(db, job, "commit");
+                    Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, f"${main_h0}|${st_h0}|${source}", do_push, keep)
                 }
             }
         }
@@ -281,6 +280,32 @@ fn Db.Merge.merge_with_retries(rem: u64, +db: String, +src_branch: String, do_pu
             }
         } else {
             rc
+        }
+    }
+}
+
+fn Db.Merge.preflight_conflicts(+db: String, +src_branch: String) -> u64 needs { Sqlite, Io } {
+    let _tb = Db.Schema.ensure_base_defs(db);
+    if src_branch != "main" && Db.Store.branch_exists(db, src_branch) == false && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", src_branch).limit(1)) != "1" {
+        let _e = Io.println(f"error: BranchNotFound (${src_branch})");
+        1
+    } else {
+        let _warn = 0;
+        let +sq = Core.Query.sql_quote(src_branch);
+        let +c1 = Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "m.hash").where_col("s.hash", "!=", "COALESCE(b.hash, '')").where_col("m.hash", "!=", "COALESCE(b.hash, '')");
+        let +c2 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "m", "m.branch = 'main' AND m.name = b.name").left_join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name").where_col("m.hash", "!=", "b.hash");
+        let +c3 = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "s", f"s.branch = ${sq} AND s.name = b.name").left_join("defs", "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", src_branch).where_null("m.name").where_col("s.hash", "!=", "b.hash");
+        let +conflicts = Core.Sql.run(db, Core.Sql.from_sub(c1.union(c2).union(c3)).select("name").order_by("name", ""));
+        if conflicts.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if conflicts != "OK" && conflicts != "" {
+            let _e = Io.println(f"error: MergeConflict (${Core.Text.summarize_csv(conflicts.split("\n"), 12)}) | hint: pass --ours / --theirs to dirt merge, or run `dirt rebase`");
+            let _co = Db.Agent.print_conflict_owners(db, src_branch, conflicts);
+            let _hc = Db.History.record_conflicts(db, src_branch, conflicts, "merge");
+            9
+        } else {
+            0
         }
     }
 }

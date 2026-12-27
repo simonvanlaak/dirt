@@ -15,6 +15,9 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
         Db.Queue.drain_entry(Db.Runner.self_exe_path(), db)
     } else if Core.Args.has_flag(av, "--queue-worker") {
         Db.Queue.run_worker(db, Core.Args.flag_value(av, "--queue-worker"))
+    } else if Core.Args.has_flag(av, "--wait-job") {
+        let +id = Core.Args.flag_value(av, "--wait-job");
+        Db.Queue.wait_job_loop(6000, Db.Runner.self_exe_path(), db, id, Core.Args.has_flag(av, "--sync-mirror"), if Env.get("DIRT_MERGE_PROGRESS") == "0" { 0 } else { Db.QueueRun.elapsed_ms() }, "", 0)
     } else if target == "--mirror-flush" || Core.Args.has_flag(av, "--mirror-flush") {
         Db.Queue.mirror_flush_loop(16, db)
     } else if target == "--queue" || Core.Args.has_flag(av, "--queue") {
@@ -33,7 +36,7 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
         let +mlocked = Env.get("DIRT_MERGE_LOCKED") == db.concat(".merge.lock");
         let +exe = if qworker || vlocked || mlocked { "" } else { Db.Runner.self_exe_path() };
         if qworker == false && vlocked == false && mlocked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
-            Db.Queue.enqueue_and_wait(exe, db, target, mode, keep, true, sync_m)
+            Db.Queue.enqueue_and_wait(exe, db, target, mode, keep, true, sync_m, Core.Args.has_flag(av, "--enqueue"))
         } else if mode != "" {
             Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
         } else {
@@ -47,6 +50,41 @@ fn Db.QueueRun.elapsed_ms() -> u64 needs { Fs, Process } {
     if up == "" { Db.Stats.now_ms() } else {
         Core.Str.str_to_u64(up.split(" ").get_str(0).replace(".", "")).wrap_mul(10)
     }
+}
+
+fn Db.QueueRun.finish_wait(+db: String, +job_id_s: String, sync_mirror: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +receipt = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("exit_code || ':' || output").where_int_eq("id", job_id_s).limit(1));
+    let +cut = Core.Str.find_sub_loop(receipt.len().wrap_add(1), receipt, ":", 0);
+    let +rc_s = if cut < receipt.len() { receipt.slice(0, cut) } else { "" };
+    let +out = if cut < receipt.len() { receipt.slice(cut.wrap_add(1), receipt.len()) } else { "" };
+    let _p = if out != "" { Io.println(out) } else { true };
+    let +rc = Core.Str.str_to_u64(rc_s);
+    let +fin = Core.Str.empty_strs().push("done").push("failed");
+    let +keep_ids = Core.Sql.from("merge_queue").select("id").where_in("status", fin).order_by("id", "DESC").limit(256);
+    let _pr = Core.Sql.run(db, Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("merge_queue").where_in("status", fin), "AND", "id", keep_ids));
+    if rc_s.is_empty() || rc_s == "OK" || rc_s.starts_with("ERROR") { 3 } else if rc == 0 && sync_mirror {
+        Db.Queue.mirror_flush_loop(4, db)
+    } else {
+        rc
+    }
+}
+
+fn Db.QueueRun.finish_worker(+db: String, +id: String, rc: u64, +body: String) -> u64 needs { Sqlite } {
+    let +st = if rc == 0 { "done" } else { "failed" };
+    let +save = Core.Sql.update("merge_queue").set("status", st).set_int("exit_code", rc.to_string()).set("output", body).where_int_eq("id", id);
+    let +tx = Core.Sql.tx().push(save);
+    let +writes = if rc == 137 {
+        tx.push(Core.Sql.insert_or_replace("meta").set("key", "merge_queue_oom").set("value", id))
+    } else { tx };
+    let +result = Core.Sql.run_tx(db, writes);
+    if result.starts_with("ERROR") { 3 } else { rc }
+}
+
+fn Db.QueueRun.matches_source(+db: String, +job: String, +branch: String, +hash: String) -> bool needs { Sqlite } {
+    let +fp = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", job).limit(1));
+    if fp.starts_with("ERROR") || hash.is_empty() { false }
+    else if fp.contains("\n@source:") == false { true }
+    else { fp.ends_with(f"\n@branch:${branch}\n@source:${hash}") }
 }
 
 fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, cached: u64, ran: u64, weak: u64) -> String needs { Fs, Sqlite } {

@@ -223,7 +223,8 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
     let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
     let +orph = Db.Mut.check_orphan_proofs(db, st);
     let (law_req, pure_ht) = ("", "");
-    let +missing = Db.ExampleProof.check(db, st);
+    // WHY: merge_once checked new retirements before proof compilation. Promotion checks both again under the commit lock.
+    let +missing = Db.Obligations.replay(db, st);
     if missing != "" {
         let _e = Io.println(f"error: UnprovedExample (${missing}) | hint: retain the example or prove its assertions");
         6
@@ -263,11 +264,12 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
                 0
             };
             let _selfcheck = if ht_rc == 0 { Db.QueueRun.publish(db, job, "stage2") } else { "OK" };
+            let +stage_rc = if ht_rc == 0 { Db.Mut.stage2_selfcheck(db, st) } else { 0 };
             if ht_rc != 0 {
                 let _e = Io.println("error: HostTestFailed");
                 ht_rc
-            } else if Db.Mut.stage2_selfcheck(db, st) != 0 {
-                5
+            } else if stage_rc != 0 {
+                stage_rc
             } else {
                 let +lcov_fns = Db.ExampleProof.mutation_targets(db, st);
                 if lcov_fns.starts_with("ERROR") {

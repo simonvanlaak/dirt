@@ -329,6 +329,43 @@ host_test Test.Queue.selftest_queue_register_conflict_barrier_and_coalesced_mirr
     } } } }
 }
 
+host_test Test.Queue.selftest_rolling_claim() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-claim-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-claim-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("footprint", "W:A"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("footprint", "R:A\nW:B"));
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("footprint", "W:C"));
+            let _d = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "d").set("footprint", "W:D").set_int("is_barrier", "1"));
+            let _e = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "e").set("footprint", "W:E"));
+            let _r = Db.Queue.refill(db, 2);
+            let _r2 = Db.Queue.refill(db, 2);
+            let +active = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("branch").where_eq("status", "verifying").order_by("id", "ASC"));
+            let _fail = Db.QueueRun.finish_worker(db, "1", 137, "resource failure");
+            let _again = Db.Queue.refill(db, 3);
+            let +held = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", "2"));
+            let +oom = Db.Schema.get_meta(db, "merge_queue_oom");
+            let +bad = Db.Merge.preflight_conflicts(db, "missing");
+            let +gone = Db.Queue.wait_job_loop(0, "", db, "999", false, 0, "", 0);
+            let _branch = Db.Vcs.db_branch_create(db, "queued_edit");
+            let _first = Db.Store.db_tee_src_core(db, "queued_edit", "one", "law one(x: u64) -> { x.sat_add(1) >= x }", "first");
+            let +job = Db.Queue.enqueue(db, "queued_edit", "", false, false).to_string();
+            let +same = Db.QueueRun.matches_source(db, job, "queued_edit", Db.Identity.source(db, "queued_edit"));
+            let _second = Db.Store.db_tee_src_core(db, "queued_edit", "two", "law two(x: u64) -> { x.sat_sub(1) <= x }", "second");
+            let +diff = Db.QueueRun.matches_source(db, job, "queued_edit", Db.Identity.source(db, "queued_edit"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(oom == "1" && held == "queued", "a failed worker blocks even newly independent refills")
+                .wrap_add(assert(active == "a\nc", f"refill respects active writes, barriers and memory: ${active}"))
+                .wrap_add(assert(same && diff == false, "queued edits cannot use stale dependency footprints"))
+                .wrap_add(assert(bad == 1 && gone == 3, "missing branches and expired job receipts fail closed"))
+        }
+    }
+}
+
 host_test Test.Queue.selftest_rw_footprint_commutativity() {
     provide { RealIo } {
         let +rr = Db.Queue.footprints_overlap("W:LeafA.f\nR:Core.assert_eq", "W:LeafB.g\nR:Core.assert_eq") == false;
