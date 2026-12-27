@@ -29,9 +29,11 @@ fn names(doc: String) -> Vec<String> {
 }
 ```
 
-## Input limits
+## NUL bytes
 
-Dirt native strings end at the first NUL byte. When reading untrusted files, compare the byte count from `Fs.file_size` with the returned string's length before parsing. A valid JSON escape `\u0000` survives raw traversal, but `get_str` returns `None` for a decoded string containing NUL.
+With Dirt 0.145.0 or later and `@dirt/json` 0.1.1 or later, the JSON escape `\u0000` decodes to a zero byte in keys and string values. For example, `Json.get_str(r#"{"k":"a\u0000b"}"#, "k")` returns a three-byte string inside `Some`. `Json.get_raw` preserves the quotes and escape exactly as written.
+
+A literal zero byte anywhere in the input makes the document invalid, even after a complete value such as `123`. Earlier Dirt versions can truncate input at the first zero byte. Upgrade before parsing untrusted files.
 
 ## Origin and checks
 
