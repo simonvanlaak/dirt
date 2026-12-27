@@ -29,7 +29,7 @@ Run dirt directly. Use -b for another branch.
 dirt find PATTERN [--kind fn --ns Ns]  Names
 dirt grep PATTERN  Source (-l names only)
 dirt script -e 'EXPR'  See dirt guide script
-Batch definitions and ranges
+Batch reads and ranges
 `dirt cat Foo.a Foo.b:1..12 Bar.c:1..8`
 
 "#;
@@ -38,8 +38,6 @@ Batch definitions and ranges
 # Examples
 fn clamp_add(x: u8, y: u8) -> u8 { x +| y }
 law clamp_monotone(x: u8, y: u8) -> { clamp_add(x, y) >= x }
-error Bad { code: u64 }
-fn pos(x: u64) -> Result<u64, Bad> { let v = if x == 0 { Err(Bad { code: 1 }) } else { Ok(x) }?; Ok(v +% 1) }
 @register(HttpRoute, "GET /health") fn Api.health() -> String { "ok" }
 fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
@@ -54,22 +52,21 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
 # Workflow
-1. dirt status | dirt log
-2. Once/agent: dirt switch <br> (creates if missing)
-3. dirt tee | patch | mv | rm | batch --msg "why" [--propagate]
-   dirt script --dry-run App.audit
-4. dirt check [--fix --json --no-laws] or --full | test --only T | run | build
-5. dirt merge [--ours --theirs] (control 0=all-pr 1=contract 2=yolo; on auto_pr_opened with llm reviewers, spawn a DIFFERENT-model review agent to run dirt pr approve/reject N --model <m>)
+1. dirt status | dirt log | dirt switch BRANCH
+   dirt toolchain status | dirt toolchain pin  Freeze this compiler per workspace.
+   Assess upgrades separately with dirt toolchain upgrade --from PATH --sha256 DIGEST --dry-run.
+2. dirt tee | patch | mv | rm | batch --msg "why"
+3. Preview coupled edits with dirt batch --dry-run. Restore atomically with dirt reset A B C.
+4. dirt check | dirt test --only T | dirt build
+   For memory limits use --jobs 1 --memory-mb N.
+   Before changing unrelated tests compare dirt -b main check --no-tests and compiler versions.
+5. dirt merge (control 0=all-pr 1=contract 2=yolo). For auto_pr_opened with llm reviewers, use a DIFFERENT-model agent for dirt pr approve/reject N --model M.
 
-# Effects (fallible -> Result<T, *Err>)
-- Io (RealIo): Io.println(s: String) -> bool; Io.read_line() -> String
-- Fs (RealFs ScopedFs(dir) MemFs): read_file write_file mkdir_all remove_file rename file_size read_dir exists
-- Http (RealHttp MemHttp): request* listen* accept respond_hdr close
-- Async (RealAsync MemAsync M:1): scope_* par_map spawn_workers chan_* yield_now
-- DbPool (RealDbPool): open query* tx_* migrate close; Sqlite (RealSqlite): exec
-- Queue (RealQueue MemQueue): init enqueue claim* ack fail cron_register
-- Archive (RealArchive): gzip_* tar_*_gz zip_extract; Process (RealProcess): exec run_bin_* run_to_files
-- Infallible: Crypto blake3 hmac_sha256_* jwt_*, Ops RealOps(tp?) log_json span_* metric_inc, Trace RealTrace(tp) current trace_id span_id, Clock RealClock FixedClock(ms), Rng SeededRng(seed), Web, Yaml
+# Effects
+- RealIo Io.println(s: String) -> bool
+- RealFs ScopedFs(dir) MemFs | RealHttp MemHttp | RealAsync MemAsync
+- RealDbPool RealSqlite | RealQueue MemQueue | RealArchive RealProcess
+- Crypto RealOps(tp?) RealTrace(tp) RealClock SeededRng(seed) Web Yaml
 - JSON: val.to_json() -> String; MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
 
 # Exit Codes

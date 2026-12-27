@@ -1,0 +1,31 @@
+fn Db.Restore.db_reset_def(+db: String, +branch: String, +name: String) -> u64 needs { Sqlite, Io } {
+    if branch == "main" {
+        let _e = Io.println("error: ProtectedBranch");
+        7
+    } else {
+        let _di = Db.Schema.ensure_def_iface(db);
+        let _da = Db.Schema.ensure_def_attrs(db);
+        let +names = name.split(",");
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +bq = Core.Query.sql_quote(branch);
+        let +dtbl = if ub { "defs_rows" } else { "defs" };
+        let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+        let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
+        let +tx = Core.Sql.tx()
+            .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_in("name", names))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_in("def_name", names))
+            .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_in("name", names)))
+            .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_in("def_name", names)))
+            .push(Core.Sql.delete_from("def_iface").where_eq("branch", branch).where_in("name", names))
+            .push(Core.Sql.insert_into("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", "main").where_in("name", names)))
+            .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_in("def_name", names))
+            .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main").where_in("def_name", names)))
+            .push(Core.Sql.delete_from("rationale").where_eq("branch", branch).where_in("def_name", names))
+            .push(Core.Sql.insert_into("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select(f"${bq}, def_name, msg").where_eq("branch", "main").where_in("def_name", names)))
+            .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_in("name", names))
+            .push(Core.Sql.insert_or_replace("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main").where_in("name", names)));
+        let +r = Core.Sql.run(db, tx);
+        if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
+    }
+}
+

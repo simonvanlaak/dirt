@@ -1,0 +1,19 @@
+host_test Test.Restore.bulk() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-reset-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-reset-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +ready = Db.Schema.init_core_tables(db);
+            let +stored = for ok = ready; n in "A B C".split(" ") {
+                let +r = Db.Store.db_tee_src_core(db, "work", n, f"fn ${n}() -> u64 { 1 }", "fixture");
+                ok && r.starts_with("error:") == false
+            };
+            let +protected = Db.Restore.db_reset_def(db, "main", "A,B");
+            let +rc = Db.Restore.db_reset_def(db, "work", "A,B");
+            let +left = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", "work"));
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            if stored && protected == 7 && rc == 0 && left == "C" { 0 } else { 1 }
+        }
+    }
+}
+

@@ -628,7 +628,7 @@ fn Db.Runner.self_exe_path() -> String needs { Process } {
 fn Db.Runner.test_slice_src(+db: String, +branch: String, +only_csv: String) -> String needs { Sqlite } {
     let +seeds = f",${only_csv},";
     let +cnt = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"), "AND", "',' || name || ','", "", "INSTR", seeds));
-    if cnt == "0" || cnt == "" || cnt == "OK" || cnt.starts_with("ERROR") {
+    if cnt == "0" || cnt.is_empty() || cnt == "OK" || cnt.starts_with("ERROR") {
         ""
     } else {
         let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "host_test"), "AND", "',' || name || ','", "", "INSTR", seeds);
@@ -648,7 +648,12 @@ fn Db.Runner.test_slice_src(+db: String, +branch: String, +only_csv: String) -> 
                 .order_by("ord", "")
                 .order_by("name", "")
         );
-        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+        if res == "OK" || res.starts_with("ERROR") { "" }
+        else if Db.Policy.is_self_hosting(db) { res } else {
+            // WHY: An incomplete application slice must fall back before emitting speculative diagnostics.
+            let (probe, _tables) = Emit.Build.lower_dirt_ir_opts(res, false, false);
+            if probe.err.is_empty() { res } else { "" }
+        }
     }
 }
 

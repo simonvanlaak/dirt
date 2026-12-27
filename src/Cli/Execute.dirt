@@ -155,7 +155,15 @@ fn Cli.Execute.telemetry(+av: Vec<String>, +cmd: String, rc: u64, +raw: String) 
             false
         } else {
             let +ts = Core.Sql.run(":memory:", Core.Query.new("SELECT_VAL", "", "strftime('%Y-%m-%dT%H:%M:%SZ','now')")).trim();
-            let +ev = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
+            let +origin = Env.get("DIRT_TELEMETRY_ORIGIN");
+            let +source = if av.get_str(2) == "--mut" || av.get_str(3).starts_with("/tmp/dt_mut_") { "mutation" }
+                else if Env.get("DIRT_HOST_TESTS") != "" || Env.get("DIRT_BRANCH_BIN") != "" || Env.get("DIRT_SELF_BIN") != "" { "selftest" }
+                else if origin != "" { origin }
+                else if Env.get("CI") != "" { "ci" }
+                else if Db.Agent.detect_handles().is_empty() == false { "agent" }
+                else { "unknown" };
+            let +event = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
+            let +ev = event.strip_suffix("}").concat(f",\"origin\":\"${source.json_escape()}\"}");
             let +dir = Core.Str.path_dir(tpath);
             let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };
             if Core.Proc.run_out("sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "_", ev, tpath).starts_with("0\n") { true } else { Core.Fs.write_ok(tpath, Core.Fs.read_or(tpath, "").concat(ev).concat("\n")) }
