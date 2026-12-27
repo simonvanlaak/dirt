@@ -148,6 +148,21 @@ host_test Test.Upgrade.imported_mutation_targets() {
     }
 }
 
+host_test Test.Upgrade.interrupted_mutation() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let child = job.concat("/interrupted");
+            let wrote = Core.Fs.write_ok(child, "#!/bin/sh\nexit 137\n");
+            let mode = Core.Proc.run_out("chmod", "+x", child, "", "", "");
+            let src = "fn tag(n: u64) -> u64 { n }";
+            let (killed, stopped) = Db.Mut.run_fn_mutants_loop(3, 0, Core.Str.empty_strs().push(src).push(src), "", "", child, src, "tag");
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(wrote && mode.starts_with("0\n") && stopped && killed == 0, "an interrupted child must neither count as killed nor be retried in the parent")
+        }
+    }
+}
+
 host_test Test.Upgrade.lowering_closure() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
