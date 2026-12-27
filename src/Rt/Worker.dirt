@@ -43,13 +43,24 @@ fn helper(s:String)->String {
  let quotient=match 42.checked_div(7){Some(n)=>n,None=>0};
  if mapped.get_str(0)==input.concat("!") && mapped.get_str(1)=="b!" && quotient==6 && 1.checked_rem(0).is_none() {helper(indirect())}else{"bad"}
  }}
-@export fn edge_scheduled(input:String)->String {provide {RealCrypto}{Crypto.blake3(input)}}
+@export fn edge_scheduled(input:String)->String {provide {RealCrypto,RealClock}{if input=="delay" {if Clock.sleep_ms(20) {"ok"}else{"bad"}}else{Crypto.blake3(input)}}}
 fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}else{"no"}}}'''
  cli('-b','consumer','tee','--msg','worker',src=src)
  cli('-b','consumer','build','--target','cf-worker','edge')
  assert b'unreachable-marker' not in open('edge/app.wasm','rb').read()
  assert 'WebAssembly.Suspending' in open('edge/worker.js').read()
  host=open('edge/worker.js').read()
+ sp.run(['node','-e',host[host.index('async function sleepMs'):host.index('async function bucketRequest')]+'''
+ const assert=require("assert");
+ const delays=[];
+ const setTimeout=(done,delay)=>{delays.push(delay);queueMicrotask(done)};
+ (async()=>{
+   assert.equal(await sleepMs(-1n),0n);
+   assert.equal(await sleepMs(60001n),0n);
+   assert.equal(await sleepMs(60000n),1n);
+   assert.equal(await sleepMs(0n),1n);
+   assert.deepEqual(delays,[60000,0]);
+ })().catch(e=>{console.error(e);process.exit(1)})'''],check=True)
  sp.run(['node','-e',host[host.index('async function bucketRequest'):host.index('async function invoke')]+''' 
  const assert=require("assert");
  (async()=>{
