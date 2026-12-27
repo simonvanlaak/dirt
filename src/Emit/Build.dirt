@@ -126,6 +126,9 @@ fn Emit.Build.emit_web_host_js() -> String {
     r#"async function mountDirtWeb(wasmBytes, rootEl) {
   const dec = new TextDecoder("utf-8"), enc = new TextEncoder(), TXT = "\x23text";
   let ex = null;
+  const parentOrigin = rootEl.getAttribute("data-parent-origin") || "";
+  const framed = window.parent !== window;
+  let wakeup, announced = false, startedAt = performance.now();
   const nodes = new Map([[0n, rootEl]]);
   let nextId = 1n;
   const readStr = (p) => p ? dec.decode(new Uint8Array(ex.memory.buffer, Number(p), Number(ex.dirt_wasm_str_len(p)))) : "";
@@ -178,6 +181,11 @@ fn Emit.Build.emit_web_host_js() -> String {
         if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
       }
       const opts = m === "GET" || m === "HEAD" ? { method: m, headers, credentials: "same-origin" } : { method: m, headers, body: b, credentials: "same-origin" };
+      if (parentOrigin) {
+        opts.credentials = "omit";
+        opts.redirect = "error";
+        startedAt = performance.now();
+      }
       const remote = u === "/rpc/" + cb, id = nextId++;
       if (remote) latest.set(cb, id);
       const finish = value => {
@@ -195,7 +203,12 @@ fn Emit.Build.emit_web_host_js() -> String {
     dirt_web_clear_timer: (id) => { const t = nodes.get(id); if (t === undefined) return 0; clearTimeout(t); clearInterval(t); nodes.delete(id); return 1; }
   };
   window.addEventListener("popstate", () => dispatch("route:change", location.pathname || "/"));
-  window.addEventListener("message", (e) => dispatch("window:message", typeof e.data === "string" ? e.data : JSON.stringify(e.data)));
+  window.addEventListener("message", (e) => {
+    if (!ex || (parentOrigin && (!framed || e.source !== window.parent || e.origin !== parentOrigin))) return;
+    let payload;
+    try { payload = typeof e.data === "string" ? e.data : JSON.stringify(e.data); } catch { return; }
+    if (typeof payload === "string") dispatch("window:message", payload);
+  });
   const SVG_TAGS = new Set(["svg", "path", "g", "circle", "rect", "line", "polyline", "polygon", "text", "tspan", "defs", "lineargradient", "stop", "clippath", "use"]);
   const mkEl = (tag) => SVG_TAGS.has(tag.toLowerCase()) ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
   const { instance } = await WebAssembly.instantiate(wasmBytes, { env });
@@ -290,6 +303,18 @@ fn Emit.Build.emit_web_host_js() -> String {
     if (vn.attrs && vn.attrs["data-theme"]) document.documentElement.setAttribute("data-theme", vn.attrs["data-theme"]);
     const active = document.activeElement;
     currentTree = patchDom(rootEl, currentTree, vn);
+    const ready = vn.attrs?.["data-parent-ready"];
+    if (parentOrigin && ready && !announced) startedAt = performance.now();
+    if (ex.app_next_delay) {
+      clearTimeout(wakeup);
+      const ms = Number(ex.app_next_delay(writeStr(stateJson))); resetHeap();
+      const elapsed = parentOrigin ? Math.ceil(performance.now() - startedAt) : 0;
+      if (ms > 0 && ms <= 2147483647) wakeup = setTimeout(() => dispatch("timer:tick"), Math.max(0,ms - elapsed));
+    }
+    if (parentOrigin && framed && ready && !announced) {
+      window.parent.postMessage({type: ready}, parentOrigin);
+    }
+    announced = !!ready;
     if (active && active.isConnected && active !== document.body && document.activeElement === document.body) active.focus({preventScroll:true});
   }
   function dispatch(ev, val = "") {
@@ -320,6 +345,11 @@ fn Emit.Build.emit_web_host_js() -> String {
     return "";
   }
   if (ex.app_mount) { ex.app_mount(0n); }
+  else if (ex.app_init_location) {
+    window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
+    stateJson = readStr(ex.app_init_location(writeStr(location.pathname), writeStr(location.search)));
+    resetHeap(); render();
+  }
   else if (ex.app_init_state) { stateJson = readStr(ex.app_init_state()); resetHeap(); render(); }
   return { runDirtCoro };
 }"#
@@ -536,5 +566,15 @@ fn Emit.Build.write_hex_bin(+hex: String, +out_path: String, make_exec: bool) ->
             rc.starts_with("0\n")
         }
     }
+}
+
+law Emit.Build.web_lifecycle(title:String) -> {
+    Emit.Build.emit_web_html(title,"").contains("ex.app_init_location(writeStr(location.pathname), writeStr(location.search))") &&
+    Emit.Build.emit_web_html(title,"").contains("else if (ex.app_init_state)") &&
+    Emit.Build.emit_web_html(title,"").contains("clearTimeout(wakeup)") &&
+    Emit.Build.emit_web_html(title,"").contains("ex.app_next_delay(writeStr(stateJson))") &&
+    Emit.Build.emit_web_html(title,"").contains("e.source !== window.parent || e.origin !== parentOrigin") &&
+    Emit.Build.emit_web_html(title,"").contains("opts.credentials = \"omit\"") &&
+    Emit.Build.emit_web_html(title,"").contains("postMessage({type: ready}, parentOrigin)")
 }
 
