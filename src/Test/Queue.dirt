@@ -36,11 +36,15 @@ fn Test.Queue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io
     let _ensure = Db.Queue.ensure_tables(db);
     let _ins = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "retry").set("status", "verifying"));
     let +job = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("MAX(id)"));
+    let _begin = Db.QueueRun.publish(db, job, "staging");
+    let _check = Db.QueueRun.publish(db, job, "check");
+    let _first_mut = Db.QueueRun.mut_progress(db, job, 0, 30, 0, 0, 0);
     let _mut = Db.QueueRun.mut_progress(db, job, 25, 30, 12, 10, 1);
     let +q = Core.Sql.from("merge_queue").select("output").where_int_eq("id", job);
     let +snap = Core.Sql.run_ro(db, q);
     let +show = Db.QueueRun.dispatch_merge_cli(Vec::new(), db, "--queue");
-    let _done = Core.Sql.run(db, Core.Sql.update("merge_queue").set("status", "failed").set("output", "final").where_int_eq("id", job));
+    let _done = Db.QueueRun.finish_worker(db, job, 6, "final");
+    let +saved = Core.Sql.run_ro(db, q);
     let _late = Db.QueueRun.publish(db, job, "commit");
     let +out = Core.Sql.run_ro(db, q);
     let +silent = Db.QueueRun.progress_line(job, snap, 9, "", 0);
@@ -48,7 +52,8 @@ fn Test.Queue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io
     let +throttle = Db.QueueRun.progress_line(job, snap, 29, "mut", 10);
     let +beat = Db.QueueRun.progress_line(job, snap, 30, "mut", 10);
     let +change = Db.QueueRun.progress_line(job, "commit", 11, "mut", 10);
-    assert(show == 0 && out == "final" && snap.starts_with("mut 25/30 cached=12 ran=10 skipped=3 weak=1 rss="), f"isolated snapshot: ${snap}")
+    assert(show == 0 && out == saved && out.starts_with("final") && snap.starts_with("mut 25/30 cached=12 ran=10 skipped=3 weak=1 rss="), f"isolated snapshot: ${snap}")
+        .wrap_add(assert(out.contains("merge_stage_ms: staging=") && out.contains(" check=") && out.contains(" mut=") && out.contains("[mut 25/30 cached=12 ran=10 skipped=3 weak=1") && out.contains("[mut 0/30") == false, f"timed final receipt: ${out}"))
         .wrap_add(assert(silent == "" && first.contains("stage=mut") && throttle == "" && beat != "" && change.contains("stage=commit"), "grace, interval and stage changes"))
 }
 

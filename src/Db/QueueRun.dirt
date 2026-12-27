@@ -69,10 +69,13 @@ fn Db.QueueRun.finish_wait(+db: String, +job_id_s: String, sync_mirror: bool) ->
     }
 }
 
-fn Db.QueueRun.finish_worker(+db: String, +id: String, rc: u64, +body: String) -> u64 needs { Sqlite } {
+fn Db.QueueRun.finish_worker(+db: String, +id: String, rc: u64, +body: String) -> u64 needs { Sqlite, Fs } {
     let +st = if rc == 0 { "done" } else { "failed" };
-    let +save = Core.Sql.update("merge_queue").set("status", st).set_int("exit_code", rc.to_string()).set("output", body).where_int_eq("id", id);
-    let +tx = Core.Sql.tx().push(save);
+    let +timing = Db.QueueRun.stage_time(db, id, "");
+    let +receipt = if timing == "" { body } else { f"${body}\nmerge_stage_ms:${timing}" };
+    let +save = Core.Sql.update("merge_queue").set("status", st).set_int("exit_code", rc.to_string()).set("output", receipt).where_int_eq("id", id);
+    let +base = Core.Sql.tx().push(save);
+    let +tx = if timing == "" { base } else { base.push(Core.Sql.delete_from("meta").where_eq("key", "merge_time:".concat(id))) };
     let +writes = if rc == 137 {
         tx.push(Core.Sql.insert_or_replace("meta").set("key", "merge_queue_oom").set("value", id))
     } else { tx };
@@ -146,10 +149,15 @@ fn Db.QueueRun.progress_line(+job: String, +snapshot: String, elapsed: u64, +pre
     }
 }
 
-fn Db.QueueRun.publish(+db: String, +job: String, +stage: String) -> String needs { Sqlite } {
-    // WHY: The worker replaces this snapshot atomically with the final output and exit status.
+fn Db.QueueRun.publish(+db: String, +job: String, +stage: String) -> String needs { Sqlite, Fs } {
     if job == "" { "OK" } else {
-        Core.Sql.run(db, Core.Sql.update("merge_queue").set("output", stage).where_int_eq("id", job).where_eq("status", "verifying"))
+        let +update = Core.Sql.update("merge_queue").set("output", stage).where_int_eq("id", job).where_eq("status", "verifying");
+        let +stamp = Db.QueueRun.stage_time(db, job, stage);
+        if stamp == "" { Core.Sql.run(db, update) } else {
+            let +save = Core.Sql.insert_or_replace("meta").set("key", "merge_time:".concat(job)).set("value", stamp);
+            let +result = Core.Sql.run_tx(db, Core.Sql.tx().push(update).push(save));
+            if result.starts_with("ERROR") { Core.Sql.run(db, update) } else { result }
+        }
     }
 }
 
@@ -173,6 +181,28 @@ fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: Str
             .select("r.arg").join("main_reg", "m", "m.arg = r.arg").limit(1)
     );
     rov == "" || rov == "OK"
+}
+
+fn Db.QueueRun.stage_time(+db: String, +job: String, +next: String) -> String needs { Sqlite, Fs } {
+    // WHY: Keep elapsed time and mutation counts separate from the live snapshot until the receipt is sealed.
+    let +row = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("'live:' || output").where_int_eq("id", job).where_eq("status", "verifying"));
+    if row.starts_with("live:") == false { "" } else {
+        let +prev = row.strip_prefix("live:");
+        let +saved = if prev == "" { "" } else { Db.Schema.get_meta(db, "merge_time:".concat(job)) };
+        if next.starts_with("mut ") && prev.starts_with("mut ") { "" }
+        else { Db.QueueRun.timed_step(prev, next, saved) }
+    }
+}
+
+fn Db.QueueRun.timed_step(+prev: String, +next: String, +saved: String) -> String needs { Fs } {
+    let +up = Core.Fs.read_or("/proc/uptime", "");
+    let +now = Core.Str.str_to_u64(up.split(" ").get_str(0).replace(".", "")).wrap_mul(10);
+    let +parts = saved.split("\t");
+    let +start = Core.Str.str_to_u64(parts.get_str(0));
+    let +phase = prev.split(" ").get_str(0);
+    let +counts = if phase == "mut" { f" [${prev}]" } else { "" };
+    let +report = if start == 0 || start > now { "" } else { f"${parts.get_str(1)} ${phase}=${now.sat_sub(start).to_string()}${counts}" };
+    if next == "" { report } else { f"${now.to_string()}\t${report}" }
 }
 
 fn Db.QueueRun.worker_job(+db: String) -> String needs { Env } {
