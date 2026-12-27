@@ -449,7 +449,17 @@ fn Db.Query.import_passes(+db: String, +branch: String, +path: String, +sel: Str
         let +name = lines.get_str(i);
         if name != "" && !name.contains(",") && allowed.contains(f",${name},") { acc.push(name) } else { acc }
     };
-    let +n = if valid.len() > 0 { Db.Query.record_cov_loop_ex(valid.len().wrap_add(1), db, branch, valid, 0, 0, true, hfp) } else { 0 };
+    let +n = if valid.len() == 0 { 0 } else {
+        let (external, stamp) = Db.HostTests.external_inputs(db, branch);
+        let (plain, bins) = for pair = (Core.Str.empty_strs(), Core.Str.empty_strs()); name in valid {
+            let (a, b) = pair;
+            if external.contains(f",${name},") { (a, b.push(name)) } else { (a.push(name), b) }
+        };
+        if external == "ERROR" { 0 } else {
+            let +saved = Db.Query.record_cov_loop_ex(plain.len().wrap_add(1), db, branch, plain, 0, 0, true, hfp);
+            Db.Query.record_cov_loop_ex(bins.len().wrap_add(1), db, branch, bins, 0, saved, true, hfp.concat(stamp))
+        }
+    };
     let _rm = Core.Fs.rm_quiet(path);
     n
 }

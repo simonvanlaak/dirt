@@ -1,16 +1,69 @@
+fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte(branch)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
+    if raw.starts_with("ERROR") {
+        ""
+    } else if raw == "" || raw == "OK" {
+        if branch == "main" { Db.Vcs.main_manifest_hash(db) } else { Db.Runner.executable_manifest(db, branch) }
+    } else {
+        Core.Hash.content_hash(raw)
+    }
+}
+
+fn Db.HostTests.external_inputs(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
+    if !Db.Policy.is_self_hosting(db) { ("", "") } else {
+        // WHY: Subprocess calls cross the static call graph. Include indirect wrappers and legacy suite entry points.
+        let +markers = Core.Sql.pred().where_contains("src", "DIRT_BRANCH_BIN").where_contains("src", "DIRT_SELF_BIN").where_contains("src", "suite_dirt_bin(").where("name", "LIKE", "Test.Suite%");
+        let +roots = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(markers);
+        let +edges = Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).group_by("def_name, dep_name");
+        let +users = Core.Sql.from_as("edges", "p").select("p.def_name").join("calls", "c", "c.name = p.dep_name");
+        let +query = Core.Sql.from("defs").with_cte("edges", "def_name, dep_name", edges).with_recursive("calls", "name", roots, users).select("COALESCE(GROUP_CONCAT(name, ','), '')").where_eq("branch", branch).where_eq("kind", "host_test").where_in_sub("name", Core.Sql.from("calls").select("name"));
+        let +names = Core.Sql.run_ro(db, query);
+        if names.is_empty() || names == "OK" { ("", "") } else {
+            let +root = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", branch).where_eq("def_name", "main").limit(1));
+            let +id = if root == "1" { Db.HostTests.closure_id(db, branch) } else { Db.Runner.executable_manifest(db, branch) };
+            if names.starts_with("ERROR") || id.is_empty() { ("ERROR", "") } else { (f",${names},", f":bin:${id}") }
+        }
+    }
+}
+
+fn Db.HostTests.keep_previous(+test: String, shared: bool) -> DbQuery {
+    if !shared { Core.Sql.tx() } else {
+        // WHY: Concurrent branches can replace each other's passes. Rotate one whole prior pass in the same transaction.
+        let +prior = Core.Sql.from("cov_syms").select("id").where_eq("val", "$previous");
+        let +current = Core.Sql.from("cov_syms").select("id").where_eq("val", "$shared");
+        let +tid = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
+        let +copy = Core.Sql.from_as("cov_edges", "e").select("p.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "p", "p.val = '$previous'").where_in_sub("e.branch_id", current).where_in_sub("e.test_id", tid);
+        Core.Sql.tx()
+            .push(Core.Sql.insert_or_ignore("cov_syms").set("val", "$previous"))
+            .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", prior).where_in_sub("test_id", tid))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", copy))
+    }
+}
+
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +start = Db.QueueRun.elapsed_ms();
     let +hfp = Db.Identity.fingerprint(db);
     let +sel = Db.QueryCli.select_affected_tests(db, branch, if reuse { hfp } else { "" });
+    let +ms = Db.QueueRun.elapsed_ms().sat_sub(start);
+    let +empty = sel == "" || sel == "OK";
+    let +n = if empty { 0 } else { sel.split(",").len() };
+    let +saved = Core.Str.str_to_u64(ht_total).sat_sub(n);
+    let +reason = if !reuse { "no_cache" } else if empty { "unchanged" } else { "missing_or_stale" };
     if sel.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
-    } else if sel == "" || sel == "OK" {
+    } else if empty {
+        let _selection = Io.println(f"verify_selection: selected=0 reused=${saved} reason=${reason} selection_ms=${ms}");
         let _gc = Db.Runner.prune_passes(db, db);
         let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
         0
     } else {
         let +lrc = Db.Runner.run_test_locked(db, branch, reuse);
-        if lrc != 999 { lrc } else { Db.Query.resume_tests(db, branch, hfp, sel, ht_total, reuse) }
+        if lrc != 999 { lrc } else {
+            let _selection = Io.println(f"verify_selection: selected=${n} reused=${saved} reason=${reason} selection_ms=${ms}");
+            Db.Query.resume_tests(db, branch, hfp, sel, ht_total, reuse)
+        }
     }
 }
 

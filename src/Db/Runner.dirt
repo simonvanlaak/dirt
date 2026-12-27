@@ -15,9 +15,10 @@ fn Db.Runner.clamp_test_slots(raw: u64, is_selfhost: bool) -> u64 {
     }
 }
 
-fn Db.Runner.compile_tests(+src: String, +out_path: String, +db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Runner.compile_tests(+src: String, +out_path: String, +db: String, +branch: String, sliced: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let (im, syms) = Emit.Build.lower_dirt_ir_arena(src);
-    if im.err != "" {
+    // WHY: Discard incomplete slices before diagnostics. A successful lowering can be used directly for compilation.
+    if sliced && im.err != "" { 999 } else if im.err != "" {
         let _e = Io.println("error: ".concat(im.err));
         if im.err.starts_with("CommentsForbidden") { 2 } else { 5 }
     } else {
@@ -372,30 +373,34 @@ fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> u64 needs { 
     }
 }
 
-fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String, sliced: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +out_bin = "/tmp/dirt_bin_".concat(Db.Identity.artifact_key(db, src));
     let +crc = if Db.Identity.cached(out_bin) { 0 } else {
-        let +rc = Db.Runner.compile_tests(src, out_bin, db, branch);
+        let +rc = Db.Runner.compile_tests(src, out_bin, db, branch, sliced);
         if rc != 0 { rc } else if Db.Identity.seal(out_bin) { 0 } else { 3 }
     };
     Db.Runner.finish_test_bin(out_bin, crc, ek, ev)
 }
 
 fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_total: String, +covout: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +start = Db.QueueRun.elapsed_ms();
     let +nsel = sel.split(",").len();
     let +selfhost = Db.Policy.is_self_hosting(db);
     let +comp_chg = if selfhost { Db.Runner.branch_touches_compiler(db, branch) } else { false };
     let +can_slice = (selfhost == false || comp_chg == false) && nsel < Core.Str.str_to_u64(ht_total);
-    let +sl0 = if can_slice { Db.Runner.test_slice_src(db, branch, sel) } else { "" };
-    let +needs_bin = selfhost && (sl0.contains("suite_dirt_bin(") || sl0.contains("DIRT_BRANCH_BIN") || sl0.contains("compile_direct_bin") || sl0.contains("compile_file") || sl0.contains("tier_src("));
+    let +sl0 = if can_slice { Db.Runner.select_test_slice(db, branch, sel, false) } else { "" };
+    let +needs_bin = selfhost && (sl0.contains("suite_dirt_bin(") || sl0.contains("DIRT_BRANCH_BIN") || sl0.contains("DIRT_SELF_BIN") || sl0.contains("compile_direct_bin") || sl0.contains("compile_file") || sl0.contains("tier_src("));
     let +sl = if needs_bin { "" } else { sl0 };
     let +sl_ok = sl != "";
+    let +reason = if comp_chg { "compiler" } else if !can_slice { "all" } else if needs_bin { "external" } else if sl_ok { "slice" } else { "incomplete" };
+    let +ms = Db.QueueRun.elapsed_ms().sat_sub(start);
+    let _mode = Io.println(f"verify_dispatch: reason=${reason} plan_ms=${ms}");
     let +spec = f"${covout}|${sel}";
     let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_string()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_string()}/${ht_total} affected by this change" });
     let +s_rc = if sl_ok && selfhost {
         Db.Runner.run_test_slice_cov(sl, spec, false)
     } else if sl_ok {
-        Db.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", spec)
+        Db.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", spec, true)
     } else {
         999
     };
@@ -411,7 +416,7 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
         } else if selfhost {
             Db.Runner.run_test_selfhost(full, spec)
         } else {
-            Db.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", spec)
+            Db.Runner.run_test_db_env(db, branch, full, "DIRT_HOST_TESTS", spec, false)
         }
     }
 }
@@ -600,12 +605,13 @@ fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> u64 nee
 }
 
 fn Db.Runner.select_test_slice(+db: String, +branch: String, +only_csv: String, probe_first: bool) -> String needs { Sqlite } {
-    let +seeds = f",${only_csv},";
-    let +cnt = Core.Sql.run(db, Core.Query.with_where(Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "host_test"), "AND", "',' || name || ','", "", "INSTR", seeds));
-    if cnt == "0" || cnt.is_empty() || cnt == "OK" || cnt.starts_with("ERROR") {
+    let +names = only_csv.split(",");
+    let +tests = Core.Sql.from("defs").where_eq("branch", branch).where_eq("kind", "host_test").where_in("name", names);
+    let +cnt = Core.Sql.run_ro(db, tests.select("COUNT(*)"));
+    if cnt == "0" || cnt != names.len().to_string() {
         ""
     } else {
-        let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "host_test"), "AND", "',' || name || ','", "", "INSTR", seeds);
+        let +base = tests.select("name");
         let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch)
             .union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", branch).where_eq("d.kind", "impl"));
         let +kinds = Db.Runner.slice_declarations(db);

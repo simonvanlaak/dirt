@@ -1,0 +1,43 @@
+host_test Test.Selection.selftest_external_evidence() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-select-XXXXXX", "", "", "");
+        if !mk.starts_with("0\n/tmp/apparent-dev-dirt-select-") { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let +path = dir.concat("/passes");
+            let _init = Db.Store.db_init(db);
+            let _marker = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "marker").set_int("ord", "1").set("src", "fn Emit.Build.compile_dirt_source() -> u64 { 0 }"));
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let +seed = "@@tee\nfn leaf() -> u64 { 0 }\nfn main() -> u64 { leaf() }\nfn indirect() -> u64 { leaf() }\nfn binary() -> String { \"DIRT_BRANCH_BIN\" }\nfn nested() -> String { binary() }\nhost_test plain() { indirect() }\nhost_test probe() { if nested() != \"\" { 0 } else { 1 } }\nhost_test other() { 0 }\n";
+            let +init = Db.Store.db_batch_core(db, "dev", seed, "seed", false, true);
+            let _ea = Db.Store.ensure_def_attrs(db, "dev");
+            let _journal = Core.Fs.write_ok(path, "plain\nprobe\nother\n");
+            let +saved = Db.Query.import_passes(db, "dev", path, "plain,probe,other", "fp");
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let +cold = Db.QueryCli.select_affected_tests(db, "dev", "fp2");
+            let _law = Db.Store.db_tee_src_core(db, "dev", "Db.unused", "law Db.unused(x: u64) -> { x == x }", "law");
+            let _side = Db.Store.db_tee_src_core(db, "dev", "unrelated", "fn unrelated() -> u64 { 0 }", "outside main closure");
+            let +same = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _edit = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf() -> u64 { 1 }", "edit");
+            let +changed = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _journal2 = Core.Fs.write_ok(path, "plain\nprobe\n");
+            let +saved2 = Db.Query.import_passes(db, "dev", path, "plain,probe", "fp");
+            let _old = Db.Vcs.db_branch_create(db, "observer");
+            let _seed2 = Db.Store.db_batch_core(db, "observer", seed, "seed", false, true);
+            let +previous = Db.QueryCli.select_affected_tests(db, "observer", "fp");
+            let _edit2 = Db.Store.db_tee_src_core(db, "observer", "leaf", "fn leaf() -> u64 { 2 }", "third input");
+            let +miss = Db.QueryCli.select_affected_tests(db, "observer", "fp");
+            let +partial = Db.Runner.select_test_slice(db, "dev", "plain,absent", false);
+            let _rt = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", "dev").set("def_name", "leaf").set("attr", "runtime").set("arg", "sys"));
+            let +runtime = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(saved == 3 && (hit == "" || hit == "OK") && hit == same, f"reuse after law edit: ${init} ${saved} ${hit} ${same}")
+                .wrap_add(assert(cold.split(",").len() == 3 && runtime.contains("other"), f"toolchain and new runtime: ${cold} ${runtime}"))
+                .wrap_add(assert(changed.contains("plain") && changed.contains("probe") && !changed.contains("other"), f"indirect and external changes: ${changed}"))
+                .wrap_add(assert(saved2 == 2 && previous == hit && miss.contains("plain") && miss.contains("probe"), f"prior evidence must match every input: ${previous} / ${miss}"))
+                .wrap_add(assert(partial == "", "partial slices must fall back"))
+        }
+    }
+}
+

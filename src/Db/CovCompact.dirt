@@ -1,20 +1,12 @@
-fn Db.CovCompact.compiler_closure_cte() -> DbQuery {
-    let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", "main").where_or(Core.Sql.pred().where_eq("name", "main").where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
-    let +r2 = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", "main").where_in("attr", Core.Str.empty_strs().push("runtime").push("register"));
-    let +step = Core.Query.with_join(Core.Sql.from_as("comp", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", "d.branch = 'main' AND d.def_name = c.name");
+fn Db.CovCompact.compiler_closure_cte(+branch: String) -> DbQuery {
+    let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Sql.pred().where_eq("name", "main").where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
+    let +r2 = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("runtime").push("register"));
+    let +step = Core.Query.with_join(Core.Sql.from_as("comp", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${Core.Query.sql_quote(branch)} AND d.def_name = c.name");
     r1.union(r2).union(step)
 }
 
 fn Db.CovCompact.compiler_closure_manifest(+db: String) -> String needs { Sqlite } {
-    let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte()).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
-    if raw.starts_with("ERROR") {
-        ""
-    } else if raw == "" || raw == "OK" {
-        Db.Vcs.main_manifest_hash(db)
-    } else {
-        Core.Hash.content_hash(raw)
-    }
+    Db.HostTests.closure_id(db, "main")
 }
 
 fn Db.CovCompact.cov_edge_del(+br_sub: DbQuery) -> DbQuery {
@@ -75,12 +67,15 @@ fn Db.CovCompact.cov_schema_tx() -> DbQuery {
         .push(Core.Sql.create_trigger("test_cov_del", "INSTEAD OF DELETE", "test_cov", sh_del))
 }
 
-fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: bool, +hfp: String) -> DbQuery {
+fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: bool, +hfp: String, +external: String, +stamp: String) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +bq = Core.Query.sql_quote(branch);
     let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
     // WHY: Bind each pass to its own toolchain, including concurrent branch and shared writes.
-    let +suffix = Core.Query.sql_quote(":".concat(hfp));
+    let +base = Core.Query.sql_quote(":".concat(hfp));
+    let +names = Core.Query.sql_quote(external);
+    let +bin = Core.Query.sql_quote(stamp);
+    let +suffix = if external == "" { base } else { f"${base} || CASE WHEN instr(${names}, ',' || d.name || ',') > 0 THEN ${bin} ELSE '' END" };
     let +has_self = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "d.name").where_col("c.hash", "=", f"d.hash || ${suffix}");
     let +stale = Core.Sql.from_as("test_cov_b", "c").select("1").left_join(dtbl, "x", f"x.branch = ${bq} AND x.name = c.def").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "!=", "c.test").where_col("COALESCE(x.hash, '')", "!=", "c.hash");
     let +rt_miss = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "r.def_name");
@@ -93,7 +88,7 @@ fn Db.CovCompact.load_compiler_closure_src(+db: String) -> String needs { Sqlite
     if has_main != "1" {
         ""
     } else {
-        let +q = Core.Sql.from("defs").with_cte("comp", "name", Db.CovCompact.compiler_closure_cte()).select("src || char(10)").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", "");
+        let +q = Core.Sql.from("defs").with_cte("comp", "name", Db.CovCompact.compiler_closure_cte("main")).select("src || char(10)").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", "");
         let +raw = Core.Sql.run_ro(db, q);
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
     }
@@ -180,7 +175,7 @@ fn Db.CovCompact.prune_orphans_full_tx(use_blobs: bool, use_edges: bool, include
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +br_sub = Core.Sql.from("branches").select("name");
     let +cov_del = if use_edges {
-        let +cs_base = Core.QueryCompile.where_not_in_sub(Core.Sql.from("cov_syms").select("id").where_ne("val", "main").where_ne("val", "$shared"), "AND", "val", br_sub);
+        let +cs_base = Core.QueryCompile.where_not_in_sub(Core.Sql.from("cov_syms").select("id").where_ne("val", "main").where_ne("val", "$shared").where_ne("val", "$previous"), "AND", "val", br_sub);
         let +cs_orph = if include_merge_scratch {
             cs_base
         } else {
@@ -299,14 +294,14 @@ fn Db.CovCompact.record_cov_fallback_edges_tx(
     let +tq = Core.Query.sql_quote(test);
     let +suffix = Core.Query.sql_quote(":".concat(hfp));
     let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
-    let +rt_sub = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
-    let +rec = Db.Schema.cov_rec(branch, "need");
-    let +or_p = Core.Sql.pred().where_in_sub("d.name", Core.Sql.from("need").select("name")).where_exists(rt_sub);
-    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), rec).select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_or(or_p);
+    // WHY: Seek directly by dependency and runtime name instead of scanning the whole branch for each pass.
+    let +runtime = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", branch).where_eq("attr", "runtime").where_in("arg", rt_args);
+    let +names = Core.Sql.from("need").select("name").union(runtime);
+    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), Db.Schema.cov_rec(branch, "need")).select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_in_sub("d.name", names);
     let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
     let +t_id = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
     let +ins_edges = Core.Sql.from_as("temp._rc", "r").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", f"b.val = ${bvq}").join("cov_syms", "t", f"t.val = ${tq}").join("cov_syms", "d", "d.val = r.def").join("cov_syms", "h", "h.val = r.hash");
-    Core.Sql.tx()
+    Db.HostTests.keep_previous(test, for_shared && hfp != "")
         .push(Core.Sql.drop_table("temp._rc"))
         .push(Core.Sql.create_temp_as("_rc", rc_sel))
         .push(Core.Sql.insert_or_ignore("cov_syms").set("val", bval))
