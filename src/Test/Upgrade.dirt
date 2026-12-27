@@ -102,6 +102,27 @@ host_test Test.Upgrade.host_verdict_dependencies() {
     }
 }
 
+host_test Test.Upgrade.imported_mutation_targets() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +original = job.concat("/dirt.db");
+            let _fn = Db.Store.db_tee_src_core(original, "seed", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "function");
+            let _law = Db.Store.db_tee_src_core(original, "seed", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "weak law");
+            let +dir = job.concat("/copy/src/");
+            let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+            let +exported = Db.Vcs.db_export_dir(original, "seed", dir);
+            let +db = job.concat("/copy/dirt.db");
+            let +hydrated = Db.Repo.hydrate_main_from_src(db, job.concat("/copy/"), true);
+            let _br = Db.Vcs.db_branch_create(db, "dev");
+            let +targets = Db.ExampleProof.mutation_targets(db, "dev");
+            let (survivors, hit, ran) = Db.Mut.check_fn_mutant_sliced(db, "dev", "tag", "native", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(exported == 0 && hydrated == 0 && targets == "tag" && survivors > 0 && hit == false && ran, f"targets=${targets} survivors=${survivors}")
+        }
+    }
+}
+
 host_test Test.Upgrade.lowering_closure() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();

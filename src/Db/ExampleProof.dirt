@@ -79,7 +79,10 @@ fn Db.ExampleProof.mutation_targets(+db: String, +st: String) -> String needs { 
         .where_eq("l.branch", "main").where_eq("l.kind", "law").where_null("n.name");
     let +targets = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_in_sub("def_name", revised);
     let +changed = Core.Sql.pred().where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_in_sub("s.name", migrated.union(targets));
-    Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_or(changed).order_by("s.name", ""))
+    let +covered = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn");
+    // WHY: Consumers also verify unchanged functions after an import. Only the compiler is still migrating.
+    let +checked = if Db.Policy.is_self_hosting(db) { covered.where_or(changed) } else { covered };
+    Core.Sql.run(db, checked.order_by("s.name", ""))
 }
 
 fn Db.ExampleProof.removed(+st: String, +base: String) -> DbQuery {
