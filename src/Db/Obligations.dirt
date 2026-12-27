@@ -34,9 +34,15 @@ fn Db.Obligations.both(+a: String, +b: String) -> String {
 }
 
 fn Db.Obligations.extract(+db: String, +base: String, +nm: String) -> String needs { Sqlite } {
-    let +src = Db.LawReq.slice_cands_src(db, base, nm);
+    let +slice = Db.LawReq.slice_cands_src(db, base, nm);
+    // WHY: Large slices can miss interpolated calls. Lower the program with just this test once.
+    let +src = if slice.len() < 1048576 { slice } else {
+        Core.Sql.run_ro(db, Core.Sql.from("defs").select("src || char(10)").where_eq("branch", base)
+            .where_ne("kind", "law").where_ne("kind", "proof")
+            .where_or(Core.Sql.pred().where_ne("kind", "host_test").where_eq("name", nm))
+            .order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""))
+    };
     let (partial, tables) = Emit.Build.lower_dirt_ir_opts(src, false, false);
-    // WHY: Dependency slices can omit calls inside interpolated strings.
     let (m, syms) = if partial.err == "" { (partial, tables) } else {
         Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, base), false, false)
     };
