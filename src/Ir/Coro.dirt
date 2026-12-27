@@ -114,12 +114,13 @@ fn Ir.Coro.expand_loop(rem: u64, +src: String, pos: u64, acc: StrBuf, gen: StrBu
     }
 }
 
-fn Ir.Coro.expand_source(+src: String) -> String {
-    if src.contains("@coro") == false || Ir.Coro.has_coro_attr_loop(src.len().wrap_add(1), src, 0) == false {
+fn Ir.Coro.expand_source(+raw: String) -> String {
+    let +src = if raw.contains("effect") && raw.contains("law") { Ir.EffectLaws.effect_laws(raw,Syntax.Lex.lex_source(raw)) } else { raw };
+    if !Ir.Coro.has_attribute(src) {
         src
     } else {
         let (clean, gen) = Ir.Coro.expand_loop(64, src, 0, StrBuf::new(), StrBuf::new());
-        let +step_decl = if src.contains("struct CoroStep ") { "" } else { "\nstruct CoroStep { kind: u64, op: String, payload: String, result: String, frame: String }\n" };
+        let +step_decl = Ir.Coro.step_decl(src);
         clean.concat(step_decl).concat(gen)
     }
 }
@@ -201,6 +202,10 @@ fn Ir.Coro.gen_one_coro(+fn_src: String) -> String {
     }
 }
 
+fn Ir.Coro.has_attribute(+s:String) -> bool {
+    s.contains("@coro") && Ir.Coro.has_coro_attr_loop(Ir.Coro.source_fuel(s),s,0)
+}
+
 fn Ir.Coro.has_coro_attr_loop(rem: u64, +src: String, pos: u64) -> bool {
     if rem == 0 || pos >= src.len() {
         false
@@ -248,6 +253,8 @@ fn Ir.Coro.parse_param_names(rem: u64, +parts: Vec<String>, idx: u64, acc: Vec<S
         Ir.Coro.parse_param_names(rem.sat_sub(1), parts, idx.wrap_add(1), nacc)
     }
 }
+
+fn Ir.Coro.source_fuel(+s:String) -> u64 { s.len().wrap_add(1) }
 
 fn Ir.Coro.split_args_top(rem: u64, +s: String, idx: u64, start: u64, depth: u64, in_str: bool, acc: Vec<String>) -> Vec<String> {
     if rem == 0 || idx >= s.len() {
@@ -309,6 +316,10 @@ fn Ir.Coro.split_top_stmts(rem: u64, +body: String, idx: u64, start: u64, depth:
     }
 }
 
+fn Ir.Coro.step_decl(+s:String) -> String {
+    if s.contains("struct CoroStep ") { "" } else { "\nstruct CoroStep { kind: u64, op: String, payload: String, result: String, frame: String }\n" }
+}
+
 fn Ir.Coro.unpack_vars(rem: u64, +vars: Vec<String>, idx: u64, +skip_var: String, acc: StrBuf) -> String {
     if rem == 0 || idx >= vars.len() {
         acc.finish()
@@ -317,5 +328,15 @@ fn Ir.Coro.unpack_vars(rem: u64, +vars: Vec<String>, idx: u64, +skip_var: String
         let +line = if v == skip_var { "" } else { f"        let +${v} = _f.${v};\n" };
         Ir.Coro.unpack_vars(rem.sat_sub(1), vars, idx.wrap_add(1), skip_var, acc.push(line))
     }
+}
+
+law Ir.Coro.attribute(s:String) -> {
+    if !s.contains("@coro") { !Ir.Coro.has_attribute(s) } else { true }
+}
+
+law Ir.Coro.source_bound(s:String) -> { Ir.Coro.source_fuel(s) == s.len().wrap_add(1) }
+
+law Ir.Coro.step_unique(s:String) -> {
+    Ir.Coro.step_decl(s).is_empty() == s.contains("struct CoroStep ")
 }
 

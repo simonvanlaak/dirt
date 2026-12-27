@@ -1,0 +1,59 @@
+struct Ir.EffectLaws.Cursor { i:u64,end:u64,owner:String,start:u64,body:String,extra:String }
+
+fn Ir.EffectLaws.advance_scope(+src:String,+ts:TokStream,+c:Ir.EffectLaws.Cursor) -> Ir.EffectLaws.Cursor {
+    let +i = c.i;
+    let +word = ts.texts.get_str(i);
+    let +n = ts.kinds.len();
+    if Ir.EffectLaws.header(i,c.end,ts.offsets.get_u64(i),src.len(),word,ts.kinds.get_u64(i.wrap_add(2))) {
+        let +first = i.wrap_add(3);
+        Ir.EffectLaws.Cursor { i:first,end:Core.Ast.skip_braced(n,ts,first,1),owner:ts.texts.get_str(i.wrap_add(1)),start:c.start,body:c.body,extra:c.extra }
+    } else if i < c.end && word == "law" && ts.kinds.get_u64(i.wrap_add(1)) == 1 {
+        let +open = Core.Ast.skip_to_top_brace(n,ts,i,c.end,0);
+        let +stop = Ir.EffectLaws.member_end(ts,open,c.end);
+        if stop == 0 {
+            Ir.EffectLaws.Cursor { i:n,end:0,owner:"",start:0,body:"",extra:"" }
+        } else {
+            Ir.EffectLaws.lift_member(src,c,stop,ts.offsets)
+        }
+    } else {
+        Ir.EffectLaws.Cursor { i:i.wrap_add(1),end:c.end,owner:c.owner,start:c.start,body:c.body,extra:c.extra }
+    }
+}
+
+fn Ir.EffectLaws.effect_laws(+src:String,+ts:TokStream) -> String {
+    Ir.EffectLaws.scope_scan(ts.kinds.len(),src,ts,0,0,"",0,"","")
+}
+
+fn Ir.EffectLaws.header(i:u64,end:u64,offset:u64,size:u64,+word:String,kind:u64) -> bool {
+    i >= end && offset < size && word == "effect" && kind == 6
+}
+
+fn Ir.EffectLaws.lift_member(+src:String,+c:Ir.EffectLaws.Cursor,stop:u64,+offsets:Vec<u64>) -> Ir.EffectLaws.Cursor {
+    let +a = offsets.get_u64(c.i);
+    let +name = offsets.get_u64(c.i.wrap_add(1));
+    let +last = offsets.get_u64(stop.sat_sub(1));
+    let +b = last.wrap_add(1);
+    let +decl = src.slice(name,b);
+    Ir.EffectLaws.Cursor { i:stop,end:c.end,owner:c.owner,start:b,body:c.body.concat(src.slice(c.start,a)),extra:f"${c.extra}\nlaw ${c.owner}.${decl}\n" }
+}
+
+fn Ir.EffectLaws.member_end(+ts:TokStream,open:u64,end:u64) -> u64 {
+    let +stop = Core.Ast.skip_braced(ts.kinds.len(),ts,open.wrap_add(1),1);
+    if open >= end || stop >= end { 0 } else { stop }
+}
+
+fn Ir.EffectLaws.scan_done(i:u64,n:u64) -> bool { i >= n }
+
+fn Ir.EffectLaws.scope_scan(rem:u64,+src:String,+ts:TokStream,i:u64,end:u64,+owner:String,start:u64,+body:String,+extra:String) -> String {
+    if rem == 0 || Ir.EffectLaws.scan_done(i,ts.kinds.len()) {
+        if start == 0 { src } else { body.concat(src.slice(start,src.len())).concat(extra) }
+    } else {
+        let +c = Ir.EffectLaws.advance_scope(src,ts,Ir.EffectLaws.Cursor { i:i,end:end,owner:owner,start:start,body:body,extra:extra });
+        Ir.EffectLaws.scope_scan(rem.sat_sub(1),src,ts,c.i,c.end,c.owner,c.start,c.body,c.extra)
+    }
+}
+
+law Ir.EffectLaws.passthrough(s:String) -> {
+    if !s.contains("effect") && !s.contains("@coro") { Ir.Coro.expand_source(s) == s } else { true }
+}
+

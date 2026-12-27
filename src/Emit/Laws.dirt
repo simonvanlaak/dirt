@@ -30,8 +30,52 @@ law Emit.Laws.config_of_name_spec(s: String) -> {
         && Emit.Build.config_of_name("other").name == "release"
 }
 
+law Emit.Laws.effect_free_source(s:String) -> {
+    let +empty = TokStream { kinds: Vec::new(), texts: Vec::new(), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.EffectLaws.effect_laws(s,empty) == s
+}
+
+law Emit.Laws.enter_scope(i:u64,end:u64,offset:u64,size:u64,w:String,k:u64) -> {
+    Ir.EffectLaws.header(i,end,offset,size,w,k) == (i >= end && offset < size && w == "effect" && k == 6)
+}
+
+law Emit.Laws.lift_member(owner:String) -> {
+    let +c = Ir.EffectLaws.lift_member("law p{}}",Ir.EffectLaws.Cursor { i:0,end:5,owner:owner,start:0,body:"",extra:"" },4,Vec::new().push(0).push(4).push(5).push(6));
+    c.i == 4 && c.start == 7 && c.extra == f"\nlaw ${owner}.p{}\n"
+}
+
+law Emit.Laws.member_end(end:u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(6).push(7),texts:Vec::new(),lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
+    Ir.EffectLaws.member_end(ts,0,3) == 2 && Ir.EffectLaws.member_end(ts,0,2) == 0 && Ir.EffectLaws.member_end(ts,end,end) == 0
+}
+
 law Emit.Laws.prelude_entry_and_coro_spec(acc: String) -> {
     Emit.Core.prelude_entry("", acc, "RealFs", "Fs", "effect Fs {}") == acc
     && Emit.Core.std_prelude_coro("", acc) == acc
+}
+
+law Emit.Laws.scan_done(i:u64,n:u64) -> { Ir.EffectLaws.scan_done(i,n) == (i >= n) }
+
+law Emit.Laws.scope_entry(owner:String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6), texts:Vec::new().push("effect").push(owner).push("{"), lines:Vec::new(),cols:Vec::new(),offsets:Vec::new().push(0),err:"" };
+    let +c = Ir.EffectLaws.advance_scope("effect E{",ts,Ir.EffectLaws.Cursor { i:0,end:0,owner:"",start:0,body:"",extra:"" });
+    c.i == 3 && c.owner == owner
+}
+
+law Emit.Laws.scope_malformed(owner:String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts:Vec::new().push("law").push("p"), lines:Vec::new(),cols:Vec::new(),offsets:Vec::new().push(0).push(4),err:"" };
+    let +c = Ir.EffectLaws.advance_scope("law p",ts,Ir.EffectLaws.Cursor { i:0,end:1,owner:owner,start:1,body:"",extra:"" });
+    c.i == 2 && c.start == 0 && c.owner == ""
+}
+
+law Emit.Laws.scope_qualification(s:String,head:String,contracts:String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new(), lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
+    Ir.EffectLaws.scope_scan(1,s,ts,0,0,"",1,head,contracts) == head.concat(s.slice(1,s.len())).concat(contracts)
+}
+
+law Emit.Laws.scope_step(owner:String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1), texts:Vec::new().push("fn").push("law").push("p"), lines:Vec::new(),cols:Vec::new(),offsets:Vec::new().push(0).push(3).push(7),err:"" };
+    let +c = Ir.EffectLaws.advance_scope("fn law p",ts,Ir.EffectLaws.Cursor { i:0,end:3,owner:owner,start:0,body:"",extra:"" });
+    c.i == 1 && c.owner == owner && Ir.EffectLaws.scope_scan(1,"fn law p",ts,0,3,owner,1,"","") == "n law p"
 }
 

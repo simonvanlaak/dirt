@@ -25,6 +25,17 @@ host_test Test.Remote.diagnostics() {
     }
 }
 
+host_test Test.Remote.effect_laws() {
+    provide { RealIo } {
+        let +plain = "effect Time { fn now() -> u64; }";
+        let +src = "effect Time { fn now() -> u64; law fixed(x:u64) -> { provide { Frozen } { Time.now() } == x } law another(x:u64) -> { x > 0 } }";
+        let (expanded,t) = Emit.Remote.input(src,false);
+        let (im,_syms) = Emit.Build.lower_dirt_ir_opts("effect Time { fn now() -> u64; law fixed(x:u64) -> { provide { Frozen(x) } { read() } == x } } layer Frozen(t:u64) : Time { fn now() -> u64 { t } } fn read() -> u64 needs { Time } { Time.now() } fn main() -> u64 { 0 }",false,false);
+        let +ok = im.err == "" && t.err == "" && expanded.contains("law Time.fixed(x:u64) -> { provide { Frozen } { Time.now() } == x }") && expanded.contains("law Time.another(") && expanded.contains("effect Time { fn now() -> u64;   }") && Ir.EffectLaws.effect_laws(plain,Syntax.Lex.lex_source(plain)) == plain;
+        if ok { 0 } else { let _msg = Io.println(im.err.concat(expanded)); 1 }
+    }
+}
+
 host_test Test.Remote.local_effects() {
     provide { RealIo } {
         let +src = "effect Echo { fn list() -> u64; }\nfn label() -> String { \"@remote effect Echo\" }\n";
