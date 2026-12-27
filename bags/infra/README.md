@@ -1,21 +1,14 @@
 # @dirt/infra
 
-Define the desired files for a deployment in the same Dirt database as the backend. A stack is a typed Dirt value. It can call application functions, share constants and participate in ordinary dependency queries. The local provider compiles into the application with the planner and the apply logic.
+Define the desired resources for a deployment in the same Dirt database as the backend. A stack is a typed Dirt value. It can call application functions, share constants and participate in ordinary dependency queries. The local provider compiles into the application with the planner and the apply logic.
 
-## Cloudflare Workers
+## Deployment plans
 
-`Infra.Cloudflare.Worker` declares one Worker per stage with an existing D1 database, R2 bucket, plain-text variables, cron triggers, workers.dev exposure and an optional secret binding. Plow Dirt's first implementation is queryable with `dirt cat Infra.Plow.worker Infra.Plow.publish` in its workspace. Both the application and the release code live in that application's Dirt database.
+`Infra.Release.reference` identifies external resources. Use `Infra.Release.Resource` for managed resources and declare dependencies by key. `Infra.Release.review` orders the graph, rejects duplicate keys, cross-stage resources, missing dependencies and cycles, then binds the plan token to the ordered graph, target, artifact, desired state, observed state and provider approval.
 
-1. Build with `dirt build dist --target cf-worker`. A native Dirt executable reads the two modules with `Infra.Cloudflare.load("dist")` under `Fs`. The current limits are 1 MiB for JavaScript and 32 MiB for uncompressed WASM.
-2. Call `Infra.Cloudflare.check(worker, bundle)` for a local structural check. Keep secrets out of the Worker record and plain variables. Pass API credentials and the optional runtime secret separately.
-3. Call `Infra.Cloudflare.plan(worker, bundle, key, secret)` under `HttpClient`. This checks the configured D1 name and UUID and the R2 bucket, then fingerprints the current Worker deployments, schedules and subdomain settings. The plan exposes public configuration and module hashes. Keep its token private.
-4. Review the plan, then call `Infra.Cloudflare.apply(worker, bundle, key, secret, token)`. Apply reads the targets again and refuses a changed plan. It uploads both modules, preserves secret-text bindings, optionally updates the named secret, sets workers.dev exposure with previews disabled and replaces the Worker schedules.
+Plow Dirt uses [@dirt/cf](../cf/README.md) to observe D1, R2 and a Worker. Inspect `Infra.Plow.graph`, `Infra.Plow.review` and `Infra.Entry.command` in Plow. The CLI calls the native application's `--infra` entry point. Plans are single-line JSON with stage, identity, artifact, desired, previous and token fields. Artifact, desired and token are 64-character digests. Apply must repeat discovery and refuse a stale token.
 
-The provider reads Cloudflare directly. It maintains no local deployment state. Each approved release uploads a version, even if the bytes match. It assumes exclusive management of the named Worker's ordinary bindings and schedules. Use one writer per target. The preflight check cannot prevent concurrent changes during publication. If a later API call fails, inspect the active deployment, review a new plan and reapply. There is no automatic rollback.
-
-For initial setup, `Infra.Cloudflare.provision(account, key, kind, name)` accepts `d1` or `r2` and creates one resource. Save the returned D1 UUID in environment configuration. Normal deployment never creates, replaces or deletes storage. Custom domains, DNS routes and account permissions remain external.
-
-The implementation follows Cloudflare's [multipart format](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/), [schedule replacement API](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/schedules/methods/update/) and [subdomain API](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/subdomain/methods/create/). Run `dirt test --only Test.Cf.selftest_cloudflare` in the bags database for offline provider tests.
+`dirt infra history staging` reads up to 100 recent events from this database. `dirt infra status staging` compares a fresh plan with the last successful observation. A pending stage blocks further applies in the same database. Inspect the provider and ensure the writer has stopped before using `dirt infra recover staging <original-token>`. Recovery records abandonment and clears the pending operation without changing remote resources. Re-plan before retrying. `dirt infra promote production <production-token>` requires a matching successful staging artifact in this database. Serialize separate databases externally.
 
 ## Try the local file provider in an empty directory
 
