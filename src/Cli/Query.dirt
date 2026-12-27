@@ -10,7 +10,7 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
         let rng = if parts.len() == 2 { parts.get_str(1) } else { fallback };
         let src = Cli.Query.read_src(call, name);
         if Cli.Query.absent(src) {
-            break (l, r, name)
+            (l, r, if e == "" { name } else { e.concat(", ").concat(name) })
         } else {
             let (lines, records) = Cli.Query.source(name, src, rng, l, r);
             if call.options.contains("--why") {
@@ -22,7 +22,10 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
             } else { (lines, records, e) }
         }
     };
-    if error != "" { Cli.Query.related_missing(call, error) } else { Cli.Result.rows(ls, rs, "{}") }
+    if error == "" { Cli.Result.rows(ls, rs, "{}") } else if names.len() == 1 { Cli.Query.related_missing(call, error) } else {
+        let msg = f"error: DefNotFound (${error})";
+        Cli.Contract.Result { status: 3, code: "DefNotFound", lines: ls, records: rs, details: "{}", diagnostics: f"{\"code\":\"DefNotFound\",\"message\":\"${msg.json_escape()}\"}" }
+    }
 }
 
 fn Cli.Query.cat_names(+call: Cli.Contract.Call) -> Vec<String> needs { Sqlite } {
@@ -49,15 +52,39 @@ fn Cli.Query.fields(+f: String) -> String {
     keys
 }
 
+fn Cli.Query.filtered(+call: Cli.Contract.Call) -> String needs { Sqlite } {
+    let f = call.options;
+    let pattern = call.operands.get_str(0);
+    let ns = f.get_str("--ns").strip_suffix(".");
+    let skip = f.get_str("--exclude-ns").strip_suffix(".");
+    let needs_e = f.get_str("--needs");
+    let cols = if f.contains("--count") { "COUNT(*)" } else if f.contains("--group-by-ns") { "CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*)" } else if f.contains("--kind") { "name, hash" } else { "name, kind" };
+    let base = Core.Sql.from("defs").select(cols).where_eq("branch", call.branch);
+    let q1 = if pattern.is_empty() { base } else { base.where_contains("name", pattern) };
+    let q2 = if f.contains("--kind") { q1.where_eq("kind", f.get_str("--kind")) } else { q1 };
+    let q3 = if needs_e == "" { q2 } else { q2.where_contains("src", "needs").where_contains("src", needs_e) };
+    let q4 = if ns == "" { q3 } else { q3.where_or(Core.Sql.pred().where_eq("name", ns).where_starts_with("name", Db.QueryCli.ns_prefix(ns))) };
+    let q5 = if skip == "" { q4 } else { Core.Query.with_where(q4.where_ne("name", skip), "AND", "name", "!=", "PFX", Db.QueryCli.ns_prefix(skip)) };
+    let q6 = if f.contains("--no-tests") { Core.Query.with_where(q5, "AND", "name", "!=", "PFX", "Test.") } else { q5 };
+    let q = if f.contains("--count") { q6 } else if f.contains("--group-by-ns") { q6.group_by("ns").order_by("COUNT(*)", "DESC").order_by("ns", "") } else { q6.order_by("name", "") };
+    Core.Sql.run_ro(call.db, q)
+}
+
 @register(CliCommand, "find")
 fn Cli.Query.find(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
-    let names = Cli.Registry.lookup("find").options.split(" ");
-    let f = for selected = call.operands.get_str(0); opt in names {
-        let key = opt.split(":").get_str(0);
-        if key != "--raw" && call.options.contains(key) { break key } else { selected }
+    let f = call.options;
+    let special = for key = ""; opt in "--dup --complex --unproved".split(" ") {
+        if f.contains(opt) { break opt } else { key }
     };
-    let (rc, rows) = Cli.Verb.find(Core.Str.empty_strs().push("dirt").push("find").push(call.db).push(call.branch).push(f).push(call.options.get_str(f)));
-    Cli.Query.table(rc, rows, Cli.Query.fields(f))
+    if special != "" {
+        let (rc, rows) = Cli.Verb.find(Core.Str.empty_strs().push("dirt").push("find").push(call.db).push(call.branch).push(special));
+        Cli.Query.table(rc, rows, Cli.Query.fields(special))
+    } else {
+        let mode = if f.contains("--count") { "--count" } else if f.contains("--group-by-ns") { "--group-by-ns" } else if f.contains("--kind") { "--kind" } else { "" };
+        let rows = Cli.Query.filtered(call);
+        if rows.starts_with("ERROR") { Cli.Result.text(3, "DbReadFailed", rows) }
+        else { Cli.Query.table(0, if rows == "OK" { "" } else { rows.strip_suffix("\n") }, Cli.Query.fields(mode)) }
+    }
 }
 
 @register(CliCommand, "grep")
@@ -188,7 +215,7 @@ fn Cli.Query.source(+name: String, +src: String, +rng: String, +ls: Vec<String>,
         let n = i.wrap_add(1);
         let text = rows.get_str(i);
         let prefix = if i == a && l.len() > 0 { "\n" } else { "" };
-        let line = prefix.concat(if rng == "" { text } else { f"${n}: ${text}" });
+        let line = prefix.concat(if rng == "" { text } else { f"${name}:${n}: ${text}" });
         let item = f"{\"name\":\"${name.json_escape()}\",\"line\":${n},\"text\":\"${text.json_escape()}\"}";
         (l.push(line), r.push(item))
     }

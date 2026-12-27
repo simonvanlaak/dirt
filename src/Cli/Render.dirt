@@ -64,6 +64,23 @@ fn Cli.Render.json(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Co
     f"{${meta},\"data\":{\"items\":[${body}],\"details\":${r.details}},\"diagnostics\":[${diags}],\"hint\":\"${hint}\",\"pagination\":${page}}"
 }
 
+fn Cli.Render.lookup_output(+q: Cli.Contract.Request, +r: Cli.Contract.Result, rc: u64, +body: String) -> (u64, String) needs { IoCap } {
+    let names = q.spec.path == "grep" && (q.call.options.contains("-l") || q.call.options.contains("--names-only"));
+    if q.json { (rc, body) }
+    else if q.spec.path == "cat" && rc == 3 && r.code == "DefNotFound" {
+        let message = if r.diagnostics == "" { body } else { Core.Str.extract_json_str(r.diagnostics, "message") };
+        let _sent = IoCap.diagnostic(message.concat("\n"));
+        (rc, if r.diagnostics == "" { "" } else { body })
+    } else if names && rc != 0 {
+        let _sent = IoCap.diagnostic(body.concat("\n"));
+        (rc, "")
+    } else if names && body.contains("\n... (") {
+        let parts = body.split("\n... (");
+        let _sent = IoCap.diagnostic("... (".concat(parts.get_str(1)).concat("\n"));
+        (rc, parts.get_str(0))
+    } else { (rc, body) }
+}
+
 fn Cli.Render.page(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Contract.Page) -> (u64, String) {
     let end = p.start.wrap_add(p.count);
     let slice = for v = Core.Str.empty_strs(); i in p.start..end {
@@ -78,7 +95,7 @@ fn Cli.Render.page(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Co
         } else { "" };
         let msg = f"... (${label}${p.total.sat_sub(end)} more of ${p.total} total; repeat with --cursor ${p.cursor} or use --full)";
         (r.status, f"${body}\n${msg}")
-    } else if r.status != 0 && (r.code != Cli.Result.code(r.status) || body == "") {
+    } else if r.code == "DefNotFound" && r.diagnostics != "" { (r.status, body) } else if r.status != 0 && (r.code != Cli.Result.code(r.status) || body == "") {
         (r.status, f"${body}\nhint: ${Cli.Render.hint(q, r)}")
     } else { (r.status, body) }
 }

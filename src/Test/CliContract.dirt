@@ -15,7 +15,16 @@ fn Test.CliContract.cat_ranges(+db: String) -> u64 needs { Fs, Process, Sqlite, 
     let cursor = Cli.TelemetryReport.json_str(page, "next_cursor");
     let (second, tail) = Cli.Main.run_cli(limited.push("--json").push("--cursor").push(cursor));
     let (help_rc, help) = Cli.Main.run_cli(Core.Str.empty_strs().push("dirt").push("cat").push("--help"));
-    assert(rc == 0 && text.contains("Demo.b") && text.contains("\n\n2:     0\n3: }"), f"mixed source ranges ${text}")
+    let (partial, mixed) = Cli.Main.run_cli(batch.push("Unknown").push("--json"));
+    let base = Core.Str.empty_strs().push("dirt");
+    let (found, count) = Cli.Main.run_cli(base.push("find").push(db).push("dev").push("Demo.a").push("--ns").push("Demo").push("--kind").push("fn").push("--count"));
+    let g = base.push("grep").push(db).push("dev");
+    let (numbered, matches) = Cli.Main.run_cli(g.push("-n").push("-C1").push("Demo.a"));
+    let (literal, missing) = Cli.Main.run_cli(g.push("--").push("--json"));
+    assert(partial == 3 && mixed.contains("Unknown") && mixed.contains("Demo.a") && mixed.contains("Demo.b") && Test.CliContract.valid(mixed), "partial cat preserves items and diagnostics")
+        .wrap_add(assert(found == 0 && count == "1", f"filtered count ${count}"))
+        .wrap_add(assert(numbered == 0 && matches.contains("Demo.a-2") && literal == 1 && missing.starts_with("No matches"), f"grep conventions ${matches} ${missing}"))
+        .wrap_add(assert(rc == 0 && text.contains("Demo.b") && text.contains("\n\nDemo.a:2:     0\nDemo.a:3: }"), f"mixed source ranges ${text}"))
         .wrap_add(assert(bad == 1 && err.contains("InvalidRange") && conflict == 1, "reject malformed and conflicting ranges"))
         .wrap_add(assert(plain == 0 && part.contains("next: Demo.a") && first == 0 && page.contains("\"count\":1") && cursor != "", f"stop before partial definition ${part}"))
         .wrap_add(assert(second == 0 && tail.contains("\"count\":2") && tail.contains("\"line\":2") && tail.contains("\"line\":3"), f"resume with original line numbers ${tail}"))
@@ -266,7 +275,7 @@ host_test Test.CliContract.pages() {
         assert(rc == 0 && rc2 == 0 && rc3 == 0 && first.contains("\"total\":2") && first.contains("Demo.a") && second.contains("Demo.b") && all == "Demo.a\nDemo.b", f"exact continuation ${first} ${second}")
             .wrap_add(assert(list_rc == 0 && Test.CliContract.valid(listed) && mixed_rc == 1 && mixed.contains("ConflictingListArguments"), "read mode cannot also apply a snapshot"))
             .wrap_add(assert(fill_rc == 1 && fill.contains("ConflictingFlags") && miss_rc == 1 && miss.contains("InvalidArguments"), "reject ambiguous writes before dispatch"))
-            .wrap_add(assert(grep_rc == 0 && out == "Demo.a\nDemo.b" && none == 1 && empty_out.contains("No matches"), f"scoped names ${out} ${empty_out}"))
+            .wrap_add(assert(grep_rc == 0 && out == "Demo.a\nDemo.b" && none == 1 && empty_out == "", f"scoped names ${out} ${empty_out}"))
             .wrap_add(assert(missing_rc == 3 && hint.contains("Related definitions: Demo.a") && Test.CliContract.valid(hint), f"branch candidates ${hint}"))
             .wrap_add(checks)
             .wrap_add(assert(rc4 == 1 && stale == 1 && msg.contains("InvalidCursor"), "query and snapshot binding"))

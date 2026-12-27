@@ -43,7 +43,7 @@ fn Cli.Parse.canonical(+av: Vec<String>) -> Vec<String> {
 }
 
 fn Cli.Parse.constraints(+path: String, +flags: Vec<String>, n: u64) -> String {
-    let groups = " --ours,--theirs --why,--lines --src,--contracts --direct,--transitive,--depth --rc,--dump-rc,--ast,--norm,--c -e,--eval,--repl --ebnf,--frontmatter --old,--fill --new,--fill --gates,--budgets,--no-laws,--fix --gates,--budgets,--no-gates,--fix".trim().split(" ");
+    let groups = " --count,--group-by-ns --ours,--theirs --why,--lines --src,--contracts --direct,--transitive,--depth --rc,--dump-rc,--ast,--norm,--c -e,--eval,--repl --ebnf,--frontmatter --old,--fill --new,--fill --gates,--budgets,--no-laws,--fix --gates,--budgets,--no-gates,--fix".trim().split(" ");
     let conflict = for error = ""; group in groups {
         let members = group.split(",");
         let count = for k = 0; flag in members {
@@ -63,6 +63,10 @@ fn Cli.Parse.global(+av: Vec<String>) -> Cli.Contract.Input {
     Cli.Parse.scan(av.len(), av, 1, Core.Commands.options(), true, head, Core.Str.empty_strs(), "")
 }
 
+fn Cli.Parse.grep_context(+tok: String) -> bool {
+    tok.len() > 2 && (tok.starts_with("-C") || tok.starts_with("-B") || tok.starts_with("-A")) && Cli.Parse.numeric(tok.slice(2, tok.len()), false)
+}
+
 fn Cli.Parse.implicit_branch(+s: Cli.Contract.Spec, +br: String, +args: Vec<String>, layout: u64) -> bool {
     let count = for n = 0; i in 2..args.len() {
         let v = args.get_str(i);
@@ -75,7 +79,8 @@ fn Cli.Parse.multiple_filters(+flags: Vec<String>, n: u64) -> bool {
     let count = for k = n; key in flags {
         if key.starts_with("-") && key != "-" && key != "--raw" { k.wrap_add(1) } else { k }
     };
-    count > 1
+    let special = Core.Args.has_flag(flags, "--dup") || Core.Args.has_flag(flags, "--complex") || Core.Args.has_flag(flags, "--unproved");
+    special && count > 1
 }
 
 fn Cli.Parse.named_operand(+args: Vec<String>, +tok: String) -> bool {
@@ -199,9 +204,20 @@ fn Cli.Parse.scan(rem: u64, +av: Vec<String>, i: u64, +options: String, global: 
         Cli.Contract.Input { args: args, globals: flags, error: err }
     } else {
         let tok = av.get_str(i);
+        let grep = args.get_str(1) == "grep";
         let key = Cli.Parse.alias(tok.split("=").get_str(0));
         let kind = if tok.starts_with("-") && tok != "-" { Cli.Registry.option(options, key) } else { "" };
-        if kind == "" {
+        if grep && tok == "--" {
+            let at = if global { i } else { i.wrap_add(1) };
+            Cli.Contract.Input { args: Cli.Args.drop_prefix_loop(av.len(), av, at, args), globals: flags, error: "" }
+        } else if grep && global && tok == "-n" {
+            Cli.Parse.scan(rem.sat_sub(1), av, i.wrap_add(1), options, global, args, flags, "")
+        } else if grep && global == false && Cli.Parse.grep_context(tok) {
+            let short = tok.slice(0, 2);
+            let num = tok.slice(2, tok.len());
+            let problem = if Core.Args.has_flag(flags, short) { f"DuplicateFlag (${short})" } else { "" };
+            Cli.Parse.scan(rem.sat_sub(1), av, i.wrap_add(1), options, global, args, flags.push(short).push(num), problem)
+        } else if kind == "" {
             let named = Cli.Parse.named_operand(args, tok);
             let bad = global == false && tok.starts_with("-") && tok != "-" && named == false;
             let msg = if bad { f"UnknownFlag (${tok})" } else { "" };
