@@ -1,0 +1,45 @@
+fn Db.Stages.build_selfhost(+full: String, +h: String, +s2: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-stages-XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/apparent-dev-dirt-stages-") == false { 3 } else {
+        let +s1 = f"/tmp/dirt_sh1_${h}";
+        let +file = dir.concat("/stage2.dirt");
+        let +tmp = dir.concat("/stage2");
+        let +c1 = Db.Stages.verified_stage1(full, dir, s1);
+        let +rc = if c1 != 0 {
+            let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+            c1
+        } else if Core.Fs.write_ok(file, full) == false { 3 } else {
+            let +r2 = Core.Proc.run_out(s1, file, tmp, "", "", "");
+            if r2.starts_with("0\n") == false {
+                let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
+                if r2.starts_with("137\n") { 137 } else { 4 }
+            } else if Core.Fs.rename_ok(file, f"/tmp/dirt_sh_${h}.dirt") && Core.Fs.rename_ok(tmp, s2) && Db.Identity.seal(s2) { 0 } else { 3 }
+        };
+        let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        rc
+    }
+}
+
+fn Db.Stages.verified_stage1(+full: String, +dir: String, +out: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +src = Db.Canon.blank_host_tests(full);
+    let +compiler = Core.Hash.compiler_id();
+    let +slot = if compiler.len() == 64 { "s".concat(f"stage1-v1|${compiler}|${src}".blake3()) } else { "" };
+    let +proof = if slot != "" && Fs.exists(out) { Db.Receipt.local(out, slot, "read") } else { "" };
+    if proof.len() == 64 && Core.Proc.run_out("test", "-x", out, "", "", "").starts_with("0\n")
+        && slot.concat(Core.Hash.probe_file_hash(out)).blake3() == proof {
+        let _msg = Io.println("stage1: reused verified compiler");
+        0
+    } else {
+        let +file = dir.concat("/stage1.dirt");
+        let +tmp = dir.concat("/stage1");
+        let +sub = if Core.Fs.write_ok(file, src) { Db.Runner.run_self_cmd(file, tmp, "") } else { 3 };
+        let +rc = if sub == 999 { Db.Build.compile_file(src, tmp) } else { sub };
+        if rc != 0 { rc } else {
+            // WHY: Bind the private receipt to the completed inode before atomic publication. Lost races cause cold misses.
+            let +digest = Core.Hash.probe_file_hash(tmp);
+            let _record = if slot != "" && digest.len() == 64 { Db.Receipt.local(tmp, slot, slot.concat(digest).blake3()) } else { "" };
+            if Core.Fs.rename_ok(tmp, out) { 0 } else { 3 }
+        }
+    }
+}
+

@@ -1,0 +1,41 @@
+fn Compiler.Objects.compile(+im: IrMod, +syms: SymTables) -> (String, String) needs { Process, Fs, Io } {
+    let +slot = Compiler.Objects.slot(Core.Hash.compiler_id());
+    let (path, tmp) = Compiler.Objects.storage(slot);
+    if tmp == "" {
+        let _msg = Io.println("stage1_objects: unavailable");
+        Ir.Amd64Mod.compile(im, syms)
+    } else {
+        let +prior = Core.Fs.read_or(path, "");
+        let (hex, err, payload, counts) = Compiler.Objects.link(im, syms, slot, prior);
+        let (hits, total) = counts;
+        let +saved = payload != "" && payload != prior && Core.Fs.write_ok(tmp, payload) && Core.Fs.rename_ok(tmp, path);
+        let _clean = if saved { true } else { Core.Fs.rm_quiet(tmp) };
+        let +reason = if prior == "" { "cold" } else if hits > 0 { "reuse" } else { "miss" };
+        let _msg = Io.println(f"stage1_objects: ${reason} reused=${hits} emitted=${total -| hits} eligible=${total}");
+        (hex, err)
+    }
+}
+
+fn Compiler.Objects.link(+im: IrMod, +syms: SymTables, +slot: String, +prior: String) -> (String, String, String, (u64, u64)) {
+    // WHY: Relink only modeled scalar IR. Resolve every displacement in the current module.
+    let +old = if slot != "" && prior.len() > 65 && prior.slice(64, 65) == "\n" { Ir.Native.unpack(prior, slot) } else { Core.Str.empty_str_map() };
+    let (objects, data, hits) = Ir.Native.plan(im, syms, old);
+    let (hex, err) = Ir.Amd64Mod.compile_objects(im, syms, objects);
+    let +payload = if err == "" && data != "" && data.len() <= 2097087 { slot.concat(data).blake3().concat("\n").concat(data) } else { "" };
+    (hex, err, payload, (hits, objects.len()))
+}
+
+fn Compiler.Objects.slot(+digest: String) -> String {
+    if digest.len() == 64 { f"dirt-amd64-objects-v1|${digest}".blake3() } else { "" }
+}
+
+fn Compiler.Objects.storage(+slot: String) -> (String, String) needs { Process } {
+    // WHY: Use a bounded set of private session files. A bucket collision can only evict a prior generation.
+    let +cmd = "set -eu; umask 077; u=$(/usr/bin/id -u); d=/run/user/$u; [ ! -L \"$d\" ] && [ \"$(/usr/bin/stat -c %u:%a \"$d\")\" = \"$u:700\" ] || exit 1; f=$d/dirt-amd64-$0; if [ -e \"$f\" ] || [ -L \"$f\" ]; then [ -f \"$f\" ] && [ ! -L \"$f\" ] && [ \"$(/usr/bin/stat -c %u:%a \"$f\")\" = \"$u:600\" ] && [ \"$(/usr/bin/stat -c %s \"$f\")\" -le 2097152 ] || exit 1; fi; /usr/bin/mktemp \"$f.XXXXXX\"";
+    let +raw = if slot == "" { "" } else { Core.Proc.run_out("/bin/sh", "-c", cmd, slot.slice(0, 1), "", "") };
+    let +tmp = Core.Text.first_out_line(raw);
+    if raw.starts_with("0\n") && tmp.starts_with("/run/user/") && tmp.contains("/dirt-amd64-") {
+        (tmp.slice(0, tmp.len() -| 7), tmp)
+    } else { ("", "") }
+}
+

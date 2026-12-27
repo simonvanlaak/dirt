@@ -14,6 +14,40 @@ host_test Test.Compiler.selftest_compile_file_arena_opts() {
     }
 }
 
+host_test Test.Compiler.selftest_object_generation() {
+    provide { RealProcess, RealFs } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-object-test-XXXXXX", "", "", ""));
+        let +safe = job.starts_with("/tmp/apparent-dev-object-test-");
+        let +exe = job.concat("/linked");
+        let +slot = Compiler.Objects.slot(Core.Hash.compiler_id());
+        let +base = "fn inc(x: u64) -> u64 { x +% 1 } fn twice(x: u64) -> u64 { inc(inc(x)) } fn main() -> u64 { twice(5) }";
+        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(base);
+        let (clean, e0) = Ir.Amd64Mod.compile(im, syms);
+        let (cold, e1, payload, c0) = Compiler.Objects.link(im, syms, slot, "");
+        let (first, count) = c0;
+        let +single = base.replace("x +% 1", "(x +% 2) *% 3");
+        let +broad = single.replace("inc(inc(x))", "inc(x) *% 3").replace("twice(5)", "twice(8)");
+        let +shift = "fn pad() -> u64 { 7 } ".concat(base);
+        let +inputs = Core.Str.empty_strs().push(base).push(single).push(broad).push(shift).push(single).push(base).push(base);
+        let +expected = Core.Util.empty_u64s().push(3).push(2).push(0).push(3).push(0).push(0).push(0);
+        let +codes = Core.Util.empty_u64s().push(7).push(69).push(90).push(7).push(69).push(7).push(7);
+        let +ok = for good = true; i in 0..inputs.len() {
+            let (fresh, fs) = Emit.Build.lower_dirt_ir_with_syms(inputs.get_str(i));
+            let (reference, er) = Ir.Amd64Mod.compile(fresh, fs);
+            let +old = if i == 4 { payload.concat("x") } else if i == 6 { payload.slice(0, 64).concat(" ").concat(payload.slice(65, payload.len())) } else { payload };
+            let +key = if i == 5 { Compiler.Objects.slot("other".blake3()) } else { slot };
+            let (actual, error_text, _next, metrics) = Compiler.Objects.link(fresh, fs, key, old);
+            let (hits, total) = metrics;
+            let +run = if safe && Emit.Build.write_hex_bin(actual, exe, true) { Core.Proc.run_out(exe, "", "", "", "", "") } else { "" };
+            good && run.starts_with(codes.get_u64(i).to_string().concat("\n")) && fresh.err == "" && er == "" && error_text == "" && reference == actual && hits == expected.get_u64(i) && total >= 3
+        };
+        let (path, tmp) = Compiler.Objects.storage("");
+        let +cleanup = if safe { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(ok && cleanup.starts_with("0\n") && slot != "" && Compiler.Objects.slot("absent") == "" && path == "" && tmp == ""
+            && cold == clean && e0 == "" && e1 == "" && first == 0 && count == 3, "clean bytes, current calls and exact reuse counts across edits, damage and toolchain changes")
+    }
+}
+
 host_test Test.Compiler.selftest_rustc_diags_and_json_compat() {
     provide { RealFs, RealEnv, RealProcess, RealSqlite, RealIo, RealArena } {
         let +db = "/tmp/dt_rustc_diags.db";
@@ -49,6 +83,32 @@ host_test Test.Compiler.selftest_rustc_diags_and_json_compat() {
             .wrap_add(assert(r_json.starts_with("5\n") && r_json.contains("\"ok\":false") && r_json.contains("\"def\":\"Diag.Cap.miss\"") && r_json.contains("\"line\":3") && r_json.contains("\"col\":14") && r_json.contains("\"code\":\"MissingCapability\"") && r_json.contains("\"hint\":"), f"--json schema intact: ${r_json}"))
             .wrap_add(assert(r_many.starts_with("5\n") && r_many.contains("OutputBudgetExceeded") == false && r_many.contains("aborting due to"), f"multi-error output stays within Cli.Out budget: ${r_many}"))
             .wrap_add(assert(r_cmt.starts_with("2\n") && r_cmt.contains(":2:5: error[CommentsForbidden]:") && r_cmt.contains("  2 |     // nope") && r_cmt.contains("    |     ^^") && r_cmt.contains("  help:") && rc_cfa == 2 && rc_bs == 5 && rc_web == 5 && rc_rr == 5, f"CommentsForbidden rustc diag matches: ${r_cmt}"))
+    }
+}
+
+host_test Test.Compiler.selftest_stage1_receipt() {
+    provide { RealProcess, RealFs, RealSqlite, RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-stage-retry-XXXXXX", "", "", ""));
+        if job.starts_with("/tmp/apparent-dev-stage-retry-") == false { 1 } else {
+            let +out = job.concat("/cached");
+            let +src = "fn main() -> u64 { 7 }";
+            let +compiler = Core.Hash.compiler_id();
+            let +slot = "s".concat(f"stage1-v1|${compiler}|${src}".blake3());
+            let +cold = Db.Stages.verified_stage1(src, job, out);
+            let +before = Core.Proc.run_out("stat", "-c", "%i", out, "", "");
+            let +receipt = Db.Receipt.local(out, slot, "read");
+            let +warm = Db.Stages.verified_stage1(src, job, out);
+            let +after = Core.Proc.run_out("stat", "-c", "%i", out, "", "");
+            let +damage = Core.Fs.write_ok(out, "broken");
+            let +fixed = Db.Stages.verified_stage1(src, job, out);
+            let +repaired = Core.Proc.run_out(out, "", "", "", "", "");
+            let +update = Db.Stages.verified_stage1("fn main() -> u64 { 9 }", job, out);
+            let +fresh = Core.Proc.run_out(out, "", "", "", "", "");
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold == 0 && warm == 0 && before.starts_with("0\n") && (receipt == "" || before == after), "keep the verified inode on an exact retry")
+                .wrap_add(assert(damage && fixed == 0 && repaired.starts_with("7\n"), "rebuild damaged compiler"))
+                .wrap_add(assert(update == 0 && fresh.starts_with("9\n"), "ignore evidence from other inputs"))
+        }
     }
 }
 
