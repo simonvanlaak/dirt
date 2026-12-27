@@ -1,3 +1,19 @@
+fn Db.ExampleProof.bind_term(fuel: u64, +key: String, +value: String, +env: Map<String, String>) -> Map<String, String> {
+    if fuel == 0 { env }
+    else if key.starts_with("v__") { env.insert(key, value) }
+    else if key.starts_with("(") == false { env }
+    else {
+        let +p = Core.Util.sexp_args(key);
+        let +v = Core.Util.sexp_args(value);
+        if p.len() != v.len() || p.get_str(0) != v.get_str(0) { env }
+        else {
+            for next = env; i in 1..p.len() {
+                Db.ExampleProof.bind_term(fuel -| 1, p.get_str(i), v.get_str(i), next)
+            }
+        }
+    }
+}
+
 fn Db.ExampleProof.check(+db: String, +st: String) -> String needs { Sqlite } {
     Db.ExampleProof.compare(db, st, "main")
 }
@@ -50,6 +66,9 @@ fn Db.ExampleProof.implies(fuel: u64, +goal: String, +clause: String) -> bool {
         let +p = Core.Util.sexp_args(clause);
         if p.get_str(0) == "and" {
             Db.ExampleProof.implies(fuel -| 1, goal, p.get_str(1)) || Db.ExampleProof.implies(fuel -| 1, goal, p.get_str(2))
+        } else if p.get_str(0) == "=" && p.len() == 3 && p.get_str(1).starts_with("fn__") {
+            // WHY: Nullary calls are SMT atoms. Match the entire checked equality without substitution.
+            goal == clause
         } else { Db.ExampleProof.instance(goal, clause) }
     }
 }
@@ -57,7 +76,9 @@ fn Db.ExampleProof.implies(fuel: u64, +goal: String, +clause: String) -> bool {
 fn Db.ExampleProof.instance(+goal: String, +clause: String) -> bool {
     let +p = Core.Util.sexp_args(clause);
     let +pattern = Core.Util.sexp_args(if p.get_str(0) == "=" { p.get_str(1) } else { clause });
-    if pattern.get_str(0).starts_with("fn__") == false || goal.contains(pattern.get_str(0)) == false { false }
+    let +op = pattern.get_str(0);
+    let +projected = (op == "arr.len" || op.starts_with("fld__")) && pattern.len() == 2 && pattern.get_str(1).starts_with("(fn__");
+    if (op.starts_with("fn__") == false && projected == false) || goal.contains(op) == false { false }
     else {
         let +reduced = Db.ExampleProof.rewrite(64, goal, clause, pattern);
         reduced != goal && (Smt.Eval.eval_expr(128, reduced, Core.Str.empty_str_map()) == "true"
@@ -106,7 +127,7 @@ fn Db.ExampleProof.rewrite(fuel: u64, +term: String, +clause: String, +pattern: 
             let +call = Core.Util.sexp_args(inner);
             let +args = for env = Core.Str.empty_str_map(); i in 1..call.len() {
                 let +key = pattern.get_str(i);
-                if key.starts_with("v__") { env.insert(key, call.get_str(i)) } else { env }
+                Db.ExampleProof.bind_term(32, key, call.get_str(i), env)
             };
             let +fact = Smt.Term.instantiate(128, clause, args);
             let +eq = Core.Util.sexp_args(fact);

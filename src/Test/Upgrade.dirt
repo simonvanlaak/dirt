@@ -223,6 +223,26 @@ host_test Test.Upgrade.portable_obligations() {
     }
 }
 
+host_test Test.Upgrade.projected_replay() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _fn = Db.Store.db_tee_src_core(db, "new", "keep", "fn keep(+xs: Vec<u64>) -> Vec<u64> { xs }", "identity");
+            let _law = Db.Store.db_tee_src_core(db, "new", "pairs", "law pairs(x: u64) -> { keep(Vec::new().push(x).push(x)).len() == 2 }", "only repeated pairs");
+            let +same = Db.Obligations.prove(db, "new", "keep", "(= (arr.len (fn__keep (arr.push (arr.push arr__empty 7) 7))) 2)");
+            let +other = Db.Obligations.prove(db, "new", "keep", "(= (arr.len (fn__keep (arr.push (arr.push arr__empty 7) 8))) 2)");
+            let +wrong = Db.Obligations.prove(db, "new", "keep", "(= (arr.len (fn__keep (arr.push (arr.push arr__empty 7) 7))) 3)");
+            let _zero = Db.Store.db_tee_src_core(db, "new", "version", "fn version() -> u64 { 2 }", "nullary");
+            let _exact = Db.Store.db_tee_src_core(db, "new", "exact", "law exact(n: u64) -> { version() == 2 && (n < version()) == (n < 2) }", "exact");
+            let +hits = Db.Obligations.prove(db, "new", "version", "(= fn__version 2)");
+            let +miss = Db.Obligations.prove(db, "new", "version", "(= fn__version 3)");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(hits && miss == false && same && other == false && wrong == false, f"hits=${hits} miss=${miss} same=${same} other=${other} wrong=${wrong}")
+        }
+    }
+}
+
 host_test Test.Upgrade.selftest_check_upgrade() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
