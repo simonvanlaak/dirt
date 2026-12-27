@@ -4,7 +4,7 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
         (1, false, false)
     } else {
         let +ckey = f"$fn_mut:${fname}";
-        let +fmk = f"dirt-fn-mut-v3-all|compiler=${Core.Hash.compiler_id()}|prover=${prover}|fn=${fname}\n${slice_src}";
+        let +fmk = f"dirt-fn-mut-v4-baseline|compiler=${Core.Hash.compiler_id()}|prover=${prover}|fn=${fname}\n${slice_src}";
         let +fmh = Core.Hash.content_hash(fmk);
         let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
         if ver.starts_with("pass") {
@@ -24,17 +24,18 @@ fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prov
                     let +padded = "\n".concat(slice_src).concat("\n");
                     let +needle = "\n".concat(fn_src).concat("\n");
                     let +pos = Core.Str.find_sub_loop(padded.len().wrap_add(1), padded, needle, 0);
-                    if pos >= padded.len() {
+                    if pos >= padded.len() || Db.Mut.check_mut_src_inproc(slice_src) != 0 {
                         (1, false, false)
                     } else {
                         let +pre = padded.slice(1, pos.wrap_add(1));
                         let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
                         let +killed = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe, slice_src, fname);
-                        if killed == total {
+                        let +missing = Db.Mut.unaccounted(total, killed);
+                        if missing == 0 {
                             let _c1 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
                             (0, false, true)
                         } else {
-                            (total -| killed, false, true)
+                            (missing, false, true)
                         }
                     }
                 }
@@ -390,5 +391,13 @@ fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> u64 needs { Fs, Process,
             }
         }
     }
+}
+
+fn Db.Mut.unaccounted(total: u64, accounted: u64) -> u64 {
+    if accounted > total { 1 } else { total -| accounted }
+}
+
+law Db.Mut.complete_accounting(total: u64, accounted: u64) -> {
+    Db.Mut.unaccounted(total, accounted) == (if accounted > total { 1 } else { total -| accounted })
 }
 
