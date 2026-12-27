@@ -1,0 +1,27 @@
+fn Db.Remote.edges(+tx:DbQuery,+branch:String,+owner:String,+service:String,+decl:TokStream,+refs:Map<String,u64>,+names:Map<String,u64>) -> DbQuery {
+    for q = tx; dep in Emit.Remote.links(service,decl,refs) {
+        if names.contains(dep) && owner != dep {
+            q.push(Core.Sql.insert_or_ignore("def_deps").set("branch",branch).set("def_name",owner).set("dep_name",dep))
+        } else { q }
+    }
+}
+
+fn Db.Remote.index(+db:String,+branch:String,+owner:String,+ts:TokStream,start:u64,end:u64,+names:Map<String,u64>,+tx:DbQuery) -> DbQuery needs { Sqlite } {
+    let (refs,any) = for (set,found) = (Core.Util.empty_u64_map(),false); i in start..end {
+        let +id = ts.texts.get_str(i);
+        if ts.kinds.get_u64(i) != 1 || !id.contains(".") { (set,found) } else {
+            let +prefix = id.slice(0,Core.Str.find_sub_loop(id.len().wrap_add(1),id,".",0));
+            if prefix == "Rpc" || names.contains(prefix) { (set.insert(id,1),true) } else { (set,found) }
+        }
+    };
+    if !any { tx } else {
+        let +rows = Core.Sql.run(db,Core.Sql.from("defs").select("name").where_eq("branch",branch).where_eq("kind","effect"));
+        for q = tx; service in rows.split("\n") {
+            if !names.contains(service) { q } else {
+                let +src = Db.Schema.get_def_src(db,branch,service);
+                if !src.contains("remote") { q } else { Db.Remote.edges(q,branch,owner,service,Syntax.Lex.lex_source(src),refs,names) }
+            }
+        }
+    }
+}
+

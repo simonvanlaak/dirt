@@ -1,0 +1,63 @@
+fn Test.Remote.contract() -> String {
+    r#"struct Msg { body:String }
+struct Failure { code:u64, message:String }
+@remote effect Echo {
+    fn list() -> Result<Vec<Msg>,Failure>;
+    fn put(item:Msg) -> Result<Msg,Failure>;
+}
+"#
+}
+
+host_test Test.Remote.diagnostics() {
+    provide { RealIo } {
+        let +src = Test.Remote.contract();
+        let (_a,a) = Emit.Remote.input(src.concat("fn Echo.list() -> Result<Vec<Msg>,Failure> { Ok(Vec::new()) }"),false);
+        let (_b,b) = Emit.Remote.input(src.replace("item:Msg","item:u64"),false);
+        let (_c,c) = Emit.Remote.input(src.replace("fn put","fn list"),false);
+        let (_d,d) = Emit.Remote.input(src.replace("code:u64","code:String"),false);
+        let (_e,e) = Emit.Remote.input(src.replace("Vec<Msg>","Vec<Vec<Msg>>"),false);
+        let (_f,f) = Emit.Remote.input(src.concat("fn Rpc.dispatch() -> bool { true }"),false);
+        let (_g,g) = Emit.Remote.input(src.replace("item:Msg","@secret item:Msg"),false);
+        let +ok = g.err.contains("RemoteContract") && a.err.contains("missing native handler Echo.put") && b.err.contains("RemoteContract")
+            && c.err.contains("duplicate operation") && d.err.contains("failure must be")
+            && e.err.contains("unsupported response") && f.err.contains("reserved remote binding");
+        if ok { 0 } else { let _msg = Io.println("unexpected remote lowering: ".concat(a.err.concat(b.err).concat(c.err).concat(d.err).concat(e.err).concat(f.err))); 1 }
+    }
+}
+
+host_test Test.Remote.local_effects() {
+    provide { RealIo } {
+        let +src = "effect Echo { fn list() -> u64; }\nfn label() -> String { \"@remote effect Echo\" }\n";
+        let (out,t) = Emit.Remote.input(src,false);
+        let +ok = t.err == "" && out.starts_with(src) && !out.contains("Rpc.Echo");
+        if ok { 0 } else { let _msg = Io.println("unexpected remote lowering: ".concat(t.err)); 1 }
+    }
+}
+
+host_test Test.Remote.native() {
+    provide { RealIo } {
+        let +src = Test.Remote.contract().concat("fn Echo.list() -> Result<Vec<Msg>,Failure> { Ok(Vec::new()) }\nfn Echo.put(ctx:String,item:Msg) -> Result<Msg,Failure> { Ok(item) }\nfn main() -> u64 { provide { RealCrypto } { Rpc.dispatch(\"\",\"/rpc/Echo.list\",\"GET\",\"\").0 } }\n");
+        let (native,t) = Emit.Remote.input(src,false);
+        let (_web,w) = Emit.Remote.input(src,true);
+        let (im,_syms) = Emit.Build.lower_dirt_ir_opts(src,false,false);
+        let +ok = t.err == "" && im.err == "" && w.err.contains("server handlers")
+            && native.contains("Echo.put(db,request)") && native.contains("Rpc.dispatch")
+            && !native.contains("Web.fetch_with");
+        if ok { 0 } else { let _msg = Io.println("unexpected remote lowering: ".concat(im.err.concat(t.err))); 1 }
+    }
+}
+
+host_test Test.Remote.targets() {
+    provide { RealIo } {
+        let +src = Test.Remote.contract().concat("@remote effect Feed { fn list() -> Result<Msg,Failure>; }\n");
+        let (mem,t) = Emit.Remote.input(src,false);
+        let (web,w) = Emit.Remote.input(src,true);
+        let (im,_syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let +ok = t.err == "" && w.err == "" && im.err == ""
+            && mem.contains("provide { MemWeb }") && web.contains("provide { BrowserWeb }")
+            && web.contains("Rpc.Echo.read_list") && web.contains("Rpc.Feed.read_list")
+            && web.contains("\"GET\",\"/rpc/Echo.list\"") && web.contains("\"POST\",\"/rpc/Echo.put\"");
+        if ok { 0 } else { let _msg = Io.println("unexpected remote lowering: ".concat(im.err.concat(w.err).concat(t.err))); 1 }
+    }
+}
+

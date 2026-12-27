@@ -1,0 +1,377 @@
+struct Emit.Remote.Op {
+    service:String, name:String, input:String, output:String, failure:String, record:String,
+    many:bool, pos:u64, next:u64,
+}
+
+struct Emit.Remote.Index {
+    records: Map<String,String>,
+    functions: Map<String,u64>,
+    attrs: Map<String,u64>,
+}
+
+struct Emit.Remote.Handler { args:String, caps:String }
+
+error Emit.Remote.Diagnostic { message:String }
+
+fn Emit.Remote.bind(+ts:TokStream,+idx:Emit.Remote.Index,+op:Emit.Remote.Op) -> Result<Emit.Remote.Handler,Emit.Remote.Diagnostic> {
+    let +name = op.service.concat(".").concat(op.name);
+    let +p = idx.functions.get_u64(name);
+    let _found = Emit.Remote.require(ts,op.pos,p > 0,"missing native handler ".concat(name))?;
+    let +params = Parse.Syntax.parse_params(ts,p.wrap_add(1),Core.Util.empty_u64_map());
+    let +ret = Check.TypeRef.parse_type_ref(ts,params.pos.wrap_add(1));
+    let +args = params.vtypes.get_str("$ptys");
+    let +ctx = if op.input == "" { "String" } else { "String;".concat(op.input) };
+    let +expected = f"Result<${op.output},${op.failure}>";
+    if (args != op.input && args != ctx) || ret.bty != expected {
+        let +want = f"handler ${name} must accept (${op.input}) or (${ctx}) and return ${expected}";
+        Err(Emit.Remote.Diagnostic { message: Core.Fmt.fmt_diag("TypeMismatch",ts,p,want,"match the shared remote effect, optionally prepending a server-local String context") })
+    } else {
+        let +call = if args == ctx {
+            if op.input == "" { "db" } else { "db,request" }
+        } else if op.input == "" { "" } else { "request" };
+        let +caps = if ts.texts.get_str(ret.pos) == "needs" {
+            Syntax.Effects.parse_needs_csv(ts.kinds.len(),ts,ret.pos.wrap_add(2),"").expr
+        } else { "" };
+        Ok(Emit.Remote.Handler { args:call, caps:caps })
+    }
+}
+
+fn Emit.Remote.browser(+op:Emit.Remote.Op,web:bool) -> String {
+    let +provider = if web { "BrowserWeb" } else { "MemWeb" };
+    let +src = Emit.Remote.browser_template().replace("$read",Emit.Remote.decode(op.many)).replace("$provider",provider);
+    Emit.Remote.render(op,src)
+}
+
+fn Emit.Remote.browser_template() -> String {
+    r#"
+fn Rpc.$service.event_$op() -> String { "$method" }
+
+@export fn $method($arg) -> bool {
+    provide { $provider } {
+        Web.fetch_with("$verb","/rpc/$method","Content-Type: application/json",$payload,Rpc.$service.event_$op())
+    }
+}
+
+fn Rpc.$service.read_$op(value:String) -> Result<$output,$error> {
+    let bad = $error { code:0, message:"Invalid or missing response" };
+    if !value.starts_with("200\n") {
+        if value.len() >= 4 && value.byte_at(3) == 10 {
+            match $error::from_json(value.slice(4,value.len())) {
+                Ok(e) => if value.starts_with(e.code.to_string().concat("\n")) { Err(e) } else { Err(bad) },
+                Err(_e) => Err(bad),
+            }
+        } else { Err(bad) }
+    } else {
+        let data = Rpc.data(value);
+        if data == "" { Err(bad) } else { $read }
+    }
+}
+"#
+}
+
+fn Emit.Remote.client_prelude() -> String {
+    r#"
+struct RpcMeta { ticket:String }
+
+fn Rpc.ticket(value:String) -> String {
+    if !value.starts_with("200\n") { "" } else {
+        match RpcMeta::from_json(value.slice(4,value.len())) {
+            Ok(meta) => if meta.ticket.len() <= 20 { meta.ticket } else { "" },
+            Err(_e) => "",
+        }
+    }
+}
+
+fn Rpc.data(value:String) -> String {
+    let ticket = Rpc.ticket(value);
+    let prefix = "200\n{\"ticket\":\"".concat(ticket).concat("\",\"data\":");
+    if ticket == "" || !value.starts_with(prefix) || !value.ends_with("}") { "" }
+    else { value.slice(prefix.len(),value.len().sat_sub(1)) }
+}
+"#
+}
+
+fn Emit.Remote.collect(+ts:TokStream,+parts:SplitRes,+idx:Emit.Remote.Index) -> Result<Vec<Emit.Remote.Op>,Emit.Remote.Diagnostic> {
+    let (ops,_seen) = for (items,seen) = (Vec::new(),Core.Util.empty_u64_map()); i in 0..parts.names.len() {
+        let +service = parts.names.get_str(i);
+        let +mark = idx.attrs.get_u64(service);
+        if mark == 0 { (items,seen) } else {
+            let +start = mark.wrap_add(4);
+            let +end = parts.tends.get_u64(i).sat_sub(1);
+            let _valid = Emit.Remote.require(ts,mark,!(parts.kinds.get_str(i) != "effect" || ts.texts.get_str(mark.wrap_add(1)) != "effect" || ts.kinds.get_u64(mark.wrap_add(3)) != 6 || start >= end || ts.kinds.get_u64(end) != 7),"@remote must directly precede a nonempty effect")?;
+            let (_p,next,names) = for (p,arr,used) = (start,items,seen); step in start..end {
+                if p >= end { break (p,arr,used) } else {
+                    let +op = Emit.Remote.operation(ts,p,service,idx)?;
+                    let +key = service.concat(".").concat(op.name);
+                    let _unique = Emit.Remote.require(ts,p,!used.contains(key),"duplicate operation ".concat(key))?;
+                    (op.next,arr.push(op),used.insert(key,1))
+                }
+            };
+            (next,names)
+        }
+    };
+    Ok(ops)
+}
+
+fn Emit.Remote.decode(many:bool) -> String {
+    if many { r#"
+    if data == "[]" { Ok(Vec::new()) }
+    else if !data.starts_with("[") || !data.ends_with("]") { Err(bad) }
+    else {
+        let parts = data.slice(1,data.len().sat_sub(1)).split(",\n");
+        let records = for items = Vec::new(); line in parts {
+            match $record::from_json(line) {
+                Ok(row) => if row.to_json() == line { items.push(row) } else { break items },
+                Err(_e) => break items,
+            }
+        };
+        if records.len() == parts.len() { Ok(records) } else { Err(bad) }
+    }
+"# } else { r#"
+    match $record::from_json(data) {
+        Ok(row) => if row.to_json() == data { Ok(row) } else { Err(bad) },
+        Err(_e) => Err(bad),
+    }
+"# }
+}
+
+fn Emit.Remote.encode(many:bool) -> String {
+    if many { r#"
+    let rows = for s = ""; row in value {
+        let sep = if s == "" { "" } else { ",\n" };
+        s.concat(sep).concat(row.to_json())
+    };
+    "[".concat(rows).concat("]")
+"# } else { "value.to_json()" }
+}
+
+fn Emit.Remote.failure(+src:String,+ts:TokStream,+message:String) -> (String,TokStream) {
+    (src,TokStream { kinds:ts.kinds,texts:ts.texts,lines:ts.lines,cols:ts.cols,offsets:ts.offsets,err:message })
+}
+
+fn Emit.Remote.handlers(+ops:Vec<Emit.Remote.Op>,+ts:TokStream,+idx:Emit.Remote.Index) -> Result<String,Emit.Remote.Diagnostic> {
+    let (gen,last,required) = for (buf,prev,caps) = (StrBuf::new(),"Rpc.missing","Crypto"); op in ops {
+        let +handler = Emit.Remote.bind(ts,idx,op)?;
+        let +next = for all = caps; cap in handler.caps.split(",") {
+            if cap == "" || ",".concat(all).concat(",").contains(",".concat(cap).concat(",")) { all }
+            else { all.concat(",").concat(cap) }
+        };
+        let +src = Emit.Remote.native(op,prev,handler.args,next);
+        (buf.push(src),"Rpc.".concat(op.service).concat(".route_").concat(op.name),next)
+    };
+    Ok(gen.push(Emit.Remote.server_prelude().replace("$route",last).replace("$caps",required)).finish())
+}
+
+fn Emit.Remote.index(+ts:TokStream,+parts:SplitRes) -> Emit.Remote.Index {
+    let (records,fns,attrs) = for (rs,fs,ms) = (Core.Str.empty_str_map(),Core.Util.empty_u64_map(),Core.Util.empty_u64_map()); i in 0..parts.names.len() {
+        let +name = parts.names.get_str(i);
+        let +kind = parts.kinds.get_str(i);
+        let +start = parts.tstarts.get_u64(i);
+        let (p,mark) = for (k,m) = (start,0); step in start..parts.tends.get_u64(i) {
+            if ts.kinds.get_u64(k) != 26 { break (k,m) } else {
+                let +next = Syntax.Token.skip_attr(ts,k);
+                (next,if ts.texts.get_str(k.wrap_add(1)) == "remote" { k.wrap_add(1) } else { m })
+            }
+        };
+        let +ms1 = if mark > 0 { ms.insert(name,mark) } else { ms };
+        if kind == "struct" && ts.kinds.get_u64(p.wrap_add(2)) == 6 {
+            let +fields = Check.DeclTypes.collect_struct_fields(ts.kinds.len(),ts,p.wrap_add(3),name,"",Core.Str.empty_str_map());
+            (rs.insert(name,fields.struct_fields.get_str("$fields:".concat(name))),fs,ms1)
+        } else if kind == "fn" { (rs,fs.insert(name,p.wrap_add(1)),ms1) }
+        else { (rs,fs,ms1) }
+    };
+    Emit.Remote.Index { records:records,functions:fns,attrs:attrs }
+}
+
+fn Emit.Remote.input(+src0:String,web:bool) -> (String,TokStream) {
+    let +base = Ir.Coro.expand_source(src0);
+    let +src = base.concat(Emit.Core.std_prelude_for(base));
+    let +ts = Syntax.Lex.lex_source(src);
+    if ts.err != "" || !base.contains("remote") || !Emit.Remote.marked(ts) { (src,ts) } else {
+        let +raw = Syntax.Lex.lex_source(base);
+        let +parts = Ir.Split.split_decls_loop(raw.kinds.len().wrap_add(2),base,raw,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
+        if parts.err != "" { Emit.Remote.failure(base,raw,parts.err) }
+        else { match Emit.Remote.project(base,raw,parts,web) {
+            Err(e) => Emit.Remote.failure(base,raw,e.message),
+            Ok(expanded) => {
+                let +input = expanded.concat(Emit.Core.std_prelude_for(expanded));
+                (input,Syntax.Lex.lex_source(input))
+            },
+        } }
+    }
+}
+
+fn Emit.Remote.invoke(empty:bool) -> String {
+    if empty { "Rpc.$service.reply_$op($method($args))" } else { r#"
+    let json = body.trim();
+    if !json.starts_with("{") || !json.ends_with("}") { Rpc.error(400,"Expected JSON object") }
+    else {
+        match $input::from_json(json) {
+            Ok(request) => Rpc.$service.reply_$op($method($args)),
+            Err(_e) => Rpc.error(400,"Invalid request"),
+        }
+    }
+"# }
+}
+
+fn Emit.Remote.links(+service:String,+decl:TokStream,+refs:Map<String,u64>) -> Vec<String> {
+    let +dispatch = refs.contains("Rpc.dispatch");
+    let +rpc = "Rpc.".concat(service).concat(".");
+    let (targets,used) = for (list,hit) = (Core.Str.empty_strs(),dispatch); i in 0..decl.kinds.len() {
+        if decl.texts.get_str(i) != "fn" { (list,hit) } else {
+            let +op = decl.texts.get_str(i.wrap_add(1));
+            let +method = service.concat(".").concat(op);
+            let +call = dispatch || refs.contains(rpc.concat("call_").concat(op));
+            let +uses = call || refs.contains(method) || refs.contains(rpc.concat("event_").concat(op)) || refs.contains(rpc.concat("read_").concat(op));
+            (if call { list.push(method) } else { list },hit || uses)
+        }
+    };
+    if used && Emit.Remote.marked(decl) { targets.push(service) } else { Core.Str.empty_strs() }
+}
+
+fn Emit.Remote.lower_web(+source:String) -> (IrMod,SymTables) {
+    let (src,ts) = Emit.Remote.input(source,true);
+    let +out = Emit.Build.lower_tokens(src,ts,true,false);
+    (out.im,out.syms)
+}
+
+fn Emit.Remote.marked(+ts:TokStream) -> bool {
+    for found = false; i in 0..ts.kinds.len() {
+        if ts.kinds.get_u64(i) == 26 && ts.texts.get_str(i.wrap_add(1)) == "remote" { break true } else { found }
+    }
+}
+
+fn Emit.Remote.native(+op:Emit.Remote.Op,+prev:String,+args:String,+caps:String) -> String {
+    let +src = Emit.Remote.native_template().replace("$encode",Emit.Remote.encode(op.many))
+        .replace("$call",Emit.Remote.invoke(op.input.is_empty()))
+        .replace("$args",args).replace("$prev",prev).replace("$caps",caps);
+    Emit.Remote.render(op,src)
+}
+
+fn Emit.Remote.native_template() -> String {
+    r#"
+fn Rpc.$service.encode_$op(value:$output) -> String { $encode }
+
+fn Rpc.$service.reply_$op(result: Result<$output,$error>) -> (u64,String) needs { Crypto } {
+    match result {
+        Ok(value) => (200,Rpc.envelope(Rpc.$service.encode_$op(value))),
+        Err(e) => (e.code,e.to_json()),
+    }
+}
+
+fn Rpc.$service.call_$op(db:String,body:String) -> (u64,String) needs { $caps } {
+    $call
+}
+
+fn Rpc.$service.route_$op(db:String,path:String,verb:String,body:String) -> (u64,String) needs { $caps } {
+    if path != "/rpc/$method" { $prev(db,path,verb,body) }
+    else if verb != "$verb" { Rpc.error(405,"Method not allowed") }
+    else { Rpc.$service.call_$op(db,body) }
+}
+"#
+}
+
+fn Emit.Remote.operation(+ts:TokStream,p:u64,+service:String,+idx:Emit.Remote.Index) -> Result<Emit.Remote.Op,Emit.Remote.Diagnostic> {
+    let +name = ts.texts.get_str(p.wrap_add(1));
+    let +method = service.concat(".").concat(name);
+    let +params = Parse.Syntax.parse_params(ts,p.wrap_add(2),Core.Util.empty_u64_map());
+    let +input = params.vtypes.get_str("$ptys");
+    let +ret = Check.TypeRef.parse_type_ref(ts,params.pos.wrap_add(1));
+    let +out = Core.Util.res_ok_ty(ret.bty);
+    let +fail = Core.Util.res_err_ty(ret.bty);
+    let +many = out.starts_with("Vec<") && out.ends_with(">");
+    let +rec = if many { out.slice(4,out.len().sat_sub(1)) } else { out };
+    let +fields = idx.records.get_str(fail);
+    let +simple = if input == "" { params.pos == p.wrap_add(4) } else {
+        params.pos == p.wrap_add(7) && ts.kinds.get_u64(p.wrap_add(3)) == 1 && ts.texts.get_str(p.wrap_add(4)) == ":"
+    };
+    let +detail = if ts.texts.get_str(p) != "fn" || ts.kinds.get_u64(p.wrap_add(1)) != 1 || name.contains(".") || ts.kinds.get_u64(p.wrap_add(2)) != 4 {
+        "expected a named method"
+    } else if ts.kinds.get_u64(params.pos) != 15 || ts.kinds.get_u64(ret.pos) != 13 || !ret.bty.starts_with("Result<") {
+        "expected -> Result<Record or Vec<Record>, Failure> followed by a semicolon"
+    } else if !simple || input.contains(";") || (input != "" && !Emit.Remote.plain(idx.records.get_str(input))) {
+        "expected zero arguments or one flat request record with String or u64 fields"
+    } else if !Emit.Remote.plain(idx.records.get_str(rec)) {
+        "unsupported response ".concat(out).concat(", expected a flat record or vector of records with String or u64 fields")
+    } else if fields != "code:u64,message:String" && fields != "message:String,code:u64" {
+        "failure must be a record with code:u64 and message:String"
+    } else { "" };
+    if detail != "" { Err(Emit.Remote.problem(ts,p,method.concat(" ").concat(detail))) }
+    else { Ok(Emit.Remote.Op { service:service,name:name,input:input,output:out,failure:fail,record:rec,many:many,pos:p,next:ret.pos.wrap_add(1) }) }
+}
+
+fn Emit.Remote.plain(+fields:String) -> bool {
+    fields != "" && for ok = true; f in fields.split(",") {
+        ok && (f.ends_with(":String") || f.ends_with(":u64"))
+    }
+}
+
+fn Emit.Remote.problem(+ts:TokStream, pos:u64, +detail:String) -> Emit.Remote.Diagnostic {
+    Emit.Remote.Diagnostic { message: Core.Fmt.fmt_diag("RemoteContract",ts,pos,detail,"use @remote effect Service { fn op(request: Input) -> Result<Output, Failure>; }") }
+}
+
+fn Emit.Remote.project(+base:String,+ts:TokStream,+parts:SplitRes,web:bool) -> Result<String,Emit.Remote.Diagnostic> {
+    let +idx = Emit.Remote.index(ts,parts);
+    let +ops = Emit.Remote.collect(ts,parts,idx)?;
+    let +native = for found = false; op in ops {
+        found || idx.functions.contains(op.service.concat(".").concat(op.name))
+    };
+    let _role = Emit.Remote.require(ts,0,!native || !web,"server handlers cannot be linked into a browser bundle")?;
+    let (source,offset) = for (buf,last) = (StrBuf::new(),0); i in 0..parts.names.len() {
+        let +name = parts.names.get_str(i);
+        let +reserved = name.starts_with("Rpc.") || name == "RpcMeta" || name == "RpcFailure";
+        let _free = Emit.Remote.require(ts,parts.tstarts.get_u64(i),!reserved,"reserved remote binding ".concat(name))?;
+        if idx.attrs.contains(name) {
+            let +start = ts.offsets.get_u64(parts.tstarts.get_u64(i));
+            let +end = ts.offsets.get_u64(parts.tends.get_u64(i).sat_sub(1)).wrap_add(1);
+            let +masked = for out = buf.push(base.slice(last,start)); k in start..end {
+                out.push(if base.byte_at(k) == 10 { "\n" } else { " " })
+            };
+            (masked,end)
+        } else { (buf,last) }
+    };
+    let +bindings = if native { Emit.Remote.handlers(ops,ts,idx)? } else {
+        let +out = for acc = StrBuf::new().push(Emit.Remote.client_prelude()); op in ops {
+            acc.push(Emit.Remote.browser(op,web))
+        };
+        out.finish()
+    };
+    Ok(source.push(base.slice(offset,base.len())).push("\n").push(bindings).finish())
+}
+
+fn Emit.Remote.render(+op:Emit.Remote.Op,+source:String) -> String {
+    let +empty = op.input.is_empty();
+    let +method = op.service.concat(".").concat(op.name);
+    source.replace("$op",op.name).replace("$service",op.service).replace("$method",method)
+        .replace("$arg",if empty { "" } else { "request: ".concat(op.input) })
+        .replace("$payload",if empty { "\"\"" } else { "request.to_json()" })
+        .replace("$input",op.input).replace("$output",op.output).replace("$error",op.failure)
+        .replace("$record",op.record).replace("$verb",if empty { "GET" } else { "POST" })
+}
+
+fn Emit.Remote.require(+ts:TokStream,p:u64,ok:bool,+reason:String) -> Result<bool,Emit.Remote.Diagnostic> {
+    if ok { Ok(true) } else { Err(Emit.Remote.problem(ts,p,reason)) }
+}
+
+fn Emit.Remote.server_prelude() -> String {
+    r#"
+struct RpcFailure { code:u64, message:String }
+
+fn Rpc.error(code:u64,message:String) -> (u64,String) {
+    (code,RpcFailure { code:code,message:message }.to_json())
+}
+
+fn Rpc.envelope(data:String) -> String needs { Crypto } {
+    "{\"ticket\":\"".concat(Crypto.random_u64().to_string()).concat("\",\"data\":").concat(data).concat("}")
+}
+
+fn Rpc.dispatch(db:String,path:String,verb:String,body:String) -> (u64,String) needs { $caps } {
+    $route(db,path,verb,body)
+}
+
+fn Rpc.missing(db:String,path:String,verb:String,body:String) -> (u64,String)  {
+    Rpc.error(404,"Not found")
+}
+"#
+}
+
