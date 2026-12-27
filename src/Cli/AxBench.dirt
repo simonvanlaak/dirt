@@ -1,0 +1,192 @@
+struct Cli.AxBench.Output { rc: u64, out: String, err: String, bytes: u64 }
+
+struct Cli.AxBench.Step { json: String, reason: String, warnings: u64, fatal: bool }
+
+fn Cli.AxBench.binary(+path: String) -> String needs { Process } {
+    if path == "" { Core.Hash.running_executable() } else {
+        let target = if path.contains("/") { path } else if path.starts_with("-") { "" } else { Core.Text.first_out_line(Core.Proc.run_out("/usr/bin/which",path,"","","","")) };
+        let result = Core.Proc.run_out("/usr/bin/realpath","-e","--",target,"","");
+        if result.starts_with("0\n") { Core.Text.first_out_line(result) } else { "" }
+    }
+}
+
+fn Cli.AxBench.cleanup(+dir: String) -> bool needs { Process } {
+    dir.starts_with("/tmp/apparent-dev-ax-") && dir.len() == 27 && Core.Proc.run_out("/bin/rm","-rf","--",dir,"","").starts_with("0\n")
+}
+
+@register(CliCommand, "bench ax")
+fn Cli.AxBench.command(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process } {
+    let f = call.options;
+    let path = f.get_str("--telemetry");
+    if f.contains("--telemetry") && f.contains("--dirt-bin") { Cli.Result.failure("ConflictingFlags","Use either --dirt-bin or --telemetry") } else {
+        let (rc,json) = if f.contains("--telemetry") {
+            let file = if path == "-" { "/dev/stdin" } else { path };
+            match Fs.read_file(file) {
+                Result::Ok(raw) => Cli.AxStats.summarize(raw),
+                Result::Err(_e) => (3,"{\"error\":\"cannot read telemetry\"}"),
+            }
+        } else {
+            let target = f.get_str("--dirt-bin");
+            Cli.AxBench.replay(Cli.AxBench.binary(target))
+        };
+        let rows = Core.Str.empty_strs().push(json);
+        Cli.Contract.Result { status: rc, code: Cli.Result.code(rc), lines: rows, records: rows, details: "{}", diagnostics: "" }
+    }
+}
+
+fn Cli.AxBench.cost(+cmds: Vec<String>) -> String {
+    let (counts, _edited, _seen) = for (m,changed,seen) = (Core.Util.empty_u64_map(),false,Core.Str.empty_str_map()); cmd in cmds {
+        let args = cmd.split(" ");
+        let verb = args.get_str(0);
+        if Cli.AxStats.read(verb) || cmd.starts_with("proof explain ") || Core.Args.has_flag(args,"--dry-run") {
+            let first = if changed { m } else { Cli.TelemetryReport.inc(m,"before",1) };
+            (if seen.contains(cmd) { Cli.TelemetryReport.inc(first,"again",1) } else { first }, changed, seen.insert(cmd,cmd))
+        } else if Cli.AxStats.edit(verb) {
+            (if verb == "reset" { Cli.TelemetryReport.inc(m,"resets",1) } else { m },true,Core.Str.empty_str_map())
+        } else { (m,changed,seen) }
+    };
+    let before = counts.get_u64("before");
+    let again = counts.get_u64("again");
+    let resets = counts.get_u64("resets");
+    f"\"reads_before_edit\":${before},\"repeated_reads\":${again},\"reset_calls\":${resets}"
+}
+
+fn Cli.AxBench.environment(+dir: String) -> Vec<String> {
+    Core.Str.empty_strs().push("PATH=/bin:/usr/bin").push(f"HOME=${dir}").push(f"TMPDIR=${dir}")
+        .push(f"DIRT_DB=${dir}/dirt.db").push("AX_LIMIT=2")
+        .push(f"DIRT_TELEMETRY_LOG=${dir}/events.jsonl").push("DIRT_TELEMETRY_ORIGIN=benchmark")
+}
+
+fn Cli.AxBench.error_line(+s: String) -> bool {
+    if s.starts_with("error:") { true }
+    else if s.starts_with("error[") {
+        let end = Core.Diag.code_end(s.len(),s,6);
+        end > 6 && s.slice(end,s.len()).starts_with("]:")
+    } else { false }
+}
+
+fn Cli.AxBench.fatal(+out: String) -> bool {
+    for found = false; line in out.lines() {
+        if line.contains("error") {
+            let located = for hit = false; i in 0..line.len() {
+                if line.byte_at(i) == 58 {
+                    let p = i.wrap_add(1);
+                    let a = Core.Diag.digits_end(line.len(),line,p);
+                    let q = a.wrap_add(1);
+                    let b = Core.Diag.digits_end(line.len(),line,q);
+                    if a > p && b > q && b < line.len() && line.byte_at(a) == 58 && line.byte_at(b) == 58 && Cli.AxBench.error_line(line.slice(b.wrap_add(1),line.len()).trim()) { break true } else { hit }
+                } else { hit }
+            };
+            if located || Cli.AxBench.error_line(line.trim()) { break true } else { found }
+        } else { found }
+    }
+}
+
+fn Cli.AxBench.inputs(+c: Cli.Contract.Call) -> Cli.Contract.Call needs { Env } {
+    let opts = c.options;
+    if opts.contains("--dirt-bin") || opts.contains("--telemetry") { c } else {
+        let flags = opts.insert("--dirt-bin",Env.get("DIRT_BIN"));
+        Cli.Contract.Call { context: c.context, db: c.db, branch: c.branch, path: c.path, options: flags, operands: c.operands }
+    }
+}
+
+fn Cli.AxBench.replay(+bin: String) -> (u64,String) needs { Fs, Process } {
+    let digest = Core.Hash.probe_file_hash(bin);
+    if digest == "absent" { (1,"{\"ok\":false,\"error\":\"Dirt binary unavailable\"}") } else {
+        let cases = "ox 16 4\nlsp 6 2\neffect 4 0\nbrowser 3 0\nworker 3 0".split("\n");
+        let (ok,items) = for (passed,v) = (true,Core.Str.empty_strs()); row in cases {
+            let cols = row.split(" ");
+            let (good,item) = Cli.AxBench.task(bin,cols.get_str(0),Core.Str.str_to_u64(cols.get_str(1)),Core.Str.str_to_u64(cols.get_str(2)));
+            (passed && good,v.push(item))
+        };
+        let stable = Core.Hash.probe_file_hash(bin) == digest;
+        let err = if stable { "" } else { ",\"error\":\"compiler changed during replay\"" };
+        let status = if ok && stable { "true" } else { "false" };
+        let tasks = Cli.Registry.join(items,",");
+        (if ok && stable { 0 } else { 1 },f"{\"compiler_sha256\":\"${digest}\",\"tasks\":{${tasks}},\"ok\":${status}${err}}")
+    }
+}
+
+fn Cli.AxBench.run(+bin: String, +dir: String, +cmd: String, +source: String, setup: bool) -> Cli.AxBench.Output needs { Fs, Process } {
+    let args = cmd.split(" ");
+    let head = Core.Str.empty_strs().push("/bin/sh").push("-c").push("exec \"$@\" < stdin").push("ax").push(bin);
+    let argv = Cli.Args.drop_prefix_loop(args.len(),args,0,if setup { head } else { head.push("-b").push("task") });
+    let stdout = dir.concat("/stdout");
+    let stderr = dir.concat("/stderr");
+    if !Core.Fs.write_ok(dir.concat("/stdin"),source) { Cli.AxBench.Output { rc: 3, out: "", err: "cannot stage input", bytes: 0 } } else {
+        match Process.exec(argv,Cli.AxBench.environment(dir),true,dir,120000,stdout,stderr) {
+            Result::Ok(code) => {
+                let rc = if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) };
+                let bytes = Core.Fs.size_or(stdout,0).wrap_add(Core.Fs.size_or(stderr,0));
+                Cli.AxBench.Output { rc: rc, out: Core.Fs.read_or(stdout,""), err: Core.Fs.read_or(stderr,""), bytes: bytes }
+            },
+            Result::Err(_e) => Cli.AxBench.Output { rc: 127, out: "", err: "process failed or timed out", bytes: 0 },
+        }
+    }
+}
+
+fn Cli.AxBench.step(+bin: String, +dir: String, +name: String, +row: String, setup: bool) -> Cli.AxBench.Step needs { Fs, Process } {
+    let fields = row.split("\t");
+    let cmd = fields.get_str(0);
+    let start = Db.QueueRun.elapsed_ms();
+    let result = Cli.AxBench.run(bin,dir,cmd,fields.get_str(1),setup);
+    let rc = result.rc;
+    let out = result.out;
+    let err = result.err;
+    let bytes = result.bytes;
+    let ms = Db.QueueRun.elapsed_ms().sat_sub(start);
+    let text = f"${out}\n${err}";
+    let warnings = text.split("check_warn:").len().sat_sub(1);
+    let fatal = rc == 0 && Cli.AxBench.fatal(text);
+    let is_setup = if setup { "true" } else { "false" };
+    let failed = if fatal { "true" } else { "false" };
+    let json = f"{\"command\":\"${cmd.json_escape()}\",\"setup\":${is_setup},\"exit\":${rc},\"ms\":${ms},\"bytes\":${bytes},\"warnings\":${warnings},\"fatal_on_success\":${failed}}";
+    let problem = if rc != 0 || fatal {
+        let tail = text.slice(text.len().sat_sub(1200),text.len());
+        f"${cmd} exited ${rc}: ${tail}"
+    } else if setup { "" }
+    else if name == "effect" && warnings > 0 { f"effect fixture warned during ${cmd}" }
+    else { Cli.AxCases.validate(dir,fields.get_str(2),out.trim()) };
+    Cli.AxBench.Step { json: json, reason: problem, warnings: if setup { 0 } else { warnings }, fatal: fatal && !setup }
+}
+
+fn Cli.AxBench.task(+bin: String, +name: String, budget: u64, merged: u64) -> (bool,String) needs { Fs, Process } {
+    let dir = Cli.AxBench.temp();
+    let setup = "guide skill\ninit\nbranch create task".split("\n");
+    let plan = Cli.AxCases.plan(name);
+    let rows = Cli.Args.drop_prefix_loop(plan.len(),plan,0,setup);
+    let initial = if dir == "" { "cannot create workspace" } else if plan.len() == 0 { "missing workload" } else { "" };
+    let (steps,metrics,error) = for (log,m,problem) = (Core.Str.empty_strs(),Core.Util.empty_u64_map(),initial); row in rows {
+        if problem != "" { break (log,m,problem) } else {
+            let preparing = log.len() < setup.len();
+            let step = Cli.AxBench.step(bin,dir,name,row,preparing);
+            let next = Cli.TelemetryReport.inc(m,"warnings",step.warnings);
+            (log.push(step.json),if step.fatal { Cli.TelemetryReport.inc(next,"fatal",1) } else { next },step.reason)
+        }
+    };
+    let removed = if dir == "" { true } else { Cli.AxBench.cleanup(dir) };
+    let n = steps.len().sat_sub(setup.len());
+    let cmds = for v = Core.Str.empty_strs(); i in 0..n { v.push(plan.get_str(i).split("\t").get_str(0)) };
+    let cost = Cli.AxBench.cost(cmds);
+    let problem = if !removed { f"workspace cleanup failed ${dir} ${error}" } else if error != "" { error } else if n > budget { "command budget exceeded" } else { "" };
+    let success = problem.is_empty();
+    let ratio = if merged > 0 && success { f",\"commands_per_merged_definition\":${Cli.TelemetryReport.fmt_fixed2(n,merged)}" } else { "" };
+    let message = if problem.is_valid_utf8() { problem } else { "command failed with non-UTF-8 diagnostics" };
+    let err = if success { "" } else { f",\"error\":\"${message.json_escape()}\"" };
+    let body = Cli.Registry.join(steps,",");
+    let fatal = metrics.get_u64("fatal");
+    let warnings = metrics.get_u64("warnings");
+    (success,f"\"${name}\":{\"budget\":${budget},\"steps\":[${body}],\"commands\":${n}${ratio},${cost},\"fatal_on_success\":${fatal},\"warnings\":${warnings}${err}}")
+}
+
+fn Cli.AxBench.temp() -> String needs { Process } {
+    let r = Core.Proc.run_out("/usr/bin/mktemp","-d","/tmp/apparent-dev-ax-XXXXXX","","","");
+    if r.starts_with("0\n/tmp/apparent-dev-ax-") { Core.Text.first_out_line(r) } else { "" }
+}
+
+law Cli.AxBench.isolated(+dir: String) -> {
+    Cli.AxBench.environment(dir).len() == 7
+    && Cli.AxBench.environment(dir).get_str(3) == "DIRT_DB=".concat(dir).concat("/dirt.db")
+    && Cli.AxBench.environment(dir).get_str(6) == "DIRT_TELEMETRY_ORIGIN=benchmark"
+}
+

@@ -1,0 +1,60 @@
+host_test Test.AxStats.invalid() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let binary = Cli.AxBench.binary(Test.SuiteLang.suite_dirt_bin());
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let input = "{\n[]\nnull\n{\"cmd\":\"cat\",\"exit_code\":false}\n{\"cmd\":\"cat\",\"exit\":1,\"exit_code\":0,\"bytes\":3}\n";
+            let result = Cli.AxBench.run(binary,dir,"bench ax --telemetry -",input,true);
+            let removed = Cli.AxBench.cleanup(dir);
+            assert(removed,"remove telemetry workspace")
+                .wrap_add(assert_eq(result.rc,1,"telemetry exit status"))
+                .wrap_add(assert_eq(result.out.trim(),"{\"by_origin\":{},\"interactions\":{},\"invalid_lines\":5}","invalid counters and privacy"))
+        }
+    }
+}
+
+host_test Test.AxStats.origins() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let binary = Cli.AxBench.binary(Test.SuiteLang.suite_dirt_bin());
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let input = "{\"cmd\":\"check\",\"exit_code\":6,\"branch\":\"/tmp/dt_mut_1.dirt\",\"origin\":\"agent\"}\n{\"cmd\":\"check\",\"exit_code\":0,\"branch\":\"_m_dev\",\"origin\":\"agent\"}\n{\"cmd\":\"check\",\"exit_code\":6,\"branch\":\"--budgets\",\"origin\":\"agent\"}\n{\"cmd\":\"check\",\"exit_code\":137,\"branch\":\"private\",\"origin\":\"agent\"}\n{\"cmd\":\"tee\",\"exit_code\":0,\"branch\":\"private\",\"origin\":\"unknown\"}\n{\"cmd\":\"check\",\"exit_code\":6,\"origin\":\"selftest\",\"error_code\":\"LawRequired\"}\n{\"cmd\":\"cat\",\"exit\":0,\"bytes\":31,\"branch\":true,\"single\":true}\n";
+            let result = Cli.AxBench.run(binary,dir,"bench ax --telemetry -",input,true);
+            let removed = Cli.AxBench.cleanup(dir);
+            assert(removed,"remove telemetry workspace")
+                .wrap_add(assert_eq(result.rc,0,"telemetry exit status"))
+                .wrap_add(assert_eq(result.out.trim(),"{\"by_origin\":{\"agent\":{\"events\":1,\"failures\":1,\"failed_checks\":1,\"exit_137\":1,\"errors.exit_137\":1},\"mutation\":{\"events\":1,\"failures\":1,\"failed_checks\":1,\"errors.exit_6\":1},\"selftest\":{\"events\":1,\"failures\":1,\"failed_checks\":1,\"errors.LawRequired\":1},\"internal_or_unattributed\":{\"events\":2,\"failures\":1,\"failed_checks\":1,\"errors.exit_6\":1},\"unknown\":{\"events\":1}},\"interactions\":{\"calls\":1,\"bytes\":31,\"reads\":1,\"edits\":0,\"resets\":0,\"failures\":0,\"failed_checks\":0,\"single\":1,\"range\":0,\"help\":0,\"json\":0},\"invalid_lines\":0}","origins counters and privacy"))
+        }
+    }
+}
+
+host_test Test.AxStats.retry() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let binary = Cli.AxBench.binary(Test.SuiteLang.suite_dirt_bin());
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let input = "{\"cmd\":\"check\",\"exit_code\":6,\"branch\":\"a\",\"origin\":\"agent\",\"error_code\":\"PureHostTest\"}\n{\"cmd\":\"check\",\"exit_code\":0,\"branch\":\"a\",\"origin\":\"ci\"}\n{\"cmd\":\"check\",\"exit_code\":0,\"branch\":\"b\",\"origin\":\"agent\"}\n{\"cmd\":\"check\",\"exit_code\":0,\"branch\":\"a\",\"origin\":\"agent\"}\n";
+            let result = Cli.AxBench.run(binary,dir,"bench ax --telemetry -",input,true);
+            let removed = Cli.AxBench.cleanup(dir);
+            assert(removed,"remove telemetry workspace")
+                .wrap_add(assert_eq(result.rc,0,"telemetry exit status"))
+                .wrap_add(assert_eq(result.out.trim(),"{\"by_origin\":{\"agent\":{\"events\":3,\"failures\":1,\"failed_checks\":1,\"recovered_checks\":1,\"errors.PureHostTest\":1,\"retries.PureHostTest\":1},\"ci\":{\"events\":1}},\"interactions\":{},\"invalid_lines\":0}","retry counters and privacy"))
+        }
+    }
+}
+
+host_test Test.AxStats.types() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let binary = Cli.AxBench.binary(Test.SuiteLang.suite_dirt_bin());
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let input = "{\"cmd\":\"cat\",\"exit\":0,\"bytes\":-1}\n{\"cmd\":\"cat\",\"exit\":0,\"bytes\":false}\n{\"cmd\":\"cat\",\"exit_code\":1.0}\n{\"cmd\":0,\"exit_code\":1}\n{\"cmd\":\"tee\",\"exit_code\":1,\"branch\":true}\n{\"cmd\":\"tee\",\"exit_code\":1,\"error_code\":true}\n{\"cmd\":\"tee\",\"exit_code\":1,\"extra\":[1,]}\n{\"nested\":{\"exit\":3},\"cmd\":\"reset\",\"exit\":1,\"bytes\":9,\"help\":1,\"range\":true}\n";
+            let result = Cli.AxBench.run(binary,dir,"bench ax --telemetry -",input,true);
+            let removed = Cli.AxBench.cleanup(dir);
+            assert(removed,"remove telemetry workspace")
+                .wrap_add(assert_eq(result.rc,1,"telemetry exit status"))
+                .wrap_add(assert_eq(result.out.trim(),"{\"by_origin\":{},\"interactions\":{\"calls\":1,\"bytes\":9,\"reads\":0,\"edits\":1,\"resets\":1,\"failures\":1,\"failed_checks\":0,\"single\":0,\"range\":1,\"help\":0,\"json\":0},\"invalid_lines\":7}","types counters and privacy"))
+        }
+    }
+}
+

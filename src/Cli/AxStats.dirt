@@ -1,0 +1,191 @@
+struct Cli.AxStats.Text { v: String }
+
+struct Cli.AxStats.Event { cmd: String }
+
+fn Cli.AxStats.code(+v:String,+rc:String) -> String {
+    if v == "" || v == "null" || v == "false" || v == "[]" || v == "{}" || v == "0" || v == "-0" || v == "\"\"" {
+        "exit_".concat(rc)
+    } else if !v.starts_with("\"") { "" } else { Cli.AxStats.decode(v) }
+}
+
+fn Cli.AxStats.cost(+m:Map<String,u64>,+f:Map<String,String>,+cmd:String,failed:bool) -> Map<String,u64> {
+    let read = Cli.AxStats.read(cmd);
+    let edit = Cli.AxStats.edit(cmd);
+    let a = Cli.TelemetryReport.inc(m,"calls",1);
+    let b = Cli.TelemetryReport.inc(a,"bytes",Core.Str.str_to_u64(f.get_str("bytes")));
+    let n0 = Cli.TelemetryReport.inc(b,"reads",if read { 1 } else { 0 });
+    let n1 = Cli.TelemetryReport.inc(n0,"edits",if edit { 1 } else { 0 });
+    let n2 = Cli.TelemetryReport.inc(n1,"resets",if cmd == "reset" { 1 } else { 0 });
+    let n3 = Cli.TelemetryReport.inc(n2,"failures",if failed { 1 } else { 0 });
+    let n4 = Cli.TelemetryReport.inc(n3,"failed_checks",if failed && cmd == "check" { 1 } else { 0 });
+    let n5 = Cli.TelemetryReport.inc(n4,"single",if f.get_str("single") == "true" { 1 } else { 0 });
+    let n6 = Cli.TelemetryReport.inc(n5,"range",if f.get_str("range") == "true" { 1 } else { 0 });
+    let n7 = Cli.TelemetryReport.inc(n6,"help",if f.get_str("help") == "true" { 1 } else { 0 });
+    let n8 = Cli.TelemetryReport.inc(n7,"json",if f.get_str("json") == "true" { 1 } else { 0 });
+    n8
+}
+
+fn Cli.AxStats.decode(+raw: String) -> String {
+    match Cli.AxStats.Text::from_json("{\"v\":".concat(raw).concat("}")) {
+        Ok(t) => t.v, Err(_) => ""
+    }
+}
+
+fn Cli.AxStats.edit(+cmd: String) -> bool {
+    Core.Args.has_flag("tee tee-batch patch batch mv rm reset restore".split(" "),cmd)
+}
+
+fn Cli.AxStats.end(+s:String, start:u64) -> u64 {
+    let (pos,depth) = for (i,d) = (start,0); step in start..s.len() {
+        let c = s.byte_at(i);
+        if d == 0 && (c == 44 || c == 125) { break (i,d) }
+        else if c == 34 { (Core.Str.scan_str(s.len(),s,i +| 1,false),d) }
+        else if c == 123 || c == 91 { (i +| 1,d +| 1) }
+        else if c == 125 || c == 93 { (i +| 1,d -| 1) }
+        else { (i +| 1,d) }
+    };
+    pos
+}
+
+fn Cli.AxStats.fields(+s:String) -> Map<String,String> {
+    let (pos,m) = for (i,a) = (1,Core.Str.empty_str_map()); step in 0..s.len() {
+        let k = Core.Ast.skip_json_ws(s.len(),s,i);
+        if k >= s.len() || s.byte_at(k) != 34 { break (k,a) } else {
+            let e = Core.Str.scan_str(s.len(),s,k +| 1,false);
+            let name = Cli.AxStats.decode(s.slice(k,e));
+            let start = Core.Ast.skip_json_ws(s.len(),s,e) +| 1;
+            let stop = Cli.AxStats.end(s,start);
+            (stop +| 1,a.insert(name,s.slice(start,stop).trim()))
+        }
+    };
+    m
+}
+
+fn Cli.AxStats.groups(+m:Map<String,u64>,+s:Map<String,String>) -> String {
+    let names = "agent human benchmark ci mutation selftest internal_or_unattributed unknown".split(" ");
+    let groups = for out = Core.Str.empty_strs(); i in 0..names.len() {
+        let o = names.get_str(i);
+        let p = o.concat(".");
+        if !m.contains(p.concat("events")) { out } else {
+            let codes = Cli.TelemetryReport.list_keys(s,p);
+            let keys = for ks = "events failures failed_checks recovered_checks exit_137".split(" "); j in 0..codes.len() {
+                ks.push("errors.".concat(codes.get_str(j))).push("retries.".concat(codes.get_str(j)))
+            };
+            out.push("\"".concat(o).concat("\":").concat(Cli.AxStats.object(m,p,keys)))
+        }
+    };
+    "{".concat(Cli.Registry.join(groups,",")).concat("}")
+}
+
+fn Cli.AxStats.integer(+v:String) -> bool {
+    let c = if v.is_empty() { 0 } else { v.byte_at(0) };
+    (c == 45 || (c >= 48 && c <= 57)) && !v.contains(".") && !v.contains("e") && !v.contains("E")
+}
+
+fn Cli.AxStats.object(+m:Map<String,u64>,+p:String,+keys:Vec<String>) -> String {
+    let items = for out = Core.Str.empty_strs(); i in 0..keys.len() {
+        let k = keys.get_str(i);
+        let key = p.concat(k);
+        if m.contains(key) { out.push("\"".concat(k).concat("\":").concat(m.get_u64(key).to_string())) } else { out }
+    };
+    "{".concat(Cli.Registry.join(items,",")).concat("}")
+}
+
+fn Cli.AxStats.origin(+branch:String,+o:String) -> String {
+    let parts = branch.split("/");
+    if parts.get_str(parts.len() -| 1).starts_with("dt_mut_") && branch.ends_with(".dirt") { "mutation" }
+    else if branch.starts_with("_m_") || branch.starts_with("--") || branch.starts_with("/") { "internal_or_unattributed" }
+    else if o == "human" || o == "agent" || o == "benchmark" || o == "mutation" || o == "selftest" || o == "ci" { o }
+    else { "unknown" }
+}
+
+fn Cli.AxStats.read(+cmd: String) -> bool {
+    cmd == "proof explain" || Core.Args.has_flag("cat find grep diff status log context".split(" "),cmd)
+}
+
+fn Cli.AxStats.retry(+m:Map<String,u64>,+s:Map<String,String>,+o:String,+branch:String,+cmd:String,fail:bool,+code:String) -> (Map<String,u64>,Map<String,String>) {
+    let key = o.concat(":").concat(branch);
+    let retry = cmd == "check" && branch != "" && (o == "agent" || o == "human" || o == "ci" || o == "benchmark");
+    let prior = if retry { s.get_str(key) } else { "" };
+    let p = o.concat(".");
+    let a = Cli.TelemetryReport.inc(m,p.concat("events"),1);
+    let b = if prior == "" { a } else {
+        let r = Cli.TelemetryReport.inc(a,p.concat("retries.").concat(prior),1);
+        Cli.TelemetryReport.inc(r,p.concat("recovered_checks"),if fail { 0 } else { 1 })
+    };
+    let t = if retry { s.insert(key,if fail { code } else { "" }) } else { s };
+    (b,t)
+}
+
+fn Cli.AxStats.safe(+code:String) -> String {
+    let ok = for good = true; i in 0..code.len() {
+        good && Syntax.Ascii.is_ident_cont(code.byte_at(i))
+    };
+    if ok && code.len() <= 64 { code } else { "other" }
+}
+
+fn Cli.AxStats.step(+m:Map<String,u64>,+s:Map<String,String>,+f:Map<String,String>) -> (Map<String,u64>,Map<String,String>) {
+    let observed = f.contains("exit");
+    let val = f.get_str(if observed { "exit" } else { "exit_code" });
+    let rc = if val == "-0" { "0" } else { val };
+    let cmd = Cli.AxStats.decode(f.get_str("cmd"));
+    let size = f.get_str("bytes");
+    let o = f.get_str("origin");
+    let invalid = if observed { !Cli.AxStats.integer(size) || (size.starts_with("-") && size != "-0") } else {
+        (f.contains("branch") && !f.get_str("branch").starts_with("\"")) || o.starts_with("[") || o.starts_with("{") || Cli.AxStats.code(f.get_str("error_code"),rc) == ""
+    };
+    if invalid || observed == f.contains("exit_code") || !Cli.AxStats.integer(rc) || !f.get_str("cmd").starts_with("\"") {
+        (Cli.TelemetryReport.inc(m,"invalid",1),s)
+    } else if observed { (Cli.AxStats.cost(m,f,cmd,rc != "0"),s) }
+    else { Cli.AxStats.write(m,s,f,cmd,rc) }
+}
+
+fn Cli.AxStats.summarize(+raw:String) -> (u64,String) {
+    let lines = raw.lines();
+    let (m,s) = for (a,b) = (Core.Util.empty_u64_map(),Core.Str.empty_str_map()); i in 0..lines.len() {
+        let line = lines.get_str(i);
+        if Cli.AxStats.valid(line) && line.trim().starts_with("{") { Cli.AxStats.step(a,b,Cli.AxStats.fields(line.trim())) }
+        else { (Cli.TelemetryReport.inc(a,"invalid",1),b) }
+    };
+    let keys = "calls bytes reads edits resets failures failed_checks single range help json".split(" ");
+    let invalid = m.get_u64("invalid");
+    let report = "{\"by_origin\":".concat(Cli.AxStats.groups(m,s)).concat(",\"interactions\":").concat(Cli.AxStats.object(m,"",keys)).concat(",\"invalid_lines\":").concat(invalid.to_string()).concat("}");
+    (if invalid == 0 { 0 } else { 1 },report)
+}
+
+fn Cli.AxStats.valid(+raw: String) -> bool {
+    raw.is_valid_utf8() && match Cli.AxStats.Event::from_json(raw) {
+        Ok(_event) => true,
+        Err(_e) => false,
+    }
+}
+
+fn Cli.AxStats.write(+m:Map<String,u64>,+s:Map<String,String>,+f:Map<String,String>,+cmd:String,+rc:String) -> (Map<String,u64>,Map<String,String>) {
+    let branch = Cli.AxStats.decode(f.get_str("branch"));
+    let o = Cli.AxStats.origin(branch,Cli.AxStats.decode(f.get_str("origin")));
+    let code = Cli.AxStats.safe(Cli.AxStats.code(f.get_str("error_code"),rc));
+    let fail = rc != "0";
+    let p = o.concat(".");
+    let (b,t) = Cli.AxStats.retry(m,s,o,branch,cmd,fail,code);
+    if !fail { (b,t) } else {
+        let c = Cli.TelemetryReport.inc(b,p.concat("failures"),1);
+        let d = Cli.TelemetryReport.inc(c,p.concat("errors.").concat(code),1);
+        let e = if cmd == "check" { Cli.TelemetryReport.inc(d,p.concat("failed_checks"),1) } else { d };
+        let g = if rc == "137" { Cli.TelemetryReport.inc(e,p.concat("exit_137"),1) } else { e };
+        (g,Cli.TelemetryReport.add_list_key(t,p,code))
+    }
+}
+
+law Cli.AxStats.excludes_fractions(+token: String) -> {
+    Cli.AxStats.integer(token) == (if token.is_empty() { false } else {
+        (token.byte_at(0) == 45 || (token.byte_at(0) >= 48 && token.byte_at(0) <= 57))
+        && !token.contains(".") && !token.contains("e") && !token.contains("E")
+    })
+}
+
+law Cli.AxStats.fallback(+rc: String) -> {
+    Cli.AxStats.code("",rc) == "exit_".concat(rc)
+    && Cli.AxStats.code("null",rc) == Cli.AxStats.code("",rc)
+    && Cli.AxStats.code("true",rc) == ""
+}
+

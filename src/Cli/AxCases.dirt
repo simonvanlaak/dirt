@@ -1,0 +1,105 @@
+@register(AxCasePlan, "browser") fn Cli.AxCases.browser() -> Vec<String> {
+    Vec::new()
+        .push("tee --msg benchmark\t@export fn app_mount(root: u64) -> u64 { root.wrap_add(1) }\n\tok")
+        .push("cat --changed --kind fn --signatures\t\tmount")
+        .push("build --target web --out browser.html\t\thtml")
+}
+
+@register(AxCasePlan, "effect") fn Cli.AxCases.effect() -> Vec<String> {
+    Vec::new()
+        .push("tee --msg benchmark\tfn Config.limit() -> String needs { Env } { Env.get(\"AX_LIMIT\") }\nhost_test Rt.Config.limit() { provide { RealEnv } { if Config.limit() == \"2\" { 0 } else { 1 } } }\n\tok")
+        .push("find --needs Env --names\t\tnames Config.limit")
+        .push("test --only Rt.Config.limit\t\tconfig")
+        .push("check\t\tok")
+}
+
+@register(AxCasePlan, "lsp") fn Cli.AxCases.lsp() -> Vec<String> {
+    Vec::new()
+        .push("tee --msg benchmark\tfn Lsp.id(x: u64) -> u64 { x }\nlaw Lsp.keeps_id(x: u64) -> { Lsp.id(x) == x }\n\tok")
+        .push("mv Lsp.id Lsp.keeps_id --to Rpc. --msg move\t\tok")
+        .push("find --changed --names\t\tnames Rpc.id Rpc.keeps_id")
+        .push("cat --changed --kind law\t\trpc")
+        .push("check\t\tlaw")
+        .push("merge --no-push-commit\t\tmerged")
+}
+
+fn Cli.AxCases.names(+label: String, +out: String) -> bool {
+    let +expected = if label == "old" {
+        for acc = "names"; i in 0..9 { f"${acc} Rt.Ox.old${i}" }
+    } else { label };
+    let +rows = Cli.TelemetryReport.sort_strs_asc(out.replace("\r\n", "\n").split("\n"));
+    let +actual = Core.Str.join_strs_loop(rows.len(), rows, 0, "\n", "");
+    expected.replace(" ", "\n") == f"names\n${actual}"
+}
+
+fn Cli.AxCases.old_tests() -> String {
+    let +body = "() { provide { RealEnv } { if Env.get(\"AX_LIMIT\") == \"2\" { 0 } else { 1 } } }";
+    let +src = for acc = ""; i in 0..9 { f"${acc}host_test Rt.Ox.old${i}${body}\n" };
+    f"tee --msg benchmark\t${src}\tok"
+}
+
+fn Cli.AxCases.output_ok(+label: String, +out: String) -> bool {
+    if label == "ok" { true }
+    else if label == "old" || label.starts_with("names ") { Cli.AxCases.names(label, out) }
+    else if label == "clean" { out.contains("changed: 0") }
+    else if label == "merged" { out.contains("merged: task -> main") }
+    else if label == "ready" { out.contains("host_test_pass: Rt.Ox.ready") }
+    else if label == "config" { out.contains("host_test_pass: Rt.Config.limit") }
+    else if label == "rpc" { out.contains("Rpc.id(x)") && out.contains("Lsp.id") == false }
+    else if label == "law" { out.contains("1/1 passed") }
+    else if label == "mount" { out.contains("app_mount") && out.contains("wrap_add") == false }
+    else { label == "exports" && out.contains("edge_fetch") && out.contains("edge_scheduled") }
+}
+
+@register(AxCasePlan, "ox") fn Cli.AxCases.ox() -> Vec<String> {
+    Vec::new()
+        .push("status --short\t\tclean")
+        .push("tee --msg benchmark\tfn Ox.lanes(q: u64, slots: u64) -> u64 { if q < slots { q } else { slots } }\nlaw Ox.limit(q: u64, slots: u64) -> { Ox.lanes(q, slots) <= slots }\nlaw Ox.exact(q: u64, slots: u64) -> { Ox.lanes(q, slots) == if q < slots { q } else { slots } }\n\tok")
+        .push("checkpoint scheduling\t\tok")
+        .push(Cli.AxCases.old_tests())
+        .push("reset --changed --kind host_test --dry-run\t\told")
+        .push("find --changed --kind host_test --names\t\told")
+        .push("reset --changed --kind host_test\t\tok")
+        .push("find --changed --names\t\tnames Ox.exact Ox.lanes Ox.limit")
+        .push("reset Ox.limit Ox.exact\t\tok")
+        .push("find --changed --names\t\tnames Ox.lanes")
+        .push("restore scheduling\t\tok")
+        .push("tee --msg benchmark\thost_test Rt.Ox.ready() { provide { RealEnv } { if Env.get(\"AX_LIMIT\") == \"2\" { 0 } else { 1 } } }\n\tok")
+        .push("find --changed --names\t\tnames Ox.exact Ox.lanes Ox.limit Rt.Ox.ready")
+        .push("test --only Rt.Ox.ready\t\tready")
+        .push("check\t\tok")
+        .push("merge --no-push-commit\t\tmerged")
+}
+
+fn Cli.AxCases.plan(+name: String) -> Vec<String> {
+    dispatch AxCasePlan(name) else Core.Str.empty_strs()
+}
+
+fn Cli.AxCases.validate(+dir: String, +label: String, +out: String) -> String needs { Fs } {
+    if label == "worker" { Cli.AxCases.worker_error(dir) }
+    else if label == "html" {
+        let +html = Core.Fs.read_or(f"${dir}/browser.html", "");
+        if html.contains("app_mount") && html.contains("mountDirtWeb") && html.contains("AGFzbQ") { "" } else { "web bundle" }
+    } else if Cli.AxCases.output_ok(label, out) { "" }
+    else { f"failed ${label} check, got ${out}" }
+}
+
+@register(AxCasePlan, "worker") fn Cli.AxCases.worker() -> Vec<String> {
+    Vec::new()
+        .push("tee --msg benchmark\t@export fn edge_fetch(input: String) -> String { input }\n@export fn edge_scheduled(input: String) -> String { input }\nfn main() -> String { \"private-marker\" }\n\tok")
+        .push("cat edge_* --signatures\t\texports")
+        .push("build --target cf-worker --out worker\t\tworker")
+}
+
+fn Cli.AxCases.worker_error(+dir: String) -> String needs { Fs } {
+    let +wasm = Core.Fs.read_or(f"${dir}/worker/app.wasm", "");
+    if wasm.len() < 4 || wasm.byte_at(0) != 0 || wasm.byte_at(1) != 97 || wasm.byte_at(2) != 115 || wasm.byte_at(3) != 109 || wasm.contains("private-marker") {
+        "Worker slice"
+    } else if Core.Fs.read_or(f"${dir}/worker/worker.js", "").contains("WebAssembly") { "" }
+    else { "Worker adapter" }
+}
+
+law Cli.AxCases.budgets(+name: String) -> {
+    Cli.AxCases.plan(name).len() == if name == "ox" { 16 } else if name == "lsp" { 6 } else if name == "effect" { 4 } else if name == "browser" || name == "worker" { 3 } else { 0 }
+}
+

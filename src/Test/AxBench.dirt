@@ -1,0 +1,70 @@
+fn Test.AxBench.matches(+report: String, +name: String, +plan: Vec<String>) -> bool {
+    let key = f"\"${name}\":{\"budget\":";
+    let parts = report.split(key);
+    let task = parts.get_str(1).split("],\"commands\":").get_str(0);
+    let calls = task.split("\"command\":\"");
+    let offset = 4;
+    let ordered = for ok = true; i in 0..plan.len() {
+        let cmd = plan.get_str(i).split("\t").get_str(0);
+        ok && calls.get_str(offset.wrap_add(i)).starts_with(f"${cmd}\",\"setup\":false,")
+    };
+    parts.len() == 2 && calls.len() == plan.len().wrap_add(offset) && ordered
+}
+
+host_test Test.AxBench.candidate() {
+    provide { RealEnv, RealProcess, RealFs, RealSqlite } {
+        let binary = Test.SuiteLang.suite_dirt_bin();
+        let call = Cli.Contract.Call { context: Cli.Execution.empty(), db: "", branch: "", path: "bench ax", operands: Core.Str.empty_strs(), options: Core.Str.empty_str_map().insert("--dirt-bin",binary) };
+        let result = Cli.AxBench.command(Cli.AxBench.inputs(call));
+        let report = result.lines.get_str(0);
+        let all = Test.AxBench.matches(report,"ox",Cli.AxCases.ox())
+            && Test.AxBench.matches(report,"lsp",Cli.AxCases.lsp())
+            && Test.AxBench.matches(report,"effect",Cli.AxCases.effect())
+            && Test.AxBench.matches(report,"browser",Cli.AxCases.browser())
+            && Test.AxBench.matches(report,"worker",Cli.AxCases.worker());
+        assert(result.status == 0 && Test.CliContract.valid(report) && all && report.contains("\"commands_per_merged_definition\":4.00"), f"candidate replay ${report}")
+    }
+}
+
+host_test Test.AxBench.invocations() {
+    provide { RealFs, RealProcess } {
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let bin = dir.concat("/fixture with spaces");
+            let body = "#!/bin/sh\ncase \"$3\" in\n  bytes) printf 'ok\\r\\n'; printf '\\377' >&2 ;;\n  fatal) echo 'error: UnknownFn' >&2 ;;\n  located) echo 'Foo.x:2:42: error[UnknownFn]: bad' ;;\n  check) echo 'check_warn: Env' ;;\n  env) env ;;\n  *) echo \"$*\" ;;\nesac\n";
+            let ready = Core.Fs.write_ok(bin,body) && Core.Proc.run_out("/bin/chmod","700",bin,"","","").starts_with("0\n");
+            let bytes = Cli.AxBench.run(bin,dir,"bytes","",false);
+            let env = Cli.AxBench.run(bin,dir,"env","",false);
+            let plain = Cli.AxBench.step(bin,dir,"ox","fatal\t\tok",false);
+            let located = Cli.AxBench.step(bin,dir,"ox","located\t\tok",false);
+            let last = Cli.AxBench.step(bin,dir,"effect","check\t\tok",false);
+            let commands = "cat A\ncat A\nreset A --dry-run\nreset A\ncat A".split("\n");
+            let actual = for v = Core.Str.empty_strs(); cmd in commands {
+                let r = Cli.AxBench.run(bin,dir,cmd,"",false);
+                v.push(r.out.trim().strip_prefix("-b task "))
+            };
+            let removed = Cli.AxBench.cleanup(dir);
+            let isolated = env.out.contains(f"DIRT_DB=${dir}/dirt.db") && env.out.contains("DIRT_TELEMETRY_ORIGIN=benchmark") && !env.out.contains("DIRT_TOKEN=") && !env.out.contains("DIRT_BRANCH=") && !env.out.contains("DIRT_HOST_TESTS=");
+            assert(ready && removed && isolated, "isolate working files and environment")
+                .wrap_add(assert(bytes.rc == 0 && bytes.out.trim() == "ok" && bytes.bytes == 5,"raw bytes include CRLF and non-UTF8 stderr"))
+                .wrap_add(assert(plain.reason.contains("UnknownFn") && located.reason.contains("UnknownFn") && plain.json.contains("\"fatal_on_success\":true") && located.json.contains("\"fatal_on_success\":true"),"fail on terminal diagnostics even after exit zero"))
+                .wrap_add(assert(last.warnings == 1 && last.reason.contains("effect fixture warned") && last.json.contains("\"warnings\":1"),"count the final effect check"))
+                .wrap_add(assert_eq(Cli.AxBench.cost(actual),"\"reads_before_edit\":3,\"repeated_reads\":1,\"reset_calls\":1","repeated reads and reset previews"))
+        }
+    }
+}
+
+host_test Test.AxBench.telemetry_stdin() {
+    provide { RealEnv, RealProcess, RealFs, RealSqlite } {
+        let binary = Cli.AxBench.binary(Test.SuiteLang.suite_dirt_bin());
+        let dir = Cli.AxBench.temp();
+        if dir.is_empty() { assert(!dir.is_empty(),"workspace unavailable") } else {
+            let input = "\n{\"cmd\":\"check\",\"exit_code\":137,\"branch\":\"private\",\"origin\":\"agent\"}\n";
+            let pipe = Cli.AxBench.run(binary,dir,"bench ax --telemetry -",input,true);
+            let file = Cli.AxBench.run(binary,dir,"bench ax --telemetry stdin",input,true);
+            let removed = Cli.AxBench.cleanup(dir);
+            assert(removed && pipe.rc == 1 && file.rc == 1 && pipe.out == file.out && Test.CliContract.valid(pipe.out) && pipe.out.contains("\"invalid_lines\":1") && pipe.out.contains("\"exit_137\":1") && !pipe.out.contains("private"),f"blank lines, file and stdin parity ${pipe.out} ${pipe.err}")
+        }
+    }
+}
+
