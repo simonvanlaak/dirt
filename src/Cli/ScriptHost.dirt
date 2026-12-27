@@ -1,7 +1,13 @@
 fn Cli.ScriptHost.build_av(+verb: String, +db: String, +br: String, +extra: Vec<String>) -> Vec<String> {
     let +av0 = Core.Str.empty_strs().push("dirt").push(verb).push(db).push(br);
     let +av1 = for acc = av0; x in extra { acc.push(x) };
-    av1.push("--raw")
+    av1
+}
+
+fn Cli.ScriptHost.catalog_read(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
+    if c.path == "ls" { Cli.Query.list(c) }
+    else if c.path == "search" { Cli.Query.search(c) }
+    else { Cli.Result.failure("VerbNotAllowed", c.path) }
 }
 
 fn Cli.ScriptHost.defs_rows_loop(rem: u64, mem: Cli.InterpMem.Mem, +rows: Vec<String>, idx: u64, avid: u64) -> (Cli.InterpMem.Mem, u64) {
@@ -67,6 +73,13 @@ fn Cli.ScriptHost.ensure_tx(mem: Cli.InterpMem.Mem) -> (Cli.InterpMem.Mem, Strin
     }
 }
 
+fn Cli.ScriptHost.exact_read(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
+    if c.path == "cat" { Cli.Query.cat(c) }
+    else if c.path == "find" { Cli.Query.find(c) }
+    else if c.path == "grep" { Cli.Query.grep(c) }
+    else { Cli.ScriptHost.catalog_read(c) }
+}
+
 fn Cli.ScriptHost.exec_defs(mem: Cli.InterpMem.Mem, +br: String, +pfx: String, +kind_f: String, fuel: u64) -> Cli.InterpMem.Res needs { Sqlite } {
     let +q0 = Core.Sql.from("defs").select("name, kind, hash, LENGTH(CAST(src AS BLOB))").where_eq("branch", br);
     let +q1 = if pfx.is_empty() == false { q0.where_starts_with("name", pfx) } else { q0 };
@@ -102,7 +115,7 @@ fn Cli.ScriptHost.exec_dirt_cmd(mem: Cli.InterpMem.Mem, +verb: String, args_vid:
             let (rc, out) = Cli.ScriptHost.raw_check(mem.db, mem.active_branch, mem.branch, csv);
             Cli.ScriptHost.mk_tup_cmd(mem, rc, out, fuel)
         } else {
-            let (rc, out) = Cli.ScriptHost.run_verb_read(vtag, mem.db, mem.active_branch, sargs);
+            let (rc, out) = Cli.ScriptHost.run_verb_read(verb, mem.db, mem.active_branch, sargs, false);
             Cli.ScriptHost.mk_tup_cmd(mem, rc, out, fuel)
         }
     }
@@ -128,7 +141,7 @@ fn Cli.ScriptHost.exec_dirt_mut(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +
     }
 }
 
-fn Cli.ScriptHost.exec_dirt_read(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, +a1: String, fuel: u64) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
+fn Cli.ScriptHost.exec_dirt_read(mem: Cli.InterpMem.Mem, +op: String, tag: u64, +a0: String, +a1: String, fuel: u64) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
     if tag == 4 || tag == 5 {
         let +br = if tag == 5 { a0 } else { mem.active_branch };
         let +nm = if tag == 5 { a1 } else { a0 };
@@ -146,8 +159,8 @@ fn Cli.ScriptHost.exec_dirt_read(mem: Cli.InterpMem.Mem, tag: u64, +a0: String, 
         let (m1, av) = Cli.ScriptHost.exec_lex_loop(ts.kinds.len().wrap_add(1), m0, ts, 0, a_empty);
         Cli.InterpMem.ok(m1, av, fuel)
     } else {
-        let +args = if tag == 2 { Cli.ScriptHost.split_ws(a0) } else if a0.is_empty() { Core.Str.empty_strs() } else { Core.Str.empty_strs().push(a0) };
-        let (rc, out) = Cli.ScriptHost.run_verb_read(tag, mem.db, mem.active_branch, args);
+        let +args = if tag == 2 || tag == 6 || tag == 7 { Cli.ScriptHost.split_ws(a0) } else if tag == 3 { Core.Str.empty_strs().push("--").push(a0) } else if a0.is_empty() { Core.Str.empty_strs() } else { Core.Str.empty_strs().push(a0) };
+        let (rc, out) = Cli.ScriptHost.run_verb_read(op, mem.db, mem.active_branch, args, true);
         let _rc = rc;
         let (m1, av) = Cli.ScriptHost.lines_to_arr(mem, out);
         Cli.InterpMem.ok(m1, av, fuel)
@@ -177,7 +190,7 @@ fn Cli.ScriptHost.exec_eff(mem: Cli.InterpMem.Mem, +eff: String, +op: String, +a
         } else if tag >= 9 && tag <= 12 {
             Cli.ScriptHost.exec_dirt_mut(mem, tag, a0, a1, a2, fuel)
         } else if tag >= 1 && tag <= 15 {
-            Cli.ScriptHost.exec_dirt_read(mem, tag, a0, a1, fuel)
+            Cli.ScriptHost.exec_dirt_read(mem, op, tag, a0, a1, fuel)
         } else {
             Cli.InterpMem.err(mem, f"error: UnknownDirtOp (${op})", fuel)
         }
@@ -238,6 +251,7 @@ fn Cli.ScriptHost.exec_search(mem: Cli.InterpMem.Mem, +query: String, fuel: u64)
 
 fn Cli.ScriptHost.is_allowed_verb(+v: String) -> bool {
     v == "ls" || v == "find" || v == "grep" || v == "cat" || v == "deps" || v == "callers"
+    || v == "context" || v == "related" || v == "impact" || v == "path" || v == "laws" || v == "effects" || v == "search"
     || v == "diff" || v == "tee" || v == "patch" || v == "mv" || v == "rm" || v == "check"
 }
 
@@ -252,6 +266,18 @@ fn Cli.ScriptHost.lines_to_arr(mem: Cli.InterpMem.Mem, +txt: String) -> (Cli.Int
     } else {
         Cli.InterpMem.mk_str_arr(mem, t.split("\n"))
     }
+}
+
+fn Cli.ScriptHost.lookup_error(+spec: Cli.Contract.Spec, +input: Cli.Contract.Input, +parsed: Cli.Contract.Input, +call: Cli.Contract.Call) -> String {
+    let n = call.operands.len();
+    let g = input.globals;
+    let page = Cli.Parse.page_error(spec, g, input.args);
+    if input.error != "" { input.error }
+    else if parsed.error != "" { parsed.error }
+    else if Core.Args.has_flag(g, "--branch") || Core.Args.has_flag(g, "--help") { "UnsupportedScriptOption" }
+    else if page != "" { page }
+    else if Cli.Parse.arity(spec, n) == false { "InvalidArguments" }
+    else { Cli.Parse.shape(call, Cli.Parse.constraints(spec.path, parsed.globals, n)) }
 }
 
 fn Cli.ScriptHost.mk_def_struct(mem: Cli.InterpMem.Mem, +name: String, +kind: String, +hash: String, bytes: u64) -> (Cli.InterpMem.Mem, u64) {
@@ -348,6 +374,27 @@ fn Cli.ScriptHost.raw_diff(+db: String, +br: String, +other: String) -> (u64, St
     }
 }
 
+fn Cli.ScriptHost.read_result(+q: Cli.Contract.Request, vector: bool) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let nav = q.spec.binding == "navigation";
+    let r = if nav { Cli.Execute.navigation(q) } else { Cli.ScriptHost.exact_read(q.call) };
+    if vector {
+        let rows = if nav {
+            for names = Core.Str.empty_strs(); record in r.records { names.push(Core.Str.extract_json_str(record, "name")) }
+        } else { r.lines };
+        (r.status, if r.status == 0 { Cli.Registry.join(rows, "\n") } else { "" })
+    } else {
+        let (count, _) = Cli.Page.size(q, r, 0);
+        let snapshot = if q.json || q.cursor != "" || count < r.lines.len() { Db.Identity.source(q.db, q.branch) } else { "" };
+        let ctx = Cli.Execution.Context { db: q.db, branch: q.branch, database_origin: "script", branch_origin: "script",
+            secondary: "", secondary_snapshot: "", base: "", snapshot: snapshot, workspace_version: "",
+            compiler: "", build: "", session: "", session_origin: "", actor: "", scope: "script" };
+        let (rc, body) = Cli.Render.checked(Cli.Execution.attach(q, ctx), r, snapshot);
+        if q.json == false && r.diagnostics != "" && rc == 3 {
+            (rc, body.concat("\n").concat(Core.Str.extract_json_str(r.diagnostics, "message")))
+        } else { (rc, body) }
+    }
+}
+
 fn Cli.ScriptHost.run_verb_mut(vtag: u64, +db: String, +br: String, +msg: String, +args: Vec<String>, +stdin_txt: String) -> (u64, String) needs { Sqlite } {
     if vtag == 9 {
         let +r = Db.Store.batch_tee(db, br, stdin_txt, msg);
@@ -377,25 +424,25 @@ fn Cli.ScriptHost.run_verb_mut(vtag: u64, +db: String, +br: String, +msg: String
     }
 }
 
-fn Cli.ScriptHost.run_verb_read(vtag: u64, +db: String, +br: String, +args: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite } {
-    if vtag == 1 {
-        Cli.Verb.ls(Cli.ScriptHost.build_av("ls", db, br, args))
-    } else if vtag == 2 {
-        Cli.Verb.find(Cli.ScriptHost.build_av("find", db, br, args))
-    } else if vtag == 3 {
-        Cli.Verb.grep(Cli.ScriptHost.build_av("grep", db, br, args))
-    } else if vtag == 4 {
-        let +nm = if args.len() > 0 { args.get_str(0) } else { "" };
-        Cli.ScriptHost.raw_cat(db, br, nm)
-    } else if vtag == 6 {
-        Cli.Verb.deps(Cli.ScriptHost.build_av("deps", db, br, args))
-    } else if vtag == 7 {
-        Cli.Verb.callers(Cli.ScriptHost.build_av("callers", db, br, args))
-    } else if vtag == 8 {
-        let +oth = if args.len() > 0 { args.get_str(0) } else { "main" };
-        Cli.ScriptHost.raw_diff(db, br, oth)
-    } else {
-        (1, "error: VerbNotAllowed")
+fn Cli.ScriptHost.run_verb_read(+verb: String, +db: String, +br: String, +args: Vec<String>, vector: bool) -> (u64, String) needs { Fs, Process, Sqlite } {
+    if verb == "diff" { Cli.ScriptHost.raw_diff(db, br, args.get_str(0)) } else {
+        // WHY: Keep every query on the active script branch, including uncommitted writes.
+        let spec = Cli.Registry.lookup(verb);
+        let av = Cli.Args.drop_prefix_loop(args.len(), args, 0, Core.Str.empty_strs().push("dirt").push(verb));
+        let input = Cli.Parse.global(av);
+        let g = input.globals;
+        let head = Core.Str.empty_strs().push("dirt").push(verb);
+        let parsed = Cli.Parse.scan(input.args.len(), input.args, 2, spec.options, false, head, Core.Str.empty_strs(), "");
+        let operands = Cli.Args.drop_prefix_loop(parsed.args.len(), parsed.args, 2, Core.Str.empty_strs());
+        let call = Cli.Parse.call(spec, db, br, operands, parsed.globals);
+        let error = Cli.ScriptHost.lookup_error(spec, input, parsed, call);
+        if error != "" { (1, f"error: ${error}") } else {
+            let flags = if vector { g.push("--full") } else { g };
+            let normalized = Cli.ScriptHost.build_av(verb, db, br, operands);
+            let argv = Cli.Args.drop_prefix_loop(parsed.globals.len(), parsed.globals, 0, normalized);
+            let q = Cli.Parse.request(spec, call, argv, flags, db, br);
+            Cli.ScriptHost.read_result(q, vector)
+        }
     }
 }
 
