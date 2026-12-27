@@ -236,6 +236,40 @@ fn Db.Runner.record_or_replay(+db: String, +branch: String, +trace_path: String,
     }
 }
 
+fn Db.Runner.registry_steps(+db:String,+branch:String,+steps:DbQuery) -> DbQuery needs { Sqlite } {
+    let +pred = Core.Sql.pred().where_contains("src","register").where_contains("src","dispatch").where_contains("src","collect");
+    let +cols = "name || '|' || replace(replace(src, '%', '%25'), char(10), '%0A')";
+    let +rows = Core.Sql.run(db,Core.Sql.from("defs").select(cols).where_eq("branch",branch).where_or(pred).order_by("name",""));
+    let +empty = Core.Str.empty_str_map();
+    let (groups,users,handlers) = for state = (Core.Str.empty_strs(),empty,empty); row in rows.split("\n") {
+        let +name = row.split("|").get_str(0);
+        if name.len() == row.len() { state } else {
+            let +src = row.slice(name.len() +| 1,row.len()).replace("%0A","\n").replace("%25","%");
+            let +ts = Syntax.Lex.lex_source(src);
+            for acc = state; i in 0..ts.kinds.len() {
+                let (gs,us,hs) = acc;
+                let +word = ts.texts.get_str(i);
+                if ts.kinds.get_u64(i) != 1 { (gs,us,hs) }
+                else if (word == "dispatch" || word == "collect") && ts.kinds.get_u64(i +| 2) == 4 {
+                    let +g = ts.texts.get_str(i +| 1);
+                    let +next = if us.contains(g) { gs } else { gs.push(g) };
+                    (next,us.insert(g,us.get_str(g).concat(name).concat("\n")),hs)
+                } else if word == "register" && i > 0 && ts.texts.get_str(i -| 1) == "@" {
+                    let +g = ts.texts.get_str(i +| 2);
+                    (gs,us,hs.insert(g,hs.get_str(g).concat(name).concat("\n")))
+                } else { (gs,us,hs) }
+            }
+        }
+    };
+    for q = steps; group in groups {
+        if !handlers.contains(group) { q } else {
+            q.union(Core.Sql.from_as("defs","d").select("d.name").join("need","n","1 = 1")
+                .where_eq("d.branch",branch).where_in("n.name",users.get_str(group).trim().split("\n"))
+                .where_in("d.name",handlers.get_str(group).trim().split("\n")))
+        }
+    }
+}
+
 fn Db.Runner.run_diff_test(n: u64, seed: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +packed = Core.Ast.dt_cases_loop(n.wrap_add(1), 0, n, Core.Util.dt_mix(seed.wrap_add(1)), StrBuf::new(), StrBuf::new(), Core.Str.empty_strs());
     let +parts = packed.split("@@DT@@");
@@ -604,7 +638,7 @@ fn Db.Runner.test_slice_src(+db: String, +branch: String, +only_csv: String) -> 
         let +res = Core.Sql.run(
             db,
             Core.Sql.from("defs")
-                .with_recursive("need", "name", base, rec)
+                .with_recursive("need", "name", base, Db.Runner.registry_steps(db,branch,rec))
                 .select("src || char(10)")
                 .where_eq("branch", branch)
                 .where_ne("name", "main")

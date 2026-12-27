@@ -1,8 +1,7 @@
 fn Db.Worker.adapter(+names:Vec<String>)->String {
-    let (d1,r2)=for (d,b)=(false,false); name in names {
-        (d || name=="Cf.Resource.open", b || name=="Cf.Resource.url")
-    };
-    Cf.Host.emit(d1,r2)
+    let db=Db.Worker.requirements(names,"Bindings.D1.","Cf.Resource.database",Cf.Host.db(),"Cf.Resource.open");
+    let r2=Db.Worker.requirements(names,"Bindings.R2.","Cf.Resource.artifacts",Cf.Host.bucket(),"Cf.Resource.url");
+    Cf.Host.render(db,r2)
 }
 
 fn Db.Worker.build(+db:String,+branch:String,+out:String)->u64 needs {Fs,Process,Sqlite,Io} {
@@ -53,6 +52,15 @@ fn Db.Worker.portable_hashes()->String {
         } else { out }
     };
     buf.finish().replace("__dirt_u64_to_str(","Rt.Wasm.rt__u64_to_str(").replace("Rt.Core.rt__str_concat(","Rt.Wasm.rt__str_concat(").replace("__dirt_rc_release(","Rt.Wasm.dirt_wasm_free_ptr(").replace("Rt.Core.rt__str_slice(","Rt.WasmColl.rt__str_slice(").replace("Rt.Core.rt__str_len(","Rt.Wasm.rt__str_len(").replace("Rt.Core.rt_str_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_alloc(","Rt.Wasm.dirt_wasm_alloc(").replace("__dirt_rc_release(scratch)","Rt.Wasm.dirt_wasm_free_ptr(scratch)")
+}
+
+fn Db.Worker.requirements(+names:Vec<String>,+ns:String,+default_fn:String,+default_name:String,+operation:String)->String {
+    let (active,base,extra)=for (used,primary,others)=(false,false,""); name in names {
+        let binding=if name.starts_with(ns){name.slice(ns.len(),name.len())}else{""};
+        let next=if binding=="" || binding==default_name {others} else if others=="" {binding} else {others.concat(",").concat(binding)};
+        (used || name==operation,primary || name==default_fn || binding==default_name,next)
+    };
+    if !active {""} else if extra=="" {default_name} else if base {default_name.concat(",").concat(extra)} else {extra}
 }
 
 fn Db.Worker.target(+db:String,+branch:String,+out:String,+target:String)->u64 needs {Fs,Process,Sqlite,Io} {

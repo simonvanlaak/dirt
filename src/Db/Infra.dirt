@@ -7,7 +7,7 @@ fn Db.Infra.begin(+db:String,+s:Db.Infra.Snapshot,+revision:String)->bool needs 
 
 fn Db.Infra.event(+s:Db.Infra.Snapshot,+event:String,+revision:String)->DbQuery needs { Sqlite }{
     let now=Db.Version.gh_now_secs();
-    let data=fr#"{"event":"${event}","time":${now.to_string()},"source":"${revision.json_escape()}","stage":"${s.stage.json_escape()}","identity":"${s.identity.json_escape()}","artifact":"${s.artifact.json_escape()}","desired":"${s.desired.json_escape()}","previous":"${s.previous.json_escape()}"}"#;
+    let data=fr#"{"event":"${event}","time":${now.to_string()},"source":"${revision.json_escape()}","stage":"${s.stage.json_escape()}","identity":"${if s.identity=="" {""} else {s.identity.blake3()}}","artifact":"${s.artifact.json_escape()}","desired":"${s.desired.json_escape()}","previous":"${s.previous.json_escape()}"}"#;
     Core.Sql.insert_into("infra_events").set("stage",s.stage).set("event",event).set("receipt",data)
 }
 
@@ -16,7 +16,7 @@ fn Db.Infra.field(+body:String,+key:String)->String {
 }
 
 fn Db.Infra.finish(+db:String,+s:Db.Infra.Snapshot,+ticket:String,+event:String,+revision:String)->bool needs {Sqlite}{
-    let key=ticket.blake3();
+    let key=if event=="abandoned" && ticket.len()==64 && ticket==Db.Infra.pending(db,s.stage) {ticket}else{ticket.blake3()};
     let q=Core.Sql.delete_from("infra_pending").where_eq("stage",s.stage).where_eq("ticket",key);
     Db.Infra.pending(db,s.stage)==key && !Core.Sql.run(db,Core.Sql.tx().push(q).push(Db.Infra.event(s,event,revision))).starts_with("ERROR")
 }
@@ -47,10 +47,33 @@ fn Db.Infra.prepare(+db:String)->bool needs {Sqlite}{
     !Core.Sql.run(db,Core.Sql.tx().push(events).push(locks)).starts_with("ERROR")
 }
 
+fn Db.Infra.publish(+dir:String)->bool needs {Sqlite,Process}{
+    if dir=="" {true} else {
+        let _flush=Core.Sql.close_all();
+        let unique=Core.Proc.run_out("cat","/proc/sys/kernel/random/uuid","","","","");
+        let nonce=Core.Text.first_out_line(unique);
+        if !unique.starts_with("0\n") || nonce.len()!=36 {false} else {
+            let commit=Core.Proc.run_out("git","-C",dir,"commit","-mRegister release ".concat(nonce),"releases.db");
+            commit.starts_with("0\n") && Core.Proc.run_out("git","-C",dir,"push","origin","HEAD:refs/heads/dirt-infra-state").starts_with("0\n")
+        }
+    }
+}
+
+fn Db.Infra.ready(+dir:String)->bool needs {Process}{
+    let branch=Core.Proc.run_out("git","-C",dir,"branch","--show-current","");
+    let local=Core.Proc.run_out("git","-C",dir,"rev-parse","HEAD","");
+    let remote=Core.Proc.run_out("git","-C",dir,"ls-remote","origin","refs/heads/dirt-infra-state");
+    let head=Core.Text.first_out_line(local);
+    let file=Core.Proc.run_out("git","-C",dir,"ls-files","--error-unmatch","releases.db");
+    let status=Core.Proc.run_out("git","-C",dir,"status","--porcelain","");
+    Core.Text.first_out_line(branch)=="dirt-infra-state" && local.starts_with("0\n") && head.len()==40 && remote.starts_with("0\n") &&
+        Core.Text.first_out_line(remote).starts_with(head.concat("\t")) && file.starts_with("0\n") && status.trim()=="0"
+}
+
 fn Db.Infra.state(+last:String,+s:Db.Infra.Snapshot)->String {
     let saved=Db.Infra.parse(last);
     if saved.identity=="" { "untracked" }
-    else if saved.identity!=s.identity { "different-target" }
+    else if saved.identity!=s.identity && saved.identity!=s.identity.blake3() { "different-target" }
     else if saved.previous!=s.previous { "drift" }
     else if saved.artifact!=s.artifact || saved.desired!=s.desired { "changed" }
     else { "current" }

@@ -1,3 +1,31 @@
+host_test Test.Repository.registry_slice() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealCrypto } {
+        let +dir = Env.get("TMPDIR");
+        let +db = (if dir == "" { "/tmp" } else { dir }).concat("/dt-registry-").concat(Crypto.random_u64().to_string()).concat(".db");
+        let _init = Db.Store.db_init(db);
+        let _branch = Db.Vcs.db_branch_create(db,"dev");
+        let +seed = r#"@@tee
+fn run(key:String) -> u64 { if key == "dispatch Unused(key)" { 7 } else { dispatch Routes(key) else 0 } }
+host_test selected() { if run("GET /") == 42 && run("GET /ok") == 1 { 0 } else { 1 } }
+host_test other() { 0 }
+@register(Routes, "GET /")
+fn home() -> u64 { let parts = collect Parts(); parts.get_u64(0) }
+@register(Routes,"GET /ok") fn health() -> u64 { 1 }
+@register(Parts,"answer") fn part() -> u64 { answer() }
+fn answer() -> u64 { 42 }
+@register(Unused,"x") fn unrelated() -> String { "unused" }
+"#;
+        let +res = Db.Store.db_batch_core(db,"dev",seed,"nested registries",false,true);
+        let +src = Db.Runner.test_slice_src(db,"dev","selected");
+        let +rc = Db.Query.db_test_only(db,"dev","selected");
+        let _clean = Core.Fs.rm_quiet(db);
+        assert(res.contains("batch: applied"),"store registry fixture")
+            .wrap_add(assert(src.contains("fn health(") && src.contains("fn home(") && src.contains("fn part(") && src.contains("fn answer("),"all reachable handlers and helper"))
+            .wrap_add(assert(!src.contains("fn unrelated(") && !src.contains("host_test other("),"exclude unrelated definitions"))
+            .wrap_add(assert_eq(rc,0,"isolated dispatch and collect execute"))
+    }
+}
+
 host_test Test.Repository.selftest_astra_review_fixes() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +signed_bad = Emit.Build.compile_dirt_source("law signed_nonneg(x: i64) -> { x.wrap_add(0) >= 0 }\nfn main() -> u64 { 0 }\n");

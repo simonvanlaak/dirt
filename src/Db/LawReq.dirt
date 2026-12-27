@@ -37,7 +37,7 @@ fn Db.LawReq.all_scalar_tys(rem: u64, +tys: Vec<String>, idx: u64) -> bool {
     }
 }
 
-fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables) -> bool {
+fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
     if fuel == 0 || lhead == 0 {
         false
     } else {
@@ -45,9 +45,9 @@ fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables)
         let +nxt = m.arena.list_nxt.get_u64(lhead);
         let +gid = m.arena.a.get_u64(aid);
         let +bid = m.arena.b.get_u64(aid);
-        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms))
-            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms)
-            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms)
+        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, env))
+            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, env)
+            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms, env)
     }
 }
 
@@ -163,7 +163,7 @@ fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { S
                 if bnd != "" {
                     "EXT:".concat(bnd)
                 } else {
-                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "", Db.LawReq.host_baseline(db, st))
                 }
             } else {
                 ""
@@ -235,7 +235,7 @@ fn Db.LawReq.check_gates_with_ir(
                 if bnd != "" {
                     "EXT:".concat(bnd)
                 } else {
-                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "")
+                    Db.LawReq.ht_filter_loop(hnames.len().wrap_add(1), im, syms, hnames, 0, "", Db.LawReq.host_baseline(db, st))
                 }
             } else {
                 ""
@@ -261,7 +261,7 @@ fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite
             ""
         } else {
             let +names = cands.split("\n");
-            Db.LawReq.ht_filter_loop(names.len().wrap_add(1), im, syms, names, 0, "")
+            Db.LawReq.ht_filter_loop(names.len().wrap_add(1), im, syms, names, 0, "", Db.LawReq.host_baseline(db, st))
         }
     }
 }
@@ -343,6 +343,14 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> bool
     }
 }
 
+fn Db.LawReq.host_baseline(+db: String, +st: String) -> String needs { Sqlite } {
+    // WHY: Keep the old provider rule only for identical tests already on main.
+    let +same = Core.Sql.from_as("defs", "s").select("s.name")
+        .join("defs", "m", "m.branch = 'main' AND m.name = s.name AND m.hash = s.hash")
+        .where_eq("s.branch", st).where_eq("s.kind", "host_test");
+    "\n".concat(Core.Sql.run_ro(db, same)).concat("\n")
+}
+
 fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String needs { Sqlite } {
     if rem == 0 || idx >= names.len() {
         acc
@@ -379,7 +387,7 @@ fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +sy
     }
 }
 
-fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String {
+fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String, +baseline: String) -> String {
     if rem == 0 || idx >= names.len() {
         acc
     } else {
@@ -388,7 +396,9 @@ fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<S
         let +is_pure = if didx < m.decls.names.len() {
             let +root = m.decls.roots.get_u64(didx);
             let +fuel = m.arena.op.len().wrap_mul(2).wrap_add(64);
-            Db.LawReq.node_has_extern(fuel, m, root, syms) == false
+            let +empty = Core.Util.empty_u64_map();
+            let +env = if baseline.contains(f"\n${nm}\n") { empty.insert("$legacy", 1) } else { empty };
+            Db.LawReq.node_has_extern(fuel, m, root, syms, env) == false
         } else {
             false
         };
@@ -397,7 +407,7 @@ fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<S
         } else {
             acc
         };
-        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
+        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc, baseline)
     }
 }
 
@@ -409,13 +419,13 @@ fn Db.LawReq.is_scalar_ty(+ty: String) -> bool {
     ty == "u8" || ty == "u32" || ty == "u64" || ty == "i64" || ty == "Nat" || ty == "bool"
 }
 
-fn Db.LawReq.list_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables) -> bool {
+fn Db.LawReq.list_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
     if fuel == 0 || lhead == 0 {
         false
     } else {
         let +nid = m.arena.list_val.get_u64(lhead);
         let +nxt = m.arena.list_nxt.get_u64(lhead);
-        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms)
+        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms, env) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms, env)
     }
 }
 
@@ -487,7 +497,7 @@ fn Db.LawReq.new_pure_fns_loop(rem: u64, +syms: SymTables, +names: Vec<String>, 
     }
 }
 
-fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables) -> bool {
+fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> bool {
     if fuel == 0 || nid == 0 {
         false
     } else {
@@ -497,35 +507,53 @@ fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables) -
         let +b = ar.b.get_u64(nid);
         let +c = ar.c.get_u64(nid);
         let +d = ar.d.get_u64(nid);
-        if op == 32 && d != 0 {
+        let +key = ar.s2.get_str(nid);
+        let +name = ar.s1.get_str(nid);
+        let +legacy = env.contains("$legacy");
+        if op == 6 {
+            env.get_u64(key) == 1
+        } else if op == 10 {
+            // WHY: Only a consumed binding can make the verdict depend on the host.
+            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env);
+            let +next = env.insert(key, if host { 1 } else { 0 });
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next)
+        } else if op == 36 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
+                || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env))
+        } else if op == 32 && legacy && d != 0 {
             true
         } else if op == 32 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, b, syms)
-        } else if op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms)
-        } else if op == 10 || op == 18 || op == 21 || op == 23 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms)
+            let +layers = env.insert("$eff:".concat(name), d);
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, layers)
+        } else if op == 13 || op == 57 || op == 41 || op == 45 || op == 50 || op == 51 || op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
+        } else if op == 11 || op == 16 || op == 25 || (op == 56 && name != "$quota") || op == 18 || op == 21 || op == 23 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env)
         } else if op == 14 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env)
         } else if op == 15 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms, env)
         } else if op == 19 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms)
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, env)
         } else if op == 30 {
-            let +cname = ar.s1.get_str(nid);
+            let +cname = name;
             let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(cname));
             let +needs_s = syms.fn_needs.get_str(cname);
-            (ptys != "" && needs_s == "" && Db.LawReq.fn_is_provable(m, syms, cname) == false)
-                || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms)
-        } else if op == 31 || op == 40 {
-            Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms)
-        } else if op == 55 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms)
-                || (b != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms))
-                || (c != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms))
+            let +effects = needs_s.split(",");
+            let +external = Db.HostCheck.external(effects.len(), effects, env);
+            external || (ptys != "" && needs_s == "" && Db.LawReq.fn_is_provable(m, syms, cname) == false)
+                || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
+        } else if op == 31 {
+            env.get_u64("$eff:".concat(name)) != 0 || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
+        } else if op == 40 || op == 43 || op == 44 {
+            Db.LawReq.list_has_extern(fuel.sat_sub(1), m, a, syms, env)
+        } else if op == 55 || op == 12 || op == 20 || op == 35 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env)
+                || (b != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env))
+                || (c != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env))
         } else {
             false
         }
@@ -579,15 +607,6 @@ fn Db.LawReq.node_scalar(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +cur_
 }
 
 fn Db.LawReq.slice_cands_src(+db: String, +st: String, +cands_nl: String) -> String needs { Sqlite } {
-    if cands_nl == "" || cands_nl == "OK" || cands_nl.starts_with("ERROR") {
-        ""
-    } else {
-        let +csv = ",".concat(cands_nl.replace("\n", ",")).concat(",");
-        let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", st), "AND", "',' || name || ','", "", "INSTR", csv);
-        let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", st).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", st).where_eq("d.kind", "impl"));
-        let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
-        let +res = Core.Sql.run(db, Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", st).where_ne("name", "main").where_ne("kind", "law").where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
-        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-    }
+    Db.ExampleProof.slice(db, st, cands_nl, false)
 }
 

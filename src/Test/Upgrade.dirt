@@ -20,6 +20,43 @@ fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: Stri
     }
 }
 
+host_test Test.Upgrade.example_implication() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +fn_src = "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }";
+            let +nm = "Test.Examples.tags";
+            let _old = Db.Store.db_tee_src_core(db, "old", "tag", fn_src, "original");
+            let _test = Db.Store.db_tee_src_core(db, "old", nm, "host_test Test.Examples.tags() { provide { RealIo } { let ok = tag(7) == 1 && tag(8) == 2; if ok { 0 } else { let _ = Io.println(\"failed\"); 1 } } }", "examples");
+            let _new = Db.Store.db_tee_src_core(db, "new", "tag", fn_src, "candidate");
+            let _weak = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "range");
+            let +weak = Db.ExampleProof.compare(db, "new", "old");
+            let _partial = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(7) == 1 && tag(n) <= 2 }", "partial");
+            let +partial = Db.ExampleProof.compare(db, "new", "old");
+            let _exact = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
+            let +exact = Db.ExampleProof.compare(db, "new", "old");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(weak == nm && partial == nm && exact == "", f"example coverage weak=${weak}, partial=${partial}, exact=${exact}")
+        }
+    }
+}
+
+host_test Test.Upgrade.host_verdict_dependencies() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _bad = Db.Store.db_tee_src_core(db, "dev", "ignored", "host_test ignored() { provide { RealEnv, RealIo } { let value = Env.get(\"HOME\"); let _ = Io.println(value); assert(true, value) } }", "diagnostic only");
+            let _good = Db.Store.db_tee_src_core(db, "dev", "observed", "host_test observed() { provide { RealEnv } { let value = Env.get(\"HOME\"); let ok = value.len() > 0; assert(ok, \"home\") } }", "observed result");
+            let (lr, ht) = Db.LawReq.check_gates(db, "dev");
+            let +post = Db.LawReq.check_host_tests(db, "dev");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(lr == "" && ht == "ignored" && post == ht, f"host gates law=${lr}, host=${ht}, post=${post}")
+        }
+    }
+}
+
 host_test Test.Upgrade.lowering_closure() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
@@ -127,8 +164,8 @@ host_test Test.Upgrade.selftest_coverage_upgrade() {
             let +db = job.concat("/dirt.db");
             let _a = Db.Vcs.db_branch_create(db, "a");
             let _b = Db.Vcs.db_branch_create(db, "b");
-            let _ha = Db.Store.db_tee_src_core(db, "a", "Rt.a", "host_test Rt.a() { provide { RealIo } { let _ = Io.println(\"a\"); 0 } }", "a");
-            let _hb = Db.Store.db_tee_src_core(db, "b", "Rt.b", "host_test Rt.b() { provide { RealIo } { let _ = Io.println(\"b\"); 0 } }", "b");
+            let _ha = Db.Store.db_tee_src_core(db, "a", "Rt.a", "host_test Rt.a() { provide { RealIo } { if Io.println(\"a\") { 0 } else { 1 } } }", "a");
+            let _hb = Db.Store.db_tee_src_core(db, "b", "Rt.b", "host_test Rt.b() { provide { RealIo } { if Io.println(\"b\") { 0 } else { 1 } } }", "b");
             let _legacy = Core.Sql.run(db, Core.Sql.insert_or_replace("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("defs").select("branch, name, name, hash").where_eq("branch", "b")));
             let +first = Test.Upgrade.invoke(job, "b", "test", "");
             let +warm = Test.Upgrade.invoke(job, "b", "test", "");

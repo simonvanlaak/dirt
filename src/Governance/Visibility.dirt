@@ -18,40 +18,17 @@
     }
 }
 
-fn Governance.Visibility.is_shovel_rename(+target: String, +cur: String, +policy: String) -> bool {
-    target == "Core.Sql.run_user_ddl" && cur == "allowlist" && policy == "allowlist"
-}
-
 fn Governance.Visibility.list(+db: String) -> u64 needs { Sqlite, Io } {
     let +rows = Core.Sql.run(db, Core.Sql.from("visibility").select("target || '\t' || policy || '\t' || allowlist").order_by("target", ""));
     let _p = Io.println(if rows == "" || rows == "OK" { "visibility: (all public)" } else { rows });
     0
 }
 
-fn Governance.Visibility.rename_shovel(+db: String, +next: String) -> u64 needs { Sqlite, Io } {
-    let target = "Core.Sql.run_user_ddl";
-    let transition = "Core.Sql.,Shovel.migrate_loop,Cli.Shovel.migrate_loop";
-    let previous = if next == transition { "Core.Sql.,Shovel." } else { transition };
-    if next != transition && next != "Core.Sql.,Cli.Shovel.migrate_loop" {
-        let _e = Io.println("error: VisibilityRelaxation (protected DDL caller)");
-        7
-    } else {
-        let _set = Core.Sql.run(db, Core.Sql.update("visibility").set("allowlist", next).where_eq("target", target).where_eq("policy", "allowlist").where_eq("allowlist", previous));
-        let current = Core.Sql.run(db, Core.Sql.from("visibility").select("allowlist").where_eq("target", target).where_eq("policy", "allowlist"));
-        if current == next { 0 } else {
-            let _e = Io.println("error: VisibilityRelaxation (unexpected DDL allowlist)");
-            7
-        }
-    }
-}
-
 fn Governance.Visibility.update(+db: String, +target: String, +policy: String, +allowlist: String) -> u64 needs { Sqlite, Io } {
     let +cur = Core.Sql.run(db, Core.Sql.from("visibility").select("policy").where_eq("target", target));
     let +prot_locked = cur != "" && cur != "OK" && Db.SqlPolicy.is_sql_protected_def(target);
     let +weaken = prot_locked || (cur == "private" && policy != "private") || (cur == "allowlist" && policy == "public");
-    if prot_locked && Governance.Visibility.is_shovel_rename(target, cur, policy) {
-        Governance.Visibility.rename_shovel(db, allowlist)
-    } else if weaken {
+    if weaken {
         let _e = Io.println(f"error: VisibilityRelaxation (cannot weaken visibility of '${target}' from '${cur}' to '${policy}')");
         7
     } else {
@@ -60,8 +37,4 @@ fn Governance.Visibility.update(+db: String, +target: String, +policy: String, +
         0
     }
 }
-
-law Governance.Visibility.shovel_rename_exact(+target: String, +cur: String, +policy: String) -> {
-    Governance.Visibility.is_shovel_rename(target, cur, policy) == (target == "Core.Sql.run_user_ddl" && cur == "allowlist" && policy == "allowlist")
-} proof { {==} }
 

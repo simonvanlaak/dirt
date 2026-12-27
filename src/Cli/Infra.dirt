@@ -1,23 +1,25 @@
 fn Cli.Infra.apply(+call:Cli.Contract.Call,+bin:String,+s:Db.Infra.Snapshot,+dist:String)->Cli.Contract.Result needs {Process,Sqlite}{
     let op=call.operands.get_str(0);
+    let dir=call.options.get_str("--state-repo");
+    let db=Cli.Infra.store(call);
     let revision=call.context.snapshot;
     let stage=s.stage;
     if s.token!=call.operands.get_str(2) { Cli.Result.failure("StalePlan","Review a fresh plan") }
-    else if op=="promote" && (stage=="staging" || Db.Infra.parse(Db.Infra.latest(call.db,"staging")).artifact!=s.artifact) {
+    else if op=="promote" && (stage=="staging" || Db.Infra.parse(Db.Infra.latest(db,"staging")).artifact!=s.artifact) {
         Cli.Result.failure("ArtifactMismatch","Promotion requires this artifact to have been applied in staging")
-    } else if !Db.Infra.begin(call.db,s,revision) {
+    } else if !Db.Infra.begin(db,s,revision) || !Db.Infra.publish(dir) {
         Cli.Result.failure("InfraPending","Deployment in progress or pending recovery")
     } else {
         let sent=Core.Proc.run_out(bin,"--infra","apply",stage,s.token,dist);
         if !sent.starts_with("0\n") {
-            let _failed=Db.Infra.finish(call.db,s,s.token,"failed",revision);
+            let _failed=Db.Infra.finish(db,s,s.token,"failed",revision) && Db.Infra.publish(dir);
             Cli.Result.failure("InfraApply",Core.Text.first_out_line(sent))
         } else {
             let live=Core.Proc.run_out(bin,"--infra","plan",stage,"-",dist);
             let after=Db.Infra.parse(Core.Text.first_out_line(live));
             if !live.starts_with("0\n") || !Db.Infra.matches(after,stage) || after.identity!=s.identity || after.previous=="" || after.desired!=s.desired || after.artifact!=s.artifact {
                 Cli.Result.failure("InfraUnconfirmed","Apply returned success but observation failed. Inspect before recovery.")
-            } else if Db.Infra.finish(call.db,after,s.token,"applied",revision) {
+            } else if Db.Infra.finish(db,after,s.token,"applied",revision) && Db.Infra.publish(dir) {
                 Cli.Result.text(0,"",Core.Text.first_out_line(sent))
             } else {Cli.Result.failure("InfraJournal","Publication could not be recorded")}
         }
@@ -39,17 +41,21 @@ fn Cli.Infra.command(+call:Cli.Contract.Call)->Cli.Contract.Result needs {Fs,Pro
     let a=call.operands;
     let op=a.get_str(0);
     let stage=a.get_str(1);
+    let dir=call.options.get_str("--state-repo");
+    let db=Cli.Infra.store(call);
     let allowed=Core.Args.has_flag("check plan apply status history recover promote".split(" "),op);
     let write=Core.Args.has_flag("apply recover promote".split(" "),op);
     if !allowed || stage=="" || stage.starts_with("-") || a.len()!=(if write {3}else{2}) {
         Cli.Result.failure("InfraUsage","dirt infra <check|plan|status|history|apply|recover|promote> <stage> [plan-token]")
-    } else if !Db.Infra.prepare(call.db) {
+    } else if dir!="" && !Db.Infra.ready(dir) {
+        Cli.Result.failure("InfraState","Expected a clean, current dirt-infra-state checkout. Refresh before retrying.")
+    } else if !Db.Infra.prepare(db) {
         Cli.Result.failure("InfraJournal","Cannot initialize deployment journal")
     } else if op=="history" {
-        Cli.Result.text(0,"",Db.Infra.history(call.db,stage))
+        Cli.Result.text(0,"",Db.Infra.history(db,stage))
     } else if op=="recover" {
         let s=Db.Infra.Snapshot{stage:stage,identity:"",artifact:"",desired:"",previous:"",token:a.get_str(2)};
-        if Db.Infra.finish(call.db,s,s.token,"abandoned",call.context.snapshot) {Cli.Result.text(0,"","Closed pending release. Inspect live state and plan again.")}
+        if Db.Infra.finish(db,s,s.token,"abandoned",call.context.snapshot) && Db.Infra.publish(dir) {Cli.Result.text(0,"","Closed pending release. Inspect live state and plan again.")}
         else {Cli.Result.failure("InfraPending","Expected the interrupted plan token")}
     } else { Cli.Infra.run(call) }
 }
@@ -66,9 +72,11 @@ fn Cli.Infra.invoke(+call:Cli.Contract.Call,+bin:String,+dist:String)->Cli.Contr
     else if !Db.Infra.matches(s,stage) {Cli.Result.failure("InfraContract","Incomplete or wrong-stage release plan")}
     else if op=="plan" { Cli.Result.text(0,"",body) }
     else if op=="status" {
-        let state=Db.Infra.state(Db.Infra.latest(call.db,stage),s);
-        let pending=Db.Infra.pending(call.db,stage).len()==64;
-        Cli.Result.text(0,"",fr#"{"state":"${state}","pending":${if pending {"true"}else{"false"}},"observed":"${s.previous.json_escape()}"}"#)
+        let db=Cli.Infra.store(call);
+        let state=Db.Infra.state(Db.Infra.latest(db,stage),s);
+        let ticket=Db.Infra.pending(db,stage);
+        let pending=ticket.len()==64;
+        Cli.Result.text(0,"",fr#"{"state":"${state}","pending":${if pending {"true"}else{"false"}},"pending_id":"${if pending {ticket}else{""}}","observed":"${s.previous.json_escape()}"}"#)
     } else { Cli.Infra.apply(call,bin,s,dist) }
 }
 
@@ -89,5 +97,10 @@ fn Cli.Infra.run(+call:Cli.Contract.Call)->Cli.Contract.Result needs {Fs,Process
             result
         }
     }
+}
+
+fn Cli.Infra.store(+call:Cli.Contract.Call)->String {
+    let dir=call.options.get_str("--state-repo");
+    if dir=="" {call.db} else {dir.concat("/releases.db")}
 }
 

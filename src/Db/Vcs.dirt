@@ -218,7 +218,11 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
     let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
     let +orph = Db.Mut.check_orphan_proofs(db, st);
     let (law_req, pure_ht) = ("", "");
-    if orph != "" {
+    let +missing = Db.ExampleProof.check(db, st);
+    if missing != "" {
+        let _e = Io.println(f"error: UnprovedExample (${missing}) | hint: retain the example or prove its assertions");
+        6
+    } else if orph != "" {
         let _e = Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'");
         6
     } else if has_uncov {
@@ -231,7 +235,7 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
         let _e = Io.println(f"error: HostTestOutsideExternBoundary (${Core.Text.summarize_csv(pure_ht.slice(4, pure_ht.len()).split(", "), 12)}) | hint: host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a 'law' instead");
         6
     } else if pure_ht != "" {
-        let _e = Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test is restricted to external-boundary glue (provide { Real... / extern layer }); use a 'law' (and 'proof' block if needed) for pure logic");
+        let _e = Io.println(f"error: PureHostTest (${Core.Text.summarize_csv(pure_ht.split(", "), 12)}) | hint: host_test verdict must depend on host behavior or unsupported logic; use a law for pure assertions");
         6
     } else {
         let _budgets = Db.QueueRun.publish(db, job, "budgets");
@@ -260,8 +264,11 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
             } else if Db.Mut.stage2_selfcheck(db, st) != 0 {
                 5
             } else {
-                let +lcov_fns = Core.Sql.run(db, Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_col("s.hash", "!=", "COALESCE(m.hash, '')").order_by("s.name", ""));
-                if lcov_fns == "OK" || lcov_fns == "" || lcov_fns.starts_with("ERROR") {
+                let +lcov_fns = Db.ExampleProof.mutation_targets(db, st);
+                if lcov_fns.starts_with("ERROR") {
+                    let _err = Io.println("error: MutationQueryFailed");
+                    3
+                } else if lcov_fns == "OK" || lcov_fns == "" {
                     0
                 } else {
                     let +total = Db.Stats.count_nonempty_lines(lcov_fns);
