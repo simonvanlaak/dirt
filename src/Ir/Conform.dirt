@@ -1,0 +1,192 @@
+struct Ir.Conform.Args { n:u64,setup:String,call:String,witness:String }
+
+error Ir.Conform.Invalid { message:String }
+
+fn Ir.Conform.add(+a:Ir.Conform.Args,+ty:String) -> Result<Ir.Conform.Args,Ir.Conform.Invalid> {
+    let +expr = Ir.Conform.draw(ty);
+    if expr == "" { Err(Ir.Conform.Invalid { message:"unsupported conformance parameter ".concat(ty) }) }
+    else { Ok(Ir.Conform.extend(a,ty,expr)) }
+}
+
+fn Ir.Conform.args(rem:u64,+types:Vec<String>,i:u64,+a:Ir.Conform.Args) -> Ir.Conform.Args {
+    if rem == 0 || i >= types.len() { a } else {
+        match Ir.Conform.add(a,types.get_str(i)) {
+            Ok(next) => Ir.Conform.args(rem.sat_sub(1),types,i.wrap_add(1),next),
+            Err(_) => Ir.Conform.empty()
+        }
+    }
+}
+
+fn Ir.Conform.bind(+ts:TokStream,i:u64,+layer:String,+previous:String,+actual:String,+c:Ir.Obligation.Contract) -> String {
+    if Ir.Conform.match_external(previous,actual,c.owner) {
+        Ir.Conform.isolated(ts,i,layer,c.owner.concat(".").concat(c.member),c.types)
+    } else { "" }
+}
+
+fn Ir.Conform.draw(+ty:String) -> String {
+    if ty == "u64" { "tape.next_u64()" } else if ty == "bool" { "tape.next_u64().wrap_rem(2) == 1" } else { "" }
+}
+
+fn Ir.Conform.empty() -> Ir.Conform.Args {
+    Ir.Conform.Args { n:0,setup:"",call:"",witness:"" }
+}
+
+fn Ir.Conform.extend(+a:Ir.Conform.Args,+ty:String,+expr:String) -> Ir.Conform.Args {
+    let +name = "v".concat(a.n.to_string());
+    let +comma = if a.n == 0 { "" } else { "," };
+    Ir.Conform.Args {
+        n:a.n.wrap_add(1),
+        setup:f"${a.setup}let +${name} = ${expr};\n",
+        call:f"${a.call}${comma}${name}",
+        witness:f"${a.witness}.concat(\" ${name}:${ty}=\").concat(${name}.to_string())"
+    }
+}
+
+fn Ir.Conform.external_body(rem:u64,+kinds:Vec<u64>,i:u64) -> bool {
+    if rem == 0 { false } else {
+        let +k = kinds.get_u64(i);
+        if k == 7 { true } else { k != 6 && Ir.Conform.external_body(rem.sat_sub(1),kinds,i.wrap_add(1)) }
+    }
+}
+
+fn Ir.Conform.fixture(+layer:String,+predicate:String,+ptys:String) -> String {
+    if !Ir.Conform.local(layer,predicate) { Ir.Conform.reject(layer,predicate) } else {
+        match Ir.Conform.prepare(layer,predicate,ptys.split(";")) {
+            Ok(src) => src,
+            Err(_) => Ir.Conform.reject(layer,predicate)
+        }
+    }
+}
+
+fn Ir.Conform.isolated(+ts:TokStream,i:u64,+layer:String,+predicate:String,+ptys:String) -> String {
+    if Ir.Conform.structure(ts,i) && Ir.Conform.safe_tokens(ts.kinds.len(),ts.texts,0) {
+        Ir.Conform.fixture(layer,predicate,ptys)
+    } else { Ir.Conform.reject(layer,predicate) }
+}
+
+fn Ir.Conform.local(+layer:String,+predicate:String) -> bool {
+    (layer == "RealClock" && predicate.starts_with("Clock.")) || (layer == "MemFs" && predicate.starts_with("Fs.")) || (layer == "MemHttp" && predicate.starts_with("HttpClient.")) || (layer == "MemKv" && predicate.starts_with("Kv.")) || (layer == "MemTestCtl" && predicate.starts_with("TestCtl."))
+}
+
+fn Ir.Conform.match_external(+previous:String,+actual:String,+owner:String) -> bool {
+    previous == "extern" && actual == owner
+}
+
+fn Ir.Conform.prepare(+layer:String,+predicate:String,+types:Vec<String>) -> Result<String,Ir.Conform.Invalid> {
+    let +a = Ir.Conform.args(types.len(),types,0,Ir.Conform.empty());
+    let +test = Ir.Conform.render(layer,predicate,a,42,1)?;
+    Ir.Conform.suite(test)
+}
+
+fn Ir.Conform.reject(+layer:String,+predicate:String) -> String {
+    f"\nhost_test Conformance.${layer}.${predicate}() { provide { RealIo } { let _w = Io.println(\"ConformanceUnsupported layer=${layer} predicate=${predicate}: isolated fixture or supported inputs required\"); 1 } }\n"
+}
+
+fn Ir.Conform.render(+layer:String,+predicate:String,+a:Ir.Conform.Args,seed:u64,iters:u64) -> Result<String,Ir.Conform.Invalid> {
+    if iters == 0 || a.n == 0 || layer == "" || predicate == "" {
+        Err(Ir.Conform.Invalid { message:"missing conformance target, parameters or iterations" })
+    } else {
+        let +prefix = f"\nhost_test Conformance.${layer}.${predicate}() {\nprovide { RealIo } {\nlet +tape = Tape::new(${seed.to_string()});\nfor rc = 0; i in 0..${iters.to_string()} {\n";
+        let +check = f"${a.setup}let +passed = provide { ${layer} } { ${predicate}(${a.call}) };\n";
+        let +verdict = f"if passed { rc } else { let _w = Io.println(\"ConformanceFailed layer=${layer} predicate=${predicate} seed=${seed.to_string()} iteration=\".concat(i.to_string())${a.witness}); break 1 }\n}\n}\n}\n";
+        Ok(prefix.concat(check).concat(verdict))
+    }
+}
+
+fn Ir.Conform.safe_tokens(rem:u64,+words:Vec<String>,i:u64) -> bool {
+    if rem == 0 { true } else {
+        let +w = words.get_str(i);
+        w != "ffi" && w != "sleep_ms" && w != "Clock.sleep_ms" && Ir.Conform.safe_tokens(rem.sat_sub(1),words,i.wrap_add(1))
+    }
+}
+
+fn Ir.Conform.structure(+ts:TokStream,i:u64) -> bool {
+    ts.texts.get_str(i.wrap_add(2)) == ":" && ts.kinds.get_u64(i.wrap_add(4)) == 6
+        && Ir.Conform.external_body(ts.kinds.len(),ts.kinds,i.wrap_add(5))
+}
+
+fn Ir.Conform.suite(+tests:String) -> Result<String,Ir.Conform.Invalid> {
+    if tests.starts_with("\nhost_test Conformance.") { Ok(tests) }
+    else { Err(Ir.Conform.Invalid { message:"empty conformance suite" }) }
+}
+
+law Ir.Conform.add_spec(s:String) -> {
+    let +a = Ir.Conform.Args { n:1,setup:s,call:"v0",witness:"" };
+    let +v = Ir.Conform.extend(a,"bool","expr");
+    v.n == 2 && v.call == "v0,v1" && v.setup == s.concat("let +v1 = expr;\n")
+}
+
+law Ir.Conform.args_spec(t:String) -> {
+    let +types = Vec::new().push("u64").push("bool");
+    let +v = Ir.Conform.args(2,types,0,Ir.Conform.empty());
+    let +a = Ir.Conform.Args { n:2,setup:t,call:"",witness:"" };
+    v.n == 2 && v.call == "v0,v1" && Ir.Conform.args(1,types,2,a).setup == t && Ir.Conform.args(1,Vec::new().push("String"),0,a).n == 0
+}
+
+law Ir.Conform.bind_spec(p:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
+    let +c = Ir.Obligation.Contract { owner:"Clock",member:p,params:"x:u64",args:"x",types:"u64" };
+    Ir.Conform.bind(ts,0,"RealClock","extern","Clock",c) == Ir.Conform.reject("RealClock","Clock.".concat(p))
+}
+
+law Ir.Conform.blocked_spec(p:String) -> {
+    Ir.Conform.fixture("RealHttp",p,"u64") == Ir.Conform.reject("RealHttp",p)
+}
+
+law Ir.Conform.draw_spec(t:String) -> {
+    Ir.Conform.draw(t) == (if t == "u64" { "tape.next_u64()" } else if t == "bool" { "tape.next_u64().wrap_rem(2) == 1" } else { "" })
+}
+
+law Ir.Conform.external_body_spec(k:u64) -> {
+    Ir.Conform.external_body(2,Vec::new().push(k).push(7),0) == (k != 6)
+    && Ir.Conform.external_body(1,Vec::new().push(k),0) == (k == 7)
+}
+
+law Ir.Conform.external_spec(p:String,a:String,o:String) -> {
+    Ir.Conform.match_external(p,a,o) == (p == "extern" && a == o)
+}
+
+law Ir.Conform.first_spec(s:String) -> {
+    match Ir.Conform.add(Ir.Conform.empty(),s) {
+        Ok(_) => Ir.Conform.draw(s) != "",
+        Err(_) => Ir.Conform.draw(s) == ""
+    }
+}
+
+law Ir.Conform.isolated_spec(p:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1).push(1).push(11).push(1).push(6).push(7),texts:Vec::new().push("layer").push("RealClock").push(p).push("Clock"),lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
+    Ir.Conform.structure(ts,0) == (p == ":")
+}
+
+law Ir.Conform.layer_spec(name:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1).push(1).push(1).push(1),texts:Vec::new().push("extern").push("layer").push(name).push(":").push("E"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    let +c = Ir.Obligation.Contract { owner:"E",member:"id",params:"x:u64",args:"x",types:"u64" };
+    Ir.Obligation.layer(ts,1,c) == Ir.Conform.reject(name,"E.id")
+}
+
+law Ir.Conform.local_spec(l:String,p:String) -> {
+    Ir.Conform.local(l,p) == ((l == "RealClock" && p.starts_with("Clock.")) || (l == "MemFs" && p.starts_with("Fs.")) || (l == "MemHttp" && p.starts_with("HttpClient.")) || (l == "MemKv" && p.starts_with("Kv.")) || (l == "MemTestCtl" && p.starts_with("TestCtl.")))
+}
+
+law Ir.Conform.render_spec(layer:String,predicate:String,n:u64,iters:u64) -> {
+    let +a = Ir.Conform.Args { n:n,setup:"",call:"",witness:"" };
+    match Ir.Conform.render(layer,predicate,a,42,iters) {
+        Ok(_) => !(iters == 0 || n == 0 || layer == "" || predicate == ""),
+        Err(_) => iters == 0 || n == 0 || layer == "" || predicate == ""
+    }
+}
+
+law Ir.Conform.safe_tokens_spec(s:String) -> {
+    let +words = Vec::new().push("layer").push(s);
+    Ir.Conform.safe_tokens(2,words,0) == (s != "ffi" && s != "sleep_ms" && s != "Clock.sleep_ms")
+}
+
+law Ir.Conform.suite_spec(s:String) -> {
+    match Ir.Conform.suite(s) { Ok(v) => s.starts_with("\nhost_test Conformance.") && v == s, Err(_) => !s.starts_with("\nhost_test Conformance.") }
+}
+
+law Ir.Conform.unsafe_spec(p:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
+    Ir.Conform.isolated(ts,0,"RealClock",p,"u64") == Ir.Conform.reject("RealClock",p)
+}
+

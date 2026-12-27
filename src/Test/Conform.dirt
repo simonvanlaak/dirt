@@ -1,0 +1,44 @@
+host_test Test.Conform.fixture() {
+    provide { RealProcess,RealFs,RealEnv,RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-conformance-XXXXXX","","",""));
+        if !job.starts_with("/tmp/apparent-dev-conformance-") { 1 } else {
+            let +dirt = Env.get("DIRT_BRANCH_BIN");
+            let +file = job.concat("/sample.dirt");
+            let +prefix = "effect Clock { @infallible fn now() -> u64; }\nextern layer RealClock : Clock { fn now() -> u64; }\nfn main() -> u64 { 8 }\nfn Clock.read(x:u64,b:bool) -> bool needs { Clock } { let +sample = Clock.now(); sample > 0 && (b || x >= 0) }\n";
+            let +src = prefix.concat(Ir.Conform.fixture("RealClock","Clock.read","u64;bool"));
+            let +ok = if Core.Fs.write_ok(file,src) { Core.Proc.run_out(dirt,"test",file,"","","") } else { "" };
+            let +bad = if Core.Fs.write_ok(file,src.replace("sample > 0","sample == 0")) { Core.Proc.run_out(dirt,"test",file,"","","") } else { "" };
+            let +unsupported = Ir.Conform.fixture("RealHttp","Http.connect","u64");
+            let +rejected = if Core.Fs.write_ok(file,prefix.concat(unsupported)) { Core.Proc.run_out(dirt,"test",file,"","","") } else { "" };
+            let _clean = Core.Proc.run_out("rm","-rf",job,"","","");
+            assert(ok.starts_with("0\n") && ok.contains("1/1 passed"),f"isolated clock ${ok}")
+                .wrap_add(assert(bad.starts_with("1\n") && bad.contains("ConformanceFailed layer=RealClock predicate=Clock.read seed=42 iteration=0") && bad.contains("v0:u64=13679457532755275413"),f"invalid observation ${bad}"))
+                .wrap_add(assert(rejected.starts_with("1\n") && rejected.contains("ConformanceUnsupported layer=RealHttp"),f"missing fixture ${rejected}"))
+        }
+    }
+}
+
+host_test Test.Conform.inherit() {
+    provide { RealProcess,RealFs,RealEnv,RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-inherit-XXXXXX","","",""));
+        if !job.starts_with("/tmp/apparent-dev-inherit-") { 1 } else {
+            let +dirt = Env.get("DIRT_BRANCH_BIN");
+            let +file = job.concat("/sample.dirt");
+            let +db = job.concat("/fixture.db");
+            let +src = "effect Clock { @infallible fn now() -> u64; law check(x:u64) -> { Clock.now() > 0 && x >= 0 } }\nextern layer RealClock : Clock { fn now() -> u64; }\nfn main() -> u64 { 8 }\n";
+            let +init = Core.Proc.run_out(dirt,"init",db,"","","");
+            let +br = Core.Proc.run_out(dirt,"branch","create",db,"sample","");
+            let +stored = if Core.Fs.write_ok(file,src) { Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" tee \"$1\" sample --no-check --msg fixture < \"$2\"",dirt,db,file) } else { "" };
+            let +ok = Core.Proc.run_out(dirt,"test",db,"sample","","");
+            let +again = Core.Proc.run_out(dirt,"test",db,"sample","","");
+            let +bad = if Core.Fs.write_ok(file,src.replace("now() > 0","now() == 0")) { Core.Proc.run_out(dirt,"test",file,"","","") } else { "" };
+            let +delay = src.replace("@infallible fn now()", "@infallible fn sleep_ms(ms:u64) -> bool; @infallible fn now()");
+            let +blocked = if Core.Fs.write_ok(file,delay) { Core.Proc.run_out(dirt,"test",file,"","","") } else { "" };
+            let _clean = Core.Proc.run_out("rm","-rf",job,"","","");
+            assert(ok.starts_with("0\n") && ok.contains("1/1 passed") && again.contains("1/1 passed"),f"zero stored tests ${init} ${br} ${stored} ${ok} ${again}")
+                .wrap_add(assert(bad.starts_with("1\n") && bad.contains("ConformanceFailed"),f"bad clock ${bad}"))
+                .wrap_add(assert(blocked.starts_with("1\n") && blocked.contains("ConformanceUnsupported"),f"rejected sleep ${blocked}"))
+        }
+    }
+}
+
