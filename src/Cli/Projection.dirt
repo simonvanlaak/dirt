@@ -1,0 +1,39 @@
+@register(CliCommand, "checkpoint")
+fn Cli.Projection.checkpoint(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
+    let (rc, msg) = Db.Restore.checkpoint(c.db, c.branch, c.operands.get_str(0), false);
+    Cli.Result.text(rc, if rc == 0 { "OK" } else { msg.split(" ").get_str(1) }, msg)
+}
+
+fn Cli.Projection.recover(+q: Cli.Contract.Request) -> (u64, String, String) needs { Sqlite, Io } {
+    let +rows = if q.call.options.contains("--changed") { Cli.Query.filtered(q.call) } else { Cli.Registry.join(q.call.operands, "\n") };
+    if rows.starts_with("ERROR") { let _e = Io.println(rows); (3, "", "") }
+    else if rows == "" || rows == "OK" { (0, "", "") }
+    else if q.call.options.contains("--dry-run") { let _p = Io.println(rows); (0, "", "") }
+    else { (Db.Restore.db_reset_def(q.db, q.branch, Cli.Registry.join(rows.split("\n"), ",")), "", "") }
+}
+
+@register(CliCommand, "restore")
+fn Cli.Projection.restore(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
+    let (rc, msg) = Db.Restore.checkpoint(c.db, c.branch, c.operands.get_str(0), true);
+    Cli.Result.text(rc, if rc == 0 { "OK" } else { msg.split(" ").get_str(1) }, msg)
+}
+
+fn Cli.Projection.summary(+q: Cli.Contract.Request) -> (u64, String, String) needs { Sqlite, Io } {
+    if q.spec.path == "status" && q.call.options.contains("--short") {
+        let +ctx = q.call.context;
+        let +added_or_changed = Core.Sql.run_ro(q.db, Core.Sql.from_as("defs","d").select("COUNT(*)").where_eq("d.branch",q.branch).where_not_exists(Core.Sql.from_as("base_defs","b").select("1").where_eq("b.branch",q.branch).where_col("b.name","=","d.name").where_col("b.hash","=","d.hash")));
+        let +deleted = Core.Sql.run_ro(q.db, Core.Sql.from_as("base_defs","b").select("COUNT(*)").where_eq("b.branch",q.branch).where_not_exists(Core.Sql.from_as("defs","d").select("1").where_eq("d.branch",q.branch).where_col("d.name","=","b.name")));
+        let +count = if added_or_changed.starts_with("ERROR") || deleted.starts_with("ERROR") { "ERROR" } else { Core.Str.str_to_u64(added_or_changed).wrap_add(Core.Str.str_to_u64(deleted)).to_string() };
+        let +changed = if q.branch == "main" { "0" } else { count };
+        let _p = Io.println(f"branch: ${q.branch}  changed: ${changed}  compiler: ${ctx.build.split("|").get_str(0)}");
+        (if count.starts_with("ERROR") { 3 } else { 0 }, "", f"\"changed\":\"${changed.json_escape()}\"")
+    } else {
+        let +against = if q.call.operands.len() == 0 { "main" } else { q.call.operands.get_str(0) };
+        let +a = Core.Sql.from_as("defs","d").select("d.name").where_eq("d.branch",q.branch).where_not_exists(Core.Sql.from_as("defs","m").select("1").where_eq("m.branch",against).where_col("m.name","=","d.name").where_col("m.hash","=","d.hash"));
+        let +b = Core.Sql.from_as("defs","d").select("d.name").where_eq("d.branch",against).where_not_exists(Core.Sql.from_as("defs","m").select("1").where_eq("m.branch",q.branch).where_col("m.name","=","d.name"));
+        let +rows = Core.Sql.run_ro(q.db, a.union(b));
+        let _p = if rows != "OK" && rows != "" { Io.println(rows) } else { true };
+        (if rows.starts_with("ERROR") { 3 } else { 0 }, "", "")
+    }
+}
+

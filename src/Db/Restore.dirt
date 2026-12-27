@@ -1,3 +1,32 @@
+fn Db.Restore.checkpoint(+db: String, +br: String, +label: String, restore: bool) -> (u64, String) needs { Sqlite } {
+    let +slot = "$checkpoint.".concat(Core.Hash.content_hash(br)).concat(".").concat(Core.Hash.content_hash(label));
+    let +key = slot;
+    let +saved = Db.Repo.meta_or(db, key, "");
+    let +base = Db.Identity.base(db, br);
+    let +src = if restore { slot } else { br };
+    let +dst = if restore { br } else { slot };
+    let +hash = Db.Identity.source(db, src);
+    if br == "main" || br.starts_with("$") || Db.Store.branch_exists(db, br) == false || Db.Store.branch_exists(db, slot) {
+        (7, "error: ProtectedOrMissingBranch")
+    } else if base.is_empty() || hash.is_empty() || label.is_empty() || (restore && saved != base.concat(hash)) || (restore == false && saved != "") {
+        (9, if restore { "error: MissingOrStaleCheckpoint | hint: use a checkpoint from this branch and base" } else { "error: InvalidOrExistingCheckpoint | hint: choose a new name" })
+    } else {
+        let _di = Db.Schema.ensure_def_iface(db);
+        let _da = Db.Store.ensure_def_attrs(db, br);
+        let _rt = Db.Schema.ensure_rationale(db);
+        let +dq = Core.Query.sql_quote(dst);
+        let +tx = Db.Schema.copy_branch_tx_ex(dst, src, false, Db.Compact.has_defs_blobs(db))
+            .push(Core.Sql.delete_from("rationale").where_eq("branch", dst))
+            .push(Core.Sql.insert_into("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select(f"${dq}, def_name, msg").where_eq("branch", src)))
+            .push(Core.Sql.delete_from("def_attrs").where_eq("branch", dst))
+            .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${dq}, def_name, attr, arg").where_eq("branch", src)));
+        let +action = if restore { "restore" } else { "checkpoint" };
+        let +commit = if restore { tx.push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name")).push(Core.Sql.delete_from("check_snap").where_eq("branch", br)) } else { tx.push(Core.Sql.insert_into("meta").set("key", key).set("value", base.concat(hash))) };
+        let +r = Core.Sql.run_tx(db, commit.push(Core.Sql.insert_into("snapshots").set("branch", br).set("action", action).set("detail", label)));
+        if r.starts_with("ERROR") { (3, f"error: DbWriteFailed (${r})") } else { (0, f"${action}: ${br}/${label}") }
+    }
+}
+
 fn Db.Restore.db_reset_def(+db: String, +branch: String, +name: String) -> u64 needs { Sqlite, Io } {
     if branch == "main" {
         let _e = Io.println("error: ProtectedBranch");

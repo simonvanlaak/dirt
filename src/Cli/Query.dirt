@@ -2,7 +2,9 @@ fn Cli.Query.absent(+s: String) -> bool { s == "" || s == "OK" || s.starts_with(
 
 @register(CliCommand, "cat")
 fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
-    let names = Cli.Query.cat_names(call);
+    let changed = call.options.contains("--changed");
+    let rows = if changed { Cli.Query.filtered(call) } else { "" };
+    let names = if changed == false { Cli.Query.cat_names(call) } else if Cli.Query.absent(rows) { Core.Str.empty_strs() } else { rows.split("\n") };
     let fallback = call.options.get_str("--lines");
     let (ls, rs, error) = for (l, r, e) = (Core.Str.empty_strs(), Core.Str.empty_strs(), ""); arg in names {
         let parts = arg.split(":");
@@ -12,7 +14,7 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
         if Cli.Query.absent(src) {
             (l, r, if e == "" { name } else { e.concat(", ").concat(name) })
         } else {
-            let (lines, records) = Cli.Query.source(name, src, rng, l, r);
+            let (lines, records) = Cli.Query.source(name, if call.options.contains("--signatures") { Db.Canon.extract_contract_sig(src) } else { src }, rng, l, r);
             if call.options.contains("--why") {
                 let q = Core.Sql.from("rationale").select("msg").where_eq("branch", call.branch).where_eq("def_name", name);
                 let msg = Core.Sql.run_ro(call.db, q);
@@ -22,7 +24,7 @@ fn Cli.Query.cat(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite
             } else { (lines, records, e) }
         }
     };
-    if error == "" { Cli.Result.rows(ls, rs, "{}") } else if names.len() == 1 { Cli.Query.related_missing(call, error) } else {
+    if rows.starts_with("ERROR") { Cli.Result.text(3, "DbReadFailed", rows) } else if error == "" { Cli.Result.rows(ls, rs, "{}") } else if names.len() == 1 { Cli.Query.related_missing(call, error) } else {
         let msg = f"error: DefNotFound (${error})";
         Cli.Contract.Result { status: 3, code: "DefNotFound", lines: ls, records: rs, details: "{}", diagnostics: f"{\"code\":\"DefNotFound\",\"message\":\"${msg.json_escape()}\"}" }
     }
@@ -58,13 +60,18 @@ fn Cli.Query.filtered(+call: Cli.Contract.Call) -> String needs { Sqlite } {
     let ns = f.get_str("--ns").strip_suffix(".");
     let skip = f.get_str("--exclude-ns").strip_suffix(".");
     let needs_e = f.get_str("--needs");
-    let cols = if f.contains("--count") { "COUNT(*)" } else if f.contains("--group-by-ns") { "CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*)" } else if f.contains("--kind") { "name, hash" } else { "name, kind" };
-    let base = Core.Sql.from("defs").select(cols).where_eq("branch", call.branch);
+    let full_cols = if f.contains("--count") { "COUNT(*)" } else if f.contains("--group-by-ns") { "CASE WHEN instr(name, '.') = 0 THEN name WHEN instr(substr(name, instr(name, '.') + 1), '.') = 0 THEN substr(name, 1, instr(name, '.') - 1) ELSE substr(name, 1, instr(name, '.') + instr(substr(name, instr(name, '.') + 1), '.') - 1) END AS ns, COUNT(*)" } else if f.contains("--kind") { "name, hash" } else { "name, kind" };
+    let cols = if f.contains("--names") || call.path != "find" { "name" } else { full_cols };
+    let defs = Core.Sql.from("defs").select(cols).where_eq("branch", call.branch);
+    let unchanged = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", call.branch).where_col("b.name", "=", "defs.name").where_col("b.hash", "=", "defs.hash");
+    let base = if f.contains("--changed") {
+        if call.branch == "main" { defs.where_ne("branch", "main") } else { defs.where_not_exists(unchanged) }
+    } else { defs };
     let q1 = if pattern.is_empty() { base } else { base.where_contains("name", pattern) };
     let q2 = if f.contains("--kind") { q1.where_eq("kind", f.get_str("--kind")) } else { q1 };
-    let q3 = if needs_e == "" { q2 } else { q2.where_contains("src", "needs").where_contains("src", needs_e) };
-    let q4 = if ns == "" { q3 } else { q3.where_or(Core.Sql.pred().where_eq("name", ns).where_starts_with("name", Db.QueryCli.ns_prefix(ns))) };
-    let q5 = if skip == "" { q4 } else { Core.Query.with_where(q4.where_ne("name", skip), "AND", "name", "!=", "PFX", Db.QueryCli.ns_prefix(skip)) };
+    let q3 = if needs_e.is_empty() { q2 } else { q2.where_contains("src", "needs").where_contains("src", needs_e) };
+    let q4 = if ns.is_empty() { q3 } else { q3.where_or(Core.Sql.pred().where_eq("name", ns).where_starts_with("name", Db.QueryCli.ns_prefix(ns))) };
+    let q5 = if skip.is_empty() { q4 } else { Core.Query.with_where(q4.where_ne("name", skip), "AND", "name", "!=", "PFX", Db.QueryCli.ns_prefix(skip)) };
     let q6 = if f.contains("--no-tests") { Core.Query.with_where(q5, "AND", "name", "!=", "PFX", "Test.") } else { q5 };
     let q = if f.contains("--count") { q6 } else if f.contains("--group-by-ns") { q6.group_by("ns").order_by("COUNT(*)", "DESC").order_by("ns", "") } else { q6.order_by("name", "") };
     Core.Sql.run_ro(call.db, q)
@@ -83,7 +90,7 @@ fn Cli.Query.find(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, P
         let mode = if f.contains("--count") { "--count" } else if f.contains("--group-by-ns") { "--group-by-ns" } else if f.contains("--kind") { "--kind" } else { "" };
         let rows = Cli.Query.filtered(call);
         if rows.starts_with("ERROR") { Cli.Result.text(3, "DbReadFailed", rows) }
-        else { Cli.Query.table(0, if rows == "OK" { "" } else { rows.strip_suffix("\n") }, Cli.Query.fields(mode)) }
+        else { Cli.Query.table(0, if rows == "OK" { "" } else { rows.strip_suffix("\n") }, if f.contains("--names") { "name" } else { Cli.Query.fields(mode) }) }
     }
 }
 
@@ -172,7 +179,7 @@ fn Cli.Query.graph_table(+filter:String,+client:Vec<String>,+server:Vec<String>,
 
 @register(CliCommand, "grep")
 fn Cli.Query.grep(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite } {
-    let c = Core.Str.str_to_u64(call.options.get_str("-C"));
+    let c = Core.Str.str_to_u64(call.options.get_str(if call.options.contains("--context") { "--context" } else { "-C" }));
     let a = if call.options.contains("-A") { Core.Str.str_to_u64(call.options.get_str("-A")) } else { c };
     let b = if call.options.contains("-B") { Core.Str.str_to_u64(call.options.get_str("-B")) } else { c };
     let regex = call.options.contains("-E") || call.options.contains("--regex") || call.operands.get_str(0).contains("\\|");

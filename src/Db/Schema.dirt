@@ -70,6 +70,8 @@ fn Db.Schema.branch_drop_full_tx_ex(+b: String, use_blobs: bool, use_edges: bool
     } else {
         Core.Sql.delete_from("test_cov_b").where_eq("branch", b)
     };
+    let +prefix = "$checkpoint.".concat(Core.Hash.content_hash(b)).concat(".");
+    let +slots = Core.Sql.from("meta").select("key").where_starts_with("key", prefix);
     let +tx0 = Core.Sql.tx()
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", b))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", b))
@@ -90,6 +92,12 @@ fn Db.Schema.branch_drop_full_tx_ex(+b: String, use_blobs: bool, use_edges: bool
         .push(Core.Sql.delete_from("check_snap").where_eq("branch", b))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", b))
+        .push(Core.Sql.delete_from(dtbl).where_in_sub("branch", slots))
+        .push(Core.Sql.delete_from("def_deps").where_in_sub("branch", slots))
+        .push(Core.Sql.delete_from("def_iface").where_in_sub("branch", slots))
+        .push(Core.Sql.delete_from("def_attrs").where_in_sub("branch", slots))
+        .push(Core.Sql.delete_from("rationale").where_in_sub("branch", slots))
+        .push(Core.Sql.delete_from("meta").where_starts_with("key", prefix))
         .push(Core.Sql.delete_from("branches").where_eq("name", b))
         .push(Core.Sql.delete_from("meta").where("key", "LIKE", "selection:%").where_eq("value", b))
         .push(Core.Sql.update("meta").set("value", "main").where_eq("key", "head").where_eq("value", b))

@@ -17,3 +17,33 @@ host_test Test.Restore.bulk() {
     }
 }
 
+host_test Test.Restore.selection() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-selection-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-selection-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +ready = Db.Schema.init_core_tables(db);
+            let +stored = Db.Store.db_tee_src_core(db, "dev", "A", "fn A() -> u64 { 2 }", "first");
+            let (r1, a) = Cli.Discovery.example(db, "find --changed --names");
+            let (r2, b) = Cli.Discovery.example(db, "cat --changed --kind fn --signatures");
+            let (invalid, _) = Cli.Discovery.example(db, "reset --changed --kind bogus");
+            let (r3, c) = Cli.Discovery.example(db, "reset --changed --dry-run");
+            let (r4, d) = Cli.Discovery.example(db, "status --short");
+            let (rg, g) = Cli.Discovery.example(db, "grep --context 1 fn");
+            let (r5, p) = Cli.Discovery.example(db, "checkpoint safe");
+            let +request = Cli.Parse.call(Cli.Registry.lookup("checkpoint"), db, "dev", Core.Str.empty_strs().push("safe"), Core.Str.empty_strs());
+            let +duplicate = Cli.Projection.checkpoint(request);
+            let +missing = Cli.Projection.restore(Cli.Parse.call(Cli.Registry.lookup("restore"), db, "dev", Core.Str.empty_strs().push("missing"), Core.Str.empty_strs()));
+            let (r6, _) = Cli.Discovery.example(db, "reset A");
+            let +empty = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "dev"));
+            let (r7, t) = Cli.Discovery.example(db, "restore safe");
+            let +src = Db.Schema.get_def_src(db, "dev", "A");
+            let +dropped = Db.Vcs.db_drop_branch_quiet(db, "dev");
+            let +left = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_starts_with("branch", "$checkpoint."));
+            let _trace = if r7 != 0 { Io.println(f"selection ${r1} ${a} ${r2} ${b} ${r3} ${c} ${r4} ${d} ${r5} ${p} ${r6} ${empty} ${r7} ${t} ${src}") } else { true };
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            if invalid == 1 && rg == 0 && g.contains("fn A") && dropped == 0 && left == "0" && ready && stored.starts_with("error:") == false && r1 == 0 && a.trim() == "A" && r2 == 0 && b.contains("fn A") && b.contains("{") == false && r3 == 0 && c.trim() == "A" && r4 == 0 && d.contains("changed: 1") && r5 == 0 && duplicate.status == 9 && missing.status == 9 && r6 == 0 && empty == "0" && r7 == 0 && src.contains("{ 2 }") { 0 } else { 1 }
+        }
+    }
+}
+
