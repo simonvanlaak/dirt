@@ -43,6 +43,39 @@ fn main() -> String {
     } }
 }
 
+host_test Rt.TestRt5.selftest_json_encoders() {
+    provide { RealProcess, RealFs } {
+        let +src = r#"
+struct Item { body:String, score:f64 }
+struct Report { rows:Vec<Item>, extra:Option<f64> }
+fn main() -> String {
+    let a = Item { body:"雪", score:1.0.div(0.0) };
+    let b = Item { body:"ok", score:1.5 };
+    Report { rows:Vec::new().push(a).push(b), extra:Some(0.0.div(0.0)) }.to_json()
+}
+"#;
+        let +mk = Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-json-emit-XXXXXX","","","");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(mk.starts_with("0\n") && dir != "",mk)
+        } else {
+            let +bin = dir.concat("/emit");
+            let +out = if Emit.Build.compile_direct_bin(src,bin) == 0 { Core.Proc.run_out(bin,"","","","","") } else { "compile failed" };
+            let _clean = Core.Fs.rm_quiet(bin);
+            let _dir = Core.Proc.run_out("rmdir",dir,"","","","");
+            let +c = Ir.Bin.ctx_new();
+            let +str = Rt.JsonEmit.text(8,c,0,1,"String").fix_sym;
+            let +arr = Rt.JsonEmit.array(8,c,0,1,"Vec<Item>").fix_sym;
+            let +num = Rt.JsonEmit.scalar(8,c,0,1,"f64").fix_sym;
+            let +opt = Rt.JsonEmit.optional(8,c,0,1,"Option<f64>").fix_sym;
+            let +symbols = Core.Str.join_strs_loop(64,str,0,"|","").concat(Core.Str.join_strs_loop(64,arr,0,"|",""));
+            let +expected = r#"{"rows":[{"body":"雪","score":null},{"body":"ok","score":1.5}],"extra":null}"#;
+            assert(Core.Text.first_out_line(out) == expected && symbols.contains("rt__str_json_escape") && symbols.contains("to_json__Item")
+                && num.get_str(0) == "rt__json_f64" && opt.get_str(0) == "rt__json_f64", f"JSON native symbol selection: ${out} ${symbols}")
+        }
+    }
+}
+
 host_test Rt.TestRt5.selftest_json_member_parity() {
     provide { RealFs, RealProcess } {
         let +src = r#"
@@ -70,7 +103,17 @@ fn bad_number(j:String) -> bool {
     let f = bad_text("{\"v\":\"\\uD800\"}") && bad_text("{\"v\":\"\\q\"}") && bad_text("{\"v\":\"x\",\"v\":\"y\"}");
     let g = match Num::from_json("{\"v\":18446744073709551615}") { Ok(x) => x.v == 18446744073709551615, Err(_) => false };
     let h = reads("{\"v\":\"\\u0000abc\"}", "\0abc");
-    (if a { 1 } else { 0 }) +% (if b { 2 } else { 0 }) +% (if c { 4 } else { 0 }) +% (if d { 8 } else { 0 }) +% (if e { 16 } else { 0 }) +% (if f { 32 } else { 0 }) +% (if g { 64 } else { 0 }) +% (if h { 128 } else { 0 })
+    let doc = " \t[null, true,false,{\"x\":-0.123E+99,\"x\":1e400}]\r\n";
+    let malformed = "{\"v\":\"ok\",\"ignored\":[1,]}";
+    let syntax = Json.valid(doc) && Json.valid("42") && Json.valid("\"\\uDEAD\"")
+        && Json.valid(malformed) == false && bad_text(malformed) && !Json.valid("1e-")
+        && Json.valid("true false") == false && Json.valid("[}") == false && Json.valid("\0") == false;
+    let unicode = Text { v:"雪𝄞" }.to_json();
+    let invalid = "雪".slice(0,1);
+    let repaired = Text { v:invalid }.to_json();
+    if syntax && reads(unicode,"雪𝄞") && reads(repaired,"�") {
+        (if a { 1 } else { 0 }) +% (if b { 2 } else { 0 }) +% (if c { 4 } else { 0 }) +% (if d { 8 } else { 0 }) +% (if e { 16 } else { 0 }) +% (if f { 32 } else { 0 }) +% (if g { 64 } else { 0 }) +% (if h { 128 } else { 0 })
+    } else { 0 }
 }
 fn main() -> String { probe().to_string() }
 
@@ -91,6 +134,94 @@ fn main() -> String { probe().to_string() }
             assert(native.starts_with("0\n255\n"), f"native JSON checks: ${native}")
                 .wrap_add(assert(web.starts_with("0\n255\n"), f"web JSON checks: ${web}"))
         }
+    }
+}
+
+host_test Rt.TestRt5.selftest_rfc8259_equivalence() {
+    provide { RealProcess } {
+        // WHY: The product of the compiled byte machine and an independent RFC grammar is finite.
+        // WHY: Compare stack actions before merging histories. Every pop explores all possible enclosing contexts.
+        let +src = r#"@export fn transition(q:u64,c:u64,top:u64) -> u64 { Rt.Shared.step(q,c,top) }
+@export fn destination(a:u64) -> u64 { Rt.Shared.next_state(a) }
+@export fn finish(q:u64) -> u64 { Rt.Shared.final_state(q) }
+@export fn public_valid(s:String) -> bool { Json.valid (s) }
+fn api_example() -> String { "fn Json.valid(" }
+@export fn public_step(q:u64,c:u64,top:u64) -> u64 { Json.Syntax.step(q,c,top) }
+@export fn public_next(a:u64) -> u64 { Json.Syntax.next_state(a) }
+@export fn public_end(q:u64) -> u64 { Json.Syntax.final_state(q) }
+"#;
+        let (im,syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let (hex,err) = Ir.WasmMod.compile_target(im,syms,true);
+        let +js = r#"const e=new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(process.argv[1],"hex"))).exports;
+const check=(x,msg)=>{if(!x)throw Error(msg)};
+const graph=[];
+const node=()=>graph.push([])-1;
+const edge=(a,b,bytes,op=0)=>graph[a].push({b,bytes,op});
+const chars=s=>[...s].map(c=>c.charCodeAt(0));
+const range=(a,b)=>Array.from({length:b-a+1},(_,i)=>a+i);
+const one=bytes=>(a,b)=>edge(a,b,bytes);
+const seq=(...xs)=>(a,b)=>xs.forEach((f,i)=>{const end=i+1===xs.length?b:node();f(a,end);a=end});
+const word=s=>seq(...chars(s).map(c=>one([c])));
+const alt=(...xs)=>(a,b)=>xs.forEach(f=>f(a,b));
+const opt=f=>(a,b)=>{edge(a,b);f(a,b)};
+const many=f=>(a,b)=>{const loop=node();edge(a,loop);f(loop,loop);edge(loop,b)};
+const digit=one(range(48,57)), digits=seq(digit,many(digit));
+const number=seq(opt(word("-")),alt(word("0"),seq(one(range(49,57)),many(digit))),
+  opt(seq(word("."),digits)),opt(seq(one(chars("Ee")),opt(one(chars("+-"))),digits)));
+const hex=alt(digit,one(chars("abcdefABCDEF")));
+const escape=seq(word("\\"),alt(one(chars('"\\/bfnrt')),seq(word("u"),hex,hex,hex,hex)));
+const r=(a,b)=>one(range(a,b)), tail=r(128,191);
+const raw=alt(r(32,33),r(35,91),r(93,127),seq(r(194,223),tail),
+  seq(alt(seq(r(224,224),r(160,191)),seq(r(225,236),tail),seq(r(237,237),r(128,159)),seq(r(238,239),tail)),tail),
+  seq(alt(seq(r(240,240),r(144,191)),seq(r(241,243),tail),seq(r(244,244),r(128,143))),tail,tail));
+const string=seq(word('"'),many(alt(escape,raw)),word('"'));
+const value=node(), array=node(), object=node(), key=node(), colon=node(), done=node();
+for(const q of [value,array,object,key,colon,done])one([9,10,13,32])(q,q);
+alt(string,number,word("false"),word("true"),word("null"))(value,done);
+edge(value,array,[91],1);edge(value,object,[123],2);
+edge(array,value);edge(array,done,[93],3);
+edge(object,key);edge(object,done,[125],3);
+string(key,colon);word(":")(colon,value);
+function closure(nodes){
+  const seen=new Set(nodes);
+  for(const a of seen)for(const t of graph[a])if(!t.bytes)seen.add(t.b);
+  return [...seen].sort((a,b)=>a-b);
+}
+const pending=[], seen=new Set();
+function add(q,nodes,top){
+  const ns=closure(nodes), id=[q,top,...ns].join();
+  if(!seen.has(id)){seen.add(id);pending.push([q,ns,top])}
+}
+add(1,[value],0);
+let checked=0;
+while(pending.length){
+  const [q,ns,top]=pending.pop(), Q=BigInt(q), T=BigInt(top);
+  check(e.finish(Q)===0n||e.finish(Q)===1n,"boolean EOF");
+  check(e.public_end(Q)===e.finish(Q),"library eof");
+  if(top===0)check(Boolean(e.finish(Q))===ns.includes(done),"eof "+q);
+  for(let c=0;c<256;c++){
+    const moves=[];
+    for(const n of ns)for(const t of graph[n])if(t.bytes&&t.bytes.includes(c))moves.push(t);
+    if(ns.includes(done)&&top){
+      if(c===44)moves.push({op:0,b:top===1?value:key});
+      if(c===(top===1?93:125))moves.push({op:3,b:done});
+    }
+    check(e.transition(Q,BigInt(c),T)>=0n&&e.transition(Q,BigInt(c),T)<=66n,"action range");
+    const a=Number(e.transition(Q,BigInt(c),T)), op=a===0?-1:a<64?0:a-63;
+    check((moves.length===0?op===-1:moves.every(t=>t.op===op)),[q,c,top,op]);
+    check(e.public_step(Q,BigInt(c),T)===BigInt(a),"library transition");
+    check(e.public_next(BigInt(a))===e.destination(BigInt(a)),"library action");
+    checked++;
+    if(op<0)continue;
+    const dest=Number(e.destination(BigInt(a))), nxt=moves.map(t=>t.b);
+    if(op===3)for(const parent of [0,1,2])add(dest,nxt,parent);
+    else add(dest,nxt,op||top);
+  }
+}
+console.log("equivalent",seen.size,checked);
+"#;
+        let +out = if im.err == "" && err == "" { Core.Proc.run_out("node","-e",js,hex,"","") } else { im.err.concat(err) };
+        assert(out.starts_with("0\nequivalent "),f"RFC grammar equivalence: ${out}")
     }
 }
 

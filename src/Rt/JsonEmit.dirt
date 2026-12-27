@@ -1,0 +1,37 @@
+@register(JsonValue, "array")
+fn Rt.JsonEmit.array(rem:u64,ctx:DirectCtx,val_s:u64,sb_s:u64,+fty:String) -> DirectCtx {
+    let +inner = fty.strip_prefix("Vec<").strip_suffix(">");
+    Ir.Amd64Json.json_arr_val(Ir.Json.child_depth(rem), ctx, val_s, sb_s, inner)
+}
+
+@register(JsonValue, "optional")
+fn Rt.JsonEmit.optional(rem:u64,ctx:DirectCtx,val_s:u64,sb_s:u64,+fty:String) -> DirectCtx {
+    let +inner = fty.strip_prefix("Option<").strip_suffix(">");
+    let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(ctx.buf, val_s), 0);
+    let (b1, p_none) = Ir.Amd64.jz_placeholder(b0);
+    let (c_iv, iv_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(ctx, b1));
+    let +b2 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c_iv.buf, val_s), 8), iv_s);
+    let +c_some = Ir.Amd64Meth.json_val(Ir.Json.child_depth(rem), Ir.Bin.with_buf(c_iv, b2), iv_s, sb_s, inner);
+    let (b3, p_end) = Ir.Amd64.jmp_placeholder(c_some.buf);
+    let +c_null = Ir.Amd64Meth.push_sb_lit(Ir.Bin.with_buf(c_some, Ir.Amd64.patch_here(b3, p_none)), sb_s, "null");
+    Ir.Bin.with_buf(c_null, Ir.Amd64.patch_here(c_null.buf, p_end))
+}
+
+@register(JsonValue, "scalar")
+fn Rt.JsonEmit.scalar(rem:u64,ctx:DirectCtx,val_s:u64,sb_s:u64,+fty:String) -> DirectCtx {
+    let +rt = Ir.Json.symbol(fty);
+    let +ce = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, val_s)), rt);
+    let (cv, vs) = Ir.Bin.alloc_slot(ce);
+    let +cp = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(cv, Ir.Amd64.st_rax(cv.buf, vs)), sb_s, vs, "rt__strbuf_push");
+    Ir.Bin.with_buf(cp, Ir.Amd64.st_rax(cp.buf, sb_s))
+}
+
+@register(JsonValue, "text")
+fn Rt.JsonEmit.text(rem:u64,ctx:DirectCtx,val_s:u64,sb_s:u64,+fty:String) -> DirectCtx {
+    let +cq = Ir.Amd64Meth.push_sb_lit(ctx, sb_s, "\"");
+    let +ce = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(cq, Ir.Amd64.ld_rax(cq.buf, val_s)), "rt__str_json_escape");
+    let (cv, vs) = Ir.Bin.alloc_slot(ce);
+    let +cp = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(cv, Ir.Amd64.st_rax(cv.buf, vs)), sb_s, vs, "rt__strbuf_push");
+    Ir.Amd64Meth.push_sb_lit(Ir.Bin.with_buf(cp, Ir.Amd64.st_rax(cp.buf, sb_s)), sb_s, "\"")
+}
+

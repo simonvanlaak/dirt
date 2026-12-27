@@ -1,0 +1,38 @@
+fn Emit.Json.needed(+src:String) -> bool {
+    let +ts = Syntax.Lex.lex_source_unexpanded(src);
+    let (used,declared,_prev) = for (seen,own,prev) = (false,false,""); word in ts.texts {
+        (seen || Emit.Json.reference(prev,word),own || (Emit.Json.reference("",word) && !Emit.Json.reference(prev,word)),word)
+    };
+    used && !declared
+}
+
+fn Emit.Json.prelude(+src:String,+acc:String) -> String {
+    if src.contains("Json.valid") && Emit.Json.needed(src) {
+        acc.concat(Emit.Json.recognizer(Ir.RtBundle.tier_src(16)))
+    } else { acc }
+}
+
+fn Emit.Json.recognizer(+bundle:String) -> String {
+    // WHY: Reconstitute the pinned String API from the counted-memory specialization.
+    let +names = "space after number literal hex utf_start quoted start step final_state next_state document context reject move".split(" ");
+    let +defs = for out = StrBuf::new(); name in names {
+        let +prefix = f"fn Rt.Shared.${name}(";
+        out.push("\n").push(prefix).push(bundle.extract_between(prefix,"\n}")).push("\n}\n")
+    };
+    defs.finish().replace("Rt.Shared.","Json.Syntax.").replace("j:u64","j:String").replace("__dirt_ld8(j,i)","j.byte_at(i)").concat(r#"
+fn Json.valid(s:String) -> bool {
+    if s == "" { false } else { Json.Syntax.document(s.len(),s,0,1,1) == 1 }
+}
+"#)
+}
+
+fn Emit.Json.reference(prev:String,word:String) -> bool {
+    word == "Json.valid" && prev != "fn"
+}
+
+law Emit.Json.reference_spec(prev:String,word:String) -> {
+    Emit.Json.reference(prev,word) == (word == "Json.valid" && prev != "fn")
+}
+
+law Emit.Json.unused(acc:String) -> { Emit.Json.prelude("",acc) == acc }
+
