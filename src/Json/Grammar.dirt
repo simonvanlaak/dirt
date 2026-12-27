@@ -1,0 +1,110 @@
+law Json.Grammar.actions(a:u64) -> {
+    Json.Syntax.next_state(a) == if a < 64 { a } else if a == 66 { 6 } else { a -| 62 }
+}
+
+law Json.Grammar.containers(c:u64,t:u64) -> {
+    Json.Syntax.step(1,c,t) == if Json.Syntax.space(c) { 1 } else { Json.Syntax.start(c) } &&
+    Json.Syntax.step(2,c,t) == if Json.Syntax.space(c) { 2 } else if c == 93 { 66 } else { Json.Syntax.start(c) } &&
+    Json.Syntax.step(3,c,t) == if Json.Syntax.space(c) { 3 } else if c == 125 { 66 } else if c == 34 { 48 } else { 0 } &&
+    Json.Syntax.step(4,c,t) == if Json.Syntax.space(c) { 4 } else if c == 34 { 48 } else { 0 }
+}
+
+law Json.Grammar.eof(q:u64) -> {
+    Json.Syntax.final_state(q) == if q == 6 || q == 11 || q == 12 || q == 14 || q == 17 { 1 } else { 0 }
+}
+
+law Json.Grammar.escapes(c:u64) -> {
+    Json.Syntax.quoted(33,c,32) == if c == 117 { 34 }
+    else if c == 34 || c == 47 || c == 92 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116 { 32 }
+    else { 0 }
+}
+
+law Json.Grammar.hex_value(c:u64) -> {
+    let v = Json.Syntax.hex(c);
+    if c >= 48 && c <= 57 { v == c -| 48 }
+    else if c >= 65 && c <= 70 { v == c -| 55 }
+    else if c >= 97 && c <= 102 { v == c -| 87 }
+    else { v == 65536 }
+}
+
+law Json.Grammar.initial(s:String) -> {
+    Json.Syntax.document(0,s,0,1,1) == 0 && !Json.valid("") &&
+    Json.valid("1") && !Json.valid("x") && !Json.valid("1x")
+}
+
+law Json.Grammar.literal(c:u64) -> {
+    Json.Syntax.literal(20,c) == if c == 114 { 21 } else { 0 } &&
+    Json.Syntax.literal(21,c) == if c == 117 { 22 } else { 0 } &&
+    Json.Syntax.literal(22,c) == if c == 101 { 6 } else { 0 } &&
+    Json.Syntax.literal(23,c) == if c == 97 { 24 } else { 0 } &&
+    Json.Syntax.literal(24,c) == if c == 108 { 25 } else { 0 } &&
+    Json.Syntax.literal(25,c) == if c == 115 { 26 } else { 0 } &&
+    Json.Syntax.literal(26,c) == if c == 101 { 6 } else { 0 } &&
+    Json.Syntax.literal(27,c) == if c == 117 { 28 } else { 0 } &&
+    Json.Syntax.literal(28,c) == if c == 108 { 29 } else { 0 } &&
+    Json.Syntax.literal(29,c) == if c == 108 { 6 } else { 0 }
+}
+
+law Json.Grammar.number_start(c:u64,t:u64) -> {
+    let d = c >= 48 && c <= 57;
+    Json.Syntax.number(10,c,t) == if c == 48 { 11 } else if d { 12 } else { 0 } &&
+    Json.Syntax.number(13,c,t) == if d { 14 } else { 0 } &&
+    Json.Syntax.number(15,c,t) == if c == 43 || c == 45 { 16 } else if d { 17 } else { 0 } &&
+    Json.Syntax.number(16,c,t) == if d { 17 } else { 0 }
+}
+
+law Json.Grammar.root(s:String) -> {
+    Json.valid(s) == if s == "" { false } else { Json.Syntax.document(s.len(),s,0,1,1) == 1 }
+} proof { {==} }
+
+law Json.Grammar.route(c:u64,t:u64) -> {
+    Json.Syntax.step(32,c,t) == Json.Syntax.quoted(32,c,32) &&
+    Json.Syntax.step(48,c,t) == Json.Syntax.quoted(48,c,48) &&
+    Json.Syntax.step(20,c,t) == Json.Syntax.literal(20,c) &&
+    Json.Syntax.step(10,c,t) == Json.Syntax.number(10,c,t) &&
+    Json.Syntax.step(6,c,t) == if Json.Syntax.space(c) { 6 } else { Json.Syntax.after(c,t) } &&
+    Json.Syntax.step(5,c,t) == if Json.Syntax.space(c) { 5 } else if c == 58 { 1 } else { 0 }
+}
+
+law Json.Grammar.separator(c:u64,top:u64) -> {
+    let a = Json.Syntax.after(c,top);
+    if Json.Syntax.space(c) { a == 6 }
+    else if top == 0 { a == 0 }
+    else if c == 44 { a == if top == 1 { 1 } else { 4 } }
+    else if c == 93 && top == 1 { a == 66 }
+    else if c == 125 && top == 2 { a == 66 }
+    else { a == 0 }
+}
+
+law Json.Grammar.string_start(c:u64) -> {
+    Json.Syntax.quoted(32,c,32) == if c < 32 { 0 } else if c == 34 { 6 } else if c == 92 { 33 }
+        else if c < 128 { 32 } else { Json.Syntax.utf_start(c,32) } &&
+    Json.Syntax.quoted(48,c,48) == if c < 32 { 0 } else if c == 34 { 5 } else if c == 92 { 49 }
+        else if c < 128 { 48 } else { Json.Syntax.utf_start(c,48) }
+}
+
+law Json.Grammar.utf_lead(c:u64,b:u64) -> {
+    let v = Json.Syntax.utf_start(c,b);
+    if c < 194 || c > 244 { v == 0 }
+    else if c < 224 { v == b +% 6 }
+    else if c == 224 { v == b +% 9 }
+    else if c == 237 { v == b +% 10 }
+    else if c < 240 { v == b +% 7 }
+    else if c == 240 { v == b +% 11 }
+    else if c == 244 { v == b +% 12 }
+    else { v == b +% 8 }
+}
+
+law Json.Grammar.value_start(c:u64) -> {
+    let a = Json.Syntax.start(c);
+    if c == 34 { a == 32 } else if c == 45 { a == 10 }
+    else if c == 48 { a == 11 } else if c >= 49 && c <= 57 { a == 12 }
+    else if c == 91 { a == 64 } else if c == 102 { a == 23 }
+    else if c == 110 { a == 27 } else if c == 116 { a == 20 }
+    else if c == 123 { a == 65 } else { a == 0 }
+}
+
+law Json.Grammar.whitespace(c:u64) -> {
+    Json.Syntax.space(c) == (c == 32 || c == 9 || c == 10 || c == 13)
+}
+
