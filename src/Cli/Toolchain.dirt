@@ -1,0 +1,114 @@
+fn Cli.Toolchain.activate(+c: Cli.Contract.Call, +dir: String, +bin: String, +digest: String) -> Cli.Contract.Result needs { Fs, Process } {
+    let +root = c.options.get_str("$cache");
+    let +lock = root.concat("/workspace-").concat(Core.Hash.content_hash(c.db));
+    let +temp = dir.concat("/pin");
+    let +ready = Core.Proc.run_out("/bin/chmod", "700", "--", bin, "", "").starts_with("0\n");
+    let +v = if ready { Core.Proc.run_out("/usr/bin/env", f"DIRT_DB=${dir}/probe.db", bin, "--version", "", "") } else { "" };
+    let +version = Core.Text.first_out_line(v);
+    let +target = c.options.get_str("--to");
+    if v.starts_with("0\ndirt ") == false || version.contains(f"compiler_sha256=${digest}") == false || (target != "" && version.starts_with(f"dirt ${target} ") == false) {
+        Cli.Result.text(7, "InvalidCompiler", "error: InvalidCompiler | hint: check executable, release version and compiler identity")
+    } else if c.options.contains("--dry-run") {
+        Cli.Toolchain.preview(c, bin, version)
+    } else if Core.Fs.rename_ok(bin, f"${root}/${digest}") && Core.Fs.write_ok(temp, digest) && Core.Fs.rename_ok(temp, lock) {
+        Cli.Result.text(0, "OK", f"compiler: pinned verified ${version}")
+    } else { Cli.Result.text(3, "PinFailed", "error: PinFailed") }
+}
+
+fn Cli.Toolchain.forward(+q: Cli.Contract.Request, +av: Vec<String>, +g: Vec<String>, +root: String, +digest: String) -> (u64, String) needs { Fs, Process } {
+    let +bin = f"${root}/${digest}";
+    if digest.len() != 64 || digest.contains("/") || Core.Hash.probe_file_hash(bin) != digest {
+        Cli.Render.whole(q, Cli.Result.text(7, "ToolchainMismatch", "error: ToolchainMismatch | hint: repair with dirt toolchain pin --from PATH --sha256 DIGEST or use dirt toolchain unpin"))
+    } else {
+        let +head = Cli.Args.drop_prefix_loop(g.len(), g, 0, Core.Str.empty_strs().push(bin));
+        let +args = Cli.Args.drop_prefix_loop(av.len(), av, 1, head);
+        match Process.exec(args, Core.Str.empty_strs(), false, "", 0, "", "") {
+            Ok(rc) => if rc < 0 { (3, "error: ToolchainLaunchFailed") } else { (Core.Str.str_to_u64(rc.to_string()), "") },
+            Err(_) => (3, "error: ToolchainLaunchFailed")
+        }
+    }
+}
+
+fn Cli.Toolchain.install(+c: Cli.Contract.Call, upgrade: bool) -> Cli.Contract.Result needs { Fs, Process } {
+    let +opts = c.options;
+    let +root = opts.get_str("$cache");
+    let +repo = opts.get_str("--repo");
+    let +version = opts.get_str("--to");
+    let +path = opts.get_str("--from");
+    let +current = path.is_empty() && repo.is_empty();
+    let +expect = if current { c.context.compiler } else { opts.get_str("--sha256") };
+    if root.is_empty() || c.db.starts_with("/") == false || Fs.exists(c.db) == false { Cli.Result.failure("LocalWorkspaceRequired", "LocalWorkspaceRequired") }
+    else if expect.len() != 64 || (path.is_empty() == false && repo.is_empty() == false) || (repo.is_empty() != version.is_empty()) || (current && (upgrade || opts.contains("--sha256") || opts.contains("--from") || opts.contains("--repo") || opts.contains("--to"))) {
+        Cli.Result.failure("InvalidToolchainInput", "InvalidToolchainInput | hint: pass --from PATH or --repo OWNER/REPO --to VERSION with --sha256 DIGEST")
+    } else if Core.Fs.mkdir_ok(root) == false { Cli.Result.text(3, "CacheUnavailable", "error: CacheUnavailable") }
+    else {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("/usr/bin/mktemp", "-d", "--", f"${root}/stage-XXXXXX", "", ""));
+        if dir.starts_with(root.concat("/stage-")) == false { Cli.Result.text(3, "CacheUnavailable", "error: CacheUnavailable") } else {
+            let +bin = dir.concat("/dirt");
+            let +ok = if repo.is_empty() {
+                let +source = if current { Core.Hash.running_executable() } else { path };
+                Core.Proc.run_out("/bin/cp", "--", source, bin, "", "").starts_with("0\n")
+            } else {
+                let +args = Core.Str.empty_strs().push("gh").push("release").push("download").push(f"dirt-toolchain-v${version}").push(f"--repo=${repo}").push("--pattern=dirt-linux-x86_64").push(f"--output=${bin}");
+                match Process.exec(args, Core.Str.empty_strs(), false, dir, 120000, "", "") { Ok(rc) => rc == 0, Err(_) => false }
+            };
+            let +result = if ok == false { Cli.Result.text(3, "ToolchainFetchFailed", "error: ToolchainFetchFailed") }
+                else if Core.Hash.probe_file_hash(bin) != expect { Cli.Result.text(7, "ToolchainMismatch", "error: ToolchainMismatch | hint: confirm the trusted release checksum") }
+                else { Cli.Toolchain.activate(c, dir, bin, expect) };
+            let _clean = Core.Proc.run_out("/bin/rm", "-rf", "--", dir, "", "");
+            result
+        }
+    }
+}
+
+@register(CliCommand, "toolchain pin")
+fn Cli.Toolchain.pin(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process } {
+    Cli.Toolchain.install(c, false)
+}
+
+fn Cli.Toolchain.preview(+c: Cli.Contract.Call, +bin: String, +version: String) -> Cli.Contract.Result needs { Fs, Process } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("/usr/bin/mktemp", "-d", "/tmp/apparent-dev-upgrade-XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/apparent-dev-upgrade-") == false { Cli.Result.text(3, "PreviewFailed", "error: PreviewFailed") } else {
+        let +db = dir.concat("/fixture.db");
+        let +backup = Core.Proc.run_out("/usr/bin/sqlite3", "-readonly", c.db, f".backup ${db}", "", "");
+        let +out = if backup.starts_with("0\n") { Core.Proc.run_out(bin, "-b", c.branch, "check", db, "--no-tests") } else { "3\nerror: PreviewBackupFailed | hint: install sqlite3 and check database access" };
+        let _clean = Core.Proc.run_out("/bin/rm", "-rf", "--", dir, "", "");
+        let +code = Core.Str.str_to_u64(out.split("\n").get_str(0));
+        let +body = out.strip_prefix(f"${code}\n");
+        let +text = f"candidate: ${version}\nworkspace pin unchanged\n${body}";
+        if out.starts_with("0\n") { Cli.Result.text(0, "OK", text) }
+        else { Cli.Result.text(if code == 0 { 3 } else { code }, "PreviewFailed", text) }
+    }
+}
+
+@register(CliCommand, "toolchain status")
+fn Cli.Toolchain.status(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process } {
+    let +root = c.options.get_str("$cache");
+    let +lock = root.concat("/workspace-").concat(Core.Hash.content_hash(c.db));
+    let +digest = Core.Fs.read_or(lock, "").trim();
+    if root.is_empty() { Cli.Result.failure("HomeUnavailable", "HomeUnavailable") }
+    else if Fs.exists(lock) == false { Cli.Result.text(0, "OK", f"compiler: installed ${c.context.build} sha256=${c.context.compiler}") }
+    else if digest.len() != 64 || digest.contains("/") || Core.Hash.probe_file_hash(f"${root}/${digest}") != digest {
+        Cli.Result.text(7, "ToolchainMismatch", "error: ToolchainMismatch | hint: pin a verified compiler again")
+    } else {
+        let +version = Core.Proc.run_out("/usr/bin/env", f"DIRT_DB=${root}/probe.db", f"${root}/${digest}", "--version", "", "");
+        if version.starts_with("0\ndirt ") && Core.Text.first_out_line(version).contains(f"compiler_sha256=${digest}") {
+            Cli.Result.text(0, "OK", f"compiler: pinned verified ${Core.Text.first_out_line(version)}")
+        } else { Cli.Result.text(7, "InvalidCompiler", "error: InvalidCompiler | hint: pin a verified compiler again") }
+    }
+}
+
+@register(CliCommand, "toolchain unpin")
+fn Cli.Toolchain.unpin(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs } {
+    let +root = c.options.get_str("$cache");
+    let +lock = root.concat("/workspace-").concat(Core.Hash.content_hash(c.db));
+    if root.is_empty() { Cli.Result.failure("HomeUnavailable", "HomeUnavailable") }
+    else if Fs.exists(lock) == false || Core.Fs.rm_quiet(lock) { Cli.Result.text(0, "OK", "compiler: following installed version") }
+    else { Cli.Result.text(3, "UnpinFailed", "error: UnpinFailed") }
+}
+
+@register(CliCommand, "toolchain upgrade")
+fn Cli.Toolchain.upgrade(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process } {
+    Cli.Toolchain.install(c, true)
+}
+

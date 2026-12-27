@@ -122,8 +122,15 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
         let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"), lazy);
         let guard = Cli.Execution.guard(ctx);
         let q = Cli.Execution.attach(parsed, ctx);
+        let +root = Env.get("HOME").concat("/.local/share/dirt/toolchains");
+        let +lock = root.concat("/workspace-").concat(Core.Hash.content_hash(ctx.toolchain_workspace));
+        let +has_pin = Env.get("HOME").starts_with("/") && s.path.starts_with("toolchain ") == false && ctx.toolchain_workspace.is_empty() == false && Fs.exists(lock);
+        let +value = if has_pin { Core.Fs.read_or(lock, "invalid").trim() } else { "" };
+        let +route = if has_pin && value.is_empty() { "invalid" } else { value };
         let result = if guard != "" {
             Cli.Render.whole(q, Cli.Result.text(9, guard.split(" ").get_str(0), f"error: ${guard}"))
+        } else if route != "" && route != ctx.compiler {
+            Cli.Toolchain.forward(q, av, g, root, route)
         } else {
             let r = if s.path == "check" && q.call.options.contains("--discoverability") {
                 Cli.Discovery.run()

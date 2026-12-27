@@ -1,0 +1,45 @@
+host_test Test.Toolchain.workspace_pin() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-pinproof-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-pinproof-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +cache = dir.concat("/tools");
+            let +bin = dir.concat("/candidate");
+            let +created = Db.Schema.init_core_tables(db);
+            let +written = Core.Fs.write_ok(bin, r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    sum=$(/usr/bin/sha256sum -- "$0")
+    echo "dirt 1.0.0 compiler_sha256=${sum%% *}"
+    exit 0
+fi
+if [ "$3" = check ]; then exit 6; fi
+exit 9
+"#);
+            let +digest = Core.Hash.probe_file_hash(bin);
+            let +options = Core.Str.empty_str_map().insert("$cache", cache).insert("--from", bin).insert("--sha256", digest);
+            let +pin = Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "main", path: "toolchain pin", operands: Core.Str.empty_strs(), options: options };
+            let +preview = Cli.Contract.Call { context: pin.context, db: db, branch: "main", path: "toolchain upgrade", operands: pin.operands, options: options.insert("--dry-run", "true") };
+            let +bad = Cli.Contract.Call { context: pin.context, db: db, branch: "main", path: "toolchain pin", operands: pin.operands, options: options.insert("--sha256", Core.Hash.content_hash("wrong")) };
+            let +wrong = Cli.Toolchain.pin(bad);
+            let +first = Cli.Toolchain.status(pin);
+            let +installed = Cli.Toolchain.pin(pin);
+            let +status = Cli.Toolchain.status(pin);
+            let +av = "dirt check".split(" ");
+            let +q = Cli.Parse.request(Cli.Registry.lookup("check"), pin, av, pin.operands, db, "main");
+            let (rc, _) = Cli.Toolchain.forward(q, av, pin.operands, cache, digest);
+            let +dry = Cli.Toolchain.upgrade(preview);
+            let +untouched = Cli.Toolchain.status(pin);
+            let +tampered = Core.Fs.write_ok(cache.concat("/").concat(digest), "broken");
+            let +invalid = Cli.Toolchain.status(pin);
+            let +removed = Cli.Toolchain.unpin(pin);
+            let +last = Cli.Toolchain.status(pin);
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            let +ok = created && written && wrong.status == 7 && first.lines.get_str(0).contains("installed") && installed.status == 0 && status.lines.get_str(0).contains("pinned verified") && rc == 9 && dry.code == "PreviewFailed" && untouched.status == 0 && tampered && invalid.status == 7 && removed.status == 0 && last.lines.get_str(0).contains("installed");
+            if ok { 0 } else {
+                let _p = Io.println(f"pin=${installed.code} current=${status.code} forward=${rc} preview=${dry.code} tamper=${invalid.code} unpin=${removed.code}");
+                1
+            }
+        }
+    }
+}
+
