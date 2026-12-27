@@ -20,6 +20,12 @@ fn Ir.EffectLaws.advance_scope(+src:String,+ts:TokStream,+c:Ir.EffectLaws.Cursor
     }
 }
 
+fn Ir.EffectLaws.declaration(+owner:String,+decl:String,+ts:TokStream) -> String {
+    let +n = ts.kinds.len();
+    let +open = Core.Ast.skip_to_top_brace(n,ts,0,n,0);
+    Ir.EffectLaws.render(owner,decl,ts.offsets,open,Ir.EffectLaws.references(n,ts,0,owner.concat("."),false))
+}
+
 fn Ir.EffectLaws.effect_laws(+src:String,+ts:TokStream) -> String {
     Ir.EffectLaws.scope_scan(ts.kinds.len(),src,ts,0,0,"",0,"","")
 }
@@ -34,12 +40,33 @@ fn Ir.EffectLaws.lift_member(+src:String,+c:Ir.EffectLaws.Cursor,stop:u64,+offse
     let +last = offsets.get_u64(stop.sat_sub(1));
     let +b = last.wrap_add(1);
     let +decl = src.slice(name,b);
-    Ir.EffectLaws.Cursor { i:stop,end:c.end,owner:c.owner,start:b,body:c.body.concat(src.slice(c.start,a)),extra:f"${c.extra}\nlaw ${c.owner}.${decl}\n" }
+    Ir.EffectLaws.Cursor { i:stop,end:c.end,owner:c.owner,start:b,body:c.body.concat(src.slice(c.start,a)),extra:c.extra.concat(Ir.EffectLaws.declaration(c.owner,decl,Syntax.Lex.lex_source(decl))) }
 }
 
 fn Ir.EffectLaws.member_end(+ts:TokStream,open:u64,end:u64) -> u64 {
     let +stop = Core.Ast.skip_braced(ts.kinds.len(),ts,open.wrap_add(1),1);
     if open >= end || stop >= end { 0 } else { stop }
+}
+
+fn Ir.EffectLaws.predicate(+owner:String,+head:String,+body:String) -> String {
+    f"\nfn ${owner}.${head} -> bool needs { ${owner} } ${body}\n"
+}
+
+fn Ir.EffectLaws.references(rem:u64,+ts:TokStream,i:u64,+prefix:String,found:bool) -> bool {
+    if rem == 0 { found } else {
+        let +name = ts.texts.get_str(i);
+        if name == "provide" { false } else {
+            Ir.EffectLaws.references(rem.sat_sub(1),ts,i.wrap_add(1),prefix,found || (ts.kinds.get_u64(i) == 1 && name.starts_with(prefix)))
+        }
+    }
+}
+
+fn Ir.EffectLaws.render(+owner:String,+decl:String,+offsets:Vec<u64>,open:u64,inherited:bool) -> String {
+    if inherited {
+        let +head = decl.slice(0,offsets.get_u64(open.sat_sub(1)));
+        let +body = decl.slice(offsets.get_u64(open),decl.len());
+        Ir.EffectLaws.predicate(owner,head,body)
+    } else { f"\nlaw ${owner}.${decl}\n" }
 }
 
 fn Ir.EffectLaws.scan_done(i:u64,n:u64) -> bool { i >= n }
@@ -53,7 +80,22 @@ fn Ir.EffectLaws.scope_scan(rem:u64,+src:String,+ts:TokStream,i:u64,end:u64,+own
     }
 }
 
+law Ir.EffectLaws.declaration_spec(s:String) -> {
+    let +offsets = Vec::new().push(0).push(8).push(10);
+    Ir.EffectLaws.render("E",s,offsets,2,true) == Ir.EffectLaws.predicate("E",s.slice(0,8),s.slice(10,s.len()))
+    && Ir.EffectLaws.render("E",s,offsets,2,false) == f"\nlaw E.${s}\n"
+}
+
 law Ir.EffectLaws.passthrough(s:String) -> {
     if !s.contains("effect") && !s.contains("@coro") { Ir.Coro.expand_source(s) == s } else { true }
+}
+
+law Ir.EffectLaws.predicate_spec(s:String) -> {
+    Ir.EffectLaws.predicate("E","test(x:u64)",s) == f"\nfn E.test(x:u64) -> bool needs { E } ${s}\n"
+}
+
+law Ir.EffectLaws.references_spec(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1).push(1),texts:Vec::new().push(s).push("E.method"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.EffectLaws.references(2,ts,0,"E.",false) == (s != "provide")
 }
 
