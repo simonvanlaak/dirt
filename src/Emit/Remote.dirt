@@ -367,6 +367,22 @@ fn Emit.Remote.require(+ts:TokStream,p:u64,ok:bool,+reason:String) -> Result<boo
     if ok { Ok(true) } else { Err(Emit.Remote.problem(ts,p,reason)) }
 }
 
+fn Emit.Remote.scoped_input(+raw: String) -> (String, TokStream) needs { Arena } {
+    // WHY: Expansion can tokenize the entire program. Only a boolean may escape this scratch region.
+    if !raw.contains("effect") || !raw.contains("law") { Emit.Remote.input(raw, false) } else {
+        let mark = Arena.mark();
+        let same = Ir.Coro.expand_source(raw) == raw;
+        let _reset = Arena.reset(mark);
+        if !same { Emit.Remote.input(raw, false) } else {
+            let src = raw.concat(Emit.Core.std_prelude_for(raw));
+            let ts = Syntax.Lex.lex_source(src);
+            if ts.err == "" && raw.contains("remote") && Emit.Remote.marked(ts) {
+                Emit.Remote.input(raw, false)
+            } else { (src, ts) }
+        }
+    }
+}
+
 fn Emit.Remote.server_prelude() -> String {
     r#"
 struct RpcFailure { code:u64, message:String }
