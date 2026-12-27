@@ -145,13 +145,13 @@ fn Core.Fmt.fmt_diag(+code: String, +ts: TokStream, pos: u64, +detail: String, +
 
 fn Core.Fmt.foreign_parse_hint_tok(+tok: String, k: u64, prev_k: u64) -> String {
     if k == 25 {
-        "bare '-' is not a binary int operator; use .wrap_sub, .sat_sub, or .checked_sub"
+        "bare '-' is not a binary int operator; use x -% y (wrap, x.wrap_sub(y)), x -| y (saturate, x.sat_sub(y)), or x.checked_sub(y) (Option<T>)"
     } else if k == 30 {
-        "bare '*' is not a binary int operator; use .wrap_mul, .sat_mul, or .checked_mul"
+        "bare '*' is not a binary int operator; use x *% y (wrap, x.wrap_mul(y)) or x.checked_mul(y) (Option<T>)"
     } else if k == 32 {
-        "bare '%' is not a binary int operator; use .wrap_rem or .checked_rem"
+        "bare '%' is not a binary int operator; use x.wrap_rem(y) or x.checked_rem(y) (Option<T>)"
     } else if k == 24 {
-        "bare '+' is only for Nat; use .wrap_add, .sat_add, or .checked_add, or 'let +x' for reuse"
+        "bare '+' is only for Nat; use x +% y (wrap, x.wrap_add(y)), x +| y (saturate, x.sat_add(y)), or x.checked_add(y) (Option<T>), or 'let +x' for reuse"
     } else if k == 29 && prev_k == 1 {
         "Dirt has no macros; use Io.println with f-strings, Vec::new and .push, or assert_eq"
     } else if k == 27 {
@@ -226,6 +226,12 @@ fn Core.Fmt.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String
         "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
     } else if mname == "clone" || mname == "to_owned" || mname == "as_str" {
         "Dirt uses Perceus value semantics; bindings and params are reusable by default (+x also accepted; no .clone()/.as_str() needed)"
+    } else if mname == "iter_mut" || mname == "get_mut" || mname == "as_mut" {
+        "Dirt uses reusable values. For Vec updates bind let ys = xs.set(i, value) or use xs.map(|x| ...)"
+    } else if mname == "iter" || mname == "into_iter" || mname == "collect" {
+        "on Vec use xs.filter(|x| ...) or xs.map(|x| ...) directly. Both return a Vec"
+    } else if mname == "cloned" || mname == "copied" {
+        "reuse the value directly. Dirt bindings need no explicit copy"
     } else if mname == "push_str" {
         "use .push(...) on StrBuf/Vec or .concat(...) / f\"...${x}...\" on String"
     } else if mname == "to_str" {
@@ -234,6 +240,15 @@ fn Core.Fmt.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String
         "use f\"...${x}...\" interpolated strings"
     } else {
         ""
+    }
+}
+
+fn Core.Fmt.missing_effect_hint(+effects: String, in_law: bool) -> String {
+    if in_law {
+        "wrap in provide { ... } or call a pure fn; use a deterministic layer, e.g. provide { FixedClock } { read_time() } for a declared FixedClock : Clock"
+    } else {
+        let +scope = if effects == "Io" { "provide { RealIo } { Io.println(msg) } at an authorized entrypoint" } else { "provide { Layer } { call() } with a matching authorized layer" };
+        f"add 'needs { ${effects} }' after the caller's return type if intended, or use ${scope}; review before running 'dirt check --fix' for internal callers"
     }
 }
 
@@ -335,11 +350,17 @@ fn Core.Fmt.ts_tok(+acc: TokStream, k: u64, +t: String, line: u64, col: u64, off
     TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
 }
 
+law Core.Fmt.effect_choices(+effect: String) -> {
+    Core.Fmt.missing_effect_hint(effect, true) == "wrap in provide { ... } or call a pure fn; use a deterministic layer, e.g. provide { FixedClock } { read_time() } for a declared FixedClock : Clock"
+    && Core.Fmt.missing_effect_hint("Io", false) == "add 'needs { Io }' after the caller's return type if intended, or use provide { RealIo } { Io.println(msg) } at an authorized entrypoint; review before running 'dirt check --fix' for internal callers"
+    && Core.Fmt.missing_effect_hint("Clock", false) == "add 'needs { Clock }' after the caller's return type if intended, or use provide { Layer } { call() } with a matching authorized layer; review before running 'dirt check --fix' for internal callers"
+}
+
 law Core.Fmt.foreign_parse_hint_pub(prev: u64) -> {
-    Core.Fmt.foreign_parse_hint_tok("-", 25, prev) == "bare '-' is not a binary int operator; use .wrap_sub, .sat_sub, or .checked_sub"
-    && Core.Fmt.foreign_parse_hint_tok("*", 30, prev) == "bare '*' is not a binary int operator; use .wrap_mul, .sat_mul, or .checked_mul"
-    && Core.Fmt.foreign_parse_hint_tok("%", 32, prev) == "bare '%' is not a binary int operator; use .wrap_rem or .checked_rem"
-    && Core.Fmt.foreign_parse_hint_tok("+", 24, prev) == "bare '+' is only for Nat; use .wrap_add, .sat_add, or .checked_add, or 'let +x' for reuse"
+    Core.Fmt.foreign_parse_hint_tok("-", 25, prev) == "bare '-' is not a binary int operator; use x -% y (wrap, x.wrap_sub(y)), x -| y (saturate, x.sat_sub(y)), or x.checked_sub(y) (Option<T>)"
+    && Core.Fmt.foreign_parse_hint_tok("*", 30, prev) == "bare '*' is not a binary int operator; use x *% y (wrap, x.wrap_mul(y)) or x.checked_mul(y) (Option<T>)"
+    && Core.Fmt.foreign_parse_hint_tok("%", 32, prev) == "bare '%' is not a binary int operator; use x.wrap_rem(y) or x.checked_rem(y) (Option<T>)"
+    && Core.Fmt.foreign_parse_hint_tok("+", 24, prev) == "bare '+' is only for Nat; use x +% y (wrap, x.wrap_add(y)), x +| y (saturate, x.sat_add(y)), or x.checked_add(y) (Option<T>), or 'let +x' for reuse"
     && Core.Fmt.foreign_parse_hint_tok("!", 29, 1) == "Dirt has no macros; use Io.println with f-strings, Vec::new and .push, or assert_eq"
     && Core.Fmt.foreign_parse_hint_tok("|", 27, prev) == "closures '|x| expr' are only valid inside .map/.filter/.fold or let-bindings"
     && Core.Fmt.foreign_parse_hint_tok("::", 12, prev) == "use '.' for namespaces and module calls like Ns.fn_name; '::' is for Enum::Variant and Vec::new"
@@ -358,5 +379,8 @@ law Core.Fmt.method_hallucination_hint_sound(ty: String) -> {
     && Core.Fmt.method_hallucination_hint("is_empty", "String") == ""
     && Core.Fmt.method_hallucination_hint("len", "String") == ""
     && Core.Fmt.method_hallucination_hint("ends_with", "String") == ""
+    && Core.Fmt.method_hallucination_hint("iter_mut", ty) == "Dirt uses reusable values. For Vec updates bind let ys = xs.set(i, value) or use xs.map(|x| ...)"
+    && Core.Fmt.method_hallucination_hint("iter", ty) == "on Vec use xs.filter(|x| ...) or xs.map(|x| ...) directly. Both return a Vec"
+    && Core.Fmt.method_hallucination_hint("cloned", ty) == "reuse the value directly. Dirt bindings need no explicit copy"
 }
 

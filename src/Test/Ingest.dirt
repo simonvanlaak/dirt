@@ -1,3 +1,55 @@
+host_test Test.Ingest.py_expr() {
+    let +a = Core.Ingest.py_expr("len(Dirt.defs(\"App.\")) + x", 0, 2, "prior");
+    let +b = Core.Ingest.py_expr("map(lambda x: len(x))", 4, 0, "");
+    assert_eq(a.src, "Dirt.defs(\"App.\").len()", "Python query 1")
+        .wrap_add(assert_eq(a.dropped, 22, "Python query 2"))
+        .wrap_add(assert_eq(a.norm_count, 3, "Python query 3"))
+        .wrap_add(assert_eq(a.norm_notes, "prior, len(x)->x.len()", "Python query 4"))
+        .wrap_add(assert_eq(b.src, "|x| ", "Python query 5"))
+        .wrap_add(assert_eq(b.dropped, 14, "Python query 6"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("map(lambda x: len(x))", b.dropped, 1, "").src, "x.len()", "Python query 7"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("obj. len(xs)", 5, 0, "").dropped, 5, "Python query 8"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("slen(xs)", 1, 0, "").dropped, 1, "Python query 9"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("len(x + y)", 0, 0, "").dropped, 0, "Python query 10"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("lambda x::T", 0, 0, "").dropped, 0, "Python query 11"))
+        .wrap_add(assert_eq(Core.Ingest.py_expr("lambda x, y: x", 0, 0, "").dropped, 0, "Python query 12"))
+        .wrap_add(assert_eq(Core.Ingest.normalize_source("len(\"abc\")", "").src, "\"abc\".len()", "string length"))
+        .wrap_add(assert_eq(Core.Ingest.normalize_source("f\"${\"len(xs)\"}\"", "").norm_count, 0, "nested literal"))
+        .wrap_add(assert_eq(Core.Ingest.normalize_source("fn len(x: String) -> u64 { 42 }\nfn Q.f(x: String) -> u64 { len(x) }", "").norm_count, 0, "local function"))
+        .wrap_add(assert_eq(Core.Ingest.normalize_source("r#\"[x for x in xs]\"#", "").norm_count, 0, "raw string"))
+        .wrap_add(assert_eq(Core.Ingest.normalize_source("xs.map(|x| x.len())", "").norm_count, 0, "canonical expression"))
+}
+
+host_test Test.Ingest.py_list() {
+    let a = Core.Ingest.py_list("a = [x.name for x in xs];", 4, 2, "prior");
+    assert_eq(a.dropped, 24, "Python query 1")
+        .wrap_add(assert_eq(a.norm_count, 3, "Python query 2"))
+        .wrap_add(assert_eq(a.norm_notes, "prior, list comprehension", "Python query 3"))
+        .wrap_add(assert(Core.Ingest.py_list("[d.name for d in Dirt.defs(\"App.\") if d.kind == \"fn\"]", 0, 0, "").src == "Dirt.defs(\"App.\").filter(|d| d.kind == \"fn\").map(|d| d.name)", "Python query 4"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in xs if x.ok]", 0, 0, "").src == "xs.filter(|x| x.ok)", "Python query 5"))
+        .wrap_add(assert(Core.Ingest.py_list("[x.name for x in xs]", 0, 0, "").src == "xs.map(|x| x.name)", "Python query 6"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in Dirt.defs(\"] if \\\"\") if x.kind != \"for ]\"]", 0, 0, "").src == "Dirt.defs(\"] if \\\"\").filter(|x| x.kind != \"for ]\")", "Python query 7"))
+        .wrap_add(assert(Core.Ingest.py_list("[x, y]", 0, 0, "").src == "", "Python query 8"))
+        .wrap_add(assert(Core.Ingest.py_list("[f(x) for x in xs]", 0, 0, "").src == "", "Python query 9"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in xs if x.ok()]", 0, 0, "").src == "", "Python query 10"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for y in xs]", 0, 0, "").src == "", "Python query 11"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in xs if y.ok]", 0, 0, "").src == "", "Python query 12"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in xs if x == \"oops]", 0, 0, "").src == "", "Python query 13"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in xs for y in ys]", 0, 0, "").src == "", "Python query 14"))
+        .wrap_add(assert(Core.Ingest.py_list("[x for x in load()]", 0, 0, "").src == "", "Python query 15"))
+}
+
+host_test Test.Ingest.selftest_arithmetic_choices() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +sub = Emit.Build.compile_dirt_source("fn main() -> u64 { 2 - 1 }").err;
+        let +mul = Emit.Build.compile_dirt_source("fn main() -> u64 { 2 * 1 }").err;
+        let +rem = Emit.Build.compile_dirt_source("fn main() -> u64 { 2 % 1 }").err;
+        assert(sub.contains("x -% y") && sub.contains("x -| y") && sub.contains(".wrap_sub") && sub.contains(".checked_sub"), sub)
+            .wrap_add(assert(mul.contains("x *% y") && mul.contains(".wrap_mul") && mul.contains(".sat_mul") == false, mul))
+            .wrap_add(assert(rem.contains(".wrap_rem") && rem.contains(".checked_rem"), rem))
+    }
+}
+
 host_test Test.Ingest.selftest_canonical_syntax() {
     let +src = "fn main() -> String { let u64 = 9; let v = Vec::new().push(u64); v.get_u64(0).to_string() }";
     let +ir = Core.Ingest.normalize_source(src, "");
@@ -59,6 +111,35 @@ host_test Test.Ingest.selftest_check_fix_effect_propagation() {
             .wrap_add(assert(sig_ml.contains("fn App.mid") && sig_ml.contains("needs { Clock }"), f"multiline sig line: ${sig_ml}"))
             .wrap_add(assert(pe1 == "Clock" && pc1 == "App.leaf" && pe2 == "Fs" && pc2 == "" && pe3 == "Diverge", "parse_missing_cap_err covers all forms"))
     } } } } }
+}
+
+host_test Test.Ingest.selftest_explicit_choices() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +add = Db.Diag.actionable(Emit.Build.compile_dirt_source("fn f(x: u64) -> u64 { x + 1 }\nfn main() -> u64 { 0 }\n").err);
+        let +io = Db.Diag.actionable(Emit.Build.compile_dirt_source("effect Io { fn println(msg: String) -> bool; }\nfn main() -> u64 { let _x = Io.println(\"x\"); 0 }\n").err);
+        let +call = Db.Diag.actionable(Emit.Build.compile_dirt_source("effect Clock { @infallible fn now() -> u64; }\nfn read_time() -> u64 needs { Clock } { Clock.now() }\nfn main() -> u64 { read_time() }\n").err);
+        let +law_hint = Db.Diag.actionable(Emit.Build.compile_dirt_source("effect Clock { @infallible fn now() -> u64; }\nfn read_time() -> u64 needs { Clock } { Clock.now() }\nlaw A(x: u64) -> { read_time() == x }\nfn main() -> u64 { 0 }\n").err);
+        assert(add.contains("TypeMismatch") && add.contains("x +% y") && add.contains("x +| y") && add.contains("x.checked_add(y)"), add)
+            .wrap_add(assert(io.contains("MissingCapability") && io.contains("needs { Io }") && io.contains("provide { RealIo }"), io))
+            .wrap_add(assert(call.contains("requires effects {Clock}") && call.contains("needs { Clock }") && call.contains("provide { Layer }"), call))
+            .wrap_add(assert(law_hint.contains("provide { FixedClock }") && law_hint.contains("add 'needs") == false, law_hint))
+    }
+}
+
+host_test Test.Ingest.selftest_method_corrections() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +prefix = "fn main() -> u64 { let xs = Vec::new().push(1); xs.";
+        let +mutation = Emit.Build.compile_dirt_source(prefix.concat("iter_mut() }"));
+        let +iter = Emit.Build.compile_dirt_source(prefix.concat("iter() }"));
+        let +copy = Emit.Build.compile_dirt_source(prefix.concat("cloned() }"));
+        let +unwrap = Emit.Build.compile_dirt_source("fn main() -> u64 { Some(1).unwrap() }");
+        let +ok = Emit.Build.compile_dirt_source(prefix.concat("map(|x| x).len() }"));
+        assert(mutation.err.contains(".set("), mutation.err)
+            .wrap_add(assert(iter.err.contains(".filter("), iter.err))
+            .wrap_add(assert(copy.err.contains("reuse"), copy.err))
+            .wrap_add(assert(unwrap.err.contains("match"), unwrap.err))
+            .wrap_add(assert_eq(ok.err, "", "canonical map"))
+    }
 }
 
 host_test Test.Ingest.selftest_needs_ripple_and_propagate() {

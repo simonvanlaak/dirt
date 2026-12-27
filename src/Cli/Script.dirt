@@ -1,16 +1,17 @@
 fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (String, String, String) needs { Sqlite } {
     let +entry = if Cli.Script.has_main_fn(raw) { "main" } else { "_script" };
+    let +nr = Db.Ingest.normalize(db, branch, raw, "");
     let +wrapped = if entry == "main" {
-        raw
+        nr.src
     } else {
-        f"fn _script() -> String needs { Dirt, Io } {\n(({ ${raw} })).to_dbg()\n}\n"
+        f"fn _script() -> String needs { Dirt, Io } {\n(({ ${nr.src} })).to_dbg()\n}\n"
     };
-    let +nr = Core.Ingest.normalize_source(wrapped, "");
-    let +postel_note = if nr.norm_count > 0 { f"warn(postel): normalized ${nr.norm_count.to_string()} construct(s) (${nr.norm_notes})\n" } else { "" };
-    let +slice0 = Db.Runner.eval_slice_src(db, branch, nr.src);
+    let +echo = if nr.src.len() <= 2400 { nr.src } else { "(normalized script exceeds 2400 bytes)" };
+    let +postel_note = if nr.norm_count > 0 { f"warn(postel): normalized ${nr.norm_count.to_string()} construct(s) (${nr.norm_notes})\nDirt: ${echo}\n" } else { "" };
+    let +slice0 = Db.Runner.eval_slice_src(db, branch, wrapped);
     let +slice = if slice0.starts_with("ERROR") { "" } else { slice0 };
     let +pre = Cli.Script.prelude_for(slice);
-    (f"${pre}\n${slice}\n${nr.src}", entry, postel_note)
+    (f"${pre}\n${slice}\n${wrapped}", entry, postel_note)
 }
 
 fn Cli.Script.can_fast_eval(+av: Vec<String>) -> bool {
@@ -182,7 +183,7 @@ fn Cli.Script.run_src(
         let (full_src, entry, postel_note) = Cli.Script.build_source_db(db, branch, tr);
         let (im, _syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
         if im.err.is_empty() == false {
-            (5, f"${postel_note}${im.err}")
+            (5, f"${postel_note}${Db.Diag.actionable(im.err)}")
         } else {
             let +didx = Cli.Interp.find_decl_loop(im.decls.names.len().wrap_add(1), im.decls, entry, 0);
             if didx >= im.decls.names.len() {

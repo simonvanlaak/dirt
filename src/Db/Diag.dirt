@@ -1,3 +1,25 @@
+fn Db.Diag.actionable(+err: String) -> String {
+    if err == "" { "" }
+    else if err.contains("\n@@ERR@@\n") {
+        let +lines = err.split("\n@@ERR@@\n");
+        for sb = StrBuf::new(); i in 0..lines.len() {
+            sb.push(if i == 0 { "" } else { "\n@@ERR@@\n" }).push(Db.Diag.explain_choice(lines.get_str(i)))
+        }.finish()
+    } else { Db.Diag.explain_choice(err) }
+}
+
+fn Db.Diag.explain_choice(+err: String) -> String {
+    let +hint = if err.starts_with("MissingCapability at ") && err.contains("requires capability 'Diverge'") == false {
+        let (effects, _) = Db.Canon.parse_missing_cap_err(err);
+        if effects == "" { "" } else { Core.Fmt.missing_effect_hint(effects, err.contains("unprovided in a law")) }
+    } else if err.starts_with("TypeMismatch at ") && err.contains("bare '+' is only for Nat") {
+        Core.Fmt.foreign_parse_hint_tok("+", 24, 0)
+    } else if err.starts_with("SyntaxError at ") && err.contains("bare '/' is not a binary int operator") {
+        "use x.wrap_div(y) or x.checked_div(y) (Option<T>) (and no // comments)"
+    } else { "" };
+    if hint == "" { err } else { err.split(" | hint: ").get_str(0).concat(" | hint: ").concat(hint) }
+}
+
 fn Db.Diag.print_errs_budgeted(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool, used: u64, shown: u64) -> u64 needs { Sqlite, Io } {
     if rem == 0 || i >= errs.len() {
         let _s = if explain && errs.len() > 1 {
@@ -8,7 +30,7 @@ fn Db.Diag.print_errs_budgeted(rem: u64, +db: String, +branch: String, +errs: Ve
         shown
     } else {
         let +e = errs.get_str(i);
-        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { prefix.concat(e) };
+        let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { prefix.concat(Db.Diag.explain_choice(e)) };
         let +et = Core.Diag.est_tokens(txt);
         if shown > 0 && used.wrap_add(et) > 850 {
             let +om = errs.len().sat_sub(shown);

@@ -41,6 +41,33 @@ host_test Cli.ScriptTests.selftest_interp_lang_features() {
     }
 }
 
+host_test Cli.ScriptTests.selftest_python_queries() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-queries-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-queries-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _init = Db.Repo.db_init_quiet(db);
+            let +seed = Db.Store.batch_tee(db, "main", "fn Query.size(xs: Vec<u64>) -> u64 { len(xs) }\nstruct Query.Row { id: u64 }", "seed");
+            let +stored = Db.Schema.get_def_src(db, "main", "Query.size");
+            let (rc, out) = Cli.Script.run_src(db, "main", "len([d for d in Dirt.defs(\"Query.\") if d.kind == \"fn\"])", "", false, true, 100000);
+            let (mc, names) = Cli.Script.run_src(db, "main", "Dirt.defs(\"Query.\").map(lambda d: d.name)", "", false, true, 100000);
+            let (cc, clean) = Cli.Script.run_src(db, "main", "Dirt.defs(\"Query.\").len()", "", false, true, 100000);
+            let +shadow = Db.Store.batch_tee(db, "main", "fn len(x: String) -> u64 { 42 }", "local");
+            let +kept = Db.Ingest.normalize(db, "main", "len(xs)", "");
+            let _rm = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            let +stored_ok = stored.contains("xs.len()") && seed.contains("warn(postel)") && shadow.contains("stored:");
+            let +count_ok = rc == 0 && out.ends_with("\n1") && out.contains("Dirt: Dirt.defs(\"Query.\").filter(|d| d.kind == \"fn\").len()");
+            let +names_ok = mc == 0 && names.contains(".map(|d| d.name)") && names.contains("Query.size");
+            let +clean_ok = cc == 0 && clean == "2" && kept.norm_count == 0 && kept.src == "len(xs)";
+            if stored_ok && count_ok && names_ok && clean_ok { 0 } else {
+                let _log = Io.println(f"${seed}\n${stored}\n${out}\n${names}\n${clean}\n${shadow}\n${kept.src}");
+                1
+            }
+        }
+    }
+}
+
 host_test Cli.ScriptTests.selftest_script_calls_user_codebase_fns() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
