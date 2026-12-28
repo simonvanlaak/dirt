@@ -12,7 +12,7 @@ fn Cli.Execute.capture(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { 
     let _start = if stream { false } else { IoCap.clear() };
     let (rc, diags, fields) = Cli.Execute.operation(q, av);
     let raw = if stream { "" } else { IoCap.drain().strip_suffix("\n") };
-    let _log = Cli.Execute.telemetry(av, av.get_str(1), rc, raw);
+    let _log = if av.get_str(1) == "script" { false } else { Cli.Execute.telemetry(av, av.get_str(1), rc, raw) };
     Cli.Execute.payload(q, rc, raw, fields, diags)
 }
 
@@ -179,7 +179,12 @@ fn Cli.Execute.telemetry(+av: Vec<String>, +cmd: String, rc: u64, +raw: String) 
                 else if Env.get("CI") != "" { "ci" }
                 else if Db.Agent.detect_handles().is_empty() == false { "agent" }
                 else { "unknown" };
-            let +event = Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw);
+            let +event = if cmd == "script" {
+                // WHY: Scripts pass only normalizer notes here. Their output can contain arbitrary diagnostics and source.
+                let +tags = if raw == "" { "[]" } else { Cli.Telemetry.format_tags_json(raw.split(", ")) };
+                let +br = av.get_str(3).json_escape();
+                f"{\"ts\":\"${ts.json_escape()}\",\"cmd\":\"script\",\"branch\":\"${br}\",\"def\":\"\",\"exit_code\":${rc.to_string()},\"error_code\":\"\",\"hint_id\":\"\",\"hint\":\"\",\"postel_tags\":${tags},\"comment_dropped\":false}"
+            } else { Cli.Telemetry.format_cli_event(ts, av, cmd, rc, raw) };
             let +ev = event.strip_suffix("}").concat(f",\"origin\":\"${source.json_escape()}\"}");
             let +dir = Core.Str.path_dir(tpath);
             let _mk = if dir != "" { Core.Fs.mkdir_ok(dir) } else { true };

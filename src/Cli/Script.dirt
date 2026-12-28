@@ -1,4 +1,4 @@
-fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (String, String, String) needs { Sqlite } {
+fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (String, String, String, String) needs { Sqlite } {
     let +entry = if Cli.Script.has_main_fn(raw) { "main" } else { "_script" };
     let +nr = Db.Ingest.normalize(db, branch, raw, "");
     let +wrapped = if entry == "main" {
@@ -11,7 +11,7 @@ fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (St
     let +slice0 = Db.Runner.eval_slice_src(db, branch, wrapped);
     let +slice = if slice0.starts_with("ERROR") { "" } else { slice0 };
     let +pre = Cli.Script.prelude_for(slice);
-    (f"${pre}\n${slice}\n${wrapped}", entry, postel_note)
+    (f"${pre}\n${slice}\n${wrapped}", entry, postel_note, nr.norm_notes)
 }
 
 fn Cli.Script.can_fast_eval(+av: Vec<String>) -> bool {
@@ -79,7 +79,8 @@ fn Cli.Script.cmd_script(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process
         } else {
             Core.Util.read_stdin_all()
         };
-        let (rc, out) = Cli.Script.run_src(db, branch, raw, msg, dry, run_chk, fuel);
+        let (rc, out, notes) = Cli.Script.run_report(db, branch, raw, msg, dry, run_chk, fuel);
+        let _log = Cli.Execute.telemetry(av, "script", rc, notes);
         let _p = if out.is_empty() == false { Io.println(out) } else { true };
         rc
     }
@@ -167,7 +168,7 @@ fn Cli.Script.prelude_for(+slice: String) -> String {
     }
 }
 
-fn Cli.Script.run_src(
+fn Cli.Script.run_report(
     +db: String,
     +branch: String,
     +raw: String,
@@ -175,19 +176,19 @@ fn Cli.Script.run_src(
     dry_run: bool,
     run_check: bool,
     fuel: u64,
-) -> (u64, String) needs { Fs, Process, Sqlite } {
+) -> (u64, String, String) needs { Fs, Process, Sqlite } {
     let +tr = raw.trim();
     if tr.is_empty() {
-        (1, "usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]")
+        (1, "usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]", "")
     } else {
-        let (full_src, entry, postel_note) = Cli.Script.build_source_db(db, branch, tr);
+        let (full_src, entry, postel_note, notes) = Cli.Script.build_source_db(db, branch, tr);
         let (im, _syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
         if im.err.is_empty() == false {
-            (5, f"${postel_note}${Db.Diag.actionable(im.err)}")
+            (5, f"${postel_note}${Db.Diag.actionable(im.err)}", notes)
         } else {
             let +didx = Cli.Interp.find_decl_loop(im.decls.names.len().wrap_add(1), im.decls, entry, 0);
             if didx >= im.decls.names.len() {
-                (5, f"${postel_note}error: ScriptEntryNotFound (${entry})")
+                (5, f"${postel_note}error: ScriptEntryNotFound (${entry})", notes)
             } else {
                 let +mem0 = Cli.InterpMem.new(db, branch, msg, fuel);
                 let +res = Cli.Interp.eval_call_trampoline(fuel, im, mem0, entry, Core.Util.empty_u64s());
@@ -201,10 +202,23 @@ fn Cli.Script.run_src(
                 let +sb3 = if ok == false { sb2.push(res.err).push("\n") } else { sb2 };
                 let +sb4 = if tx_note.is_empty() == false { sb3.push(tx_note).push("\n") } else { sb3 };
                 let +rc = if ok { tx_rc } else if res.sig == 4 { 6 } else if res.err.contains("ProtectedBranch") { 7 } else { 5 };
-                (rc, sb4.finish().trim())
+                (rc, sb4.finish().trim(), notes)
             }
         }
     }
+}
+
+fn Cli.Script.run_src(
+    +db: String,
+    +branch: String,
+    +raw: String,
+    +msg: String,
+    dry_run: bool,
+    run_check: bool,
+    fuel: u64,
+) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let (rc, out, _) = Cli.Script.run_report(db, branch, raw, msg, dry_run, run_check, fuel);
+    (rc, out)
 }
 
 fn Cli.Script.try_fast_eval_cli(+av: Vec<String>) -> (bool, u64) needs { Fs, Process, Sqlite, Io } {
