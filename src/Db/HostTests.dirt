@@ -1,3 +1,11 @@
+fn Db.HostTests.available(+db:String,+branch:String) -> String needs { Sqlite } {
+    let +stored = Core.Sql.run_ro(db,Core.Sql.from("defs").select("COUNT(*)").where_eq("branch",branch).where_eq("kind","host_test"));
+    if stored != "0" { stored } else {
+        let +full = Db.HostTests.with_contracts(db,branch);
+        if full.starts_with("ERROR") { full } else if full == "" || full == "OK" { "0" } else { "1" }
+    }
+}
+
 fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlite } {
     let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
     let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte(branch)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
@@ -7,6 +15,22 @@ fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlit
         if branch == "main" { Db.Vcs.main_manifest_hash(db) } else { Db.Runner.executable_manifest(db, branch) }
     } else {
         Core.Hash.content_hash(raw)
+    }
+}
+
+fn Db.HostTests.complete(+out:String,n:u64) -> bool {
+    n > 0 && out.starts_with("0\n") && out.trim().ends_with(f"\nhost_tests: ${n.to_string()}/${n.to_string()} passed")
+}
+
+fn Db.HostTests.expected(+input:String) -> u64 {
+    let +src = Ir.Coro.expand_source(input);
+    let +ts = Syntax.Lex.lex_source(src);
+    let +parts = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2),src,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
+    if parts.err != "" || ts.err != "" { 0 } else {
+        let (count,generated) = for (total,found) = (0,false); i in 0..parts.names.len() {
+            if parts.kinds.get_str(i) == "host_test" { (total.wrap_add(1),found || parts.names.get_str(i).starts_with("Conformance.")) } else { (total,found) }
+        };
+        if generated { count } else { 0 }
     }
 }
 
@@ -39,6 +63,15 @@ fn Db.HostTests.keep_previous(+test: String, shared: bool) -> DbQuery {
             .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", prior).where_in_sub("test_id", tid))
             .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", copy))
     }
+}
+
+fn Db.HostTests.merge_required(+db:String,+st:String,+job:String) -> u64 needs { Fs,Process,Sqlite,Io } {
+    let +ht_cnt = Db.HostTests.available(db,st);
+    if ht_cnt.starts_with("ERROR") || ht_cnt == "" || ht_cnt == "OK" { 3 } else if ht_cnt != "0" {
+        let _tests = Db.QueueRun.publish(db,job,"host_tests");
+        let +sub_rc = Db.Runner.run_self_cmd("test",db,st);
+        if sub_rc == 999 { Db.Query.db_test_cached(db,st) } else { sub_rc }
+    } else { 0 }
 }
 
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
@@ -86,6 +119,29 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
     }
 }
 
+fn Db.HostTests.run_contracts(+src:String) -> u64 needs { Fs,Process,Sqlite,Io } {
+    let +n = Db.HostTests.expected(src);
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-contract-check-XXXXXX","","",""));
+    if !dir.starts_with("/tmp/apparent-dev-contract-check-") { 3 } else {
+        let +bin = dir.concat("/suite");
+        let +crc = Db.Build.compile_file(src,bin);
+        let +rc = if crc != 0 { crc } else if n == 0 {
+            let _e = Io.println("error: MissingConformanceSuite");
+            6
+        } else {
+            let +out = Core.Proc.run_out("env","-uDIRT_DB","-uDIRT_BRANCH","DIRT_HOST_TESTS=1",bin,"");
+            let _p = Io.println(Db.Runner.format_test_output(out.slice(Core.Str.find_sub_loop(out.len().wrap_add(1),out,"\n",0).sat_add(1),out.len())));
+            if Db.HostTests.complete(out,n) { 0 } else {
+                let _e = Io.println(f"error: ConformanceFailed (expected ${n.to_string()} passing host tests)");
+                6
+            }
+        };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let _dir = Core.Proc.run_out("rmdir",dir,"","","","");
+        rc
+    }
+}
+
 fn Db.HostTests.with_contracts(+db:String,+branch:String) -> String needs { Sqlite } {
     let +stored = Core.Sql.run_ro(db,Core.Sql.from("defs").select("name").where_eq("branch",branch).where_eq("kind","effect").where_contains("src","law").limit(1));
     if stored == "" || stored == "OK" || stored.starts_with("ERROR") { stored } else {
@@ -95,5 +151,9 @@ fn Db.HostTests.with_contracts(+db:String,+branch:String) -> String needs { Sqli
             if expanded.contains("\nhost_test Conformance.") && expanded != full { full } else { "" }
         }
     }
+}
+
+law Db.HostTests.complete_spec(out:String,n:u64) -> {
+    Db.HostTests.complete(out,n) == (n > 0 && out.starts_with("0\n") && out.trim().ends_with(f"\nhost_tests: ${n.to_string()}/${n.to_string()} passed"))
 }
 

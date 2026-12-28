@@ -39,6 +39,27 @@ host_test Test.Conform.fixture() {
     }
 }
 
+host_test Test.Conform.gate() {
+    provide { RealProcess,RealFs,RealEnv,RealIo,RealSqlite } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-gatesuite-XXXXXX","","",""));
+        if !job.starts_with("/tmp/apparent-dev-gatesuite-") { 1 } else {
+            let +dirt = Env.get("DIRT_BRANCH_BIN");
+            let +file = job.concat("/sample.dirt");
+            let +db = job.concat("/fixture.db");
+            let +src = "effect Clock { @infallible fn now() -> u64; law check(x:u64) -> { Clock.now() == 0 && x > 0 } }\nextern layer RealClock : Clock { fn now() -> u64; }\nfn main() -> u64 { 0 }\n";
+            let +init = Core.Proc.run_out(dirt,"init",db,"","","");
+            let +br = Core.Proc.run_out(dirt,"branch","create",db,"sample","");
+            let +stored = if Core.Fs.write_ok(file,src) { Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" tee \"$1\" sample --no-check --msg fixture < \"$2\"",dirt,db,file) } else { "" };
+            let +bad = Core.Proc.run_out(dirt,"merge",db,"sample","--no-push-commit","");
+            let +count = Db.HostTests.available(db,"sample");
+            let +expected = Db.HostTests.expected(Db.HostTests.with_contracts(db,"sample"));
+            let _clean = Core.Proc.run_out("rm","-rf",job,"","","");
+            assert(count == "1" && expected == 1,f"generated inventory ${init} ${br} ${stored} ${count}")
+                .wrap_add(assert(bad.starts_with("6\n") && bad.contains("ConformanceFailed") && bad.contains("UnverifiedMerge"),f"staged external failure ${bad}"))
+        }
+    }
+}
+
 host_test Test.Conform.inherit() {
     provide { RealProcess,RealFs,RealEnv,RealIo } {
         let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-inherit-XXXXXX","","",""));
