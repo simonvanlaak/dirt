@@ -53,6 +53,9 @@ host_test Cli.ScriptTests.selftest_python_queries() {
             let (mc, names) = Cli.Script.run_src(db, "main", "Dirt.defs(\"Query.\").map(lambda d: d.name)", "", false, true, 100000);
             let (cc, clean) = Cli.Script.run_src(db, "main", "Dirt.defs(\"Query.\").len()", "", false, true, 100000);
             let (fc, fake, clean_notes) = Cli.Script.run_report(db, "main", "Io.println(\"warn(postel): normalized 1 construct(s) (private)\")", "", false, true, 100000);
+            let (pc, picked) = Cli.Script.run_src(db, "main", "[d.name for d in Dirt.defs(\"Query.\") if d.kind == \"fn\"].filter(lambda n: n.ends_with(\"ize\"))", "", false, true, 100000);
+            let (sc, total) = Cli.Script.run_src(db, "main", "Dirt.find(\"Query.* --count\")", "", false, true, 100000);
+            let (gc, glob) = Cli.Script.run_src(db, "main", "Dirt.find(\"Query.*ize --kind fn --names\")", "", false, true, 100000);
             let +shadow = Db.Store.batch_tee(db, "main", "fn len(x: String) -> u64 { 42 }", "local");
             let +kept = Db.Ingest.normalize(db, "main", "len(xs)", "");
             let _rm = Fs.remove_file(db).is_ok();
@@ -63,8 +66,10 @@ host_test Cli.ScriptTests.selftest_python_queries() {
             let +clean_ok = cc == 0 && clean == "2" && kept.norm_count == 0 && kept.src == "len(xs)";
             let +report_ok = Cli.Telemetry.should_record("script") && notes == "list comprehension, len(x)->x.len()";
             let +private_ok = fc == 0 && fake.contains("private") && clean_notes == "";
-            if report_ok && private_ok && stored_ok && count_ok && names_ok && clean_ok { 0 } else {
-                let _log = Io.println(f"${notes}\n${fake}\n${clean_notes}\n${seed}\n${stored}\n${out}\n${names}\n${clean}\n${shadow}\n${kept.src}");
+            let +query_ok = pc == 0 && picked.ends_with("\n[Query.size]") && picked.contains(".filter(|n| n.ends_with");
+            let +glob_ok = gc == 0 && glob == "[Query.size]" && sc == 0 && total == "[2]";
+            if query_ok && glob_ok && report_ok && private_ok && stored_ok && count_ok && names_ok && clean_ok { 0 } else {
+                let _log = Io.println(f"${picked}\n${glob}\n${total}\n${notes}\n${fake}\n${clean_notes}\n${seed}\n${stored}\n${out}\n${names}\n${clean}\n${shadow}\n${kept.src}");
                 1
             }
         }

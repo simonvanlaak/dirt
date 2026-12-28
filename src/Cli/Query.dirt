@@ -67,7 +67,11 @@ fn Cli.Query.filtered(+call: Cli.Contract.Call) -> String needs { Sqlite } {
     let base = if f.contains("--changed") {
         if call.branch == "main" { defs.where_ne("branch", "main") } else { defs.where_not_exists(unchanged) }
     } else { defs };
-    let q1 = if pattern.is_empty() { base } else { base.where_contains("name", pattern) };
+    let q1 = if pattern.is_empty() { base }
+        else if call.path == "find" && pattern.contains("*") {
+            let glob = pattern.replace("[", "[[]").replace("?", "[?]");
+            Core.Query.with_where(base, "AND", "name", "GLOB", "P", glob)
+        } else { base.where_contains("name", pattern) };
     let q2 = if f.contains("--kind") { q1.where_eq("kind", f.get_str("--kind")) } else { q1 };
     let q3 = if needs_e.is_empty() { q2 } else { q2.where_contains("src", "needs").where_contains("src", needs_e) };
     let q4 = if ns.is_empty() { q3 } else { q3.where_or(Core.Sql.pred().where_eq("name", ns).where_starts_with("name", Db.QueryCli.ns_prefix(ns))) };
