@@ -29,3 +29,17 @@ host_test Test.Transition.consumer() {
     }
 }
 
+host_test Test.Transition.sequence() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite } {
+        let +src = "type Step = Transition<bool,u64,bool>; law seq(s:bool,k:u64) -> { let +a = Step.observe(s,k,!s,s); let +b = Step.observe(!s,k,s,!s); let +c = Step.observe(s,k,s,s); Step.follows(b,a) && Step.sequence(a,b,c) && !Step.follows(c,a) && !Step.sequence(a,c,b) && !Step.sequence(a,b,b) } fn main() -> u64 { 0 }";
+        let +good = Emit.Build.check_dirt_source(src);
+        let +first = Emit.Build.check_dirt_source(src.replace("Step.sequence(a,b,c)","Step.sequence(a,c,b)"));
+        let +second = Emit.Build.check_dirt_source(src.replace("Step.sequence(a,b,c)","Step.sequence(a,b,b)"));
+        let +ok = good.err == "" && good.law_names.len() == 1 && first.err == "" && second.err == ""
+            && Smt.verify_laws_quiet_loop(3,0,good.law_names,good.law_smts,"","","","") == 0
+            && Smt.verify_laws_quiet_loop(3,0,first.law_names,first.law_smts,"","","","") == 6
+            && Smt.verify_laws_quiet_loop(3,0,second.law_names,second.law_smts,"","","","") == 6;
+        if ok { 0 } else { let _m = Io.println(f"transition sequence failed ${good.err} ${first.err} ${second.err}"); 1 }
+    }
+}
+
