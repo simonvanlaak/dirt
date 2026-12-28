@@ -232,6 +232,37 @@ host_test Test.Proof.selftest_trusted_budgets() {
     }
 }
 
+host_test Test.Proof.selftest_tuple_return() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let src = r#"fn pair(a: u64, b: u64) -> (u64, u64) { (a, b) }
+fn append(v: Vec<u64>, b: u64) -> (Vec<u64>, u64) { (v.push(b), v.len()) }
+fn render(x: String, empty: bool) -> String { if empty { "" } else { x.json_escape() } }
+fn parse(x: String, empty: bool) -> Option<u64> { if empty { Some(9) } else { x.parse_u64() } }
+fn main() -> u64 { 0 }
+"#;
+        let good = Emit.Build.compile_dirt_source(src.concat(r#"law select(a: u64, b: u64) -> { pair(a,b).1 == b }
+law vector(a: u64) -> { let (v,i) = append(Vec::new(), a); v.get_u64(i) == a }
+law escape(x: String) -> { render(x,true) == "" }
+law number(x: String) -> { match parse(x,true) { Some(i) => i == 9, None => false } }
+"#));
+        let bad = Emit.Build.compile_dirt_source(src.concat(r#"law select(a: u64, b: u64) -> { pair(a,b).1 == a }
+law vector(a: u64) -> { let (v,i) = append(Vec::new(), a); v.get_u64(i) == i }
+law escape(x: String) -> { render(x,false) == "" }
+law number(x: String) -> { match parse(x,false) { Some(i) => i == 9, None => false } }
+"#));
+        let ok = good.err == "" && bad.err == "" && good.law_names.len() == 4 && bad.law_names.len() == 4;
+        let errors = assert(ok, f"tuple lowering failed ${good.err} ${bad.err}");
+        for n = errors; i in 0..good.law_names.len() {
+            let goal = good.law_smts.get_str(i);
+            let other = bad.law_smts.get_str(i);
+            let code = Smt.Derive.issue(goal);
+            let valid = code != "" && Smt.Replay.check(goal, code);
+            let reject = Smt.Derive.issue(other) == "" && !Smt.Replay.check(other, code);
+            n +% assert(valid && reject, good.law_names.get_str(i))
+        }
+    }
+}
+
 host_test Test.Proof.suite_proof_kernel_and_collections() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-law-proof-XXXXXX", "", "", ""));

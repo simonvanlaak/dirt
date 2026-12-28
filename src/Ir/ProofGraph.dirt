@@ -1,15 +1,22 @@
 struct Ir.ProofGraph.Index {
     order: Vec<String>,
     lines: Map<String, String>,
-    rank: Map<String, u64>,
+    ordinary: Map<String, String>,
+    products: Vec<String>,
 }
 
 fn Ir.ProofGraph.index(+order: Vec<String>, +lines: Map<String, String>) -> Ir.ProofGraph.Index {
-    // WHY: These symbols include resolved functions, constants and layer methods, independent of source spelling.
-    let +rank = for m = Core.Util.empty_u64_map(); i in 0..order.len() {
-        m.insert(order.get_str(i), i)
+    // WHY: Tuple-returning helpers may open large mutually recursive subgraphs. Build both views once.
+    let products = for names = Core.Str.empty_strs(); j in 0..order.len() {
+        let sym = order.get_str(j);
+        if lines.get_str(sym).contains(") Tuple ") { names.push(sym) } else { names }
     };
-    Ir.ProofGraph.Index { order: order, lines: lines, rank: rank }
+    let ordinary = for m = Core.Str.empty_str_map(); j in 0..order.len() {
+        let sym = order.get_str(j);
+        let line = lines.get_str(sym);
+        if line.contains(") Tuple ") { m } else { m.insert(sym,line) }
+    };
+    Ir.ProofGraph.Index { order: order, lines: lines, ordinary: ordinary, products: products }
 }
 
 fn Ir.ProofGraph.ordered(+names: Vec<String>, +rank: Map<String, u64>) -> Vec<String> {
@@ -23,6 +30,13 @@ fn Ir.ProofGraph.ordered(+names: Vec<String>, +rank: Map<String, u64>) -> Vec<St
     }
 }
 
+fn Ir.ProofGraph.selected(+seed: String, +psrc: String, +graph: Ir.ProofGraph.Index) -> Map<String, String> {
+    let needs_product = for found = false; j in 0..graph.products.len() {
+        found || seed.contains(graph.products.get_str(j)) || psrc.contains(graph.products.get_str(j))
+    };
+    if needs_product { graph.lines } else { graph.ordinary }
+}
+
 fn Ir.ProofGraph.slice(
     +seed: String,
     +psrc: String,
@@ -30,25 +44,7 @@ fn Ir.ProofGraph.slice(
     +lnames: Vec<String>,
     +llines: Vec<String>,
 ) -> String {
-    let +def_map = graph.lines;
-    let +lem_txt = if psrc != "" && lnames.len() > 0 {
-        Ir.EmitSmtSlice.collect_lemmas_loop(lnames.len().wrap_add(1), 0, lnames, llines, psrc, StrBuf::new())
-    } else {
-        ""
-    };
-    let (s0, q0) = Ir.EmitSmtSlice.scan_refs(seed, def_map, Core.Util.empty_u64_map(), Core.Str.empty_strs());
-    let (s1, q1) = if lem_txt != "" { Ir.EmitSmtSlice.scan_refs(lem_txt, def_map, s0, q0) } else { (s0, q0) };
-    let (s2, q2) = if psrc != "" { Ir.EmitSmtSlice.scan_refs(psrc, def_map, s1, q1) } else { (s1, q1) };
-    let (needed, queue) = for state = (s2, q2); i in 0..graph.order.len() {
-        let (seen, names) = state;
-        if i >= names.len() { break state } else {
-            let +sym = names.get_str(i);
-            Ir.EmitSmtSlice.scan_refs(def_map.get_str(sym), def_map, seen, names)
-        }
-    };
-    // WHY: Preserve declaration order even for cycles. Large closures use a linear pass instead of insertion sorting.
-    let +subset = if queue.len() > 32 { graph.order } else { Ir.ProofGraph.ordered(queue, graph.rank) };
-    let +sb = Ir.EmitSmtSlice.emit_order_loop(subset.len() +| 1, 0, subset, def_map, needed, StrBuf::new());
-    sb.push(lem_txt).finish()
+    let defs = Ir.ProofGraph.selected(seed, psrc, graph);
+    Ir.EmitSmtSlice.slice_for_law(seed, psrc, graph.order, defs, lnames, llines)
 }
 
