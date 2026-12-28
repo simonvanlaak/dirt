@@ -387,6 +387,35 @@ host_test Test.Queue.selftest_merge_retry_cache() {
     }
 }
 
+host_test Test.Queue.selftest_oom_retry() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-oom-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-oom-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("output", "check"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying").set("output", "check"));
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("status", "verifying").set("output", "commit"));
+            let +script = r#"echo run >> "$0"; echo "limits=$DIRT_MAX_MEM_MB/$DIRT_TEST_JOBS"; [ "$(wc -l < "$0")" -ge "$1" ] && exit "$2"; exit 137"#;
+            let +cmd = Core.Str.empty_strs().push("env").push("-u").push("DIRT_X").push("sh").push("-c").push(script);
+            let +real = Db.Queue.run_job(2, db, "1", cmd.push(dir.concat("/a")).push("2").push("6"), 8, "");
+            let +spent = Db.Queue.run_job(2, db, "2", cmd.push(dir.concat("/b")).push("9").push("0"), 8, "");
+            let +late = Db.Queue.run_job(2, db, "3", cmd.push(dir.concat("/c")).push("9").push("0"), 8, "");
+            let +runs = Core.Proc.run_out("sh", "-c", r#"cd "$0" && cat a | wc -l && cat b | wc -l && cat c | wc -l"#, dir, "", "");
+            let +out_a = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "1"));
+            let +out_b = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "2"));
+            let +out_c = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "3"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(runs == "0\n2\n3\n1\n", f"bounded runs per job: ${runs}")
+                .wrap_add(assert(real == 6 && out_a.starts_with("failed 6 merge_retry: job=1 out of memory at stage check with 8 MB") && out_a.contains("limits=16/1") && out_a.contains("MergeInconclusive") == false, f"a real failure on the retry is final: ${out_a}"))
+                .wrap_add(assert(spent == 137 && out_b.contains("limits=32/1") && out_b.contains("error: MergeInconclusive (out of memory at stage startup, tried 32 MB)"), f"spent retries are inconclusive: ${out_b}"))
+                .wrap_add(assert(late == 137 && out_c.contains("merge_retry") == false && out_c.contains("main may already contain"), f"no retry once the commit started: ${out_c}"))
+        }
+    }
+}
+
+
 host_test Test.Queue.selftest_queue_register_conflict_barrier_and_coalesced_mirror() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +db = "/tmp/dt_dag_q_reg.db";

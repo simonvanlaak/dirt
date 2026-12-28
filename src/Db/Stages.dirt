@@ -6,13 +6,14 @@ fn Db.Stages.build_selfhost(+full: String, +h: String, +s2: String) -> u64 needs
         let +tmp = dir.concat("/stage2");
         let +c1 = Db.Stages.verified_stage1(full, dir, s1);
         let +rc = if c1 != 0 {
-            let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
+            let _e = if c1 == 137 { true } else { Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)") };
             c1
         } else if Core.Fs.write_ok(file, full) == false { 3 } else {
             let +r2 = Core.Proc.run_out(s1, file, tmp, "--no-laws", "--no-budgets", "");
             if r2.starts_with("0\n") == false {
-                let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
-                if r2.starts_with("137\n") { 137 } else { 4 }
+                let +oom = r2.starts_with("137\n");
+                let _e = Io.println(if oom { r2.slice(4, r2.len()) } else { f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}" });
+                if oom { 137 } else { 4 }
             } else if Core.Fs.rename_ok(file, f"/tmp/dirt_sh_${h}.dirt") && Core.Fs.rename_ok(tmp, s2) && Db.Identity.seal(s2) { 0 } else { 3 }
         };
         let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");

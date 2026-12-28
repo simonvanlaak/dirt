@@ -436,6 +436,35 @@ fn Db.Queue.resolve_branch_name(+db: String, +target: String) -> String needs { 
     }
 }
 
+fn Db.Queue.run_job(left: u64, +db: String, +id: String, +cmd: Vec<String>, mb: u64, +notes: String) -> u64 needs { Fs, Process, Sqlite } {
+    let +env = Core.Str.empty_strs().push("env");
+    let +limits = if notes.is_empty() { env } else { env.push("DIRT_RESOURCE_CHILD=1+").push(f"DIRT_MAX_MEM_MB=${mb.to_string()}").push("DIRT_TEST_JOBS=1") };
+    let +key = f"${db}|${id}";
+    let +out_f = f"/tmp/dirt_qw_${id}_${Core.Hash.content_hash(key).slice(0, 12)}.out";
+    let _rm0 = Core.Fs.rm_quiet(out_f);
+    let +rc = match Process.exec(Db.Runner.copy_tail_args(cmd.len().wrap_add(1), cmd, 0, limits), Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+        Result::Ok(code) => if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) },
+        Result::Err(_e) => 127,
+    };
+    let +log = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+    let _rm1 = Core.Fs.rm_quiet(out_f);
+    let +live = if rc == 137 { Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", id).limit(1)) } else { "" };
+    let +word = live.split(" ").get_str(0);
+    let +stage = if word.is_empty() || word == "retry" { "startup" } else { word };
+    let +next = Db.QueueRun.retry_mb(left, rc, stage, mb, if rc == 137 { Db.QueueRun.memory_room() } else { 0 });
+    if left > 0 && next > 0 {
+        let +note = f"out of memory at stage ${stage} with ${mb.to_string()} MB, running again with ${next.to_string()} MB and 1 test job";
+        let _show = Db.QueueRun.publish(db, id, "retry ".concat(note));
+        Db.Queue.run_job(left.sat_sub(1), db, id, cmd, next, f"${notes}merge_retry: job=${id} ${note}\n")
+    } else if rc == 137 {
+        let +hint = if Core.Args.has_flag("commit mirror".split(" "), stage) { "all gates passed and main may already contain the change. Check dirt log before submitting again" } else { "the code was not rejected. Submit again with a larger --memory-mb or when the host has more free memory" };
+        Db.QueueRun.finish_worker(db, id, rc, f"${notes}${log}\nerror: MergeInconclusive (out of memory at stage ${stage}, tried ${mb.to_string()} MB) | hint: ${hint}")
+    } else {
+        Db.QueueRun.finish_worker(db, id, rc, notes.concat(log))
+    }
+}
+
+
 fn Db.Queue.run_wave_seq_loop(rem: u64, +db: String, +ids: Vec<String>, +wave: Vec<u64>, idx: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     if rem == 0 || idx >= wave.len() {
         0
@@ -479,22 +508,8 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
                 .push(exe).push("merge").push(db).push(br);
             let +av1 = if keep { av0.push("--keep") } else { av0 };
             let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
-            let +wk = f"${db}|${br}|${job_id_s}";
-            let +wh = Core.Hash.content_hash(wk).slice(0, 12);
-            let +out_f = f"/tmp/dirt_qw_${job_id_s}_${wh}.out";
-            let _rm0 = Core.Fs.rm_quiet(out_f);
-            let +rc = match Process.exec(av2, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-                Result::Ok(code) => if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) },
-                Result::Err(_e) => 127,
-            };
-            let +log = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-            let +body = if rc == 137 {
-                let +budget = Env.get("DIRT_MAX_MEM_MB");
-                let +mb = if budget.is_empty() { "4096" } else { budget };
-                f"${log}\nmerge_worker: job=${job_id_s} exit=137 memory_mb=${mb}"
-            } else { log };
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            Db.QueueRun.finish_worker(db, job_id_s, rc, body)
+            let +budget = Env.get("DIRT_MAX_MEM_MB");
+            Db.Queue.run_job(2, db, job_id_s, av2, if budget.is_empty() { 4096 } else { Core.Str.str_to_u64(budget) }, "")
         } else {
             let +rc = if mode != "" {
                 Db.Merge.merge_with_retries(2, db, br, do_push, keep, mode)
@@ -505,6 +520,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
         }
     }
 }
+
 
 fn Db.Queue.spawn_mirror_flush(+exe: String, +db: String) -> u64 needs { Fs, Process } {
     if exe == "" || Db.Runner.is_test_bin(exe) {
@@ -551,7 +567,7 @@ fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String
     } else {
         let +now = if start == 0 { 0 } else { Db.QueueRun.elapsed_ms() };
         let +elapsed = now.sat_sub(start).wrap_div(1000);
-        let +line = Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last);
+        let +line = if st.starts_with("retry ") && previous != "retry" { f"merge_retry: job=${job_id_s} ${st.strip_prefix("retry ")}" } else { Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last) };
         let _show = if line != "" { Io.println(line) } else { true };
         let +next_stage = if line != "" { st.split(" ").get_str(0) } else { previous };
         let +next_s = if line != "" { elapsed } else { last };

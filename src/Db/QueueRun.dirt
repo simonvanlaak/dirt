@@ -109,6 +109,17 @@ fn Db.QueueRun.matches_source(+db: String, +job: String, +branch: String, +hash:
     else { fp.ends_with(f"\n@branch:${branch}\n@source:${hash}") }
 }
 
+fn Db.QueueRun.memory_room() -> u64 needs { Fs } {
+    // WHY: Another verification tree may be running, so a retry may claim only half of the free memory.
+    let +free = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/meminfo", ""), "MemAvailable:").wrap_div(2048);
+    let +limits = Core.Fs.read_or("/proc/self/limits", "").split("\n");
+    let +hard = for acc = ""; ln in limits { if ln.starts_with("Max data size") { ln.trim().strip_suffix("bytes").trim().strip_prefix("Max data size").trim() } else { acc } };
+    let +words = hard.split(" ");
+    let +cap = Core.Str.str_to_u64(words.get_str(words.len().sat_sub(1))).wrap_div(1048576);
+    if cap == 0 || free < cap { free } else { cap }
+}
+
+
 fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, cached: u64, ran: u64, weak: u64) -> String needs { Fs, Sqlite } {
     if job == "" { "OK" } else {
         let +rss = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/self/status", ""), "VmRSS:").wrap_div(1024);
@@ -202,6 +213,13 @@ fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: Str
     rov == "" || rov == "OK"
 }
 
+fn Db.QueueRun.retry_mb(left: u64, rc: u64, +stage: String, mb: u64, room: u64) -> u64 {
+    let twice = mb.sat_add(mb);
+    let next = if twice < room { twice } else if room > mb { room } else { mb };
+    if rc != 137 || left == 0 || stage == "commit" || stage == "mirror" || (left == 1 && room <= mb) { 0 } else { next }
+}
+
+
 fn Db.QueueRun.stage_time(+db: String, +job: String, +next: String) -> String needs { Sqlite, Fs } {
     // WHY: Keep elapsed time and mutation counts separate from the live snapshot until the receipt is sealed.
     let +row = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("'live:' || output").where_int_eq("id", job).where_eq("status", "verifying"));
@@ -227,4 +245,15 @@ fn Db.QueueRun.timed_step(+prev: String, +next: String, +saved: String) -> Strin
 fn Db.QueueRun.worker_job(+db: String) -> String needs { Env } {
     if Env.get("DIRT_QUEUE_WORKER") == db { Env.get("DIRT_MERGE_JOB") } else { "" }
 }
+
+law Db.QueueRun.retry_budget(left: u64, rc: u64, stage: String, mb: u64, room: u64) -> {
+    let next = Db.QueueRun.retry_mb(left, rc, stage, mb, room);
+    let allowed = rc == 137 && left > 0 && stage != "commit" && stage != "mirror";
+    let grown = if mb.sat_add(mb) < room { mb.sat_add(mb) } else { room };
+    (allowed || next == 0)
+        && (allowed == false || room <= mb || next == grown)
+        && (allowed == false || room > mb || left == 1 || next == mb)
+        && (left != 1 || room > mb || next == 0)
+}
+
 
