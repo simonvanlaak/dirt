@@ -1,0 +1,141 @@
+fn Cli.Suggest.command(+verb: String, +sub: String, +verbs: Vec<String>, +rows: Vec<String>) -> String {
+    let alias = Cli.Suggest.command_alias(verb);
+    if alias != "" { alias } else { Cli.Suggest.near_command(verb, sub, verbs, rows) }
+}
+
+fn Cli.Suggest.command_alias(+verb: String) -> String {
+    if verb == "show" || verb == "view" || verb == "read" { "cat" }
+    else if verb == "undo" || verb == "revert" { "reset" }
+    else if verb == "skill" { "guide skill" }
+    else if verb == "version" { "--version" }
+    else if verb == "branches" { "branch list" }
+    else if verb == "budget" || verb == "budgets" { "check --budgets" }
+    else { "" }
+}
+
+fn Cli.Suggest.definition(+db: String, +branch: String, +name: String) -> String needs { Sqlite } {
+    let parts = name.split(".");
+    let leaf = parts.get_str(parts.len().sat_sub(1));
+    let ns = name.slice(0, name.len().sat_sub(leaf.len()));
+    let base = Core.Sql.from("defs").select("name").where_eq("branch", branch).order_by("name", "").limit(500);
+    let siblings = Core.Sql.run_ro(db, base.where_starts_with("name", if ns == "" { name.slice(0, 1) } else { ns })).split("\n");
+    let leaves = for v = Core.Str.empty_strs(); n in siblings { if n.starts_with(ns) { v.push(n.slice(ns.len(), n.len())) } else { v } };
+    let near = Core.Suggest.nearest(leaf, leaves);
+    if name == "" || name.contains("*") { "" } else if near != "" { ns.concat(near) }
+    else if ns == "" { "" } else { Core.Suggest.nearest(name, Core.Sql.run_ro(db, base.where_contains("name", ".".concat(leaf))).split("\n")) }
+}
+
+fn Cli.Suggest.flag(+key: String, +names: Vec<String>) -> String {
+    let alias = Cli.Suggest.flag_alias(key);
+    if alias != key && Core.Args.has_flag(names, alias) { alias } else { Core.Suggest.nearest(key, names) }
+}
+
+fn Cli.Suggest.flag_alias(+flag: String) -> String {
+    if flag == "--no-push" { "--no-push-commit" } else if flag == "--message" || flag == "-m" { "--msg" } else { flag }
+}
+
+fn Cli.Suggest.flag_error(+err: String, +options: Vec<String>) -> String {
+    let parts = err.split("(");
+    if parts.get_str(0) != "UnknownFlag " { err } else {
+        let key = parts.get_str(1).split(")").get_str(0).split("=").get_str(0);
+        err.concat(Core.Suggest.note(Cli.Suggest.flag(key, Cli.Suggest.flag_names(options))))
+    }
+}
+
+fn Cli.Suggest.flag_names(+options: Vec<String>) -> Vec<String> {
+    for v = Core.Str.empty_strs(); i in 0..options.len() {
+        if options.get_str(i).starts_with("--") { v.push(options.get_str(i).split(":").get_str(0)) } else { v }
+    }
+}
+
+fn Cli.Suggest.missing(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> Cli.Contract.Result needs { Sqlite } {
+    let text = Cli.Registry.join(r.lines, "\n").concat(r.diagnostics);
+    let tail = if r.status == 0 { "" } else { text.split("DefNotFound (").get_str(1) };
+    let names = tail.split(")").get_str(0);
+    let path = names.split(", ").get_str(0).split("/");
+    let near = if names == "" || q.db == "" { "" } else { Cli.Suggest.definition(q.db, q.branch, path.get_str(path.len().sat_sub(1))) };
+    if near == "" { r } else {
+        let old = f"DefNotFound (${names})";
+        let new = old.concat(Core.Suggest.note(near));
+        let lines = for v = Core.Str.empty_strs(); l in r.lines { v.push(l.replace(old, new)) };
+        let records = for v = Core.Str.empty_strs(); l in r.records { v.push(l.replace(old, new)) };
+        Cli.Contract.Result { status: r.status, code: r.code, lines: lines, records: records, details: r.details, diagnostics: r.diagnostics.replace(old, new) }
+    }
+}
+
+fn Cli.Suggest.near_command(+verb: String, +sub: String, +verbs: Vec<String>, +rows: Vec<String>) -> String {
+    if Core.Args.has_flag(verbs, verb) == false { Core.Suggest.nearest(verb, verbs) }
+    else if sub == "" { "" } else { Core.Suggest.nearest(f"${verb} ${sub}", Cli.Suggest.subcommands(verb, rows)) }
+}
+
+fn Cli.Suggest.subcommands(+verb: String, +rows: Vec<String>) -> Vec<String> {
+    for v = Core.Str.empty_strs(); i in 0..rows.len() {
+        if rows.get_str(i).starts_with(verb.concat(" ")) { v.push(rows.get_str(i).split("|").get_str(0)) } else { v }
+    }
+}
+
+fn Cli.Suggest.unknown_command(+code: String, +verb: String, +sub: String, +near: String) -> String {
+    let typed = if sub == "" { verb } else { f"${verb} ${sub}" };
+    f"${code} (${typed})${Core.Suggest.note(near)}"
+}
+
+law Cli.Suggest.alias_spec(+verb: String) -> {
+    Cli.Suggest.command_alias(verb) == (if verb == "show" || verb == "view" || verb == "read" { "cat" }
+        else if verb == "undo" || verb == "revert" { "reset" }
+        else if verb == "skill" { "guide skill" }
+        else if verb == "version" { "--version" }
+        else if verb == "branches" { "branch list" }
+        else if verb == "budget" || verb == "budgets" { "check --budgets" }
+        else { "" })
+}
+
+law Cli.Suggest.command_spec(+verb: String, +sub: String, +rows: Vec<String>) -> {
+    Cli.Suggest.command(verb, sub, Vec::new(), rows) == Cli.Suggest.command_alias(verb)
+}
+
+law Cli.Suggest.flag_alias_spec(+flag: String) -> {
+    Cli.Suggest.flag_alias(flag) == (if flag == "--no-push" { "--no-push-commit" } else if flag == "--message" || flag == "-m" { "--msg" } else { flag })
+}
+
+law Cli.Suggest.flag_choice(+key: String, +names: Vec<String>) -> {
+    Cli.Suggest.flag(key, names) == (if Cli.Suggest.flag_alias(key) != key && Core.Args.has_flag(names, Cli.Suggest.flag_alias(key)) { Cli.Suggest.flag_alias(key) } else { Core.Suggest.nearest(key, names) })
+}
+
+law Cli.Suggest.flag_error_spec(+err: String, +options: Vec<String>) -> {
+    err.split("(").get_str(0) == "UnknownFlag " || Cli.Suggest.flag_error(err, options) == err
+}
+
+law Cli.Suggest.flag_names_one(+o: String) -> {
+    Cli.Suggest.flag_names(Core.Str.empty_strs().push(o)) == (if o.starts_with("--") { Core.Str.empty_strs().push(o.split(":").get_str(0)) } else { Core.Str.empty_strs() })
+}
+
+law Cli.Suggest.flag_names_spec(+options: Vec<String>) -> {
+    options.len() != 0 || Cli.Suggest.flag_names(options) == Core.Str.empty_strs()
+}
+
+law Cli.Suggest.flag_spec(+key: String) -> {
+    Cli.Suggest.flag(key, Vec::new()) == ""
+}
+
+law Cli.Suggest.near_command_choice(+verb: String, +sub: String, +verbs: Vec<String>, +rows: Vec<String>) -> {
+    Cli.Suggest.near_command(verb, sub, verbs, rows) == (if Core.Args.has_flag(verbs, verb) == false { Core.Suggest.nearest(verb, verbs) }
+        else if sub == "" { "" } else { Core.Suggest.nearest(f"${verb} ${sub}", Cli.Suggest.subcommands(verb, rows)) })
+}
+
+law Cli.Suggest.near_command_spec(+verb: String, +sub: String, +rows: Vec<String>) -> {
+    Cli.Suggest.near_command(verb, sub, Vec::new(), rows) == ""
+}
+
+law Cli.Suggest.subcommands_one(+verb: String, +row: String) -> {
+    Cli.Suggest.subcommands(verb, Core.Str.empty_strs().push(row)) == (if row.starts_with(verb.concat(" ")) { Core.Str.empty_strs().push(row.split("|").get_str(0)) } else { Core.Str.empty_strs() })
+}
+
+law Cli.Suggest.subcommands_spec(+verb: String) -> {
+    Cli.Suggest.subcommands(verb, Core.Str.empty_strs()).len() == 0
+}
+
+law Cli.Suggest.unknown_command_spec(+code: String, +verb: String, +near: String) -> {
+    Cli.Suggest.unknown_command(code, verb, "", near) == code.concat(" (").concat(verb).concat(")").concat(Core.Suggest.note(near))
+        && Cli.Suggest.unknown_command("UnknownCommand", "show", "X", "") == "UnknownCommand (show X)"
+}
+

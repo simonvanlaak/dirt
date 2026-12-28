@@ -146,6 +146,32 @@ host_test Test.CliContract.check_parity() {
     }
 }
 
+host_test Test.CliContract.close_names() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealHttp, RealIo } {
+        let dir = Env.get("TMPDIR");
+        let root = if dir == "" { "/tmp" } else { dir };
+        let db = root.concat("/dt_cli_close_names.db");
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _def = Db.Store.db_tee_src_core(db, "dev", "Math.clamp", "fn Math.clamp(x: u64) -> u64 { x }", "seed");
+        let bin = Env.get("DIRT_BRANCH_BIN");
+        let exe = if bin == "" { Db.Runner.self_exe_path() } else { bin };
+        let verb = Core.Proc.run_out(exe, "show", "X", "", "", "");
+        let flag = Core.Proc.run_out(exe, "check", db, "dev", "--stat", "");
+        let def = Core.Proc.run_out(exe, "cat", db, "dev", "Math.clmp", "--json");
+        let patch = Core.Proc.run_out(exe, "patch", db, "dev", "Math.clmp", "x -");
+        let export = Core.Proc.run_out(exe, "export", db, "dev", root.concat("/"), "");
+        let check = Core.Proc.run_out(exe, "check", root.concat("/dt_no_such_dir/"), "--budgets", "", "");
+        let _cl = Core.Fs.rm_quiet(db);
+        assert(verb.starts_with("1\n") && verb.contains("did you mean cat?"), f"command ${verb}")
+            .wrap_add(assert(flag.starts_with("1\n") && flag.contains("did you mean --stats?"), f"flag ${flag}"))
+            .wrap_add(assert(def.starts_with("3\n") && def.contains("did you mean Math.clamp?") && Test.CliContract.valid(def.slice(2, def.len())), f"definition ${def}"))
+            .wrap_add(assert(export.starts_with("3\n") && export.contains(f"IoFailed (${root}") && export.contains("remote export"), f"export ${export}"))
+            .wrap_add(assert(check.starts_with("1\n") && check.contains("Check the path") && check.contains("--show-output") == false, f"check path ${check}"))
+            .wrap_add(assert(patch.starts_with("0\n") == false, f"patch ${patch}"))
+    }
+}
+
 host_test Test.CliContract.compiler_failure() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
         let dir = Env.get("TMPDIR");

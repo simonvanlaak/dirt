@@ -1,0 +1,56 @@
+fn Ir.MethodHint.common(+name: String, +base: String) -> String {
+    let +key = f"|${name}|";
+    if "|length|size|count|".contains(key) { "len()" }
+    else if "|toString|to_str|str|".contains(key) { "to_string()" }
+    else if "|substring|substr|".contains(key) { "slice(start, end), where end is an index and not a length" }
+    else if "|includes|has|contains_key|".contains(key) { "contains(x)" }
+    else if "|isEmpty|empty|".contains(key) { "is_empty()" }
+    else if "|startsWith|".contains(key) { "starts_with(s)" }
+    else if "|endsWith|".contains(key) { "ends_with(s)" }
+    else if "|chars|bytes|".contains(key) { "byte_at(i) in a loop: for acc = 0; i in 0..s.len() { acc +% s.byte_at(i) }" }
+    else if base == "String" && "|append|push|push_str|add|".contains(key) { "concat(s), or StrBuf::new().push(s).finish() for many parts" }
+    else if "|append|push_str|push_back|add|".contains(key) { "push(x)" } else { "" }
+}
+
+fn Ir.MethodHint.hint(+name: String, +ty: String) -> String {
+    let +base = ty.split("<").get_str(0);
+    let +use = Ir.MethodHint.common(name, base);
+    let +near = Core.Suggest.nearest(name, Ir.MethodHint.methods(base).split(","));
+    Ir.MethodHint.text(use, near, ty)
+}
+
+fn Ir.MethodHint.methods(+base: String) -> String {
+    if "|u8|u32|u64|i64|Nat|IntLit|".contains(f"|${base}|") { "wrap_add,wrap_sub,wrap_mul,wrap_div,wrap_rem,sat_add,sat_sub,checked_add,checked_sub,checked_mul,checked_div,checked_rem,bit_and,bit_or,bit_xor,shl,shr,to_u8,to_u32,to_u64,to_i64,to_nat,to_string,to_hex" }
+    else if "|f64|".contains(f"|${base}|") { "add,sub,mul,div,eq_bits,abs,floor,ceil,sqrt,to_string" }
+    else if "|String|".contains(f"|${base}|") { "len,chars_len,byte_at,is_empty,contains,starts_with,ends_with,concat,slice,trim,replace,split,split_once,lines,strip_prefix,strip_suffix,extract_between,parse_u64,parse_i64,parse_f64,is_uint,is_valid_utf8,json_escape,blake3" }
+    else if "|Bytes|".contains(f"|${base}|") { "len,byte_at,is_empty,slice" }
+    else if "|StrBuf|".contains(f"|${base}|") { "push,finish,len,is_empty" }
+    else if "|Vec|".contains(f"|${base}|") { "push,set,get,get_u64,get_str,get_opt_u64,get_opt_str,len,is_empty,contains,map,filter,fold" }
+    else if "|Map|".contains(f"|${base}|") { "insert,get,get_u64,get_str,get_opt_u64,get_opt_str,contains,len,is_empty" }
+    else if "|Set|".contains(f"|${base}|") { "insert,remove,contains,len,is_empty" }
+    else if "|Option|".contains(f"|${base}|") { "is_some,is_none,unwrap_or" }
+    else if "|Result|".contains(f"|${base}|") { "is_ok,is_err,unwrap_or,ctx" } else { "" }
+}
+
+fn Ir.MethodHint.text(+use: String, +near: String, +ty: String) -> String {
+    if use != "" { f"use .${use}" } else if near != "" { f"did you mean .${near}() on ${ty}?" } else { "" }
+}
+
+law Ir.MethodHint.common_append(+base: String) -> {
+    if base == "String" { Ir.MethodHint.common("append", base).starts_with("concat(s)") } else { Ir.MethodHint.common("append", base) == "push(x)" }
+}
+
+law Ir.MethodHint.common_spec(+name: String, +base: String) -> {
+    let +use = Ir.MethodHint.common(name, base);
+    if name == "length" { use == "len()" } else if name == "toString" { use == "to_string()" } else if name == "isEmpty" { use == "is_empty()" } else { name != "zz" || use == "" }
+}
+
+law Ir.MethodHint.methods_spec(+base: String) -> {
+    let +list = Ir.MethodHint.methods(base);
+    if base == "u64" { list.starts_with("wrap_add,") } else if base == "Option" { list == "is_some,is_none,unwrap_or" } else { base != "Zz" || list == "" }
+}
+
+law Ir.MethodHint.text_spec(+near: String, +ty: String) -> {
+    Ir.MethodHint.text("len()", near, ty) == "use .len()" && Ir.MethodHint.text("", "", ty) == "" && Ir.MethodHint.text("", "len", ty) == f"did you mean .len() on ${ty}?"
+}
+

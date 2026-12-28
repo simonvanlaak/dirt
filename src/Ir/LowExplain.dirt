@@ -1,0 +1,135 @@
+fn Ir.LowExplain.assign_err(+ts: TokStream, pos: u64) -> String {
+    Core.Fmt.fmt_diag("SyntaxError", ts, pos, f"cannot assign to '${ts.texts.get_str(pos)}'", "bindings are immutable. Shadow with let x = ..., or accumulate in a loop: for acc = 0; x in v { acc +% x }")
+}
+
+fn Ir.LowExplain.cause(+ts: TokStream, from: u64, to: u64, +err: String) -> String {
+    let +cond = Ir.LowExplain.find(to, ts, from, 2);
+    Ir.LowExplain.choice(ts, to, Ir.LowExplain.find(to, ts, from, 1), cond, Ir.LowExplain.if_err(ts, cond), Ir.LowExplain.find(to, ts, from, 3), err)
+}
+
+fn Ir.LowExplain.check(+ts: TokStream, +im: IrMod) -> IrMod {
+    IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Ir.LowExplain.errors(ts, im.err) }
+}
+
+fn Ir.LowExplain.choice(+ts: TokStream, to: u64, set: u64, cond: u64, +cond_err: String, ret: u64, +err: String) -> String {
+    if set < to { Ir.LowExplain.assign_err(ts, set) }
+    else if cond < to { cond_err }
+    else if ret < to && Ir.LowExplain.continues(ts, Ir.LowExplain.seek(to, ts, ret, 13)) { Ir.LowExplain.return_err(ts, ret) } else { err }
+}
+
+fn Ir.LowExplain.continues(+ts: TokStream, semi: u64) -> bool {
+    semi != 0 && ts.kinds.get_u64(semi.wrap_add(1)) != 7
+}
+
+fn Ir.LowExplain.decl_start(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    if rem == 0 || ts.texts.get_str(pos) == "fn" { pos } else { Ir.LowExplain.decl_start(rem.sat_sub(1), ts, pos.sat_sub(1)) }
+}
+
+fn Ir.LowExplain.else_err(+ts: TokStream, pos: u64) -> String {
+    Core.Fmt.fmt_diag("SyntaxError", ts, pos, "'if' has no 'else' branch", "else is required because every if is a value: if cond { a } else { b }. In a loop use else { acc } to keep the accumulator")
+}
+
+fn Ir.LowExplain.ends_value(+ts: TokStream, end: u64) -> bool {
+    end != 0 && ts.texts.get_str(end) != "else" && "|0|1|5|7|10|13|".contains(f"|${ts.kinds.get_u64(end)}|")
+}
+
+fn Ir.LowExplain.enrich(+err: String) -> String {
+    let +hint = Ir.LowExplain.hint_for(Ir.LowExplain.hint_kind(err), err.extract_between("effect '", "'"), err.extract_between("unknown method '", "'"), err.extract_between("' on '", "'"));
+    Ir.LowExplain.with_hint(err, hint)
+}
+
+fn Ir.LowExplain.errors(+ts: TokStream, +err: String) -> String {
+    if err.contains(" at ") {
+        let +errs = err.split("\n@@ERR@@\n");
+        Ir.LowExplain.explain(errs.len(), ts, errs, 0, "")
+    } else { err }
+}
+
+fn Ir.LowExplain.explain(rem: u64, +ts: TokStream, +errs: Vec<String>, at: u64, +acc: String) -> String {
+    if rem == 0 { acc } else { Ir.LowExplain.explain(rem.sat_sub(1), ts, errs, at.wrap_add(1), Ir.LowExplain.join(acc, Ir.LowExplain.locate(ts, errs.get_str(at)))) }
+}
+
+fn Ir.LowExplain.find(rem: u64, +ts: TokStream, pos: u64, mode: u64) -> u64 {
+    if rem == 0 || Ir.LowExplain.hit(ts, pos, mode) { pos } else { Ir.LowExplain.find(rem.sat_sub(1), ts, pos.wrap_add(1), mode) }
+}
+
+fn Ir.LowExplain.hint_for(kind: u64, +effect: String, +name: String, +ty: String) -> String {
+    if kind == 1 { Core.Fmt.missing_effect_hint(effect, false) } else if kind == 2 { Ir.MethodHint.hint(name, ty) } else { "" }
+}
+
+fn Ir.LowExplain.hint_kind(+err: String) -> u64 {
+    if err.contains("' not in scope") { 1 } else if err.contains("): unknown method '") && err.contains(" | hint: ") == false { 2 } else { 0 }
+}
+
+fn Ir.LowExplain.hit(+ts: TokStream, pos: u64, mode: u64) -> bool {
+    if mode == 1 { Ir.LowExplain.is_assign(ts, pos) } else if mode == 2 { Ir.LowExplain.lacks_else(ts, pos) } else { Ir.LowExplain.is_return(ts, pos) }
+}
+
+fn Ir.LowExplain.if_choice(+ts: TokStream, pos: u64, ret: u64, end: u64) -> String {
+    if ret < end { Ir.LowExplain.return_err(ts, ret) } else { Ir.LowExplain.else_err(ts, pos) }
+}
+
+fn Ir.LowExplain.if_end(+ts: TokStream, pos: u64) -> u64 {
+    let +open = Ir.LowExplain.seek(ts.kinds.len(), ts, pos, 6);
+    if open == 0 { 0 } else { Core.Ast.skip_braced(ts.kinds.len(), ts, open.wrap_add(1), 1) }
+}
+
+fn Ir.LowExplain.if_err(+ts: TokStream, pos: u64) -> String {
+    let +end = Ir.LowExplain.if_end(ts, pos);
+    Ir.LowExplain.if_choice(ts, pos, Ir.LowExplain.find(end, ts, pos, 3), end)
+}
+
+fn Ir.LowExplain.is_assign(+ts: TokStream, pos: u64) -> bool {
+    let +op = ts.kinds.get_u64(pos.wrap_add(1));
+    Ir.LowExplain.starts(ts, pos) && (op == 17 || ("|24|25|30|".contains(f"|${op}|") && ts.kinds.get_u64(pos.wrap_add(2)) == 17))
+}
+
+fn Ir.LowExplain.is_return(+ts: TokStream, pos: u64) -> bool {
+    ts.texts.get_str(pos) == "return" && Ir.LowExplain.starts(ts, pos)
+}
+
+fn Ir.LowExplain.join(+acc: String, +err: String) -> String {
+    if acc == "" { err } else if acc.contains(err) { acc } else { f"${acc}\n@@ERR@@\n${err}" }
+}
+
+fn Ir.LowExplain.lacks_else(+ts: TokStream, pos: u64) -> bool {
+    ts.texts.get_str(pos) == "if" && Ir.LowExplain.ends_value(ts, Ir.LowExplain.if_end(ts, pos))
+}
+
+fn Ir.LowExplain.locate(+ts: TokStream, +err: String) -> String {
+    let +line = err.extract_between(" at ", ":");
+    let +col = err.extract_between(f" at ${line}:", " ");
+    Ir.LowExplain.enrich(Ir.LowExplain.refine(ts, Core.Str.str_to_u64(line), Core.Str.str_to_u64(col), err))
+}
+
+fn Ir.LowExplain.refine(+ts: TokStream, line: u64, col: u64, +err: String) -> String {
+    let +count = ts.kinds.len();
+    let +pos = Ir.LowExplain.token_at(count, ts, 0, line, col);
+    if pos == count { err } else { Ir.LowExplain.cause(ts, Ir.LowExplain.window(ts, Ir.LowExplain.decl_start(pos, ts, pos), pos), pos.wrap_add(1), err) }
+}
+
+fn Ir.LowExplain.return_err(+ts: TokStream, pos: u64) -> String {
+    Core.Fmt.fmt_diag("SyntaxError", ts, pos, "'return' cannot leave a function early", "Dirt has no early return. Put the rest of the body in the other branch: if cond { a } else { b }")
+}
+
+fn Ir.LowExplain.seek(rem: u64, +ts: TokStream, pos: u64, want: u64) -> u64 {
+    let +kind = ts.kinds.get_u64(pos);
+    if rem == 0 { 0 } else if kind == want { pos } else if "|0|7|13|16|".contains(f"|${kind}|") { 0 } else { Ir.LowExplain.seek(rem.sat_sub(1), ts, pos.wrap_add(1), want) }
+}
+
+fn Ir.LowExplain.starts(+ts: TokStream, pos: u64) -> bool {
+    "|6|7|13|".contains(f"|${ts.kinds.get_u64(pos.sat_sub(1))}|")
+}
+
+fn Ir.LowExplain.token_at(rem: u64, +ts: TokStream, pos: u64, line: u64, col: u64) -> u64 {
+    if rem == 0 || (ts.lines.get_u64(pos) == line && ts.cols.get_u64(pos) == col) { pos } else { Ir.LowExplain.token_at(rem.sat_sub(1), ts, pos.wrap_add(1), line, col) }
+}
+
+fn Ir.LowExplain.window(+ts: TokStream, own: u64, pos: u64) -> u64 {
+    if Syntax.Token.find_tok_kind(pos, ts, own, pos, 6) == 0 { Ir.LowExplain.decl_start(own, ts, own.sat_sub(1)) } else { own }
+}
+
+fn Ir.LowExplain.with_hint(+err: String, +hint: String) -> String {
+    if hint == "" { err } else { f"${err.split(" | hint: ").get_str(0)} | hint: ${hint}" }
+}
+

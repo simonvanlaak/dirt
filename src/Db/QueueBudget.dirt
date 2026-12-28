@@ -96,7 +96,7 @@ fn Db.QueueBudget.plan(+db: String, +id: String, +barrier: String) -> Db.QueueBu
     let +room = Db.QueueHost.free_mb();
     let +guess = Db.QueueBudget.grant_mb(ask.want, cap, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb", barrier)), Db.QueueBudget.base_mb(barrier == "1"));
     let +mb = Db.QueueBudget.start_mb(ask.want, guess, room);
-    let +tests = Db.QueueBudget.tests(ask.tests, Db.QueueBudget.clip(mb, room), Db.QueueHost.idle_cpus());
+    let +tests = Db.QueueBudget.tests(ask.tests, Db.QueueBudget.clip(mb, room), Db.QueueHost.test_cpus());
     let +row = Core.Sql.insert_or_ignore("merge_resources").set_int("job", id).set_int("barrier", barrier);
     let +save = Core.Sql.update("merge_resources").set_int("grant_mb", mb.to_string()).set_int("attempt", "0").where_int_eq("job", id);
     let _saved = Core.Sql.run_tx(db, Core.Sql.tx().push(row).push(save));
@@ -140,7 +140,7 @@ fn Db.QueueBudget.run_job(left: u64, +db: String, +id: String, +cmd: Vec<String>
     let +work = Db.QueueHost.work_file(db, id);
     let +out_f = work.concat(".out");
     let +watch = Core.Str.empty_strs().push("sh").push("-c").push(Db.QueueBudget.WATCH).push(work.concat(".mem"));
-    let +limits = watch.push("env").push("DIRT_RESOURCE_CHILD=1+").push(f"DIRT_MAX_MEM_MB=${mb.to_string()}").push(f"DIRT_TEST_JOBS=${plan.tests.to_string()}");
+    let +limits = watch.push("env").push("DIRT_RESOURCE_CHILD=1+").push(f"DIRT_MAX_MEM_MB=${mb.to_string()}").push(f"DIRT_TEST_JOBS=${plan.tests.to_string()}").push("DIRT_TEST_CONCURRENCY=0");
     let _rm0 = Core.Fs.rm_quiet(out_f);
     let +rc = match Process.exec(Db.Runner.copy_tail_args(cmd.len().wrap_add(1), cmd, 0, limits), Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
         Result::Ok(code) => if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) },

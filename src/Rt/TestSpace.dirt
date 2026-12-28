@@ -182,6 +182,21 @@ host_test Rt.TestSpace.selftest_many_law_frames() {
     }
 }
 
+host_test Rt.TestSpace.selftest_mirror_flush_frees_merge_lock() {
+    provide { RealProcess } {
+        let +run = r#"d=$(mktemp -d /tmp/apparent-dev-dirt-flush-XXXXXX) || exit 1
+printf '#!/bin/sh\n: >"%s/up"\nwhile [ -d "%s" ]; do sleep 0.1; done\n' "$d" "$d" >"$d/exe"; chmod +x "$d/exe"
+flock "$d/merge.lock" sh -c "$0" "$d/exe" "$d/mirror.lock" "$d/db"
+n=0; while [ ! -e "$d/up" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+[ -e "$d/up" ] && up=yes || up=no
+flock -n "$d/merge.lock" true && merge=free || merge=held
+flock -n "$d/mirror.lock" true && mirror=free || mirror=held
+rm -rf -- "$d"; echo "up=$up merge=$merge mirror=$mirror""#;
+        let +got = Core.Proc.run_out("sh", "-c", run, Db.QueueHost.FLUSH, "", "");
+        assert(got.contains("up=yes merge=free mirror=held"), f"a running push holds only the mirror lock: ${got}")
+    }
+}
+
 host_test Rt.TestSpace.selftest_portable_string_reuse() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +src = "@export fn step(rem: u64) -> u64 { let +cnt = for acc = 0; i in 0..rem { let +digits = i.to_string(); acc.wrap_add(1) }; if cnt == rem { 42 } else { 1 } }\nfn main() -> u64 { step(100000) }\n";
