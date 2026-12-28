@@ -2,6 +2,8 @@
 # Build bin/dirt for this checkout from the latest verified GitHub Release.
 # Run from the repository root of a full-history clone.
 set -euo pipefail
+# Compiling the full compiler exceeds the 4 GiB default.
+export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-12000}"
 mkdir -p bin
 rm -f dirt.db dirt.db-wal dirt.db-shm
 unset DIRT_DB DIRT_BRANCH
