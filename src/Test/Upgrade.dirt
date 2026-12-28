@@ -133,6 +133,7 @@ host_test Test.Upgrade.imported_mutation_targets() {
         if job == "" { 1 } else {
             let +original = job.concat("/dirt.db");
             let _fn = Db.Store.db_tee_src_core(original, "seed", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "function");
+            let _bounds = Db.Store.db_tee_src_core(original, "seed", "tag_bounds", "law tag_bounds(n: u64) -> { tag(n) <= 10 }", "wider bound");
             let _law = Db.Store.db_tee_src_core(original, "seed", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "weak law");
             let _helper = Db.Store.db_tee_src_core(original, "seed", "helper", "fn helper(n:u64)->u64 {n}", "layer helper");
             let _effect = Db.Store.db_tee_src_core(original, "seed", "FixtureEffect", "effect FixtureEffect { fn read(n:u64)->u64; }", "effect");
@@ -144,8 +145,12 @@ host_test Test.Upgrade.imported_mutation_targets() {
             let +hydrated = Db.Repo.hydrate_main_from_src(db, job.concat("/copy/"), true);
             let _br = Db.Vcs.db_branch_create(db, "dev");
             let +targets = Db.ExampleProof.mutation_targets(db, "dev");
+            let +slice = Db.Mut.fn_mut_slice_src(db, "dev", "tag");
+            let short = Core.Str.find_sub_loop(slice.len().wrap_add(1), slice, "law tags", 0);
+            let long = Core.Str.find_sub_loop(slice.len().wrap_add(1), slice, "law tag_bounds", 0);
             let (survivors, hit, ran) = Db.Mut.check_fn_mutant_sliced(db, "dev", "tag", "native", "");
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(short < long && long < slice.len(), "shorter law first, both retained") +%
             assert(exported == 0 && hydrated == 0 && targets == "tag" && survivors > 0 && hit == false && ran, f"targets=${targets} survivors=${survivors}")
         }
     }
